@@ -37,6 +37,9 @@ validation:
 theme:
   name: material
   features:
+    # The top-level sections are tabs in the header, so the left menu holds one section
+    # and fits above the footer even on a short page like Home.
+    - navigation.tabs
     - navigation.sections
     - navigation.top
     - navigation.footer

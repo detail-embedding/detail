@@ -537,6 +537,10 @@ Markdown extensions: `admonition` + `pymdownx.details` (§5 admonitions), `attr_
 content tabs, §5), `toc` with `permalink` and a GitHub-compatible `slugify`, and `mkdocs-click`
 (CLI reference from `detail.cli:main`).
 
+**Navigation.** The §4 sections are tabs along the header (`navigation.tabs`), so the side menu holds
+the current section only. Showing every section at once ran the menu past the footer on a short
+page, where it was cut off.
+
 **Files.**
 
 - `mkdocs.yml` at the repo root — theme, `nav` (§4), plugins, extensions, `exclude_docs` (keeps the
