@@ -53,6 +53,20 @@ extra_css:
 # deleted — so switching the capability back on republishes it (scripts/docs_surface_hook.py).
 hooks:
   - scripts/docs_surface_hook.py
+  # The page counter below exists only on the published site; every other build drops it
+  # (scripts/docs_analytics_hook.py, docs/docs_design.md §8).
+  - scripts/docs_analytics_hook.py
+
+# GoatCounter counts page views without cookies, so there is no consent banner. The hook above
+# adds its script, and drops this and the footer note unless DETAIL_DOCS_ANALYTICS=true, which
+# only .github/workflows/docs.yml sets.
+extra:
+  goatcounter: https://detail.goatcounter.com/count
+
+# The footer note that tells a visitor the site counts page views.
+copyright: >-
+  This site counts page views with <a href="https://www.goatcounter.com/">GoatCounter</a>,
+  which sets no cookies.
 
 plugins:
   - search
