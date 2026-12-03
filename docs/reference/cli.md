@@ -6,3 +6,4 @@ This reference is generated from the `detail` command.
     :module: detail.cli
     :command: main
     :prog_name: detail
+    :depth: 1
