@@ -103,7 +103,7 @@ class AnchorTracker(Tracker):
         if result["num_subjects"] != 1:
             raise ValueError(
                 "anchor_tracker currently supports num_subjects=1 only; "
-                "multi-subject association is not yet implemented (DESIGN_PLAN §13)"
+                "multi-subject association is not yet implemented"
             )
         return result
 

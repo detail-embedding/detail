@@ -50,8 +50,8 @@ class Measures:
         run_dir = analysis_store.analysis_dir(Path(self._experiment.dir), self.id)
         if not behavior_output.has_behavior_output(run_dir):
             raise MeasuresError(
-                f"run {self.id!r} has no behavior output to measure. Measures read the §19 "
-                f"artifact (instances + coverage + manifest), which only a producing module "
+                f"run {self.id!r} has no behavior output to measure. Measures read the "
+                f"behavior output (instances + coverage + manifest), which only a producing module "
                 f"writes."
             )
         return run_dir

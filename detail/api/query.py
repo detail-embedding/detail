@@ -542,7 +542,7 @@ class QueryRun(QueryReviewOperations, AuthoredRun):
         if cutoff is not None and not 0.0 <= float(cutoff) <= 1.0:
             raise ValueError(
                 f"cutoff must be a confidence in [0, 1], got {cutoff!r}. Confidence is "
-                "canonical across query methods (§20), so this axis is method-independent."
+                "canonical across query methods, so this axis is method-independent."
             )
 
         def mutate(state: query_runs.QueryState) -> dict:

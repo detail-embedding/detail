@@ -62,6 +62,8 @@ extra_javascript:
 # deleted — so switching the capability back on republishes it (scripts/docs_surface_hook.py).
 hooks:
   - scripts/docs_surface_hook.py
+  # The Python API page shows docstrings without their design-plan notes (detail/spec_refs.py).
+  - scripts/docs_spec_refs_hook.py
 
 plugins:
   - search

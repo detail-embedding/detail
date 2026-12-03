@@ -191,6 +191,8 @@ GUARD_FILES = frozenset(
     {
         # --- source scans over detail/ ------------------------------------------- #
         "tests/storage/test_path_serialization.py",
+        # No design-plan section note ("§16") in text a user reads.
+        "tests/test_spec_refs.py",
         # Every write of a stream's alignment goes through a clock gate (#30).
         "tests/storage/test_alignment_doors.py",
         # The clip window's strips are fed `Curve`s and spell no curve's name themselves.

@@ -49,7 +49,7 @@ def _fail(exc: BaseException) -> click.ClickException:
 
 @click.group()
 def keypoints() -> None:
-    """Keypoints (§26): example sets, the detect and track stages, export
+    """Keypoints: example sets, the detect and track stages, export
     and distill. The detect and track stages land with their modules."""
 
 
@@ -468,7 +468,7 @@ def keypoints_detect(
     devices: tuple[int, ...],
 ) -> None:
     """Place keypoints on the animals a detection run found in the selected recordings
-    (keypoint detect, §26); writes an experiment run (run_NNN). Every pose is stored per frame
+    (keypoint detect); writes an experiment run (run_NNN). Every pose is stored per frame
     with no subject; ``keypoints track`` gives each one to a tracked animal. Point at the
     detections with either ``--detection det_NN`` (that id must be complete in every selected
     recording) or ``--detection-ref RECORDING:det_NN``. A method that learns from examples
@@ -636,7 +636,7 @@ def keypoints_track(
     method_params: tuple[str, ...],
 ) -> None:
     """Give a keypoint detect run's poses to a tracking run's subjects by mask, then settle
-    each subject's points over time (keypoint track, §26); writes an experiment run
+    each subject's points over time (keypoint track); writes an experiment run
     (run_NNN). Point at the detect runs with either ``--detect kd_NN`` (that id must be
     complete in every selected recording) or ``--detect-ref RECORDING:kd_NN``. Name the
     tracking run with ``--tracking track_NN`` or ``--tracking-ref RECORDING:track_NN``;
@@ -1129,7 +1129,7 @@ def keypoints_distill(
     train_devices: tuple[int, ...],
 ) -> None:
     """Distill a teacher into a fast YOLO-pose student: label, train, then register it as a
-    keypoint method, as one durable run (§12). The teacher is the patch method run on the
+    keypoint method, as one durable run. The teacher is the patch method run on the
     sampled frames (`--teacher patch`) or finished keypoint detect runs (`--teacher detect`).
     Blocks until complete (Ctrl-C detaches; the run keeps going, `distill attach` rejoins).
     """
@@ -1311,7 +1311,7 @@ def keypoints_export(
     blank_below_cutoff: bool | None,
     overlay: bool | None,
 ) -> None:
-    """Write a keypoint run's points for other tools (§26): DETAIL's long CSV
+    """Write a keypoint run's points for other tools: DETAIL's long CSV
     (``keypoints``), DeepLabCut CSV + H5 (``keypoints_dlc``), the SLEAP analysis HDF5
     (``keypoints_sleap``), NWB with ndx-pose (``keypoints_nwb``), or the footage with the
     points drawn on (``keypoints_video``). One file per video part, named by recording; DLC
