@@ -81,7 +81,18 @@ def test_heading_section_extracts():
 def test_doc_url_targets_the_anchor():
     url = help_mod.doc_url("field-of-view")
     assert url.endswith("concepts.html#field-of-view")
-    assert help_mod.doc_url("gpu").endswith("getting-started.html#gpu-and-cuda")
+    assert help_mod.doc_url("gpu").endswith("gui.html#gpu-cuda")
+
+
+def test_no_help_topic_sends_a_user_to_the_macos_install_page():
+    """The in-app `?` once sent the GPU, SAM 3 and Hugging Face screens to Getting started,
+    whose Windows tabs a Windows user then followed instead of the Windows install guide. That
+    page is now the macOS / from-source install, so a help topic pointing there sends every
+    Windows and Linux user to the wrong install. Setup help reads the GUI manual instead.
+    """
+    topics = {**help_mod.HELP, **help_mod.PAGE_DOCS}
+    wrong = sorted(k for k, t in topics.items() if t.page == "getting-started")
+    assert not wrong, f"help topics pointing at the macOS install page: {wrong}"
 
 
 def test_the_help_panel_never_renders_prose_the_site_hides(tmp_path, monkeypatch):

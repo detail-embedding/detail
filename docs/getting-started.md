@@ -1,7 +1,13 @@
-# Getting started
+# Install on macOS or from source
 
-Requires Python ≥ 3.12 and a virtual environment
-([uv](https://docs.astral.sh/uv/) in these examples).
+The short install, for a Mac or for someone at ease in a terminal. On Windows or Linux, follow
+[Install on Windows](user-guides/install-windows.md) or
+[Install on Linux](user-guides/install-linux.md) instead: they cover every step, including the
+tools this page assumes you already have.
+
+Requires Git, Python ≥ 3.12 and a virtual environment ([uv](https://docs.astral.sh/uv/) in these
+examples). SAM 3 needs an NVIDIA GPU, so it does not run on a Mac; everything else runs on Apple
+silicon or a CPU.
 
 A full setup runs through the sections below, in order:
 
@@ -25,55 +31,21 @@ the PyTorch it started with. `detail doctor` is the same checks headless.
 
 Install uv, if you don't have it:
 
-=== "macOS / Linux"
+```
+brew install uv
+```
 
-    ```
-    brew install uv
-    ```
-
-=== "Windows"
-
-    ```
-    pipx install uv
-    ```
-
-Either OS can use the [standalone installer](https://docs.astral.sh/uv/getting-started/installation/)
-instead.
+Or use the [standalone installer](https://docs.astral.sh/uv/getting-started/installation/).
 
 Clone the repo and install the baseline extras.
 
-=== "macOS / Linux"
-
-    ```
-    git clone https://github.com/detail-embedding/detail.git
-    cd detail
-    uv venv --seed
-    source .venv/bin/activate
-    uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
-    ```
-
-=== "Windows"
-
-    Windows blocks PowerShell scripts by default, and `.venv\Scripts\Activate` is
-    one. Allow them for your user account first. You do this once, and it needs no
-    administrator:
-
-    ```
-    Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
-    ```
-
-    `RemoteSigned` runs scripts made on this machine and still blocks unsigned
-    downloaded ones. `-Scope Process -ExecutionPolicy Bypass` also works but lasts
-    only for the current window, so run it after you reopen PowerShell, not before.
-    Only `-Scope LocalMachine` needs **Run as administrator**.
-
-    ```
-    git clone https://github.com/detail-embedding/detail.git
-    cd detail
-    uv venv --seed
-    .venv\Scripts\Activate
-    uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
-    ```
+```
+git clone https://github.com/detail-embedding/detail.git
+cd detail
+uv venv --seed
+source .venv/bin/activate
+uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
+```
 
 | Extra | Provides |
 |-------|----------|
@@ -140,25 +112,13 @@ extra). SAM3 itself isn't on PyPI, so install it from source.
 
 Clone SAM3 as a sibling directory and install it from source:
 
-=== "macOS / Linux"
+```
+git clone https://github.com/facebookresearch/sam3 ../sam3
+uv pip install -e ../sam3 --no-deps
+```
 
-    ```
-    git clone https://github.com/facebookresearch/sam3 ../sam3
-    uv pip install -e ../sam3 --no-deps
-    ```
-
-=== "Windows"
-
-    ```
-    git clone https://github.com/facebookresearch/sam3 ..\sam3
-    uv pip install -e ..\sam3 --no-deps
-    ```
-
-    Triton has no Windows wheel on PyPI. Install the port as well:
-
-    ```
-    uv pip install triton-windows
-    ```
+On Windows, also run `uv pip install triton-windows`, because Triton has no Windows wheel on
+PyPI. The app's **SAM 3 backend** screen gives the full Windows sequence.
 
 `--no-deps` keeps SAM3's `numpy<2` pin from downgrading numpy 2. SAM3's loader
 imports the legacy `pkg_resources`, so cap setuptools:
@@ -234,14 +194,6 @@ checks are available from Python via `Experiment.check_model_access(<id>)`.
     was configured with, so picking `vit_base` in a run while only
     `vit_large` is installed fails with "is not downloaded".
 
-!!! note "Windows: model cache"
-    Without symlink permission, Hugging Face stores each cached weight as a full
-    duplicate copy, wasteful for the multi-GB SAM3 and DINOv3 files. Enable
-    **Developer Mode** (Settings → Privacy & security → For developers) or run as
-    admin so it can symlink instead. Add `uv pip install hf_xet` for faster
-    downloads of Xet-backed repos. To silence the symlink warning once the above
-    is set, `set HF_HUB_DISABLE_SYMLINKS_WARNING=1`.
-
 !!! note "Disk space for video previews"
     Each computer keeps small copies of your videos for clip montages to play from, in `~/.cache/detail/previews/`: tens of megabytes per hour of video, and roughly twice that on Windows and Linux, where the bundled video library cannot write H.264. They are built in the background after an import, are never part of an experiment, and can be cleared any time from Configuration or with `detail cache clear --previews`. Building them takes a while, once per computer, so clear them only when you need the space. Updating Detail keeps them; an update that needs to rebuild them says so first.
     To keep them elsewhere, set `DETAIL_PREVIEW_DIR` or add `preview_cache:` under
@@ -268,21 +220,11 @@ detail --help
 
 Already installed? Go to the repo, activate the environment, launch.
 
-=== "macOS / Linux"
-
-    ```
-    cd path/to/detail
-    source .venv/bin/activate
-    detail-gui
-    ```
-
-=== "Windows"
-
-    ```
-    cd path\to\detail
-    .venv\Scripts\Activate
-    detail-gui
-    ```
+```
+cd path/to/detail
+source .venv/bin/activate
+detail-gui
+```
 
 Use `detail --help` instead of `detail-gui` for the CLI.
 
