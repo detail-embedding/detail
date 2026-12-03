@@ -45,14 +45,25 @@ theme:
     - content.tabs.link
     - toc.follow
 
-# The user guides' step flowcharts (docs/user-guides/).
 extra_css:
+  # The user guides' step flowcharts (docs/user-guides/).
   - assets/stylesheets/user-guides.css
+  # Field names on the generated Parameters page stay on one line.
+  - assets/stylesheets/reference.css
+  # Click a screenshot shown smaller than it is to see it full size. Hand-written, not
+  # mkdocs-glightbox: the docs toolchain is a base dependency (the app builds the offline
+  # docs), so a new plugin breaks that build for anyone who updates without reinstalling.
+  - assets/stylesheets/image-zoom.css
+
+extra_javascript:
+  - assets/javascripts/image-zoom.js
 
 # Prose for a capability §25 hides is marked in the source and dropped here, rather than
 # deleted — so switching the capability back on republishes it (scripts/docs_surface_hook.py).
 hooks:
   - scripts/docs_surface_hook.py
+  # The Python API page shows docstrings without their design-plan notes (detail/spec_refs.py).
+  - scripts/docs_spec_refs_hook.py
 
 plugins:
   - search

@@ -197,7 +197,6 @@ Detail's own long table, or as a video with the points drawn on; see
 turned to face one way before the model sees it, rotated for an overhead camera or mirrored
 for a side camera. A frame with no heading within a short gap is not embedded, so an aligned
 run never mixes turned and unturned pictures, and it never compares with an unaligned one.
-The spec is DESIGN_PLAN §26 and §14.
 
 
 **A skeleton** is the list of points, in the order the tool stores them, plus the edges that join

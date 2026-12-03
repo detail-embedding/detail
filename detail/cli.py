@@ -981,7 +981,7 @@ def experiment_status(experiment_dir: Path) -> None:
     "csv_path",
     required=True,
     type=UserPath(exists=True, dir_okay=False, path_type=Path),
-    help="CSV with a key column + grouping-variable columns (§11).",
+    help="CSV with a key column + grouping-variable columns.",
 )
 @click.option(
     "--key",
@@ -1027,7 +1027,7 @@ def experiment_import_metadata(
     "csv_path",
     required=True,
     type=UserPath(dir_okay=False, path_type=Path),
-    help="Write the grouping variables to this CSV (a fill-in template, §11).",
+    help="Write the grouping variables to this CSV (a fill-in template).",
 )
 def experiment_export_metadata(experiment_dir: Path, csv_path: Path) -> None:
     """Write the experiment's metadata to a CSV template (recording_id, name, file, then
@@ -1115,7 +1115,7 @@ def experiment_export(
     include_datasets: bool,
     gzip: bool,
 ) -> None:
-    """Pack an experiment into one portable archive (§15) — slim by default (outputs +
+    """Pack an experiment into one portable archive — slim by default (outputs +
     metadata + models; no source video / datasets). scp it to another machine.
 
     An earlier archive saved inside the experiment is never packed. A folder that is a
@@ -1166,7 +1166,7 @@ def _echo_no_video_packed(experiment_dir: Path, contents: dict) -> None:
 )
 @click.option("--name", default=None, type=str, help="Import under a different id.")
 def experiment_import(archive: Path, replace: bool, name: str | None) -> None:
-    """Import an experiment bundle into the managed workspace (§15).
+    """Import an experiment bundle into the managed workspace.
 
     With --replace, first prints what the replace deletes and the bundle does not bring back:
     video files (count and size), datasets and export records.
@@ -1469,7 +1469,7 @@ def recording_backfill_kinematics(
 ) -> None:
     """Write per-frame geometry for an embedding run made before it was captured.
 
-    Every run from now on records where the subject was on each embedded frame (§14). A run
+    Every run from now on records where the subject was on each embedded frame. A run
     from before that has none, so nothing downstream can say *where* a behavior happened. This
     regenerates it from the detection zarr, which still holds every mask and box — no GPU, no
     model, no video decode. Minutes on a long recording.
@@ -1910,7 +1910,7 @@ def experiment_import_stream_preset(
 @experiment.command("list-headings")
 @_EXPERIMENT_OPT
 def experiment_list_headings(experiment_dir: Path) -> None:
-    """List saved heading definitions (§14 egocentric alignment)."""
+    """List saved heading definitions (egocentric alignment)."""
     proj = _open_experiment(experiment_dir)
     definitions = proj.heading_definitions()
     if not definitions:
@@ -2008,7 +2008,7 @@ def experiment_export_heading(experiment_dir: Path, name: str, out_path: Path) -
 def experiment_import_heading(
     experiment_dir: Path, path: Path, name: str | None, replace: bool
 ) -> None:
-    """Import a heading definition from a standalone YAML file (§14)."""
+    """Import a heading definition from a standalone YAML file."""
     proj = _open_experiment(experiment_dir)
     try:
         saved = proj.import_heading_definition(path, name=name, overwrite=replace)
@@ -2390,7 +2390,7 @@ def recording_status(experiment_dir: Path, recording_id: str) -> None:
     "csv_path",
     required=True,
     type=UserPath(dir_okay=False, path_type=Path),
-    help="Write the recording's whole spatial setup to this CSV (round-trippable, §10).",
+    help="Write the recording's whole spatial setup to this CSV (round-trippable).",
 )
 def recording_export_spatial(
     experiment_dir: Path, recording_id: str, csv_path: Path
@@ -2552,7 +2552,7 @@ def recording_import_calibration(
     on this recording first (clear-calibration).
 
     The calibration keeps the resolution it was measured at, so it stays correct on a
-    recording whose video is a different size (§10) — but it is refused onto a video of a
+    recording whose video is a different size — but it is refused onto a video of a
     different aspect ratio, where one pixels-per-mm cannot be right. Nothing to flatten or
     leave behind — it carries no frame index."""
     if bool(from_recording_id) == bool(csv_path):
@@ -2584,7 +2584,7 @@ def recording_set_calibration(
     experiment_dir: Path, recording_id: str, pixels_per_mm: float
 ) -> None:
     """Set a recording's distance calibration from a pixels-per-mm scalar, measured at its
-    current video resolution (§10). Use the GUI for the two-point pick."""
+    current video resolution. Use the GUI for the two-point pick."""
     proj = _open_experiment(experiment_dir)
     try:
         block = _recording(proj, recording_id).set_pixels_per_mm(pixels_per_mm)
@@ -2598,7 +2598,7 @@ def recording_set_calibration(
 @_EXPERIMENT_OPT
 @_RECORDING_OPT
 def recording_clear_calibration(experiment_dir: Path, recording_id: str) -> None:
-    """Remove a recording's distance calibration (§10)."""
+    """Remove a recording's distance calibration."""
     proj = _open_experiment(experiment_dir)
     try:
         _recording(proj, recording_id).clear_distance_calibration()
@@ -2717,7 +2717,7 @@ def _detection_config(
 
 @main.group()
 def detection() -> None:
-    """Detection (§7) — find instances of a text-prompted target across frames."""
+    """Detection — find instances of a text-prompted target across frames."""
 
 
 @detection.command("run")
@@ -3198,7 +3198,7 @@ def _build_tracking_hyperparams(
 
 @main.group()
 def tracking() -> None:
-    """Tracking (§13) — link detections frame-to-frame into tracks."""
+    """Tracking — link detections frame-to-frame into tracks."""
 
 
 @tracking.command("run")
@@ -3259,7 +3259,7 @@ def tracking_run(
 # --------------------------------------------------------------------------- #
 @main.group()
 def embedding() -> None:
-    """Embedding (§14) — embed each tracked detection into a feature vector."""
+    """Embedding — embed each tracked detection into a feature vector."""
 
 
 @embedding.command("run")
@@ -3372,7 +3372,7 @@ def embedding_run(
     devices: tuple[int, ...],
 ) -> None:
     """Submit an embedding run; blocks until complete. ``--align rotate|mirror`` with
-    ``--keypoint-run kt_NN --heading NAME`` turns each animal to face right (§14).
+    ``--keypoint-run kt_NN --heading NAME`` turns each animal to face right.
     """
     proj = _open_experiment(experiment_dir)
     sess = _recording(proj, recording_id)
@@ -3441,7 +3441,7 @@ def embedding_run(
 # --------------------------------------------------------------------------- #
 @main.group()
 def process() -> None:
-    """Experiment-level processing runs (§15) — run a stage across one or more
+    """Experiment-level processing runs — run a stage across one or more
     recordings, recorded as ``run_NNN`` (the source a dataset is built from)."""
 
 
@@ -3700,7 +3700,7 @@ def process_embedding(
     omitted by default, so the renderer emits the embedding model's own input size.
     ``--align rotate|mirror`` turns each animal to face right, reading the heading
     from ``--keypoint-run kt_NN`` (or ``--keypoint-ref RECORDING:kt_NN``) through the saved
-    heading definition ``--heading NAME`` (§14)."""
+    heading definition ``--heading NAME``."""
     if bool(tracking_run_id) == bool(tracking_ref):
         raise click.ClickException("pass exactly one of --tracking or --tracking-ref")
     if keypoint_run_id and keypoint_ref:
@@ -3855,7 +3855,7 @@ def _processing_record(proj: Experiment, run_id: str, experiment_dir: Path) -> d
 # --------------------------------------------------------------------------- #
 @main.group()
 def dataset() -> None:
-    """Training datasets (§12) — export YOLO images+labels from a processing run."""
+    """Training datasets — export YOLO images+labels from a processing run."""
 
 
 @dataset.command("create")
@@ -4138,7 +4138,7 @@ def dataset_delete(dataset_id: str, experiment_dir: Path, yes: bool) -> None:
 # --------------------------------------------------------------------------- #
 @main.group()
 def train() -> None:
-    """Custom detection-model training (§12) — fit a model from a dataset."""
+    """Custom detection-model training — fit a model from a dataset."""
 
 
 @train.command("run")
@@ -4444,7 +4444,7 @@ def train_promote(model_id: str, experiment_dir: Path, name: str | None) -> None
 # --------------------------------------------------------------------------- #
 @main.group()
 def distill() -> None:
-    """Distill a fast detector — label with a prompt-capable model, then train YOLO (§12)."""
+    """Distill a fast detector — label with a prompt-capable model, then train YOLO."""
 
 
 @distill.command("run")
@@ -4791,7 +4791,7 @@ def distill_delete(run_id: str, experiment_dir: Path, yes: bool) -> None:
 # --------------------------------------------------------------------------- #
 @main.group()
 def model() -> None:
-    """Model readiness and install (§5)."""
+    """Model readiness and install."""
 
 
 @model.command("check")
@@ -5328,7 +5328,7 @@ def locations_plot(
 # --------------------------------------------------------------------------- #
 @main.group()
 def analysis() -> None:
-    """Experiment-level analysis runs (§16) — recorded, batchable runs over a recording
+    """Experiment-level analysis runs — recorded, batchable runs over a recording
     selection, written to analysis/<run_id>/. (The synchronous per-recording
     ``locations export`` above stays the quick scripting path.)"""
 
@@ -5519,7 +5519,7 @@ def analysis_status(run_id: str, experiment_dir: Path) -> None:
 def analysis_snapshots(
     run_id: str, experiment_dir: Path, snapshot_id: str | None
 ) -> None:
-    """List an authored run's pinned artifacts, or show one (§21).
+    """List an authored run's pinned artifacts, or show one.
 
     A snapshot is frozen when a number leaves the run — an export, a comparison, a finalize — so a
     result that was cited stays reachable after the run is reopened and re-cut. **Which comparison
@@ -5534,7 +5534,7 @@ def analysis_snapshots(
     if run is None:
         raise click.ClickException(
             f"{run_id} is a {record.get('module_id')!r} run, which is not authored and pins "
-            "nothing. Snapshots belong to runs a person interprets (§21)."
+            "nothing. Snapshots belong to runs a person interprets."
         )
     used = proj.comparisons_using(run_id)
 
@@ -5945,7 +5945,7 @@ def analysis_query(
     min_match_s: float,
     strict: bool,
 ) -> None:
-    """Search a cohort for a behavior you can name, from a few example clips (§20).
+    """Search a cohort for a behavior you can name, from a few example clips.
 
     Writes one shard per (behavior x recording x subject) under analysis/<an_NN>/search/.
     The run stays **open** afterwards: there is no cutoff during the search, so choosing one
@@ -6085,13 +6085,13 @@ def analysis_query_calibrate(
     finalize: bool,
     reopen: bool,
 ) -> None:
-    """Calibrate a §20 query run: set cutoffs, name behaviors, finalize.
+    """Calibrate a query run: set cutoffs, name behaviors, finalize.
 
     Every operation here is instant — it rewrites the run's authored state and reprojects the
     behavior artifact from search results already on disk. Nothing re-searches.
 
     A behavior with no cutoff is **absent** from the artifact, not present with zero
-    instances: §19 reads a named behavior with no rows as "we looked and it never happened",
+    instances: a named behavior with no rows reads as "we looked and it never happened",
     which is a different claim from "nobody has chosen a threshold yet".
     """
     proj = _open_experiment(experiment_dir)
@@ -6229,7 +6229,7 @@ def analysis_audit(
     goal_width: float | None,
     own_only: bool,
 ) -> None:
-    """Read the precision a run's reliability audit supports (§19).
+    """Read the precision a run's reliability audit supports.
 
     Reads only. The judging itself is a blind review of video clips, which is a GUI loop
     (`docs/cli.md`, "Not in the CLI") — but the *number* that review buys belongs to anyone
@@ -6245,7 +6245,7 @@ def analysis_audit(
     A temporal clustering run's precision comes from its clip review (`clip_review.csv`: every
     clip of a cluster reviewed, written by `finish_review`), printed first with each cluster's
     figure; a query run's from its review of every clip its cutoff keeps, one recording at a
-    time (§20). The earlier one-by-one audit (`audit.csv`) follows under its own heading, read as
+    time. The earlier one-by-one audit (`audit.csv`) follows under its own heading, read as
     it always was.
     """
     from detail.api.query import QueryRun
@@ -7271,7 +7271,7 @@ def analysis_cluster_montage(
 # --------------------------------------------------------------------------- #
 @main.command("modules")
 def modules() -> None:
-    """List the registered processing modules and their dependency chain (§6.5)."""
+    """List the registered processing modules and their dependency chain."""
     from detail.api._runner_modules import PIPELINE_RUNNERS
     from detail.executor.runners import PROCESSING_MODULES, import_runner_modules
 
@@ -7309,7 +7309,7 @@ def _doctor_fact(label: str, value: str) -> str:
 
 @main.command("doctor")
 def doctor() -> None:
-    """Check this machine's setup (§1): PyTorch/CUDA, the SAM 3 backend, Hugging Face, and
+    """Check this machine's setup: PyTorch/CUDA, the SAM 3 backend, Hugging Face, and
     model weights. It starts with a System section — the build, OS, Python, GPU, NVIDIA driver,
     PyTorch build and package versions — made to be pasted into a bug report whole. Runs the
     checks in a fresh subprocess, so it reflects the *current* install state (handy for
@@ -7682,7 +7682,7 @@ def _comparison_choices(name: str) -> list[str]:
 
 @main.group()
 def comparison() -> None:
-    """Compare behavior between groups defined by recording metadata (§24)."""
+    """Compare behavior between groups defined by recording metadata."""
 
 
 @comparison.command("run")
@@ -7860,12 +7860,12 @@ def comparison_run(
     ``--aggregate-to`` says what one observation is. It is required *when the cohort has
     repeats* — when some animal contributed more than one of the recordings being compared,
     because then pooling and averaging-within-animal answer different questions and the tool must
-    not choose (§24). When nobody contributed two there is nothing to decide, and demanding an
+    not choose. When nobody contributed two there is nothing to decide, and demanding an
     answer is a question with one possible response.
 
     The design — between units, paired within them, a trend, or a profile across three or more
     named values — follows from what the ``--group-by`` column does within the unit, and is
-    printed when the run ends (§24).
+    printed when the run ends.
     ``--source nodes`` screens every node of a clustering run's node cache, named or not.
     ``--source locations`` compares distance travelled, time moving, speed and body shape,
     read from a location-export run, each measure by its own test.
@@ -8084,7 +8084,7 @@ def comparison_delete(comparison_id, experiment_dir, yes) -> None:
 
 @main.group()
 def tools() -> None:
-    """Tools (§27) — one-off runs that need no experiment."""
+    """Tools — one-off runs that need no experiment."""
 
 
 @tools.command("quick-segment")
@@ -8718,7 +8718,7 @@ def export_cancel(run_id: str, experiment_dir: Path) -> None:
 
 @main.group()
 def notes() -> None:
-    """Your own notes on an entry — the Notes box on every page of the GUI (§15).
+    """Your own notes on an entry — the Notes box on every page of the GUI.
 
     KIND is what the note is on, and ENTRY_ID which one (`experiment` takes no id). Notes are
     plain text kept beside the entry, as ``notes.md``, and travel with it into exports.

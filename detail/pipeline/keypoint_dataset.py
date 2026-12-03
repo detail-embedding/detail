@@ -217,7 +217,7 @@ def _gather(experiment_root: Path, job: KeypointDatasetJob, progress=None) -> di
             raise ValueError(
                 f"the teacher names no tracking run for {recording_id!r}: a detect run's "
                 "instances belong to no subject until they are assigned to a tracking "
-                "run's (§26 *Assignment*); resolve the teacher again"
+                "run's subjects; resolve the teacher again"
             )
         frames, complete = _tracked_frames(recording_dir, tracking_run_id)
         placed = {

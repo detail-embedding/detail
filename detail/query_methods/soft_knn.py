@@ -241,7 +241,7 @@ class SoftKnnQueryMethod(QueryMethod):
             # (uncalibrated) number rather than fail.
             raise ValueError(
                 "soft_knn scores against a background and none was drawn; the module draws "
-                "one per run before searching (§20)"
+                "one per run before searching"
             )
         # Lengths in rows are derived from the exemplars, once, and travel in the state —
         # the same shape the removed `dtw` method's band rows had. A user sets multiples; the rows follow

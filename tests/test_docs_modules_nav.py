@@ -130,3 +130,61 @@ def test_a_hidden_launch_surface_takes_its_module_page_with_it(monkeypatch):
     ), "the module id itself must stay surfaced here, or the test proves nothing"
     assert not surfaces.is_surfaced(victim_surface)
     assert victim_module not in {m for m, _ in surfaced_config_models()}
+
+
+def _nav_labels() -> dict[str, str]:
+    """``module_id -> the nav's human label`` for every Modules entry."""
+    pattern = re.compile(r"^\s*- (.+): modules/([A-Za-z0-9_]+)\.md\s*$", re.MULTILINE)
+    return {
+        mid: label
+        for label, mid in pattern.findall(_MKDOCS.read_text(encoding="utf-8-sig"))
+    }
+
+
+def _nav_tail(label: str) -> str:
+    """The name part of a nav label, after its category: "Stream importer - BORIS" → "BORIS"."""
+    tail = re.split(r" - |, ", label)[-1]
+    return tail[:1].upper() + tail[1:]
+
+
+def _fallback_mismatches(nav: dict[str, str]) -> dict[str, tuple[str, str]]:
+    from detail.configs.describe import module_display_name
+
+    out = {}
+    for module_id, _model in surfaced_config_models():
+        title = module_display_name(module_id)
+        fallback = module_id.replace("_", " ").capitalize()
+        if (
+            module_id in nav
+            and title == fallback
+            and _nav_tail(nav[module_id]) != title
+        ):
+            out[module_id] = (nav[module_id], title)
+    return out
+
+
+def test_no_module_page_is_titled_by_a_mangled_id_the_nav_spells_differently():
+    """The class: **a page title made from the id, while every other surface spells the name.**
+
+    ``module_display_name`` falls back to the id with underscores removed. For ``detection``
+    that is the name; for ``boris`` it published a page titled "Boris" under a nav entry
+    "Stream importer - BORIS", and the Parameters page said "Medpc", "Dtw finch" and "Soft knn".
+    ``tests/gui/test_module_names.py`` compares titles only for the modules a user launches,
+    so the methods, trainers and importers had no check at all.
+
+    The rule: when the title *is* the fallback, it must equal the nav label's name part.
+    Anything else gets a ``_DISPLAY_NAMES`` entry or a registry ``display_name``.
+    """
+    mismatched = _fallback_mismatches(_nav_labels())
+    assert not mismatched, (
+        "these module pages are titled by the mangled id, which the nav spells differently "
+        f"(nav label, page title): {mismatched}. Add the name to "
+        "`detail.configs.describe._DISPLAY_NAMES`."
+    )
+
+
+def test_the_fallback_check_catches_a_mangled_name():
+    """Guard the guard: an acronym the fallback lowercases is reported."""
+    nav = _nav_labels()
+    nav["detection"] = "Detector - DETECTION"
+    assert "detection" in _fallback_mismatches(nav)
