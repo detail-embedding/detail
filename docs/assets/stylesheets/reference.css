@@ -1,0 +1,7 @@
+/* The generated Parameters page (detail/configs/describe.py::_param_cell). The theme lets
+   inline code break anywhere, which split field names mid-word in the narrow Parameter
+   column ("conf_thresho / ld"). A name is something people copy, so it stays whole. */
+.md-typeset code.param-name {
+  white-space: nowrap;
+  word-break: normal;
+}

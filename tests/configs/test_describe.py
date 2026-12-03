@@ -4,6 +4,7 @@ behind the Parameters reference page (§7)."""
 from detail.configs.describe import (
     describe_config,
     iter_config_models,
+    module_display_name,
     render_module_markdown,
     render_parameters_markdown,
     surfaced_config_models,
@@ -115,7 +116,7 @@ def test_raw_runner_parameters_reach_the_reference():
     md = render_parameters_markdown()
     assert "## Comparison" in md
     # a knob that only exists on the comparison config, so it cannot come from another module
-    assert "`aggregate_to`" in md and "`draws`" in md
+    assert ">aggregate_to</code>" in md and ">draws</code>" in md
 
 
 def test_describe_config_shape():
@@ -176,7 +177,7 @@ def test_render_includes_each_module():
     assert md.startswith("# Parameters")
 
     def heading(module_id):
-        return f"## {module_id.replace('_', ' ').capitalize()}"
+        return f"## {module_display_name(module_id)}"
 
     # Whole lines, never `in md`: one id being a prefix of another is enough to break the
     # containment form, and `dtw` is a prefix of `dtw_finch`. Read as a substring, a hidden
@@ -194,7 +195,9 @@ def test_render_includes_each_module():
                 heading(module_id) not in headings
             ), f"{module_id} is hidden by §25 but the parameter reference still documents it"
     # a known parameter row renders with its bound
-    assert "Confidence threshold (`conf_threshold`)" in md
+    assert (
+        'Confidence threshold<br><code class="param-name">conf_threshold</code>' in md
+    )
     assert "0–1" in md
 
 

@@ -45,9 +45,11 @@ theme:
     - content.tabs.link
     - toc.follow
 
-# The user guides' step flowcharts (docs/user-guides/).
 extra_css:
+  # The user guides' step flowcharts (docs/user-guides/).
   - assets/stylesheets/user-guides.css
+  # Field names on the generated Parameters page stay on one line.
+  - assets/stylesheets/reference.css
 
 # Prose for a capability §25 hides is marked in the source and dropped here, rather than
 # deleted — so switching the capability back on republishes it (scripts/docs_surface_hook.py).
