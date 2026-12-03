@@ -31,6 +31,14 @@ public issues, so none of them carries a folder path or a user name. It adds no 
 
 **One ``nvidia-smi`` reader.** :func:`nvidia_smi` serves this module and the GUI's CUDA doctor
 (``gui/cuda_doctor.py``), which used to parse the same header with its own copy.
+
+**Its header labels are not stable.** Up to the 580 drivers the header reads
+``Driver Version: 580.82.07   CUDA Version: 13.0``; the 610 drivers print
+``KMD Version: 610.88   CUDA UMD Version: 13.3``. Matching the old labels exactly read a working
+610 machine as having no NVIDIA driver, so the GPU page said "No NVIDIA GPU detected" and offered
+no fix command to a user whose PyTorch was the CPU-only build. The parser therefore matches any
+``…Version:`` label naming the driver or CUDA, and takes the driver from the ``NVIDIA-SMI``
+version, which is the driver's own version, when no label names it.
 """
 
 from __future__ import annotations
@@ -94,13 +102,15 @@ def _torch_facts(load_torch: bool = True) -> dict:
     return facts
 
 
-_NVIDIA_SMI_DRIVER = re.compile(r"Driver Version:\s*([\d.]+)")
-_NVIDIA_SMI_CUDA = re.compile(r"CUDA Version:\s*([\d.]+)")
+# "Driver Version:" (≤ 580) or "KMD Version:" (610); "CUDA Version:" or "CUDA UMD Version:".
+_NVIDIA_SMI_DRIVER = re.compile(r"\b(?:Driver|KMD)\b[\w ]*?Version:\s*([\d.]+)")
+_NVIDIA_SMI_CUDA = re.compile(r"\bCUDA\b[\w ]*?Version:\s*([\d.]+)")
+_NVIDIA_SMI_VERSION = re.compile(r"NVIDIA-SMI\s+([\d.]+)")
 
 
 def parse_nvidia_smi(stdout: str) -> tuple[str | None, str | None]:
     """``(driver version, newest CUDA the driver supports)`` from ``nvidia-smi``'s header."""
-    driver = _NVIDIA_SMI_DRIVER.search(stdout)
+    driver = _NVIDIA_SMI_DRIVER.search(stdout) or _NVIDIA_SMI_VERSION.search(stdout)
     cuda = _NVIDIA_SMI_CUDA.search(stdout)
     return (driver.group(1) if driver else None, cuda.group(1) if cuda else None)
 

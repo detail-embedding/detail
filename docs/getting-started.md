@@ -77,7 +77,8 @@ python -c "import torch; print(torch.cuda.is_available())"
 ```
 
 If it prints `True`, nothing to do. If `False` and you have an NVIDIA GPU, find
-the newest CUDA your driver supports. It is `CUDA Version` in the header of:
+the newest CUDA your driver supports. It is `CUDA Version` in the header of the
+output below (`CUDA UMD Version` on newer drivers):
 
 ```
 nvidia-smi
@@ -249,8 +250,8 @@ nvidia-smi
 python -c "import torch; print(torch.__version__, torch.version.cuda)"
 ```
 
-If torch's `+cuXXX` build is newer than the `CUDA Version` in `nvidia-smi`'s
-header, update the [NVIDIA driver](https://www.nvidia.com/download/index.aspx).
+If torch's `+cuXXX` build is newer than the `CUDA Version` (or `CUDA UMD Version`) in
+`nvidia-smi`'s header, update the [NVIDIA driver](https://www.nvidia.com/download/index.aspx).
 If you can't, reinstall torch for your driver's CUDA as in
 [GPU and CUDA](#gpu-and-cuda), then restart Detail.
 

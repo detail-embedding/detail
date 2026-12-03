@@ -56,8 +56,8 @@ In the terminal, first check whether a working driver is already installed:
 nvidia-smi
 ```
 
-- **A table prints with your GPU's name** and a `CUDA Version` on its top line: the driver
-  works. Skip to step 2.
+- **A table prints with your GPU's name** and a `CUDA Version` (or `CUDA UMD Version`) on its
+  top line: the driver works. Skip to step 2.
 - **`nvidia-smi` is not found, or prints an error:** install the driver.
 
 Ubuntu picks and installs the right driver for your GPU:
@@ -72,7 +72,8 @@ sudo ubuntu-drivers install
 nvidia-smi
 ```
 
-A table prints with your GPU's name. Its top line includes `CUDA Version`.
+A table prints with your GPU's name. Its top line includes `CUDA Version`, or
+`CUDA UMD Version` on newer drivers.
 
 ??? info "About this step"
     The driver is the software that lets Linux use the GPU. Detail's AI models use NVIDIA's

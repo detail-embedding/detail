@@ -40,6 +40,19 @@ def test_cpu_only_wheel_on_nvidia_box_suggests_reinstall():
     assert d.fix_command and "cu126" in d.fix_command  # matched to the driver's CUDA
 
 
+def test_a_610_driver_with_cpu_only_torch_is_offered_the_cuda_build():
+    """The case that shipped broken: a 610 driver's renamed header read as no driver, so a
+    CPU-only PyTorch on an RTX 5070 Ti got "No NVIDIA GPU detected" and no command."""
+    from detail.core.hostinfo import parse_nvidia_smi
+
+    driver, driver_cuda = parse_nvidia_smi(
+        "| NVIDIA-SMI 610.88      KMD Version: 610.88      CUDA UMD Version: 13.3 |"
+    )
+    d = diagnose(_p(driver_version=driver, driver_cuda=driver_cuda))
+    assert d.compatible and "CPU-only build" in d.problem
+    assert d.fix_command and "cu132" in d.fix_command
+
+
 def test_torch_cuda_newer_than_driver_says_update_driver():
     d = diagnose(
         _p(driver_version="520.0", driver_cuda="11.8", torch_cuda_build="12.8")

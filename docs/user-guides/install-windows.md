@@ -68,7 +68,8 @@ The driver is the software that lets Windows use the GPU.
 nvidia-smi
 ```
 
-A table prints with your GPU's name. Its top line includes `CUDA Version`.
+A table prints with your GPU's name. Its top line includes `CUDA Version`, or
+`CUDA UMD Version` on newer drivers.
 
 ??? info "About this step"
     Detail's AI models use NVIDIA's CUDA software, which comes with the driver. An old driver
