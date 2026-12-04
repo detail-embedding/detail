@@ -5084,6 +5084,8 @@ def model_list() -> None:
         (f"{r.id}/{r.variant}" if r.variant else r.id, r)
         for r in _surfaced_model_variants()
     ]
+    suggested = set(api_models.suggested_models())
+    click.echo(api_models.suggested_models_line())
     width = max((len(label) for label, _ in rows), default=8)
     for label, r in rows:
         installed = api_models.is_installed(r.id, r.variant)
@@ -5101,6 +5103,8 @@ def model_list() -> None:
                 bits.append(f"skeleton={len(sk)} points ({', '.join(sk.names)})")
         if r.gated:
             bits.append("gated")
+        if (r.id, r.variant) in suggested:
+            bits.append("suggested")
         click.echo(f"  {label:{width}s}  {status:13s}  {'  '.join(bits)}")
 
 
