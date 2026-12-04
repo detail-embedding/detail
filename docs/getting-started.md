@@ -130,7 +130,9 @@ with `detail model export`, and add it to the Mac with `detail model restore`.
 
 ??? info "If you use Homebrew"
     `brew install uv` installs uv too, in place of step 3. Installing Homebrew itself needs
-    administrator rights, which is why the steps use uv's own installer.
+    administrator rights, which is why the steps use uv's own installer. If `uv --version`
+    already prints a version number before step 3, skip step 3: a second copy only makes the
+    installer warn that its commands are shadowed.
 
 The install extras:
 
