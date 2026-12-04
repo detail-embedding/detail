@@ -81,7 +81,7 @@ a git clone shows the version number alone.
 
 **Check for updates** in that panel compares your copy with the latest `main` on GitHub and says how
 many changes you are behind. It is the only part that uses the network, and only when you click it.
-To update, follow *Update Detail* on your install page ([Windows](user-guides/install-windows.md#update-detail), [Linux](user-guides/install-linux.md#update-detail)), or `git pull` and reinstall as in [Install on macOS or from source](getting-started.md#launch-it-again-later). The same
+To update, follow *Update Detail* on your install page ([Windows](user-guides/install-windows.md#update-detail), [Linux](user-guides/install-linux.md#update-detail), [macOS](getting-started.md#update-detail)). The same
 facts are on the command line as [`detail version`](cli.md#version).
 
 ### Active processes {#active-processes}

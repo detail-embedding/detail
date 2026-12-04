@@ -32,14 +32,13 @@
 - 16 GB of RAM, and 25 GB of free disk space
 - Permission to install software on your computer (administrator rights on Windows, `sudo` on
   Linux, an administrator account on a Mac)
-- A GitHub account, and a Hugging Face account (to make one, see [Configure
-  Detail](configure.md))
+- A Hugging Face account (to make one, see [Configure Detail](configure.md))
 - Your favorite beverage and an hour of time
 
 </div>
 
 !!! info ""
-    You can use all Detail functionality on a Mac except SAM 3 detection. You can import
+    You can use all Detail functionality on a Mac with Apple silicon except SAM 3 detection. You can import
     distilled YOLO models created in Detail on another machine and run them on a Mac.
 
 ## Does my computer have an NVIDIA GPU?
