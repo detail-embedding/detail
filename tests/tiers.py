@@ -84,6 +84,11 @@ FILE_TIER = {
     "tests/models/test_sam3.py": "slow",
     "tests/gui/test_fatal_slots.py": "slow",
     "tests/checks/test_checks.py": "slow",
+    # Children started from folders that hold another `detail`: a fresh interpreter each.
+    "tests/core/test_child_python_children.py": "slow",
+    # The real setup probe, started from such a folder. It goes through
+    # `checks._run_in_subprocess`, so the signature scan sees no heavy symbol here.
+    "tests/api/test_checks_start_folder.py": "slow",
     # Real runs of the lock script contending for one lock, one of them killed mid-hold, ~4s:
     # a fresh interpreter each.
     "tests/scripts/test_with_suite_lock.py": "slow",
