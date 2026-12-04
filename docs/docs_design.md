@@ -601,8 +601,12 @@ style — its default; API reference from docstrings), built-in `search`, Materi
 (env-gated by `DETAIL_DOCS_OFFLINE`, so search works over `file://` in the local build the app and
 `detail docs` open — `detail/docs_access.py`), and `gen-files` (runs the `scripts/gen_docs_*.py`
 generators, §7). A hook, `scripts/docs_surface_hook.py`, drops prose for a capability this build
-hides (§25). (`mike` for versioned deploys is planned — §10 — and lives in the `[docs]` extra but is
-not yet wired into `mkdocs.yml`.)
+hides (§25). A second hook, `scripts/docs_analytics_hook.py`, counts page views with GoatCounter
+(`extra.goatcounter`; no cookies, so no consent banner) and says so in the footer (`copyright`), on
+the published site only: both load when `DETAIL_DOCS_ANALYTICS=true`, which only the `docs.yml`
+build sets, and never in the offline build, so the app's own help is never counted. (`mike` for
+versioned deploys is planned — §10 — and lives in the `[docs]` extra but is not yet wired into
+`mkdocs.yml`.)
 
 Markdown extensions: `admonition` + `pymdownx.details` (§5 admonitions), `attr_list` (the per-field
 `{#field}` anchors on module pages), `pymdownx.superfences` + `pymdownx.tabbed` (the GUI/CLI/API
