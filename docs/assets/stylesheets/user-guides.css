@@ -147,3 +147,18 @@
   font-weight: 700;
   color: var(--md-accent-fg-color);
 }
+
+/* The Install page's three computer cards sit in one row on a wide screen. */
+.md-typeset .grid.cards.choices {
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+}
+
+/* A choice card is one link: its title's link is stretched over the whole card. */
+.md-typeset .grid.cards.choices > ul > li {
+  position: relative;
+}
+.md-typeset .grid.cards.choices > ul > li > p:first-child a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}

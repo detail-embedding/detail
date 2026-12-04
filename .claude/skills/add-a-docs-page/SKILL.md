@@ -27,7 +27,7 @@ the section's name.
   *Next* line only where it differs from the footer's. Search `docs/how-to/` first: if a page covers the task, extend it.
   Add the page to its stage's card on `docs/how-to/index.md`, to its stage's page
   (`docs/how-to/<stage>/index.md`), to the nav under its stage in **Using Detail**, and to the
-  **Find a task** table on `docs/user-guides/index.md`. `tests/test_docs_how_to.py` checks the
+  **Find a task** table on `docs/how-to/index.md`. `tests/test_docs_how_to.py` checks the
   shape and both links.
 - **A *Your first experiment* chapter does not hold steps.** It is a short ordered path: each item links a how-to
   page and carries the example's values. A new task the example uses is a page plus one line in

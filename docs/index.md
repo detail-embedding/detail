@@ -44,7 +44,7 @@ behavior analysis.
 
 </div>
 
-[Install Detail](user-guides/index.md#choose-your-install-page){ .md-button }
+[Install Detail](user-guides/index.md){ .md-button }
 
 !!! info ""
     Detail supports Windows, macOS and Linux, but key detection functionality requires an
