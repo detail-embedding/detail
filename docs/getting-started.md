@@ -34,7 +34,8 @@ with `detail model export`, and add it to the Mac with `detail model restore`.
 
 - A Mac with Apple silicon (M1 or newer). Tested on macOS 26 with an M-series chip; Intel Macs
   are not tested.
-- About 2 GB of free disk space for Detail, plus room for the model weights you download.
+- About 4 GB of free disk space: 2 GB for Detail, and 2 GB for the copy of each download that
+  uv keeps so a reinstall is quick. Add room for the model weights you download.
 - A free [Hugging Face account](https://huggingface.co/join), for the DINOv3 weights.
 - **Administrator rights, only for step 2, and only if your Mac does not have Apple's command
   line developer tools yet.** No other step needs them: uv, Python and Detail all install into
@@ -95,7 +96,8 @@ with `detail model export`, and add it to the Mac with `detail model restore`.
 
     The prompt now starts with `(detail)`.
 
-9. Install Detail and everything it needs. It takes about 2 GB and can take several minutes:
+9. Install Detail and everything it needs. It downloads about 2 GB and can take several
+   minutes:
 
     ```
     uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
