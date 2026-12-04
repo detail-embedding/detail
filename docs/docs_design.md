@@ -618,7 +618,8 @@ toggle in the header overrides it (`theme.palette` in `mkdocs.yml`). A colour ha
 `docs/assets/stylesheets/user-guides.css` has a dark-theme version beside it.
 
 **Navigation.** The top-level sections (§4) are tabs along the header (`navigation.tabs`), so the
-side menu shows only the current section. `navigation.indexes` lets a section or a group open
+side menu shows only the current section. Showing every section at once ran the menu past the
+footer on a short page, where it was cut off. `navigation.indexes` lets a section or a group open
 on its own page: Using Detail opens on `how-to/index.md`, its card index (Material's `grid
 cards`, through `md_in_html` and `attr_list`), and each stage's group on `how-to/<stage>/index.md`.
 Material attaches a page to a group only when the page is the group's first child and is named
