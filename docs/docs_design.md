@@ -203,7 +203,7 @@ exactly these, so a new or renamed tab is defined here before it ships.
 
 | Section | What goes in it | The test for a page | What does not |
 | --- | --- | --- | --- |
-| Home | the landing page: what Detail does and for whom, the app's real pictures, buttons to Install, Using Detail, Cite and Report a problem, and the pipeline as one diagram | is it the one page that routes a new reader, and does it decide "does this fit me?" in one screen? | steps, badges, news |
+| Home | the landing page, in this order: the five pipeline steps as small picture cards (no heading), a larger welcome line, a tick-list of who Detail is for, one **Install Detail** button, the platform caveat in a small box, and the development note last | is it the one page that routes a new reader, and does it decide "does this fit me?" in one screen? | steps, badges, news, rows of buttons, a list of links the header tabs already give |
 | Installation | the install chooser, then one install page per computer: Windows, macOS, Linux | does it get a reader from a new computer to a running Detail? | anything after the first launch |
 | Using Detail | opens on its index (`docs/how-to/index.md`), then two kinds of page: **Your first experiment** (Configure Detail and the chapters) and the **task pages**, one group per stage | see the two kinds below | a screen's full description; CLI commands; the deep *why* |
 | Core concepts | why it works this way: the pipeline, the vocabulary, the methods; with the generated catalogs (Input images, Embedding models, Measures) and the Glossary | is it readable away from the tool, with no steps? | steps and button names |
@@ -218,7 +218,7 @@ has its own test:
 | Task page (`docs/how-to/<stage>/<task>.md`) | one task in the app; each stage has a group in the side menu that opens on its own page (`docs/how-to/<stage>/index.md`) listing its tasks in order | does its title name one task a user does, finished in 3 to 7 steps? then it is a page here, and the steps live here only | a walk through the example |
 
 Known issues sits in Reference, not in a tab of its own: a reader reaches it when something
-goes wrong, from the Home page's link or from search, not by browsing.
+goes wrong, from search or the Reference menu, not by browsing.
 
 **One home per task.** These four rules keep a task from being written twice:
 
@@ -607,6 +607,10 @@ Markdown extensions: `admonition` + `pymdownx.details` (§5 admonitions), `attr_
 `{#field}` anchors on module pages), `pymdownx.superfences` + `pymdownx.tabbed` (the GUI/CLI/API
 content tabs, §5), `toc` with `permalink` and a GitHub-compatible `slugify`, and `mkdocs-click`
 (CLI reference from `detail.cli:main`).
+
+**Colour scheme.** Light or dark follows the reader's computer (`prefers-color-scheme`), and a
+toggle in the header overrides it (`theme.palette` in `mkdocs.yml`). A colour hard-coded in
+`docs/assets/stylesheets/user-guides.css` has a dark-theme version beside it.
 
 **Navigation.** The top-level sections (§4) are tabs along the header (`navigation.tabs`), so the
 side menu shows only the current section. `navigation.indexes` lets a section or a group open

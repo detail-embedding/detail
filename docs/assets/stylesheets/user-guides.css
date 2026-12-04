@@ -92,3 +92,58 @@
 .md-typeset .guide-flow .where-settings { color: #555555; }
 .md-typeset .guide-flow .where-gpu { color: #8b1e3f; }
 .md-typeset .guide-flow .where-app { color: #00695c; }
+
+/* A heading screen readers and the page title still use, kept off the screen: the Home page
+   opens on its picture, not on its title. */
+.md-typeset .visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* The same place labels in the dark theme: the colours above are too dark to read on it. */
+[data-md-color-scheme="slate"] .md-typeset .guide-flow .where-web { color: #c3a6e8; }
+[data-md-color-scheme="slate"] .md-typeset .guide-flow .where-powershell { color: #8fb6f2; }
+[data-md-color-scheme="slate"] .md-typeset .guide-flow .where-terminal { color: #93cf95; }
+[data-md-color-scheme="slate"] .md-typeset .guide-flow .where-detail,
+[data-md-color-scheme="slate"] .md-typeset .guide-flow .where-app { color: #7fd1c4; }
+[data-md-color-scheme="slate"] .md-typeset .guide-flow .where-settings { color: #bdbdbd; }
+[data-md-color-scheme="slate"] .md-typeset .guide-flow .where-gpu { color: #ef9ab5; }
+
+/* The Home page's five steps sit in one row on a wide screen, two or three on a narrow one. */
+.md-typeset .grid.cards.steps {
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+}
+.md-typeset .grid.cards.steps img {
+  display: block;
+  width: 100%;
+  border-radius: 0.2rem;
+}
+
+/* The Home page's welcome line, larger than body text. */
+.md-typeset p.lead {
+  font-size: 1.25em;
+  line-height: 1.5;
+}
+
+/* "Detail is the tool for you if you:" as a checklist: a tick, not a bullet. */
+.md-typeset .fit ul {
+  list-style: none;
+  margin-left: 0;
+  padding-left: 0;
+}
+.md-typeset .fit ul li {
+  margin-left: 0;
+  padding-left: 1.6em;
+  position: relative;
+}
+.md-typeset .fit ul li::before {
+  content: "\2713";
+  position: absolute;
+  left: 0.2em;
+  font-weight: 700;
+  color: var(--md-accent-fg-color);
+}

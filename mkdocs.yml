@@ -36,6 +36,23 @@ validation:
 
 theme:
   name: material
+  # Light or dark follows the reader's computer; the header's toggle overrides it
+  # (docs/docs_design.md §8).
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Follow the computer's setting
   features:
     # The top-level sections are tabs along the header; a section can open on its own
     # index page (How to) (docs/docs_design.md §8).
@@ -103,7 +120,7 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Installation:
-      - Choose your install page: user-guides/index.md
+      - Install: user-guides/index.md
       - Windows: user-guides/install-windows.md
       - macOS: getting-started.md
       - Linux: user-guides/install-linux.md
