@@ -49,6 +49,13 @@ behavior analysis.
     Detail supports Windows, macOS and Linux, but key detection functionality requires an
     NVIDIA GPU.
 
+**Having issues installing or using Detail, or have a feature request?** Submit a
+[GitHub issue](https://github.com/detail-embedding/detail/issues).
+
+**Loving Detail or using it in your work?** Give us a
+[star on GitHub](https://github.com/detail-embedding/detail) and
+[cite us](https://github.com/detail-embedding/detail#citing-detail).
+
+**News:** [Preprint](https://doi.org/10.64898/2026.11.24.769032) is live!
+
 !!! note "Under active development"
-    Please report bugs and issues on the
-    [issues page](https://github.com/detail-embedding/detail/issues).
