@@ -16,7 +16,10 @@ jobs:
       # mkdocs-click imports detail.cli, which pulls in cv2 (opencv-python needs libGL).
       - run: sudo apt-get update && sudo apt-get install -y libgl1 libegl1
       - run: pip install -e ".[docs]"
+      # The published site's build is the only one that counts page views (scripts/docs_analytics_hook.py).
       - run: mkdocs build --strict
+        env:
+          DETAIL_DOCS_ANALYTICS: "true"
       # The built site is handed to the deploy job; only a push to main publishes it.
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3

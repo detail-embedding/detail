@@ -1,6 +1,6 @@
 ﻿# Detail concepts
 
-The shared vocabulary and mental model behind the tool, referenced by the [CLI guide](cli.md) and the [GUI guide](gui.md). Read this once; the guides assume these terms.
+The shared vocabulary and mental model behind the tool, referenced by [Using the CLI](cli.md) and [App screens](gui.md). Read this once; those pages assume these terms.
 
 !!! note
 
@@ -607,5 +607,5 @@ classifier** over embeddings. Behavior clustering is built; a supervised classif
 
 ## Next
 
-- Driving Detail from the terminal or a script: [CLI guide](cli.md)
-- Driving it from the desktop app: [GUI guide](gui.md)
+- Driving Detail from the terminal or a script: [Using the CLI](cli.md)
+- Driving it from the desktop app: [App screens](gui.md)

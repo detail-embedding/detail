@@ -36,7 +36,28 @@ validation:
 
 theme:
   name: material
+  # Light or dark follows the reader's computer; the header's toggle overrides it
+  # (docs/docs_design.md §8).
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Follow the computer's setting
   features:
+    # The top-level sections are tabs along the header; a section can open on its own
+    # index page (How to) (docs/docs_design.md §8).
+    - navigation.tabs
+    - navigation.indexes
     - navigation.sections
     - navigation.top
     - navigation.footer
@@ -51,6 +72,20 @@ extra_css:
 # deleted — so switching the capability back on republishes it (scripts/docs_surface_hook.py).
 hooks:
   - scripts/docs_surface_hook.py
+  # The page counter below exists only on the published site; every other build drops it
+  # (scripts/docs_analytics_hook.py, docs/docs_design.md §8).
+  - scripts/docs_analytics_hook.py
+
+# GoatCounter counts page views without cookies, so there is no consent banner. The hook above
+# adds its script, and drops this and the footer note unless DETAIL_DOCS_ANALYTICS=true, which
+# only .github/workflows/docs.yml sets.
+extra:
+  goatcounter: https://detail.goatcounter.com/count
+
+# The footer note that tells a visitor the site counts page views.
+copyright: >-
+  This site counts page views with <a href="https://www.goatcounter.com/">GoatCounter</a>,
+  which sets no cookies.
 
 plugins:
   - search
@@ -98,56 +133,66 @@ markdown_extensions:
 
 nav:
   - Home: index.md
-  - Install on macOS or from source: getting-started.md
-  - User guides:
-      - Overview: user-guides/index.md
-      - Install on Windows: user-guides/install-windows.md
-      - Install on Linux: user-guides/install-linux.md
-      - Configure Detail: user-guides/configure.md
-      - 1. Create an experiment: user-guides/single-animal/create-an-experiment.md
-      - 2. Set up each recording: user-guides/single-animal/set-up-recordings.md
-      - 3. Detect and track: user-guides/single-animal/detect-and-track.md
-      - 4. Keypoints: user-guides/single-animal/keypoints.md
-      - 5. Embedding: user-guides/single-animal/embedding.md
-      - 6. Location export: user-guides/single-animal/location-export.md
-      - 7. Behavior scan: user-guides/single-animal/behavior-scan.md
-      - 8. Clustering: user-guides/single-animal/clustering.md
-  - Manual:
-      - GUI: gui.md
-      - CLI: cli.md
-      - Tools: tools.md
-  - Concepts:
+  - Installation:
+      - Install: user-guides/index.md
+      - Windows: user-guides/install-windows.md
+      - macOS: getting-started.md
+      - Linux: user-guides/install-linux.md
+  - Using Detail:
+      - how-to/index.md
+      - Your first experiment:
+          - Before you start: user-guides/before-you-start.md
+          - Configure Detail: user-guides/configure.md
+          - 1. Create an experiment: user-guides/single-animal/create-an-experiment.md
+          - 2. Set up each recording: user-guides/single-animal/set-up-recordings.md
+          - 3. Detect and track: user-guides/single-animal/detect-and-track.md
+          - 4. Keypoints: user-guides/single-animal/keypoints.md
+          - 5. Embedding: user-guides/single-animal/embedding.md
+          - 6. Location export: user-guides/single-animal/location-export.md
+          - 7. Behavior scan: user-guides/single-animal/behavior-scan.md
+          - 8. Clustering: user-guides/single-animal/clustering.md
+      - Set up a recording:
+          - how-to/set-up-a-recording/index.md
+          - Draw the field of view: how-to/set-up-a-recording/field-of-view.md
+          - Calibrate distance: how-to/set-up-a-recording/calibrate-distance.md
+          - Mark regions and points: how-to/set-up-a-recording/regions-and-points.md
+          - Copy a setup to other recordings: how-to/set-up-a-recording/copy-setup.md
+          - Add a stream: how-to/set-up-a-recording/add-a-stream.md
+  - Core concepts:
       - Overview: concepts.md
       - Input images: input-images.md
       - Embedding models: embedding-models.md
       - Measures: measures.md
       - Glossary: glossary.md
-  - Modules:  # generated per config model by scripts/gen_docs_modules.py
-      - Detection: modules/detection.md
-      - Tracking: modules/tracking.md
-      - Embedding: modules/embedding.md
-      - Keypoint detect: modules/keypoint_detect.md
-      - Keypoint track: modules/keypoint_track.md
-      - Keypoint track, temporal decode: modules/temporal_decode.md
-      - Keypoint track, despike and smooth: modules/despike_smooth.md
-      - Keypoint dataset: modules/keypoint_dataset.md
-      - Behavior scan: modules/query.md
-      - Location export: modules/location_export.md
-      - Comparison: modules/comparison.md
-      - Behavior clustering: modules/temporal_clustering.md
-      - Labeling: modules/labeling.md
-      - Quick segment: modules/quick_segment.md
-      - Query method - soft k-NN: modules/soft_knn.md
-      - Temporal cluster method - DTW+FINCH: modules/dtw_finch.md
-      - Temporal cluster method - codebook: modules/codebook_viterbi.md
-      - Trainer - YOLO: modules/ultralytics_yolo.md
-      - Stream importer - CSV: modules/timeseries_csv.md
-      - Stream importer - MED-PC: modules/medpc.md
-      - Stream importer - BORIS: modules/boris.md
   - Reference:
-      - Python API: reference/api.md
-      - CLI commands: reference/cli.md
+      - App screens: gui.md
+      - Using the CLI: cli.md
+      - Tools: tools.md
+      - Module settings:  # generated per config model by scripts/gen_docs_modules.py
+          - Detection: modules/detection.md
+          - Tracking: modules/tracking.md
+          - Embedding: modules/embedding.md
+          - Keypoint detect: modules/keypoint_detect.md
+          - Keypoint track: modules/keypoint_track.md
+          - Keypoint track, temporal decode: modules/temporal_decode.md
+          - Keypoint track, despike and smooth: modules/despike_smooth.md
+          - Keypoint dataset: modules/keypoint_dataset.md
+          - Behavior scan: modules/query.md
+          - Location export: modules/location_export.md
+          - Comparison: modules/comparison.md
+          - Behavior clustering: modules/temporal_clustering.md
+          - Labeling: modules/labeling.md
+          - Quick segment: modules/quick_segment.md
+          - Query method - soft k-NN: modules/soft_knn.md
+          - Temporal cluster method - DTW+FINCH: modules/dtw_finch.md
+          - Temporal cluster method - codebook: modules/codebook_viterbi.md
+          - Trainer - YOLO: modules/ultralytics_yolo.md
+          - Stream importer - CSV: modules/timeseries_csv.md
+          - Stream importer - MED-PC: modules/medpc.md
+          - Stream importer - BORIS: modules/boris.md
       - Parameters: reference/parameters.md
+      - CLI commands: reference/cli.md
+      - Python API: reference/api.md
       - Manifest: reference/manifest.md
       - GUI requirements: reference/gui-requirements.md
-  - Known issues: known-issues.md
+      - Known issues: known-issues.md

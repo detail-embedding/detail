@@ -376,6 +376,8 @@ GUARD_FILES = frozenset(
         "tests/test_docs_voice.py",
         "tests/test_product_name.py",
         "tests/test_user_guide_legends.py",
+        "tests/test_docs_how_to.py",
+        "tests/test_docs_install_linux.py",
         "tests/test_docs_generated_pages.py",
         "tests/test_docs_map.py",
         "tests/test_docs_modules_nav.py",

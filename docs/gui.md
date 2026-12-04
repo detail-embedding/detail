@@ -1,10 +1,10 @@
-﻿# GUI guide
+﻿# App screens
 
 The desktop app does everything the [CLI](cli.md) does, plus tools that need a mouse: draw a field of view, test detection prompts, preview the embedding input image, browse results. New here? Read [Concepts](concepts.md) first.
 
 !!! note
 
-    Under active development. This guide covers the screens that exist today; planned flows are marked *planned*.
+    Under active development. This page covers the screens that exist today; planned flows are marked *planned*.
 
 ## Install & launch
 
@@ -81,7 +81,7 @@ a git clone shows the version number alone.
 
 **Check for updates** in that panel compares your copy with the latest `main` on GitHub and says how
 many changes you are behind. It is the only part that uses the network, and only when you click it.
-To update, follow *Update Detail* on your install page ([Windows](user-guides/install-windows.md#update-detail), [Linux](user-guides/install-linux.md#update-detail)), or `git pull` and reinstall as in [Install on macOS or from source](getting-started.md#launch-it-again-later). The same
+To update, follow *Update Detail* on your install page ([Windows](user-guides/install-windows.md#update-detail), [Linux](user-guides/install-linux.md#update-detail), [macOS](getting-started.md#update-detail)). The same
 facts are on the command line as [`detail version`](cli.md#version).
 
 ### Active processes {#active-processes}
@@ -546,7 +546,7 @@ at least one frame, which is what a run needs. The tool row offers **Point**; re
 marks are reserved in the file format and greyed until something reads them.
 
 Clicking marks is GUI-only. The CLI samples and lists frames and imports a set prepared as a
-file; see the CLI guide's keypoints section.
+file; see [Using the CLI](cli.md).
 
 **Keypoint detect** sits in the module list between Tracking and Embedding. Its form asks for
 the **detection run** (one option per set of detection settings across the selected recordings),
@@ -862,7 +862,7 @@ A behavior with no cutoff is **absent** from the run's behavior output rather th
 
 The same cutoffs can be set from the CLI: `analysis query-calibrate --run <an_NN> --curve q01` prints the curve as numbers and `--cutoff q01=0.82` commits one.
 
-The CLI `analysis query` runs the same search: the command and the run records keep the `query` name. See [Behavior scan](modules/query.md) and the [CLI guide](cli.md#analysis).
+The CLI `analysis query` runs the same search: the command and the run records keep the `query` name. See [Behavior scan](modules/query.md) and the [Using the CLI](cli.md#analysis).
 
 ### Behavior clustering
 
@@ -875,7 +875,7 @@ Opening the run gives the [interpretation workspace](#interpretation-workspace) 
 - **A capped fit says so, and still labels everything.** Comparing every pair of bouts costs time growing with the *square* of their number, so **Max bouts** samples down the bouts the comparison sees. Every remaining bout is then matched to the nearest cluster, so the output has one instance per bout however low you set it: the cap bounds what the vocabulary is *learned from*, not what it labels. A line at the top of INTERPRET says which happened, since a capped fit is identical to a full one everywhere else on the screen. What you give up is that an assigned bout had no say in what the clusters are, which is why the tree and the member strip show the clustered ones only.
 - **Coverage is partial on purpose.** Bouts don't tile a recording, stretches shorter than the minimum bout length are dropped, and gaps in tracking are not bouts. The CLI's coverage lines give the numbers: how much of the video was analysed, and how much of that is in a bout. Less than all of it is the honest answer, not a fault.
 
-The same choices can be made from the CLI: `analysis temporal-interpret --run <an_NN> --tree`. See the [CLI guide](cli.md#analysis).
+The same choices can be made from the CLI: `analysis temporal-interpret --run <an_NN> --tree`. See the [Using the CLI](cli.md#analysis).
 
 
 ### The interpretation workspace {#interpretation-workspace}
@@ -980,12 +980,12 @@ double-clicking another row switches straight to it. **Behavior scan** runs work
 snapshot there is the calibration as it was, so the cutoffs are frozen and the row says how many
 behaviors were calibrated and to what.
 
-**Finish**, at the bottom of INTERPRET, says you are done; it does not lock the run. It is greyed until a behavior is labelled, and the line beside it says so and how to label one. While a run is finished, labelling and the audit review are greyed, and hovering one says to reopen. Labels, removals and finished reviews (here and on AUDIT) are saved in the background, one at a time and in order. Leaving the page while they are still saving loses nothing: they finish behind you, and a page you open on the same run meanwhile reads it again once they have landed. The keypoint marks clicked in **Mark frames…** save the same way, so closing that window while they save loses nothing either. Quitting the app is the one exit that would lose them, so it asks first (*Changes still being saved*): **Wait, then quit** closes the window by itself once they are saved, **Quit now** quits without them, **Cancel** stays. Pressing **Finish** while labels are still saving waits for them to be saved and then finishes; from the press until the run is finished nothing can be labelled, on the page, in a cluster window, by a number key or by **Undo**, and hovering says why. **Rebuild clips** still works, because it changes what the page can show, not what the run says. **Reopen**, beside Finish, brings them back; the copy Finish pinned stays as it was. The same choices can be made from the CLI: `analysis temporal-interpret --run <an_NN> --tree` prints the clusters, coarsest first, with their time and labels, `--name-node <node_id>=<label>` labels one, and `--rebuild-cache` rebuilds the clips from the fit. *Not built yet:* applying a fitted vocabulary to a new recording, and maps in arena rather than camera coordinates. See the [CLI guide](cli.md#analysis).
+**Finish**, at the bottom of INTERPRET, says you are done; it does not lock the run. It is greyed until a behavior is labelled, and the line beside it says so and how to label one. While a run is finished, labelling and the audit review are greyed, and hovering one says to reopen. Labels, removals and finished reviews (here and on AUDIT) are saved in the background, one at a time and in order. Leaving the page while they are still saving loses nothing: they finish behind you, and a page you open on the same run meanwhile reads it again once they have landed. The keypoint marks clicked in **Mark frames…** save the same way, so closing that window while they save loses nothing either. Quitting the app is the one exit that would lose them, so it asks first (*Changes still being saved*): **Wait, then quit** closes the window by itself once they are saved, **Quit now** quits without them, **Cancel** stays. Pressing **Finish** while labels are still saving waits for them to be saved and then finishes; from the press until the run is finished nothing can be labelled, on the page, in a cluster window, by a number key or by **Undo**, and hovering says why. **Rebuild clips** still works, because it changes what the page can show, not what the run says. **Reopen**, beside Finish, brings them back; the copy Finish pinned stays as it was. The same choices can be made from the CLI: `analysis temporal-interpret --run <an_NN> --tree` prints the clusters, coarsest first, with their time and labels, `--name-node <node_id>=<label>` labels one, and `--rebuild-cache` rebuilds the clips from the fit. *Not built yet:* applying a fitted vocabulary to a new recording, and maps in arena rather than camera coordinates. See the [Using the CLI](cli.md#analysis).
 
 
 ### Measures
 
-They appear on any analysis run that produced a behavior result: as the **Measures** view of a clustering or behavior-scan run, and on the run's page under its view cards for any other kind (not while you are reading a snapshot: they describe the live run). One row per recording, subject, behavior and measure: how many bouts, how much total time, a rate against the time the subject was actually observed, mean bout duration. Each row carries the unit its value is in, because the column mixes counts, durations, ratios and rates. The table fills its view, and the spare width is shared out across every column. Write the same table to CSV with `measures export` (see the [CLI guide](cli.md#measures)).
+They appear on any analysis run that produced a behavior result: as the **Measures** view of a clustering or behavior-scan run, and on the run's page under its view cards for any other kind (not while you are reading a snapshot: they describe the live run). One row per recording, subject, behavior and measure: how many bouts, how much total time, a rate against the time the subject was actually observed, mean bout duration. Each row carries the unit its value is in, because the column mixes counts, durations, ratios and rates. The table fills its view, and the spare width is shared out across every column. Write the same table to CSV with `measures export` (see the [Using the CLI](cli.md#measures)).
 
 ## Comparisons {#comparisons}
 
@@ -1163,7 +1163,7 @@ narrowed export, and `export.yaml` lists it under `whole`.
   the points. Every file in one export reads the same choices, so they agree point for point.
 
 The same catalogue is on the command line as `detail export`, see the
-[CLI guide](cli.md#getting-your-data-out) for the column meanings.
+[Using the CLI](cli.md#getting-your-data-out) for the column meanings.
 
 ## Moving experiments in/out
 
@@ -1208,4 +1208,4 @@ An experiment exported without its source video still works for analysis; only t
 ## CLI vs GUI
 
 - **GUI-only:** drawing the field of view, testing prompts, previewing the renderer, the embedding result view, stream sync/preview, Quick-segment playback.
-- **CLI-friendlier:** headless or batch processing, scripting, and multi-GPU runs on a server. See the [CLI guide](cli.md).
+- **CLI-friendlier:** headless or batch processing, scripting, and multi-GPU runs on a server. See the [Using the CLI](cli.md).
