@@ -17,7 +17,8 @@ Detail runs everything on your computer's NVIDIA GPU.
 - **Administrator rights (`sudo`) for steps 1 and 2 only.** Step 1 installs the NVIDIA driver
   and restarts the computer. Step 2 installs Git and the display libraries. Steps 3 to 7
   install into your own home folder and need no administrator rights.
-- **About 30 minutes**, most of it waiting for downloads.
+- **About 30 minutes.** Less if the NVIDIA driver is already installed and your internet
+  connection is fast.
 
 ??? info "If you can't use `sudo` on this computer"
     On a shared or managed computer, your account may not be allowed to use `sudo`. To check,
@@ -195,8 +196,9 @@ It prints a version number.
 
 ??? warning "If this doesn't work"
     - **`wget` is not found:** run `curl -LsSf https://astral.sh/uv/install.sh | sh` instead.
-    - **`uv` is not found after you open the terminal again:** log out of the computer, log
-      in again, and open a terminal.
+    - **`uv` is not found after you open the terminal again:** your terminal runs a
+      different shell, `sh`. Run `bash`, then run `uv --version` again. Run `bash` first in
+      every new terminal you open for Detail.
 
 ## 4. Install Python 3.12
 
@@ -307,8 +309,8 @@ A list of Detail commands prints.
 
 ??? warning "If this doesn't work"
     - **`source: not found`:** your terminal runs a different shell, `sh`. Run `bash`, then
-      run the `source` command again. Do the same in every new terminal before you switch
-      the environment on.
+      run the `source` command again. Run `bash` first in every new terminal you open for
+      Detail.
     - **`detail` is not found:** the environment is not on. Run `source .venv/bin/activate`
       from inside the `detail` folder.
     - **The install stops with an error:** run the same install command again. A dropped
@@ -334,15 +336,19 @@ Leave it open and go on to [Configure Detail](configure.md).
     terminal for any other commands.
 
 ??? warning "If this doesn't work"
-    No window opens, and the terminal prints `Could not load the Qt platform plugin "xcb"`.
-    Read the lines above that one:
+    **No window opens, and the terminal prints `Could not load the Qt platform plugin
+    "xcb"`.** Check whether the terminal has a screen to open a window on:
 
-    - **`could not connect to display`:** the terminal has no screen to open a window on,
-      which happens when you are connected to the computer from another one, over SSH. Open
-      the terminal on the computer's own desktop.
-    - **`xcb-cursor0 or libxcb-cursor0 is needed`,** with no `could not connect to display`
-      line: the display libraries from step 2 are missing. Run step 2's `sudo apt install`
-      command, or see [If you can't use `sudo` on this computer](#you-will-need).
+    ```
+    echo $DISPLAY
+    ```
+
+    - **It prints an empty line:** there is no screen. This happens when you are connected
+      to the computer from another one, over SSH. Open the terminal on the computer's own
+      desktop.
+    - **It prints something, such as `:0`:** the display libraries from step 2 are missing.
+      Run step 2's `sudo apt install` command, or see [If you can't use `sudo` on this
+      computer](#you-will-need).
 
 ## Launch it again later
 
