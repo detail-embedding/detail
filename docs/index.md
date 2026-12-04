@@ -11,9 +11,8 @@ segmentation, tracking, and image-embedding models.
 
 - **[User guides](user-guides/index.md)**: step by step in the desktop app, from installing
   Detail to analyzed behavior, with every screen explained. New here? Start with these.
-- **[Getting started](getting-started.md)**: the short install for someone at ease in a
-  terminal: model access, then launch the GUI or CLI. Already installed?
-  [Launch it again later](getting-started.md#launch-it-again-later).
+- **[Install on macOS or from source](getting-started.md)**: the short install for a Mac, or for a developer at ease in a
+  terminal. On Windows or Linux, use the install page in the user guides instead.
 - **[Concepts](concepts.md)**: how the tool is organized (experiment → recording → detection →
   tracking → embedding → analysis) and the vocabulary.
 - **Manual: [GUI](gui.md)** · **[CLI](cli.md)**: what every screen and every command does.

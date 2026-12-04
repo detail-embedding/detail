@@ -41,8 +41,6 @@ theme:
     - navigation.top
     - navigation.footer
     - content.code.copy
-    # Picking an OS tab once syncs every OS tab on the page (getting-started.md).
-    - content.tabs.link
     - toc.follow
 
 # The user guides' step flowcharts (docs/user-guides/).
@@ -114,7 +112,7 @@ markdown_extensions:
 
 nav:
   - Home: index.md
-  - Getting started: getting-started.md
+  - Install on macOS or from source: getting-started.md
   - User guides:
       - Overview: user-guides/index.md
       - Install on Windows: user-guides/install-windows.md

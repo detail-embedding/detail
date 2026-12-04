@@ -201,7 +201,7 @@ not exactly these, so a new or renamed section is defined here before it ships.
 | Section | What goes in it | The test for a page | What does not |
 | --- | --- | --- | --- |
 | Home | the landing page: what DETAIL is and where to start | is it the one page that routes a new reader? | content of its own |
-| Getting started | the shortest install and first launch, for someone at ease in a terminal | could a developer be running from this page alone, in minutes? | an explanation of every step (that is the install user guide) |
+| Install on macOS or from source | the shortest install and first launch, for a Mac or for someone at ease in a terminal | could a developer be running from this page alone, in minutes? | Windows or Linux steps for a user (those are the install user guides, which a Windows or Linux reader is sent to) |
 | User guides | every task a user does in the app, as a titled step in a chapter; the chapters run in order from install to results | is it something a user *does*? then it is a step here, and only here | CLI commands; standalone task pages; the deep *why* |
 | Manual | what each screen and each command group is and does, laid out the way the tool is; all CLI usage | is it organised by screen or by command, not by goal? would a reader search it rather than read it through? | a step-by-step path to a goal |
 | Concepts | why it works this way: the pipeline, the vocabulary, the methods; with the generated catalogs (Input images, Embedding models, Measures) and the Glossary | is it readable away from the tool, with no steps? | steps and button names |
@@ -241,7 +241,7 @@ A planned destination is added the moment its trigger fires — never as an empt
 
 **Diátaxis mapping.** User guides = tutorial; Manual = reference a person wrote, organised by
 surface; Concepts = explanation; Modules and Reference = generated reference.
-Getting started is a short tutorial for one reader. A section holds one kind of page: the
+Install on macOS or from source is a short tutorial for one reader. A section holds one kind of page: the
 earlier "Guides" section blended a walkthrough with task lookup, and that blend is what let the
 same task be written in three places. The **Glossary** is reference-type but sits under
 Concepts, where a user meets the vocabulary while learning; it is user-facing (term →

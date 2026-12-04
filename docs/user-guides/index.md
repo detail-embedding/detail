@@ -106,6 +106,7 @@ follow only that install page. Each page ends by telling you which page to read 
 |---------------|--------------|
 | Windows 10 or 11, with an NVIDIA GPU | [Install on Windows](install-windows.md) |
 | Linux, with an NVIDIA GPU | [Install on Linux](install-linux.md) |
+| A Mac, with no NVIDIA GPU (see the note at the top) | [Install on macOS or from source](../getting-started.md) |
 
 ??? info "How to tell whether your computer has an NVIDIA GPU"
     - **Windows:** press ++ctrl+shift+esc++ to open Task Manager. Click **More details** if you

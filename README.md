@@ -9,7 +9,7 @@
 [![Preprint](https://img.shields.io/badge/bioRxiv-preprint-b31b1b)](PREPRINT_URL)
 -->
 
-**[Install](https://detail-embedding.github.io/detail/getting-started.html) · [Documentation](https://detail-embedding.github.io/detail/) · [User guides](https://detail-embedding.github.io/detail/user-guides/index.html)**
+**[Install](https://detail-embedding.github.io/detail/user-guides/index.html#choose-your-install-page) · [Documentation](https://detail-embedding.github.io/detail/) · [User guides](https://detail-embedding.github.io/detail/user-guides/index.html)**
 
 > **Under active development.** Please report bugs and issues on the
 > [issues page](https://github.com/detail-embedding/detail/issues).
@@ -57,10 +57,12 @@ current:
 
 - [Install on Windows](https://detail-embedding.github.io/detail/user-guides/install-windows.html): every step, with screenshots
 - [Install on Linux](https://detail-embedding.github.io/detail/user-guides/install-linux.html): every step, with screenshots
-- [Getting started](https://detail-embedding.github.io/detail/getting-started.html): the short install for someone at ease in a terminal, on any system, with GPU, SAM 3 and Hugging Face setup
+- [Install on macOS or from source](https://detail-embedding.github.io/detail/getting-started.html): the short install for a Mac, or for a developer at ease in a terminal
 
-Already installed? See
-[Launch it again later](https://detail-embedding.github.io/detail/getting-started.html#launch-it-again-later).
+Already installed? See *Launch it again later* on your install page:
+[Windows](https://detail-embedding.github.io/detail/user-guides/install-windows.html#launch-it-again-later) ·
+[Linux](https://detail-embedding.github.io/detail/user-guides/install-linux.html#launch-it-again-later) ·
+[macOS](https://detail-embedding.github.io/detail/getting-started.html#launch-it-again-later).
 
 ## Learn
 

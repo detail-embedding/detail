@@ -12,7 +12,7 @@ The desktop app does everything the [CLI](cli.md) does, plus tools that need a m
 uv pip install -e ".[gui]"      # GUI deps (PyQt6, pyqtgraph); add a backend, e.g. ".[gui,yolo]"
 ```
 
-Launch with `detail-gui` (equivalently `python -m detail.gui`). There is no `detail gui` subcommand. On a machine that already has the tool installed, see [Launch it again later](getting-started.md#launch-it-again-later).
+Launch with `detail-gui` (equivalently `python -m detail.gui`). There is no `detail gui` subcommand. On a machine that already has the tool installed, see *Launch it again later* on your install page ([Windows](user-guides/install-windows.md#launch-it-again-later), [Linux](user-guides/install-linux.md#launch-it-again-later), [macOS](getting-started.md#launch-it-again-later)).
 
 The app opens on **Experiments**, listing the experiments in your [managed workspace](concepts.md#where-experiments-live-the-managed-workspace) (`~/Documents/DetailExperiments` by default).
 
@@ -29,7 +29,7 @@ The CLI equivalent of step 1:
 detail hf-token hf_xxx
 ```
 
-See [Hugging Face access](getting-started.md#hugging-face-access).
+See [Set up Hugging Face access](user-guides/configure.md#2-set-up-hugging-face-access).
 
 ## The window
 
@@ -81,7 +81,7 @@ a git clone shows the version number alone.
 
 **Check for updates** in that panel compares your copy with the latest `main` on GitHub and says how
 many changes you are behind. It is the only part that uses the network, and only when you click it.
-To update, `git pull`, then reinstall as in [Getting started](getting-started.md). The same
+To update, follow *Update Detail* on your install page ([Windows](user-guides/install-windows.md#update-detail), [Linux](user-guides/install-linux.md#update-detail)), or `git pull` and reinstall as in [Install on macOS or from source](getting-started.md#launch-it-again-later). The same
 facts are on the command line as [`detail version`](cli.md#version).
 
 ### Active processes {#active-processes}
@@ -287,8 +287,10 @@ A step still to do carries a dismissable amber banner on its own screen, naming 
 **Previews are built once per video on each computer, so keep them.** Building takes a while, so a long experiment can take hours, and clip montages wait until their recordings are built. Clearing is safe, but you wait for that again. Updating Detail keeps the previews you have; an update that needs to rebuild them says so before it starts, with what is rebuilt and roughly how long.
 
 **GPU / CUDA** shows the detected accelerator. When CUDA is broken on an NVIDIA box, the *CUDA doctor* names the gap and gives a copyable fix command plus the driver and PyTorch links. It shows how it chose the build: the newest CUDA your driver supports, and the newest PyTorch build at or below it (CUDA 13.2 gives `cu132`). Under the command it reminds you to restart Detail once the install finishes. On a machine without an NVIDIA GPU the panel is greyed, not hidden.
+{: #gpu-cuda }
 
 **SAM 3 backend** gives the full copy-paste sequence to install SAM 3 into your environment, from opening a terminal to verifying: SAM 3 ships off PyPI, so it must be cloned and installed from source, and the detail package needs its `sam3` extra. Each OS gets one block, every command under a short `#` description; the block for the machine you're on uses the **real paths** the tool detects (your detail folder, your environment), the other OS's shows the relative forms and its own activation and Triton line. The block for your OS has an **Open Terminal** / **Open PowerShell** button (named for your platform's shell) next to **Copy** (it drops that terminal into your detail folder so you can paste the commands (greyed on Linux, where you open a terminal yourself). Run the sequence, then click **Check readiness** and the status flips without restarting the app. When the machine has no NVIDIA GPU, a note above the status says so) SAM 3 needs one to run, though the commands are still shown.
+{: #sam3-backend }
 
 ## Experiments
 
