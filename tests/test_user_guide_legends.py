@@ -7,9 +7,11 @@ marker early: the Scene geometry editor showed 27 markers over 24 descriptions, 
 from **Zoom in** on, and nothing about the page looked broken.
 
 ``scripts/gen_docs_screens.py`` records how many markers it drew on each image in
-``docs/assets/user-guides/callouts.json``. This checks every user-guide image listed there
-against the legend box that follows it on its page: one list item per marker, numbered
-1 to N in order.
+``docs/assets/user-guides/callouts.json``. This checks every image listed there against its
+legend, on the user guide or how-to page that shows it: one list item per marker, numbered
+1 to N in order. The legend is either the ``??? info "What …"`` box after the image, or, for an
+image inside such a box (a how-to page shows at most two pictures outside its boxes,
+``docs/docs_design.md`` §5), the numbered list that follows it in the same box.
 """
 
 import json
@@ -19,20 +21,56 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-GUIDES = ROOT / "docs" / "user-guides"
+# The pages that show numbered screens: the guide chapters and the how-to pages.
+PAGE_DIRS = (ROOT / "docs" / "user-guides", ROOT / "docs" / "how-to")
 CALLOUTS = ROOT / "docs" / "assets" / "user-guides" / "callouts.json"
 
 _IMAGE = re.compile(r"\]\((?:\.\./)+assets/user-guides/(?P<path>[^)]+\.png)\)")
 _LEGEND = re.compile(r'^\?\?\? info "What ')
 _ITEM = re.compile(r"^    (\d+)\. ")
+_BOX = re.compile(r'^(\s*)\?\?\? (\w+) "(?P<title>[^"]*)"')
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _numbers_in_box(lines: list[str], image_line: int, indent: int) -> list[int] | None:
+    """The numbered list after an image that sits inside a ``??? info "What …"`` box."""
+    opener = next(
+        (
+            lines[i]
+            for i in range(image_line - 1, -1, -1)
+            if lines[i].strip() and _indent(lines[i]) < indent
+        ),
+        "",
+    )
+    box = _BOX.match(opener)
+    if not box or not box.group("title").startswith("What "):
+        return None
+    item = re.compile(rf"^{' ' * indent}(\d+)\. ")
+    numbers = []
+    for body in lines[image_line + 1 :]:
+        if body.strip() and _indent(body) < indent:
+            break
+        if _IMAGE.search(body):
+            break
+        match = item.match(body)
+        if match:
+            numbers.append(int(match.group(1)))
+    return numbers or None
 
 
 def legend_numbers(lines: list[str], image_line: int) -> list[int] | None:
-    """The list numbers of the legend box after ``image_line``, or None if it has none.
+    """The list numbers of the legend for the image on ``image_line``, or None if it has none.
 
-    The box is the first ``??? info "What …"`` before the next image or heading; its items
-    are the four-space-indented numbered lines inside it.
+    An image at the top level is followed by its box: the first ``??? info "What …"`` before
+    the next image or heading, whose items are the four-space-indented numbered lines inside
+    it. An image inside such a box is followed by its list, at the image's own indent.
     """
+    indent = _indent(lines[image_line])
+    if indent:
+        return _numbers_in_box(lines, image_line, indent)
     for i in range(image_line + 1, len(lines)):
         line = lines[i]
         if _IMAGE.search(line) or line.startswith("#"):
@@ -51,7 +89,8 @@ def legend_numbers(lines: list[str], image_line: int) -> list[int] | None:
 
 def _legends() -> dict[str, list[int] | None]:
     found = {}
-    for page in sorted(GUIDES.rglob("*.md")):
+    pages = sorted(page for folder in PAGE_DIRS for page in folder.rglob("*.md"))
+    for page in pages:
         lines = page.read_text(encoding="utf-8-sig").splitlines()
         for n, line in enumerate(lines):
             match = _IMAGE.search(line)
@@ -89,3 +128,20 @@ def test_the_check_catches_a_line_that_names_two_markers():
     ]
     assert legend_numbers(combined, 0) == [1, 2, 4]
     assert legend_numbers(combined, 0) != [1, 2, 3, 4]
+
+
+def test_the_check_reads_a_legend_inside_the_box_that_holds_its_image():
+    boxed = [
+        '??? info "What everything in the editor does"',
+        "    ![The editor.](../assets/user-guides/x.png)",
+        "",
+        "    1. **Zoom out**: shows more.",
+        "    2. **Zoom in**: shows less.",
+        "",
+        "**Next:** somewhere.",
+        "    3. not part of the box",
+    ]
+    assert legend_numbers(boxed, 1) == [1, 2]
+    # An image boxed under a title that is not a legend has none.
+    boxed[0] = '??? info "About the pictures"'
+    assert legend_numbers(boxed, 1) is None

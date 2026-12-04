@@ -61,8 +61,8 @@ either or both.
 
 ## Find a task
 
-Every task is a step in one of the chapters. To do one thing without reading in order, find it
-here.
+To do one thing without reading in order, find it here. Tasks that have their own page are
+also on [How to](../how-to/index.md); the rest are still steps in a chapter.
 
 | To | Go to |
 |----|-------|
@@ -76,12 +76,12 @@ here.
 | Describe each recording: box, animal, dose, date | [Chapter 1, step 3](single-animal/create-an-experiment.md#3-fill-in-recording-information) |
 | Add a recording that is in several video files | [Chapter 1, step 4](single-animal/create-an-experiment.md#4-optional-a-recording-in-several-files) |
 | Add many recordings at once, from a manifest file | [Chapter 1, step 5](single-animal/create-an-experiment.md#5-optional-many-recordings-at-once) |
-| Draw the field of view | [Chapter 2, step 2](single-animal/set-up-recordings.md#2-draw-the-field-of-view) |
-| Calibrate distance, for results in millimetres | [Chapter 2, step 3](single-animal/set-up-recordings.md#3-calibrate-distance) |
-| Mark regions and points, such as a lever or a corner | [Chapter 2, step 4](single-animal/set-up-recordings.md#4-optional-mark-regions-and-points) |
-| Copy a setup to other recordings | [Chapter 2, step 5](single-animal/set-up-recordings.md#5-set-up-the-other-recordings) |
-| Add a stream: box events, a sensor log, hand-scored behavior | [Chapter 2, step 6](single-animal/set-up-recordings.md#6-optional-add-streams) |
-| Line a stream up with the video | [Chapter 2, step 6](single-animal/set-up-recordings.md#line-the-stream-up-with-the-video) |
+| Draw the field of view | [Draw the field of view](../how-to/field-of-view.md) |
+| Calibrate distance, for results in millimetres | [Calibrate distance](../how-to/calibrate-distance.md) |
+| Mark regions and points, such as a lever or a corner | [Mark regions and points](../how-to/regions-and-points.md) |
+| Copy a setup to other recordings | [Copy a setup to other recordings](../how-to/copy-setup.md) |
+| Add a stream: box events, a sensor log, hand-scored behavior | [Add a stream](../how-to/add-a-stream.md) |
+| Line a stream up with the video | [Add a stream](../how-to/add-a-stream.md#line-the-stream-up-with-the-video) |
 | Test a detection prompt | [Chapter 3, step 1](single-animal/detect-and-track.md#1-test-the-prompt) |
 | Train a fast detector | [Chapter 3, step 2](single-animal/detect-and-track.md#2-distill-a-fast-detector) |
 | Detect and track the animal | [Chapter 3, steps 3 and 4](single-animal/detect-and-track.md#3-detect-every-frame) |

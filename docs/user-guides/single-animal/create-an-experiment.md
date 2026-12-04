@@ -259,8 +259,8 @@ were filmed, and the heading counts them, such as **Video parts (2)**. If two ar
     Set the order before you go on. Once the recording has a run, such as a detection run in
     chapter 3, the order is fixed, because the run's results are tied to it.
 
-    The rest of the recording's page is described in [chapter 2, step
-    1](set-up-recordings.md#1-open-a-recording).
+    The rest of the recording's page is described in [Draw the field of
+    view](../../how-to/field-of-view.md), under *What everything on the recording's page does*.
 
 ## 5. Optional: many recordings at once
 
@@ -303,7 +303,7 @@ its import is done. Each `metadata` entry is a column on **Recording information
     The file names in the manifest are looked for inside the bundle folder. `metadata` takes
     any names you like: each becomes a Recording information column, as in [step
     3](#3-fill-in-recording-information). A recording can also list its streams
-    ([chapter 2, step 6](set-up-recordings.md#6-optional-add-streams)).
+    ([Add a stream](../../how-to/add-a-stream.md)).
 
     Every field the manifest takes is in the [Manifest reference](../../reference/manifest.md).
     The same import can be run from a terminal: see [Bulk importing

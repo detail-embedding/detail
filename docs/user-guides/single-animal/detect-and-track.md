@@ -329,7 +329,7 @@ On the detection run's page, click **Run tracking →**. The launch dialog opens
 
 1. Click **Select all**.
 2. **Field of view:** choose the field of view you drew in [chapter
-   2](set-up-recordings.md#2-draw-the-field-of-view), here **field of view 1**. Left on
+   2](set-up-recordings.md) ([Draw the field of view](../../how-to/field-of-view.md)), here **field of view 1**. Left on
    **(whole frame)**, tracking ignores it.
 3. Leave the rest as it is, and click **Run**.
 
