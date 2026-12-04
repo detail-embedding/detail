@@ -20,5 +20,3 @@ geometry**. On **Recording information**, the **Field of view** and **Distance c
 boxes are ticked for all three recordings.
 
 ![The recording page for box1 after setup: Field of view (1), a distance calibration of 2.65 px/mm from a 200 mm reference, and the geometry preview showing the orange field of view and the blue calibration line.](../../assets/user-guides/single-animal/set-up/recording-page-done.png)
-
-**Next:** [3. Detect and track](detect-and-track.md).

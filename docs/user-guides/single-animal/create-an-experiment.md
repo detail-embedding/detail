@@ -260,7 +260,7 @@ were filmed, and the heading counts them, such as **Video parts (2)**. If two ar
     chapter 3, the order is fixed, because the run's results are tied to it.
 
     The rest of the recording's page is described in [Draw the field of
-    view](../../how-to/field-of-view.md), under *What everything on the recording's page does*.
+    view](../../how-to/field-of-view.md#the-recordings-page), under *The recording's page*.
 
 ## 5. Optional: many recordings at once
 

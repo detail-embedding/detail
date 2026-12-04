@@ -221,8 +221,8 @@ not exactly these, so a new or renamed section is defined here before it ships.
 3. **How-to pages and guide chapters are app-only.** CLI usage lives in Manual › CLI; a page
    links there instead of repeating it.
 4. **They link out for depth**: the *why* to Concepts, every setting to Modules, a screen's
-   every control to the Manual or to the page's collapsed **What everything on this screen
-   does** box.
+   every control to the Manual or to the page's own section for that screen, with its control
+   table.
 
 The step-by-step **Workflows** section that came before the user guides was retired because
 three of its five pages repeated chapters 1 and 2. The chapters then held every step
@@ -319,26 +319,34 @@ parts marked *checked*.
 # Calibrate distance                          a title that names the task
 **Use this when** you want speeds in mm.      one line: when to use the page   (checked)
 **Where:** a recording › Edit scene geometry… the menu path, in the app's words (checked)
-1. Click **Edit scene geometry…**.            3 to 7 steps, 10 to 20 words each (checked: 7 at most)
+1. Click **Edit scene geometry…**.            3 to 7 steps, 10 to 20 words each (checked: 3 to 7)
 2. ...
-![...](the one place the user chooses)        0 to 2 screenshots outside the boxes (checked)
+![...](the one place the user chooses)        0 to 2 pictures before the Check (checked)
+| # | Control | What it does |                 the new controls in that picture, one row each
 **Check:** what the user sees when it worked. (checked)
-??? info "Choosing the two points"            the why, in collapsed boxes
-??? info "What everything on this screen does"   a numbered screen's legend (§6)
-??? info "If this doesn't work"               the fixes
-**Next:** the page that usually follows.      (checked)
+## Choosing the two points                    the why, under a plain heading
+## The Scene geometry editor                  a screen: its picture, then its control table
+## If it doesn't work                         the fixes
+Done? Go on to Detect and track.              only when it differs from the footer's Next
 ```
 
-- **Target 300 to 600 words**, and at most 400 outside the collapsed boxes: that is what a
-  reader scans. A screen's legend (one line per numbered control) can push a page past 600 on
-  its own; above that, a page usually holds two tasks: split it.
+- **Nothing is collapsed.** No `???` box on a how-to page (checked): what a reader needs is in
+  view, under a heading that names it in the app's words ("If the camera moves", "The Scene
+  geometry editor"), never "About this step" or "What everything on this screen does". A
+  `!!! note` is for a real fork ("Different cameras? Don't copy.").
+- **A screen's controls are a table**, right under its numbered picture: `| # | Control | What
+  it does |`, one row per marker, the control in bold as the app spells it. It scans faster
+  than a list, and `tests/test_user_guide_legends.py` counts its rows against the picture.
+- **Target 300 to 600 words.** A page that shows a whole screen (the editor's 26 controls) runs
+  longer, in its table; prose past 600 usually means the page holds two tasks: split it.
 - **Steps are one action each**, in the app's words, with button and field names in bold as
   the app spells them, `…` included.
-- **A screenshot only where the user must choose something** (where to click on the frame,
-  which boxes to tick). A screen that only needs naming is named, not shown. More pictures go
-  inside the collapsed boxes, with their legends.
-- **The why, every control and every fix are collapsed** (`???`), never open prose between the
-  steps. A `!!! note` is for a real fork ("Different cameras? Don't copy.").
+- **A picture in the steps only where the user must choose something** (where to click on the
+  frame, which boxes to tick). A screen that only needs naming is named, not shown. A whole
+  screen's picture and table go in a section after the Check.
+- **No "Next" line that repeats the footer.** The footer already links the next page in the
+  nav. Write one only where the next step differs: a fork ("Recorded data? Add a stream.
+  Otherwise, Detect and track.") or a jump to another stage.
 - **No example values.** The page is for any experiment; the Guide chapter carries the
   example's values.
 
@@ -349,8 +357,8 @@ path, not a container for steps:
 - where to start in the app, in one line;
 - a `guide-flow` list: each item a link to a how-to page, `Optional:` when it is off the main
   path, and a `note` with the example's values;
-- a **Check** for the chapter as a whole, with at most one picture;
-- **Next**, the next chapter.
+- a **Check** for the chapter as a whole, with at most one picture. The footer links the next
+  chapter.
 
 A chapter adds only what the example needs: its values, and the order. Anything true of every
 experiment goes on the how-to page.
@@ -452,7 +460,7 @@ impractical with the scientific dependencies).
 
 **Show what the user chooses, not where they are.** A how-to page names where a task is in its
 **Where:** line and its steps, in the app's words, and shows a picture only where the user must
-choose something (§5: 0 to 2 outside the collapsed boxes). When a picture shows a click, the
+choose something (§5: 0 to 2 before the Check). When a picture shows a click, the
 control is marked by a drawn **highlight box**: drawn by the harness from the widget's geometry
 (`_save_window` boxes a button by its label, `_save_tree_window` a sidebar tree node), never
 hand-painted onto the image, in a high-contrast accent (vermillion) kept distinct from the
@@ -485,9 +493,10 @@ meet 3:1 contrast.
 numbered, every number described.** These pages are for non-specialists and are read on phones
 and as PDFs, so each screen or dialog shown for the first time carries numbered markers on every
 control (`_number_screen` in `gen_docs_screens.py`, whose coverage check refuses a screen with an
-unnumbered visible control) and is followed by a collapsed `??? info "What everything on this
-screen does"` box with **one list item per marker**. A numbered screen that is not one of a
-how-to page's two pictures sits *inside* such a box, above its list. A line describing two
+unnumbered visible control) and is followed by its legend, **one entry per marker**: on a how-to page a `| # | Control | What
+it does |` table right under the picture, in a section named for the screen; in a chapter not
+yet split into how-to pages, a collapsed `??? info "What everything on this screen does"` box
+with one list item per marker. A line describing two
 markers renders as one item and shifts every line after it: the generator records each image's
 marker count in `docs/assets/user-guides/callouts.json`, and `tests/test_user_guide_legends.py`
 fails when a legend's numbers are not 1 to N. The pages also name the exact terminal for every
@@ -749,7 +758,7 @@ prose.
 
 | Decision | Rationale |
 | --- | --- |
-| A task's steps live on one how-to page (`docs/how-to/`); a guide chapter is a short ordered path of links to them with the example's values; the nav gets header tabs (Home, Install, Guide, How to, Manual, …) and section index pages (`navigation.tabs`, `navigation.indexes`). Amends the "One home per task" row below (§4, §5) | the chapters had grown to 2,000 to 6,300 words with 8 to 23 collapsed boxes each, so a reader looking for one task read a chapter to find it; the home page was 155 words of links with no picture and no Install button; the side menu held 40+ entries. Peer sites (SLEAP, QuPath, Django, Home Assistant, DeepLabCut) put one task on one page, with a short path through them for a first run |
+| A task's steps live on one how-to page (`docs/how-to/`); a guide chapter is a short ordered path of links to them with the example's values; the nav gets header tabs (Home, Install, Guide, How to, Manual, …) and section index pages (`navigation.tabs`, `navigation.indexes`). A how-to page collapses nothing: each screen's controls are a table under a heading in the app's words, and a *Next* line appears only where it differs from the footer. Amends the "One home per task" row below (§4, §5) | the chapters had grown to 2,000 to 6,300 words with 8 to 23 collapsed boxes each, so a reader looking for one task read a chapter to find it; the home page was 155 words of links with no picture and no Install button; the side menu held 40+ entries. Peer sites (SLEAP, QuPath, Django, Home Assistant, DeepLabCut) put one task on one page, with a short path through them for a first run |
 | Host on GitHub Pages, deployed from `main` by `actions/deploy-pages`; versioned `mike` deploys wait until users install releases | users install by cloning `main`, so docs from `main` match; the app's offline docs already match an older install; no `gh-pages` branch means no ruleset exception (§8) |
 | User guides: numbered markers on every control of each new screen, a one-line-per-marker legend, guarded by `test_user_guide_legends.py` | the reader is a non-specialist who needs every button explained; a combined legend line silently misnumbered 27 markers against 24 descriptions (§6) |
 | *(amended by the how-to row above)* One home per task: a task is a step in a user guide chapter; the Workflows section is retired and "Guides" is renamed "Manual" (§4) | Workflows, Guides and the user guides each explained the same tasks; three of five Workflows pages repeated chapters 1 and 2 and one named a page the app no longer had. The section table in §4 is the rule, guarded by `test_docs_nav.py` |

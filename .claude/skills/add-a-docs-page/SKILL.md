@@ -22,8 +22,9 @@ nav section, what goes in it, and the test a page must pass to belong there. Use
 the section's name.
 
 - **A task a user does in the app is a How to page** (`docs/how-to/<task>.md`), in the shape of
-  §5: *Use this when*, *Where:*, 3 to 7 steps, 0 to 2 pictures, *Check*, the why and the fixes
-  in collapsed boxes, *Next*. Search `docs/how-to/` first: if a page covers the task, extend it.
+  §5: *Use this when*, *Where:*, 3 to 7 steps, 0 to 2 pictures, *Check*, then open sections
+  under plain headings (the why, each screen's control table, the fixes), no `???` boxes, and a
+  *Next* line only where it differs from the footer's. Search `docs/how-to/` first: if a page covers the task, extend it.
   Add the page to its stage's card on `docs/how-to/index.md`, to the nav under **How to**, and
   to the **Find a task** table on `docs/user-guides/index.md`. `tests/test_docs_how_to.py`
   checks the shape and the index link.

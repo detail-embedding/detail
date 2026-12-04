@@ -8,10 +8,10 @@ from **Zoom in** on, and nothing about the page looked broken.
 
 ``scripts/gen_docs_screens.py`` records how many markers it drew on each image in
 ``docs/assets/user-guides/callouts.json``. This checks every image listed there against its
-legend, on the user guide or how-to page that shows it: one list item per marker, numbered
-1 to N in order. The legend is either the ``??? info "What …"`` box after the image, or, for an
-image inside such a box (a how-to page shows at most two pictures outside its boxes,
-``docs/docs_design.md`` §5), the numbered list that follows it in the same box.
+legend, on the user guide or how-to page that shows it: one entry per marker, numbered 1 to N
+in order. A how-to page puts the legend in a table right under the image, one row per
+control (``| 3 | **Fit** | Shows the whole frame again. |``, ``docs/docs_design.md`` §5); a
+guide chapter not yet split into how-to pages still uses a ``??? info "What …"`` box.
 """
 
 import json
@@ -28,53 +28,34 @@ CALLOUTS = ROOT / "docs" / "assets" / "user-guides" / "callouts.json"
 _IMAGE = re.compile(r"\]\((?:\.\./)+assets/user-guides/(?P<path>[^)]+\.png)\)")
 _LEGEND = re.compile(r'^\?\?\? info "What ')
 _ITEM = re.compile(r"^    (\d+)\. ")
-_BOX = re.compile(r'^(\s*)\?\?\? (\w+) "(?P<title>[^"]*)"')
+_ROW = re.compile(r"^\|\s*(\d+)\s*\|")
 
 
-def _indent(line: str) -> int:
-    return len(line) - len(line.lstrip(" "))
-
-
-def _numbers_in_box(lines: list[str], image_line: int, indent: int) -> list[int] | None:
-    """The numbered list after an image that sits inside a ``??? info "What …"`` box."""
-    opener = next(
-        (
-            lines[i]
-            for i in range(image_line - 1, -1, -1)
-            if lines[i].strip() and _indent(lines[i]) < indent
-        ),
-        "",
-    )
-    box = _BOX.match(opener)
-    if not box or not box.group("title").startswith("What "):
-        return None
-    item = re.compile(rf"^{' ' * indent}(\d+)\. ")
+def _table_numbers(lines: list[str], start: int) -> list[int]:
+    """The numbers in the first column of the table starting at ``start``."""
     numbers = []
-    for body in lines[image_line + 1 :]:
-        if body.strip() and _indent(body) < indent:
+    for line in lines[start:]:
+        if not line.startswith("|"):
             break
-        if _IMAGE.search(body):
-            break
-        match = item.match(body)
+        match = _ROW.match(line)
         if match:
             numbers.append(int(match.group(1)))
-    return numbers or None
+    return numbers
 
 
 def legend_numbers(lines: list[str], image_line: int) -> list[int] | None:
-    """The list numbers of the legend for the image on ``image_line``, or None if it has none.
+    """The numbers of the legend for the image on ``image_line``, or None if it has none.
 
-    An image at the top level is followed by its box: the first ``??? info "What …"`` before
-    the next image or heading, whose items are the four-space-indented numbered lines inside
-    it. An image inside such a box is followed by its list, at the image's own indent.
+    The legend is the first table, or the first ``??? info "What …"`` box, before the next
+    image or heading. A table's numbers are its first column; a box's are the
+    four-space-indented numbered lines inside it.
     """
-    indent = _indent(lines[image_line])
-    if indent:
-        return _numbers_in_box(lines, image_line, indent)
     for i in range(image_line + 1, len(lines)):
         line = lines[i]
         if _IMAGE.search(line) or line.startswith("#"):
             return None
+        if line.startswith("|"):
+            return _table_numbers(lines, i)
         if _LEGEND.match(line):
             numbers = []
             for body in lines[i + 1 :]:
@@ -130,18 +111,18 @@ def test_the_check_catches_a_line_that_names_two_markers():
     assert legend_numbers(combined, 0) != [1, 2, 3, 4]
 
 
-def test_the_check_reads_a_legend_inside_the_box_that_holds_its_image():
-    boxed = [
-        '??? info "What everything in the editor does"',
-        "    ![The editor.](../assets/user-guides/x.png)",
+def test_the_check_reads_a_table_legend_and_catches_a_skipped_row():
+    table = [
+        "![The editor.](../assets/user-guides/x.png)",
         "",
-        "    1. **Zoom out**: shows more.",
-        "    2. **Zoom in**: shows less.",
+        "| # | Control | What it does |",
+        "|---|---|---|",
+        "| 1 | **Zoom out** | Shows more. |",
+        "| 2 | **Zoom in** and **Fit** | Shows less. |",
+        "| 4 | **Close** | Closes it. |",
         "",
-        "**Next:** somewhere.",
-        "    3. not part of the box",
+        "| 9 | a later table | not this image's |",
     ]
-    assert legend_numbers(boxed, 1) == [1, 2]
-    # An image boxed under a title that is not a legend has none.
-    boxed[0] = '??? info "About the pictures"'
-    assert legend_numbers(boxed, 1) is None
+    assert legend_numbers(table, 0) == [1, 2, 4]
+    # An image with no table or box before the next heading has no legend.
+    assert legend_numbers(["![a](../assets/user-guides/x.png)", "## Next"], 0) is None

@@ -14,8 +14,10 @@ The rule, checked here for the parts a script can read:
 
 - a ``**Use this when**`` line and a ``**Where:**`` line before the first step;
 - 3 to 7 numbered steps in each list at the top level;
-- at most two pictures outside the collapsed boxes (more go inside a ``???`` box, §6);
-- a ``**Check:**`` line and a ``**Next:**`` line;
+- at most two pictures before the ``**Check:**`` line (a screen's picture and its control
+  table go in a section after it, §5);
+- a ``**Check:**`` line;
+- no collapsed box (``???``): a how-to page shows everything, under plain headings;
 - a link from ``docs/how-to/index.md``.
 
 Word counts and step lengths are targets in §5, not checked: they are judged by reading.
@@ -34,6 +36,8 @@ MIN_STEPS, MAX_STEPS = 3, 7
 
 _STEP = re.compile(r"^(\d+)\. ")
 _PICTURE = re.compile(r"^!\[")
+_BOX = re.compile(r"^\s*\?\?\?\+? ")
+_CHECK = "**Check:**"
 
 
 def shape_problems(text: str) -> list[str]:
@@ -63,14 +67,16 @@ def shape_problems(text: str) -> list[str]:
                 f"a list of {length} steps; a how-to has {MIN_STEPS} to {MAX_STEPS}"
             )
 
-    pictures = sum(1 for line in lines if _PICTURE.match(line))
+    check = next((i for i, line in enumerate(lines) if line.startswith(_CHECK)), None)
+    if check is None:
+        problems.append(f"no {_CHECK} line")
+    pictures = sum(1 for line in lines[:check] if _PICTURE.match(line))
     if pictures > MAX_PICTURES:
         problems.append(
-            f"{pictures} pictures outside the collapsed boxes; at most {MAX_PICTURES}"
+            f"{pictures} pictures before the {_CHECK} line; at most {MAX_PICTURES}"
         )
-    for marker in ("**Check:**", "**Next:**"):
-        if not any(line.startswith(marker) for line in lines):
-            problems.append(f"no {marker} line")
+    if any(_BOX.match(line) for line in lines):
+        problems.append("a collapsed box (???); show it under a plain heading")
     return problems
 
 
@@ -113,14 +119,15 @@ _GOOD = """# Calibrate distance
 
 ![The editor.](x.png)
 
-??? info "What everything on this screen does"
-    ![A boxed picture.](y.png)
-
-    1. **Save**: saves.
+| # | Control | What it does |
+|---|---|---|
+| 1 | **Save** | Saves. |
 
 **Check:** the page shows it.
 
-**Next:** [Copy a setup](copy-setup.md).
+## The Scene geometry editor
+
+![A third picture, after the Check.](y.png)
 """
 
 
@@ -139,7 +146,11 @@ def test_the_shape_check_would_catch_each_missing_part():
         "![The editor.](x.png)", "![a](x.png)\n![b](x.png)\n![c](x.png)"
     )
     assert shape_problems(three_pictures) == [
-        "3 pictures outside the collapsed boxes; at most 2"
+        "3 pictures before the **Check:** line; at most 2"
+    ]
+    boxed = _GOOD.replace("## The Scene geometry editor", '??? info "The editor"')
+    assert shape_problems(boxed) == [
+        "a collapsed box (???); show it under a plain heading"
     ]
     eight_steps = _GOOD.replace(
         "3. Click **Save**.",
