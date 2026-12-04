@@ -124,8 +124,27 @@ SYSTEM_ROWS = [
 ]
 
 
+# The 610 drivers renamed both labels. Read from a Windows machine with an RTX 5070 Ti.
+_NVIDIA_SMI_HEADER_610 = """\
+Thu Dec  3 16:18:10 2026
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 610.88                 KMD Version: 610.88            CUDA UMD Version: 13.3     |
+"""
+
+
 def test_nvidia_smi_header_gives_the_driver_and_the_newest_cuda_it_supports():
     assert hostinfo.parse_nvidia_smi(_NVIDIA_SMI_HEADER) == ("580.82.07", "13.0")
+
+
+def test_the_610_driver_header_is_read_despite_its_renamed_labels():
+    """Matching ``Driver Version:`` exactly read this header as no driver at all, and the GPU
+    page then told the user there was no NVIDIA GPU (see the module docstring)."""
+    assert hostinfo.parse_nvidia_smi(_NVIDIA_SMI_HEADER_610) == ("610.88", "13.3")
+
+
+def test_an_unlabelled_driver_falls_back_to_the_nvidia_smi_version():
+    header = "| NVIDIA-SMI 700.01      Kernel Module: 700.01      CUDA Runtime Version: 14.0 |"
+    assert hostinfo.parse_nvidia_smi(header) == ("700.01", "14.0")
 
 
 def test_nvidia_smi_output_without_a_header_gives_neither():
