@@ -159,7 +159,7 @@ def test_the_printed_install_command_resolves_on_macos():
     is in the macOS install page's install and update steps and in `detail doctor`'s printed
     commands, so all three failed together. SAM 3 cannot run on a Mac, so the extra skips
     `decord` there and the one command works everywhere."""
-    extras = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))["project"][
+    extras = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8-sig"))["project"][
         "optional-dependencies"
     ]
     named = [spec for extra in DETAIL_EXTRAS.split(",") for spec in extras[extra]]
