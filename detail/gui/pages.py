@@ -3940,6 +3940,11 @@ class GlobalModelsPage(QWidget):
             creates.addStretch()
             layout.addLayout(creates)
 
+        if builtin_only:  # the Hugging Face table: say which of its rows a setup needs
+            self._suggested_label = QLabel(api_models.suggested_models_line())
+            self._suggested_label.setWordWrap(True)
+            layout.addWidget(self._suggested_label)
+
         self._table_holder = QVBoxLayout()
         layout.addLayout(self._table_holder)
 

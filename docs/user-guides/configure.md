@@ -175,9 +175,10 @@ step 4 installs them.
 ## 4. Download the models
 
 Click **Model manager** in the row of buttons along the top. The **Hugging Face** table lists
-the models Detail can download.
+the models Detail can download. The line above it names the ones to install first, which are
+also the top rows. The other rows are optional: other sizes and other embedding models.
 
-![The Model manager: the Hugging Face table with the sam3 row selected and the Install button highlighted.](../assets/user-guides/configure/model-manager.png)
+![The Model manager: the line naming the models to install first, the Hugging Face table with the sam3 row selected, and the Install button highlighted.](../assets/user-guides/configure/model-manager.png)
 
 Install SAM 3:
 
