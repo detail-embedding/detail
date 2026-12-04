@@ -17,6 +17,7 @@ picture with clip B's masks. Each ``PromptTestResult`` now carries its ``part_in
 filed by it (``test_a_sample_that_does_not_decode_leaves_every_other_result_under_its_own_clip``).
 """
 
+import re
 from pathlib import Path
 
 import cv2
@@ -984,7 +985,9 @@ def test_exporting_a_run_whose_clip_moved_names_it_and_writes_nothing(
     run_dir = tool_runs.tool_run_dir("quick_segment", record["id"])
     video.rename(tmp_path / "moved.mp4")
     out = tmp_path / "exports"
-    with pytest.raises(UserInputError, match=f"no longer at {video}") as err:
+    with pytest.raises(
+        UserInputError, match=f"no longer at {re.escape(str(video))}"
+    ) as err:
         if mode == "consecutive":
             quick_segment.export_mp4(run_dir, record, out / "overlay.mp4")
         else:

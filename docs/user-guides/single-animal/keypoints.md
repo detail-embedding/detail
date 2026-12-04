@@ -560,11 +560,14 @@ it is done.
 ??? warning "If this doesn't work"
     **Keypoints for SLEAP** or **Keypoints as NWB** is greyed out, and says *needs h5py* or
     *needs pynwb*: the install pages leave out the libraries those two formats need. Close
-    Detail. In the terminal you installed Detail from (**PowerShell** on Windows,
-    **Terminal** on Linux), go to the Detail folder and switch on its environment, the first
-    two commands under *Launch it again later* on your install page
-    ([Windows](../install-windows.md#launch-it-again-later),
-    [Linux](../install-linux.md#launch-it-again-later)). Then run:
+    Detail. Then go to the Detail folder:
+
+    - **Windows:** open PowerShell and run `cd $HOME\detail`.
+    - **Linux:** open a terminal, go to the Detail folder and switch on its environment, the
+      first two commands under
+      [Launch it again later](../install-linux.md#launch-it-again-later).
+
+    Then run:
 
     ```
     uv pip install -e ".[keypoints_export]"
