@@ -11,7 +11,7 @@ You need two points in the picture whose real distance apart you know, both on t
 4. Type the distance in **Known distance**, and choose **mm** or **cm**.
 5. Click **Save**.
 
-![The editor with a distance calibration drawn as a blue line from the left wall to the right wall, Known distance set to 200 mm, and Save highlighted.](../assets/user-guides/single-animal/set-up/editor-calibration.png)
+![The editor with a distance calibration drawn as a blue line from the left wall to the right wall, Known distance set to 200 mm, and Save highlighted.](../../assets/user-guides/single-animal/set-up/editor-calibration.png)
 
 | # | Control | What it does |
 |---|---|---|

@@ -18,7 +18,8 @@ The rule, checked here for the parts a script can read:
   table go in a section after it, §5);
 - a ``**Check:**`` line;
 - no collapsed box (``???``): a how-to page shows everything, under plain headings;
-- a link from ``docs/how-to/index.md``.
+- a link from ``docs/how-to/index.md``, and one from its stage's page (the ``index.md`` in its
+  folder, such as ``docs/how-to/set-up-a-recording/index.md``).
 
 Word counts and step lengths are targets in §5, not checked: they are judged by reading.
 """
@@ -81,14 +82,26 @@ def shape_problems(text: str) -> list[str]:
 
 
 def _pages() -> list[Path]:
-    return sorted(p for p in HOW_TO.glob("*.md") if p.name != "index.md")
+    """Every task page: each ``.md`` under ``docs/how-to/`` but the index pages."""
+    return sorted(p for p in HOW_TO.rglob("*.md") if p.name != "index.md")
+
+
+def _linked_from(index: Path) -> set[Path]:
+    """The pages ``index`` links to, as resolved paths."""
+    text = index.read_text(encoding="utf-8-sig")
+    return {
+        (index.parent / target).resolve()
+        for target in re.findall(r"\]\(([^)#]+\.md)", text)
+    }
 
 
 def test_there_are_how_to_pages():
     assert _pages(), "docs/how-to/ holds no pages, so the checks below check nothing"
 
 
-@pytest.mark.parametrize("page", _pages(), ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "page", _pages(), ids=lambda p: p.relative_to(HOW_TO).as_posix()
+)
 def test_every_how_to_page_has_the_shape(page):
     problems = shape_problems(page.read_text(encoding="utf-8-sig"))
     assert not problems, (
@@ -98,12 +111,26 @@ def test_every_how_to_page_has_the_shape(page):
 
 
 def test_every_how_to_page_is_on_the_index():
-    index = INDEX.read_text(encoding="utf-8-sig")
-    linked = set(re.findall(r"\]\(([^)#]+\.md)", index))
-    missing = [p.name for p in _pages() if p.name not in linked]
+    linked = _linked_from(INDEX)
+    missing = [p.relative_to(HOW_TO).as_posix() for p in _pages() if p not in linked]
     assert not missing, (
         "these how-to pages are not linked from docs/how-to/index.md, so a reader finds "
         "them only in the sidebar. Add each to the card of its stage:\n"
+        + "\n".join(missing)
+    )
+
+
+def test_every_how_to_page_is_on_its_stage_page():
+    pages = [p for p in _pages() if p.parent != HOW_TO]
+    missing = [
+        p.relative_to(HOW_TO).as_posix()
+        for p in pages
+        if not (p.parent / "index.md").exists()
+        or p not in _linked_from(p.parent / "index.md")
+    ]
+    assert not missing, (
+        "these how-to pages are not listed on their stage's page (the index.md in "
+        "their folder), which is what the stage's card and sidebar entry open:\n"
         + "\n".join(missing)
     )
 

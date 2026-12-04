@@ -1,4 +1,4 @@
-﻿# CLI guide
+﻿# Using the CLI
 
 Drive the full pipeline from the terminal: headless machines, batch jobs,
 scripting. It mirrors the Python API. New to experiment / recording / run / track?

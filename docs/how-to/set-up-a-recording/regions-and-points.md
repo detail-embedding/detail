@@ -11,7 +11,7 @@ in a corner. Regions and points do not change what Detail detects.<br>
 5. Type a name in **Name**. Results use it, so name it for what it is.
 6. Click **Save**.
 
-![The editor with a region named Right wall drawn as a green strip along the right side of the floor, and the active window controls below the name.](../assets/user-guides/single-animal/set-up/editor-region.png)
+![The editor with a region named Right wall drawn as a green strip along the right side of the floor, and the active window controls below the name.](../../assets/user-guides/single-animal/set-up/editor-region.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -30,7 +30,7 @@ Untick **Active for whole video**, then go to the first frame and click **Set ac
 
 ## Where they are used
 
-[Location export](../user-guides/single-animal/location-export.md) measures the animal against
+[Location export](../../user-guides/single-animal/location-export.md) measures the animal against
 them: on every frame, whether the animal is inside each region and how far it is from each
 point. Name them the same in every recording, so results from different recordings can be put
 together. The editor's other controls are listed in [Draw the field of

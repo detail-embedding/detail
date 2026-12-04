@@ -11,7 +11,7 @@ finds outside the field of view.<br>
 5. To move a corner, drag it. To remove one, right-click it.
 6. Click **Save**.
 
-![The editor with a field of view drawn as an orange rectangle around the box floor, the field of view selected in the definitions list, and Save highlighted.](../assets/user-guides/single-animal/set-up/editor-field-of-view.png)
+![The editor with a field of view drawn as an orange rectangle around the box floor, the field of view selected in the definitions list, and Save highlighted.](../../assets/user-guides/single-animal/set-up/editor-field-of-view.png)
 
 **Check:** the recording's page lists the field of view under **Scene geometry**, and the
 geometry preview draws it on the frame.
@@ -25,7 +25,7 @@ still inside when it rears up against one. For a rectangular arena, that is four
 ## Its name
 
 Detail names it **field of view 1**. [Detect and
-track](../user-guides/single-animal/detect-and-track.md) picks it by that name. You can type
+track](../../user-guides/single-animal/detect-and-track.md) picks it by that name. You can type
 another in **Name**.
 
 ## If the camera moves
@@ -41,7 +41,7 @@ delete that run first.
 
 ## The Scene geometry editor
 
-![The Scene geometry editor with nothing drawn yet: the zoom buttons, the video frame, the four add buttons and the definitions list on the right, the frame controls, keyframe and point buttons, the name field, the copy, import and export buttons, and Save and Close. Every control has a numbered marker.](../assets/user-guides/single-animal/set-up/editor-empty.png)
+![The Scene geometry editor with nothing drawn yet: the zoom buttons, the video frame, the four add buttons and the definitions list on the right, the frame controls, keyframe and point buttons, the name field, the copy, import and export buttons, and Save and Close. Every control has a numbered marker.](../../assets/user-guides/single-animal/set-up/editor-empty.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -74,13 +74,13 @@ delete that run first.
 
 ## The recording's page
 
-![The recording page for box1: its name, recording information, the video file, the Scene geometry section with nothing set yet and the geometry preview, then streams, run history and Delete recording. Numbered markers sit on every control, and Edit scene geometry is highlighted.](../assets/user-guides/single-animal/set-up/recording-page.png)
+![The recording page for box1: its name, recording information, the video file, the Scene geometry section with nothing set yet and the geometry preview, then streams, run history and Delete recording. Numbered markers sit on every control, and Edit scene geometry is highlighted.](../../assets/user-guides/single-animal/set-up/recording-page.png)
 
 | # | Control | What it does |
 |---|---|---|
 | 1 | **Name** | The recording's name. Change it here, then click **Save name**. |
 | 2 | **Save name** | Saves a changed name. |
-| 3 | **Recording information** | One box per column of [Recording information](../user-guides/single-animal/create-an-experiment.md#3-fill-in-recording-information). Change a value here, then click **Save metadata**. |
+| 3 | **Recording information** | One box per column of [Recording information](../../user-guides/single-animal/create-an-experiment.md#3-fill-in-recording-information). Change a value here, then click **Save metadata**. |
 | 4 | **Add column** | Adds a Recording information column. It appears on every recording. |
 | 5 | **Save metadata** | Saves the values in the boxes above. |
 | 6 | **Add video part** | Adds another video file to this recording, for a session saved as several files. The parts play in order, as one video. |

@@ -13,7 +13,7 @@ video.<br>
    Not sure? [Line it up by eye](#line-the-stream-up-with-the-video) instead.
 6. Click **Import stream**.
 
-![The Add stream dialog with box1_events.csv chosen and read as Events CSV, the name box_events, Labels are greyed out, an alignment of 0.0 seconds with the Sync to video button, and Import stream. Numbered markers sit on every control.](../assets/user-guides/single-animal/set-up/add-stream.png)
+![The Add stream dialog with box1_events.csv chosen and read as Events CSV, the name box_events, Labels are greyed out, an alignment of 0.0 seconds with the Sync to video button, and Import stream. Numbered markers sit on every control.](../../assets/user-guides/single-animal/set-up/add-stream.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -42,7 +42,7 @@ an event in the stream that you can see in the video, and Detail works out the d
 The window closes, and the number is in **Alignment (s)**. You can zoom the picture with the
 mouse wheel, to read a small light or lever.
 
-![The Sync stream to video window on box1 at frame 75 of 8999, 2.5 seconds in, with the anchor event session_start at 0.00 seconds and the line Offset = frame t_ns − anchor t_ns = 2.500s, and Set offset. Numbered markers sit on every control.](../assets/user-guides/single-animal/set-up/sync-stream.png)
+![The Sync stream to video window on box1 at frame 75 of 8999, 2.5 seconds in, with the anchor event session_start at 0.00 seconds and the line Offset = frame t_ns − anchor t_ns = 2.500s, and Set offset. Numbered markers sit on every control.](../../assets/user-guides/single-animal/set-up/sync-stream.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -99,7 +99,7 @@ the file's own columns, for you to say what each one is:
    **Channel**, which you can change.
 4. Then **Name**, **Alignment** and **Import stream**, as above.
 
-![The Add stream dialog for box1_sensor.csv, set up as Time-series CSV (sensor data): Time column Time (s), Time is seconds, and the columns Temperature (C) and Light (lux) ticked, as channels Temperature_C and Light_lux. Numbered markers sit on every control.](../assets/user-guides/single-animal/set-up/add-stream-mapping.png)
+![The Add stream dialog for box1_sensor.csv, set up as Time-series CSV (sensor data): Time column Time (s), Time is seconds, and the columns Temperature (C) and Light (lux) ticked, as channels Temperature_C and Light_lux. Numbered markers sit on every control.](../../assets/user-guides/single-animal/set-up/add-stream-mapping.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -126,7 +126,7 @@ alignment: each recording's device started at its own moment.
 
 ## The Streams list
 
-![The Streams section of box1's page after the import: one stream, box_events, of type event, with 15 rows and an offset of 2.500 seconds, and the Add stream, Preview, Sync to video, Edit offset and Delete stream buttons. Numbered markers sit on each.](../assets/user-guides/single-animal/set-up/recording-streams.png)
+![The Streams section of box1's page after the import: one stream, box_events, of type event, with 15 rows and an offset of 2.500 seconds, and the Add stream, Preview, Sync to video, Edit offset and Delete stream buttons. Numbered markers sit on each.](../../assets/user-guides/single-animal/set-up/recording-streams.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -143,7 +143,7 @@ The video is at the top and the stream is under it, already moved by the alignme
 line under the video gives the stream's type, its number of rows and its alignment. The
 second, **now**, lists the events within half a second of the frame shown.
 
-![The Preview stream 'box_events' window on box1 at frame 975, 32.5 seconds in: the video, the line event · 15 rows · offset +2.500s, the line now (±0.5s): 32.50s light_on, and the timeline with lanes session_start, light_on, tone, light_off and session_end. Numbered markers sit on every control.](../assets/user-guides/single-animal/set-up/stream-preview.png)
+![The Preview stream 'box_events' window on box1 at frame 975, 32.5 seconds in: the video, the line event · 15 rows · offset +2.500s, the line now (±0.5s): 32.50s light_on, and the timeline with lanes session_start, light_on, tone, light_off and session_end. Numbered markers sit on every control.](../../assets/user-guides/single-animal/set-up/stream-preview.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -167,4 +167,4 @@ started 2.5 seconds after box1's video; and `box1_sensor.csv`, a temperature and
 They are not real data.
 
 When the streams are in, go on to [Detect and
-track](../user-guides/single-animal/detect-and-track.md).
+track](../../user-guides/single-animal/detect-and-track.md).

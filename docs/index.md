@@ -15,8 +15,7 @@ SAM 3, the model that first finds the animal: train the fast detector on an NVID
 then bring it to the Mac with **Export** and **Restore from zip**.
 
 [Install](user-guides/index.md#choose-your-install-page){ .md-button .md-button--primary }
-[Guide](user-guides/index.md#the-path-at-a-glance){ .md-button }
-[How to](how-to/index.md){ .md-button }
+[Using Detail](how-to/index.md){ .md-button }
 [Cite Detail](https://github.com/detail-embedding/detail#citing-detail){ .md-button }
 [Report a problem](https://github.com/detail-embedding/detail/issues){ .md-button }
 
@@ -44,10 +43,11 @@ programming is needed after the install.
 
 ![The Detail pipeline: masks, keypoints, tracking, embedding, then behavior clustering and behavior query.](assets/readme/pipeline.png)
 
-[Concepts](concepts.md) explains each step and the words Detail uses for them.
+[Core concepts](concepts.md) explains each step and the words Detail uses for them.
 
 ## More
 
-- **Manual: [GUI](gui.md) · [CLI](cli.md) · [Tools](tools.md)**: what every screen and command does.
-- **[Reference](reference/api.md)**: the Python API, CLI commands and every parameter.
+- **Reference: [App screens](gui.md) · [Using the CLI](cli.md) · [Tools](tools.md) ·
+  [Parameters](reference/parameters.md) · [Python API](reference/api.md)**: what every screen,
+  command and setting does.
 - **[Known issues](known-issues.md)**: current limits, and the workaround for each.

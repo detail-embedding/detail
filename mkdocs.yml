@@ -102,65 +102,65 @@ markdown_extensions:
 
 nav:
   - Home: index.md
-  - Install:
+  - Installation:
       - Choose your install page: user-guides/index.md
       - Windows: user-guides/install-windows.md
       - macOS: getting-started.md
       - Linux: user-guides/install-linux.md
-  - Guide:
-      - Configure Detail: user-guides/configure.md
-      - 1. Create an experiment: user-guides/single-animal/create-an-experiment.md
-      - 2. Set up each recording: user-guides/single-animal/set-up-recordings.md
-      - 3. Detect and track: user-guides/single-animal/detect-and-track.md
-      - 4. Keypoints: user-guides/single-animal/keypoints.md
-      - 5. Embedding: user-guides/single-animal/embedding.md
-      - 6. Location export: user-guides/single-animal/location-export.md
-      - 7. Behavior scan: user-guides/single-animal/behavior-scan.md
-      - 8. Clustering: user-guides/single-animal/clustering.md
-  - How to:
+  - Using Detail:
       - how-to/index.md
+      - Your first experiment:
+          - Configure Detail: user-guides/configure.md
+          - 1. Create an experiment: user-guides/single-animal/create-an-experiment.md
+          - 2. Set up each recording: user-guides/single-animal/set-up-recordings.md
+          - 3. Detect and track: user-guides/single-animal/detect-and-track.md
+          - 4. Keypoints: user-guides/single-animal/keypoints.md
+          - 5. Embedding: user-guides/single-animal/embedding.md
+          - 6. Location export: user-guides/single-animal/location-export.md
+          - 7. Behavior scan: user-guides/single-animal/behavior-scan.md
+          - 8. Clustering: user-guides/single-animal/clustering.md
       - Set up a recording:
-          - Draw the field of view: how-to/field-of-view.md
-          - Calibrate distance: how-to/calibrate-distance.md
-          - Mark regions and points: how-to/regions-and-points.md
-          - Copy a setup to other recordings: how-to/copy-setup.md
-          - Add a stream: how-to/add-a-stream.md
-  - Manual:
-      - GUI: gui.md
-      - CLI: cli.md
-      - Tools: tools.md
-  - Concepts:
+          - how-to/set-up-a-recording/index.md
+          - Draw the field of view: how-to/set-up-a-recording/field-of-view.md
+          - Calibrate distance: how-to/set-up-a-recording/calibrate-distance.md
+          - Mark regions and points: how-to/set-up-a-recording/regions-and-points.md
+          - Copy a setup to other recordings: how-to/set-up-a-recording/copy-setup.md
+          - Add a stream: how-to/set-up-a-recording/add-a-stream.md
+  - Core concepts:
       - Overview: concepts.md
       - Input images: input-images.md
       - Embedding models: embedding-models.md
       - Measures: measures.md
       - Glossary: glossary.md
-  - Modules:  # generated per config model by scripts/gen_docs_modules.py
-      - Detection: modules/detection.md
-      - Tracking: modules/tracking.md
-      - Embedding: modules/embedding.md
-      - Keypoint detect: modules/keypoint_detect.md
-      - Keypoint track: modules/keypoint_track.md
-      - Keypoint track, temporal decode: modules/temporal_decode.md
-      - Keypoint track, despike and smooth: modules/despike_smooth.md
-      - Keypoint dataset: modules/keypoint_dataset.md
-      - Behavior scan: modules/query.md
-      - Location export: modules/location_export.md
-      - Comparison: modules/comparison.md
-      - Behavior clustering: modules/temporal_clustering.md
-      - Labeling: modules/labeling.md
-      - Quick segment: modules/quick_segment.md
-      - Query method - soft k-NN: modules/soft_knn.md
-      - Temporal cluster method - DTW+FINCH: modules/dtw_finch.md
-      - Temporal cluster method - codebook: modules/codebook_viterbi.md
-      - Trainer - YOLO: modules/ultralytics_yolo.md
-      - Stream importer - CSV: modules/timeseries_csv.md
-      - Stream importer - MED-PC: modules/medpc.md
-      - Stream importer - BORIS: modules/boris.md
   - Reference:
-      - Python API: reference/api.md
-      - CLI commands: reference/cli.md
+      - App screens: gui.md
+      - Using the CLI: cli.md
+      - Tools: tools.md
+      - Module settings:  # generated per config model by scripts/gen_docs_modules.py
+          - Detection: modules/detection.md
+          - Tracking: modules/tracking.md
+          - Embedding: modules/embedding.md
+          - Keypoint detect: modules/keypoint_detect.md
+          - Keypoint track: modules/keypoint_track.md
+          - Keypoint track, temporal decode: modules/temporal_decode.md
+          - Keypoint track, despike and smooth: modules/despike_smooth.md
+          - Keypoint dataset: modules/keypoint_dataset.md
+          - Behavior scan: modules/query.md
+          - Location export: modules/location_export.md
+          - Comparison: modules/comparison.md
+          - Behavior clustering: modules/temporal_clustering.md
+          - Labeling: modules/labeling.md
+          - Quick segment: modules/quick_segment.md
+          - Query method - soft k-NN: modules/soft_knn.md
+          - Temporal cluster method - DTW+FINCH: modules/dtw_finch.md
+          - Temporal cluster method - codebook: modules/codebook_viterbi.md
+          - Trainer - YOLO: modules/ultralytics_yolo.md
+          - Stream importer - CSV: modules/timeseries_csv.md
+          - Stream importer - MED-PC: modules/medpc.md
+          - Stream importer - BORIS: modules/boris.md
       - Parameters: reference/parameters.md
+      - CLI commands: reference/cli.md
+      - Python API: reference/api.md
       - Manifest: reference/manifest.md
       - GUI requirements: reference/gui-requirements.md
-  - Known issues: known-issues.md
+      - Known issues: known-issues.md

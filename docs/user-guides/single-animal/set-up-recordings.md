@@ -7,11 +7,11 @@ Open box1: click **Recordings** in the list on the left, then double-click **box
 
 <div class="guide-flow" markdown>
 
-1. [Draw the field of view](../../how-to/field-of-view.md) <span class="where where-app">a recording › Edit scene geometry › + Field of view</span> <span class="note">For box1: around the floor of the box, with a little of each wall.</span>
-2. [Calibrate distance](../../how-to/calibrate-distance.md) <span class="where where-app">a recording › Edit scene geometry › + Distance calibration</span> <span class="note">For box1: the left and right walls at floor level, 200 mm apart.</span>
-3. Optional: [Mark regions and points](../../how-to/regions-and-points.md) <span class="where where-app">a recording › Edit scene geometry › + Regions of interest</span> <span class="note">For box1: a region along the right wall, named `Right wall`, and a point on the round port in the panel, named `Port`.</span>
-4. Set up box2 and box3 <span class="note">Each box has its own camera, so repeat steps 1 to 3 on each rather than [copying](../../how-to/copy-setup.md). Use the same names, so results from the three boxes can be put together.</span>
-5. Optional: [Add a stream](../../how-to/add-a-stream.md) <span class="where where-app">a recording › Streams › Add stream</span> <span class="note">The example has none. Use it for box events, a sensor log or hand-scored behavior.</span>
+1. [Draw the field of view](../../how-to/set-up-a-recording/field-of-view.md) <span class="where where-app">a recording › Edit scene geometry › + Field of view</span> <span class="note">For box1: around the floor of the box, with a little of each wall.</span>
+2. [Calibrate distance](../../how-to/set-up-a-recording/calibrate-distance.md) <span class="where where-app">a recording › Edit scene geometry › + Distance calibration</span> <span class="note">For box1: the left and right walls at floor level, 200 mm apart.</span>
+3. Optional: [Mark regions and points](../../how-to/set-up-a-recording/regions-and-points.md) <span class="where where-app">a recording › Edit scene geometry › + Regions of interest</span> <span class="note">For box1: a region along the right wall, named `Right wall`, and a point on the round port in the panel, named `Port`.</span>
+4. Set up box2 and box3 <span class="note">Each box has its own camera, so repeat steps 1 to 3 on each rather than [copying](../../how-to/set-up-a-recording/copy-setup.md). Use the same names, so results from the three boxes can be put together.</span>
+5. Optional: [Add a stream](../../how-to/set-up-a-recording/add-a-stream.md) <span class="where where-app">a recording › Streams › Add stream</span> <span class="note">The example has none. Use it for box events, a sensor log or hand-scored behavior.</span>
 
 </div>
 

@@ -10,7 +10,7 @@ have set up one of them.<br>
 4. Under **To**, tick the recordings to copy to.
 5. Click **Copy to**.
 
-![The Copy to other recordings dialog for box1: the field of view and distance calibration ticked under Copy, box2 and box3 ticked under To, and the Copy to 2 button.](../assets/user-guides/single-animal/set-up/copy-dialog.png)
+![The Copy to other recordings dialog for box1: the field of view and distance calibration ticked under Copy, box2 and box3 ticked under To, and the Copy to 2 button.](../../assets/user-guides/single-animal/set-up/copy-dialog.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -42,4 +42,4 @@ a starting point: move a shape that sits wrong.
   something else in another video.
 
 Recorded data beside the video? [Add a stream](add-a-stream.md). Otherwise, go on to [Detect
-and track](../user-guides/single-animal/detect-and-track.md).
+and track](../../user-guides/single-animal/detect-and-track.md).

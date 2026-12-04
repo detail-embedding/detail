@@ -193,35 +193,46 @@ the docs build toward — and the discipline for organizing content within them.
 top-level menu. Almost no well-run docs site exposes the four Diátaxis words as tabs — they use
 a workflow spine with the four types applied inside. We do the same.
 
-**The sections, and what goes in each.** This table is the live top level of `mkdocs.yml`, in
-order. It is the rule for where a page goes: a page belongs to the one section whose test it
-passes. `tests/test_docs_nav.py` reads this table and fails when the nav's top-level names are
-not exactly these, so a new or renamed section is defined here before it ships.
+**The tabs, and what goes in each.** The header has five tabs, one per question a reader
+brings: *does it fit me*, *how do I install it*, *how do I use it*, *why does it work this way*,
+*what exactly does this do*. Their names must not sound alike: an earlier nine-tab header
+(Guide, How to, Manual, Concepts, Modules, Reference, Known issues and two more) left a reader
+guessing between five that all meant "help". This table is the live top level of `mkdocs.yml`,
+in order. `tests/test_docs_nav.py` reads it and fails when the nav's top-level names are not
+exactly these, so a new or renamed tab is defined here before it ships.
 
 | Section | What goes in it | The test for a page | What does not |
 | --- | --- | --- | --- |
-| Home | the landing page: what Detail does and for whom, the app's real pictures, buttons to Install, Guide, How to, Cite and Report a problem, and the pipeline as one diagram | is it the one page that routes a new reader, and does it decide "does this fit me?" in one screen? | steps, badges, news |
-| Install | the install chooser, then one install page per computer: Windows, macOS, Linux | does it get a reader from a new computer to a running Detail? | anything after the first launch |
-| Guide | Configure Detail, then the chapters: short ordered paths through the example experiment, each step a link to its how-to page carrying the example's values | does it put how-to pages in order for the example, and say only what the example adds? | the steps themselves (they live on the how-to pages); CLI commands; the deep *why* |
-| How to | one task in the app per page, grouped by stage on the How to index | does its title name one task a user does, finished in 3 to 7 steps? then it is a page here, and the steps live here only | a walk through the example; a screen's full description (Manual); CLI commands |
-| Manual | what each screen and each command group is and does, laid out the way the tool is; all CLI usage | is it organised by screen or by command, not by goal? would a reader search it rather than read it through? | a step-by-step path to a goal |
-| Concepts | why it works this way: the pipeline, the vocabulary, the methods; with the generated catalogs (Input images, Embedding models, Measures) and the Glossary | is it readable away from the tool, with no steps? | steps and button names |
-| Modules | one generated page per module: its settings | is it generated from a config model? | hand-written prose beyond the intro file |
-| Reference | the Python API, the CLI commands, the parameters, the manifest, the GUI requirements: generated and complete | is it generated, austere and complete? | narrative |
-| Known issues | current limitations, each with its workaround | is it a limitation a user can hit today? | a fixed issue |
+| Home | the landing page: what Detail does and for whom, the app's real pictures, buttons to Install, Using Detail, Cite and Report a problem, and the pipeline as one diagram | is it the one page that routes a new reader, and does it decide "does this fit me?" in one screen? | steps, badges, news |
+| Installation | the install chooser, then one install page per computer: Windows, macOS, Linux | does it get a reader from a new computer to a running Detail? | anything after the first launch |
+| Using Detail | opens on its index (`docs/how-to/index.md`), then two kinds of page: **Your first experiment** (Configure Detail and the chapters) and the **task pages**, one group per stage | see the two kinds below | a screen's full description; CLI commands; the deep *why* |
+| Core concepts | why it works this way: the pipeline, the vocabulary, the methods; with the generated catalogs (Input images, Embedding models, Measures) and the Glossary | is it readable away from the tool, with no steps? | steps and button names |
+| Reference | what each thing is, to look up: **App screens**, **Using the CLI** and **Tools** (written by a person, laid out the way the tool is); **Module settings** (one generated page per module); the generated **Parameters**, **CLI commands**, **Python API**, **Manifest**, **GUI requirements**; and **Known issues** | is it organised by screen, command or setting, not by goal? would a reader search it rather than read it through? | a step-by-step path to a goal |
+
+**The two kinds of page under Using Detail.** They are kept apart in the side menu, and each
+has its own test:
+
+| Kind | What it is | The test for a page | What does not |
+| --- | --- | --- | --- |
+| Your first experiment | Configure Detail, then the chapters: short ordered paths through the example experiment, each step a link to its task page carrying the example's values | does it put task pages in order for the example, and say only what the example adds? | the steps themselves (they live on the task pages) |
+| Task page (`docs/how-to/<stage>/<task>.md`) | one task in the app; each stage has a group in the side menu that opens on its own page (`docs/how-to/<stage>/index.md`) listing its tasks in order | does its title name one task a user does, finished in 3 to 7 steps? then it is a page here, and the steps live here only | a walk through the example |
+
+Known issues sits in Reference, not in a tab of its own: a reader reaches it when something
+goes wrong, from the Home page's link or from search, not by browsing.
 
 **One home per task.** These four rules keep a task from being written twice:
 
 1. **A task's steps live on its how-to page, and only there.** A guide chapter, the Manual
    and Concepts link to the page; none repeats its steps. A chapter step is one line: the
    link, plus the values the example uses ("the left and right walls, 200 mm apart").
-2. **Every how-to page is on the How to index** (`docs/how-to/index.md`), in the card of its
-   stage, and in the nav under **How to**. The **Find a task** table on
+2. **Every how-to page is on the Using Detail index** (`docs/how-to/index.md`), in the card of
+   its stage, on its stage's page (`docs/how-to/<stage>/index.md`), and in the nav under its
+   stage's group in **Using Detail**. The **Find a task** table on
    `docs/user-guides/index.md` links the same pages until every stage has them.
-3. **How-to pages and guide chapters are app-only.** CLI usage lives in Manual › CLI; a page
+3. **How-to pages and guide chapters are app-only.** CLI usage lives in Reference › Using the CLI; a page
    links there instead of repeating it.
-4. **They link out for depth**: the *why* to Concepts, every setting to Modules, a screen's
-   every control to the Manual or to the page's own section for that screen, with its control
+4. **They link out for depth**: the *why* to Concepts, every setting to Reference › Module settings,
+   a screen's every control to Reference › App screens or to the page's own section for that screen, with its control
    table.
 
 The step-by-step **Workflows** section that came before the user guides was retired because
@@ -245,12 +256,12 @@ Contributing already exists, as `CONTRIBUTING.md` at the repo root; it is not in
 **No empty buckets (Tenet 5).** The live `mkdocs.yml` contains only sections that have content.
 A planned destination is added the moment its trigger fires — never as an empty placeholder.
 
-**Diátaxis mapping.** Guide = tutorial (an ordered path over how-to pages); How to = how-to;
-Manual = reference a person wrote, organised by surface; Concepts = explanation; Modules and
-Reference = generated reference. Install is a tutorial per computer. A section holds one kind
-of page: the earlier "Guides" section blended a walkthrough with task lookup, and that blend
+**Diátaxis mapping.** Your first experiment = tutorial (an ordered path over task pages); task
+pages = how-to; App screens, Using the CLI and Tools = reference a person wrote, organised by
+surface; Core concepts = explanation; Module settings and the rest of Reference = generated
+reference. Installation is a tutorial per computer. A side-menu group holds one kind of page: the earlier "Guides" section blended a walkthrough with task lookup, and that blend
 is what let the same task be written in three places. The **Glossary** is reference-type but
-sits under Concepts, where a user meets the vocabulary while learning; it is user-facing (term
+sits under Core concepts, where a user meets the vocabulary while learning; it is user-facing (term
 → definition), distinct from the internal writer word-list (§5).
 
 **Reference structure.** One **Reference** section with sub-pages, not a separate site:
@@ -260,7 +271,7 @@ sits under Concepts, where a user meets the vocabulary while learning; it is use
 - **Parameters** *(live)* — `reference/parameters.md`, generated from each module's pydantic config
   model (§7): the reference the CLI and GUI share. The IA guarantee — *a single generated parameter
   reference* — holds; the GUI tooltips and CLI `--help` read the same field metadata, and each
-  module's own page (the Modules section) renders the same fields with an anchor per field, which
+  module's own page (Reference › Module settings) renders the same fields with an anchor per field, which
   is what the GUI's `?` opens.
 - **Manifest** — `reference/manifest.md`, the bulk-import format, generated from
   `storage/manifest.py` and the `STREAM_IMPORTERS` registry (`scripts/gen_docs_manifest.py`).
@@ -598,9 +609,11 @@ content tabs, §5), `toc` with `permalink` and a GitHub-compatible `slugify`, an
 (CLI reference from `detail.cli:main`).
 
 **Navigation.** The top-level sections (§4) are tabs along the header (`navigation.tabs`), so the
-side menu shows only the current section. `navigation.indexes` lets a section open on its own
-page: How to opens on `how-to/index.md`, its card index (Material's `grid cards`, through
-`md_in_html` and `attr_list`).
+side menu shows only the current section. `navigation.indexes` lets a section or a group open
+on its own page: Using Detail opens on `how-to/index.md`, its card index (Material's `grid
+cards`, through `md_in_html` and `attr_list`), and each stage's group on `how-to/<stage>/index.md`.
+Material attaches a page to a group only when the page is the group's first child and is named
+`index.md`, which is why each stage is a folder.
 
 **Files.**
 
@@ -668,7 +681,7 @@ or planned:
 - **Per-parameter doc test** *(live — §7)* — `tests/configs/test_describe.py`, data-driven over
   every config model, asserts every config field carries `label` + `help`; a new module with an
   undocumented parameter fails.
-- **Modules nav** *(live)* — `tests/test_docs_modules_nav.py`: the Modules nav lists exactly the
+- **Modules nav** *(live)* — `tests/test_docs_modules_nav.py`: the Module settings nav lists exactly the
   module pages the build generates, so a hidden module gets no page and a generated page is never
   left out of the nav.
 - **Generated pages reachable** *(live)* — `tests/test_docs_generated_pages.py`: every `*_docs.py`
@@ -758,7 +771,7 @@ prose.
 
 | Decision | Rationale |
 | --- | --- |
-| A task's steps live on one how-to page (`docs/how-to/`); a guide chapter is a short ordered path of links to them with the example's values; the nav gets header tabs (Home, Install, Guide, How to, Manual, …) and section index pages (`navigation.tabs`, `navigation.indexes`). A how-to page collapses nothing: each screen's controls are a table under a heading in the app's words, and a *Next* line appears only where it differs from the footer. Amends the "One home per task" row below (§4, §5) | the chapters had grown to 2,000 to 6,300 words with 8 to 23 collapsed boxes each, so a reader looking for one task read a chapter to find it; the home page was 155 words of links with no picture and no Install button; the side menu held 40+ entries. Peer sites (SLEAP, QuPath, Django, Home Assistant, DeepLabCut) put one task on one page, with a short path through them for a first run |
+| A task's steps live on one how-to page (`docs/how-to/`); a guide chapter is a short ordered path of links to them with the example's values; the nav gets five header tabs (Home, Installation, Using Detail, Core concepts, Reference; Known issues moves into Reference) and section and stage index pages (`navigation.tabs`, `navigation.indexes`). A how-to page collapses nothing: each screen's controls are a table under a heading in the app's words, and a *Next* line appears only where it differs from the footer. Amends the "One home per task" row below (§4, §5) | the chapters had grown to 2,000 to 6,300 words with 8 to 23 collapsed boxes each, so a reader looking for one task read a chapter to find it; the home page was 155 words of links with no picture and no Install button; the side menu held 40+ entries. Peer sites (SLEAP, QuPath, Django, Home Assistant, DeepLabCut) put one task on one page, with a short path through them for a first run |
 | Host on GitHub Pages, deployed from `main` by `actions/deploy-pages`; versioned `mike` deploys wait until users install releases | users install by cloning `main`, so docs from `main` match; the app's offline docs already match an older install; no `gh-pages` branch means no ruleset exception (§8) |
 | User guides: numbered markers on every control of each new screen, a one-line-per-marker legend, guarded by `test_user_guide_legends.py` | the reader is a non-specialist who needs every button explained; a combined legend line silently misnumbered 27 markers against 24 descriptions (§6) |
 | *(amended by the how-to row above)* One home per task: a task is a step in a user guide chapter; the Workflows section is retired and "Guides" is renamed "Manual" (§4) | Workflows, Guides and the user guides each explained the same tasks; three of five Workflows pages repeated chapters 1 and 2 and one named a page the app no longer had. The section table in §4 is the rule, guarded by `test_docs_nav.py` |

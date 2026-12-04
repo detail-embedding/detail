@@ -27,7 +27,7 @@ the step is in Detail.
 ## 1. Check the regions and points
 
 The export measures the animal against the **regions** and **points** drawn on each
-recording ([Mark regions and points](../../how-to/regions-and-points.md)).
+recording ([Mark regions and points](../../how-to/set-up-a-recording/regions-and-points.md)).
 Without any, it still writes the animal's position and size, but no region or point rows.
 
 The demo has one of each in every box:
@@ -185,9 +185,9 @@ in. On the demo, box1's `tracks.csv` has 8,854 rows, one for each tracked frame.
 
 ??? warning "If this doesn't work"
     - **No `roi_relations.csv` rows:** the recording has no regions. [Draw
-      them](../../how-to/regions-and-points.md) and run the export again.
+      them](../../how-to/set-up-a-recording/regions-and-points.md) and run the export again.
     - **The `_mm` columns are blank:** the recording has no distance calibration. [Add
-      one](../../how-to/calibrate-distance.md) and run the export again.
+      one](../../how-to/set-up-a-recording/calibrate-distance.md) and run the export again.
     - **Far fewer rows than frames:** the tracking lost the animal for those frames (see
       chapter 3), or **Rows per second** was set, which writes that many rows a second and
       no more.
@@ -241,7 +241,7 @@ plot with the mouse; every 3-D panel turns together.
     - **"N animals … location plots show one animal per recording":** the recording's
       tracking followed more than one animal. Plots draw one animal per recording.
     - **"mm needs a distance calibration":** a ticked recording has no calibration. [Add
-      one](../../how-to/calibrate-distance.md) and run the export again, or set **Units** to **px**.
+      one](../../how-to/set-up-a-recording/calibrate-distance.md) and run the export again, or set **Units** to **px**.
 
 ## 5. Optional: the body points
 
