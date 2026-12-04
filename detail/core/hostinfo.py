@@ -29,27 +29,28 @@ newest one the driver supports, and every package detail runs with. Its rows are
 public issues, so none of them carries a folder path or a user name. It adds no key to
 :func:`collect`, whose dict is the ``machine.yaml`` a run writes (``DESIGN_PLAN.md`` §6).
 
-**One ``nvidia-smi`` reader.** :func:`nvidia_smi` serves this module and the GUI's CUDA doctor
-(``gui/cuda_doctor.py``), which used to parse the same header with its own copy.
-
-**Its header labels are not stable.** Up to the 580 drivers the header reads
-``Driver Version: 580.82.07   CUDA Version: 13.0``; the 610 drivers print
-``KMD Version: 610.88   CUDA UMD Version: 13.3``. Matching the old labels exactly read a working
-610 machine as having no NVIDIA driver, so the GPU page said "No NVIDIA GPU detected" and offered
-no fix command to a user whose PyTorch was the CPU-only build. The parser therefore matches any
-``…Version:`` label naming the driver or CUDA, and takes the driver from the ``NVIDIA-SMI``
-version, which is the driver's own version, when no label names it.
+**One NVIDIA driver reader, through NVML.** :func:`nvidia_driver` serves this module and the
+GUI's CUDA doctor (``gui/cuda_doctor.py``). It asks NVML, NVIDIA's management library and the
+interface ``nvidia-smi`` is itself built on, through NVIDIA's Python bindings (``nvidia-ml-py``,
+imported as ``pynvml``). It used to read the banner ``nvidia-smi`` prints for people, and the 610
+drivers renamed its labels ("Driver Version" became "KMD Version", "CUDA Version" became "CUDA
+UMD Version"). Banner text is not an interface, and NVML's calls are. The old reader also gave
+one answer, ``(None, None)``, for three different cases (no ``nvidia-smi``, one that failed, and
+one whose output could not be read), so a working GPU whose banner had changed was reported as
+no GPU at all. :class:`NvidiaDriver` keeps them apart: no driver, a driver that would not
+answer (with the error), and a driver that was read.
 """
 
 from __future__ import annotations
 
+from contextlib import suppress
+from dataclasses import dataclass
+import enum
 from importlib import metadata
 import os
 from pathlib import Path
 import platform
 import re
-import shutil
-import subprocess
 import sys
 
 #: What a field says when the machine would not tell us. Not `""` and not `0`: a blank reads as
@@ -102,49 +103,78 @@ def _torch_facts(load_torch: bool = True) -> dict:
     return facts
 
 
-# "Driver Version:" (≤ 580) or "KMD Version:" (610); "CUDA Version:" or "CUDA UMD Version:".
-_NVIDIA_SMI_DRIVER = re.compile(r"\b(?:Driver|KMD)\b[\w ]*?Version:\s*([\d.]+)")
-_NVIDIA_SMI_CUDA = re.compile(r"\bCUDA\b[\w ]*?Version:\s*([\d.]+)")
-_NVIDIA_SMI_VERSION = re.compile(r"NVIDIA-SMI\s+([\d.]+)")
+class DriverState(enum.Enum):
+    """Which of the three answers NVML gave about the NVIDIA driver."""
+
+    NONE = "none"  # NVML's library is not on this machine: no NVIDIA driver
+    UNREADABLE = "unreadable"  # the library loaded, but starting it or a query failed
+    READ = "read"
 
 
-def parse_nvidia_smi(stdout: str) -> tuple[str | None, str | None]:
-    """``(driver version, newest CUDA the driver supports)`` from ``nvidia-smi``'s header."""
-    driver = _NVIDIA_SMI_DRIVER.search(stdout) or _NVIDIA_SMI_VERSION.search(stdout)
-    cuda = _NVIDIA_SMI_CUDA.search(stdout)
-    return (driver.group(1) if driver else None, cuda.group(1) if cuda else None)
+@dataclass(frozen=True)
+class NvidiaDriver:
+    """The NVIDIA driver, as NVML reports it.
 
-
-def nvidia_smi() -> tuple[str | None, str | None]:
-    """``(driver version, newest CUDA the driver supports)``, or ``(None, None)``.
-
-    Read from ``nvidia-smi`` because torch exposes neither. Absent on every non-NVIDIA machine,
-    which is not a failure. The CUDA the driver reports is a ceiling, not the version in use:
-    a PyTorch build for any CUDA at or below it runs.
+    ``NONE`` is every Mac and every AMD or Intel machine, and is not a failure. ``UNREADABLE``
+    means a driver is very likely there but would not say which: ``error`` is NVML's reason,
+    and nothing may present this as "no GPU". ``READ`` has ``version`` and ``cuda``, the newest
+    CUDA the driver supports: a ceiling, not the version in use, since a PyTorch build for any
+    CUDA at or below it runs.
     """
-    exe = shutil.which("nvidia-smi")
-    if exe is None:
-        return None, None
+
+    state: DriverState
+    version: str | None = None
+    cuda: str | None = None
+    error: str | None = None
+
+
+#: What the ``driver`` fact says on a machine with no NVIDIA driver. Not `UNKNOWN`: the machine
+#: did answer, and a driver that would not answer is the one that reads as unknown.
+NO_DRIVER = "none"
+
+
+def cuda_version(value: int) -> str:
+    """NVML's CUDA version integer as people write it: ``13030`` -> ``"13.3"``."""
+    return f"{value // 1000}.{(value % 1000) // 10}"
+
+
+def nvidia_driver() -> NvidiaDriver:
+    """The NVIDIA driver's version and the newest CUDA it supports, read through NVML.
+
+    Read here because torch exposes neither. ``pynvml`` is imported inside: it is a core
+    dependency, but a report must survive a broken install, and a missing one is reported as
+    unreadable rather than as no driver, because it says nothing about the machine.
+    """
     try:
-        out = subprocess.run(
-            [exe],
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            check=False,
+        import pynvml
+    except ImportError as exc:
+        return NvidiaDriver(
+            DriverState.UNREADABLE,
+            error=f"nvidia-ml-py is not installed ({exc}); reinstall Detail",
         )
-    except (OSError, subprocess.SubprocessError):
-        return None, None  # a binary that could not start, or one that hung
-    if out.returncode != 0:
-        return None, None
-    return parse_nvidia_smi(out.stdout or "")
+    try:
+        pynvml.nvmlInit()
+    except pynvml.NVMLError as exc:
+        if exc.value == pynvml.NVML_ERROR_LIBRARY_NOT_FOUND:
+            return NvidiaDriver(DriverState.NONE)
+        return NvidiaDriver(DriverState.UNREADABLE, error=str(exc))
+    try:
+        version = pynvml.nvmlSystemGetDriverVersion()
+        cuda = pynvml.nvmlSystemGetCudaDriverVersion()
+    except pynvml.NVMLError as exc:
+        return NvidiaDriver(DriverState.UNREADABLE, error=str(exc))
+    finally:
+        with suppress(pynvml.NVMLError):
+            pynvml.nvmlShutdown()
+    return NvidiaDriver(DriverState.READ, version=str(version), cuda=cuda_version(cuda))
 
 
 def _driver() -> str:
     """The NVIDIA driver version, which is the field a timing difference most often turns on."""
-    driver, _ = nvidia_smi()
-    return driver or UNKNOWN
+    driver = nvidia_driver()
+    if driver.state is DriverState.READ:
+        return driver.version
+    return NO_DRIVER if driver.state is DriverState.NONE else UNKNOWN
 
 
 def _ram_gb():
@@ -292,12 +322,12 @@ def _gpu_line(facts: dict) -> str:
     return "none that PyTorch can use"
 
 
-def _driver_line(driver: str | None, driver_cuda: str | None) -> str:
-    if driver is None:
-        return "none found (nvidia-smi is missing or did not answer)"
-    if driver_cuda is None:
-        return driver
-    return f"{driver}, supports CUDA up to {driver_cuda}"
+def _driver_line(driver: NvidiaDriver) -> str:
+    if driver.state is DriverState.NONE:
+        return "none found (no NVIDIA driver library on this machine)"
+    if driver.state is DriverState.UNREADABLE:
+        return f"found, but its version couldn't be read: {driver.error}"
+    return f"{driver.version}, supports CUDA up to {driver.cuda}"
 
 
 def _torch_line(version: str) -> str:
@@ -331,7 +361,7 @@ def system_report() -> list[tuple[str, str]]:
     from detail.core import buildinfo
 
     facts = collect()
-    driver, driver_cuda = nvidia_smi()
+    driver = nvidia_driver()
     packages = ", ".join(f"{name}=={version}" for name, version in package_versions())
     return [
         ("Build", buildinfo.build_info().describe()),
@@ -340,7 +370,7 @@ def system_report() -> list[tuple[str, str]]:
         ("CPU", f"{facts['cpu']}, {facts['cpu_cores']} cores"),
         ("RAM", _gb(facts["ram_gb"])),
         ("GPU", _gpu_line(facts)),
-        ("NVIDIA driver", _driver_line(driver, driver_cuda)),
+        ("NVIDIA driver", _driver_line(driver)),
         ("PyTorch", _torch_line(facts["torch"])),
         ("Packages", packages or "none found in detail's install metadata"),
     ]

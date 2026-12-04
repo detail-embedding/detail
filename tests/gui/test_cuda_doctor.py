@@ -1,7 +1,34 @@
-"""CUDA doctor — probe + pure diagnosis (§1)."""
+"""CUDA doctor: probe + pure diagnosis (§1).
 
+The class guarded here: **an NVIDIA driver Detail could not read, shown as no NVIDIA GPU.**
+The driver used to be read from the banner ``nvidia-smi`` prints, and one empty answer stood
+for "no nvidia-smi", "nvidia-smi failed" and "its output couldn't be parsed". When the 610
+drivers renamed the banner's labels, a machine with a working RTX 5070 Ti and a CPU-only
+PyTorch was told "No NVIDIA GPU detected" and offered no fix. The driver is now read through
+NVML (``core/hostinfo.py``) in three states, and an unreadable driver must never say there is
+no GPU and must still offer the command that installs the CUDA build. ``_says_no_gpu`` is that
+rule, applied to every text the page shows.
+"""
+
+import sys
+
+from detail.core import hostinfo
+from detail.core.hostinfo import DriverState, NvidiaDriver
 from detail.gui import cuda_doctor
-from detail.gui.cuda_doctor import ProbeResult, diagnose, probe
+from detail.gui.cuda_doctor import Diagnosis, ProbeResult, diagnose, probe
+
+NO_DRIVER = NvidiaDriver(DriverState.NONE)
+UNREADABLE = NvidiaDriver(DriverState.UNREADABLE, error="Driver Not Loaded")
+
+
+def _read(version: str, cuda: str | None) -> NvidiaDriver:
+    return NvidiaDriver(DriverState.READ, version=version, cuda=cuda)
+
+
+def _says_no_gpu(d: Diagnosis) -> bool:
+    """Whether any text the GPU page shows tells the user there is no NVIDIA GPU."""
+    texts = [d.headline, d.problem or "", *(detail for _, _, detail in d.checks)]
+    return any("no nvidia gpu" in text.lower() for text in texts)
 
 
 def _p(**kw):
@@ -11,8 +38,7 @@ def _p(**kw):
         cuda_devices=[],
         torch_installed=True,
         torch_cuda_build=None,
-        driver_version=None,
-        driver_cuda=None,
+        driver=NO_DRIVER,
     )
     base.update(kw)
     return ProbeResult(**base)
@@ -24,8 +50,7 @@ def test_cuda_working_is_ready_with_no_fix():
             cuda=True,
             cuda_devices=["RTX 4070"],
             torch_cuda_build="12.8",
-            driver_version="570.0",
-            driver_cuda="12.8",
+            driver=_read("570.0", "12.8"),
         )
     )
     assert d.level == "ready" and d.compatible
@@ -34,29 +59,80 @@ def test_cuda_working_is_ready_with_no_fix():
 
 
 def test_cpu_only_wheel_on_nvidia_box_suggests_reinstall():
-    d = diagnose(_p(driver_version="560.0", driver_cuda="12.6", torch_cuda_build=None))
+    d = diagnose(_p(driver=_read("560.0", "12.6"), torch_cuda_build=None))
     assert d.compatible  # an NVIDIA GPU is present → panel active
     assert "CPU-only build" in d.problem
     assert d.fix_command and "cu126" in d.fix_command  # matched to the driver's CUDA
 
 
-def test_a_610_driver_with_cpu_only_torch_is_offered_the_cuda_build():
-    """The case that shipped broken: a 610 driver's renamed header read as no driver, so a
-    CPU-only PyTorch on an RTX 5070 Ti got "No NVIDIA GPU detected" and no command."""
-    from detail.core.hostinfo import parse_nvidia_smi
+def test_a_610_driver_with_cpu_only_torch_is_offered_the_cuda_build(monkeypatch):
+    """The case that shipped broken: a 610 driver read as no driver, so a CPU-only PyTorch on
+    an RTX 5070 Ti got "No NVIDIA GPU detected" and no command. NVML answers as it does on
+    that machine; the page's read goes through hostinfo, as the real probe's does."""
+    from tests.core.test_hostinfo import _fake_pynvml
 
-    driver, driver_cuda = parse_nvidia_smi(
-        "| NVIDIA-SMI 610.88      KMD Version: 610.88      CUDA UMD Version: 13.3 |"
+    monkeypatch.setitem(
+        sys.modules, "pynvml", _fake_pynvml(version="610.88", cuda=13030)
     )
-    d = diagnose(_p(driver_version=driver, driver_cuda=driver_cuda))
+    d = diagnose(_p(driver=hostinfo.nvidia_driver()))
     assert d.compatible and "CPU-only build" in d.problem
     assert d.fix_command and "cu132" in d.fix_command
+    assert not _says_no_gpu(d)
+
+
+# --- the guard: an unreadable driver is never "no NVIDIA GPU" ---------------------------- #
+def test_an_unreadable_driver_never_says_no_gpu_and_offers_the_cuda_build():
+    for torch_cuda_build in (None, "12.8"):
+        for mps in (False, True):
+            d = diagnose(
+                _p(driver=UNREADABLE, torch_cuda_build=torch_cuda_build, mps=mps)
+            )
+            assert not _says_no_gpu(d), d
+            assert d.headline == (
+                "⚠ NVIDIA driver found, but its version couldn't be read."
+            )
+            assert d.compatible  # the panel stays active
+            assert d.fix_command == (
+                "uv pip install --reinstall-package torch --reinstall-package "
+                "torchvision torch torchvision --torch-backend=auto"
+            )
+            assert d.fix_reason == cuda_doctor.AUTO_REASON
+            driver_row = next(row for row in d.checks if row[0] == "NVIDIA driver")
+            assert driver_row == (
+                "NVIDIA driver",
+                False,
+                "found, but its version couldn't be read: Driver Not Loaded",
+            )
+
+
+def test_the_no_gpu_check_would_catch_the_old_unreadable_page():
+    """What the page showed for an unreadable driver before: the no-GPU headline, no fix."""
+    old = Diagnosis(
+        "No NVIDIA GPU detected — CPU only", "warn", False, [], None, None, [], None
+    )
+    assert _says_no_gpu(old)
+    in_a_row = Diagnosis(
+        "x",
+        "warn",
+        False,
+        [("NVIDIA driver", False, "No NVIDIA GPU")],
+        None,
+        None,
+        [],
+        None,
+    )
+    assert _says_no_gpu(in_a_row)
+
+
+def test_no_driver_still_says_no_nvidia_gpu():
+    # The other side of the guard: a machine with no NVIDIA driver is told so, greyed.
+    d = diagnose(_p(driver=NO_DRIVER))
+    assert d.headline == "No NVIDIA GPU detected — CPU only"
+    assert not d.compatible and d.fix_command is None
 
 
 def test_torch_cuda_newer_than_driver_says_update_driver():
-    d = diagnose(
-        _p(driver_version="520.0", driver_cuda="11.8", torch_cuda_build="12.8")
-    )
+    d = diagnose(_p(driver=_read("520.0", "11.8"), torch_cuda_build="12.8"))
     assert "newer than your driver" in d.problem
     assert (
         d.fix_command and "cu118" in d.fix_command
@@ -92,12 +168,12 @@ def test_wheel_selection_picks_the_newest_published_tag_at_or_below_the_driver()
 def test_a_cuda_13_driver_is_not_offered_a_cuda_12_build():
     # The tester's report: a driver reporting CUDA 13.x was told to install cu128,
     # because the list stopped there.
-    d = diagnose(_p(driver_version="595.95", driver_cuda="13.2", torch_cuda_build=None))
+    d = diagnose(_p(driver=_read("595.95", "13.2"), torch_cuda_build=None))
     assert d.fix_command.endswith("--index-url https://download.pytorch.org/whl/cu132")
 
 
 def test_the_suggestion_shows_its_reasoning_in_the_users_numbers():
-    d = diagnose(_p(driver_version="560.0", driver_cuda="12.7", torch_cuda_build=None))
+    d = diagnose(_p(driver=_read("560.0", "12.7"), torch_cuda_build=None))
     assert d.fix_reason == (
         "Your driver supports up to CUDA 12.7, so the newest PyTorch build it can run "
         "is cu126."
@@ -105,7 +181,7 @@ def test_the_suggestion_shows_its_reasoning_in_the_users_numbers():
 
 
 def test_a_driver_older_than_every_build_is_told_to_update():
-    d = diagnose(_p(driver_version="450.0", driver_cuda="11.0", torch_cuda_build=None))
+    d = diagnose(_p(driver=_read("450.0", "11.0"), torch_cuda_build=None))
     assert d.fix_command is None
     assert d.fix_reason == (
         "Your driver supports up to CUDA 11.0, older than the oldest PyTorch build "
@@ -116,7 +192,7 @@ def test_a_driver_older_than_every_build_is_told_to_update():
 def test_no_reasoning_where_there_is_no_driver_to_reason_from():
     assert diagnose(_p(mps=True)).fix_reason is None
     assert diagnose(_p(torch_installed=False)).fix_reason is None
-    assert diagnose(_p(driver_version="560.0", driver_cuda=None)).fix_reason is None
+    assert diagnose(_p(driver=_read("560.0", None))).fix_reason is None
 
 
 def test_probe_returns_typed_result():
@@ -125,4 +201,4 @@ def test_probe_returns_typed_result():
     assert isinstance(r, ProbeResult)
     assert isinstance(r.cuda, bool) and isinstance(r.cuda_devices, list)
     assert r.torch_cuda_build is None or isinstance(r.torch_cuda_build, str)
-    assert r.driver_version is None or isinstance(r.driver_version, str)
+    assert isinstance(r.driver, NvidiaDriver)

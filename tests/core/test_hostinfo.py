@@ -12,6 +12,13 @@ The declaration is its own test because the value tests cannot see it. ``ultraly
 the gate — deleting ``psutil`` from ``[project].dependencies`` leaves it importable and the value
 tests green. They catch the regression only in a genuinely plain install, which nothing here
 builds.
+
+**The NVIDIA driver is read through NVML, never from the text ``nvidia-smi`` prints.** The class:
+a version read by regex from a program's banner, with one empty answer for several cases. The
+610 drivers renamed the banner's labels, the parse came back empty, and "no nvidia-smi", "it
+failed" and "its output couldn't be read" were all ``(None, None)``, so a working GPU read as no
+GPU. The tests under *the NVIDIA driver, through NVML* pin the three states and the CUDA
+integer's conversion; NVML is faked per test, since CI has no GPU.
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ import pathlib
 import re
 import sys
 import tomllib
+import types
 
 from detail.core import hostinfo
 
@@ -104,13 +112,6 @@ def test_the_facts_round_trip_through_safe_yaml():
 # another machine gets instead of asking. Before them, doctor printed install checks only: no
 # build, OS, Python, GPU name, driver or CUDA, so every report needed a second round trip.
 
-_NVIDIA_SMI_HEADER = """\
-Wed Nov 19 09:12:44 2026
-+-----------------------------------------------------------------------------------------+
-| NVIDIA-SMI 580.82.07              Driver Version: 580.82.07      CUDA Version: 13.0     |
-|-----------------------------------------+------------------------+----------------------+
-"""
-
 SYSTEM_ROWS = [
     "Build",
     "OS",
@@ -124,31 +125,145 @@ SYSTEM_ROWS = [
 ]
 
 
-# The 610 drivers renamed both labels. Read from a Windows machine with an RTX 5070 Ti.
-_NVIDIA_SMI_HEADER_610 = """\
-Thu Dec  3 16:18:10 2026
-+-----------------------------------------------------------------------------------------+
-| NVIDIA-SMI 610.88                 KMD Version: 610.88            CUDA UMD Version: 13.3     |
-"""
+# --- the NVIDIA driver, through NVML -------------------------------------------------------
+#
+# The class: a version read by regex from the banner a program prints for people. The 610
+# drivers renamed nvidia-smi's labels ("Driver Version" became "KMD Version", "CUDA Version"
+# became "CUDA UMD Version"), the parse came back empty, and one empty answer stood for three
+# cases: no nvidia-smi, one that failed, and one that answered in words the parser didn't know.
+# So the GPU page told a user with a working RTX 5070 Ti and a CPU-only PyTorch that there was
+# no NVIDIA GPU, and offered no fix. The driver is now read through NVML's calls, and the three
+# cases are three states. CI has no GPU, so NVML is faked here, one test at a time.
 
 
-def test_nvidia_smi_header_gives_the_driver_and_the_newest_cuda_it_supports():
-    assert hostinfo.parse_nvidia_smi(_NVIDIA_SMI_HEADER) == ("580.82.07", "13.0")
+class _NVMLError(Exception):
+    """pynvml's error: carries NVML's return code as ``value``."""
+
+    def __init__(self, value: int, text: str = "NVML error"):
+        super().__init__(text)
+        self.value = value
 
 
-def test_the_610_driver_header_is_read_despite_its_renamed_labels():
-    """Matching ``Driver Version:`` exactly read this header as no driver at all, and the GPU
-    page then told the user there was no NVIDIA GPU (see the module docstring)."""
-    assert hostinfo.parse_nvidia_smi(_NVIDIA_SMI_HEADER_610) == ("610.88", "13.3")
+def _fake_pynvml(
+    *,
+    init_error: int | None = None,
+    query_error: int | None = None,
+    version: str = "610.88",
+    cuda: int = 13030,
+):
+    """A stand-in for ``pynvml`` that answers like NVML on the machine described."""
+    calls = []
+
+    def nvmlInit():
+        calls.append("init")
+        if init_error is not None:
+            raise _NVMLError(init_error, "Driver Not Loaded")
+
+    def nvmlSystemGetDriverVersion():
+        return version
+
+    def nvmlSystemGetCudaDriverVersion():
+        if query_error is not None:
+            raise _NVMLError(query_error, "Unknown Error")
+        return cuda
+
+    def nvmlShutdown():
+        calls.append("shutdown")
+
+    module = types.ModuleType("pynvml")
+    module.NVMLError = _NVMLError
+    module.NVML_ERROR_LIBRARY_NOT_FOUND = 12
+    module.nvmlInit = nvmlInit
+    module.nvmlSystemGetDriverVersion = nvmlSystemGetDriverVersion
+    module.nvmlSystemGetCudaDriverVersion = nvmlSystemGetCudaDriverVersion
+    module.nvmlShutdown = nvmlShutdown
+    module.calls = calls
+    return module
 
 
-def test_an_unlabelled_driver_falls_back_to_the_nvidia_smi_version():
-    header = "| NVIDIA-SMI 700.01      Kernel Module: 700.01      CUDA Runtime Version: 14.0 |"
-    assert hostinfo.parse_nvidia_smi(header) == ("700.01", "14.0")
+def _use(monkeypatch, fake) -> None:
+    """``hostinfo`` imports ``pynvml`` where it reads the driver, so swap it there."""
+    monkeypatch.setitem(sys.modules, "pynvml", fake)
 
 
-def test_nvidia_smi_output_without_a_header_gives_neither():
-    assert hostinfo.parse_nvidia_smi("NVIDIA-SMI has failed") == (None, None)
+def test_nvml_is_declared_a_core_dependency():
+    pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8-sig")
+    assert "nvidia-ml-py" in _core_dependency_names(pyproject)
+
+
+def test_nvml_cuda_integer_becomes_the_version_people_write():
+    assert hostinfo.cuda_version(13030) == "13.3"
+    assert hostinfo.cuda_version(13020) == "13.2"
+    assert hostinfo.cuda_version(13000) == "13.0"
+    assert hostinfo.cuda_version(12080) == "12.8"
+    assert hostinfo.cuda_version(11080) == "11.8"
+
+
+def test_a_610_driver_is_read_with_its_cuda_ceiling(monkeypatch):
+    fake = _fake_pynvml(version="610.88", cuda=13030)
+    _use(monkeypatch, fake)
+    assert hostinfo.nvidia_driver() == hostinfo.NvidiaDriver(
+        hostinfo.DriverState.READ, version="610.88", cuda="13.3"
+    )
+    assert fake.calls == ["init", "shutdown"]
+
+
+def test_no_nvml_library_means_no_nvidia_driver(monkeypatch):
+    _use(monkeypatch, _fake_pynvml(init_error=12))  # NVML_ERROR_LIBRARY_NOT_FOUND
+    assert hostinfo.nvidia_driver() == hostinfo.NvidiaDriver(hostinfo.DriverState.NONE)
+
+
+def test_a_driver_that_will_not_start_is_unreadable_with_its_error(monkeypatch):
+    _use(monkeypatch, _fake_pynvml(init_error=9))  # NVML_ERROR_DRIVER_NOT_LOADED
+    driver = hostinfo.nvidia_driver()
+    assert driver.state is hostinfo.DriverState.UNREADABLE
+    assert driver.error == "Driver Not Loaded"
+    assert driver.version is None and driver.cuda is None
+
+
+def test_a_failed_query_is_unreadable_and_still_shuts_nvml_down(monkeypatch):
+    fake = _fake_pynvml(query_error=999)
+    _use(monkeypatch, fake)
+    driver = hostinfo.nvidia_driver()
+    assert driver.state is hostinfo.DriverState.UNREADABLE
+    assert driver.error == "Unknown Error"
+    assert fake.calls == ["init", "shutdown"]
+
+
+def test_a_missing_pynvml_is_unreadable_not_no_driver(monkeypatch):
+    """A broken install says nothing about the machine, so it must not read as "no GPU"."""
+    monkeypatch.setitem(sys.modules, "pynvml", None)  # makes `import pynvml` raise
+    driver = hostinfo.nvidia_driver()
+    assert driver.state is hostinfo.DriverState.UNREADABLE
+    assert "nvidia-ml-py" in driver.error
+
+
+def test_each_driver_state_has_its_own_line_and_fact(monkeypatch):
+    cases = [
+        (_fake_pynvml(), "610.88, supports CUDA up to 13.3", "610.88"),
+        (
+            _fake_pynvml(init_error=12),
+            "none found (no NVIDIA driver library on this machine)",
+            hostinfo.NO_DRIVER,
+        ),
+        (
+            _fake_pynvml(init_error=9),
+            "found, but its version couldn't be read: Driver Not Loaded",
+            hostinfo.UNKNOWN,
+        ),
+    ]
+    for fake, line, fact in cases:
+        _use(monkeypatch, fake)
+        assert dict(hostinfo.system_report())["NVIDIA driver"] == line
+        assert hostinfo.collect(load_torch=False)["driver"] == fact
+
+
+def test_the_real_driver_read_gives_one_of_the_three_states():
+    # Whatever this host is: a CI box has no NVIDIA library, a GPU box reads its driver.
+    driver = hostinfo.nvidia_driver()
+    assert isinstance(driver.state, hostinfo.DriverState)
+    if driver.state is hostinfo.DriverState.READ:
+        assert driver.version and re.fullmatch(r"\d+\.\d+", driver.cuda)
 
 
 def test_the_system_report_has_every_row_a_bug_report_needs_in_order():
