@@ -10,24 +10,20 @@ Start with Detail open, as the install page left it.
 
 Click **Configuration** in the row of buttons along the top of the Detail window:
 
-![The Configuration screen's Get started checklist on a new Windows install. The first row reads GPU / CUDA (no NVIDIA GPU detected), and the Configuration button and that row's Open button are highlighted.](../assets/user-guides/configure/checklist-fresh.png)
+![The Configuration screen's Get started checklist before PyTorch can use the GPU. The first row reads GPU / CUDA (no NVIDIA GPU detected), and the Configuration button and that row's Open button are highlighted.](../assets/user-guides/configure/checklist-fresh.png)
 
 Each row is one setup item. A ✓ means it is done, an orange circle marks an item to do now,
-and **Open** goes to the screen that does it. On a new Windows install the first row says
-**GPU / CUDA (no NVIDIA GPU detected)**, even though your computer has one. That is expected:
-the PyTorch the install gave you cannot use the GPU yet, and step 1 fixes it. Until then the
-SAM 3 rows say **(needs an NVIDIA GPU)**, and an extra row, **Install a runnable detection
-model**, asks for a detector that can run without one. Ignore that row: it goes away after
-step 1.
+and **Open** goes to the screen that does it. The install pages give you a PyTorch that can
+use the GPU, so the first row usually shows ✓ already. If it says **GPU / CUDA (no NVIDIA GPU
+detected)** instead, as in the picture, step 1 fixes it. Until then the SAM 3 rows say
+**(needs an NVIDIA GPU)**, and an extra row, **Install a runnable detection model**, asks for
+a detector that can run without one. Ignore that row: it goes away after step 1.
 
-??? info "About this step: why PyTorch can't use the GPU yet"
-    PyTorch is the library Detail's AI models run on. The first install on Windows gets a
-    version of PyTorch without GPU support, because that is the version the installer picks
-    by default. Detail sees that your computer has an NVIDIA GPU, and step 1 swaps in the
-    version that can use it.
-
-    On Linux the first install usually gets PyTorch with GPU support, so the first row may
-    already show ✓.
+??? info "About this step: when PyTorch can't use the GPU"
+    PyTorch is the library Detail's AI models run on. It comes in versions with and without
+    GPU support. An install made without the install page's `--torch-backend=auto` (on
+    Windows), or on a driver too old for any GPU build, gets the version without it. Step 1
+    swaps in the version that can use your GPU.
 
     The row cannot tell a PyTorch that can't use the GPU from a computer with no NVIDIA GPU:
     it says **no NVIDIA GPU detected** for both. The **GPU / CUDA** screen in step 1 tells
@@ -46,10 +42,14 @@ In the checklist, click **Open** on the **GPU / CUDA** row.
 
 1. Click **Copy** beside the command.
 2. **Close Detail.**
-3. Go to the terminal window Detail was running in: **PowerShell** on Windows, **Terminal**
-   on Linux. Now that Detail is closed, its prompt is back, still starting with `(detail)`. Paste the command there and press
-   ++enter++. It downloads a few gigabytes. Wait for the prompt.
-4. When the prompt comes back, launch Detail again (`detail-gui`) and open **Configuration**.
+3. Open a terminal in the Detail folder:
+    - **Windows:** open PowerShell and run `cd $HOME\detail`.
+    - **Linux:** go to the terminal window Detail was running in. Now that Detail is closed,
+      its prompt is back, still starting with `(detail)`.
+4. Paste the command there and press ++enter++. It downloads a few gigabytes. Wait for the
+   prompt.
+5. Launch Detail again and open **Configuration**. On Windows, run
+   `.venv\Scripts\detail-gui.exe` or use your desktop shortcut. On Linux, run `detail-gui`.
 
 **Check:** the **GPU / CUDA** row shows ✓, and the checklist now looks like this:
 
@@ -65,9 +65,11 @@ In the checklist, click **Open** on the **GPU / CUDA** row.
 ??? warning "If this doesn't work"
     - **The command fails with "Access is denied":** Detail, or another Python program, is
       still running. Close it and run the command again.
-    - **The terminal says `uv` or the command is not recognized:** the environment is not on.
-      Go to the Detail folder and switch it on (the first two commands under **Launch it
-      again later** on your install page), then run the command again.
+    - **On Windows, uv says "No virtual environment found":** the terminal is not in the
+      Detail folder. Run `cd $HOME\detail`, then run the command again.
+    - **On Linux, the terminal says `uv` or the command is not recognized:** the environment
+      is not on. Go to the Detail folder and switch it on (the first two commands under
+      **Launch it again later** on the install page), then run the command again.
     - **After the restart it still says PyTorch can't use the GPU, and names the driver:**
       the driver is too old for any PyTorch build. Update it (the **NVIDIA driver download**
       button), restart the computer, and open this screen again.
@@ -146,20 +148,22 @@ ignore it. Lines starting with `#` describe the command below them.
 1. Click **Copy** under the first block.
 2. Open a new terminal window, leaving Detail open in the first: **PowerShell** on Windows,
    **Terminal** on Linux. Paste the commands there. On Windows, the **Open PowerShell** button
-   beside **Copy** opens one for you. They
-   start by going to the Detail folder and switching on its environment, so the new window
-   needs nothing else first. They run one after another. Wait for the prompt.
+   beside **Copy** opens one for you. The commands
+   start by going to the Detail folder (and, on Linux, switching on its environment), so the
+   new window needs nothing else first. They run one after another. Wait for the prompt.
 3. Back in Detail, click **Check readiness**.
 
 **Check:** the top line turns green and says **SAM 3 backend package is importable**. The
-last command, `detail model check sam3`, may report that the weights are not installed yet:
-step 4 installs them.
+last command, `model check sam3`, may report that the weights are not installed yet: step 4
+installs them.
 
 ??? info "About this step: what the commands do"
-    The commands go to the Detail folder, switch on its environment, download SAM 3's source
-    code from GitHub into a `sam3` folder beside `detail`, and install it into Detail's
-    environment. The other lines add a few libraries SAM 3 needs, and, on Windows, `triton`,
-    a GPU library SAM 3 uses.
+    The commands go to the Detail folder, download SAM 3's source code from GitHub into a
+    `sam3` folder beside `detail`, and install it into Detail's environment. The other lines
+    add a few libraries SAM 3 needs, and, on Windows, `triton`, a GPU library SAM 3 uses.
+    On Windows the commands name the environment instead of switching it on: `uv` installs
+    into the `.venv` folder of the Detail folder, and the last line runs
+    `.venv\Scripts\detail.exe`.
 
     This step installs SAM 3's *software*. Its *weights*, the trained model itself, are a
     separate download (step 4).
@@ -203,6 +207,13 @@ Then install DINOv3, the model Detail uses to describe what the animal looks lik
       [step 2's troubleshooting](#2-set-up-hugging-face-access).
     - **The download stops partway:** click **Install** again. It continues from where it
       stopped.
+    - **On Windows, the install stops with "Windows refused to create a link in the model
+      folder", or with `[WinError 1314] A required privilege is not held by the client`:**
+      click **Install** again. If it stops the same way, turn on Developer Mode: open
+      Settings, then **System** (on Windows 10, **Update & Security**), then **For
+      developers**, and switch **Developer Mode** on. Then click **Install** again.
+      Developer Mode needs administrator rights: if you do not have them, ask your IT
+      department to turn it on for your computer.
 
 ## Check: setup is done
 
@@ -211,13 +222,17 @@ complete**:
 
 ![The checklist with GPU / CUDA, Hugging Face access, SAM 3 backend package and SAM 3 weights all checked, and Setup complete. You're ready to run.](../assets/user-guides/configure/checklist-done.png)
 
-The same checks run in a terminal, which is useful when asking for help. Open a new
-terminal window, run the first two commands under **Launch it again later** on your
-install page (they go to the Detail folder and switch on its environment), then:
+The same checks run in a terminal, which is useful when asking for help.
 
-```
-detail doctor
-```
+- **Windows:** open PowerShell and run:
+
+    ```
+    cd $HOME\detail; .venv\Scripts\detail.exe doctor
+    ```
+
+- **Linux:** open a terminal, run the first two commands under **Launch it again later** on
+  the install page (they go to the Detail folder and switch on its environment), then run
+  `detail doctor`.
 
 ### The rest of the checklist
 

@@ -76,35 +76,69 @@ def active_env_dir() -> Path | None:
     return prefix if (prefix / "pyvenv.cfg").exists() else None
 
 
-def _activate_command(windows: bool, env: str) -> str:
-    # Extensionless: PowerShell infers .ps1 and cmd.exe finds Activate.bat via PATHEXT, so
-    # one line works in either shell. Naming Activate.ps1 outright is PowerShell-only, and
-    # the default execution policy can refuse to run it.
-    if windows:
-        return f"{env}\\Scripts\\Activate"
-    return f"source {env}/bin/activate"
+def _ps_quote(path: str) -> str:
+    """A PowerShell argument for ``path``: quoted when it holds a space (C:\\Users\\Jo Smith)."""
+    return f'"{path}"' if " " in path else path
 
 
-def _script(
-    *, windows: bool, is_current: bool, repo: Path | None, env: Path | None
-) -> SetupScript:
-    real = is_current and repo is not None
-    sep = "\\" if windows else "/"
+def _ps_run(exe: str) -> str:
+    """A PowerShell line start that runs ``exe``: a quoted path needs the call operator."""
+    quoted = _ps_quote(exe)
+    return f"& {quoted}" if quoted != exe else exe
+
+
+def _windows_steps(
+    *, real: bool, repo: Path | None, env: Path | None
+) -> list[SetupStep]:
+    """The Windows sequence. It never activates the environment.
+
+    Activation runs a PowerShell script, which the default execution policy and security
+    software both block, so every line names the environment instead: ``uv`` finds
+    ``.venv`` in the folder it runs from, and the check calls ``detail.exe`` by its path.
+    When the running environment is anywhere else, each ``uv`` line names its Python with
+    ``--python``, so the packages can only land in the environment this app runs from.
+    """
+    if real:
+        cd_target = _ps_quote(str(repo))
+        sam3 = _ps_quote(str(repo.parent / "sam3"))
+    else:
+        cd_target = _REPO_PLACEHOLDER
+        sam3 = "..\\sam3"
+    uv_target = ""
+    detail_exe = ".venv\\Scripts\\detail.exe"
+    if real and env is not None and env.resolve() != (repo / ".venv").resolve():
+        uv_target = f" --python {_ps_quote(str(env / 'Scripts' / 'python.exe'))}"
+        detail_exe = _ps_run(str(env / "Scripts" / "detail.exe"))
+    uv = f"uv pip install{uv_target}"
+    return [
+        SetupStep(f"cd {cd_target}", "Go to your detail folder"),
+        SetupStep(
+            f'{uv} -e ".[{DETAIL_EXTRAS}]"', "Install detail and the models it needs"
+        ),
+        SetupStep(
+            f"git clone {SAM3_REPO_URL} {sam3}",
+            "Download the SAM 3 source (Meta ships it off PyPI)",
+        ),
+        SetupStep(f"{uv} -e {sam3} --no-deps", "Install the SAM 3 package"),
+        SetupStep(f'{uv} "setuptools<81"', "Pin a setuptools the SAM 3 build needs"),
+        SetupStep(f"{uv} triton-windows", "Install Triton (Windows only)"),
+        SetupStep(f"{detail_exe} model check sam3", "Check that SAM 3 is installed"),
+    ]
+
+
+def _posix_steps(*, real: bool, repo: Path | None, env: Path | None) -> list[SetupStep]:
+    """The macOS / Linux sequence: activate the environment, then install into it."""
     if real:
         cd_target = str(repo)
         sam3 = str(repo.parent / "sam3")
-        env_dir = str(env) if env is not None else f"{cd_target}{sep}.venv"
+        env_dir = str(env) if env is not None else f"{cd_target}/.venv"
     else:
-        # The non-running OS (or a non-editable install): its absolute paths are unknowable,
-        # so use the relative docs forms and a placeholder folder to cd into.
         cd_target = _REPO_PLACEHOLDER
-        sam3 = f"..{sep}sam3"
+        sam3 = "../sam3"
         env_dir = ".venv"
-    steps = [
+    return [
         SetupStep(f"cd {cd_target}", "Go to your detail folder"),
-        SetupStep(
-            _activate_command(windows, env_dir), "Activate the detail environment"
-        ),
+        SetupStep(f"source {env_dir}/bin/activate", "Activate the detail environment"),
         SetupStep(
             f'uv pip install -e ".[{DETAIL_EXTRAS}]"',
             "Install detail and the models it needs",
@@ -117,12 +151,20 @@ def _script(
         SetupStep(
             'uv pip install "setuptools<81"', "Pin a setuptools the SAM 3 build needs"
         ),
+        SetupStep("detail model check sam3", "Check that SAM 3 is installed"),
     ]
+
+
+def _script(
+    *, windows: bool, is_current: bool, repo: Path | None, env: Path | None
+) -> SetupScript:
+    # The non-running OS (or a non-editable install) cannot know its absolute paths, so it
+    # gets the relative docs forms and a placeholder folder to cd into.
+    real = is_current and repo is not None
     if windows:
-        steps.append(
-            SetupStep("uv pip install triton-windows", "Install Triton (Windows only)")
-        )
-    steps.append(SetupStep("detail model check sam3", "Check that SAM 3 is installed"))
+        steps = _windows_steps(real=real, repo=repo, env=env)
+    else:
+        steps = _posix_steps(real=real, repo=repo, env=env)
     os_label = "Windows" if windows else "macOS / Linux"
     return SetupScript(os_label, is_current, tuple(steps))
 

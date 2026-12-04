@@ -12,6 +12,11 @@ Read [concepts](concepts.md) first.
 The entry point is `detail` (installed with the package) or, equivalently,
 `python -m detail`.
 
+On Windows, the [install page](user-guides/install-windows.md) does not switch the
+environment on, so run Detail by its path from the Detail folder:
+`.venv\Scripts\detail.exe --help`. Every `detail` command on this page and in Detail's
+messages works the same way: type `.venv\Scripts\detail.exe` where it says `detail`.
+
 An ordinary input mistake, such as a YAML file with a missing bracket, a CSV that is not saved
 as UTF-8 or a file that is not the kind a command reads, stops the command with one
 `Error:` line that names the file (and the line or row) and says what to change. So does a

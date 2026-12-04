@@ -267,6 +267,64 @@ def test_install_downloads_when_access_granted_but_not_installed(no_cache, monke
     assert kwargs["cache_dir"] == str(hf_access.model_cache_dir())
     assert kwargs["token"] == "tok"
     assert kwargs["allow_patterns"] == ["weights.pt"]
+    # One file at a time: parallel threads race huggingface_hub's symlink probe and
+    # die with WinError 1314 on Windows without symlink rights (LinkRefusedError).
+    assert kwargs["max_workers"] == 1
+
+
+def _winerror(code: int) -> OSError:
+    """The OSError Windows raises for a refused symlink, buildable on any OS."""
+    err = OSError(1, "A required privilege is not held by the client")
+    err.winerror = code  # set by CPython on Windows only
+    return err
+
+
+def _download_raises(monkeypatch, err: OSError) -> None:
+    _token(monkeypatch, "tok")
+    monkeypatch.setattr(huggingface_hub, "auth_check", lambda repo_id, token=None: None)
+
+    def boom(*a, **k):
+        raise err
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", boom)
+
+
+def test_install_says_what_to_do_when_windows_refuses_a_link(no_cache, monkeypatch):
+    """WinError 1314 left the user a raw OS message about privileges. The error now
+    says Windows refused a link, that Install continues where it stopped, and what to
+    turn on (or ask IT for) if it stops again."""
+    _download_raises(monkeypatch, _winerror(1314))
+    with pytest.raises(hf_access.LinkRefusedError) as exc:
+        hf_access.install(REPO, gated=True, install_cmd="detail model install sam3")
+    message = str(exc.value)
+    assert "Windows refused to create a link in the model folder" in message
+    assert str(hf_access.model_cache_dir()) in message
+    assert "run `detail model install sam3` again" in message
+    assert "Developer Mode" in message and "IT department" in message
+    assert isinstance(exc.value.__cause__, OSError)
+
+
+def test_install_leaves_other_os_errors_alone(no_cache, monkeypatch):
+    """Only the refused link is translated: a full disk must still say so."""
+    for err in (_winerror(112), OSError(28, "No space left on device")):
+        _download_raises(monkeypatch, err)
+        with pytest.raises(OSError) as exc:
+            hf_access.install(REPO, gated=True)
+        assert exc.value is err
+
+
+def test_cli_model_install_prints_the_link_message_without_a_traceback(
+    no_cache, monkeypatch
+):
+    from click.testing import CliRunner
+
+    from detail.cli import main
+
+    _download_raises(monkeypatch, _winerror(1314))
+    result = CliRunner().invoke(main, ["model", "install", "sam3"])
+    assert result.exit_code == 1
+    assert "Error: Windows refused to create a link" in result.output
+    assert "Traceback" not in result.output
 
 
 # --- model cache dir -------------------------------------------------------- #

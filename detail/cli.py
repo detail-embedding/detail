@@ -4865,9 +4865,11 @@ def model_install(
                 err=True,
             )
 
+    from detail.models.hf_access import LinkRefusedError
+
     try:
         api_models.install_model(model_id, on_progress, variant=variant)
-    except (ValueError, ModelNotReadyError) as e:
+    except (ValueError, ModelNotReadyError, LinkRefusedError) as e:
         raise click.ClickException(str(e))
     label = f"{model_id}/{variant}" if variant else model_id
     click.echo(f"{label}: install complete")
