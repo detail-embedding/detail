@@ -3,7 +3,11 @@ terminal-launch argv, and that the invariant command parts stay in step with the
 install pages (the drift guard): docs/getting-started.md for macOS / from source, and
 docs/user-guides/install-windows.md for the Windows activation line."""
 
+import tomllib
 from pathlib import Path
+
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from detail.checks.commands import (
     DETAIL_EXTRAS,
@@ -19,6 +23,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _GETTING_STARTED = _REPO_ROOT / "docs" / "getting-started.md"
 _INSTALL_WINDOWS = _REPO_ROOT / "docs" / "user-guides" / "install-windows.md"
 _README = _REPO_ROOT / "README.md"
+_PYPROJECT = _REPO_ROOT / "pyproject.toml"
+
+# Packages that publish no macOS wheel. The install command every page and `detail doctor`
+# print names every extra in DETAIL_EXTRAS, so one of these in an extra without a marker that
+# skips it on a Mac makes that one command unresolvable there. A package added to an extra
+# with no macOS arm64 wheel goes here, with `; sys_platform != 'darwin'` in pyproject.toml.
+_NO_MACOS_WHEEL = frozenset({"decord"})
 
 
 def _by_label(label):
@@ -127,3 +138,37 @@ def test_windows_activate_is_extensionless_everywhere_it_is_written():
         assert "\\Scripts\\Activate" in text
         assert "Activate.ps1" not in text
     assert "Activate" not in _README.read_text(encoding="utf-8-sig")
+
+
+def _unresolvable_on_macos(requirements: list[str]) -> list[str]:
+    """The requirements a Mac would have to install that publish no macOS wheel."""
+    darwin = {"sys_platform": "darwin", "platform_system": "Darwin"}
+    found = []
+    for spec in requirements:
+        req = Requirement(spec)
+        if canonicalize_name(req.name) not in _NO_MACOS_WHEEL:
+            continue
+        if req.marker is None or req.marker.evaluate(darwin):
+            found.append(req.name)
+    return found
+
+
+def test_the_printed_install_command_resolves_on_macos():
+    """`uv pip install -e ".[yolo,torch,gui,analysis,sam3]"` failed on every Mac with "No
+    solution found": the `sam3` extra named `decord`, which has no macOS wheel. The same line
+    is in the macOS install page's install and update steps and in `detail doctor`'s printed
+    commands, so all three failed together. SAM 3 cannot run on a Mac, so the extra skips
+    `decord` there and the one command works everywhere."""
+    extras = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))["project"][
+        "optional-dependencies"
+    ]
+    named = [spec for extra in DETAIL_EXTRAS.split(",") for spec in extras[extra]]
+    assert _unresolvable_on_macos(named) == []
+
+
+def test_the_macos_wheel_check_would_catch_an_unguarded_decord():
+    assert _unresolvable_on_macos(["decord"]) == ["decord"]
+    assert _unresolvable_on_macos(["decord>=0.6"]) == ["decord"]
+    assert _unresolvable_on_macos(["decord; sys_platform != 'darwin'"]) == []
+    assert _unresolvable_on_macos(["decord; sys_platform == 'linux'"]) == []
+    assert _unresolvable_on_macos(["timm"]) == []

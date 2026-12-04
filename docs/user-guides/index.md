@@ -13,14 +13,15 @@ what changes.
 
 !!! note "An NVIDIA GPU is required"
     Detail finds and follows animals with AI models that need an NVIDIA graphics card (GPU)
-    in your computer. A computer with no NVIDIA GPU, such as any Mac and most laptops, cannot
-    run them.
+    in your computer. Most laptops have no NVIDIA GPU and cannot run them. A Mac with Apple
+    silicon runs every model except SAM 3, which chapter 3 uses to teach Detail what your animal
+    looks like: see [What runs on a Mac](../getting-started.md#what-runs-on-a-mac).
 
 ??? info "About GPUs"
     A GPU (graphics processing unit) is the chip that draws your screen. The AI models Detail
-    uses run thousands of times faster on a GPU than on the main processor, but only on GPUs
-    made by NVIDIA, because they are built on NVIDIA's CUDA software. Intel and AMD graphics,
-    and Apple's chips, cannot run them.
+    uses run thousands of times faster on a GPU than on the main processor. SAM 3 runs only on
+    GPUs made by NVIDIA, because it is built on NVIDIA's CUDA software. The other models also
+    run on the GPU in a Mac's Apple silicon chip. Intel and AMD graphics cannot run them.
 
 ## The path at a glance
 
@@ -66,8 +67,8 @@ here.
 
 | To | Go to |
 |----|-------|
-| Install Detail, or update it | [Install on Windows](install-windows.md), [Install on Linux](install-linux.md) |
-| Launch Detail again later | [Windows](install-windows.md#launch-it-again-later), [Linux](install-linux.md#launch-it-again-later) |
+| Install Detail, or update it | [Install on Windows](install-windows.md), [Install on Linux](install-linux.md), [Install on macOS](../getting-started.md) |
+| Launch Detail again later | [Windows](install-windows.md#launch-it-again-later), [Linux](install-linux.md#launch-it-again-later), [macOS](../getting-started.md#launch-it-again-later) |
 | Get PyTorch to use the GPU | [Configure, step 1](configure.md#1-get-pytorch-to-use-the-gpu) |
 | Set up a Hugging Face token | [Configure, step 2](configure.md#2-set-up-hugging-face-access) |
 | Install SAM 3 and download the models | [Configure, steps 3 and 4](configure.md#3-install-the-sam-3-backend) |
@@ -106,7 +107,7 @@ follow only that install page. Each page ends by telling you which page to read 
 |---------------|--------------|
 | Windows 10 or 11, with an NVIDIA GPU | [Install on Windows](install-windows.md) |
 | Linux, with an NVIDIA GPU | [Install on Linux](install-linux.md) |
-| A Mac, with no NVIDIA GPU (see the note at the top) | [Install on macOS or from source](../getting-started.md) |
+| A Mac with Apple silicon (M1 or newer), which runs everything but SAM 3 | [Install on macOS or from source](../getting-started.md) |
 
 ??? info "How to tell whether your computer has an NVIDIA GPU"
     - **Windows:** press ++ctrl+shift+esc++ to open Task Manager. Click **More details** if you
@@ -114,6 +115,8 @@ follow only that install page. Each page ends by telling you which page to read 
       need one that says **NVIDIA**.
     - **Linux:** open a terminal and run `lspci | grep -i nvidia`. A line that names an NVIDIA
       device means you have one.
+    - **Mac:** a Mac has no NVIDIA GPU. To check for Apple silicon, open the Apple menu and
+      choose **About This Mac**: **Chip** names an Apple chip, such as Apple M1.
 
 After the install page, go on to [Configure Detail](configure.md), then chapter 1,
 [Create an experiment and add recordings](single-animal/create-an-experiment.md).
