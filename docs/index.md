@@ -1,6 +1,7 @@
 ---
 hide:
   - navigation
+  - toc
 ---
 
 # Detail { .visually-hidden }
@@ -49,13 +50,20 @@ behavior analysis.
     Detail supports Windows, macOS and Linux, but key detection functionality requires an
     NVIDIA GPU.
 
-**Having issues installing or using Detail, or have a feature request?** Submit a
+## Get help
+
+Having issues installing or using Detail, or have a feature request? Submit a
 [GitHub issue](https://github.com/detail-embedding/detail/issues).
 
-**Loving Detail or using it in your work?** Give us a
-[star on GitHub](https://github.com/detail-embedding/detail) and
+## Support Detail
+
+Loving Detail or using it in your work? Give us a ⭐ on
+[GitHub](https://github.com/detail-embedding/detail) and
 [cite us](https://github.com/detail-embedding/detail#citing-detail).
 
-**News:** [Preprint](https://doi.org/10.64898/2026.11.24.769032) is live!
+## News
+
+- **Preprint is live:** [Detail: species-agnostic, generalizable animal behavior analysis using
+  foundation model embeddings](https://doi.org/10.64898/2026.11.24.769032)
 
 !!! note "Under active development"
