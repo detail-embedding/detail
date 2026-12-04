@@ -370,6 +370,9 @@ GUARD_FILES = frozenset(
         # A screen that could have no floor is refused before measuring: the rule before
         # and the ranking after must agree on every shape the rule claims to know.
         "tests/analysis/test_no_floor_before_measuring.py",
+        # A child Python imports this install's package wherever Detail was started: every
+        # spawn goes through core/child_python.py.
+        "tests/core/test_child_python.py",
         # --- documentation / help anti-drift -------------------------------------- #
         "tests/test_docs_nav.py",
         "tests/test_docs_cli_examples.py",

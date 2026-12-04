@@ -52,6 +52,9 @@ detail/
 │   │                     # `detail doctor`'s System section; the one `nvidia-smi` reader
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
 │   │                     # miss so an editable install made with the app open is seen
+│   ├── child_python.py   # module_command / module_env: the one way a child Python that imports
+│   │                     # detail is started, so it imports this install's package wherever
+│   │                     # Detail was started from
 │   ├── buildinfo.py      # the running build + history + update check, read from git;
 │   │                     # the one place detail shells out to `git`
 │   ├── progress.py       # ThrottledProgress + PROGRESS_INTERVAL_S, remaining_seconds,
