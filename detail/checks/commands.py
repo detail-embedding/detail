@@ -25,6 +25,8 @@ from pathlib import Path
 SAM3_REPO_URL = "https://github.com/facebookresearch/sam3"
 # Kept in sync with the install pages' install line. The full set the tool needs to run.
 DETAIL_EXTRAS = "yolo,torch,gui,analysis,sam3"
+# The extra holding the libraries SAM 3 imports but its own package does not declare.
+SAM3_EXTRA = "sam3"
 
 _REPO_PLACEHOLDER = "<your detail folder>"
 
@@ -91,13 +93,19 @@ def _ps_run(exe: str) -> str:
 def _windows_steps(
     *, real: bool, repo: Path | None, env: Path | None
 ) -> list[SetupStep]:
-    """The Windows sequence. It never activates the environment.
+    """The Windows sequence. It never activates the environment, and never reinstalls detail.
 
     Activation runs a PowerShell script, which the default execution policy and security
     software both block, so every line names the environment instead: ``uv`` finds
     ``.venv`` in the folder it runs from, and the check calls ``detail.exe`` by its path.
     When the running environment is anywhere else, each ``uv`` line names its Python with
     ``--python``, so the packages can only land in the environment this app runs from.
+
+    The block is run while Detail is open (the page that shows it says so), and Windows locks
+    a running program's files. Reinstalling detail (``uv pip install -e .``) rewrites
+    ``detail-gui.exe``, so it fails there with "being used by another process". The libraries
+    SAM 3 needs come from detail's ``sam3`` extra with ``-r pyproject.toml --extra sam3``,
+    which installs dependencies only, never detail itself.
     """
     if real:
         cd_target = _ps_quote(str(repo))
@@ -114,7 +122,8 @@ def _windows_steps(
     return [
         SetupStep(f"cd {cd_target}", "Go to your detail folder"),
         SetupStep(
-            f'{uv} -e ".[{DETAIL_EXTRAS}]"', "Install detail and the models it needs"
+            f"{uv} -r pyproject.toml --extra {SAM3_EXTRA}",
+            "Install the libraries SAM 3 needs",
         ),
         SetupStep(
             f"git clone {SAM3_REPO_URL} {sam3}",

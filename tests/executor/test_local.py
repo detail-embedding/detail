@@ -359,3 +359,26 @@ def test_a_failed_facts_write_cannot_fail_the_job(tmp_path, monkeypatch):
     with _registered(runner):
         assert run_job(run_dir) == JobStatus.COMPLETE
     assert rundir.read_status(run_dir) == JobStatus.COMPLETE
+
+
+def test_a_job_reads_its_own_build_when_started_from_a_folder_holding_a_detail_folder(
+    tmp_path, monkeypatch
+):
+    # The worker is a child Python. Started from a folder that holds a folder named
+    # `detail` (a home folder holding the clone), it must still import this install's
+    # package: every real run records the machine and build (`storage/run_facts.py`),
+    # which reads `detail.__version__`.
+    start = tmp_path / "start"
+    (start / "detail").mkdir(parents=True)
+    monkeypatch.chdir(start)
+    body = (
+        "from detail.core import hostinfo\n"
+        "hostinfo.collect(load_torch=False)\n"
+        "progress_cb(DetectionProgressEvent(1, 1, 10, 10, 0.1, 0.0))"
+    )
+    with _runner_module(tmp_path, monkeypatch, "dummy_elsewhere", body):
+        ex = LocalExecutor(
+            tmp_path, runner_modules=("dummy_elsewhere",), poll_interval=0.02
+        )
+        job_id = ex.submit(_detection_job())
+        assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE

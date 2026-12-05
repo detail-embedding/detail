@@ -11,13 +11,13 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import threading
 import time
 import weakref
 from collections.abc import Iterator
 from pathlib import Path
 
+from detail.core import child_python
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
 from detail.executor import rundir
 from detail.executor.base import Executor
@@ -260,8 +260,8 @@ def spawn_coordinator(
     env = {**os.environ, RUNNER_MODULES_ENV: ",".join(runner_modules)}
     with rundir.open_log(run_dir, rundir.COORDINATOR_LOG_FILENAME) as log:
         proc = subprocess.Popen(
-            [sys.executable, "-m", entrypoint, str(run_dir)],
-            env=env,
+            child_python.module_command(entrypoint, str(run_dir)),
+            env=child_python.module_env(env),
             stdout=log,
             stderr=subprocess.STDOUT,
             **new_process_group_kwargs(),
@@ -454,8 +454,8 @@ class LocalExecutor(Executor):
         # launching console (rundir.open_log)
         with rundir.open_log(run_dir) as log:
             proc = subprocess.Popen(
-                [sys.executable, "-m", "detail.executor.worker", str(run_dir)],
-                env=env,
+                child_python.module_command("detail.executor.worker", str(run_dir)),
+                env=child_python.module_env(env),
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 **new_process_group_kwargs(),

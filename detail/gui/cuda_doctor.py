@@ -1,10 +1,10 @@
 """CUDA setup diagnostics for the GPU / CUDA page (§1) — the "CUDA doctor".
 
 Qt-free so the probe/diagnosis are unit-testable. ``probe`` runs off the UI thread (it
-imports torch lazily, Tenet 13, and shells out to ``nvidia-smi``); ``diagnose`` is pure.
-The page renders the ``Diagnosis``. ``nvidia-smi`` is a diagnostic, not pipeline code, so the
-FFmpeg-subprocess rule (Tenet 15) does not apply; it is read through ``core/hostinfo``, which
-``detail doctor`` reads too.
+imports torch lazily, Tenet 13, and asks NVML for the driver); ``diagnose`` is pure. The page
+renders the ``Diagnosis``. The driver is read through ``core/hostinfo``, which ``detail
+doctor`` reads too, in one of three states. A driver that would not answer is never shown as
+"No NVIDIA GPU": the GPU is very likely there, so the page still offers the CUDA build.
 """
 
 from dataclasses import dataclass
@@ -36,8 +36,7 @@ class ProbeResult:
     cuda_devices: list[str]
     torch_installed: bool
     torch_cuda_build: str | None  # torch.version.cuda; None = a build with no CUDA
-    driver_version: str | None  # from nvidia-smi; None = no NVIDIA driver/GPU
-    driver_cuda: str | None  # the max CUDA the driver supports (nvidia-smi header)
+    driver: hostinfo.NvidiaDriver  # none, unreadable (with the error), or read
 
 
 @dataclass(frozen=True)
@@ -58,8 +57,8 @@ class Diagnosis:
 
 def probe() -> ProbeResult:
     """Gather the machine's CUDA facts. Off the UI thread — imports torch lazily and
-    shells out to ``nvidia-smi``."""
-    driver_version, driver_cuda = hostinfo.nvidia_smi()
+    asks NVML for the driver."""
+    driver = hostinfo.nvidia_driver()
     try:
         import torch
 
@@ -74,8 +73,7 @@ def probe() -> ProbeResult:
         cuda_devices=cuda_device_names(),
         torch_installed=torch_installed,
         torch_cuda_build=torch_cuda_build,
-        driver_version=driver_version,
-        driver_cuda=driver_cuda,
+        driver=driver,
     )
 
 
@@ -121,6 +119,21 @@ def _reinstall_command(wheel: str) -> str:
     )
 
 
+def _auto_reinstall_command() -> str:
+    """The CUDA build for a driver Detail could not read: uv reads the driver itself."""
+    return (
+        "uv pip install --reinstall-package torch --reinstall-package torchvision "
+        "torch torchvision --torch-backend=auto"
+    )
+
+
+#: Why the auto command, when the driver's CUDA could not be read to pick a build.
+AUTO_REASON = (
+    "Detail couldn't read which CUDA your driver supports, so this command lets uv read "
+    "the driver and pick the PyTorch build that matches it."
+)
+
+
 def _is_newer(a: str | None, b: str | None) -> bool:
     """Whether CUDA version ``a`` is newer than ``b`` (e.g. '12.8' > '12.1')."""
     if a is None or b is None:
@@ -132,8 +145,11 @@ def _is_newer(a: str | None, b: str | None) -> bool:
 
 
 def _checks(p: ProbeResult) -> list[tuple[str, bool, str]]:
-    if p.driver_version is not None:
-        driver_detail = f"{p.driver_version} (max CUDA {p.driver_cuda})"
+    driver = p.driver
+    if driver.state is hostinfo.DriverState.READ:
+        driver_detail = f"{driver.version} (max CUDA {driver.cuda})"
+    elif driver.state is hostinfo.DriverState.UNREADABLE:
+        driver_detail = f"found, but its version couldn't be read: {driver.error}"
     else:
         driver_detail = "not found"
     if p.torch_cuda_build is not None:
@@ -141,7 +157,7 @@ def _checks(p: ProbeResult) -> list[tuple[str, bool, str]]:
     else:
         build_detail = "not installed" if not p.torch_installed else "no CUDA build"
     return [
-        ("NVIDIA driver", p.driver_version is not None, driver_detail),
+        ("NVIDIA driver", driver.state is hostinfo.DriverState.READ, driver_detail),
         ("PyTorch CUDA build", p.torch_cuda_build is not None, build_detail),
         ("PyTorch sees the GPU", p.cuda, "yes" if p.cuda else "no"),
     ]
@@ -149,7 +165,8 @@ def _checks(p: ProbeResult) -> list[tuple[str, bool, str]]:
 
 def diagnose(p: ProbeResult) -> Diagnosis:
     """Map the machine facts to a headline, diagnostics, and (when fixable) a command."""
-    compatible = p.driver_version is not None or p.cuda
+    driver = p.driver
+    compatible = driver.state is not hostinfo.DriverState.NONE or p.cuda
     checks = _checks(p)
     links = [
         ("NVIDIA driver download ↗", NVIDIA_DRIVER_URL),
@@ -179,16 +196,38 @@ def diagnose(p: ProbeResult) -> Diagnosis:
             links,
             None,
         )
-    if p.driver_version is not None:  # an NVIDIA GPU is present, but torch can't use it
-        wheel = _cuda_wheel_for(p.driver_cuda)
+    if driver.state is hostinfo.DriverState.UNREADABLE:
+        # A driver answered NVML's library load but not its questions. The GPU is very likely
+        # there, so this is never "No NVIDIA GPU", and the CUDA build is still offered.
+        if p.torch_cuda_build is None:
+            problem = (
+                "PyTorch is a CPU-only build. Reinstall a CUDA build to use the GPU."
+            )
+        else:
+            problem = (
+                "PyTorch can't use the GPU. If reinstalling doesn't help, update your "
+                "NVIDIA driver."
+            )
+        return Diagnosis(
+            "⚠ NVIDIA driver found, but its version couldn't be read.",
+            "warn",
+            True,
+            checks,
+            problem,
+            _auto_reinstall_command(),
+            links,
+            AUTO_REASON,
+        )
+    if driver.state is hostinfo.DriverState.READ:  # a GPU torch can't use
+        wheel = _cuda_wheel_for(driver.cuda)
         if p.torch_cuda_build is None:
             problem = (
                 "PyTorch is a CPU-only build — reinstall a CUDA build to use the GPU."
             )
-        elif _is_newer(p.torch_cuda_build, p.driver_cuda):
+        elif _is_newer(p.torch_cuda_build, driver.cuda):
             problem = (
                 f"PyTorch's CUDA ({p.torch_cuda_build}) is newer than your driver "
-                f"supports (CUDA {p.driver_cuda}) — update your driver, or install a "
+                f"supports (CUDA {driver.cuda}) — update your driver, or install a "
                 "torch build for your driver's CUDA."
             )
         else:
@@ -201,7 +240,7 @@ def diagnose(p: ProbeResult) -> Diagnosis:
             problem,
             _reinstall_command(wheel) if wheel else None,
             links,
-            _wheel_reason(p.driver_cuda, wheel),
+            _wheel_reason(driver.cuda, wheel),
         )
     # no NVIDIA GPU on this machine — the CUDA panel is shown greyed, not hidden
     headline = (
