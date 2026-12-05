@@ -49,7 +49,7 @@ detail/
 │   │                     # membership test with no decode (utils.decode_mask is the dense read)
 │   ├── ids.py
 │   ├── hostinfo.py       # this machine: the performance report's machine block, machine.yaml,
-│   │                     # `detail doctor`'s System section; the one `nvidia-smi` reader
+│   │                     # `detail doctor`'s System section; the one NVIDIA driver reader (NVML)
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
 │   │                     # miss so an editable install made with the app open is seen
 │   ├── buildinfo.py      # the running build + history + update check, read from git;
