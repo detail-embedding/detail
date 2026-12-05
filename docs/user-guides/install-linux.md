@@ -51,7 +51,13 @@ Already installed? See [Launch and update](launch-and-update.md).
 
     To open the window before the administrator has done step 4, you can get one of the
     libraries, `libxcb-cursor0`, without `sudo`. That is enough when the others are already
-    installed:
+    installed. To check, run this. Each library's line starts with `ii`:
+
+    ```
+    dpkg -l libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xkb1 libxcb-util1 libxkbcommon-x11-0
+    ```
+
+    Then get `libxcb-cursor0`:
 
     ```
     cd ~
@@ -64,6 +70,9 @@ Already installed? See [Launch and update](launch-and-update.md).
     ```
     dpkg -x libxcb-cursor0_*.deb detail-libs
     ```
+
+    The second command leaves a `libxcb-cursor0_….deb` file in your home folder. You can
+    delete it once the third has run.
 
     Then, in step 9 and every time you launch Detail, type this in place of `detail-gui`:
 
@@ -365,12 +374,32 @@ cd detail
     [step 8](#8-create-the-environment-and-install-detail).
 
 ??? failure "Not yet: it says “destination path 'detail' already exists”"
-    Detail was downloaded before. Go into it, then go on to
-    [step 8](#8-create-the-environment-and-install-detail):
+    A folder named `detail` is already in your home folder. Check what it holds:
 
     ```
-    cd detail
+    git -C detail remote get-url origin
     ```
+
+    - **It prints `https://github.com/detail-embedding/detail.git`:** Detail was downloaded
+      before. Go into it and get the latest version:
+
+        ```
+        cd detail
+        ```
+
+        ```
+        git pull
+        ```
+
+        Then go on to [step 8](#8-create-the-environment-and-install-detail). There, uv asks whether to replace the
+        environment that is already in the folder: type `y` and press ++enter++.
+
+    - **It prints anything else, or an error:** the folder holds something other than
+      Detail. Rename it, then run the `git clone` command again:
+
+        ```
+        mv detail detail-old
+        ```
 
 ??? info "About this step"
     Your home folder is `/home/yourname`, so Detail ends up in `/home/yourname/detail`.
@@ -391,7 +420,8 @@ Switch it on:
 source .venv/bin/activate
 ```
 
-The prompt now starts with `(detail)`.
+The prompt now starts with `(detail)`. If your terminal uses a custom
+prompt, it may not change: the `detail --help` check below is what counts.
 
 Install Detail and everything it needs into the environment:
 
@@ -457,7 +487,7 @@ The Detail window opens on **Experiments**, which is empty for now:
 !!! success "Done"
     The Detail window is open. Leave it open and go on to [Configure Detail](configure.md).
 
-??? failure "Not yet: no window opens, and the terminal prints `Could not load the Qt platform plugin “xcb”`"
+??? failure "Not yet: no window opens, and the terminal prints `Could not load the Qt platform plugin "xcb"`"
     Check whether the terminal has a screen to open a window on:
 
     ```
@@ -466,7 +496,8 @@ The Detail window opens on **Experiments**, which is empty for now:
 
     - **It prints an empty line:** there is no screen. This happens when you are connected
       to the computer from another one, over SSH. Open the terminal on the computer's own
-      desktop.
+      desktop, or in a remote desktop session on it. Detail's window needs a desktop, so a
+      computer with none cannot show it.
     - **It prints something, such as `:0`:** the display libraries from step 4 are missing.
       Run step 4's `sudo apt install` command, or see
       [If you can't use `sudo` on this computer](#if-you-cant-use-sudo).

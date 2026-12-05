@@ -51,8 +51,15 @@ the `cd` command.
     detail-gui
     ```
 
+    If you installed without `sudo`, type your longer launch command in place of `detail-gui`
+    (see [If you can't use `sudo`](install-linux.md#if-you-cant-use-sudo)).
+
 !!! success "Done"
     The Detail window opens.
+
+??? failure "Not yet: on Linux, the terminal prints `Could not load the Qt platform plugin "xcb"`"
+    See the **Not yet** box in [Launch Detail](install-linux.md#9-launch-detail) on the Linux
+    install page.
 
 ## Update Detail
 
@@ -96,7 +103,7 @@ Close Detail first.
     git pull
     ```
 
-    Install it, so any new libraries arrive too:
+    If it printed a list of changed files, reinstall so any new libraries arrive:
 
     ```
     uv pip install -e ".[yolo,torch,gui,analysis,sam3]"

@@ -232,12 +232,32 @@ cd detail
     [step 6](#6-create-the-environment-and-install-detail).
 
 ??? failure "Not yet: it says “destination path 'detail' already exists”"
-    Detail was downloaded before. Go into it, then go on to
-    [step 6](#6-create-the-environment-and-install-detail):
+    A folder named `detail` is already in your home folder. Check what it holds:
 
     ```
-    cd detail
+    git -C detail remote get-url origin
     ```
+
+    - **It prints `https://github.com/detail-embedding/detail.git`:** Detail was downloaded
+      before. Go into it and get the latest version:
+
+        ```
+        cd detail
+        ```
+
+        ```
+        git pull
+        ```
+
+        Then go on to [step 6](#6-create-the-environment-and-install-detail). There, uv asks whether to replace the
+        environment that is already in the folder: type `y` and press ++enter++.
+
+    - **It prints anything else, or an error:** the folder holds something other than
+      Detail. Rename it, then run the `git clone` command again:
+
+        ```
+        mv detail detail-old
+        ```
 
 ??? info "About this step"
     Your home folder is `/Users/yourname`, so Detail ends up in `/Users/yourname/detail`.
@@ -259,7 +279,8 @@ Switch it on:
 source .venv/bin/activate
 ```
 
-The prompt now starts with `(detail)`.
+The prompt now starts with `(detail)`. If your terminal uses a custom
+prompt, it may not change: the `detail --help` check below is what counts.
 
 Install Detail and everything it needs into the environment:
 

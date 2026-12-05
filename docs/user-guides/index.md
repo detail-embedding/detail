@@ -31,7 +31,7 @@
 - An NVIDIA GPU with 8 GB of memory or more
 - 16 GB of RAM, and 25 GB of free disk space
 - Permission to install software on your computer (administrator rights on Windows, `sudo` on
-  Linux, an administrator account on a Mac)
+  Linux, an administrator account on a Mac), for a step or two: each install page says which
 - A Hugging Face account (step 0 of your install page shows how to make one)
 - Your favorite beverage and an hour to spare
 
@@ -67,7 +67,8 @@ run it.
 
 ## Hardware and disk space
 
-Like all of us, Detail needs a little room. Here's what we recommend:
+Like all of us, Detail needs a little room. Here's what we recommend for Windows and Linux (a
+Mac needs about 4 GB of disk space, plus the models: see [its install page](../getting-started.md)):
 
 | | Minimum | Recommended |
 |---|---|---|

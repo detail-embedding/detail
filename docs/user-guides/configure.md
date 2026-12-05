@@ -5,10 +5,10 @@ Let's finish setting up Detail!
 
 To complete setup, we need to check off every item in Detail's **Configuration** tab:
 
-- Updating PyTorch to use the GPU
+- Updating PyTorch to use the GPU (**GPU / CUDA**)
 - Hugging Face access
-- Installing SAM 3
-- Downloading model weights
+- Installing SAM 3 (**SAM 3 backend package**)
+- Downloading model weights (**SAM 3 weights**)
 
 <div class="fit" markdown>
 
@@ -49,6 +49,9 @@ Click **Configuration** in the row of buttons along the top of the Detail window
 
 Clicking **Open** takes you to the screen for completing the task.
 
+Your list may look different: rows already done show ✓, and some rows appear only when no
+NVIDIA GPU is detected.
+
 ??? info "About this step: when PyTorch can't use the GPU"
     PyTorch is the library Detail's AI models run on. It comes in versions with and without
     GPU support. An install made without the install page's `--torch-backend=auto` (on
@@ -67,8 +70,8 @@ In the checklist, click **Open** on the **GPU / CUDA** row.
 ![The GPU / CUDA screen: NVIDIA GPU found, but PyTorch can't use it, with a reinstall command and its Copy button highlighted.](../assets/user-guides/configure/gpu-cuda.png)
 
 !!! success "Done"
-    The top line says the GPU is ready, in green, and in **Configuration** the **GPU / CUDA**
-    row shows ✓:
+    The top line says **CUDA working** and names your GPU, in green, and in **Configuration**
+    the **GPU / CUDA** row shows ✓:
 
     ![The checklist after the GPU step: GPU / CUDA has a check mark, and the Hugging Face access row's Open button is highlighted.](../assets/user-guides/configure/checklist-gpu.png)
 
@@ -106,13 +109,16 @@ In the checklist, click **Open** on the **GPU / CUDA** row.
             detail-gui
             ```
 
+            If you installed without `sudo`, type your longer launch command instead (see
+            [If you can't use `sudo`](install-linux.md#if-you-cant-use-sudo)).
+
     4. Open **Configuration**. The **GPU / CUDA** row shows ✓. Go on to
        [step 2](#2-make-a-hugging-face-account).
 
     **Still not working?**
 
-    - **The command fails with "Access is denied":** Detail, or another Python program, is
-      still running. Close it and run the command again.
+    - **The command fails with "Access is denied" or "being used by another process":**
+      Detail, or another Python program, is still running. Close it and run the command again.
     - **On Windows, uv says "No virtual environment found":** the terminal is not in the
       Detail folder. Run this, then run the command again:
 
@@ -199,8 +205,8 @@ In the checklist, click **Open** on the **Hugging Face access** row.
 Paste the token into the **Token** box and click **Save token**.
 
 !!! success "Done"
-    The top line turns green and says **Token saved**, with your Hugging Face username. Go on
-    to [step 5](#5-install-the-sam-3-backend).
+    The top line turns green and says **Token saved**. Go on to
+    [step 5](#5-install-the-sam-3-backend).
 
 ??? failure "Not yet: it says “Invalid token” or similar"
     The token was not copied whole. Create a new one and paste it again.
@@ -223,13 +229,34 @@ The first block, marked **(this machine)**, is the list of commands for your com
 your own folders already filled in. The block under it is for the other kind of computer:
 ignore it. Lines starting with `#` describe the command below them.
 
-1. Click **Copy** under the first block.
-2. Open a new terminal window, leaving Detail open in the first: **PowerShell** on Windows,
-   **Terminal** on Linux. On Windows, the **Open PowerShell** button beside **Copy** opens one
-   for you. Paste the commands there. They start by going to the Detail folder (and, on
-   Linux, switching on its environment), so the new window needs nothing else first. They
-   run one after another. Wait for the prompt.
-3. Back in Detail, click **Check readiness**.
+=== "Windows"
+
+    1. Click **Copy** under the first block.
+    2. **Close Detail.** The first command reinstalls Detail, and on Windows a file that is in
+       use cannot be replaced.
+    3. Open **PowerShell** and paste the commands. They start by going to the Detail folder,
+       so the window needs nothing else first. They run one after another. Wait for the
+       prompt.
+    4. Launch Detail again, from your desktop shortcut or in the same window:
+
+        ```
+        .venv\Scripts\detail-gui.exe
+        ```
+
+    5. Open **Configuration**, then click **Open** on the **SAM 3 backend package** row.
+
+=== "Linux"
+
+    1. Click **Copy** under the first block.
+    2. Open a new terminal window, leaving Detail open in the first. Paste the commands
+       there. They start by going to the Detail folder and switching on its environment, so
+       the new window needs nothing else first. They run one after another. Wait for the
+       prompt.
+    3. Back in Detail, click **Check readiness**.
+
+    The terminal may print `command not found: #` or `unknown file attribute`. That is
+    harmless: some terminals read the `#` lines as commands, and the real commands still
+    run.
 
 !!! success "Done"
     The top line turns green and says **SAM 3 backend package is importable**. The last
@@ -237,8 +264,9 @@ ignore it. Lines starting with `#` describe the command below them.
     installs them. Go on to [step 6](#6-download-the-models).
 
 ??? failure "Not yet: it still says the package is not importable"
-    - **A command failed with "Access is denied" on Windows:** close Detail, run the commands
-      again, then launch Detail and click **Check readiness**.
+    - **A command failed with "being used by another process" or "Access is denied" on
+      Windows:** Detail was still open. Close it, run the commands again, then launch Detail
+      and click **Check readiness**.
     - **The commands finished without errors:** close Detail and launch it again.
 
 ??? info "About this step: what the commands do"
@@ -268,7 +296,8 @@ the models Detail can download.
 Install SAM 3:
 
 1. Click the **sam3** row.
-2. Click **Check access**. It confirms your token and your approved request.
+2. Click **Check access**. It confirms your token and your approved request, and says
+   **Ready to use.**
 3. Click **Install**. A progress line under the table shows the file and how much has
    downloaded, about 3.4 GB in all.
 
@@ -278,7 +307,8 @@ Then install DINOv3, the model Detail uses to describe what the animal looks lik
 2. Click **Install**. It is about 1.2 GB.
 
 !!! success "Done"
-    Both rows show **installed** in the **Status** column.
+    Both rows show **installed** in the **Status** column (on a Mac, only the **dinov3_vit**
+    row).
     Go on to [step 7](#7-check-that-setup-is-done).
 
 ??? failure "Not yet: “Check access” says no access, or the install fails with a 403 or “access” error"
@@ -310,7 +340,8 @@ Then install DINOv3, the model Detail uses to describe what the animal looks lik
 Click **Configuration** again.
 
 !!! success "Done"
-    The first four rows show ✓, and the last line says **Setup complete**:
+    The first four rows show ✓ (on a Mac, **Hugging Face access** and **Install a runnable
+    detection model**), and the last line says **Setup complete**:
 
     ![The checklist with GPU / CUDA, Hugging Face access, SAM 3 backend package and SAM 3 weights all checked, and Setup complete. You're ready to run.](../assets/user-guides/configure/checklist-done.png)
 
@@ -342,6 +373,8 @@ Click **Configuration** again.
         ```
         detail doctor
         ```
+
+        On a Mac, the CUDA and SAM 3 lines never pass: SAM 3 needs an NVIDIA GPU.
 
     === "Linux"
 
