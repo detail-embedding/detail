@@ -13,14 +13,14 @@ Already installed? See [Launch and update](user-guides/launch-and-update.md).
   tested.
 - About 4 GB free in your home folder, plus room for the model weights you download
 - Administrator rights, if your Mac does not have Apple's command line developer tools yet
-- A Hugging Face account (step 1 shows how to make one)
+- A Hugging Face account (step 0 shows how to make one)
 - Your favorite beverage and an hour to spare
 
 </div>
 
 !!! info ""
     You will need administrator rights only if your Mac does not have Apple's command line
-    developer tools yet (step 2). Everything else installs into your own home folder.
+    developer tools yet (step 3). Everything else installs into your own home folder.
 
     On a work or university Mac without administrator rights, ask your IT department to
     "install Apple's command line developer tools", and do the rest of this page yourself.
@@ -40,21 +40,60 @@ Already installed? See [Launch and update](user-guides/launch-and-update.md).
 
 ## Install at a glance
 
-Just six steps to get you started with Detail. Click a box to go to that step. The tags say
+Just eight steps to get you started with Detail. Click a box to go to that step. The tags say
 where the step happens.
 
-<div class="guide-flow" markdown>
+<div class="guide-flow from-zero" markdown>
 
+1. [Make a Hugging Face account](#0-make-a-hugging-face-account) <span class="where where-web">Hugging Face website</span>
 1. [Request access to the models](#1-request-access-to-the-models) <span class="where where-web">Hugging Face website</span> <span class="note">Approval takes a while, so do it first.</span>
-1. [Check for Git](#2-check-for-git) <span class="where where-terminal">Terminal</span> <span class="note">Install Apple's developer tools only if the check fails.</span>
-1. [Install uv](#3-install-uv) <span class="where where-terminal">Terminal</span>
-1. [Download Detail](#4-download-detail) <span class="where where-terminal">Terminal</span>
-1. [Create the environment and install Detail](#5-create-the-environment-and-install-detail) <span class="where where-terminal">Terminal, same window</span>
-1. [Launch Detail](#6-launch-detail) <span class="where where-terminal">Terminal, same window</span> <span class="where where-detail">Detail window</span> <span class="note">Then go on to Configure Detail: Hugging Face access and the models.</span>
+1. [Open Terminal](#2-open-terminal) <span class="where where-terminal">Terminal</span>
+1. [Check for Git](#3-check-for-git) <span class="where where-terminal">Terminal</span> <span class="note">Install Apple's developer tools only if the check fails.</span>
+1. [Install uv](#4-install-uv) <span class="where where-terminal">Terminal</span>
+1. [Download Detail](#5-download-detail) <span class="where where-terminal">Terminal</span>
+1. [Create the environment and install Detail](#6-create-the-environment-and-install-detail) <span class="where where-terminal">Terminal, same window</span>
+1. [Launch Detail](#7-launch-detail) <span class="where where-terminal">Terminal, same window</span> <span class="where where-detail">Detail window</span> <span class="note">Then go on to Configure Detail: Hugging Face access and the models.</span>
 
 </div>
 
-## 0. Open Terminal
+## 0. Make a Hugging Face account
+
+Detail's AI models download from Hugging Face, a website that hosts model weights. You need a
+free account there.
+
+If you do not have one, create a free account at
+[Hugging Face sign-up](https://huggingface.co/join) and confirm your email address.
+
+!!! success "Done"
+    You can sign in to Hugging Face, and your email address is confirmed. Go on to
+    [step 1](#1-request-access-to-the-models).
+
+## 1. Request access to the models
+
+The model a Mac uses, DINOv3, is "gated", meaning you need to request access before you
+can download it. Approval usually takes less than 30 minutes, so request it now,
+while Detail installs.
+
+1. Open the model's page on Hugging Face:
+    - [DINOv3](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m). This one
+      request covers every size of DINOv3.
+2. On the page's **Model card** tab, find the box at the top titled **You need to agree to
+   share your Hugging Face information to access this model**.
+3. If the box shows **Log in** and **Sign Up** buttons, you are not signed in. Click **Log
+   in**, sign in, and you come back to the same page.
+4. Signed in, the box holds the model's terms and a short form. Fill in every field and
+   submit the form.
+
+Your request goes to the model's makers, Meta. Hugging Face emails you when it is approved.
+You download the models later, in [Configure Detail](user-guides/configure.md).
+
+!!! success "Done"
+    Each model you asked for is listed under
+    [Gated repositories](https://huggingface.co/settings/gated-repos) in your Hugging Face
+    settings. You don't need to wait for approval: go on to
+    [step 2](#2-open-terminal).
+
+## 2. Open Terminal
 
 Every command on this page runs in **Terminal**. Press ++cmd+space++, type `Terminal`, and
 press ++enter++. The prompt looks like `yourname@Mac ~ %`. Keep it open while you work through
@@ -75,7 +114,7 @@ this page.
     Red text or a line containing `error` usually means the command failed. Stop there and
     check that step's **Not yet** box before going on.
 
-    If you close Terminal partway through, open it again the same way. From step 5 on, go
+    If you close Terminal partway through, open it again the same way. From step 6 on, go
     back into the Detail folder and switch its environment on first:
 
     ```
@@ -86,33 +125,11 @@ this page.
     source .venv/bin/activate
     ```
 
-## 1. Request access to the models
-
-Detail's AI models download from Hugging Face, a website that hosts model weights. The one a
-Mac uses, DINOv3, is "gated", meaning you need to request access before you can download it.
-Approval usually takes less than 30 minutes, so request it now, while Detail installs.
-
-1. If you do not have one, create a free account at
-   [Hugging Face sign-up](https://huggingface.co/join) and confirm your email address.
-2. Open the model's page on Hugging Face:
-    - [DINOv3](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m). This one
-      request covers every size of DINOv3.
-3. On the page's **Model card** tab, find the box at the top titled **You need to agree to
-   share your Hugging Face information to access this model**.
-4. If the box shows **Log in** and **Sign Up** buttons, you are not signed in. Click **Log
-   in**, sign in, and you come back to the same page.
-5. Signed in, the box holds the model's terms and a short form. Fill in every field and
-   submit the form.
-
-Your request goes to the model's makers, Meta. Hugging Face emails you when it is approved.
-You download the models later, in [Configure Detail](user-guides/configure.md).
-
 !!! success "Done"
-    Each model you asked for is listed under
-    [Gated repositories](https://huggingface.co/settings/gated-repos) in your Hugging Face
-    settings. You don't need to wait for approval: go on to [step 2](#2-check-for-git).
+    **Terminal** is open, and its prompt looks like `yourname@Mac ~ %`. Go on to
+    [step 3](#3-check-for-git).
 
-## 2. Check for Git
+## 3. Check for Git
 
 **Git** downloads Detail and later fetches its updates. It comes with Apple's command line
 developer tools. In **Terminal**, run:
@@ -122,7 +139,7 @@ git --version
 ```
 
 !!! success "Done"
-    It prints a version number. Go on to [step 3](#3-install-uv).
+    It prints a version number. Go on to [step 4](#4-install-uv).
 
 ??? failure "Not yet: a window asks to install the command line developer tools: install them"
     This needs administrator rights.
@@ -135,7 +152,7 @@ git --version
         git --version
         ```
 
-    It prints a version number. Go on to [step 3](#3-install-uv).
+    It prints a version number. Go on to [step 4](#4-install-uv).
 
     **Still not working?**
 
@@ -146,7 +163,7 @@ git --version
         xcode-select --install
         ```
 
-## 3. Install uv
+## 4. Install uv
 
 **uv** is the tool that installs Python and Detail. First see whether your Mac has it already.
 In **Terminal**, run:
@@ -156,7 +173,7 @@ uv --version
 ```
 
 !!! success "Done"
-    It prints a version number. Go on to [step 4](#4-download-detail).
+    It prints a version number. Go on to [step 5](#5-download-detail).
 
 ??? failure "Not yet: `zsh: command not found: uv`: install it"
     Install uv with its own installer. It needs no administrator rights:
@@ -190,7 +207,7 @@ uv --version
     administrator rights, which is why this page uses uv's own installer. Install uv one way
     only: a second copy only makes the installer warn that its commands are shadowed.
 
-## 4. Download Detail
+## 5. Download Detail
 
 In **Terminal**, go to your home folder:
 
@@ -212,11 +229,11 @@ cd detail
 
 !!! success "Done"
     The prompt now ends in `detail %`. Go on to
-    [step 5](#5-create-the-environment-and-install-detail).
+    [step 6](#6-create-the-environment-and-install-detail).
 
 ??? failure "Not yet: it says “destination path 'detail' already exists”"
     Detail was downloaded before. Go into it, then go on to
-    [step 5](#5-create-the-environment-and-install-detail):
+    [step 6](#6-create-the-environment-and-install-detail):
 
     ```
     cd detail
@@ -226,7 +243,7 @@ cd detail
     Your home folder is `/Users/yourname`, so Detail ends up in `/Users/yourname/detail`.
     Detail is public, so the download needs no account and no sign-in.
 
-## 5. Create the environment and install Detail
+## 6. Create the environment and install Detail
 
 In the same **Terminal** window, still inside the `detail` folder (the prompt ends in
 `detail %`), create the environment. uv downloads Python 3.12 into your home folder if your Mac
@@ -259,7 +276,7 @@ detail --help
 ```
 
 !!! success "Done"
-    A list of Detail commands prints. Go on to [step 6](#6-launch-detail).
+    A list of Detail commands prints. Go on to [step 7](#7-launch-detail).
 
 ??? failure "Not yet: it says “not found” or prints an error"
     - **`detail` is not found, or the prompt does not start with `(detail)`:** the
@@ -300,7 +317,7 @@ detail --help
     detection models, `torch` for the AI libraries, `gui` for the desktop app, and `analysis`
     for clustering. On a Mac `sam3` installs, but SAM 3 cannot run.
 
-## 6. Launch Detail
+## 7. Launch Detail
 
 In the same **Terminal** window, with the environment on (the prompt starts with `(detail)`),
 launch Detail:

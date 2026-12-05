@@ -137,7 +137,7 @@ In the checklist, click **Open** on the **GPU / CUDA** row.
 
 ## 2. Make a Hugging Face account
 
-Did this in step 1 of your install page? Go on to [step 4](#4-get-a-token-and-give-it-to-detail).
+Did steps 0 and 1 of your install page? Go on to [step 4](#4-get-a-token-and-give-it-to-detail).
 
 Hugging Face is a website that hosts model weights, among other things. We use Hugging Face to
 download the SAM 3 and DINOv3 models that Detail needs for detection and embedding.

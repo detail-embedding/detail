@@ -63,15 +63,11 @@ def _read(path: Path) -> str:
 
 
 def step_headings(text: str) -> list[tuple[int, str]]:
-    """Each numbered step heading as (number, title), in page order.
-
-    Step 0 (open a terminal) is getting ready, not a step the at-a-glance list shows, so it
-    is left out.
-    """
+    """Each numbered step heading as (number, title), in page order, step 0 included."""
     return [
         (int(m["number"]), m["title"])
         for m in map(_STEP_HEADING.match, text.splitlines())
-        if m and m["number"] != "0"
+        if m
     ]
 
 
@@ -80,7 +76,7 @@ def flow_items(text: str) -> list[tuple[str, str, str]]:
     inside = False
     items = []
     for line in text.splitlines():
-        if line.startswith('<div class="guide-flow"'):
+        if line.startswith('<div class="guide-flow'):
             inside = True
         elif line.startswith("</div>"):
             inside = False
@@ -96,13 +92,24 @@ def flow_mismatches(text: str) -> list[str]:
     headings = step_headings(text)
     numbers = [number for number, _ in headings]
     problems = []
-    if numbers != list(range(1, len(numbers) + 1)):
-        problems.append(f"steps are numbered {numbers}, not 1 to {len(numbers)}")
+    start = numbers[0] if numbers else 1
+    if start not in (0, 1) or numbers != list(range(start, start + len(numbers))):
+        problems.append(f"steps are numbered {numbers}, not in order from 0 or 1")
+    # The boxes are numbered by a CSS counter from 1; `from-zero` starts it at 0.
+    if (start == 0) != _flow_counts_from_zero(text):
+        problems.append(f"the steps start at {start}, and the list's numbers do not")
     wanted = [(title, _slug(f"{number}. {title}", "-")) for number, title in headings]
     listed = [(link_text, anchor) for link_text, anchor, _ in flow_items(text)]
     if listed != wanted:
         problems.append(f"the list has {listed}, the steps are {wanted}")
     return problems
+
+
+def _flow_counts_from_zero(text: str) -> bool:
+    return any(
+        line.startswith('<div class="guide-flow') and "from-zero" in line
+        for line in text.splitlines()
+    )
 
 
 def steps_running_sudo(text: str) -> set[int]:
@@ -128,10 +135,11 @@ def steps_running_sudo(text: str) -> set[int]:
 
 
 def steps_the_flow_marks_sudo(text: str) -> set[int]:
-    """The at-a-glance boxes whose note says the step needs sudo, by position."""
+    """The at-a-glance boxes whose note says the step needs sudo, by step number."""
+    start = 0 if _flow_counts_from_zero(text) else 1
     return {
-        position
-        for position, (_, _, rest) in enumerate(flow_items(text), start=1)
+        number
+        for number, (_, _, rest) in enumerate(flow_items(text), start=start)
         if "Needs sudo" in rest
     }
 
@@ -235,22 +243,34 @@ def test_the_list_check_would_catch_steps_out_of_order():
     assert flow_mismatches("\n".join(lines)) != []
 
 
-def test_the_list_check_leaves_out_step_zero():
-    page = _TWO_STEPS.replace(
-        "## 1. Install uv", "## 0. Open a terminal\n\n## 1. Install uv"
-    )
-    assert flow_mismatches(page) == []
+_FROM_ZERO = _TWO_STEPS.replace(
+    "## 1. Install uv", "## 0. Make a Hugging Face account\n\n## 1. Install uv"
+).replace(
+    '<div class="guide-flow" markdown>\n\n',
+    '<div class="guide-flow from-zero" markdown>\n\n'
+    "1. [Make a Hugging Face account](#0-make-a-hugging-face-account)\n",
+)
 
 
-def test_the_list_check_would_catch_step_zero_put_in_the_list():
-    page = _TWO_STEPS.replace(
-        "## 1. Install uv", "## 0. Open a terminal\n\n## 1. Install uv"
+def test_the_list_check_passes_a_page_that_starts_at_step_zero():
+    assert flow_mismatches(_FROM_ZERO) == []
+
+
+def test_the_list_check_would_catch_step_zero_missing_from_the_list():
+    page = _FROM_ZERO.replace(
+        "1. [Make a Hugging Face account](#0-make-a-hugging-face-account)\n", ""
     )
-    page = page.replace(
-        '<div class="guide-flow" markdown>\n',
-        '<div class="guide-flow" markdown>\n\n1. [Open a terminal](#0-open-a-terminal)\n',
-    )
-    assert flow_mismatches(page)
+    assert flow_mismatches(page) != []
+
+
+def test_the_list_check_would_catch_a_list_numbered_from_one_over_a_step_zero():
+    page = _FROM_ZERO.replace("guide-flow from-zero", "guide-flow")
+    assert flow_mismatches(page) != []
+
+
+def test_the_sudo_scan_counts_from_step_zero():
+    assert steps_running_sudo(_FROM_ZERO) == {1}
+    assert steps_the_flow_marks_sudo(_FROM_ZERO) == {1}
 
 
 def test_the_list_check_would_catch_a_skipped_number():

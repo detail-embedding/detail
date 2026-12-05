@@ -210,3 +210,9 @@
 [data-md-color-scheme="slate"] .md-typeset .gonogo .nogo {
   color: #ff8a80;
 }
+
+/* A page whose steps start at 0 (an install page's Hugging Face account step) numbers its boxes
+   from 0 too, so each box shows its heading's number. */
+.md-typeset .guide-flow.from-zero ol {
+  counter-reset: guide-step -1;
+}

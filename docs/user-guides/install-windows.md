@@ -13,13 +13,13 @@ Already installed? See [Launch and update](launch-and-update.md).
   [Does my computer have an NVIDIA GPU?](index.md#does-my-computer-have-an-nvidia-gpu))
 - 25 GB free on drive C:
 - Administrator rights, if the NVIDIA driver needs installing or updating
-- A Hugging Face account (step 1 shows how to make one)
+- A Hugging Face account (step 0 shows how to make one)
 - Your favorite beverage and an hour to spare
 
 </div>
 
 !!! info ""
-    You will need administrator rights only to install or update the NVIDIA driver (step 2).
+    You will need administrator rights only to install or update the NVIDIA driver (step 3).
     Everything else installs into your own user folder.
 
     On a work or university computer without administrator rights, ask your IT department to
@@ -28,21 +28,61 @@ Already installed? See [Launch and update](launch-and-update.md).
 
 ## Install at a glance
 
-Just six steps to get you started with Detail. Click a box to go to that step. The tags say
+Just eight steps to get you started with Detail. Click a box to go to that step. The tags say
 where the step happens.
 
-<div class="guide-flow" markdown>
+<div class="guide-flow from-zero" markdown>
 
+1. [Make a Hugging Face account](#0-make-a-hugging-face-account) <span class="where where-web">Hugging Face website</span>
 1. [Request access to the models](#1-request-access-to-the-models) <span class="where where-web">Hugging Face website</span> <span class="note">Approval takes a while, so do it first.</span>
-1. [Check the NVIDIA driver](#2-check-the-nvidia-driver) <span class="where where-powershell">PowerShell</span> <span class="note">Update it only if the check fails.</span>
-1. [Install Git and uv](#3-install-git-and-uv) <span class="where where-powershell">PowerShell</span>
-1. [Download Detail](#4-download-detail) <span class="where where-powershell">PowerShell</span>
-1. [Create the environment and install Detail](#5-create-the-environment-and-install-detail) <span class="where where-powershell">PowerShell, same window</span>
-1. [Launch Detail](#6-launch-detail) <span class="where where-powershell">PowerShell, same window</span> <span class="where where-detail">Detail window</span> <span class="note">Then go on to Configure Detail: Hugging Face access and the models.</span>
+1. [Open PowerShell](#2-open-powershell) <span class="where where-powershell">PowerShell</span>
+1. [Check the NVIDIA driver](#3-check-the-nvidia-driver) <span class="where where-powershell">PowerShell</span> <span class="note">Update it only if the check fails.</span>
+1. [Install Git and uv](#4-install-git-and-uv) <span class="where where-powershell">PowerShell</span>
+1. [Download Detail](#5-download-detail) <span class="where where-powershell">PowerShell</span>
+1. [Create the environment and install Detail](#6-create-the-environment-and-install-detail) <span class="where where-powershell">PowerShell, same window</span>
+1. [Launch Detail](#7-launch-detail) <span class="where where-powershell">PowerShell, same window</span> <span class="where where-detail">Detail window</span> <span class="note">Then go on to Configure Detail: Hugging Face access and the models.</span>
 
 </div>
 
-## 0. Open PowerShell
+## 0. Make a Hugging Face account
+
+Detail's AI models download from Hugging Face, a website that hosts model weights. You need a
+free account there.
+
+If you do not have one, create a free account at
+[Hugging Face sign-up](https://huggingface.co/join) and confirm your email address.
+
+!!! success "Done"
+    You can sign in to Hugging Face, and your email address is confirmed. Go on to
+    [step 1](#1-request-access-to-the-models).
+
+## 1. Request access to the models
+
+Two of Detail's models, SAM 3 and DINOv3, are "gated", meaning you need to request access
+before you can download them. Approval usually takes less than 30 minutes, so request it now,
+while Detail installs.
+
+1. Open the model's page on Hugging Face:
+    - [SAM 3](https://huggingface.co/facebook/sam3)
+    - [DINOv3](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m). This one
+      request covers every size of DINOv3.
+2. On the page's **Model card** tab, find the box at the top titled **You need to agree to
+   share your Hugging Face information to access this model**.
+3. If the box shows **Log in** and **Sign Up** buttons, you are not signed in. Click **Log
+   in**, sign in, and you come back to the same page.
+4. Signed in, the box holds the model's terms and a short form. Fill in every field and
+   submit the form.
+
+Your request goes to the model's makers, Meta. Hugging Face emails you when it is approved.
+You download the models later, in [Configure Detail](configure.md).
+
+!!! success "Done"
+    Each model you asked for is listed under
+    [Gated repositories](https://huggingface.co/settings/gated-repos) in your Hugging Face
+    settings. You don't need to wait for approval: go on to
+    [step 2](#2-open-powershell).
+
+## 2. Open PowerShell
 
 Every command on this page runs in **PowerShell**, the Windows terminal.
 
@@ -68,41 +108,18 @@ this page.
     Red text or a line containing `error` usually means the command failed. Stop there and
     check that step's **Not yet** box before going on.
 
-    If you close PowerShell partway through, open it again the same way. From step 5 on,
+    If you close PowerShell partway through, open it again the same way. From step 6 on,
     go back into the Detail folder first:
 
     ```
     cd $HOME\detail
     ```
 
-## 1. Request access to the models
-
-Detail's AI models download from Hugging Face, a website that hosts model weights. Two of
-them, SAM 3 and DINOv3, are "gated", meaning you need to request access before you can download
-them. Approval usually takes less than 30 minutes, so request it now, while Detail installs.
-
-1. If you do not have one, create a free account at
-   [Hugging Face sign-up](https://huggingface.co/join) and confirm your email address.
-2. Open the model's page on Hugging Face:
-    - [SAM 3](https://huggingface.co/facebook/sam3)
-    - [DINOv3](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m). This one
-      request covers every size of DINOv3.
-3. On the page's **Model card** tab, find the box at the top titled **You need to agree to
-   share your Hugging Face information to access this model**.
-4. If the box shows **Log in** and **Sign Up** buttons, you are not signed in. Click **Log
-   in**, sign in, and you come back to the same page.
-5. Signed in, the box holds the model's terms and a short form. Fill in every field and
-   submit the form.
-
-Your request goes to the model's makers, Meta. Hugging Face emails you when it is approved.
-You download the models later, in [Configure Detail](configure.md).
-
 !!! success "Done"
-    Each model you asked for is listed under
-    [Gated repositories](https://huggingface.co/settings/gated-repos) in your Hugging Face
-    settings. You don't need to wait for approval: go on to [step 2](#2-check-the-nvidia-driver).
+    **PowerShell** is open, and its prompt looks like `PS C:\Users\yourname>`. Go on to
+    [step 3](#3-check-the-nvidia-driver).
 
-## 2. Check the NVIDIA driver
+## 3. Check the NVIDIA driver
 
 The driver is the software that lets Windows use the GPU. In **PowerShell**, run:
 
@@ -113,7 +130,7 @@ nvidia-smi
 !!! success "Done"
     You see a table with your GPU's name, and its top line includes `CUDA Version` (or
     `CUDA UMD Version` on newer drivers): the driver is installed. Go on to
-    [step 3](#3-install-git-and-uv).
+    [step 4](#4-install-git-and-uv).
 
 ??? failure "Not yet: `nvidia-smi` is not recognized, or prints an error: install the driver"
     This needs administrator rights.
@@ -134,15 +151,15 @@ nvidia-smi
     - **"NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver":**
       reinstall the driver, then restart.
     - **You don't have administrator rights:** ask your IT department to install or update
-      the NVIDIA driver. You can do steps 3 to 5 while you wait.
+      the NVIDIA driver. You can do steps 4 to 6 while you wait.
 
 ??? info "About this step"
     Detail's AI models use NVIDIA's CUDA software, which comes with the driver. The
     `CUDA Version` on the table's top line is the newest CUDA your driver supports. The
-    install in step 5 picks the PyTorch build that matches it. If your driver turns out to
+    install in step 6 picks the PyTorch build that matches it. If your driver turns out to
     be too old, Detail's **Configuration** screen says so later, and you update it then.
 
-## 3. Install Git and uv
+## 4. Install Git and uv
 
 Detail needs two free tools: **Git** downloads Detail and its updates, and **uv** installs
 Detail and the libraries it uses.
@@ -158,7 +175,7 @@ uv --version
 ```
 
 !!! success "Done"
-    Both print a version number. Go on to [step 4](#4-download-detail).
+    Both print a version number. Go on to [step 5](#5-download-detail).
 
 ??? failure "Not yet: `git` or `uv` is not recognized: install it"
     **Git:** install it with its own installer:
@@ -211,7 +228,7 @@ uv --version
     It installs uv into your own user folder. PowerShell only looks for new programs when it
     starts, which is why you reopen it.
 
-## 4. Download Detail
+## 5. Download Detail
 
 In **PowerShell**, go to your home folder:
 
@@ -233,10 +250,10 @@ cd detail
 
 !!! success "Done"
     The prompt now ends in `\detail>`. Go on to
-    [step 5](#5-create-the-environment-and-install-detail).
+    [step 6](#6-create-the-environment-and-install-detail).
 
 ??? failure "Not yet: it says “destination path 'detail' already exists”"
-    Detail was downloaded before. Go into it, then go on to [step 5](#5-create-the-environment-and-install-detail):
+    Detail was downloaded before. Go into it, then go on to [step 6](#6-create-the-environment-and-install-detail):
 
     ```
     cd detail
@@ -246,7 +263,7 @@ cd detail
     Your home folder is `C:\Users\yourname`, so Detail ends up in `C:\Users\yourname\detail`.
     Detail is public, so the download needs no account and no sign-in.
 
-## 5. Create the environment and install Detail
+## 6. Create the environment and install Detail
 
 In the same **PowerShell** window, still inside the `detail` folder (the prompt ends
 in `\detail>`), create the environment:
@@ -273,7 +290,7 @@ Check that it installed:
 ```
 
 !!! success "Done"
-    A list of Detail commands prints. Go on to [step 6](#6-launch-detail).
+    A list of Detail commands prints. Go on to [step 7](#7-launch-detail).
 
 ??? failure "Not yet: it says “not recognized” or prints an error"
     - **"No virtual environment found":** you are not in the `detail` folder. Go into it,
@@ -309,7 +326,7 @@ Check that it installed:
     for clustering. `--torch-backend=auto` reads your NVIDIA driver and installs the
     PyTorch build that can use your GPU.
 
-## 6. Launch Detail
+## 7. Launch Detail
 
 In the same **PowerShell** window, still inside the `detail` folder, launch Detail:
 
