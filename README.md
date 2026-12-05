@@ -1,4 +1,4 @@
-# Detail
+# Detail: species-agnostic, generalizable animal behavior analysis using foundation model embeddings
 
 [![Tests](https://github.com/detail-embedding/detail/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/detail-embedding/detail/actions/workflows/ci.yml)
 [![Docs](https://github.com/detail-embedding/detail/actions/workflows/docs.yml/badge.svg?branch=main)](https://detail-embedding.github.io/detail/)
@@ -12,7 +12,7 @@
 **[Install](https://detail-embedding.github.io/detail/getting-started.html) · [Documentation](https://detail-embedding.github.io/detail/) · [User guides](https://detail-embedding.github.io/detail/user-guides/index.html)**
 
 > **Under active development.** Please report bugs and issues on the
-> [issue page](https://github.com/detail-embedding/detail/issues).
+> [issues page](https://github.com/detail-embedding/detail/issues).
 
 Detail is a video analysis tool for species-agnostic, setting-agnostic analysis of animal
 behavior. It detects and tracks animals with text-promptable foundation vision models (SAM 3,
@@ -79,13 +79,13 @@ resource. The app also opens a copy that matches your install, offline: the Docs
 
 If you use Detail in your research, please cite our preprint (bioRxiv link coming soon):
 
-> Lurbur M, Iyer V, Just R, Coffey KR, Golden SA. Introducing Detail: species-agnostic,
-> generalizable animal behavior analysis using foundation model embedding spaces. *bioRxiv*
+> Lurbur M, Iyer V, Just R, Coffey KR, Golden SA. Detail: species-agnostic,
+> generalizable animal behavior analysis using foundation model embeddings. *bioRxiv*
 > (2026).
 
 ```bibtex
 @article{lurbur2026detail,
-  title   = {Introducing Detail: species-agnostic, generalizable animal behavior analysis using foundation model embedding spaces},
+  title   = {Detail: species-agnostic, generalizable animal behavior analysis using foundation model embeddings},
   author  = {Lurbur, Moses and Iyer, Vikram and Just, Ren{\'e} and Coffey, Kevin R. and Golden, Sam A.},
   journal = {bioRxiv},
   year    = {2026}

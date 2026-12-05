@@ -957,7 +957,7 @@ class _FakeClosedSetModel(DetectionModel):
     supported_cue_types = []
     supported_backends = ["cpu"]
 
-    def __init__(self, weights_path=None, classes=None):
+    def __init__(self, weights_path=None, classes=None, *, negative_class_ids=()):
         super().__init__(None)
         self._classes = list(classes or [])
 
@@ -1073,6 +1073,24 @@ def test_model_list_shows_a_row_per_variant():
     assert "dinov3_convnext_base/convnext_tiny" in result.output
     assert "dinov3_convnext_base/convnext_large" in result.output
     assert "sam3 " in result.output  # no size axis → listed bare, no trailing variant
+
+
+def test_model_list_says_which_models_to_install_first():
+    """The catalog lists every size of every model, and a user could not tell which ones a
+    setup needs. `model list` names the suggested models and marks their rows."""
+    from detail.api import models as api_models
+
+    with _registered():
+        result = _runner().invoke(main, ["model", "list"])
+    assert result.exit_code == 0, result.output
+    assert api_models.suggested_models_line() in result.output
+    marked = {
+        line.split()[0] for line in result.output.splitlines() if "suggested" in line
+    }
+    want = {f"{m}/{v}" if v else m for m, v in api_models.suggested_models()}
+    assert want <= marked, (want, marked)
+    unmarked = "dinov3_convnext_base/convnext_tiny"
+    assert unmarked not in marked
 
 
 def test_model_list_shows_built_ins_with_install_status():
@@ -3857,7 +3875,7 @@ class _StubImportLoader(DetectionModel):
     supported_cue_types = []
     supported_backends = ["cpu"]
 
-    def __init__(self, weights_path, classes):
+    def __init__(self, weights_path, classes, *, negative_class_ids=()):
         super().__init__(None)
         self.weights_path = weights_path
         self.classes = classes

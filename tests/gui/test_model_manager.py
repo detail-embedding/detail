@@ -566,6 +566,19 @@ def test_suggested_models_name_real_catalog_rows():
     ), f"suggested_models() names rows the catalog does not have: {missing}"
 
 
+def test_hugging_face_says_which_rows_to_install_first(qapp):
+    """The suggested rows were listed first and nothing said so: a first-time user could not
+    tell `dinov3_vit` at `vit_large` from the other sizes and backbones. The line above the
+    table names each suggested row."""
+    page = pages.GlobalModelsPage(builtin_only=True, embedded=True)
+    text = page._suggested_label.text()
+    for model_id, variant in api_models.suggested_models():
+        assert model_id in text
+        if variant:
+            assert variant in text
+    assert page._suggested_label.wordWrap()
+
+
 def test_hugging_face_lists_suggested_then_installed_then_the_rest(qapp):
     page = pages.GlobalModelsPage(builtin_only=True, embedded=True)
     # A late-sorting row, so catalog order alone would not put it next.
