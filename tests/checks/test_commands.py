@@ -1,15 +1,28 @@
 """Machine-tailored install sequences (§1): the per-OS scripts, real-path detection, the
-terminal-launch argv, and that the invariant command parts stay in step with the written
-install pages (the drift guard): the extras in docs/getting-started.md (macOS), and
-docs/user-guides/install-windows.md for the Windows activation line.
+terminal-launch argv, and that the invariant command parts stay in step with
+docs/getting-started.md (the drift guard).
 
-The SAM 3 clone line, the setuptools cap and the Windows Triton line were once written out on
-the macOS page too, in a from-source section that repeated Configure Detail. That section is
-gone: a reader gets those commands from this module (`detail doctor`, the SAM 3 backend
-screen), so there is no written copy left for them to drift from."""
+The class guarded here: **a Windows command that only works in an activated environment.**
+Activating runs `.venv\\Scripts\\Activate.ps1`, a PowerShell script. Windows' default
+execution policy blocks it, and on a university laptop CylancePROTECT blocked it again
+("powershell.exe performed a suspicious action") with no setting a user can change. After
+that, every instruction that assumed activation failed: the SAM 3 screen's script began with
+the activate line and ended with a bare `detail model check sam3` ("not recognized"), and a
+bare `python` reached the system Python ("No module named torch"). Everything works without
+activation: `uv` finds `.venv` in the folder it runs from, and the programs are called by
+their path, `.venv\\Scripts\\detail.exe`. So no Windows command the app gives may depend
+on activation, which ``_needs_activation`` defines, and it is applied to every form of the
+generated Windows script.
 
+An earlier guard here held the Windows activate line to its extensionless spelling (one
+shipped `Activate.ps1`). Windows no longer activates, so that class cannot recur and the
+guard was retired with it. macOS / Linux keep activation.
+"""
+
+import re
 from pathlib import Path
 
+from detail.checks import commands
 from detail.checks.commands import (
     DETAIL_EXTRAS,
     SAM3_REPO_URL,
@@ -22,14 +35,77 @@ from detail.checks.commands import (
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _GETTING_STARTED = _REPO_ROOT / "docs" / "getting-started.md"
-_INSTALL_WINDOWS = _REPO_ROOT / "docs" / "user-guides" / "install-windows.md"
 _README = _REPO_ROOT / "README.md"
+
+#: Programs that exist only on an activated environment's PATH: typed bare, they are
+#: "not recognized", or (python, pip) reach a different Python.
+_ENV_PROGRAMS = ("detail", "detail-gui", "python", "python3", "pip")
+
+
+def _needs_activation(command: str) -> bool:
+    """Whether a Windows command line works only inside an activated environment."""
+    line = command.strip()
+    if not line or line.startswith("#"):
+        return False
+    if re.search(r"\bactivate\b", line, re.IGNORECASE) or "(detail)" in line:
+        return True
+    first = line.split()[0].lower()
+    return first in _ENV_PROGRAMS or first in {f"{p}.exe" for p in _ENV_PROGRAMS}
+
+
+def _windows_scripts() -> list:
+    """Every form the Windows script takes: real paths, docs form, an env elsewhere."""
+    repo = Path("C:/Users/Jo Smith/detail")
+    return [
+        commands._script(windows=True, is_current=True, repo=repo, env=None),
+        commands._script(windows=True, is_current=True, repo=repo, env=repo / ".venv"),
+        commands._script(
+            windows=True, is_current=True, repo=repo, env=Path("C:/envs/detail")
+        ),
+        commands._script(windows=True, is_current=False, repo=None, env=None),
+    ]
 
 
 def _by_label(label):
     return next(s for s in setup_scripts() if s.os_label == label)
 
 
+# --- the guard: no Windows command depends on activation --------------------- #
+def test_no_windows_script_command_needs_activation():
+    for script in _windows_scripts():
+        for command in script.commands:
+            assert not _needs_activation(command), command
+
+
+def test_the_activation_scan_would_catch_the_old_windows_lines():
+    """The lines the Windows script used to give, each of which failed."""
+    for old in (
+        ".venv\\Scripts\\Activate",
+        "C:\\Users\\jo\\detail\\.venv\\Scripts\\Activate",
+        ".venv\\Scripts\\Activate.ps1",
+        "detail model check sam3",
+        "detail --help",
+        "detail-gui",
+        "python -m detail.gui",
+        "detail.exe doctor",
+        "pip install triton-windows",
+    ):
+        assert _needs_activation(old), old
+
+
+def test_the_activation_scan_passes_commands_that_name_the_environment():
+    for fine in (
+        ".venv\\Scripts\\detail.exe model check sam3",
+        ".venv\\Scripts\\detail-gui.exe",
+        "uv pip install triton-windows",
+        "cd $HOME\\detail",
+        "# Check that SAM 3 is installed",
+        "git clone https://github.com/detail-embedding/detail.git detail",
+    ):
+        assert not _needs_activation(fine), fine
+
+
+# --- the sequences ------------------------------------------------------------ #
 def test_setup_scripts_are_both_oses_current_first():
     scripts = setup_scripts()
     assert {s.os_label for s in scripts} == {"macOS / Linux", "Windows"}
@@ -38,37 +114,70 @@ def test_setup_scripts_are_both_oses_current_first():
 
 
 def test_current_script_is_a_full_sequence():
-    commands = current_script().commands
-    assert commands[0].startswith("cd ")
-    assert "activate" in commands[1].lower()  # activate the environment
-    assert f'uv pip install -e ".[{DETAIL_EXTRAS}]"' in commands
-    assert any(c.startswith(f"git clone {SAM3_REPO_URL} ") for c in commands)
+    commands_ = current_script().commands
+    assert commands_[0].startswith("cd ")
     assert any(
-        c.startswith("uv pip install -e ") and "--no-deps" in c for c in commands
+        c.startswith("uv pip install") and f'-e ".[{DETAIL_EXTRAS}]"' in c
+        for c in commands_
     )
-    assert 'uv pip install "setuptools<81"' in commands
-    assert commands[-1] == "detail model check sam3"  # ends by verifying
+    assert any(c.startswith(f"git clone {SAM3_REPO_URL} ") for c in commands_)
+    assert any(c.startswith("uv pip install") and "--no-deps" in c for c in commands_)
+    assert any(c.endswith('"setuptools<81"') for c in commands_)
+    assert commands_[-1].endswith("model check sam3")  # ends by verifying
 
 
-def test_windows_script_has_triton_and_shell_agnostic_activate():
+def test_windows_script_names_the_environment_and_posix_activates():
     win = _by_label("Windows").commands
     mac = _by_label("macOS / Linux").commands
-    # Extensionless, so the line works in PowerShell *and* cmd.exe. Activate.ps1 is
-    # PowerShell-only and the default execution policy can block it.
-    assert any(c.endswith("\\Scripts\\Activate") for c in win)
-    assert not any("Activate.ps1" in c for c in win)
-    assert "uv pip install triton-windows" in win
-    assert "uv pip install triton-windows" not in mac
+    assert not any("activate" in c.lower() for c in win)
+    assert any(c.endswith("triton-windows") for c in win)
+    assert not any("triton-windows" in c for c in mac)
     assert any(c.startswith("source ") and "activate" in c for c in mac)
+    assert mac[-1] == "detail model check sam3"
+
+
+def test_windows_script_in_the_detail_folder_uses_its_venv():
+    repo = Path("C:/Users/jo/detail")
+    script = commands._script(
+        windows=True, is_current=True, repo=repo, env=repo / ".venv"
+    )
+    assert script.commands[0] == f"cd {repo}"
+    assert all("--python" not in c for c in script.commands)  # uv finds .venv itself
+    assert script.commands[-1] == ".venv\\Scripts\\detail.exe model check sam3"
+
+
+def test_windows_script_targets_an_environment_elsewhere_explicitly():
+    """Run from an environment that is not <repo>\\.venv, a bare `uv pip install` in the
+    detail folder would install into .venv, not into the environment the app runs from.
+    """
+    repo = Path("C:/Users/jo/detail")
+    env = Path("C:/envs/detail")
+    script = commands._script(windows=True, is_current=True, repo=repo, env=env)
+    python = str(env / "Scripts" / "python.exe")
+    uv_lines = [c for c in script.commands if c.startswith("uv ")]
+    assert len(uv_lines) == 4
+    assert all(c.startswith(f"uv pip install --python {python} ") for c in uv_lines)
+    assert script.commands[-1] == f"{env / 'Scripts' / 'detail.exe'} model check sam3"
+
+
+def test_windows_script_quotes_paths_with_spaces():
+    repo = Path("C:/Users/Jo Smith/detail")
+    env = Path("C:/Users/Jo Smith/envs/detail")
+    script = commands._script(windows=True, is_current=True, repo=repo, env=env)
+    assert script.commands[0] == f'cd "{repo}"'
+    assert f'--python "{env / "Scripts" / "python.exe"}"' in script.commands[1]
+    assert script.commands[-1] == (
+        f'& "{env / "Scripts" / "detail.exe"}" model check sam3'
+    )
 
 
 def test_current_os_uses_the_real_repo_path():
     # Running from a source checkout: the running OS's sequence carries absolute real paths.
     repo = detail_repo_root()
     assert repo is not None  # this test suite runs from an editable install
-    commands = current_script().commands
-    assert commands[0] == f"cd {repo}"
-    clone = next(c for c in commands if c.startswith(f"git clone {SAM3_REPO_URL} "))
+    commands_ = current_script().commands
+    assert commands_[0] in (f"cd {repo}", f'cd "{repo}"')
+    clone = next(c for c in commands_ if c.startswith(f"git clone {SAM3_REPO_URL} "))
     assert str(repo.parent / "sam3") in clone  # sibling of the repo, absolute
 
 
@@ -105,23 +214,18 @@ def test_detail_repo_root_is_the_source_checkout():
 
 def test_invariant_command_parts_match_the_docs():
     """The extras the generated commands install must be the ones the macOS install page
-    writes, and the Windows activation line must be in the Windows install guide, so the
-    generated commands and the written install pages can't drift apart."""
+    writes, so the generated commands and the written install page can't drift apart.
+
+    The SAM 3 clone line, the setuptools cap and the Windows Triton line were once written
+    out on that page too, in a from-source section that repeated Configure Detail. That
+    section is gone: a reader gets those commands from this module (`detail doctor`, the
+    SAM 3 backend screen), so there is no written copy left for them to drift from."""
     docs = _GETTING_STARTED.read_text(encoding="utf-8-sig")
     assert f".[{DETAIL_EXTRAS}]" in docs
-    assert "\\Scripts\\Activate" in _INSTALL_WINDOWS.read_text(encoding="utf-8-sig")
+    windows_docs_form = _windows_scripts()[-1].commands
+    assert windows_docs_form[-1].startswith(".venv\\Scripts\\detail.exe ")
 
 
-def test_windows_activate_is_extensionless_everywhere_it_is_written():
-    """The Windows activation line is written in two places — the generated script and the
-    Windows install guide. Both shipped `Activate.ps1`, which only PowerShell runs and which the
-    default execution policy can refuse. The README once held a third copy; it now links
-    the install guides instead, so it must not grow one back."""
-    written = [
-        _INSTALL_WINDOWS.read_text(encoding="utf-8-sig"),
-        "\n".join(_by_label("Windows").commands),
-    ]
-    for text in written:
-        assert "\\Scripts\\Activate" in text
-        assert "Activate.ps1" not in text
+def test_readme_gives_no_activation_line():
+    """The README links the install guides; it must not grow its own activate line."""
     assert "Activate" not in _README.read_text(encoding="utf-8-sig")

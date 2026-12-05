@@ -39,7 +39,7 @@ from pathlib import Path
 from pymdownx.slugs import slugify
 
 from detail.checks.commands import DETAIL_EXTRAS
-from detail.checks.commands import _activate_command
+from detail.checks import commands as app_commands
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _LINUX_GUIDE = _REPO_ROOT / "docs" / "user-guides" / "install-linux.md"
@@ -317,6 +317,12 @@ def test_the_sign_in_scan_would_catch_each_way_the_page_asked_for_one():
 # --- the commands the app also writes ------------------------------------------------- #
 
 
+def _app_activate_line() -> str:
+    """The activate line the app writes for macOS / Linux, in its relative docs form."""
+    script = app_commands._script(windows=False, is_current=False, repo=None, env=None)
+    return next(c for c in script.commands if c.startswith("source "))
+
+
 def test_the_install_and_activation_lines_are_the_ones_the_app_writes():
     commands = fenced_commands(_read(_LINUX_GUIDE))
     linux_tab = fenced_commands(content_tab(_read(_LAUNCH_PAGE), "Linux"))
@@ -326,8 +332,8 @@ def test_the_install_and_activation_lines_are_the_ones_the_app_writes():
     assert commands.count(install) == 1, commands
     assert linux_tab.count(install) == 1, linux_tab
     # The app writes the environment's own folder; both pages run it from inside ~/detail.
-    assert _activate_command(False, ".venv") in commands
-    assert _activate_command(False, ".venv") in linux_tab
+    assert _app_activate_line() in commands
+    assert _app_activate_line() in linux_tab
 
 
 def test_a_content_tab_is_read_alone():
