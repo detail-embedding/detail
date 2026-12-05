@@ -146,20 +146,22 @@ ignore it. Lines starting with `#` describe the command below them.
 1. Click **Copy** under the first block.
 2. Open a new terminal window, leaving Detail open in the first: **PowerShell** on Windows,
    **Terminal** on Linux. Paste the commands there. On Windows, the **Open PowerShell** button
-   beside **Copy** opens one for you. They
-   start by going to the Detail folder and switching on its environment, so the new window
-   needs nothing else first. They run one after another. Wait for the prompt.
+   beside **Copy** opens one for you. The commands
+   start by going to the Detail folder (and, on Linux, switching on its environment), so the
+   new window needs nothing else first. They run one after another. Wait for the prompt.
 3. Back in Detail, click **Check readiness**.
 
 **Check:** the top line turns green and says **SAM 3 backend package is importable**. The
-last command, `detail model check sam3`, may report that the weights are not installed yet:
-step 4 installs them.
+last command, `model check sam3`, may report that the weights are not installed yet: step 4
+installs them.
 
 ??? info "About this step: what the commands do"
-    The commands go to the Detail folder, switch on its environment, download SAM 3's source
-    code from GitHub into a `sam3` folder beside `detail`, and install it into Detail's
-    environment. The other lines add a few libraries SAM 3 needs, and, on Windows, `triton`,
-    a GPU library SAM 3 uses.
+    The commands go to the Detail folder, download SAM 3's source code from GitHub into a
+    `sam3` folder beside `detail`, and install it into Detail's environment. The other lines
+    add a few libraries SAM 3 needs, and, on Windows, `triton`, a GPU library SAM 3 uses.
+    On Windows the commands name the environment instead of switching it on: `uv` installs
+    into the `.venv` folder of the Detail folder, and the last line runs
+    `.venv\Scripts\detail.exe`.
 
     This step installs SAM 3's *software*. Its *weights*, the trained model itself, are a
     separate download (step 4).
@@ -204,6 +206,13 @@ Then install DINOv3, the model Detail uses to describe what the animal looks lik
       [step 2's troubleshooting](#2-set-up-hugging-face-access).
     - **The download stops partway:** click **Install** again. It continues from where it
       stopped.
+    - **On Windows, the install stops with "Windows refused to create a link in the model
+      folder", or with `[WinError 1314] A required privilege is not held by the client`:**
+      click **Install** again. If it stops the same way, turn on Developer Mode: open
+      Settings, then **System** (on Windows 10, **Update & Security**), then **For
+      developers**, and switch **Developer Mode** on. Then click **Install** again.
+      Developer Mode needs administrator rights: if you do not have them, ask your IT
+      department to turn it on for your computer.
 
 ## Check: setup is done
 
