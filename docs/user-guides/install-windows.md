@@ -1,36 +1,48 @@
-# Install on Windows
+# Installing on Windows
 
-This page installs Detail on a Windows 10 or Windows 11 computer. Detail runs everything on
-your computer's NVIDIA GPU.
+Let's get Detail installed on your Windows machine!
+{ .lead }
 
-!!! note "Your computer needs an NVIDIA GPU"
-    Check before you start: press ++ctrl+shift+esc++ to open Task Manager, click **More
-    details** if you see it, then the **Performance** tab. One of the **GPU** entries on the
-    left must say **NVIDIA**. If none does, Detail cannot run on your
-    computer.
+Already installed? See [Launch and update](launch-and-update.md).
 
-    Check the [hardware and disk space](index.md#hardware-and-disk-space) Detail needs, too.
-    The installation needs at least 25 GB free on drive `C:`.
+<div class="fit" markdown>
 
-## The steps at a glance
+**You will need:**
 
-Each box is one step on this page. Click a box to go to that step. The tags say where the step happens.
-
-<div class="guide-flow" markdown>
-
-1. [Update the NVIDIA driver](#1-update-the-nvidia-driver) <span class="where where-web">Browser</span> <span class="where where-powershell">PowerShell</span>
-1. [Install Python 3.12](#2-install-python-312) <span class="where where-powershell">PowerShell</span> <span class="note">Skip the install if you already have Python 3.12.</span>
-1. [Install Git, the GitHub CLI and uv](#3-install-git-the-github-cli-and-uv) <span class="where where-powershell">PowerShell</span>
-1. [Allow PowerShell to run scripts](#4-allow-powershell-to-run-scripts) <span class="where where-powershell">PowerShell</span>
-1. [Sign in to GitHub](#5-sign-in-to-github-from-your-computer) <span class="where where-powershell">PowerShell</span> <span class="where where-web">Browser</span>
-1. [Download Detail](#6-download-detail) <span class="where where-powershell">PowerShell</span>
-1. [Create the environment and install Detail](#7-create-the-environment-and-install-detail) <span class="where where-powershell">PowerShell, same window</span>
-1. [Turn on Developer Mode](#8-turn-on-developer-mode) <span class="where where-settings">Windows Settings</span>
-1. [Launch Detail](#9-launch-detail) <span class="where where-powershell">PowerShell, same window</span> <span class="where where-detail">Detail window</span> <span class="note">Then go on to Configure Detail.</span>
+- Windows 10 or 11 (64-bit), with an NVIDIA GPU (to check, see
+  [Does my computer have an NVIDIA GPU?](index.md#does-my-computer-have-an-nvidia-gpu))
+- 25 GB free on drive C:
+- Administrator rights, if the NVIDIA driver needs installing or updating
+- A Hugging Face account (step 1 shows how to make one)
+- Your favorite beverage and an hour to spare
 
 </div>
 
-## Before you start: open PowerShell
+!!! info ""
+    You will need administrator rights only to install or update the NVIDIA driver (step 2).
+    Everything else installs into your own user folder.
+
+    On a work or university computer without administrator rights, ask your IT department to
+    "make sure the NVIDIA driver is installed and up to date", and do the rest of this page
+    yourself.
+
+## Install at a glance
+
+Just six steps to get you started with Detail. Click a box to go to that step. The tags say
+where the step happens.
+
+<div class="guide-flow" markdown>
+
+1. [Request access to the models](#1-request-access-to-the-models) <span class="where where-web">Hugging Face website</span> <span class="note">Approval takes a while, so do it first.</span>
+1. [Check the NVIDIA driver](#2-check-the-nvidia-driver) <span class="where where-powershell">PowerShell</span> <span class="note">Update it only if the check fails.</span>
+1. [Install Git and uv](#3-install-git-and-uv) <span class="where where-powershell">PowerShell</span>
+1. [Download Detail](#4-download-detail) <span class="where where-powershell">PowerShell</span>
+1. [Create the environment and install Detail](#5-create-the-environment-and-install-detail) <span class="where where-powershell">PowerShell, same window</span>
+1. [Launch Detail](#6-launch-detail) <span class="where where-powershell">PowerShell, same window</span> <span class="where where-detail">Detail window</span> <span class="note">Then go on to Configure Detail: Hugging Face access and the models.</span>
+
+</div>
+
+## 0. Open PowerShell
 
 Every command on this page runs in **PowerShell**, the Windows terminal.
 
@@ -40,189 +52,166 @@ Every command on this page runs in **PowerShell**, the Windows terminal.
 A window opens with a prompt like `PS C:\Users\yourname>`. Keep it open while you work through
 this page.
 
-??? info "About this step: running a command"
+??? info "New to the terminal?"
+    A terminal is a window where you type commands instead of clicking. PowerShell is the
+    Windows terminal. The prompt, `PS C:\Users\yourname>`, means it is ready for a command.
+
     To run a command from this page:
 
     1. Click the copy button at the right edge of the command's grey box.
     2. Click inside the PowerShell window and right-click. PowerShell pastes on right-click
        (++ctrl+v++ also works on Windows 11).
     3. Press ++enter++.
-    4. Wait for the `PS ...>` prompt to come back before running the next command.
+    4. Wait for the `PS ...>` prompt to come back before running the next command. Some
+       commands take minutes and print a lot of text while they work. That is normal.
 
-    If you close PowerShell partway through, open it again the same way. Steps 7 and later
-    also need you to go back into the Detail folder and switch on its environment. The
-    commands for that are under [Launch it again later](#launch-it-again-later).
+    Red text or a line containing `error` usually means the command failed. Stop there and
+    check that step's **Not yet** box before going on.
 
-## 1. Update the NVIDIA driver
+    If you close PowerShell partway through, open it again the same way. From step 5 on,
+    go back into the Detail folder first:
 
-The driver is the software that lets Windows use the GPU.
+    ```
+    cd $HOME\detail
+    ```
 
-1. Open [NVIDIA drivers](https://www.nvidia.com/download/index.aspx).
-2. Choose your GPU (its name is in Task Manager's GPU entry), download the driver, and run the
-   installer with its default choices.
-3. Restart the computer when it asks.
+## 1. Request access to the models
 
-**Check:** in PowerShell, run:
+Detail's AI models download from Hugging Face, a website that hosts model weights. Two of
+them, SAM 3 and DINOv3, are "gated", meaning you need to request access before you can download
+them. Approval usually takes less than 30 minutes, so request it now, while Detail installs.
+
+1. If you do not have one, create a free account at
+   [Hugging Face sign-up](https://huggingface.co/join) and confirm your email address.
+2. Open the model's page on Hugging Face:
+    - [SAM 3](https://huggingface.co/facebook/sam3)
+    - [DINOv3](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m). This one
+      request covers every size of DINOv3.
+3. On the page's **Model card** tab, find the box at the top titled **You need to agree to
+   share your Hugging Face information to access this model**.
+4. If the box shows **Log in** and **Sign Up** buttons, you are not signed in. Click **Log
+   in**, sign in, and you come back to the same page.
+5. Signed in, the box holds the model's terms and a short form. Fill in every field and
+   submit the form.
+
+Your request goes to the model's makers, Meta. Hugging Face emails you when it is approved.
+You download the models later, in [Configure Detail](configure.md).
+
+!!! success "Done"
+    Each model you asked for is listed under
+    [Gated repositories](https://huggingface.co/settings/gated-repos) in your Hugging Face
+    settings. You don't need to wait for approval: go on to [step 2](#2-check-the-nvidia-driver).
+
+## 2. Check the NVIDIA driver
+
+The driver is the software that lets Windows use the GPU. In **PowerShell**, run:
 
 ```
 nvidia-smi
 ```
 
-A table prints with your GPU's name. Its top line includes `CUDA Version`.
+!!! success "Done"
+    You see a table with your GPU's name, and its top line includes `CUDA Version` (or
+    `CUDA UMD Version` on newer drivers): the driver is installed. Go on to
+    [step 3](#3-install-git-and-uv).
 
-??? info "About this step"
-    Detail's AI models use NVIDIA's CUDA software, which comes with the driver. An old driver
-    supports only old versions of CUDA, and so only old versions of PyTorch, the library the
-    models run on. Updating the driver first avoids a mismatch later.
+??? failure "Not yet: `nvidia-smi` is not recognized, or prints an error: install the driver"
+    This needs administrator rights.
 
-??? warning "If this doesn't work"
-    - **`nvidia-smi` is not recognized:** the driver is not installed, or Windows has not
-      restarted since you installed it. Restart and try again.
+    1. Open [NVIDIA drivers](https://www.nvidia.com/download/index.aspx).
+    2. Choose your GPU (its name is in Task Manager's GPU entry), download the driver, and run
+       the installer with its default choices.
+    3. Restart the computer when it asks, then run it again:
+
+        ```
+        nvidia-smi
+        ```
+
+    **Still not working?**
+
+    - **`nvidia-smi` is still not recognized after installing:** Windows has not restarted
+      since the install. Restart and try again.
     - **"NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver":**
       reinstall the driver, then restart.
+    - **You don't have administrator rights:** ask your IT department to install or update
+      the NVIDIA driver. You can do steps 3 to 5 while you wait.
 
-## 2. Install Python 3.12
+??? info "About this step"
+    Detail's AI models use NVIDIA's CUDA software, which comes with the driver. The
+    `CUDA Version` on the table's top line is the newest CUDA your driver supports. The
+    install in step 5 picks the PyTorch build that matches it. If your driver turns out to
+    be too old, Detail's **Configuration** screen says so later, and you update it then.
 
-Detail needs Python version **3.12** exactly. Your computer may already have Python, possibly a
-newer version. A newer version is not enough, but you can keep it: Python 3.12 installs next
-to it without changing it.
+## 3. Install Git and uv
 
-In **PowerShell**, see which versions your computer has:
+Detail needs two free tools: **Git** downloads Detail and its updates, and **uv** installs
+Detail and the libraries it uses.
 
-```
-py --list
-```
-
-- **A line containing `3.12`:** Python 3.12 is installed. Skip to step 3.
-- **Only other versions, such as `3.13` or `3.14`:** install 3.12 as below. Your other
-  versions stay as they are.
-- **`py` is not recognized:** your computer has no Python from python.org. Install 3.12 as
-  below.
-
-Install Python 3.12 with **winget**, the program installer built into Windows:
-
-```
-winget install --id Python.Python.3.12 -e
-```
-
-The first time, winget asks you to agree to its source terms: type `Y` and press ++enter++.
-Windows may ask whether to allow an app to make changes to your device: click **Yes**.
-
-**Close PowerShell and open it again**, so it finds the new Python. Then check:
-
-```
-py -3.12 --version
-```
-
-It prints a version starting with `Python 3.12`.
-
-??? info "About this step: why 3.12, and having several versions"
-    Python is the programming language Detail is written in. Detail is built and tested on
-    Python 3.12. Some libraries it depends on, PyTorch and SAM 3 among them, are slow to
-    support each new Python, so a newer version can fail partway through the install.
-
-    Several Python versions can be installed on one computer, and each program picks the one
-    it asks for. The `py` launcher that comes with Python from python.org lists them all and
-    starts whichever you name: `py -3.12` runs 3.12 even when a newer one is the default.
-    Detail's environment (step 7) asks for 3.12 by name, so your other versions, and anything
-    that uses them, are not affected.
-
-??? warning "If this doesn't work"
-    - **`winget` is not recognized:** install **App Installer** from the Microsoft Store,
-      then reopen PowerShell.
-    - **`py -3.12 --version` says Python 3.12 was not found, or opens the Microsoft Store:**
-      run the install command again and watch for an error. Use `py -3.12`, not `python`:
-      Windows includes a `python` shortcut that opens the Store, and on a computer with
-      several versions `python` may start a different one.
-    - **You use Anaconda or Miniconda,** and the prompt starts with `(base)` or another name
-      in brackets: run `conda deactivate` before step 7, so the environment is made from
-      Python 3.12 rather than from conda's Python.
-
-## 3. Install Git, the GitHub CLI and uv
-
-These are three more free tools Detail needs. Install them with winget, one at a time, in **PowerShell**:
-
-```
-winget install --id Git.Git -e
-```
-
-```
-winget install --id GitHub.cli -e
-```
-
-```
-winget install --id astral-sh.uv -e
-```
-
-If winget asks you to agree to its source terms, type `Y` and press ++enter++. Windows may ask
-whether to allow an app to make changes to your device: click **Yes**. If a tool is already
-installed, winget says so and changes nothing.
-
-**Close PowerShell and open it again**, so it finds the new tools. Then check each one:
+First see whether your computer has them already. In **PowerShell**, run:
 
 ```
 git --version
 ```
 
 ```
-gh --version
-```
-
-```
 uv --version
 ```
 
-Each prints a version number.
+!!! success "Done"
+    Both print a version number. Go on to [step 4](#4-download-detail).
 
-??? info "About this step: what each tool is"
-    - **Git** downloads Detail and later fetches its updates.
-    - **The GitHub CLI** (`gh`) signs your computer in to your GitHub account, so Git can
-      download the Detail repository.
-    - **uv** installs Detail and the libraries it uses into a separate folder, its
-      *environment*, so they cannot clash with other Python software on the computer.
+??? failure "Not yet: `git` or `uv` is not recognized: install it"
+    **Git:** install it with its own installer:
 
-    PowerShell only looks for new programs when it starts, which is why you reopen it.
+    1. Open [Git for Windows](https://git-scm.com/install/windows) and click the link to
+       download the latest **x64** version.
+    2. Run it. If it asks whether to install for all users or only for you, choose only for
+       you: that needs no administrator rights. Keep its other default choices.
 
-??? warning "If this doesn't work"
-    - **`winget` is not recognized:** install **App Installer** from the Microsoft Store,
-      then reopen PowerShell.
-    - **A tool is not recognized after reopening PowerShell:** close every PowerShell window
-      and open a new one. If it is still not found, restart the computer.
+    If you are not allowed to install programs at all, ask your IT department to install Git
+    for Windows.
 
-## 4. Allow PowerShell to run scripts
+    **uv:** install it with its own installer. It needs no administrator rights:
 
-Windows blocks PowerShell scripts by default, and switching on Detail's environment runs one.
-In **PowerShell**, allow scripts for your own account. You do this once, and it needs no administrator:
+    ```
+    powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+    ```
 
-```
-Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
-```
+    It ends with `everything's installed!`.
 
-If it asks whether to change the execution policy, type `Y` and press ++enter++.
+    **Close PowerShell and open it again**, so it finds the new tools. Then check each one
+    again. Each prints a version number:
 
-??? info "About this step"
-    `RemoteSigned` lets scripts made on your computer run, and still blocks unsigned scripts
-    downloaded from the internet. It changes the setting only for your Windows account.
+    ```
+    git --version
+    ```
 
-## 5. Sign in to GitHub from your computer
+    ```
+    uv --version
+    ```
 
-In **PowerShell**:
+    **Still not working?**
 
-```
-gh auth login --hostname github.com --git-protocol https --web
-```
-
-1. If it asks **Authenticate Git with your GitHub credentials?**, press ++enter++ for yes.
-2. It prints a one-time code, such as `1A2B-3C4D`. Press ++enter++ to open your browser.
-3. Sign in to GitHub if asked, type the code, and click **Authorize**.
-
-**Check:** PowerShell prints `Logged in as` followed by your GitHub username.
+    - **A tool is still not recognized:** close every PowerShell window and open a new one. If
+      it is still not found, restart the computer.
+    - **Your security software shows a warning and stops the uv command**, such as
+      CylancePROTECT's "powershell.exe performed a suspicious action": the security
+      software, not Detail or uv, refused the command. Send your IT department the command
+      you ran, the text of the warning, and this note: "This installs uv, a Python package
+      manager, from astral.sh into my user folder." When they allow it, run the command
+      again. The same applies if a later command on this page is stopped this way.
 
 ??? info "About this step"
-    This links Git on your computer to your GitHub account, so it can download the
-    Detail repository. You do it once per computer.
+    - **Git** downloads Detail, and later fetches its updates.
+    - **uv** installs Detail and its libraries into a separate folder, its *environment*, so
+      they cannot clash with other Python software on the computer. It also downloads the
+      version of Python that Detail needs, so you do not install Python yourself.
 
-## 6. Download Detail
+    The uv command downloads uv's official installer from its makers' website and runs it.
+    It installs uv into your own user folder. PowerShell only looks for new programs when it
+    starts, which is why you reopen it.
+
+## 4. Download Detail
 
 In **PowerShell**, go to your home folder:
 
@@ -233,7 +222,7 @@ cd $HOME
 Download Detail into a new folder there, named `detail`:
 
 ```
-gh repo clone detail-embedding/detail detail
+git clone https://github.com/detail-embedding/detail.git detail
 ```
 
 Go into it:
@@ -242,141 +231,131 @@ Go into it:
 cd detail
 ```
 
-**Check:** the prompt now ends in `\detail>`.
+!!! success "Done"
+    The prompt now ends in `\detail>`. Go on to
+    [step 5](#5-create-the-environment-and-install-detail).
+
+??? failure "Not yet: it says “destination path 'detail' already exists”"
+    Detail was downloaded before. Go into it, then go on to [step 5](#5-create-the-environment-and-install-detail):
+
+    ```
+    cd detail
+    ```
 
 ??? info "About this step"
     Your home folder is `C:\Users\yourname`, so Detail ends up in `C:\Users\yourname\detail`.
+    Detail is public, so the download needs no account and no sign-in.
 
-??? warning "If this doesn't work"
-    - **"Could not resolve to a Repository":** the GitHub account you signed in with
-      cannot open the Detail repository. Sign in again with the account that can.
-    - **"destination path 'detail' already exists":** Detail was downloaded before. Run
-      `cd detail` and go on to step 7.
-
-## 7. Create the environment and install Detail
+## 5. Create the environment and install Detail
 
 In the same **PowerShell** window, still inside the `detail` folder (the prompt ends
-in `\detail>`), create the environment, using the Python 3.12 from step 2:
+in `\detail>`), create the environment:
 
 ```
 uv venv --seed --python 3.12
 ```
 
-Switch it on:
+Its last line suggests a command to "activate" the environment. You don't need it: this page
+starts Detail's programs by their full path instead.
+
+Install Detail and everything it needs into it:
 
 ```
-.venv\Scripts\Activate
-```
-
-**Check:** the prompt now starts with `(detail)`.
-
-Install Detail and everything it needs into the environment:
-
-```
-uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
+uv pip install -e ".[yolo,torch,gui,analysis,sam3]" --torch-backend=auto
 ```
 
 This downloads several gigabytes and can take ten minutes or more. Wait for the prompt.
 
-**Check:**
+Check that it installed:
 
 ```
-detail --help
+.venv\Scripts\detail.exe --help
 ```
 
-A list of Detail commands prints.
+!!! success "Done"
+    A list of Detail commands prints. Go on to [step 6](#6-launch-detail).
+
+??? failure "Not yet: it says “not recognized” or prints an error"
+    - **"No virtual environment found":** you are not in the `detail` folder. Go into it,
+      then run the command again:
+
+        ```
+        cd $HOME\detail
+        ```
+    - **The install stops with an error:** run the same install command again. A dropped
+      download is the usual cause, and uv keeps the files it already downloaded.
+    - **You typed `python` or `detail` on its own and got "No module named torch" or "not
+      recognized":** those reach a different Python, or nothing. Use the full path from the
+      `detail` folder instead: `.venv\Scripts\python.exe` and `.venv\Scripts\detail.exe`.
+    - **You use Anaconda or Miniconda,** and the prompt starts with `(base)` or another name
+      in brackets: run this, then run this step's commands again:
+
+        ```
+        conda deactivate
+        ```
 
 ??? info "About this step"
     The environment is the `.venv` folder inside `detail`. Everything Detail installs goes
-    there and nowhere else, so removing that folder removes it all.
+    there and nowhere else, so removing that folder removes it all. If your computer has no
+    Python 3.12, uv downloads one for the environment. It does not change any other Python
+    on your computer.
 
-    You switch the environment on (activate it) every time you open a new PowerShell window
-    to use Detail. While it is on, the prompt starts with `(detail)`.
+    You run uv from inside the `detail` folder, and uv installs into the `.venv` folder it
+    finds there. Detail's programs are in `.venv\Scripts`, and this page always runs them
+    by that path, so there is nothing to switch on first.
 
     The words in brackets are optional parts of Detail to include: `yolo` and `sam3` for
     detection models, `torch` for the AI libraries, `gui` for the desktop app, and `analysis`
-    for clustering.
+    for clustering. `--torch-backend=auto` reads your NVIDIA driver and installs the
+    PyTorch build that can use your GPU.
 
-??? warning "If this doesn't work"
-    - **Activate is not recognized, or "running scripts is disabled":** do step 4, then try
-      again.
-    - **`detail` is not recognized:** the environment is not on. Run
-      `.venv\Scripts\Activate` from inside the `detail` folder.
-    - **The install stops with an error:** run the same install command again. A dropped
-      download is the usual cause, and uv keeps the files it already downloaded.
+## 6. Launch Detail
 
-## 8. Turn on Developer Mode
-
-Developer Mode lets the model downloads save space. Without it, Windows stores each
-multi-gigabyte model file twice.
-
-- **Windows 11:** open Settings ▸ **System** ▸ **For developers** and switch **Developer
-  Mode** on.
-- **Windows 10:** open Settings ▸ **Update & Security** ▸ **For developers** and switch
-  **Developer Mode** on.
-
-??? info "About this step"
-    The model downloader keeps one copy of each file and links to it from where it is used.
-    Windows only allows those links (symlinks) in Developer Mode. Developer Mode changes nothing
-    else about how Windows works for you.
-
-## 9. Launch Detail
-
-In the same **PowerShell** window, with the environment on (the prompt starts with
-`(detail)`):
+In the same **PowerShell** window, still inside the `detail` folder, launch Detail:
 
 ```
-detail-gui
+.venv\Scripts\detail-gui.exe
 ```
 
 The Detail window opens on **Experiments**, which is empty for now:
 
 ![The Detail window on first launch: the mode buttons along the top and an empty Experiments list.](../assets/user-guides/install/first-launch.png)
 
-Leave it open and go on to [Configure Detail](configure.md).
+!!! success "Done"
+    The Detail window is open. Leave it open and go on to [Configure Detail](configure.md).
 
 ??? info "About this step"
     PowerShell stays busy while Detail is open, and closing PowerShell closes Detail. Use a
     second PowerShell window for any other commands.
 
-    The PyTorch installed in step 7 cannot use the GPU yet, because Windows downloads get a
-    version without GPU support. The first step of [Configure Detail](configure.md) replaces
-    it.
+### Recommended: add a desktop shortcut
 
-## Launch it again later
-
-Open PowerShell, then run these three commands:
+A shortcut on your desktop launches Detail with a double-click. In a **new PowerShell**
+window, run:
 
 ```
-cd $HOME\detail
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Desktop'))\Detail.lnk"); $s.TargetPath = "$HOME\detail\.venv\Scripts\detail-gui.exe"; $s.WorkingDirectory = "$HOME\detail"; $s.Save()
 ```
 
-```
-.venv\Scripts\Activate
-```
+!!! success "Done"
+    A **Detail** icon appears on your desktop.
 
-```
-detail-gui
-```
+When you start Detail from the shortcut, a second, black window opens beside it. Leave it
+open: it is the window Detail runs in, and closing it closes Detail.
 
-## Update Detail
+??? info "Make the shortcut without PowerShell"
+    1. Open File Explorer, click the address bar, type this and press ++enter++:
 
-Close Detail first. Then, in PowerShell, go to the Detail folder and switch on its
-environment (the first two commands under [Launch it again later](#launch-it-again-later)).
-Download the latest version:
+        ```
+        %USERPROFILE%\detail\.venv\Scripts
+        ```
 
-```
-git pull
-```
-
-If it printed a list of changed files, reinstall so any new libraries arrive:
-
-```
-uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
-```
-
-Then launch Detail again.
+    2. Right-click **detail-gui** (shown as `detail-gui.exe` if file extensions are on).
+    3. On Windows 11, click **Show more options**.
+    4. Click **Send to**, then **Desktop (create shortcut)**.
 
 ## Next
 
 [Configure Detail](configure.md).
+
+Later, to launch Detail again or update it, see [Launch and update](launch-and-update.md).

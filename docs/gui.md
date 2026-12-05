@@ -12,7 +12,7 @@ The desktop app does everything the [CLI](cli.md) does, plus tools that need a m
 uv pip install -e ".[gui]"      # GUI deps (PyQt6, pyqtgraph); add a backend, e.g. ".[gui,yolo]"
 ```
 
-Launch with `detail-gui` (equivalently `python -m detail.gui`). There is no `detail gui` subcommand. On a machine that already has the tool installed, see *Launch it again later* on your install page ([Windows](user-guides/install-windows.md#launch-it-again-later), [Linux](user-guides/install-linux.md#launch-it-again-later), [macOS](getting-started.md#launch-it-again-later)).
+Launch with `detail-gui` (equivalently `python -m detail.gui`). There is no `detail gui` subcommand. On a machine that already has the tool installed, see [Launch and update](user-guides/launch-and-update.md).
 
 The app opens on **Experiments**, listing the experiments in your [managed workspace](concepts.md#where-experiments-live-the-managed-workspace) (`~/Documents/DetailExperiments` by default).
 
@@ -29,7 +29,7 @@ The CLI equivalent of step 1:
 detail hf-token hf_xxx
 ```
 
-See [Set up Hugging Face access](user-guides/configure.md#2-set-up-hugging-face-access).
+See [Configure Detail, steps 2 to 4](user-guides/configure.md#2-make-a-hugging-face-account).
 
 ## The window
 
@@ -81,7 +81,7 @@ a git clone shows the version number alone.
 
 **Check for updates** in that panel compares your copy with the latest `main` on GitHub and says how
 many changes you are behind. It is the only part that uses the network, and only when you click it.
-To update, follow *Update Detail* on your install page ([Windows](user-guides/install-windows.md#update-detail), [Linux](user-guides/install-linux.md#update-detail), [macOS](getting-started.md#update-detail)). The same
+To update, follow *Update Detail* on [Launch and update](user-guides/launch-and-update.md#update-detail). The same
 facts are on the command line as [`detail version`](cli.md#version).
 
 ### Active processes {#active-processes}

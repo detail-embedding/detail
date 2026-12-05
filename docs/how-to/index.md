@@ -1,20 +1,21 @@
 # Using Detail
 
-**New to Detail?** Follow [Your first experiment](../user-guides/before-you-start.md):
-eight short chapters that do every task in order, on an example experiment.
+**New to Detail?** Follow [Your first experiment](../user-guides/before-you-start.md): eight
+short chapters that do every task in order, on an example experiment.
+{ .lead }
 
 **Know what you want to do?** Pick its stage. Each task has one page: when to use it, where it
 is in Detail, then the steps.
 
-<div class="grid cards" markdown>
+<div class="grid cards stages" markdown>
 
--   **Set up Detail**
+-   **[Set up Detail](../user-guides/configure.md)**
 
     ---
 
     *Planned.* Until then: [Configure Detail](../user-guides/configure.md).
 
--   **Build an experiment**
+-   **[Build an experiment](../user-guides/single-animal/create-an-experiment.md)**
 
     ---
 
@@ -30,19 +31,19 @@ is in Detail, then the steps.
     [Copy a setup to other recordings](set-up-a-recording/copy-setup.md) ·
     [Add a stream](set-up-a-recording/add-a-stream.md)
 
--   **Detect and track**
+-   **[Detect and track](../user-guides/single-animal/detect-and-track.md)**
 
     ---
 
     *Planned.* Until then: [3. Detect and track](../user-guides/single-animal/detect-and-track.md).
 
--   **Keypoints**
+-   **[Keypoints](../user-guides/single-animal/keypoints.md)**
 
     ---
 
     *Planned.* Until then: [4. Keypoints](../user-guides/single-animal/keypoints.md).
 
--   **Analyze behavior**
+-   **[Analyze behavior](../user-guides/single-animal/embedding.md)**
 
     ---
 
@@ -53,15 +54,13 @@ is in Detail, then the steps.
 
 ## Find a task
 
-Every task, with or without its own page yet. Tasks without one are still steps in a chapter.
-
 | To | Go to |
 |----|-------|
-| Install Detail, or update it | [Install on Windows](../user-guides/install-windows.md), [Install on Linux](../user-guides/install-linux.md) |
-| Launch Detail again later | [Windows](../user-guides/install-windows.md#launch-it-again-later), [Linux](../user-guides/install-linux.md#launch-it-again-later) |
-| Get PyTorch to use the GPU | [Configure, step 1](../user-guides/configure.md#1-get-pytorch-to-use-the-gpu) |
-| Set up a Hugging Face token | [Configure, step 2](../user-guides/configure.md#2-set-up-hugging-face-access) |
-| Install SAM 3 and download the models | [Configure, steps 3 and 4](../user-guides/configure.md#3-install-the-sam-3-backend) |
+| Install Detail | [Windows](../user-guides/install-windows.md), [macOS](../getting-started.md), [Linux](../user-guides/install-linux.md) |
+| Launch Detail again later, or update it | [Launch and update](../user-guides/launch-and-update.md) |
+| Set up PyTorch for your GPU | [Configure, step 1](../user-guides/configure.md#1-set-up-pytorch-for-your-gpu) |
+| Set up a Hugging Face token | [Configure, steps 2 to 4](../user-guides/configure.md#2-make-a-hugging-face-account) |
+| Install SAM 3 and download the models | [Configure, steps 5 and 6](../user-guides/configure.md#5-install-the-sam-3-backend) |
 | Create an experiment | [Chapter 1, step 1](../user-guides/single-animal/create-an-experiment.md#1-create-the-experiment) |
 | Add videos as recordings | [Chapter 1, step 2](../user-guides/single-animal/create-an-experiment.md#2-add-the-recordings) |
 | Describe each recording: box, animal, dose, date | [Chapter 1, step 3](../user-guides/single-animal/create-an-experiment.md#3-fill-in-recording-information) |

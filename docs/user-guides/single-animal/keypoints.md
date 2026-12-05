@@ -562,9 +562,8 @@ it is done.
     *needs pynwb*: the install pages leave out the libraries those two formats need. Close
     Detail. In the terminal you installed Detail from (**PowerShell** on Windows,
     **Terminal** on Linux), go to the Detail folder and switch on its environment, the first
-    two commands under *Launch it again later* on your install page
-    ([Windows](../install-windows.md#launch-it-again-later),
-    [Linux](../install-linux.md#launch-it-again-later)). Then run:
+    two commands under *Launch Detail* on [Launch and update](../launch-and-update.md). Then
+    run:
 
     ```
     uv pip install -e ".[keypoints_export]"

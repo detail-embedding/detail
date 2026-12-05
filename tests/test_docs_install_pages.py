@@ -5,8 +5,9 @@ follows it. It happened on a Windows computer: the README's top **Install** link
 Getting started, a terse page with a Windows tab that told the reader to run `pipx install uv`
 (Windows does not ship pipx) and assumed Git, winget and administrator rights it never
 mentioned. The step-by-step Windows guide that covers all of those was one link further down,
-unread. Getting started is now the macOS / from-source install with no Windows steps, and the
-README's Install link goes to the page that asks which computer you have.
+unread. Getting started is now the macOS install with no Windows steps, and the README's
+Install link goes to the page that asks which computer you have. That page, not the macOS
+page, sends each reader to their own guide.
 """
 
 from pathlib import Path
@@ -32,7 +33,3 @@ def test_macos_install_page_has_no_windows_install_path():
     text = _read(_MACOS_PAGE)
     assert '=== "Windows"' not in text, "a Windows tab: Windows readers use the guide"
     assert "pipx" not in text, "pipx is not on Windows, and the page is not for Windows"
-    assert (
-        "user-guides/install-windows.md" in text
-    ), "send a Windows reader to the guide"
-    assert "user-guides/install-linux.md" in text, "send a Linux reader to the guide"

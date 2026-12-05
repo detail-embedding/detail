@@ -45,7 +45,7 @@ empty column at the end with no header.
 The model-free stage (tracking) and any trained/imported detection
 model need no setup; skip to the walkthrough. The **gated** models (SAM 3
 detection, DINOv3 embedding) need a Hugging Face token plus access granted to each
-repo (see the [Hugging Face access](getting-started.md#hugging-face-access)).
+repo (see the [Hugging Face access](user-guides/configure.md#2-make-a-hugging-face-account)).
 
 ```bash
 detail hf-token hf_xxx                 # store the token (machine-local)
@@ -106,7 +106,7 @@ detail model list                      # confirm: installed
 ## End-to-end walkthrough
 
 A complete single-recording run. Detection uses **SAM 3** (gated, GPU); set up
-[Hugging Face access](getting-started.md#hugging-face-access) and
+[Hugging Face access](user-guides/configure.md#2-make-a-hugging-face-account) and
 `detail model install sam3` first. Set a variable for the experiment path first:
 
 ```bash

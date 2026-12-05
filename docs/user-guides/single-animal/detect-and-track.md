@@ -212,7 +212,7 @@ high, above about 0.9.
     - **The best mAP50 stays low, under about 0.7:** the labels were poor. Go back to
       step 1, find a better prompt, and distill again.
     - **The run stops with an error during labelling:** SAM 3 is not set up. See
-      [Configure Detail](../configure.md#3-install-the-sam-3-backend).
+      [Configure Detail](../configure.md#5-install-the-sam-3-backend).
     - **The distill stopped partway** (an error, or your computer slept): open it from
       **Models** › **Distill runs** and click **Resume distill**. A finished labelling stage
       is kept, and a training that stopped carries on from its last checkpoint.

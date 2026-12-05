@@ -1,0 +1,132 @@
+# Launch and update
+
+Already installed Detail? Here is how to start it again, and how to get the latest version.
+{ .lead }
+
+Pick your computer's tab. The commands assume Detail is in the `detail` folder in your home
+folder, where the install pages put it. If you downloaded it somewhere else, use that folder in
+the `cd` command.
+
+## Launch Detail
+
+=== "Windows"
+
+    Double-click the **Detail** shortcut on your desktop, if you made one
+    ([how](install-windows.md#recommended-add-a-desktop-shortcut)). Or open **PowerShell** and
+    run:
+
+    ```
+    cd $HOME\detail; .venv\Scripts\detail-gui.exe
+    ```
+
+=== "macOS"
+
+    Open **Terminal**, then run these three commands:
+
+    ```
+    cd ~/detail
+    ```
+
+    ```
+    source .venv/bin/activate
+    ```
+
+    ```
+    detail-gui
+    ```
+
+=== "Linux"
+
+    Open a terminal, then run these three commands:
+
+    ```
+    cd ~/detail
+    ```
+
+    ```
+    source .venv/bin/activate
+    ```
+
+    ```
+    detail-gui
+    ```
+
+!!! success "Done"
+    The Detail window opens.
+
+## Update Detail
+
+Close Detail first.
+
+=== "Windows"
+
+    In **PowerShell**, go to the Detail folder:
+
+    ```
+    cd $HOME\detail
+    ```
+
+    Download the latest version:
+
+    ```
+    git pull
+    ```
+
+    If it printed a list of changed files, reinstall so any new libraries arrive:
+
+    ```
+    uv pip install -e ".[yolo,torch,gui,analysis,sam3]" --torch-backend=auto
+    ```
+
+=== "macOS"
+
+    In **Terminal**, go to the Detail folder and switch its environment on:
+
+    ```
+    cd ~/detail
+    ```
+
+    ```
+    source .venv/bin/activate
+    ```
+
+    Download the latest version:
+
+    ```
+    git pull
+    ```
+
+    Install it, so any new libraries arrive too:
+
+    ```
+    uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
+    ```
+
+=== "Linux"
+
+    In a terminal, go to the Detail folder and switch its environment on:
+
+    ```
+    cd ~/detail
+    ```
+
+    ```
+    source .venv/bin/activate
+    ```
+
+    Download the latest version:
+
+    ```
+    git pull
+    ```
+
+    If it printed a list of changed files, reinstall so any new libraries arrive:
+
+    ```
+    uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
+    ```
+
+Then [launch Detail](#launch-detail) again.
+
+!!! success "Done"
+    `git pull` says `Already up to date.`, or the reinstall finishes and the prompt comes back.

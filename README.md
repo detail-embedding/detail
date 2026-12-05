@@ -57,12 +57,9 @@ current:
 
 - [Install on Windows](https://detail-embedding.github.io/detail/user-guides/install-windows.html): every step, with screenshots
 - [Install on Linux](https://detail-embedding.github.io/detail/user-guides/install-linux.html): every step, with screenshots
-- [Install on macOS or from source](https://detail-embedding.github.io/detail/getting-started.html): the short install for a Mac with Apple silicon, or for a developer at ease in a terminal
+- [Install on macOS](https://detail-embedding.github.io/detail/getting-started.html): the install for a Mac with Apple silicon
 
-Already installed? See *Launch it again later* on your install page:
-[Windows](https://detail-embedding.github.io/detail/user-guides/install-windows.html#launch-it-again-later) ·
-[Linux](https://detail-embedding.github.io/detail/user-guides/install-linux.html#launch-it-again-later) ·
-[macOS](https://detail-embedding.github.io/detail/getting-started.html#launch-it-again-later).
+Already installed? See [Launch and update](https://detail-embedding.github.io/detail/user-guides/launch-and-update.html).
 
 ## Learn
 

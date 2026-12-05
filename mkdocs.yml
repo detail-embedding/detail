@@ -135,14 +135,15 @@ nav:
   - Home: index.md
   - Installation:
       - Install: user-guides/index.md
+      - Launch and update: user-guides/launch-and-update.md
       - Windows: user-guides/install-windows.md
       - macOS: getting-started.md
       - Linux: user-guides/install-linux.md
+      - Configure Detail: user-guides/configure.md
   - Using Detail:
       - how-to/index.md
       - Your first experiment:
           - Before you start: user-guides/before-you-start.md
-          - Configure Detail: user-guides/configure.md
           - 1. Create an experiment: user-guides/single-animal/create-an-experiment.md
           - 2. Set up each recording: user-guides/single-animal/set-up-recordings.md
           - 3. Detect and track: user-guides/single-animal/detect-and-track.md

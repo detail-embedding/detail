@@ -32,8 +32,8 @@
 - 16 GB of RAM, and 25 GB of free disk space
 - Permission to install software on your computer (administrator rights on Windows, `sudo` on
   Linux, an administrator account on a Mac)
-- A Hugging Face account (to make one, see [Configure Detail](configure.md))
-- Your favorite beverage and an hour of time
+- A Hugging Face account (step 1 of your install page shows how to make one)
+- Your favorite beverage and an hour to spare
 
 </div>
 

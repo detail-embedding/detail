@@ -43,6 +43,8 @@ from detail.checks.commands import _activate_command
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _LINUX_GUIDE = _REPO_ROOT / "docs" / "user-guides" / "install-linux.md"
+# Launching again and updating moved off the install pages to one page, in a tab per computer.
+_LAUNCH_PAGE = _REPO_ROOT / "docs" / "user-guides" / "launch-and-update.md"
 _MKDOCS_YML = _REPO_ROOT / "mkdocs.yml"
 
 # The same slug function, with the same setting, as `toc.slugify` in mkdocs.yml.
@@ -61,11 +63,15 @@ def _read(path: Path) -> str:
 
 
 def step_headings(text: str) -> list[tuple[int, str]]:
-    """Each numbered step heading as (number, title), in page order."""
+    """Each numbered step heading as (number, title), in page order.
+
+    Step 0 (open a terminal) is getting ready, not a step the at-a-glance list shows, so it
+    is left out.
+    """
     return [
         (int(m["number"]), m["title"])
         for m in map(_STEP_HEADING.match, text.splitlines())
-        if m
+        if m and m["number"] != "0"
     ]
 
 
@@ -162,6 +168,20 @@ def fenced_commands(text: str) -> list[str]:
     return commands
 
 
+def content_tab(text: str, name: str) -> str:
+    """Every `=== "name"` content tab on a page, joined: the tab's indented body only."""
+    lines = []
+    inside = False
+    for line in text.splitlines():
+        if line.startswith("=== "):
+            inside = line.strip() == f'=== "{name}"'
+        elif line.strip() and not line.startswith("    "):
+            inside = False
+        elif inside:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 # --- the at-a-glance list is the steps ------------------------------------------------ #
 
 
@@ -213,6 +233,24 @@ def test_the_list_check_would_catch_steps_out_of_order():
     first = next(i for i, line in enumerate(lines) if line.startswith("1. [Install uv"))
     lines[first], lines[first + 1] = lines[first + 1], lines[first]
     assert flow_mismatches("\n".join(lines)) != []
+
+
+def test_the_list_check_leaves_out_step_zero():
+    page = _TWO_STEPS.replace(
+        "## 1. Install uv", "## 0. Open a terminal\n\n## 1. Install uv"
+    )
+    assert flow_mismatches(page) == []
+
+
+def test_the_list_check_would_catch_step_zero_put_in_the_list():
+    page = _TWO_STEPS.replace(
+        "## 1. Install uv", "## 0. Open a terminal\n\n## 1. Install uv"
+    )
+    page = page.replace(
+        '<div class="guide-flow" markdown>\n',
+        '<div class="guide-flow" markdown>\n\n1. [Open a terminal](#0-open-a-terminal)\n',
+    )
+    assert flow_mismatches(page)
 
 
 def test_the_list_check_would_catch_a_skipped_number():
@@ -281,8 +319,40 @@ def test_the_sign_in_scan_would_catch_each_way_the_page_asked_for_one():
 
 def test_the_install_and_activation_lines_are_the_ones_the_app_writes():
     commands = fenced_commands(_read(_LINUX_GUIDE))
+    linux_tab = fenced_commands(content_tab(_read(_LAUNCH_PAGE), "Linux"))
     install = f'uv pip install -e ".[{DETAIL_EXTRAS}]"'
-    # Written twice: once to install, once under Update Detail.
-    assert commands.count(install) == 2, commands
-    # The app writes the environment's own folder; the page runs it from inside ~/detail.
+    # Written twice: once to install, on the Linux page, and once to update, in Launch and
+    # update's Linux tab.
+    assert commands.count(install) == 1, commands
+    assert linux_tab.count(install) == 1, linux_tab
+    # The app writes the environment's own folder; both pages run it from inside ~/detail.
     assert _activate_command(False, ".venv") in commands
+    assert _activate_command(False, ".venv") in linux_tab
+
+
+def test_a_content_tab_is_read_alone():
+    page = """## Update
+
+=== "macOS"
+
+    ```
+    mac-only
+    ```
+
+=== "Linux"
+
+    ```
+    linux-only
+    ```
+
+Then launch it.
+
+=== "Linux"
+
+    ```
+    second-linux
+    ```
+"""
+    linux = fenced_commands(content_tab(page, "Linux"))
+    assert linux == ["linux-only", "second-linux"], linux
+    assert "Then launch it." not in content_tab(page, "Linux")

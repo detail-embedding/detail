@@ -162,3 +162,51 @@
   position: absolute;
   inset: 0;
 }
+
+/* Stage cards on Using Detail: the whole card opens its title's page; links in the body
+   (a stage's task pages) sit above that and open their own page. */
+.md-typeset .grid.cards.stages > ul > li {
+  position: relative;
+}
+.md-typeset .grid.cards.stages > ul > li > p:first-child a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.md-typeset .grid.cards.stages > ul > li > p:not(:first-child) a {
+  position: relative;
+  z-index: 1;
+}
+
+/* Go / no-go lines at the end of a step: a tick line (go on) and a cross line (fix first).
+   The glyph's shape carries the meaning; the colour only repeats it. */
+.md-typeset .gonogo ul {
+  list-style: none;
+  margin-left: 0;
+  padding-left: 0;
+}
+.md-typeset .gonogo li {
+  margin-left: 0;
+  padding-left: 1.6em;
+  text-indent: -1.6em;
+}
+.md-typeset .gonogo .go,
+.md-typeset .gonogo .nogo {
+  display: inline-block;
+  width: 1.6em;
+  text-indent: 0;
+  font-weight: 700;
+  font-size: 1.1em;
+}
+.md-typeset .gonogo .go {
+  color: #1b7f3b;
+}
+.md-typeset .gonogo .nogo {
+  color: #b3261e;
+}
+[data-md-color-scheme="slate"] .md-typeset .gonogo .go {
+  color: #6fdc8c;
+}
+[data-md-color-scheme="slate"] .md-typeset .gonogo .nogo {
+  color: #ff8a80;
+}
