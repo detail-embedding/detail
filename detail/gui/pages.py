@@ -1262,7 +1262,7 @@ class GpuCudaPage(QWidget):
         self._scan()
 
     def _scan(self) -> None:
-        # probe imports torch + runs nvidia-smi — off the UI thread so the page opens
+        # probe imports torch + asks NVML for the driver — off the UI thread so the page opens
         # immediately (shows "Detecting…" until it returns).
         self._scan_signals = _CallSignals()
         self._scan_signals.done.connect(self._render)
@@ -1272,7 +1272,7 @@ class GpuCudaPage(QWidget):
         )
 
     def _on_error(self, exc) -> None:
-        # The probe imports torch + runs nvidia-smi off-thread; a failure must surface,
+        # The probe imports torch + asks NVML off-thread; a failure must surface,
         # not leave "Detecting accelerator…" up forever (looks hung).
         self._status.setText(f"Couldn't detect the accelerator: {exc}")
         set_label_color(self._status, ERROR)

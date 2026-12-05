@@ -26,6 +26,9 @@ dependencies = [
     "pillow",        # GIF export (§22 enlarged panes, api/animation.py); matplotlib needs it too
     "scipy",         # keypoint track's pose-to-subject match (linear_sum_assignment, §26);
                       # imported lazily inside the functions that use it
+    "nvidia-ml-py>=12",  # NVML, NVIDIA's own library: the driver version and its CUDA
+                         # ceiling for the GPU page and `detail doctor` (core/hostinfo.py);
+                         # pure Python, and on a machine with no NVIDIA driver it says so
     "psutil",        # RAM for the performance report's machine block (core, #394); also
                       # SAM3's inference path imports it without declaring it (see `sam3` below)
     # Docs toolchain in base (not only the `[docs]` extra): the in-app Docs page and
