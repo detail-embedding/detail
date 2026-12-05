@@ -161,7 +161,8 @@ installs them.
     add a few libraries SAM 3 needs, and, on Windows, `triton`, a GPU library SAM 3 uses.
     On Windows the commands name the environment instead of switching it on: `uv` installs
     into the `.venv` folder of the Detail folder, and the last line runs
-    `.venv\Scripts\detail.exe`.
+    `.venv\Scripts\detail.exe`. They add SAM 3's libraries without reinstalling Detail
+    itself, so Detail can stay open while they run.
 
     This step installs SAM 3's *software*. Its *weights*, the trained model itself, are a
     separate download (step 4).
@@ -169,8 +170,9 @@ installs them.
 ??? warning "If this doesn't work"
     - **On Linux, the commands start with `pip` instead of `uv pip`:** your block shows
       whichever installer your environment has, and either works.
-    - **A command fails with "Access is denied" on Windows:** close Detail, run the commands
-      again, then launch Detail and click **Check readiness**.
+    - **A command fails on Windows with "Access is denied", or "The process cannot access
+      the file because it is being used by another process":** close Detail, run the
+      commands again, then launch Detail and click **Check readiness**.
     - **It still says not importable after the commands finished without errors:** close
       Detail and launch it again.
 

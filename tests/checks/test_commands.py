@@ -17,6 +17,16 @@ generated Windows script.
 An earlier guard here held the Windows activate line to its extensionless spelling (one
 shipped `Activate.ps1`). Windows no longer activates, so that class cannot recur and the
 guard was retired with it. macOS / Linux keep activation.
+
+A second class: **a command the app gives for running while Detail is open that replaces one
+of Detail's own files.** Windows locks a running program's files. The SAM 3 screen's block is
+run with Detail open, and on Windows its first install line was
+`uv pip install -e ".[yolo,torch,gui,analysis,sam3]"`, which rebuilds detail and replaces
+`.venv\\Scripts\\detail-gui.exe`. It printed, in red, `error: failed to remove file ...
+detail-gui.exe: The process cannot access the file because it is being used by another
+process. (os error 32)`, though every line after it worked. The block now installs the `sam3`
+extra's libraries with `-r pyproject.toml --extra sam3`, dependencies only, and
+``_reinstalls_detail`` is applied to every form of the Windows script.
 """
 
 import re
@@ -29,6 +39,7 @@ from packaging.utils import canonicalize_name
 from detail.checks import commands
 from detail.checks.commands import (
     DETAIL_EXTRAS,
+    SAM3_EXTRA,
     SAM3_REPO_URL,
     current_script,
     detail_repo_root,
@@ -116,6 +127,65 @@ def test_the_activation_scan_passes_commands_that_name_the_environment():
         assert not _needs_activation(fine), fine
 
 
+# --- the guard: no Windows command reinstalls detail while it runs ------------ #
+#: An install line whose target is detail's own folder (``.``), with or without extras.
+_DETAIL_ITSELF = re.compile(r"""(?:^|\s)["']?\.(?:\[[^\]]*\])?["']?(?:\s|$)""")
+
+
+def _reinstalls_detail(command: str) -> bool:
+    """Whether an install line reinstalls the detail package itself.
+
+    Reinstalling detail rewrites its programs in ``.venv\\Scripts``, and Windows refuses to
+    replace ``detail-gui.exe`` while Detail is open.
+    """
+    line = command.strip()
+    return "pip install" in line and bool(_DETAIL_ITSELF.search(line))
+
+
+def test_no_windows_script_command_reinstalls_detail():
+    """The SAM 3 block is run with Detail open (configure.md says so), and its first install
+    line used to be `uv pip install -e ".[yolo,torch,gui,analysis,sam3]"`. That rebuilds
+    detail and replaces `.venv\\Scripts\\detail-gui.exe`, which Windows has locked, so it
+    printed `error: failed to remove file ... detail-gui.exe: The process cannot access the
+    file because it is being used by another process. (os error 32)` in red, on a page whose
+    readers are told red text means stop. Everything after it still worked. The libraries
+    SAM 3 needs now come from `-r pyproject.toml --extra sam3`, which installs dependencies
+    only."""
+    for script in _windows_scripts():
+        for command in script.commands:
+            assert not _reinstalls_detail(command), command
+
+
+def test_the_reinstall_scan_would_catch_the_old_line():
+    for old in (
+        f'uv pip install -e ".[{DETAIL_EXTRAS}]"',
+        "uv pip install --python C:\\envs\\detail\\Scripts\\python.exe "
+        f'-e ".[{DETAIL_EXTRAS}]"',
+        "uv pip install -e .",
+        "uv pip install --editable .",
+        "uv pip install .",
+        'uv pip install ".[sam3]"',
+    ):
+        assert _reinstalls_detail(old), old
+    for fine in (
+        f"uv pip install -r pyproject.toml --extra {SAM3_EXTRA}",
+        "uv pip install -e C:\\Users\\jo\\sam3 --no-deps",
+        "uv pip install -e ..\\sam3 --no-deps",
+        'uv pip install "setuptools<81"',
+        "uv pip install triton-windows",
+        ".venv\\Scripts\\detail.exe model check sam3",
+    ):
+        assert not _reinstalls_detail(fine), fine
+
+
+def test_the_sam3_extra_is_a_real_extra_of_detail():
+    extras = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8-sig"))["project"][
+        "optional-dependencies"
+    ]
+    assert SAM3_EXTRA in extras
+    assert SAM3_EXTRA in DETAIL_EXTRAS.split(",")
+
+
 # --- the sequences ------------------------------------------------------------ #
 def test_setup_scripts_are_both_oses_current_first():
     scripts = setup_scripts()
@@ -125,12 +195,21 @@ def test_setup_scripts_are_both_oses_current_first():
 
 
 def test_current_script_is_a_full_sequence():
-    commands_ = current_script().commands
+    script = current_script()
+    commands_ = script.commands
     assert commands_[0].startswith("cd ")
-    assert any(
-        c.startswith("uv pip install") and f'-e ".[{DETAIL_EXTRAS}]"' in c
-        for c in commands_
-    )
+    if script.os_label == "Windows":
+        # SAM 3's libraries, without reinstalling detail (see the file-lock guard below).
+        assert any(
+            c.startswith("uv pip install")
+            and c.endswith(f"-r pyproject.toml --extra {SAM3_EXTRA}")
+            for c in commands_
+        )
+    else:
+        assert any(
+            c.startswith("uv pip install") and f'-e ".[{DETAIL_EXTRAS}]"' in c
+            for c in commands_
+        )
     assert any(c.startswith(f"git clone {SAM3_REPO_URL} ") for c in commands_)
     assert any(c.startswith("uv pip install") and "--no-deps" in c for c in commands_)
     assert any(c.endswith('"setuptools<81"') for c in commands_)
