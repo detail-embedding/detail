@@ -20,7 +20,11 @@ guard was retired with it. macOS / Linux keep activation.
 """
 
 import re
+import tomllib
 from pathlib import Path
+
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from detail.checks import commands
 from detail.checks.commands import (
@@ -36,6 +40,13 @@ from detail.checks.commands import (
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _GETTING_STARTED = _REPO_ROOT / "docs" / "getting-started.md"
 _README = _REPO_ROOT / "README.md"
+_PYPROJECT = _REPO_ROOT / "pyproject.toml"
+
+# Packages that publish no macOS wheel. The install command every page and `detail doctor`
+# print names every extra in DETAIL_EXTRAS, so one of these in an extra without a marker that
+# skips it on a Mac makes that one command unresolvable there. A package added to an extra
+# with no macOS arm64 wheel goes here, with `; sys_platform != 'darwin'` in pyproject.toml.
+_NO_MACOS_WHEEL = frozenset({"decord"})
 
 #: Programs that exist only on an activated environment's PATH: typed bare, they are
 #: "not recognized", or (python, pip) reach a different Python.
@@ -231,3 +242,37 @@ def test_invariant_command_parts_match_the_docs():
 def test_readme_gives_no_activation_line():
     """The README links the install guides; it must not grow its own activate line."""
     assert "Activate" not in _README.read_text(encoding="utf-8-sig")
+
+
+def _unresolvable_on_macos(requirements: list[str]) -> list[str]:
+    """The requirements a Mac would have to install that publish no macOS wheel."""
+    darwin = {"sys_platform": "darwin", "platform_system": "Darwin"}
+    found = []
+    for spec in requirements:
+        req = Requirement(spec)
+        if canonicalize_name(req.name) not in _NO_MACOS_WHEEL:
+            continue
+        if req.marker is None or req.marker.evaluate(darwin):
+            found.append(req.name)
+    return found
+
+
+def test_the_printed_install_command_resolves_on_macos():
+    """`uv pip install -e ".[yolo,torch,gui,analysis,sam3]"` failed on every Mac with "No
+    solution found": the `sam3` extra named `decord`, which has no macOS wheel. The same line
+    is in the macOS install page's install and update steps and in `detail doctor`'s printed
+    commands, so all three failed together. SAM 3 cannot run on a Mac, so the extra skips
+    `decord` there and the one command works everywhere."""
+    extras = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8-sig"))["project"][
+        "optional-dependencies"
+    ]
+    named = [spec for extra in DETAIL_EXTRAS.split(",") for spec in extras[extra]]
+    assert _unresolvable_on_macos(named) == []
+
+
+def test_the_macos_wheel_check_would_catch_an_unguarded_decord():
+    assert _unresolvable_on_macos(["decord"]) == ["decord"]
+    assert _unresolvable_on_macos(["decord>=0.6"]) == ["decord"]
+    assert _unresolvable_on_macos(["decord; sys_platform != 'darwin'"]) == []
+    assert _unresolvable_on_macos(["decord; sys_platform == 'linux'"]) == []
+    assert _unresolvable_on_macos(["timm"]) == []

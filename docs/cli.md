@@ -58,13 +58,15 @@ detail model install dinov3_vit --variant vit_base
 
 Install every model you plan to run, and every **size** you plan to run. Each
 variant is a separate download, so installing the default does not cover the
-others; pick the one your run is configured with. `model list` names each:
+others; pick the one your run is configured with. `model list` names each, and starts with the
+models to install first, which it also marks `suggested`:
 
 ```
-  sam3                                installed      role=detection  arch=sam  source=built-in  gated
+Install these first: sam3 and dinov3_vit (size vit_large). Detection and embedding use them by default. The other models are optional.
+  sam3                                installed      role=detection  arch=sam  source=built-in  gated  suggested
   dinov3_convnext_base/convnext_base  not installed  role=embedding  arch=convnext  source=built-in  gated
   dinov3_vit/vit_base                 not installed  role=embedding · patch features  arch=vit  source=built-in  gated
-  dinov3_vit/vit_large                installed      role=embedding · patch features  arch=vit  source=built-in  gated
+  dinov3_vit/vit_large                installed      role=embedding · patch features  arch=vit  source=built-in  gated  suggested
 ```
 
 A model whose weights serve more than one purpose lists everything they are read for
