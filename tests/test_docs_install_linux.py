@@ -39,10 +39,12 @@ from pathlib import Path
 from pymdownx.slugs import slugify
 
 from detail.checks.commands import DETAIL_EXTRAS
-from detail.checks.commands import _activate_command
+from detail.checks import commands as app_commands
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _LINUX_GUIDE = _REPO_ROOT / "docs" / "user-guides" / "install-linux.md"
+# Launching again and updating moved off the install pages to one page, in a tab per computer.
+_LAUNCH_PAGE = _REPO_ROOT / "docs" / "user-guides" / "launch-and-update.md"
 _MKDOCS_YML = _REPO_ROOT / "mkdocs.yml"
 
 # The same slug function, with the same setting, as `toc.slugify` in mkdocs.yml.
@@ -61,7 +63,7 @@ def _read(path: Path) -> str:
 
 
 def step_headings(text: str) -> list[tuple[int, str]]:
-    """Each numbered step heading as (number, title), in page order."""
+    """Each numbered step heading as (number, title), in page order, step 0 included."""
     return [
         (int(m["number"]), m["title"])
         for m in map(_STEP_HEADING.match, text.splitlines())
@@ -74,7 +76,7 @@ def flow_items(text: str) -> list[tuple[str, str, str]]:
     inside = False
     items = []
     for line in text.splitlines():
-        if line.startswith('<div class="guide-flow"'):
+        if line.startswith('<div class="guide-flow'):
             inside = True
         elif line.startswith("</div>"):
             inside = False
@@ -90,13 +92,24 @@ def flow_mismatches(text: str) -> list[str]:
     headings = step_headings(text)
     numbers = [number for number, _ in headings]
     problems = []
-    if numbers != list(range(1, len(numbers) + 1)):
-        problems.append(f"steps are numbered {numbers}, not 1 to {len(numbers)}")
+    start = numbers[0] if numbers else 1
+    if start not in (0, 1) or numbers != list(range(start, start + len(numbers))):
+        problems.append(f"steps are numbered {numbers}, not in order from 0 or 1")
+    # The boxes are numbered by a CSS counter from 1; `from-zero` starts it at 0.
+    if (start == 0) != _flow_counts_from_zero(text):
+        problems.append(f"the steps start at {start}, and the list's numbers do not")
     wanted = [(title, _slug(f"{number}. {title}", "-")) for number, title in headings]
     listed = [(link_text, anchor) for link_text, anchor, _ in flow_items(text)]
     if listed != wanted:
         problems.append(f"the list has {listed}, the steps are {wanted}")
     return problems
+
+
+def _flow_counts_from_zero(text: str) -> bool:
+    return any(
+        line.startswith('<div class="guide-flow') and "from-zero" in line
+        for line in text.splitlines()
+    )
 
 
 def steps_running_sudo(text: str) -> set[int]:
@@ -122,10 +135,11 @@ def steps_running_sudo(text: str) -> set[int]:
 
 
 def steps_the_flow_marks_sudo(text: str) -> set[int]:
-    """The at-a-glance boxes whose note says the step needs sudo, by position."""
+    """The at-a-glance boxes whose note says the step needs sudo, by step number."""
+    start = 0 if _flow_counts_from_zero(text) else 1
     return {
-        position
-        for position, (_, _, rest) in enumerate(flow_items(text), start=1)
+        number
+        for number, (_, _, rest) in enumerate(flow_items(text), start=start)
         if "Needs sudo" in rest
     }
 
@@ -160,6 +174,20 @@ def fenced_commands(text: str) -> list[str]:
         elif fenced and line.strip():
             commands.append(line.strip())
     return commands
+
+
+def content_tab(text: str, name: str) -> str:
+    """Every `=== "name"` content tab on a page, joined: the tab's indented body only."""
+    lines = []
+    inside = False
+    for line in text.splitlines():
+        if line.startswith("=== "):
+            inside = line.strip() == f'=== "{name}"'
+        elif line.strip() and not line.startswith("    "):
+            inside = False
+        elif inside:
+            lines.append(line)
+    return "\n".join(lines)
 
 
 # --- the at-a-glance list is the steps ------------------------------------------------ #
@@ -213,6 +241,36 @@ def test_the_list_check_would_catch_steps_out_of_order():
     first = next(i for i, line in enumerate(lines) if line.startswith("1. [Install uv"))
     lines[first], lines[first + 1] = lines[first + 1], lines[first]
     assert flow_mismatches("\n".join(lines)) != []
+
+
+_FROM_ZERO = _TWO_STEPS.replace(
+    "## 1. Install uv", "## 0. Make a Hugging Face account\n\n## 1. Install uv"
+).replace(
+    '<div class="guide-flow" markdown>\n\n',
+    '<div class="guide-flow from-zero" markdown>\n\n'
+    "1. [Make a Hugging Face account](#0-make-a-hugging-face-account)\n",
+)
+
+
+def test_the_list_check_passes_a_page_that_starts_at_step_zero():
+    assert flow_mismatches(_FROM_ZERO) == []
+
+
+def test_the_list_check_would_catch_step_zero_missing_from_the_list():
+    page = _FROM_ZERO.replace(
+        "1. [Make a Hugging Face account](#0-make-a-hugging-face-account)\n", ""
+    )
+    assert flow_mismatches(page) != []
+
+
+def test_the_list_check_would_catch_a_list_numbered_from_one_over_a_step_zero():
+    page = _FROM_ZERO.replace("guide-flow from-zero", "guide-flow")
+    assert flow_mismatches(page) != []
+
+
+def test_the_sudo_scan_counts_from_step_zero():
+    assert steps_running_sudo(_FROM_ZERO) == {1}
+    assert steps_the_flow_marks_sudo(_FROM_ZERO) == {1}
 
 
 def test_the_list_check_would_catch_a_skipped_number():
@@ -279,10 +337,48 @@ def test_the_sign_in_scan_would_catch_each_way_the_page_asked_for_one():
 # --- the commands the app also writes ------------------------------------------------- #
 
 
+def _app_activate_line() -> str:
+    """The activate line the app writes for macOS / Linux, in its relative docs form."""
+    script = app_commands._script(windows=False, is_current=False, repo=None, env=None)
+    return next(c for c in script.commands if c.startswith("source "))
+
+
 def test_the_install_and_activation_lines_are_the_ones_the_app_writes():
     commands = fenced_commands(_read(_LINUX_GUIDE))
+    linux_tab = fenced_commands(content_tab(_read(_LAUNCH_PAGE), "Linux"))
     install = f'uv pip install -e ".[{DETAIL_EXTRAS}]"'
-    # Written twice: once to install, once under Update Detail.
-    assert commands.count(install) == 2, commands
-    # The app writes the environment's own folder; the page runs it from inside ~/detail.
-    assert _activate_command(False, ".venv") in commands
+    # Written twice: once to install, on the Linux page, and once to update, in Launch and
+    # update's Linux tab.
+    assert commands.count(install) == 1, commands
+    assert linux_tab.count(install) == 1, linux_tab
+    # The app writes the environment's own folder; both pages run it from inside ~/detail.
+    assert _app_activate_line() in commands
+    assert _app_activate_line() in linux_tab
+
+
+def test_a_content_tab_is_read_alone():
+    page = """## Update
+
+=== "macOS"
+
+    ```
+    mac-only
+    ```
+
+=== "Linux"
+
+    ```
+    linux-only
+    ```
+
+Then launch it.
+
+=== "Linux"
+
+    ```
+    second-linux
+    ```
+"""
+    linux = fenced_commands(content_tab(page, "Linux"))
+    assert linux == ["linux-only", "second-linux"], linux
+    assert "Then launch it." not in content_tab(page, "Linux")

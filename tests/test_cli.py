@@ -4704,7 +4704,7 @@ def test_cli_doctor_reports_checks_and_fix(monkeypatch):
     )
     res = _runner().invoke(main, ["doctor"])
     assert "SAM 3 backend package" in res.output and "not installed" in res.output
-    assert "detail docs getting-started" in res.output  # the fix pointer
+    assert "detail docs user-guides/configure" in res.output  # the fix pointer
     # the full copy-paste install sequence for this machine, printed once
     assert "Install commands" in res.output
     assert "git clone https://github.com/facebookresearch/sam3 " in res.output

@@ -92,7 +92,7 @@ _lines = [
     "A bundle is a folder with a `" + "` or `".join(MANIFEST_NAMES) + "` plus the "
     "video and stream files it references; paths are relative to the folder. Import "
     "it with `detail recording import --bundle` or the GUI's **Import bundle…** "
-    "(see [Many recordings at once](../user-guides/single-animal/create-an-experiment.md#5-optional-many-recordings-at-once)). "
+    "(see [Add many recordings from a manifest](../how-to/build-an-experiment.md#add-many-recordings-from-a-manifest)). "
     "The whole manifest is validated before anything is created, and a key not "
     "in the tables below is refused, naming it.",
     "",

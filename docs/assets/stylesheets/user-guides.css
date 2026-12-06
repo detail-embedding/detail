@@ -162,3 +162,207 @@
   position: absolute;
   inset: 0;
 }
+
+/* Stage cards on Using Detail: the whole card opens its title's page; links in the body
+   (a stage's task pages) sit above that and open their own page. */
+.md-typeset .grid.cards.stages > ul > li {
+  position: relative;
+}
+.md-typeset .grid.cards.stages > ul > li > p:first-child a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.md-typeset .grid.cards.stages > ul > li > p:not(:first-child) a {
+  position: relative;
+  z-index: 1;
+}
+
+/* Go / no-go lines at the end of a step: a tick line (go on) and a cross line (fix first).
+   The glyph's shape carries the meaning; the colour only repeats it. */
+.md-typeset .gonogo ul {
+  list-style: none;
+  margin-left: 0;
+  padding-left: 0;
+}
+.md-typeset .gonogo li {
+  margin-left: 0;
+  padding-left: 1.6em;
+  text-indent: -1.6em;
+}
+.md-typeset .gonogo .go,
+.md-typeset .gonogo .nogo {
+  display: inline-block;
+  width: 1.6em;
+  text-indent: 0;
+  font-weight: 700;
+  font-size: 1.1em;
+}
+.md-typeset .gonogo .go {
+  color: #1b7f3b;
+}
+.md-typeset .gonogo .nogo {
+  color: #b3261e;
+}
+[data-md-color-scheme="slate"] .md-typeset .gonogo .go {
+  color: #6fdc8c;
+}
+[data-md-color-scheme="slate"] .md-typeset .gonogo .nogo {
+  color: #ff8a80;
+}
+
+/* A page whose steps start at 0 (an install page's Hugging Face account step) numbers its boxes
+   from 0 too, so each box shows its heading's number. */
+.md-typeset .guide-flow.from-zero ol {
+  counter-reset: guide-step -1;
+}
+
+/* Using Detail's numbered stage cards: the cards are also the first-experiment path, so each
+   title carries its step number, and a line of tags says where the stage is in the app and
+   whether it runs on the GPU. The tag's words carry the meaning; colour only repeats it. */
+.md-typeset .grid.cards.numbered > ul > li > p:first-child .n {
+  display: inline-block;
+  width: 1.5em;
+  height: 1.5em;
+  line-height: 1.5em;
+  margin-right: 0.4em;
+  border-radius: 50%;
+  text-align: center;
+  font-size: 0.85em;
+  background: var(--md-primary-fg-color);
+  color: var(--md-primary-bg-color);
+}
+.md-typeset .grid.cards.numbered .where {
+  display: inline-block;
+  margin: 0 0.25em 0.15em 0;
+  padding: 0 0.45em;
+  border: 1px solid currentColor;
+  border-radius: 0.6em;
+  font-size: 0.62rem;
+  white-space: nowrap;
+}
+.md-typeset .grid.cards.numbered .where-app { color: #00695c; }
+.md-typeset .grid.cards.numbered .where-gpu { color: #8b1e3f; }
+[data-md-color-scheme="slate"] .md-typeset .grid.cards.numbered .where-app { color: #7fd1c4; }
+[data-md-color-scheme="slate"] .md-typeset .grid.cards.numbered .where-gpu { color: #ef9ab5; }
+.md-typeset .grid.cards.numbered .note {
+  display: block;
+  margin-top: 0.25em;
+  font-size: 0.7rem;
+  color: var(--md-default-fg-color--light);
+}
+.md-typeset p.order-note {
+  font-size: 0.72rem;
+  color: var(--md-default-fg-color--light);
+}
+
+
+/* A stage page's step strip: its main tasks as numbered boxes in a row, each a link to its
+   section, with an arrow between them. The number and the arrow carry the order. */
+.md-typeset .step-strip ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1.6rem;
+  margin: 0.6em 0 0.3em;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.md-typeset .step-strip ol li {
+  position: relative;
+  margin: 0;
+  counter-increment: step;
+}
+.md-typeset .step-strip ol li a {
+  display: inline-block;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0.3rem;
+  color: var(--md-typeset-color);
+  font-size: 0.78rem;
+}
+.md-typeset .step-strip ol li a:hover {
+  border-color: var(--md-accent-fg-color);
+}
+.md-typeset .step-strip ol li a::before {
+  content: counter(step);
+  display: inline-block;
+  width: 1.4em;
+  height: 1.4em;
+  line-height: 1.4em;
+  margin-right: 0.35em;
+  border-radius: 50%;
+  text-align: center;
+  font-size: 0.65rem;
+  background: var(--md-primary-fg-color);
+  color: var(--md-primary-bg-color);
+}
+.md-typeset .step-strip ol li:not(:last-child)::after {
+  content: "\2192";
+  position: absolute;
+  right: -1.15rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--md-default-fg-color--light);
+}
+.md-typeset p.step-also {
+  font-size: 0.72rem;
+  color: var(--md-default-fg-color--light);
+}
+
+/* Home: each step card is a link to its stage page. The title is the link, and its ::after
+   covers the card so the whole card is clickable; hovering outlines it (not a colour change). */
+.md-typeset .grid.cards.steps > ul > li {
+  position: relative;
+  transition: transform 0.12s, box-shadow 0.12s;
+}
+.md-typeset .grid.cards.steps > ul > li:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 0 0 2px var(--md-typeset-color);
+}
+.md-typeset .grid.cards.steps .card-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.md-typeset .grid.cards.steps .card-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+/* Home: the welcome line, the fit list on one line, and the two buttons, centred under the
+   cards; Install is the solid button, so it stands out by shape, not only by colour. */
+.md-typeset .home-intro {
+  text-align: center;
+}
+.md-typeset .fit.fit-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 0.3rem 1.2rem;
+}
+.md-typeset .fit.fit-line p,
+.md-typeset .fit.fit-line ul {
+  margin: 0;
+}
+.md-typeset .fit.fit-line ul {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.3rem 1.2rem;
+}
+.md-typeset .home-intro .cta p {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.8rem;
+  margin: 1.2rem 0;
+}
+.md-typeset .home-intro .cta .md-button {
+  font-size: 0.85rem;
+  padding: 0.6em 1.6em;
+  margin: 0;
+}

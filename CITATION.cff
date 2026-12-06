@@ -43,4 +43,5 @@ preferred-citation:
   journal: bioRxiv
   year: 2026
   status: preprint
-  # TODO(release): add `doi:` and `url:` once bioRxiv assigns them.
+  doi: 10.64898/2026.11.24.769032
+  url: "https://doi.org/10.64898/2026.11.24.769032"

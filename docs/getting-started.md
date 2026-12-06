@@ -1,401 +1,369 @@
-# Install on macOS or from source
+# Installing on macOS
 
-This page installs Detail on a Mac with Apple silicon. It is also the short install for a
-developer at ease in a terminal, on any computer. On Windows or Linux, follow
-[Install on Windows](user-guides/install-windows.md) or
-[Install on Linux](user-guides/install-linux.md) instead: they cover every step, including the
-NVIDIA driver.
+Let's get Detail installed on your Mac!
+{ .lead }
 
-A full setup runs through the sections below, in order:
+Already installed? See [Launch and update](user-guides/launch-and-update.md).
 
-1. [Install](#install) Detail and its Python dependencies into a virtual environment.
-2. [Hugging Face access](#hugging-face-access): get a token for the gated DINOv3 and SAM 3
-   weights.
-3. [Run](#run) the desktop app or the command line.
+<div class="fit" markdown>
 
-On a computer with an NVIDIA GPU, two more sections come between Install and Hugging Face
-access: [GPU and CUDA](#gpu-and-cuda) and [SAM3 backend](#sam3-backend). A Mac skips both.
+**You will need:**
 
-Already installed? See [Launch it again later](#launch-it-again-later) and
-[Update Detail](#update-detail).
+- A Mac with Apple silicon (M1 or newer). Detail is tested on macOS 26; Intel Macs are not
+  tested.
+- About 4 GB free in your home folder, plus room for the model weights you download
+- Administrator rights, if your Mac does not have Apple's command line developer tools yet
+- A Hugging Face account (step 0 shows how to make one)
+- Your favorite beverage and an hour to spare
 
-## What runs on a Mac
+</div>
 
-On a Mac with Apple silicon, every model in Detail runs on the Mac's own GPU except SAM 3,
-which needs an NVIDIA GPU. That includes DINOv3 embedding, keypoints, and a detector trained or
-imported from YOLO.
+!!! info ""
+    You will need administrator rights only if your Mac does not have Apple's command line
+    developer tools yet (step 3). Everything else installs into your own home folder.
 
-SAM 3 is the model that [chapter 3](user-guides/single-animal/detect-and-track.md) of the user
-guides uses to teach a detector what your animal looks like, so a Mac cannot do that step. To
-follow the guides on a Mac, distill the detector on a computer with an NVIDIA GPU, save it there
-with `detail model export`, and add it to the Mac with `detail model restore`.
+    On a work or university Mac without administrator rights, ask your IT department to
+    "install Apple's command line developer tools", and do the rest of this page yourself.
 
-## You will need
+<a id="what-runs-on-a-mac"></a>
 
-- A Mac with Apple silicon (M1 or newer). Tested on macOS 26 with an M-series chip; Intel Macs
-  are not tested.
-- About 4 GB of free disk space: 2 GB for Detail, and 2 GB for the copy of each download that
-  uv keeps so a reinstall is quick. Add room for the model weights you download.
-- A free [Hugging Face account](https://huggingface.co/join), for the DINOv3 weights.
-- **Administrator rights, only for step 2, and only if your Mac does not have Apple's command
-  line developer tools yet.** No other step needs them: uv, Python and Detail all install into
-  your home folder.
+??? info "What runs on a Mac"
+    On a Mac with Apple silicon, every model in Detail runs on the Mac's own GPU except SAM 3,
+    which needs an NVIDIA GPU. That includes DINOv3 embedding, keypoints, and a detector
+    trained or imported from YOLO.
 
-## Install
+    SAM 3 is the model that [Detect and track](how-to/detect-and-track.md) uses to
+    teach a detector what your animal looks like, so a Mac cannot do that step. To use Detail
+    on a Mac, distill the detector on a computer with an NVIDIA GPU,
+    [promote it to global](how-to/detect-and-track.md#use-a-detector-in-other-experiments),
+    save it there with `detail model export`, and add it to the Mac with `detail model restore`.
 
-1. Open Terminal: press ++cmd+space++, type `Terminal`, and press ++enter++.
+## Install at a glance
 
-2. Check that Git is installed:
+Just eight steps to get you started with Detail. Click a box to go to that step. The tags say
+where the step happens.
+
+<div class="guide-flow from-zero" markdown>
+
+1. [Make a Hugging Face account](#0-make-a-hugging-face-account) <span class="where where-web">Hugging Face website</span>
+1. [Request access to the models](#1-request-access-to-the-models) <span class="where where-web">Hugging Face website</span> <span class="note">Approval takes a while, so do it first.</span>
+1. [Open Terminal](#2-open-terminal) <span class="where where-terminal">Terminal</span>
+1. [Check for Git](#3-check-for-git) <span class="where where-terminal">Terminal</span> <span class="note">Install Apple's developer tools only if the check fails.</span>
+1. [Install uv](#4-install-uv) <span class="where where-terminal">Terminal</span>
+1. [Download Detail](#5-download-detail) <span class="where where-terminal">Terminal</span>
+1. [Create the environment and install Detail](#6-create-the-environment-and-install-detail) <span class="where where-terminal">Terminal, same window</span>
+1. [Launch Detail](#7-launch-detail) <span class="where where-terminal">Terminal, same window</span> <span class="where where-detail">Detail window</span> <span class="note">Then go on to Configure Detail: Hugging Face access and the models.</span>
+
+</div>
+
+## 0. Make a Hugging Face account
+
+Detail's AI models download from Hugging Face, a website that hosts model weights. You need a
+free account there.
+
+If you do not have one, create a free account at
+[Hugging Face sign-up](https://huggingface.co/join) and confirm your email address.
+
+!!! success "Done"
+    You can sign in to Hugging Face, and your email address is confirmed. Go on to
+    [step 1](#1-request-access-to-the-models).
+
+## 1. Request access to the models
+
+The model a Mac uses, DINOv3, is "gated", meaning you need to request access before you
+can download it. Approval usually takes less than 30 minutes, so request it now,
+while Detail installs.
+
+1. Open the model's page on Hugging Face:
+    - [DINOv3](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m). This one
+      request covers every size of DINOv3.
+2. On the page's **Model card** tab, find the box at the top titled **You need to agree to
+   share your Hugging Face information to access this model**.
+3. If the box shows **Log in** and **Sign Up** buttons, you are not signed in. Click **Log
+   in**, sign in, and you come back to the same page.
+4. Signed in, the box holds the model's terms and a short form. Fill in every field and
+   submit the form.
+
+Your request goes to the model's makers, Meta. Hugging Face emails you when it is approved.
+You download the models later, in [Configure Detail](user-guides/configure.md).
+
+!!! success "Done"
+    Each model you asked for is listed under
+    [Gated repositories](https://huggingface.co/settings/gated-repos) in your Hugging Face
+    settings. You don't need to wait for approval: go on to
+    [step 2](#2-open-terminal).
+
+## 2. Open Terminal
+
+Every command on this page runs in **Terminal**. Press ++cmd+space++, type `Terminal`, and
+press ++enter++. The prompt looks like `yourname@Mac ~ %`. Keep it open while you work through
+this page.
+
+??? info "New to the terminal?"
+    A terminal is a window where you type commands instead of clicking. The prompt, ending in
+    `%`, means it is ready for a command.
+
+    To run a command from this page:
+
+    1. Click the copy button at the right edge of the command's gray box.
+    2. Click inside the Terminal window and press ++cmd+v++ to paste.
+    3. Press ++enter++.
+    4. Wait for the prompt, ending in `%`, to come back before running the next command. Some
+       commands take minutes and print a lot of text while they work. That is normal.
+
+    Red text or a line containing `error` usually means the command failed. Stop there and
+    check that step's **Not yet** box before going on.
+
+    If you close Terminal partway through, open it again the same way. From step 6 on, go
+    back into the Detail folder and switch its environment on first:
 
     ```
-    git --version
+    cd ~/detail
     ```
 
-    A version number prints. If a window asks to install the command line developer tools
-    instead, click **Install** and wait for it to finish. It asks for an administrator's name
-    and password. Then run `git --version` again.
+    ```
+    source .venv/bin/activate
+    ```
 
-3. Install uv, the tool that installs Python and Detail:
+!!! success "Done"
+    **Terminal** is open, and its prompt looks like `yourname@Mac ~ %`. Go on to
+    [step 3](#3-check-for-git).
+
+## 3. Check for Git
+
+**Git** downloads Detail and later fetches its updates. It comes with Apple's command line
+developer tools. In **Terminal**, run:
+
+```
+git --version
+```
+
+!!! success "Done"
+    It prints a version number. Go on to [step 4](#4-install-uv).
+
+??? failure "Not yet: a window asks to install the command line developer tools: install them"
+    This needs administrator rights.
+
+    1. Click **Install** and wait for it to finish. It asks for an administrator's name and
+       password.
+    2. Run it again:
+
+        ```
+        git --version
+        ```
+
+    It prints a version number. Go on to [step 4](#4-install-uv).
+
+    **Still not working?**
+
+    - **`xcrun: error: invalid active developer path`:** the command line developer tools are
+      missing, often after a macOS update. Run this, click **Install**, then check again:
+
+        ```
+        xcode-select --install
+        ```
+
+## 4. Install uv
+
+**uv** is the tool that installs Python and Detail. First see whether your Mac has it already.
+In **Terminal**, run:
+
+```
+uv --version
+```
+
+!!! success "Done"
+    It prints a version number. Go on to [step 5](#5-download-detail).
+
+??? failure "Not yet: `zsh: command not found: uv`: install it"
+    Install uv with its own installer. It needs no administrator rights:
 
     ```
     curl -LsSf https://astral.sh/uv/install.sh | sh
     ```
 
-4. Close the Terminal window and open a new one, so it finds uv. Check:
+    **Close the Terminal window and open a new one**, so it finds uv. Then check again. It
+    prints a version number:
 
     ```
     uv --version
     ```
 
-    A version number prints.
+    **Still not working?**
 
-5. Download Detail into a folder named `detail` in your home folder:
+    - **`zsh: command not found: uv` after you open a new window:** run this, or close every
+      Terminal window and open a new one:
 
-    ```
-    git clone https://github.com/detail-embedding/detail.git ~/detail
-    ```
+        ```
+        source $HOME/.local/bin/env
+        ```
 
-6. Go into that folder:
+??? info "About this step"
+    uv installs Python, Detail, and the libraries Detail uses, into a separate folder (its
+    *environment*) so they cannot clash with other Python software on your Mac. uv itself
+    goes into your home folder, in `~/.local/bin`.
 
-    ```
-    cd ~/detail
-    ```
+    If you use Homebrew, `brew install uv` installs uv too. Installing Homebrew itself needs
+    administrator rights, which is why this page uses uv's own installer. Install uv one way
+    only: a second copy only makes the installer warn that its commands are shadowed.
 
-7. Create the environment. uv downloads Python 3.12 into your home folder if your Mac does not
-   have it:
+## 5. Download Detail
 
-    ```
-    uv venv --seed --python 3.12
-    ```
-
-8. Switch the environment on:
-
-    ```
-    source .venv/bin/activate
-    ```
-
-    The prompt now starts with `(detail)`.
-
-9. Install Detail and everything it needs. It downloads about 2 GB and can take several
-   minutes:
-
-    ```
-    uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
-    ```
-
-10. Check that it worked:
-
-    ```
-    detail --help
-    ```
-
-    A list of Detail commands prints.
-
-??? warning "If this doesn't work"
-    - **`xcrun: error: invalid active developer path`** when you run `git`: the command line
-      developer tools are missing, often after a macOS update. Run `xcode-select --install`,
-      click **Install**, then go back to step 2. This needs administrator rights.
-    - **`zsh: command not found: uv`** after step 4: run `source $HOME/.local/bin/env`, or close
-      every Terminal window and open a new one.
-    - **`destination path ... already exists`** in step 5: Detail was
-      downloaded before. Go on to step 6.
-    - **The prompt does not start with `(detail)`** after step 8: you are not in the `detail`
-      folder. Run `cd ~/detail`, then step 8 again.
-
-??? info "If you see lines starting with `objc[`"
-    On a Mac, each Detail command can first print two lines like
-    `objc[1234]: Class AVFFrameReceiver is implemented in both ...`. Two of Detail's video
-    libraries each include a copy of the same camera-input code. Detail reads video files, not
-    cameras, so you can ignore these lines.
-
-??? info "If you use Homebrew"
-    `brew install uv` installs uv too, in place of step 3. Installing Homebrew itself needs
-    administrator rights, which is why the steps use uv's own installer. If `uv --version`
-    already prints a version number before step 3, skip step 3: a second copy only makes the
-    installer warn that its commands are shadowed.
-
-The install extras:
-
-| Extra | Provides |
-|-------|----------|
-| `yolo` | YOLO training + trained/imported-model inference (CPU/MPS/CUDA) |
-| `torch` | DINOv3 embedding (gated) |
-| `gui` | desktop app |
-| `analysis` | scikit-learn, for behavior clustering and its scores; SciPy is installed by default |
-| `sam3` | the packages SAM3 needs besides its own source ([below](#sam3-backend)); on a Mac it installs, but SAM 3 cannot run |
-| `keypoints_export` | the DeepLabCut H5, SLEAP and NWB keypoint exports (h5py, pandas, PyTables, pynwb, ndx-pose); the CSV exports need nothing extra |
-| `dev` | pytest + black (contributors) |
-
-These docs are also served locally. Run `mkdocs serve` and open
-`http://127.0.0.1:8000` for the rendered site. The doc toolchain installs with the
-package (no extra needed).
-
-The app's **Configuration** page is the same setup as a checklist: it reads the live state of
-this computer, writes the install commands with your own paths filled in, and re-checks without
-a restart ([GUI guide](gui.md#configuration)). Reinstalling PyTorch is the exception: restart
-Detail afterwards, because a running app keeps the PyTorch it started with. `detail doctor` is
-the same checks in the terminal.
-
-## GPU and CUDA
-
-On a computer with an NVIDIA GPU only. A Mac skips this section.
-
-Update the [NVIDIA driver](https://www.nvidia.com/download/index.aspx) before you
-install a CUDA build of torch. The driver caps which CUDA build can run, so an old
-driver limits you to an old PyTorch.
-
-Check whether torch already sees your GPU:
+In **Terminal**, go to your home folder:
 
 ```
-python -c "import torch; print(torch.cuda.is_available())"
+cd ~
 ```
 
-If it prints `True`, nothing to do. If `False` and you have an NVIDIA GPU, find
-the newest CUDA your driver supports. It is `CUDA Version` in the header of the
-output below (`CUDA UMD Version` on newer drivers):
+Download Detail into a new folder there, named `detail`:
 
 ```
-nvidia-smi
+git clone https://github.com/detail-embedding/detail.git detail
 ```
 
-Install the newest PyTorch build at or below that version. A build's tag is the
-version without the dot, but PyTorch publishes only some versions: CUDA 13.2
-gives `cu132`, and CUDA 12.7 gives `cu126` because there is no `cu127`. The
-**GPU / CUDA** page in the app works this out for you, or check the
-[PyTorch selector](https://pytorch.org/get-started/locally/). Replace `cu126`
-with your tag:
+Go into it:
 
 ```
-uv pip install --reinstall-package torch --reinstall-package torchvision torch torchvision --index-url https://download.pytorch.org/whl/cu126
+cd detail
 ```
 
-If Detail is open, restart it afterwards. A running app keeps the PyTorch it
-started with.
+!!! success "Done"
+    The prompt now ends in `detail %`. Go on to
+    [step 6](#6-create-the-environment-and-install-detail).
 
-## SAM3 backend
-
-On a computer with an NVIDIA GPU only. A Mac skips this section.
-
-The baseline install already includes SAM3's runtime dependencies (the `sam3`
-extra). SAM3 itself isn't on PyPI, so install it from source.
-
-!!! warning "SAM3 requires an NVIDIA GPU"
-    SAM3 runs on CUDA only; there is no CPU or Apple-silicon path. On other
-    hardware you can still run a trained or imported YOLO detector (the `yolo`
-    extra) on CPU/MPS. Complete the
-    [GPU and CUDA](#gpu-and-cuda) step before this one, so `timm` doesn't leave
-    you on a torch build that mismatches your driver. If CUDA breaks, see
-    [Troubleshooting: CUDA after SAM3](#troubleshooting-cuda-after-sam3).
-
-Clone SAM3 as a sibling directory and install it from source:
-
-```
-git clone https://github.com/facebookresearch/sam3 ../sam3
-uv pip install -e ../sam3 --no-deps
-```
-
-On Windows, also run `uv pip install triton-windows`, because Triton has no Windows wheel on
-PyPI. The app's **SAM 3 backend** screen gives the full Windows sequence.
-
-`--no-deps` keeps SAM3's `numpy<2` pin from downgrading numpy 2. SAM3's loader
-imports the legacy `pkg_resources`, so cap setuptools:
-
-```
-uv pip install "setuptools<81"
-```
-
-Verify the backend:
-
-```
-python -c "import sam3.model_builder; print('sam3 OK')"
-detail model check sam3
-```
-
-SAM3 weights are gated. Set up [Hugging Face access](#hugging-face-access).
-
-## Hugging Face access
-
-DINOv3 and SAM 3 use gated weights from Hugging Face. You need a free
-[Hugging Face account](https://huggingface.co/join) and a token that can read
-gated repos. If you have already signed in with Hugging Face's own command line tool
-(`hf auth login`), Detail uses that token, and you can skip step 3.
-
-1. Create a token in your
-   [Hugging Face token settings](https://huggingface.co/settings/tokens):
-   choose **Fine-grained**, then enable *"Read access to contents of all public
-   gated repos you can access"* (without it the download returns HTTP 403).
-
-2. Request access on each gated model's page. Open it while signed in and click
-   **Agree and access repository** (or fill in the access-request form). Approval
-   is usually instant. One request covers a whole family: every DINOv3 size sits
-   behind the same agreement, so the link below is the only DINOv3 one you need.
-   A Mac needs only DINOv3.
-
-    - [DINOv3](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m)
-    - [SAM3](https://huggingface.co/facebook/sam3)
-
-3. Make the token available to Detail. Replace `hf_...` with your token:
+??? failure "Not yet: it says “destination path 'detail' already exists”"
+    A folder named `detail` is already in your home folder. Check what it holds:
 
     ```
-    detail hf-token hf_...
+    git -C detail remote get-url origin
     ```
 
-    Or set it for the current Terminal window only with `export DETAIL_HF_TOKEN=hf_...`, or
-    put it in `~/.config/detail/credentials.yaml`.
+    - **It prints `https://github.com/detail-embedding/detail.git`:** Detail was downloaded
+      before. Go into it and get the latest version:
 
-4. Check access. The check reads the local copy first and only goes online when the model
-   is not downloaded yet:
+        ```
+        cd detail
+        ```
 
-    ```
-    detail model check dinov3_vit
-    ```
+        ```
+        git pull
+        ```
 
-    On a computer with an NVIDIA GPU, check SAM 3 too: `detail model check sam3`.
+        Then go on to [step 6](#6-create-the-environment-and-install-detail). There, uv asks whether to replace the
+        environment that is already in the folder: type `y` and press ++enter++.
 
-    Each check prints `reason=not_installed` until you download the model, then `reason=ok`.
-    `no_token` / `no_access` / `bad_token` / `offline` indicate which step to revisit, and
-    `missing_dependency` means a Python package the model needs is not installed (the
-    `torch` extra, or the [SAM3 backend](#sam3-backend)); the message and action URL point
-    to the exact fix. On a Mac, `sam3` always prints `missing_dependency`, because SAM 3
-    cannot run there.
+    - **It prints anything else, or an error:** the folder holds something other than
+      Detail. Rename it, then run the `git clone` command again:
 
-5. Download the DINOv3 weights:
+        ```
+        mv detail detail-old
+        ```
 
-    ```
-    detail model install dinov3_vit
-    ```
+??? info "About this step"
+    Your home folder is `/Users/yourname`, so Detail ends up in `/Users/yourname/detail`.
+    Detail is public, so the download needs no account and no sign-in.
 
-    The check in step 4 now prints `reason=ok`. The same checks are available from Python via
-    `Experiment.check_model_access(<id>)`.
+## 6. Create the environment and install Detail
 
-!!! note "Each model size is a separate download"
-    Each DINOv3 size is its own set of weights. `detail model install dinov3_vit`
-    fetches the default size (`vit_large`), which is what an embedding run uses
-    when you don't pick a model, and what the keypoint method `dinov3_match` uses.
-    For another size, name it: `detail model install dinov3_vit --variant
-    vit_base`. In the GUI, the **Model manager** lists one row per size under
-    **Hugging Face**; select the size you plan to run and click **Install**
-    (one access request covers them all). A run checks the exact size it
-    was configured with, so picking `vit_base` in a run while only
-    `vit_large` is installed fails with "is not downloaded".
-
-!!! note "Disk space for video previews"
-    Each computer keeps small copies of your videos for clip montages to play from, in `~/.cache/detail/previews/`: tens of megabytes per hour of video, and roughly twice that on Windows and Linux, where the bundled video library cannot write H.264. They are built in the background after an import, are never part of an experiment, and can be cleared any time from Configuration or with `detail cache clear --previews`. Building them takes a while, once per computer, so clear them only when you need the space. Updating Detail keeps them; an update that needs to rebuild them says so first.
-    To keep them elsewhere, set `DETAIL_PREVIEW_DIR` or add `preview_cache:` under
-    `storage: default:` in `~/.config/detail/storage.yaml`.
-
-## Run
-
-Launch the desktop app:
+In the same **Terminal** window, still inside the `detail` folder (the prompt ends in
+`detail %`), create the environment. uv downloads Python 3.12 into your home folder if your Mac
+does not have it:
 
 ```
-detail-gui
+uv venv --seed --python 3.12
 ```
 
-The Detail window opens on a list of your experiments, stored under
-`~/Documents/DetailExperiments` by default.
+Switch it on:
 
-Or use the command line:
+```
+source .venv/bin/activate
+```
+
+The prompt now starts with `(detail)`. If your terminal uses a custom
+prompt, it may not change: the `detail --help` check below is what counts.
+
+Install Detail and everything it needs into the environment:
+
+```
+uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
+```
+
+This downloads about 2 GB and can take several minutes. Wait for the prompt.
+
+Check that it installed:
 
 ```
 detail --help
 ```
 
-## Launch it again later
+!!! success "Done"
+    A list of Detail commands prints. Go on to [step 7](#7-launch-detail).
 
-1. Open Terminal.
+??? failure "Not yet: it says “not found” or prints an error"
+    - **`detail` is not found, or the prompt does not start with `(detail)`:** the
+      environment is not on. Go into the `detail` folder, switch it on, then run the install
+      command again:
 
-2. Go to the Detail folder:
+        ```
+        cd ~/detail
+        ```
 
-    ```
-    cd ~/detail
-    ```
+        ```
+        source .venv/bin/activate
+        ```
 
-3. Switch the environment on:
+    - **The install stops with an error:** run the same install command again. A dropped
+      download is the usual cause, and uv keeps the files it already downloaded.
+    - **You use Anaconda or Miniconda,** and the prompt starts with `(base)` or another name
+      in brackets: run this, then run this step's commands again:
 
-    ```
-    source .venv/bin/activate
-    ```
+        ```
+        conda deactivate
+        ```
 
-4. Launch Detail:
+??? info "Lines starting with `objc[`?"
+    On a Mac, each Detail command can first print two lines like
+    `objc[1234]: Class AVFFrameReceiver is implemented in both ...`. Two of Detail's video
+    libraries each include a copy of the same camera-input code. Detail reads video files, not
+    cameras, so you can ignore these lines.
 
-    ```
-    detail-gui
-    ```
+??? info "About this step"
+    The environment is the `.venv` folder inside `detail`. Everything Detail installs goes
+    there and nowhere else, so removing that folder removes it all.
 
-If you downloaded Detail somewhere other than `~/detail`, use that folder in step 2.
+    You switch the environment on (activate it) every time you open a new Terminal window to
+    use Detail. While it is on, the prompt starts with `(detail)`.
 
-## Update Detail
+    The words in brackets are optional parts of Detail to include: `yolo` and `sam3` for
+    detection models, `torch` for the AI libraries, `gui` for the desktop app, and `analysis`
+    for clustering. On a Mac `sam3` installs, but SAM 3 cannot run.
 
-1. Open Terminal.
+## 7. Launch Detail
 
-2. Go to the Detail folder:
-
-    ```
-    cd ~/detail
-    ```
-
-3. Switch the environment on:
-
-    ```
-    source .venv/bin/activate
-    ```
-
-4. Download the latest version:
-
-    ```
-    git pull
-    ```
-
-5. Install it, so any new dependencies arrive too:
-
-    ```
-    uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
-    ```
-
-## Troubleshooting: CUDA after SAM3
-
-SAM3 doesn't pin `torch` directly but pulls `timm`, which can drag in a newer
-torch wheel than your NVIDIA driver supports. Symptom: a `UserWarning: CUDA
-initialization: The NVIDIA driver on your system is too old`, and
-`torch.cuda.is_available()` is `False`.
-
-Diagnose:
+In the same **Terminal** window, with the environment on (the prompt starts with `(detail)`),
+launch Detail:
 
 ```
-nvidia-smi
-python -c "import torch; print(torch.__version__, torch.version.cuda)"
+detail-gui
 ```
 
-If torch's `+cuXXX` build is newer than the `CUDA Version` (or `CUDA UMD Version`) in
-`nvidia-smi`'s header, update the [NVIDIA driver](https://www.nvidia.com/download/index.aspx).
-If you can't, reinstall torch for your driver's CUDA as in
-[GPU and CUDA](#gpu-and-cuda), then restart Detail.
+The Detail window opens on **Experiments**, which is empty for now:
+
+![The Detail window on first launch: the mode buttons along the top and an empty Experiments list.](assets/user-guides/install/first-launch.png)
+
+!!! success "Done"
+    The Detail window is open. Leave it open and go on to
+    [Configure Detail](user-guides/configure.md).
+
+??? info "About this step"
+    Terminal stays busy while Detail is open, and closing it closes Detail. Open a second
+    Terminal window for any other commands.
 
 ## Next
 
-- **[Create an experiment and add recordings](user-guides/single-animal/create-an-experiment.md)**:
-  chapter 1 of the [user guides](user-guides/index.md), the step-by-step path from videos to
-  analyzed behavior. On a Mac, read [What runs on a Mac](#what-runs-on-a-mac) before chapter 3.
-- **[Concepts](concepts.md)**: the pipeline and vocabulary.
-- **[GUI guide](gui.md)** · **[CLI guide](cli.md)**: drive each surface.
+[Configure Detail](user-guides/configure.md).
+
+SAM 3 does not run on a Mac. Before [Detect and track](how-to/detect-and-track.md), open
+[What runs on a Mac](#what-runs-on-a-mac), near the top of this page.
+
+Later, to launch Detail again or update it, see [Launch and update](user-guides/launch-and-update.md).

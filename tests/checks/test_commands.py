@@ -1,7 +1,12 @@
 """Machine-tailored install sequences (§1): the per-OS scripts, real-path detection, the
 terminal-launch argv, and that the invariant command parts stay in step with the written
-install pages (the drift guard): docs/getting-started.md for macOS / from source, and
-docs/user-guides/install-windows.md for the Windows activation line."""
+install pages (the drift guard): the extras in docs/getting-started.md (macOS), and
+docs/user-guides/install-windows.md for the Windows activation line.
+
+The SAM 3 clone line, the setuptools cap and the Windows Triton line were once written out on
+the macOS page too, in a from-source section that repeated Configure Detail. That section is
+gone: a reader gets those commands from this module (`detail doctor`, the SAM 3 backend
+screen), so there is no written copy left for them to drift from."""
 
 from pathlib import Path
 
@@ -99,18 +104,11 @@ def test_detail_repo_root_is_the_source_checkout():
 
 
 def test_invariant_command_parts_match_the_docs():
-    """The parts of the commands that don't depend on machine paths (repo URL, extras, the
-    setuptools cap, the Windows Triton line) must appear in getting-started.md, and the
-    Windows activation line in the Windows install guide, so the generated commands and the
-    written install pages can't drift apart."""
+    """The extras the generated commands install must be the ones the macOS install page
+    writes, and the Windows activation line must be in the Windows install guide, so the
+    generated commands and the written install pages can't drift apart."""
     docs = _GETTING_STARTED.read_text(encoding="utf-8-sig")
-    for fragment in (
-        SAM3_REPO_URL,
-        f".[{DETAIL_EXTRAS}]",
-        'uv pip install "setuptools<81"',
-        "uv pip install triton-windows",
-    ):
-        assert fragment in docs, fragment
+    assert f".[{DETAIL_EXTRAS}]" in docs
     assert "\\Scripts\\Activate" in _INSTALL_WINDOWS.read_text(encoding="utf-8-sig")
 
 

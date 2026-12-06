@@ -6,7 +6,9 @@ fails here, so the in-app help can never silently drift from the docs.
 """
 
 from detail import help as help_mod
+from detail.checks import import_checks
 from detail.configs.describe import iter_config_models
+from detail.core.registries import CHECKS
 
 
 def test_every_topic_resolves_to_a_real_anchor():
@@ -60,7 +62,7 @@ def test_field_of_view_summary_reads_from_the_concept_term():
     assert (
         "**" not in summary and "`" not in summary
     )  # markdown stripped for the tooltip
-    assert "bounds detection" in body  # the panel keeps the full markdown
+    assert "**restricts tracking**" in body  # the panel keeps the full markdown
 
 
 def test_field_topic_reads_the_glossary_paragraph():
@@ -73,7 +75,9 @@ def test_field_topic_reads_the_glossary_paragraph():
 
 
 def test_heading_section_extracts():
-    summary, body = help_mod.extract_section("getting-started", "gpu-and-cuda")
+    summary, body = help_mod.extract_section(
+        "user-guides/configure", "1-set-up-pytorch-for-your-gpu"
+    )
     assert summary.strip()
     assert body.strip()
 
@@ -90,9 +94,37 @@ def test_no_help_topic_sends_a_user_to_the_macos_install_page():
     page is now the macOS / from-source install, so a help topic pointing there sends every
     Windows and Linux user to the wrong install. Setup help reads the GUI manual instead.
     """
-    topics = {**help_mod.HELP, **help_mod.PAGE_DOCS}
+    topics = {**help_mod.HELP, **help_mod.PAGE_DOCS, **_check_fixes()}
     wrong = sorted(k for k, t in topics.items() if t.page == "getting-started")
     assert not wrong, f"help topics pointing at the macOS install page: {wrong}"
+
+
+def _check_fixes() -> dict:
+    """Each registered check's `fix` topic, keyed `check:<id>`: what `detail doctor` prints."""
+    import_checks()
+    return {
+        f"check:{cid}": cls.fix for cid, cls in CHECKS.items() if cls.fix is not None
+    }
+
+
+def test_every_doctor_fix_resolves_to_a_real_anchor():
+    """`detail doctor` prints each failing check's `fix` page, and the app links its anchor.
+
+    The class: a docs edit removes a section a check's fix points at, and nothing notices,
+    because the anchor test above covered the `?` topics only. Seven fixes pointed at the
+    macOS page's from-source sections when those were removed; they now point at Configure
+    Detail and Launch and update.
+    """
+    fixes = _check_fixes()
+    assert len(fixes) > 5  # the sweep reaches the registered checks
+    missing = [
+        f"{key} -> {topic.page}#{topic.anchor}"
+        for key, topic in fixes.items()
+        if not help_mod.anchor_exists(topic.page, topic.anchor)
+    ]
+    assert not missing, "doctor fixes with no matching doc anchor: " + ", ".join(
+        missing
+    )
 
 
 def test_the_help_panel_never_renders_prose_the_site_hides(tmp_path, monkeypatch):

@@ -1,59 +1,138 @@
 # Configure Detail
 
-Detail's **Configuration** screen has a setup checklist. This page works through its first
-four items: getting PyTorch to use the GPU, Hugging Face access, the SAM 3 detector, and the
-model downloads. The other items need an experiment, and later chapters cover them.
+Let's finish setting up Detail!
+{ .lead }
 
-Start with Detail open, as the install page left it.
+To complete setup, we need to check off every item in Detail's **Configuration** tab:
 
-## Open the Configuration checklist
+- Updating PyTorch to use the GPU (**GPU / CUDA**)
+- Hugging Face access
+- Installing SAM 3 (**SAM 3 backend package**)
+- Downloading model weights (**SAM 3 weights**)
+
+<div class="fit" markdown>
+
+**You will need:**
+
+- Detail installed and open (see [Install](index.md))
+
+</div>
+
+!!! info ""
+    On a Mac, you will skip steps 1 and 5, and request and download only DINOv3, because a Mac
+    has no NVIDIA GPU and cannot run SAM 3. **Setup complete** appears only once you add a
+    detection model that runs without one: see **What runs on a Mac** on
+    [the macOS install page](../getting-started.md#what-runs-on-a-mac).
+
+## Setup at a glance
+
+Just seven steps to get Detail ready for your first experiment. Click a box to go to that step.
+The tags say where the step happens.
+
+<div class="guide-flow" markdown>
+
+1. [Set up PyTorch for your GPU](#1-set-up-pytorch-for-your-gpu) <span class="where where-detail">Detail window</span> <span class="where where-terminal">Terminal or PowerShell</span> <span class="note">Often already done.</span>
+1. [Make a Hugging Face account](#2-make-a-hugging-face-account) <span class="where where-web">Hugging Face website</span>
+1. [Request access to the models](#3-request-access-to-the-models) <span class="where where-web">Hugging Face website</span>
+1. [Get a token and give it to Detail](#4-get-a-token-and-give-it-to-detail) <span class="where where-web">Hugging Face website</span> <span class="where where-detail">Detail window</span>
+1. [Install the SAM 3 backend](#5-install-the-sam-3-backend) <span class="where where-detail">Detail window</span> <span class="where where-terminal">Terminal or PowerShell</span>
+1. [Download the models](#6-download-the-models) <span class="where where-detail">Detail window</span>
+1. [Check that setup is done](#7-check-that-setup-is-done) <span class="where where-detail">Detail window</span> <span class="note">Then create your first experiment!</span>
+
+</div>
+
+## 0. Open the Configuration checklist
 
 Click **Configuration** in the row of buttons along the top of the Detail window:
 
-![The Configuration screen's Get started checklist on a new Windows install. The first row reads GPU / CUDA (no NVIDIA GPU detected), and the Configuration button and that row's Open button are highlighted.](../assets/user-guides/configure/checklist-fresh.png)
+![The Configuration screen's Get started checklist before PyTorch can use the GPU. The first row reads GPU / CUDA (no NVIDIA GPU detected), and the Configuration button and that row's Open button are highlighted.](../assets/user-guides/configure/checklist-fresh.png)
 
-Each row is one setup item. A ✓ means it is done, an orange circle marks an item to do now,
-and **Open** goes to the screen that does it. On a new Windows install the first row says
-**GPU / CUDA (no NVIDIA GPU detected)**, even though your computer has one. That is expected:
-the PyTorch the install gave you cannot use the GPU yet, and step 1 fixes it. Until then the
-SAM 3 rows say **(needs an NVIDIA GPU)**, and an extra row, **Install a runnable detection
-model**, asks for a detector that can run without one. Ignore that row: it goes away after
-step 1.
+Clicking **Open** takes you to the screen for completing the task.
 
-??? info "About this step: why PyTorch can't use the GPU yet"
-    PyTorch is the library Detail's AI models run on. The first install on Windows gets a
-    version of PyTorch without GPU support, because that is the version the installer picks
-    by default. Detail sees that your computer has an NVIDIA GPU, and step 1 swaps in the
-    version that can use it.
+Your list may look different: rows already done show ✓, and some rows appear only when no
+NVIDIA GPU is detected.
 
-    On Linux the first install usually gets PyTorch with GPU support, so the first row may
-    already show ✓.
+??? info "About this step: when PyTorch can't use the GPU"
+    PyTorch is the library Detail's AI models run on. It comes in versions with and without
+    GPU support. An install made without the install page's `--torch-backend=auto` (on
+    Windows), or on a driver too old for any GPU build, gets the version without it. Step 1
+    swaps in the version that can use your GPU.
 
     The row cannot tell a PyTorch that can't use the GPU from a computer with no NVIDIA GPU:
     it says **no NVIDIA GPU detected** for both. The **GPU / CUDA** screen in step 1 tells
     them apart. If it says no NVIDIA driver was found, check that the NVIDIA driver step on
     your install page worked (`nvidia-smi` prints a table).
 
-## 1. Get PyTorch to use the GPU
+## 1. Set up PyTorch for your GPU
 
 In the checklist, click **Open** on the **GPU / CUDA** row.
 
 ![The GPU / CUDA screen: NVIDIA GPU found, but PyTorch can't use it, with a reinstall command and its Copy button highlighted.](../assets/user-guides/configure/gpu-cuda.png)
 
-- **The top line says the GPU is ready**, in green: nothing to do. Skip to step 2.
-- **It says NVIDIA GPU found, but PyTorch can't use it:** the screen shows a command that
-  installs the right PyTorch for your driver. Do the following.
+!!! success "Done"
+    The top line says **CUDA working** and names your GPU, in green, and in **Configuration**
+    the **GPU / CUDA** row shows ✓:
 
-1. Click **Copy** beside the command.
-2. **Close Detail.**
-3. Go to the terminal window Detail was running in: **PowerShell** on Windows, **Terminal**
-   on Linux. Now that Detail is closed, its prompt is back, still starting with `(detail)`. Paste the command there and press
-   ++enter++. It downloads a few gigabytes. Wait for the prompt.
-4. When the prompt comes back, launch Detail again (`detail-gui`) and open **Configuration**.
+    ![The checklist after the GPU step: GPU / CUDA has a check mark, and the Hugging Face access row's Open button is highlighted.](../assets/user-guides/configure/checklist-gpu.png)
 
-**Check:** the **GPU / CUDA** row shows ✓, and the checklist now looks like this:
+    Go on to [step 2](#2-make-a-hugging-face-account).
 
-![The checklist after the GPU step: GPU / CUDA has a check mark, and the Hugging Face access row's Open button is highlighted.](../assets/user-guides/configure/checklist-gpu.png)
+??? failure "Not yet: it says “NVIDIA GPU found, but PyTorch can't use it”: install the right PyTorch"
+    The screen shows a command that installs the right PyTorch for your driver.
+
+    1. Click **Copy** beside the command.
+    2. **Close Detail.**
+    3. Run the command, then launch Detail again:
+
+        === "Windows"
+
+            Open **PowerShell** and go to the Detail folder:
+
+            ```
+            cd $HOME\detail
+            ```
+
+            Paste the command and press ++enter++. It downloads a few gigabytes. Wait for
+            the prompt. Then launch Detail, or use your desktop shortcut:
+
+            ```
+            .venv\Scripts\detail-gui.exe
+            ```
+
+        === "Linux"
+
+            Go to the terminal window Detail was running in. Now that Detail is closed, its
+            prompt is back, still starting with `(detail)`. Paste the command and press
+            ++enter++. It downloads a few gigabytes. Wait for the prompt. Then launch Detail:
+
+            ```
+            detail-gui
+            ```
+
+            If you installed without `sudo`, type your longer launch command instead (see
+            [If you can't use `sudo`](install-linux.md#if-you-cant-use-sudo)).
+
+    4. Open **Configuration**. The **GPU / CUDA** row shows ✓. Go on to
+       [step 2](#2-make-a-hugging-face-account).
+
+    **Still not working?**
+
+    - **The command fails with "Access is denied" or "being used by another process":**
+      Detail, or another Python program, is still running. Close it and run the command again.
+    - **On Windows, uv says "No virtual environment found":** the terminal is not in the
+      Detail folder. Run this, then run the command again:
+
+        ```
+        cd $HOME\detail
+        ```
+
+    - **On Linux, the terminal says `uv` or the command is not recognized:** the environment
+      is not on. Go to the Detail folder and switch it on (the first two commands under
+      **Launch Detail** on [Launch and update](launch-and-update.md)), then run the command
+      again.
+    - **After the restart it still says PyTorch can't use the GPU, and names the driver:**
+      the driver is too old for any PyTorch build. Update it (the **NVIDIA driver download**
+      button), restart the computer, and open this screen again.
 
 ??? info "About this step"
     PyTorch is built separately for each version of NVIDIA's CUDA software, and your driver
@@ -62,37 +141,49 @@ In the checklist, click **Open** on the **GPU / CUDA** row.
     running Detail keeps the old PyTorch loaded, and on Windows a file that is in use cannot
     be replaced.
 
-??? warning "If this doesn't work"
-    - **The command fails with "Access is denied":** Detail, or another Python program, is
-      still running. Close it and run the command again.
-    - **The terminal says `uv` or the command is not recognized:** the environment is not on.
-      Go to the Detail folder and switch it on (the first two commands under **Launch it
-      again later** on your install page), then run the command again.
-    - **After the restart it still says PyTorch can't use the GPU, and names the driver:**
-      the driver is too old for any PyTorch build. Update it (the **NVIDIA driver download**
-      button), restart the computer, and open this screen again.
+## 2. Make a Hugging Face account
 
-## 2. Set up Hugging Face access
+Did steps 0 and 1 of your install page? Go on to [step 4](#4-get-a-token-and-give-it-to-detail).
 
-Detail's AI models download from Hugging Face, a website that hosts AI models. Two of them,
-SAM 3 and DINOv3, are free but *gated*: you agree to their terms once, and then download them
-with a personal access key, called a token.
+Hugging Face is a website that hosts model weights, among other things. We use Hugging Face to
+download the SAM 3 and DINOv3 models that Detail needs for detection and embedding.
 
-### Create an account
+These models are "gated", meaning you need to request access before you can download them.
+
+Once you are granted access (this usually takes less than 30 minutes), you can download the
+models through Detail using your personal access key, called a token. Steps 2 to 4 set that up.
 
 If you do not have one, create a free account at [Hugging Face sign-up](https://huggingface.co/join)
 and confirm your email address.
 
-### Request access to the models
+!!! success "Done"
+    You can sign in to Hugging Face, and your email address is confirmed. Go on to
+    [step 3](#3-request-access-to-the-models).
 
-While signed in to Hugging Face, open each model's page and request access. Each page shows a
-short form or an **Agree and access repository** button.
+## 3. Request access to the models
 
-1. [SAM 3](https://huggingface.co/facebook/sam3): fill in the form and submit it.
-2. [DINOv3](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m): fill in the form
-   and submit it. This one request covers every size of DINOv3.
+Request access once for each model.
 
-Approval usually arrives within minutes, by email. You can carry on while you wait.
+1. Open the model's page on Hugging Face:
+    - [SAM 3](https://huggingface.co/facebook/sam3)
+    - [DINOv3](https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m). This one
+      request covers every size of DINOv3.
+2. On the page's **Model card** tab, find the box at the top titled **You need to agree to
+   share your Hugging Face information to access this model**.
+3. If the box shows **Log in** and **Sign Up** buttons, you are not signed in. Click **Log
+   in**, sign in, and you come back to the same page.
+4. Signed in, the box holds the model's terms and a short form. Fill in every field and
+   submit the form.
+
+Your request goes to the model's makers, Meta. Hugging Face emails you when it is approved.
+
+!!! success "Done"
+    Each model you asked for is listed under
+    [Gated repositories](https://huggingface.co/settings/gated-repos) in your Hugging Face
+    settings. You don't need to wait for approval: go on to
+    [step 4](#4-get-a-token-and-give-it-to-detail).
+
+## 4. Get a token and give it to Detail
 
 ### Create a token
 
@@ -113,27 +204,22 @@ In the checklist, click **Open** on the **Hugging Face access** row.
 
 Paste the token into the **Token** box and click **Save token**.
 
-**Check:** the top line turns green and says **Token saved**, with your Hugging Face username.
+!!! success "Done"
+    The top line turns green and says **Token saved**. Go on to
+    [step 5](#5-install-the-sam-3-backend).
+
+??? failure "Not yet: it says “Invalid token” or similar"
+    The token was not copied whole. Create a new one and paste it again.
 
 ??? info "About this step"
     The token is like a password that only allows downloading. Detail keeps it on your
     computer, in your user settings folder, and never puts it inside an experiment. The
     **Create account**, **Create token** and **Request access** buttons on this screen open
-    the same web pages as the links above.
+    the same web pages as the links in steps 2 to 4.
 
-??? warning "If this doesn't work"
-    - **"Invalid token" or similar:** the token was not copied whole. Create a new one and
-      paste it again.
-    - **The token saves, but a model download later fails with a 403 or "access" error:**
-      either the token lacks the gated-repos permission (item 3 of *Create a token*), or your
-      access request for that model has not been approved yet. Check your requests under
-      [Gated repositories](https://huggingface.co/settings/gated-repos) in your Hugging Face
-      settings.
+## 5. Install the SAM 3 backend
 
-## 3. Install the SAM 3 backend
-
-SAM 3 is the model Detail uses to find animals in video. Its software is installed from its
-own source code, so it gets its own step.
+SAM 3 is the model Detail uses to find animals in video.
 
 In the checklist, click **Open** on the **SAM 3 backend package** row.
 
@@ -143,36 +229,64 @@ The first block, marked **(this machine)**, is the list of commands for your com
 your own folders already filled in. The block under it is for the other kind of computer:
 ignore it. Lines starting with `#` describe the command below them.
 
-1. Click **Copy** under the first block.
-2. Open a new terminal window, leaving Detail open in the first: **PowerShell** on Windows,
-   **Terminal** on Linux. Paste the commands there. On Windows, the **Open PowerShell** button
-   beside **Copy** opens one for you. They
-   start by going to the Detail folder and switching on its environment, so the new window
-   needs nothing else first. They run one after another. Wait for the prompt.
-3. Back in Detail, click **Check readiness**.
+=== "Windows"
 
-**Check:** the top line turns green and says **SAM 3 backend package is importable**. The
-last command, `detail model check sam3`, may report that the weights are not installed yet:
-step 4 installs them.
+    1. Click **Copy** under the first block.
+    2. **Close Detail.** The first command reinstalls Detail, and on Windows a file that is in
+       use cannot be replaced.
+    3. Open **PowerShell** and paste the commands. They start by going to the Detail folder,
+       so the window needs nothing else first. They run one after another. Wait for the
+       prompt.
+    4. Launch Detail again, from your desktop shortcut or in the same window:
+
+        ```
+        .venv\Scripts\detail-gui.exe
+        ```
+
+    5. Open **Configuration**, then click **Open** on the **SAM 3 backend package** row.
+
+=== "Linux"
+
+    1. Click **Copy** under the first block.
+    2. Open a new terminal window, leaving Detail open in the first. Paste the commands
+       there. They start by going to the Detail folder and switching on its environment, so
+       the new window needs nothing else first. They run one after another. Wait for the
+       prompt.
+    3. Back in Detail, click **Check readiness**.
+
+    The terminal may print `command not found: #` or `unknown file attribute`. That is
+    harmless: some terminals read the `#` lines as commands, and the real commands still
+    run.
+
+!!! success "Done"
+    The top line turns green and says **SAM 3 backend package is importable**. The last
+    command, `model check sam3`, may report that the weights are not installed yet: step 6
+    installs them. Go on to [step 6](#6-download-the-models).
+
+??? failure "Not yet: it still says the package is not importable"
+    - **A command failed with "being used by another process" or "Access is denied" on
+      Windows:** Detail was still open. Close it, run the commands again, then launch Detail
+      and click **Check readiness**.
+    - **The commands finished without errors:** close Detail and launch it again.
 
 ??? info "About this step: what the commands do"
-    The commands go to the Detail folder, switch on its environment, download SAM 3's source
-    code from GitHub into a `sam3` folder beside `detail`, and install it into Detail's
-    environment. The other lines add a few libraries SAM 3 needs, and, on Windows, `triton`,
-    a GPU library SAM 3 uses.
+    The commands go to the Detail folder, download SAM 3's source code from GitHub into a
+    `sam3` folder beside `detail`, and install it into Detail's environment. The other lines
+    add a few libraries SAM 3 needs, and, on Windows, `triton`, a GPU library SAM 3 uses.
+    On Windows the commands name the environment instead of switching it on: `uv` installs
+    into the `.venv` folder of the Detail folder, and the last line runs
+    `.venv\Scripts\detail.exe`. On Linux, the commands may start with `pip` instead of
+    `uv pip`: the block shows whichever installer your environment has, and either works.
 
     This step installs SAM 3's *software*. Its *weights*, the trained model itself, are a
-    separate download (step 4).
+    separate download (step 6).
 
-??? warning "If this doesn't work"
-    - **On Linux, the commands start with `pip` instead of `uv pip`:** your block shows
-      whichever installer your environment has, and either works.
-    - **A command fails with "Access is denied" on Windows:** close Detail, run the commands
-      again, then launch Detail and click **Check readiness**.
-    - **It still says not importable after the commands finished without errors:** close
-      Detail and launch it again.
+## 6. Download the models
 
-## 4. Download the models
+!!! warning "Wait for the approval emails first"
+    A model downloads only after Hugging Face has approved your request for it (step 3).
+    Wait until you have the approval email for each model before you start. Until then, its
+    download fails.
 
 Click **Model manager** in the row of buttons along the top. The **Hugging Face** table lists
 the models Detail can download.
@@ -182,7 +296,8 @@ the models Detail can download.
 Install SAM 3:
 
 1. Click the **sam3** row.
-2. Click **Check access**. It confirms your token and your approved request.
+2. Click **Check access**. It confirms your token and your approved request, and says
+   **Ready to use.**
 3. Click **Install**. A progress line under the table shows the file and how much has
    downloaded, about 3.4 GB in all.
 
@@ -191,33 +306,91 @@ Then install DINOv3, the model Detail uses to describe what the animal looks lik
 1. Click the **dinov3_vit** row whose size is **vit_large**.
 2. Click **Install**. It is about 1.2 GB.
 
-**Check:** both rows show **installed** in the **Status** column.
+!!! success "Done"
+    Both rows show **installed** in the **Status** column (on a Mac, only the **dinov3_vit**
+    row).
+    Go on to [step 7](#7-check-that-setup-is-done).
+
+??? failure "Not yet: “Check access” says no access, or the install fails with a 403 or “access” error"
+    Either the token lacks the gated-repos permission (item 3 of
+    [step 4](#4-get-a-token-and-give-it-to-detail)), or your access request for that model has not been
+    approved yet. Check your requests under
+    [Gated repositories](https://huggingface.co/settings/gated-repos) in your Hugging Face
+    settings.
+
+    **Still not working?**
+
+    - **The download stops partway:** click **Install** again. It continues from where it
+      stopped.
+    - **On Windows, the install stops with
+      `[WinError 1314] A required privilege is not held by the client`:**
+      click **Install** again. If it stops the same way, turn on Developer Mode: open
+      Settings, then **System** (on Windows 10, **Update & Security**), then **For
+      developers**, and switch **Developer Mode** on. Then click **Install** again.
+      Developer Mode needs administrator rights: if you do not have them, ask your IT
+      department to turn it on for your computer.
 
 ??? info "About this step"
     These downloads are the trained models themselves, which is why they are large. They are
     stored once per computer and shared by every experiment. DINOv3 comes in several sizes,
     each a separate download. `vit_large` is the one Detail uses unless you choose another.
 
-??? warning "If this doesn't work"
-    - **Check access says no access, or the install fails with 403:** see the last item under
-      [step 2's troubleshooting](#2-set-up-hugging-face-access).
-    - **The download stops partway:** click **Install** again. It continues from where it
-      stopped.
+## 7. Check that setup is done
 
-## Check: setup is done
+Click **Configuration** again.
 
-Click **Configuration** again. The first four rows show ✓, and the last line says **Setup
-complete**:
+!!! success "Done"
+    The first four rows show ✓ (on a Mac, **Hugging Face access** and **Install a runnable
+    detection model**), and the last line says **Setup complete**:
 
-![The checklist with GPU / CUDA, Hugging Face access, SAM 3 backend package and SAM 3 weights all checked, and Setup complete. You're ready to run.](../assets/user-guides/configure/checklist-done.png)
+    ![The checklist with GPU / CUDA, Hugging Face access, SAM 3 backend package and SAM 3 weights all checked, and Setup complete. You're ready to run.](../assets/user-guides/configure/checklist-done.png)
 
-The same checks run in a terminal, which is useful when asking for help. Open a new
-terminal window, run the first two commands under **Launch it again later** on your
-install page (they go to the Detail folder and switch on its environment), then:
+    Go on to [Using Detail](../how-to/index.md).
 
-```
-detail doctor
-```
+??? info "Run the same checks in a terminal"
+    The same checks run in a terminal, which is useful when asking for help.
+
+    === "Windows"
+
+        Open **PowerShell** and run:
+
+        ```
+        cd $HOME\detail; .venv\Scripts\detail.exe doctor
+        ```
+
+    === "macOS"
+
+        Open **Terminal** and run these three commands:
+
+        ```
+        cd ~/detail
+        ```
+
+        ```
+        source .venv/bin/activate
+        ```
+
+        ```
+        detail doctor
+        ```
+
+        On a Mac, the CUDA and SAM 3 lines never pass: SAM 3 needs an NVIDIA GPU.
+
+    === "Linux"
+
+        Open a terminal and run these three commands:
+
+        ```
+        cd ~/detail
+        ```
+
+        ```
+        source .venv/bin/activate
+        ```
+
+        ```
+        detail doctor
+        ```
 
 ### The rest of the checklist
 
@@ -226,13 +399,10 @@ The other rows are set up later, once you have an experiment:
 | Row | Where |
 |-----|-------|
 | See it segment a clip | Optional: **Quick tools** tries SAM 3 on one video, without an experiment. Without an NVIDIA GPU it runs a detection model you have installed instead. Ticked once a run finishes. |
-| Recommended: distill a fast model | [Detect and track](single-animal/detect-and-track.md). Ticked once you have a distilled model. |
-| New here? | **Set up your first experiment ↗** opens Detail's documentation. These guides are part of it. |
+| Recommended: distill a fast model | [Detect and track](../how-to/detect-and-track.md). Ticked once you have a distilled model. |
+| New here? | **Set up your first experiment ↗** opens Detail's documentation. |
 
 Under the checklist, **Preview cache** shows where Detail keeps the small copies of your videos
 that its clip previews play from, and how much space they take. **Clear** deletes them. That
 loses nothing: they are made again when they are next needed.
 
-## Next
-
-[1. Create an experiment and add recordings](single-animal/create-an-experiment.md).

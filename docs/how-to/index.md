@@ -1,89 +1,141 @@
 # Using Detail
 
-**New to Detail?** Follow [Your first experiment](../user-guides/before-you-start.md):
-eight short chapters that do every task in order, on an example experiment.
+**New to Detail?** Get acquainted by creating
+[your first experiment →](build-an-experiment.md)
+{ .lead }
 
-**Know what you want to do?** Pick its stage. Each task has one page: when to use it, where it
-is in Detail, then the steps.
+**Looking for something specific?** Select the stage and step below for complete
+documentation.
+{ .lead }
 
-<div class="grid cards" markdown>
+<div class="grid cards stages numbered" markdown>
 
--   **Set up Detail**
+-   **<span class="n">1</span>[Create an experiment](build-an-experiment.md)**
 
-    ---
-
-    *Planned.* Until then: [Configure Detail](../user-guides/configure.md).
-
--   **Build an experiment**
-
-    ---
-
-    *Planned.* Until then: [1. Create an experiment](../user-guides/single-animal/create-an-experiment.md).
-
--   **[Set up a recording](set-up-a-recording/index.md)**
+    <span class="where where-app">Recordings</span>
+    <span class="note">Bring your videos in and describe each recording.</span>
 
     ---
 
-    [Draw the field of view](set-up-a-recording/field-of-view.md) ·
-    [Calibrate distance](set-up-a-recording/calibrate-distance.md) ·
-    [Mark regions and points](set-up-a-recording/regions-and-points.md) ·
-    [Copy a setup to other recordings](set-up-a-recording/copy-setup.md) ·
-    [Add a stream](set-up-a-recording/add-a-stream.md)
+    [New experiment](build-an-experiment.md#new-experiment) ·
+    [Add videos as recordings](build-an-experiment.md#add-videos-as-recordings) ·
+    [Fill in Recording information](build-an-experiment.md#fill-in-recording-information) ·
+    [Add a recording in several files](build-an-experiment.md#add-a-recording-in-several-files) ·
+    [Add many recordings from a manifest](build-an-experiment.md#add-many-recordings-from-a-manifest)
 
--   **Detect and track**
+-   **<span class="n">2</span>[Configure a recording](set-up-a-recording.md)**
 
-    ---
-
-    *Planned.* Until then: [3. Detect and track](../user-guides/single-animal/detect-and-track.md).
-
--   **Keypoints**
+    <span class="where where-app">Recordings › a recording</span>
+    <span class="note">Draw where the animal can be, and how big things are.</span>
 
     ---
 
-    *Planned.* Until then: [4. Keypoints](../user-guides/single-animal/keypoints.md).
+    [Draw the field of view](set-up-a-recording.md#draw-the-field-of-view) ·
+    [Calibrate distance](set-up-a-recording.md#calibrate-distance) ·
+    [Mark regions and points](set-up-a-recording.md#mark-regions-and-points) ·
+    [Copy a setup to other recordings](set-up-a-recording.md#copy-a-setup-to-other-recordings) ·
+    [Add a stream](set-up-a-recording.md#add-a-stream)
 
--   **Analyze behavior**
+-   **<span class="n">3</span>[Detect and track](detect-and-track.md)**
+
+    <span class="where where-app">Models</span> <span class="where where-app">Processing pipeline</span> <span class="where where-gpu">GPU</span>
+    <span class="note">Find the animal in every frame, and follow it.</span>
 
     ---
 
-    *Planned.* Until then: chapters [5. Embedding](../user-guides/single-animal/embedding.md)
-    to [8. Clustering](../user-guides/single-animal/clustering.md).
+    [Test a detection prompt](detect-and-track.md#test-a-detection-prompt) ·
+    [Distill a fast detector](detect-and-track.md#distill-a-fast-detector) ·
+    [Train again with a smaller batch](detect-and-track.md#train-again-with-a-smaller-batch) ·
+    [Use a detector in other experiments](detect-and-track.md#use-a-detector-in-other-experiments) ·
+    [Detect the animal on every frame](detect-and-track.md#detect-the-animal-on-every-frame) ·
+    [Track the animal](detect-and-track.md#track-the-animal) ·
+    [Save the tracks as files](detect-and-track.md#save-the-tracks-as-files)
+
+-   **<span class="n">4</span>[Orient with keypoints](keypoints.md)**
+
+    <span class="where where-app">Models</span> <span class="where where-app">Processing pipeline</span> <span class="where where-gpu">GPU</span>
+    <span class="note">Place body points on the animal: nose, paws, tail base.</span>
+
+    ---
+
+    [Make your own skeleton](keypoints.md#make-your-own-skeleton) ·
+    [Mark an example set](keypoints.md#mark-an-example-set) ·
+    [Set the score cutoff](keypoints.md#set-the-score-cutoff) ·
+    [Distill a keypoint model](keypoints.md#distill-a-keypoint-model) ·
+    [Place keypoints on every frame](keypoints.md#place-keypoints-on-every-frame) ·
+    [Track the keypoints](keypoints.md#track-the-keypoints) ·
+    [Take keypoints to DeepLabCut, SLEAP or NWB](keypoints.md#take-keypoints-to-deeplabcut-sleap-or-nwb) ·
+    [Work with a side-view or isometric recording](keypoints.md#work-with-a-side-view-or-isometric-recording)
+
+-   **<span class="n">5</span>[Generate pose embeddings](embedding.md)**
+
+    <span class="where where-app">Processing pipeline</span> <span class="where where-gpu">GPU</span>
+    <span class="note">Describe what the animal looks like in each frame, for the analyses.</span>
+
+    ---
+
+    [Run an embedding](embedding.md#run-an-embedding) ·
+    [Define a heading](embedding.md#define-a-heading)
+
+-   **<span class="n">6</span>[Export location data](location-export.md)**
+
+    <span class="where where-app">Analysis</span>
+    <span class="note">Where the animal is on every frame, against your regions and points, as spreadsheets.</span>
+
+    ---
+
+    [Export locations](location-export.md#export-locations) ·
+    [Open the location files](location-export.md#open-the-location-files) ·
+    [Plot paths, speed and body shape](location-export.md#plot-paths-speed-and-body-shape)
+
+-   **<span class="n">7</span>[Scan for behaviors](behavior-scan.md)**
+
+    <span class="where where-app">Analysis</span>
+    <span class="note">Find a behavior you can name, from a few examples.</span>
+
+    ---
+
+    [Run a behavior scan](behavior-scan.md#run-a-behavior-scan) ·
+    [Mark example clips](behavior-scan.md#mark-example-clips) ·
+    [Add non-examples](behavior-scan.md#add-non-examples) ·
+    [Choose the cutoff](behavior-scan.md#choose-the-cutoff) ·
+    [Browse a scan's matches](behavior-scan.md#browse-a-scans-matches) ·
+    [Audit a scan's matches](behavior-scan.md#audit-a-scans-matches)
+
+-   **<span class="n">8</span>[Cluster behaviors](clustering.md)**
+
+    <span class="where where-app">Analysis</span>
+    <span class="note">Let Detail group frames into behaviors you have not named yet.</span>
+
+    ---
+
+    [Run a behavior clustering](clustering.md#run-a-behavior-clustering) ·
+    [Look through the cluster tree](clustering.md#look-through-the-cluster-tree) ·
+    [Narrow clusters with filters](clustering.md#narrow-clusters-with-filters) ·
+    [Watch a cluster's clips](clustering.md#watch-a-clusters-clips) ·
+    [Save a cluster's clips](clustering.md#save-a-clusters-clips) ·
+    [Label clusters](clustering.md#label-clusters) ·
+    [Audit a label](clustering.md#audit-a-label) ·
+    [Browse labeled bouts](clustering.md#browse-labeled-bouts)
+
+-   **<span class="n">9</span>[Compare groups](compare-groups.md)**
+
+    <span class="where where-app">Analysis</span>
+    <span class="where where-app">Comparisons</span>
+    <span class="note">Read a scan's or clustering's measures, and compare them between groups of recordings.</span>
+
+    ---
+
+    [Read the measures](compare-groups.md#read-the-measures) ·
+    [Run a comparison](compare-groups.md#run-a-comparison) ·
+    [Read a comparison](compare-groups.md#read-a-comparison) ·
+    [Screen clusters for differences](compare-groups.md#screen-clusters-for-differences) ·
+    [Export a comparison](compare-groups.md#export-a-comparison) ·
+    [Finish a scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)
 
 </div>
 
-## Find a task
-
-Every task, with or without its own page yet. Tasks without one are still steps in a chapter.
-
-| To | Go to |
-|----|-------|
-| Install Detail, or update it | [Install on Windows](../user-guides/install-windows.md), [Install on Linux](../user-guides/install-linux.md) |
-| Launch Detail again later | [Windows](../user-guides/install-windows.md#launch-it-again-later), [Linux](../user-guides/install-linux.md#launch-it-again-later) |
-| Get PyTorch to use the GPU | [Configure, step 1](../user-guides/configure.md#1-get-pytorch-to-use-the-gpu) |
-| Set up a Hugging Face token | [Configure, step 2](../user-guides/configure.md#2-set-up-hugging-face-access) |
-| Install SAM 3 and download the models | [Configure, steps 3 and 4](../user-guides/configure.md#3-install-the-sam-3-backend) |
-| Create an experiment | [Chapter 1, step 1](../user-guides/single-animal/create-an-experiment.md#1-create-the-experiment) |
-| Add videos as recordings | [Chapter 1, step 2](../user-guides/single-animal/create-an-experiment.md#2-add-the-recordings) |
-| Describe each recording: box, animal, dose, date | [Chapter 1, step 3](../user-guides/single-animal/create-an-experiment.md#3-fill-in-recording-information) |
-| Add a recording that is in several video files | [Chapter 1, step 4](../user-guides/single-animal/create-an-experiment.md#4-optional-a-recording-in-several-files) |
-| Add many recordings at once, from a manifest file | [Chapter 1, step 5](../user-guides/single-animal/create-an-experiment.md#5-optional-many-recordings-at-once) |
-| Draw the field of view | [Draw the field of view](set-up-a-recording/field-of-view.md) |
-| Calibrate distance, for results in millimetres | [Calibrate distance](set-up-a-recording/calibrate-distance.md) |
-| Mark regions and points, such as a lever or a corner | [Mark regions and points](set-up-a-recording/regions-and-points.md) |
-| Copy a setup to other recordings | [Copy a setup to other recordings](set-up-a-recording/copy-setup.md) |
-| Add a stream: box events, a sensor log, hand-scored behavior | [Add a stream](set-up-a-recording/add-a-stream.md) |
-| Line a stream up with the video | [Add a stream](set-up-a-recording/add-a-stream.md#line-the-stream-up-with-the-video) |
-| Test a detection prompt | [Chapter 3, step 1](../user-guides/single-animal/detect-and-track.md#1-test-the-prompt) |
-| Train a fast detector | [Chapter 3, step 2](../user-guides/single-animal/detect-and-track.md#2-distill-a-fast-detector) |
-| Detect and track the animal | [Chapter 3, steps 3 and 4](../user-guides/single-animal/detect-and-track.md#3-detect-every-frame) |
-| Save the tracks as files | [Chapter 3, step 4](../user-guides/single-animal/detect-and-track.md#optional-save-the-tracks) |
-| Make your own skeleton | [Chapter 4, step 2](../user-guides/single-animal/keypoints.md#make-your-own-skeleton) |
-| Place and track keypoints | [Chapter 4, steps 4 and 5](../user-guides/single-animal/keypoints.md#4-place-keypoints-on-every-frame) |
-| Take keypoints to DeepLabCut, SLEAP or NWB | [Chapter 4, step 5](../user-guides/single-animal/keypoints.md#optional-take-the-keypoints-to-deeplabcut-sleap-or-nwb) |
-| Work with a side-view recording | [Chapter 4](../user-guides/single-animal/keypoints.md#side-view-and-isometric-recordings) |
-| Run an embedding | [Chapter 5](../user-guides/single-animal/embedding.md) |
-| Export where the animal is, as spreadsheets | [Chapter 6](../user-guides/single-animal/location-export.md) |
-| Plot an animal's path, speed or body shape | [Chapter 6](../user-guides/single-animal/location-export.md#4-look-at-the-plots) |
-| Find a behavior from a few examples | [Chapter 7](../user-guides/single-animal/behavior-scan.md) |
-| Group behavior into clusters and label them | [Chapter 8](../user-guides/single-animal/clustering.md) |
-| Save a cluster's clips | [Chapter 8, step 4](../user-guides/single-animal/clustering.md#save-the-clips) |
+1 to 5 build on each other. 6 needs only 1 to 3. 7 and 8 both start from 5: do either or both. 9 starts from 6, 7 or 8. Steps tagged
+<span class="where where-gpu">GPU</span> run for a while, from minutes for a short video to hours
+for a large experiment; you can keep using Detail while they run.
+{ .order-note }

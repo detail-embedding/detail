@@ -31,8 +31,10 @@ empty column at the end with no header.
 ## Contents
 
 - [Setup: credentials & models](#setup-credentials--models)
+- [Models, backends, and access](#models-backends-and-access)
 - [End-to-end walkthrough](#end-to-end-walkthrough)
 - [Command reference](#command-reference)
+- [What an experiment looks like on disk](#what-an-experiment-looks-like-on-disk)
 - [Getting your data out](#getting-your-data-out)
 - [Tracking: choosing a tracker](#tracking)
 - [Compute & multi-GPU](#compute--multi-gpu)
@@ -45,7 +47,7 @@ empty column at the end with no header.
 The model-free stage (tracking) and any trained/imported detection
 model need no setup; skip to the walkthrough. The **gated** models (SAM 3
 detection, DINOv3 embedding) need a Hugging Face token plus access granted to each
-repo (see the [Hugging Face access](getting-started.md#hugging-face-access)).
+repo (see the [Hugging Face access](user-guides/configure.md#2-make-a-hugging-face-account)).
 
 ```bash
 detail hf-token hf_xxx                 # store the token (machine-local)
@@ -103,10 +105,31 @@ mv ~/.cache/huggingface/hub/models--facebook--dinov3-* ~/.cache/detail/models/
 detail model list                      # confirm: installed
 ```
 
+## Models, backends, and access
+
+| Model | id | Role | Access | Compute |
+|-------|----|------|--------|---------|
+| SAM 3 | `sam3` | detection | **gated** (HF token + access; source install) | CUDA (official) |
+| Trained / imported YOLO | `model_NNN` / imported id | detection (closed-set) | **local** (no account) | CPU / MPS / CUDA |
+| DINOv3 ConvNeXt | `dinov3_convnext_base` (variants `convnext_tiny` / `_small` / `_base` / `_large`) | embedding | **gated** (HF token + access) | CPU / MPS / CUDA |
+| DINOv3 ViT | `dinov3_vit` (variants `vit_small` / `vit_base` / `vit_large`); **the default embedding model**, at `vit_large` and 224 px | embedding | **gated** (HF token + access) | CPU / MPS / CUDA |
+| DINOv3 patch matching | `dinov3_match`, a keypoint method that reads the `dinov3_vit` weights' patch features (default `vit_large`); learns from an example set, no training | keypoint | **gated** (install `dinov3_vit`) | CPU / MPS / CUDA |
+| Keypoint student / imported YOLO-pose | `model_NNN` / imported id | keypoint (closed-set) | **local** (no account) | CPU / MPS / CUDA |
+
+- **Install a model before you run it.** Weights download once, into a global cache shared by every experiment (`~/.cache/detail/models`, or `DETAIL_MODEL_DIR`). `detail model install <id>`, or **Install** on the GUI's **Model manager**, is the only step that downloads. A **run never fetches weights**: it fails immediately if they are missing rather than stalling mid-pipeline on a silent multi-GB download. Once installed, runs need no network.
+- **Each model size is its own download.** A model with size variants installs one size at a time: `detail model install <id> --variant <size>`, or the matching row under **Hugging Face** on the GUI's **Model manager**. A run gates on the exact size it was configured with, so installing the default does not make another size runnable.
+- **`detail model list` is the pre-flight check:** every model and size, and whether it's installed, with no network calls.
+- **A trained or imported YOLO runs anywhere:** closed-set, no Hugging Face account, CPU/MPS/CUDA. It is the distillation target: label a sample with SAM 3, train a YOLO, then run the fast YOLO everywhere. **Distill** does both as one durable run (`detail distill run`, or **＋ Distill new model** on the Model manager) that survives closing the app and resumes a failed one. Labeling (CUDA-only SAM 3) and training take their own compute target.
+- **Promote a trained model to reuse it elsewhere.** It is usable in its own experiment at once; `detail train promote`, or the model page's **Promote to global**, joins it to the machine-global catalog as a *distilled* model carrying its provenance (source experiment, dataset, base model, metrics).
+- **Gated models** (SAM 3, DINOv3) need a Hugging Face token *and* access granted to each repo (see [Hugging Face access](user-guides/configure.md#2-make-a-hugging-face-account)). `detail model check <id>` explains what's missing. Access alone isn't enough: a granted model still reports `not_installed` until you install it.
+- **DINOv3 read-out and input size** are per-run knobs. `--readout` picks how the backbone output becomes one vector (ConvNeXt: `pooler` (default) / `gap` / `gmp` / `gap_gmp`; ViT adds `cls_patch`). `--input-size` sets the model input resolution.
+
+The *why* behind each model is in [Core concepts](concepts.md).
+
 ## End-to-end walkthrough
 
 A complete single-recording run. Detection uses **SAM 3** (gated, GPU); set up
-[Hugging Face access](getting-started.md#hugging-face-access) and
+[Hugging Face access](user-guides/configure.md#2-make-a-hugging-face-account) and
 `detail model install sam3` first. Set a variable for the experiment path first:
 
 ```bash
@@ -527,19 +550,19 @@ placements unsmoothed, frame by frame. `patch` runs the patch method itself (`di
 the sampled frames, from an example set and the tracking runs whose boxes it is given, so no
 keypoint detect run is needed first. `detect` reads finished keypoint detect runs: their stored
 poses are given to the animals of a tracking run on the same detection run, the way `keypoints
-track` gives them, and become the labels, so nothing runs on the accelerator while labelling. Either way each
+track` gives them, and become the labels, so nothing runs on the accelerator while labeling. Either way each
 label is one YOLO-pose line per tracked animal (the tracking box, then each point with its
 visibility), frames are drawn spread over time where every animal is tracked, the example set's
 own clicks join them where the marked animal was alone on the frame, and audit frames, and every
 frame within `--exclude-audit-s` of one, are never used. The dataset also keeps what the teacher
 gave on each frame it used (`teacher.npz`: points, scores and the other candidates), so a
-different cut-off can be applied later without running the teacher again.
+different cutoff can be applied later without running the teacher again.
 
 **Test first.** `keypoints test` takes the same teacher options and runs the teacher on about a
 dozen frames drawn the way the distill would draw them, writing nothing. It prints how many
-placed points a cut-off keeps and, for the patch method, a **held-out check**: each example
+placed points a cutoff keeps and, for the patch method, a **held-out check**: each example
 frame is placed by the others and compared with your own clicks, as a median error in pixels and
-as a share of body size, above and below the cut-off, with counts (a median from fewer than 8
+as a share of body size, above and below the cutoff, with counts (a median from fewer than 8
 placements is not shown). Use it to choose `--score-cutoff`; `--seed` draws another sample.
 
 ```bash
@@ -555,7 +578,7 @@ detail distill status distill_001 --experiment my_experiment
   12), `--seed` (default 0) and `--cutoff` (default the method's own, if it has one). With
   `--teacher patch`, `--decode`, `--side-rule` and `--crop-px` set the method the way
   `keypoints detect` takes them, so a test before a detect run places points as the run will
-  (left out, the method decides, as on a run). Shows a progress bar through loading, labelling
+  (left out, the method decides, as on a run). Shows a progress bar through loading, labeling
   and the held-out check.
 - `keypoints distill --experiment <dir> --name <name> --n-frames N --teacher patch|detect`.
   For `patch`: `--example-set ex_NN`, and the recordings to label as `--recording <name>`
@@ -563,9 +586,9 @@ detail distill status distill_001 --experiment my_experiment
   RECORDING:track_NN` (a named run, for a recording with several); `--model` (default
   `dinov3_match`), `--model-variant`, `--label-backend` / `--label-device` (where it runs; a
   real number of frames wants CUDA), and `--decode` / `--side-rule` / `--crop-px` as
-  `keypoints test` takes them, so the distill labels with the settings you tested the cut-off
+  `keypoints test` takes them, so the distill labels with the settings you tested the cutoff
   on (left out, the method's own; what was used is recorded on the dataset). The patch method
-  has no default cut-off, so
+  has no default cutoff, so
   `--score-cutoff` is required. For `detect`: `--recording <name>` (repeatable; the recording's
   only complete keypoint detect run) or `--detect-run RECORDING:kd_NN` (a named run, for a
   recording with several), and optionally `--tracking-run RECORDING:track_NN` for the
@@ -630,7 +653,7 @@ the unit a dataset is built from. (The recording-scoped `detection run` /
 
 Every selected recording is checked before the run starts. A bar names each one as it goes
 (`Validating`, after `Resolving shared settings` for an embedding run that reads each recording
-for its background colour), then the run's own progress follows.
+for its background color), then the run's own progress follows.
 
 - `process detection --experiment <dir> --recording <id> [--recording <id> …]` plus the
   same detection options as `detection run` (`--model` for any source; `--class` /
@@ -675,7 +698,7 @@ for its background colour), then the run's own progress follows.
 - `process attach <run_NNN> --experiment <dir>`: stream a live run's progress (it keeps
   running with the CLI closed). Ctrl-C detaches; it does not cancel.
 - `process retry <run_NNN> --experiment <dir>`: re-run the run's **incomplete** recordings
-  into the same record. Every recording that isn't complete (failed, cancelled, or never
+  into the same record. Every recording that isn't complete (failed, canceled, or never
   launched) runs again under a fresh per-recording id; completed ones are left alone, and
   the run rolls up to `complete` once all of them are. A bar names each recording as it is
   re-checked; the command refuses if one no longer validates, naming each. A recording is re-run whole (there is no
@@ -711,7 +734,7 @@ for its background colour), then the run's own progress follows.
   the frames that made it into the dataset. Writes `dataset_NNN`.
 
   **A negative prompt.** `--negative-prompt TEXT` names something in the video that touches the
-  animal but is not it, such as a tether's cable. It is labelled as one more class, named after
+  animal but is not it, such as a tether's cable. It is labeled as one more class, named after
   the prompt, so a detector trained on the dataset learns it apart from your `--class` ones, and
   that detector never reports it: its detection runs hold only your classes. `dataset status`,
   `train status` and `model show` print it as `negative prompt`. The detector's mAP50 still
@@ -768,7 +791,7 @@ this experiment at once; `train promote` it for cross-experiment reuse.
   One bar shows the folded `labeling → training` progress with an ETA. Ctrl-C detaches (the run
   keeps going); `distill attach` to rejoin. Writes `distill_NNN` (+ its `dataset_NNN` / `model_NNN`).
 - `attach <distill_NNN>` / `resume <distill_NNN>` / `cancel <distill_NNN>`: rejoin a run, resume a
-  failed/cancelled one (reuses a complete dataset, resumes a cancelled or crashed training), or stop a running one.
+  failed/canceled one (reuses a complete dataset, resumes a canceled or crashed training), or stop a running one.
 - `list` / `status <distill_NNN>` / `delete <distill_NNN>`: inspect and remove distill runs.
   `delete` removes only the run record: its dataset and trained model stay (delete those with
   `dataset delete` / `train delete`). `status` prints the run's `kind` (`detection`, or
@@ -794,7 +817,7 @@ length and width are the major and minor axes of the ellipse with the same secon
 as MATLAB's `regionprops` defines them. A bar shows the rows measured, then the write.
 
 `--keypoints kt_NN` also writes `keypoints.csv`: where each skeleton point was, on the rows
-`tracks.csv` has, with its score and whether it was over the cut-off (`visible`). The keypoint
+`tracks.csv` has, with its score and whether it was over the cutoff (`visible`). The keypoint
 track run must have assigned its poses to `--tracking`'s run; one of another tracking run is
 refused, because its animals are not this export's. `analysis run` takes `--keypoints kt_NN` (the
 id in every recording) or `--keypoints-ref RECORDING:kt_NN` (those settings, each recording's
@@ -820,11 +843,11 @@ them):
 - `--kind trace|heatmap|speed|trace3d|body|body_hist`: the path, where the animal spent its
   time, speed over time, the path against time in 3-D, a body measure over time, or a
   histogram of it.
-- `--source body|mask|bbox|<keypoint>`: the position a path follows: the body's centre, the
+- `--source body|mask|bbox|<keypoint>`: the position a path follows: the body's center, the
   mask's, the box's, or a keypoint's. The body is the whole mask, so `body` and `mask` follow
   the same point; a keypoint's name (on a run exported with `--keypoints`) follows that point,
   a frame it was hidden on a gap.
-- `--point <keypoint>` (repeatable): several points on one `trace` / `trace3d`, a colour each.
+- `--point <keypoint>` (repeatable): several points on one `trace` / `trace3d`, a color each.
   The title names the point a plot follows (*Path of the nose*); the body goes unnamed.
 - `--body-measure length|width|area|elongation|mask_area`: what a body plot shows.
 - `--group-by <column>`: one panel (or one line) per value of a Recording Information
@@ -941,7 +964,7 @@ selection, written to `analysis/<an_NN>/`.
   has no cutoff, naming each one; set them in the same command (`--cutoff q01=0.8 --cutoff
   q02=0.7 --finalize`).
 
-  A search that did not reach every recording (you cancelled it, so it is `partial`, or one
+  A search that did not reach every recording (you canceled it, so it is `partial`, or one
   behavior's search failed on a recording) can still be calibrated, and its behavior output
   covers only the recordings that were searched: a recording a named behavior never looked at
   is left out, not counted as a zero. `--finalize` and `export-query` refuse such a run and name
@@ -1064,7 +1087,7 @@ selection, written to `analysis/<an_NN>/`.
   timestamps.
 
   The fit leaves the run **open**, not complete: a vocabulary is not a result until somebody has
-  looked at it and labelled things. Interpret it with `temporal-interpret`.
+  looked at it and labeled things. Interpret it with `temporal-interpret`.
 
 - `temporal-interpret --experiment <dir> --run <an_NN> [--tree] [--name-node <node>=<label> …]
   [--rename-label <old>=<new> …] [--merge-label <from>=<into> …]
@@ -1072,7 +1095,7 @@ selection, written to `analysis/<an_NN>/`.
   about. The fit found a whole tree of clusters, from one holding everything down to the finest
   groups, and **a label goes on any node of that tree**. Every operation is quick: it rewrites the
   run's state and rebuilds the behavior output from a fit already on disk; nothing re-fits or re-compares. Each
-  command ends with a `coverage:` line per recording: how much of the video was analysed, and how
+  command ends with a `coverage:` line per recording: how much of the video was analyzed, and how
   much of that is in a bout. A capped fit prints a `note:` line first, every time.
 
   `--tree` prints the nodes, coarsest level first: each with its parent, its time, its share of the
@@ -1125,7 +1148,7 @@ selection, written to `analysis/<an_NN>/`.
   size floor, and a run saved with one ignores it.
 
   `--finalize` marks the run complete, your statement that you are done; `--reopen` undoes it.
-  `--finalize` is refused while nothing is labelled, with one `Error:` line naming the command
+  `--finalize` is refused while nothing is labeled, with one `Error:` line naming the command
   that labels a node. `--name-node` and `--finalize` in one command label first, then finish.
 
 - `export-temporal-clustering --experiment <dir> --run <an_NN> --out <dir>`: write one
@@ -1144,7 +1167,7 @@ selection, written to `analysis/<an_NN>/`.
   [--context <s>] [--blind] [--max-width <px>]
   [--fps <n>]`: exports a node's clips from the terminal, for a node of a
   temporal-clustering run. It writes the same files a clip grid's **Export ▾** writes in the app. `--out` writes the montage itself: the node's
-  clips side by side, each cropped to its animal and labelled `#rank · recording · start`, all
+  clips side by side, each cropped to its animal and labeled `#rank · recording · start`, all
   starting together and each looping from its start the moment it ends. `--per-clip-gifs`
   writes one GIF per clip into a folder, named `rank_recording_m-ss.t.gif`, and refuses before
   writing anything when that folder already holds a GIF of one of those names; `--csv` writes the
@@ -1155,7 +1178,7 @@ selection, written to `analysis/<an_NN>/`.
   writes every clip it shows); `--raw` draws the
   footage with the animal outlined instead. `--sort random` shuffles the cluster's clips, the same
   way every time for the same node, so a montage of 25 is a fair look at a large cluster rather
-  than its centre alone. `--aligned` turns each clip so the animal's body points up, frame by
+  than its center alone. `--aligned` turns each clip so the animal's body points up, frame by
   frame, as **Aligned** does on every clip grid in the app; a side-view embedding (aligned by
   `mirror`) is flipped where it flipped instead, facing right, never turned. It needs the keypoint
   run the embedding read and a heading definition, and without them every frame is drawn as
@@ -1186,6 +1209,12 @@ selection, written to `analysis/<an_NN>/`.
   Reopening a run and relabelling it never changes a snapshot.
 
 - `list --experiment <dir>`: the experiment's analysis runs.
+- `rebuild <an_NN> --experiment <dir>`: rebuilds an open run's results from its stored output and
+  its current settings, without searching or clustering again. Use it when `status` says a run's
+  results are out of date, and on a behavior scan or clustering made on a recording of several
+  video files before Detail numbered frames across the whole recording: those stored frame
+  numbers restart at 0 in each file, so exports cut a bout in a later file as if it were in the
+  first. Rebuild once, then export again.
 - `status <an_NN> --experiment <dir>`: its module, status, recordings, **settings**, and
   artifacts. The settings block is what the run was launched with, ready to re-pass:
 
@@ -1288,7 +1317,7 @@ the recordings by a column of `metadata.csv`, and report how the groups differ.
   at one level has a finite one.
 
   **Movement and body shape.** `--source locations` with `--source-run` naming a
-  location-export run compares distance travelled, time moving, speed when moving, and the
+  location-export run compares distance traveled, time moving, speed when moving, and the
   body's length, width, length-to-width ratio and area (`--measure` takes their ids:
   `distance`, `time_moving`, `speed_moving`, `body_length`, `body_width`, `body_elongation`,
   `body_area`). The run must have measured the body, on calibrated recordings. A run exported
@@ -1468,6 +1497,21 @@ paths, from opening a terminal to verifying (the Windows Triton line only on Win
 Exits non-zero if any check failed. This is the headless twin of the GUI's
 **Configuration ▸ Check readiness** button and **SAM 3 backend** page.
 
+**PyTorch can't use the GPU, on a machine with no app window** (over SSH, say): the GUI's
+**GPU / CUDA** screen works out the reinstall command for you; without it, do it by hand. Run
+`nvidia-smi` and read `CUDA Version` in its header: the newest CUDA your driver supports.
+Install the newest PyTorch build at or below it. A build's tag is the version without the dot,
+but PyTorch publishes only some versions: CUDA 13.2 gives `cu132`, and CUDA 12.7 gives `cu126`
+because there is no `cu127` (the [PyTorch selector](https://pytorch.org/get-started/locally/)
+lists them). In the Detail folder, with its environment on, replace `cu126` with your tag:
+
+```
+uv pip install --reinstall-package torch --reinstall-package torchvision torch torchvision --index-url https://download.pytorch.org/whl/cu126
+```
+
+Then run `detail doctor` again. A running Detail keeps the PyTorch it started with, so restart
+it afterwards.
+
 Where the output is not UTF-8 (a redirected stream on Windows, a `LANG=C` terminal) a
 character the encoding cannot carry is spelled in ASCII instead: the `✓` prints as `+`,
 the `✗` as `x`, a `≥` as `>=`. This holds for every command, so a `detail` command never
@@ -1497,7 +1541,7 @@ one-command relink.
 - `video-root list`: list the registered roots.
 
 ### `cache`
-This computer's video previews: small copies of each video part (480×270 at most, 15 frames a second) that clip montages play from, plus each tracking run's masks shrunk to match. They are kept outside every experiment (`~/.cache/detail/previews/` unless `DETAIL_PREVIEW_DIR` or `preview_cache` in `storage.yaml` says otherwise), are never analysed by any stage and are never exported, so clearing them deletes no data. Expect tens of megabytes per hour of video, and roughly twice that on Windows and Linux, where the video library cannot write H.264.
+This computer's video previews: small copies of each video part (480×270 at most, 15 frames a second) that clip montages play from, plus each tracking run's masks shrunk to match. They are kept outside every experiment (`~/.cache/detail/previews/` unless `DETAIL_PREVIEW_DIR` or `preview_cache` in `storage.yaml` says otherwise), are never analyzed by any stage and are never exported, so clearing them deletes no data. Expect tens of megabytes per hour of video, and roughly twice that on Windows and Linux, where the video library cannot write H.264.
 
 - `cache previews build --experiment <dir> [--recording <name>]…`: build every preview the
   experiment's recordings are missing (default: all of them), with a progress bar. Safe to
@@ -1514,6 +1558,9 @@ does not; run `cache previews build` afterwards. The GUI builds them in the back
 Validate and store a Hugging Face token in
 `~/.config/detail/credentials.yaml`.
 
+Detail also reads a token from the `DETAIL_HF_TOKEN` environment variable, which wins over the
+stored one while it is set. The app cannot unset it: remove it from your shell to stop using it.
+
 ### `docs [TOPIC]`
 Open the documentation in your browser. The site is built into a per-user cache on
 first use and served over `file://`, so it works offline. `TOPIC` is an optional page
@@ -1522,7 +1569,7 @@ local server (`mkdocs serve`) instead.
 
 ### `tools quick-segment <video> [<video> …]`
 Run a segmentation model on raw clips; no experiment, no import
-([Tools guide](tools.md)). `--prompt <text>` is **repeatable and each repeat is a separate
+([Tools](tools.md)). `--prompt <text>` is **repeatable and each repeat is a separate
 prompt**, compared side by side (comma-separate to put several classes in one prompt:
 `--prompt "mouse,cricket"`). `--sample` (default) spreads `--frames` (default 50) evenly
 across each clip; `--consecutive` reads straight through from frame 0: one clip, one
@@ -1546,6 +1593,31 @@ either way, and the GUI result view puts a slider on it. Saves a run under
 
 - `tools list`: saved tool runs.
 - `tools delete <run_id>`: remove one.
+
+## What an experiment looks like on disk
+
+Plain files: YAML records plus per-stage outputs. Every run is immutable and lands in its own `<stage>/<id>/` folder; a later stage reads the previous stage's output by id.
+
+```text
+<experiment>/
+├── config.yaml
+├── recordings/
+│   └── recording_001/
+│       ├── recording.yaml               # parts + this recording's run index
+│       ├── video/                     # imported video parts
+│       ├── detections/det_01/         # per-frame masks (zarr)
+│       ├── tracking/track_01/         # tracks + assignments
+│       ├── keypoint_detect/kd_01/     # raw poses per frame
+│       ├── keypoint_track/kt_01/      # poses given to tracked animals
+│       ├── embeddings/emb_01/         # per-track feature vectors
+│       ├── arenas/  rois/  points/    # arena / ROI / POI definitions
+│       └── streams/                   # aligned event streams (e.g. MED-PC)
+├── runs/run_001/                      # experiment processing-run records (batch across recordings)
+├── analysis/an_01/                    # analysis outputs (locations, behavior scan, clustering)
+│   └── snapshots/snap_01/             # frozen copies, saved whenever a result left this run
+├── comparisons/cmp_01/                # saved group comparisons across recording metadata
+└── datasets/  models/                 # detection-model training surface
+```
 
 ## Getting your data out
 
@@ -1578,11 +1650,11 @@ somebody else's machine.
 | | `streams` | one CSV per stream: its own time `t_ns` with video time `video_t_ns` beside it (`video_end_t_ns` too for intervals; a behavior stream also carries `origin`), plus `streams.csv` naming each stream's clock and stored alignment offset |
 | | `timestamps` | `frame_idx,t_ns` for every frame of every video part |
 | | `video` | the video parts Detail imported a copy of |
-| | `clip` | one mp4 of the frame range `--frames START:END` names, plus `clip.csv` (see [Clips, in three flavours](#clips-in-three-flavours)) |
+| | `clip` | one mp4 of the frame range `--frames START:END` names, plus `clip.csv` (see [Clips, in three flavors](#clips-in-three-flavors)) |
 | `--run <run_NNN>`, a detection run | `masks` | one COCO instance-segmentation JSON per recording |
 | `--run <run_NNN>`, a tracking run | `tracks` | one CSV per recording: a row per frame per track |
 | `--run <run_NNN>`, an embedding run | `vectors` | `embeddings.npy` + `embeddings_index.csv` |
-| `--run <run_NNN>`, a keypoint detect or keypoint track run | `keypoints` | one CSV per recording: a row per frame per track per keypoint, with the score, whether it is visible at the cut-off, and what the track stage changed |
+| `--run <run_NNN>`, a keypoint detect or keypoint track run | `keypoints` | one CSV per recording: a row per frame per track per keypoint, with the score, whether it is visible at the cutoff, and what the track stage changed |
 | | `keypoints_dlc` | DeepLabCut CSV per video part (and the same table as H5 with the `keypoints_export` extra), plus `timestamps.csv` |
 | | `keypoints_sleap` | the SLEAP analysis HDF5 per video part, plus `timestamps.csv` (needs the `keypoints_export` extra) |
 | | `keypoints_nwb` | NWB with ndx-pose per video part (needs the `keypoints_export` extra) |
@@ -1645,10 +1717,10 @@ frame_idx,t_ns,observed,rearing,c02
 those rows, in every recording's file. A recording that was never analyzed for a subject gets no
 file.
 
-### Clips, in three flavours
+### Clips, in three flavors
 
 `--target clips` and `--target clip` take `--render` of `raw`, `overlay` and `mask`. Ask for
-several and they come out of **one** decode pass, so three flavours cost about what one does.
+several and they come out of **one** decode pass, so three flavors cost about what one does.
 
 `clips` writes one file per bout of an analysis run. `clip` writes **one** file, of the frame
 range you name with `--frames START:END`: the same export a clip player's **Export video…**
@@ -1696,13 +1768,13 @@ Things every format shares. A missing point is empty or NaN, never zero. `likeli
 `score` are the method's own point score, not a probability: comparable within one run, never
 across methods. DeepLabCut and SLEAP files carry no time, so `timestamps.csv` (`frame_idx` to
 `t_ns` per part) goes with them. Every export ships `params.csv` and `coverage.csv` (frames
-placed per track and part, and each point's count at the cut-off). Files are named by the
+placed per track and part, and each point's count at the cutoff). Files are named by the
 recording's name, not its id. When two names would make the same file name (`Mouse 1 (pre)`
 and `Mouse 1 [pre]`, or `Mouse` and `mouse`), each of those gets its recording id after the
 name, so every recording keeps its own files.
 
 `keypoints export` adds the options the generic `export run` does not have: `--cutoff` sets the
-display cut-off (default: the detect method's own), under which a point is written not visible
+display cutoff (default: the detect method's own), under which a point is written not visible
 with its coordinates kept; `--blank-below-cutoff` writes it as missing instead, for a tool that
 cannot read a visibility column; `--source detect` on a track run exports the detect run's own
 placements, unassigned, so the two can be compared; `--overlay` draws the tracking run's masks and boxes
@@ -1736,7 +1808,7 @@ Without it, **every** recording is exported, and for video that is the whole run
 
 ### How big and how long
 
-`export run` prints an estimate before it starts, from the same catalogue the app's dialog asks:
+`export run` prints an estimate before it starts, from the same catalog the app's dialog asks:
 
 ```bash
 detail export run --experiment ./study --run run_002 --target tracks \
@@ -1786,7 +1858,7 @@ your decision.
 gave it, blank if none), `label_path` (that name and every group it sits inside, outermost
 first), `recording_id`, `subject`, `start_frame`, `end_frame`, `t_ns`,
 `end_t_ns`, `dur_s`, `fps` (the rate the clip plays at; blank when it has none), and one
-`video_<render>` column per flavour. `start_frame` and `end_frame`
+`video_<render>` column per flavor. `start_frame` and `end_frame`
 count every frame of the recording from 0, across all its video parts, so a bout in the second
 video file carries frame numbers past the first file's last frame. The ethogram CSV's
 `start_frame,end_frame` count the same way, which is what lets `recording add-stream --importer
@@ -1813,7 +1885,7 @@ had no frame we could place.
 `<recording>_tracks.csv`: a row per frame per track: `frame_idx` (numbered across the whole
 recording, not per video part), `t_ns`, `object_id`, then the bounding box and the mask centroid
 in three unit families. `*_norm` is a fraction of the frame, `*_px` is pixels, and `*_mm` /
-`*_mm2` are millimetres, **blank unless the recording has a distance calibration**. The same file
+`*_mm2` are millimeters, **blank unless the recording has a distance calibration**. The same file
 an `analysis run location_export` writes, byte for byte; that analysis also gives you each track's
 position relative to your ROIs and POIs, which needs geometry this export does not.
 
@@ -1904,8 +1976,8 @@ Multi-subject `anchor_tracker` (`--num-subjects > 1`) is planned and currently
 rejected.
 
 **`iou_single_tracker`**: a **single known subject** like `anchor_tracker`, but it
-follows the subject frame-to-frame by IoU continuity, so a distractor's one-frame
-confidence spike can't steal it, and it rejects glass reflections by mask overlap.
+follows the subject frame-to-frame by IoU continuity, so a distractor's sudden one-frame
+jump in confidence can't steal it, and it rejects glass reflections by mask overlap.
 Usually the better single-subject choice. Takes `--conf-threshold` and `--arena`;
 set its other knobs with `--hyperparam KEY=VALUE`:
 
@@ -1957,9 +2029,9 @@ what the model or trainer supports. The GUI forms and the Python API default the
 - `detail recording status` (above) lists a recording's detection, tracking and embedding runs
   and their status: `complete`, `failed`, `cancelled`, or an active state.
   `process status <run_NNN>` covers the rest, keypoint runs included. No stage picks up where
-  it stopped: cancelling detection, tracking, embedding, keypoint detect or keypoint track
+  it stopped: canceling detection, tracking, embedding, keypoint detect or keypoint track
   records `cancelled`, and you run it again (`process retry` re-runs it whole). A keypoint
-  detect run cancelled by an older version may read `partial`; it does not resume either.
+  detect run canceled by an older version may read `partial`; it does not resume either.
 - A blocking command exits non-zero and points you at the details when a run
   doesn't complete. The `attach` commands are the exception: they watch a run and print
   its status, and Ctrl-C leaves the run going, so they exit 0 whatever the status says.
@@ -2048,7 +2120,10 @@ The dataset reuses the run's stored masks (no re-detection); the trained model
 lands in `models/model_001/run/weights/best.pt`. Training defaults to the best backend
 the machine has (**CUDA**, else **MPS**, else CPU); pass `--backend cpu` to force CPU. `train resume` continues
 from `run/weights/last.pt` instead of restarting from epoch 0, for a training that was
-cancelled or crashed. `train stop` *finishes* the training: the model is `complete`, keeps its
+canceled or crashed. It resumes only on the machine that started it: the checkpoint holds that
+machine's paths, so an experiment moved to another machine cannot resume a partly trained model.
+Finish training before `experiment export`, or export with `--include-datasets` and train again
+from the dataset on the new machine. `train stop` *finishes* the training: the model is `complete`, keeps its
 best weights, records the epoch it stopped at (`stopped_at_epoch`), and has nothing to resume.
 
 ### Moving experiments between machines
@@ -2512,7 +2587,7 @@ detail recording status --experiment $PROJ --recording m27_day3
 #     source: /Volumes/rig2/m27_day3.mp4
 ```
 
-So **never rename a video file to organise your data**, rename the recording. The
+So **never rename a video file to organize your data**, rename the recording. The
 file can move (`recording relink`) and a recording can span several files, without
 either changing what identifies it.
 
@@ -2560,7 +2635,7 @@ in the [GUI](gui.md), not the CLI. A few are gaps, and say so:
   `ClipViewSettings` saying what to draw; a whole cluster at once is `analysis cluster-montage`.
 - **Filtering a cluster view by metadata, recording, region or time in session**: shading the
   cluster tree by the share of each cluster that matches a metadata value or range, a set of
-  recordings, a region of the frame and a stretch of each recording, and greying the clips that do
+  recordings, a region of the frame and a stretch of each recording, and graying the clips that do
   not, is a way of exploring that answers as you click. The arithmetic is in the Python API, so a
   script gets the same numbers: `detail.api.cluster_filter.Selection` holds the conditions (values
   or a range per metadata column, recordings, cells of the frame, and `session=(lo, hi)` as
@@ -2604,7 +2679,7 @@ in the [GUI](gui.md), not the CLI. A few are gaps, and say so:
   a cutoff by *looking at the clips it returns*, scrubbing the matches at a candidate setting,
   watching them appear and disappear as you drag it, and reviewing every clip the cutoff keeps
   to put a precision figure on the one you picked, is an iterate-until-it-looks-right loop with
-  a video frame in it, so it is a GUI surface (see the guide). Taking a clip out and finishing a
+  a video frame in it, so it is a GUI surface (see [Behavior scan](how-to/behavior-scan.md)). Taking a clip out and finishing a
   recording's review start from watching the clips, so they are GUI-only too; the API is
   `QueryRun.take_out_clips`, `put_back_clips`, `taken_out` and `finish_review(behavior,
   recording)`. The number the review buys is not GUI-only: `analysis audit` prints it, and
@@ -2617,7 +2692,7 @@ in the [GUI](gui.md), not the CLI. A few are gaps, and say so:
   The API's finer label operations, `create_label`, `label_nodes` and `delete_label`, have no
   flags of their own: they are for scripts that build a vocabulary in steps, and
   `--name-node`, `--rename-label` and `--merge-label` already make every edit they can.
-  The **labelled-data browser** (BROWSE: filtering the labelled instances by label, recording
+  The **labeled-data browser** (BROWSE: filtering the labeled instances by label, recording
   and metadata, the clickable ethogram, and playing them) is a GUI surface too; the instances
   themselves are a script's through `run.artifact().instances` and the export commands.
   *Looking at* what each cluster is: every clip of it playing at once, most typical, least
@@ -2640,7 +2715,7 @@ in the [GUI](gui.md), not the CLI. A few are gaps, and say so:
 - **Quick-segment overlay playback**: `tools quick-segment` runs the segmentation, saves the run,
   and (`--export`) renders the overlay clip to an mp4; *watching* the overlay play back is the GUI's
   Tools result view. The CLI covers the ends: run and export.
-- **Cancelling a dataset, or a training run at once**: `process`, `analysis`, `distill` and
+- **Canceling a dataset, or a training run at once**: `process`, `analysis`, `distill` and
   `export` each take `cancel <id>`; `dataset` does not, and `train` has only `train stop`, which
   finishes the epoch in progress and keeps the best weights. Cancel either at once from the
   GUI's **Cancel** button or with `Experiment.cancel_dataset` / `cancel_model` in Python. This

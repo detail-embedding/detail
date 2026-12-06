@@ -94,6 +94,18 @@ plugins:
   # local offline build (detail/docs_access.py sets DETAIL_DOCS_OFFLINE=true).
   - offline:
       enabled: !ENV [DETAIL_DOCS_OFFLINE, false]
+  # A page that moved keeps its old address: the old .html forwards to the new page.
+  - redirects:
+      redirect_maps:
+        user-guides/single-animal/create-an-experiment.md: how-to/build-an-experiment.md
+        user-guides/single-animal/set-up-recordings.md: how-to/set-up-a-recording.md
+        user-guides/single-animal/detect-and-track.md: how-to/detect-and-track.md
+        user-guides/single-animal/keypoints.md: how-to/keypoints.md
+        user-guides/single-animal/embedding.md: how-to/embedding.md
+        user-guides/single-animal/location-export.md: how-to/location-export.md
+        user-guides/single-animal/behavior-scan.md: how-to/behavior-scan.md
+        user-guides/single-animal/clustering.md: how-to/clustering.md
+        known-issues.md: https://github.com/detail-embedding/detail/issues
   - gen-files:
       scripts:
         - scripts/gen_docs_modules.py
@@ -138,26 +150,19 @@ nav:
       - Windows: user-guides/install-windows.md
       - macOS: getting-started.md
       - Linux: user-guides/install-linux.md
+      - Configure Detail: user-guides/configure.md
+      - Launch and update: user-guides/launch-and-update.md
   - Using Detail:
       - how-to/index.md
-      - Your first experiment:
-          - Before you start: user-guides/before-you-start.md
-          - Configure Detail: user-guides/configure.md
-          - 1. Create an experiment: user-guides/single-animal/create-an-experiment.md
-          - 2. Set up each recording: user-guides/single-animal/set-up-recordings.md
-          - 3. Detect and track: user-guides/single-animal/detect-and-track.md
-          - 4. Keypoints: user-guides/single-animal/keypoints.md
-          - 5. Embedding: user-guides/single-animal/embedding.md
-          - 6. Location export: user-guides/single-animal/location-export.md
-          - 7. Behavior scan: user-guides/single-animal/behavior-scan.md
-          - 8. Clustering: user-guides/single-animal/clustering.md
-      - Set up a recording:
-          - how-to/set-up-a-recording/index.md
-          - Draw the field of view: how-to/set-up-a-recording/field-of-view.md
-          - Calibrate distance: how-to/set-up-a-recording/calibrate-distance.md
-          - Mark regions and points: how-to/set-up-a-recording/regions-and-points.md
-          - Copy a setup to other recordings: how-to/set-up-a-recording/copy-setup.md
-          - Add a stream: how-to/set-up-a-recording/add-a-stream.md
+      - Create an experiment: how-to/build-an-experiment.md
+      - Configure a recording: how-to/set-up-a-recording.md
+      - Detect and track: how-to/detect-and-track.md
+      - Orient with keypoints: how-to/keypoints.md
+      - Generate pose embeddings: how-to/embedding.md
+      - Export location data: how-to/location-export.md
+      - Scan for behaviors: how-to/behavior-scan.md
+      - Cluster behaviors: how-to/clustering.md
+      - Compare groups: how-to/compare-groups.md
   - Core concepts:
       - Overview: concepts.md
       - Input images: input-images.md
@@ -195,4 +200,3 @@ nav:
       - Python API: reference/api.md
       - Manifest: reference/manifest.md
       - GUI requirements: reference/gui-requirements.md
-      - Known issues: known-issues.md

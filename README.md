@@ -9,7 +9,7 @@
 [![Preprint](https://img.shields.io/badge/bioRxiv-preprint-b31b1b)](PREPRINT_URL)
 -->
 
-**[Install](https://detail-embedding.github.io/detail/user-guides/index.html#choose-your-install-page) · [Documentation](https://detail-embedding.github.io/detail/) · [User guides](https://detail-embedding.github.io/detail/user-guides/index.html)**
+**[Install](https://detail-embedding.github.io/detail/user-guides/index.html#choose-your-install-page) · [Documentation](https://detail-embedding.github.io/detail/) · [Using Detail](https://detail-embedding.github.io/detail/how-to/index.html)**
 
 > **Under active development.** Please report bugs and issues on the
 > [issues page](https://github.com/detail-embedding/detail/issues).
@@ -35,8 +35,8 @@ The pipeline turns a video into pose embeddings in four steps:
 4. **Embed** the aligned pose image (DINOv3).
 
 SAM 3 and patch matching can be distilled into small YOLO models that run faster than real time
-on a consumer GPU. Two analysis modules use the embeddings: **temporal clustering** finds
-behaviors without labels, and **behavior querying** finds a behavior from one or more examples.
+on a consumer GPU. Two analysis modules use the embeddings: **behavior clustering** finds
+behaviors without labels, and **behavior scan** finds a behavior from one or more examples.
 Results can be audited for precision, compared between groups, and exported.
 
 ![The Detail pipeline: masks, keypoints, tracking, embedding, then behavior clustering and behavior query](docs/assets/readme/pipeline.png)
@@ -57,12 +57,9 @@ current:
 
 - [Install on Windows](https://detail-embedding.github.io/detail/user-guides/install-windows.html): every step, with screenshots
 - [Install on Linux](https://detail-embedding.github.io/detail/user-guides/install-linux.html): every step, with screenshots
-- [Install on macOS or from source](https://detail-embedding.github.io/detail/getting-started.html): the short install for a Mac with Apple silicon, or for a developer at ease in a terminal
+- [Install on macOS](https://detail-embedding.github.io/detail/getting-started.html): the install for a Mac with Apple silicon
 
-Already installed? See *Launch it again later* on your install page:
-[Windows](https://detail-embedding.github.io/detail/user-guides/install-windows.html#launch-it-again-later) ·
-[Linux](https://detail-embedding.github.io/detail/user-guides/install-linux.html#launch-it-again-later) ·
-[macOS](https://detail-embedding.github.io/detail/getting-started.html#launch-it-again-later).
+Already installed? See [Launch and update](https://detail-embedding.github.io/detail/user-guides/launch-and-update.html).
 
 ## Learn
 
@@ -70,27 +67,29 @@ The [documentation site](https://detail-embedding.github.io/detail/) is the auth
 resource. The app also opens a copy that matches your install, offline: the Docs page, or
 `detail docs`.
 
-- [User guides](https://detail-embedding.github.io/detail/user-guides/index.html): step by step, from a new experiment to analyzed behavior (start here)
+- [Install](https://detail-embedding.github.io/detail/user-guides/index.html): install Detail on Windows, macOS or Linux (start here)
+- [Using Detail](https://detail-embedding.github.io/detail/how-to/index.html): every step, from a new experiment to analyzed behavior
 - [Concepts](https://detail-embedding.github.io/detail/concepts.html): how the tool and its data are organized
 - [GUI](https://detail-embedding.github.io/detail/gui.html) and [CLI](https://detail-embedding.github.io/detail/cli.html): what every screen and every command does
 - [Tools](https://detail-embedding.github.io/detail/tools.html): one-off runs like Quick segment, no experiment needed
 - [Python API](https://detail-embedding.github.io/detail/reference/api.html): the reference for scripts and agentic tools
-- [Known issues](https://detail-embedding.github.io/detail/known-issues.html): current limits and the workaround for each
 
 ## Citing Detail
 
-If you use Detail in your research, please cite our preprint (bioRxiv link coming soon):
+If you use Detail in your research, please cite our
+[preprint](https://doi.org/10.64898/2026.11.24.769032):
 
 > Lurbur M, Iyer V, Just R, Coffey KR, Golden SA. Detail: species-agnostic,
 > generalizable animal behavior analysis using foundation model embeddings. *bioRxiv*
-> (2026).
+> (2026). https://doi.org/10.64898/2026.11.24.769032
 
 ```bibtex
 @article{lurbur2026detail,
   title   = {Detail: species-agnostic, generalizable animal behavior analysis using foundation model embeddings},
   author  = {Lurbur, Moses and Iyer, Vikram and Just, Ren{\'e} and Coffey, Kevin R. and Golden, Sam A.},
   journal = {bioRxiv},
-  year    = {2026}
+  year    = {2026},
+  doi     = {10.64898/2026.11.24.769032}
 }
 ```
 

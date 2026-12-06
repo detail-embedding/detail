@@ -23,7 +23,7 @@ label on a coarse node covers everything under it, a label on a finer node insid
 specific, and the rest stays unlabelled.
 
 The fit is one job, and it leaves the run **open** rather than complete: a vocabulary is not a
-result until somebody has looked at it. Labelling the clusters that deserve a name, anywhere in
+result until somebody has looked at it. Labeling the clusters that deserve a name, anywhere in
 the tree the fit found, is quick and reversible, and is done in the GUI's interpretation workspace
 or from the CLI with `analysis temporal-interpret`.
 
