@@ -41,10 +41,9 @@ cannot diverge between two files. `CLAUDE.md`'s *Filing a bug report* section ke
 operative checklist and a pointer here. When the two disagree, **this doc wins** and
 `CLAUDE.md` is trimmed to match.
 
-**Relationship to `docs/known-issues.md`.** That page is user-facing: symptom → when it bites
-→ workaround, for problems we know about and have not fixed. A report that resolves into a
-durable limitation earns an entry there. The two are not substitutes — one is evidence, the
-other is advice.
+**Known limitations** are not a separate page: the site's Known issues page was removed. A
+report that resolves into a durable limitation is either fixed or documented where a user meets
+it (the stage page or the command's entry), and stays open on the issues page until then.
 
 ---
 
