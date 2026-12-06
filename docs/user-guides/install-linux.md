@@ -141,8 +141,9 @@ You download the models later, in [Configure Detail](configure.md).
 ## 2. Open a terminal
 
 Every command on this page runs in a terminal. On Ubuntu, press ++ctrl+alt+t++, or open
-**Terminal** from the applications menu. The prompt looks like `yourname@computer:~$`. Keep it
-open while you work through this page.
+**Terminal** from the applications menu. The prompt looks like `yourname@computer:~$`. On some
+terminals it ends in `%` instead of `$`, which means the same. Keep it open while you work
+through this page.
 
 ??? info "New to the terminal?"
     A terminal is a window where you type commands instead of clicking. The prompt, ending in
@@ -370,7 +371,7 @@ cd detail
 ```
 
 !!! success "Done"
-    The prompt now ends in `~/detail$`. Go on to
+    The prompt now ends in `~/detail$` (or `~/detail %`). Go on to
     [step 8](#8-create-the-environment-and-install-detail).
 
 ??? failure "Not yet: it says “destination path 'detail' already exists”"
@@ -391,8 +392,8 @@ cd detail
         git pull
         ```
 
-        Then go on to [step 8](#8-create-the-environment-and-install-detail). There, uv asks whether to replace the
-        environment that is already in the folder: type `y` and press ++enter++.
+        Then go on to [step 8](#8-create-the-environment-and-install-detail). There, if uv asks whether to replace
+        the environment that is already in the folder, type `y` and press ++enter++.
 
     - **It prints anything else, or an error:** the folder holds something other than
       Detail. Rename it, then run the `git clone` command again:
@@ -408,7 +409,7 @@ cd detail
 ## 8. Create the environment and install Detail
 
 In the same terminal window, still inside the `detail` folder (the prompt ends in
-`~/detail$`), create the environment, using the Python 3.12 from step 6:
+`~/detail$` or `~/detail %`), create the environment, using the Python 3.12 from step 6:
 
 ```
 uv venv --seed --python 3.12
