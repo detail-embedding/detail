@@ -17,6 +17,15 @@ own handler. The ticks were carried across the rebuild by value, so choosing a s
 that holds the same values arrived with the first column's ticks and contrast order. **The
 rule:** a list is rebuilt only when what it offers changes (``gui/comparison.py::_offered``), and
 a newly chosen column starts unticked. The guard compares the row objects across a tick.
+
+**A second class, the same carry: a kept tick that names a row no longer offered.** The
+averaging list kept its ticks by name so a refresh would not undo a choice, and fell back to the
+inferred animal only when nothing was kept. Moving the pre-ticked column to *Compare across*
+removed its row but not its name, so the kept set was non-empty, ticked nothing, and blocked the
+new guess: **Run** stayed greyed asking for a column the form could have offered. **The rule:** a
+kept tick counts only while its row is offered
+(``test_the_new_guess_is_pre_selected_when_the_old_one_leaves_the_list``). The group and level
+lists keep ticks the same way but have no default for a stale name to block.
 """
 
 import shutil
@@ -214,6 +223,33 @@ def test_the_inferred_animal_is_pre_selected_and_named(qapp, tmp_path):
     assert dialog._subject_column == "animal"
     assert dialog._per_column.isChecked()
     assert dialog.config()["aggregate_to"] == ["animal"]
+
+
+def test_the_new_guess_is_pre_selected_when_the_old_one_leaves_the_list(qapp, tmp_path):
+    """**The class: a pre-tick carried by value past a refresh that removed its row.** The
+    averaging list kept "what was ticked" across a refresh so a user's choice survives, but it
+    kept the *names*: when the ticked column left the list (the user moved it to *Compare
+    across*), the kept set named nothing still offered, was still non-empty, and so stopped the
+    new guess from being pre-ticked. **Run** then stayed greyed with "Pick the columns to
+    average within", although the form had a guess to offer. The rule: a kept tick counts only
+    if its row is still offered."""
+    plan = {
+        "r1": ({"animal": "A", "box": "k1", "drug": "veh"}, 2),
+        "r2": ({"animal": "A", "box": "k1", "drug": "drug_a"}, 4),
+        "r3": ({"animal": "B", "box": "k2", "drug": "veh"}, 6),
+        "r4": ({"animal": "B", "box": "k2", "drug": "drug_a"}, 8),
+    }
+    exp = _cohort(tmp_path, plan)
+    dialog = ComparisonLaunchDialog(exp)
+    _check(dialog._group_by, "drug")
+    assert dialog.aggregate_to() == ["animal"]
+
+    _check(dialog._group_by, "animal")
+
+    guess = dialog._subject_column
+    assert guess not in (None, "animal"), guess
+    assert dialog.aggregate_to() == [guess]
+    assert "Pick the columns to average within" not in (dialog.validation_error() or "")
 
 
 def test_counting_every_recording_stays_reachable(qapp, tmp_path):

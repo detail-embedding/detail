@@ -9,6 +9,16 @@ The shapes below are the ones that actually occur. `CROSSOVER` is a synthetic st
 single-animal crossover study (one animal, two treatments); `BETWEEN` is the `UNBALANCED` fixture
 that `tests/api/test_comparison.py` uses; `PAIRED_UNIQUE` is the trap where nothing repeats and
 the question must not be asked.
+
+**The class: a structural signal that is vacuous on the inputs it is asked about.** A one-value
+column was admitted as the animal if it "determined" another column, the evidence that tells a
+single animal (`animal` with its constant `sex`) from a track slot (`subject`, which explains
+nothing). But a one-value column can only determine another one-value column, and any two do: a
+cohort filmed in one session, whose `date` and `session` are constant, had `session` named as its
+animal, so the form asked what one observation is although every mouse had one recording, and
+the CLI refused to compare without ``--aggregate-to``. **The rule:** a constant column is the
+animal only when it determines another *and* is named like an animal; structure alone cannot
+separate the two shapes. ``ONE_SESSION`` is the guard.
 """
 
 from detail.analysis import cohort
@@ -180,6 +190,64 @@ def test_a_one_animal_cohort_is_still_found_because_it_explains_its_covariates()
     )
 
     assert picked is not None
+
+
+# Three mice, one recording each, all filmed in one session on one day — the shape of the
+# docs' example experiment. `date` and `session` hold one value each, so each "determines" the
+# other, exactly as a one-animal cohort's `animal` determines its `sex`. Synthetic values.
+ONE_SESSION = {
+    "box1": {
+        "box": "1",
+        "drug": "on",
+        "animal": "17",
+        "date": "2000-01-01",
+        "session": "16",
+    },
+    "box2": {
+        "box": "2",
+        "drug": "off",
+        "animal": "18",
+        "date": "2000-01-01",
+        "session": "16",
+    },
+    "box3": {
+        "box": "3",
+        "drug": "on",
+        "animal": "19",
+        "date": "2000-01-01",
+        "session": "16",
+    },
+}
+
+
+def test_two_constant_bookkeeping_columns_are_not_a_subject():
+    """A one-value column can only ever determine another one-value column, and any two such
+    columns determine each other. So determination cannot separate a single animal's `animal`
+    and `sex` from a single day's `date` and `session`: both pairs are constant and explain each
+    other. Picking `session` here made the form ask what one observation is in a cohort where
+    every mouse has one recording, and the CLI refuse to run without ``--aggregate-to``.
+    """
+    recordings, columns = _all(ONE_SESSION)
+
+    picked = infer_subject_column(
+        ONE_SESSION, recordings, group_by=["drug"], columns=columns
+    )
+
+    assert picked is None
+
+
+def test_constant_columns_alone_are_not_a_subject_either():
+    """The same trap with no animal column at all: two constant columns, nothing named."""
+    flat = {
+        r: {k: v for k, v in row.items() if k != "animal"}
+        for r, row in ONE_SESSION.items()
+    }
+    recordings, columns = _all(flat)
+
+    assert (
+        infer_subject_column(flat, recordings, group_by=["drug"], columns=columns)
+        is None
+    )
 
 
 # --------------------------------------------------------------------------- #

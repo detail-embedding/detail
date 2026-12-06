@@ -263,10 +263,16 @@ def infer_subject_column(
         # A *constant* column is structurally indistinguishable from a single-animal
         # crossover — `subject`, which is the track index `0` in every experiment that
         # exists, repeats and crosses every group exactly the way one animal measured under
-        # two treatments does. What separates them is that a real identity **explains
-        # something else**: an animal has a sex and an id, while a track slot explains
-        # nothing. So a one-value column earns its place only by determining another.
-        if summary.n_values < 2 and determines == 0:
+        # two treatments does. A real identity **explains something else** (an animal has a
+        # sex and an id, a track slot explains nothing), so a one-value column must determine
+        # another. That alone is not enough: a one-value column can only determine another
+        # one-value column, and any two do, so a single day's `date` and `session` explain
+        # each other exactly as one animal's `animal` and `sex` do. Structure cannot tell them
+        # apart, so for a constant column the name has to: it is a subject only when it is
+        # named like one.
+        if summary.n_values < 2 and (
+            determines == 0 or column.lower() not in _SUBJECT_NAME_HINTS
+        ):
             continue
         scored.append(
             (
