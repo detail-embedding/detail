@@ -296,20 +296,18 @@ minute of every video, or only in one corner of one box, is worth a second look.
 
 ### The Calibrate view
 
-![The Calibrate view for rearing: the Behavior list and the line saying the cutoff is saved; the curve of instances kept at each cutoff, with the cutoff marked; the cutoff slider and number, and the instances kept per recording; then every match playing in a grid, most confident first, with a dashed line at the cutoff labeled with how many are kept and dropped. Numbered markers sit on every control.](../assets/user-guides/single-animal/behavior-scan/calibrate.png)
-
-| # | Control | What it does |
-|---|---|---|
-| 1 | **Behavior** | Which behavior's cutoff to choose. Each behavior has its own. |
-| 2 | **Keep clips from … up** | Saves the cutoff on screen. Grayed out while the shown cutoff is the saved one. |
-| 3 | **Cutoff slider** | Moves the cutoff. The curve's line, the grid's dashed line and the counts follow. |
-| 4 | **Cutoff** | The cutoff, to type in. Beside it, how many matches it keeps. |
-| 5 | **Show ▾** | What the clips show. |
-| 6 | **Size** | How big the clips are. |
-| 7 | **Export ▾** | Saves the clips: as one video, as a GIF, as one file per clip, or as a list. |
-| 8 | **Scrollbar** | Scrolls the grid. Scrolled past the dashed line, a bar over the grid says the clips in view are dropped, with **↑ Back to the cutoff**. |
-| 9 | **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). It can be reopened. Grayed out until every behavior has a cutoff. |
-| 10 | **Reopen** | Opens a finished run again, to change a cutoff. Grayed out while the run is open. |
+| Control | What it does |
+|---|---|
+| **Behavior** | Which behavior's cutoff to choose. Each behavior has its own. |
+| **Keep clips from … up** | Saves the cutoff on screen. Grayed out while the shown cutoff is the saved one. |
+| **Cutoff slider** | Moves the cutoff. The curve's line, the grid's dashed line and the counts follow. |
+| **Cutoff** | The cutoff, to type in. Beside it, how many matches it keeps. |
+| **Show ▾** | What the clips show. |
+| **Size** | How big the clips are. |
+| **Export ▾** | Saves the clips: as one video, as a GIF, as one file per clip, or as a list. |
+| **Scrollbar** | Scrolls the grid. Scrolled past the dashed line, a bar over the grid says the clips in view are dropped, with **↑ Back to the cutoff**. |
+| **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). It can be reopened. Grayed out until every behavior has a cutoff. |
+| **Reopen** | Opens a finished run again, to change a cutoff. Grayed out while the run is open. |
 
 The line at the top says whether the cutoff is saved, and how many clips it keeps. The curve
 shows how many matches would be kept at every cutoff: left is loose, right is strict. **Kept
@@ -397,19 +395,17 @@ review it again.
 
 ### The Audit view
 
-![The Audit view for rearing: the list of recordings on the left, each with its number of clips and whether it is reviewed; on the right the open recording's clips, with Finish review, Undo, Show, Size and Export above them. Numbered markers sit on every control.](../assets/user-guides/single-animal/behavior-scan/audit.png)
-
-| # | Control | What it does |
-|---|---|---|
-| 1 | **Behavior** | Which behavior to review. |
-| 2 | **Recordings** | Every recording, with how many clips the cutoff keeps in it and whether it is reviewed, with its precision once it is. Click one to open its clips. |
-| 3 | **✓ Finish review** | Says you have watched every clip of the open recording. Grayed out until you have scrolled to the last one. |
-| 4 | **Undo (⌘Z)** | Puts back the last clip you took out. On Windows and Linux the key is ++ctrl+z++. |
-| 5 | **Show ▾** | What the clips show. |
-| 6 | **Export ▾** | Saves the clips: as one video, as a GIF, as one file per clip, or as a list. |
-| 7 | **Size** | How big the clips are. |
-| 8 | **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). |
-| 9 | **Reopen** | Opens a finished run again. |
+| Control | What it does |
+|---|---|
+| **Behavior** | Which behavior to review. |
+| **Recordings** | Every recording, with how many clips the cutoff keeps in it and whether it is reviewed, with its precision once it is. Click one to open its clips. |
+| **✓ Finish review** | Says you have watched every clip of the open recording. Grayed out until you have scrolled to the last one. |
+| **Undo (⌘Z)** | Puts back the last clip you took out. On Windows and Linux the key is ++ctrl+z++. |
+| **Show ▾** | What the clips show. |
+| **Export ▾** | Saves the clips: as one video, as a GIF, as one file per clip, or as a list. |
+| **Size** | How big the clips are. |
+| **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). |
+| **Reopen** | Opens a finished run again. |
 
 The line above the list says how many recordings are reviewed, and at which cutoff.
 

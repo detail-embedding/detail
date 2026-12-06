@@ -26,6 +26,9 @@ dependencies = [
     "pillow",        # GIF export (§22 enlarged panes, api/animation.py); matplotlib needs it too
     "scipy",         # keypoint track's pose-to-subject match (linear_sum_assignment, §26);
                       # imported lazily inside the functions that use it
+    "nvidia-ml-py>=12",  # NVML, NVIDIA's own library: the driver version and its CUDA
+                         # ceiling for the GPU page and `detail doctor` (core/hostinfo.py);
+                         # pure Python, and on a machine with no NVIDIA driver it says so
     "psutil",        # RAM for the performance report's machine block (core, #394); also
                       # SAM3's inference path imports it without declaring it (see `sam3` below)
     # Docs toolchain in base (not only the `[docs]` extra): the in-app Docs page and
@@ -65,7 +68,10 @@ yolo = ["ultralytics>=8.4,<8.5"]                # lazy backend
 # by the text-prompt tokenizer — sam3.__init__ fails to import without it). Pair with
 # `pip install -e ../sam3 --no-deps` — see README. timm is unpinned so it accepts the
 # already-installed cu121 torch (install torch first; see README).
-sam3 = ["einops", "decord", "iopath", "timm", "ftfy"]
+# decord publishes no macOS wheel, so on a Mac it made the whole documented install command
+# unresolvable; SAM3 cannot run on a Mac anyway (CUDA only), so the extra skips it there and
+# the one command works everywhere. Guard: tests/checks/test_commands.py.
+sam3 = ["einops", "decord; sys_platform != 'darwin'", "iopath", "timm", "ftfy"]
 # numba (pulled by umap-learn) is floored at >=0.60 so the resolver can't backtrack
 # to numba 0.53.1 — the only release whose metadata claims numpy>=2 with no upper cap —
 # on a box with a very new numpy. 0.53.1 has no py3.12 wheel and won't build on 3.12,

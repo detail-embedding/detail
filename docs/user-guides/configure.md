@@ -229,34 +229,16 @@ The first block, marked **(this machine)**, is the list of commands for your com
 your own folders already filled in. The block under it is for the other kind of computer:
 ignore it. Lines starting with `#` describe the command below them.
 
-=== "Windows"
+1. Click **Copy** under the first block.
+2. Open a new terminal window, leaving Detail open in the first: **PowerShell** on Windows,
+   **Terminal** on Linux. Paste the commands there. On Windows, the **Open PowerShell** button
+   beside **Copy** opens one for you. The commands start by going to the Detail folder (and, on
+   Linux, switching on its environment), so the new window needs nothing else first. They run
+   one after another. Wait for the prompt.
+3. Back in Detail, click **Check readiness**.
 
-    1. Click **Copy** under the first block.
-    2. **Close Detail.** The first command reinstalls Detail, and on Windows a file that is in
-       use cannot be replaced.
-    3. Open **PowerShell** and paste the commands. They start by going to the Detail folder,
-       so the window needs nothing else first. They run one after another. Wait for the
-       prompt.
-    4. Launch Detail again, from your desktop shortcut or in the same window:
-
-        ```
-        .venv\Scripts\detail-gui.exe
-        ```
-
-    5. Open **Configuration**, then click **Open** on the **SAM 3 backend package** row.
-
-=== "Linux"
-
-    1. Click **Copy** under the first block.
-    2. Open a new terminal window, leaving Detail open in the first. Paste the commands
-       there. They start by going to the Detail folder and switching on its environment, so
-       the new window needs nothing else first. They run one after another. Wait for the
-       prompt.
-    3. Back in Detail, click **Check readiness**.
-
-    The terminal may print `command not found: #` or `unknown file attribute`. That is
-    harmless: some terminals read the `#` lines as commands, and the real commands still
-    run.
+On Linux, the terminal may print `command not found: #` or `unknown file attribute`. That is
+harmless: some terminals read the `#` lines as commands, and the real commands still run.
 
 !!! success "Done"
     The top line turns green and says **SAM 3 backend package is importable**. The last
@@ -264,9 +246,11 @@ ignore it. Lines starting with `#` describe the command below them.
     installs them. Go on to [step 6](#6-download-the-models).
 
 ??? failure "Not yet: it still says the package is not importable"
-    - **A command failed with "being used by another process" or "Access is denied" on
-      Windows:** Detail was still open. Close it, run the commands again, then launch Detail
-      and click **Check readiness**.
+    - **On Linux, the commands start with `pip` instead of `uv pip`:** your block shows
+      whichever installer your environment has, and either works.
+    - **A command fails on Windows with "Access is denied", or "The process cannot access
+      the file because it is being used by another process":** close Detail, run the
+      commands again, then launch Detail and click **Check readiness**.
     - **The commands finished without errors:** close Detail and launch it again.
 
 ??? info "About this step: what the commands do"
@@ -275,8 +259,8 @@ ignore it. Lines starting with `#` describe the command below them.
     add a few libraries SAM 3 needs, and, on Windows, `triton`, a GPU library SAM 3 uses.
     On Windows the commands name the environment instead of switching it on: `uv` installs
     into the `.venv` folder of the Detail folder, and the last line runs
-    `.venv\Scripts\detail.exe`. On Linux, the commands may start with `pip` instead of
-    `uv pip`: the block shows whichever installer your environment has, and either works.
+    `.venv\Scripts\detail.exe`. They add SAM 3's libraries without reinstalling Detail
+    itself, so Detail can stay open while they run.
 
     This step installs SAM 3's *software*. Its *weights*, the trained model itself, are a
     separate download (step 6).
@@ -289,9 +273,10 @@ ignore it. Lines starting with `#` describe the command below them.
     download fails.
 
 Click **Model manager** in the row of buttons along the top. The **Hugging Face** table lists
-the models Detail can download.
+the models Detail can download. The line above it names the ones to install first, which are
+also the top rows. The other rows are optional: other sizes and other embedding models.
 
-![The Model manager: the Hugging Face table with the sam3 row selected and the Install button highlighted.](../assets/user-guides/configure/model-manager.png)
+![The Model manager: the line naming the models to install first, the Hugging Face table with the sam3 row selected, and the Install button highlighted.](../assets/user-guides/configure/model-manager.png)
 
 Install SAM 3:
 
@@ -322,8 +307,8 @@ Then install DINOv3, the model Detail uses to describe what the animal looks lik
 
     - **The download stops partway:** click **Install** again. It continues from where it
       stopped.
-    - **On Windows, the install stops with
-      `[WinError 1314] A required privilege is not held by the client`:**
+    - **On Windows, the install stops with "Windows refused to create a link in the model
+      folder", or with `[WinError 1314] A required privilege is not held by the client`:**
       click **Install** again. If it stops the same way, turn on Developer Mode: open
       Settings, then **System** (on Windows 10, **Update & Security**), then **For
       developers**, and switch **Developer Mode** on. Then click **Install** again.
