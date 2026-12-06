@@ -4,7 +4,7 @@
 [your first experiment →](build-an-experiment.md)
 { .lead }
 
-**Looking for something specific?** Select the stage and step below for complete
+**Looking for something specific?** Select the stage and task below for complete
 documentation.
 { .lead }
 
@@ -17,7 +17,7 @@ documentation.
 
     ---
 
-    [New experiment](build-an-experiment.md#new-experiment) ·
+    [Create a new experiment](build-an-experiment.md#create-a-new-experiment) ·
     [Add videos as recordings](build-an-experiment.md#add-videos-as-recordings) ·
     [Fill in Recording information](build-an-experiment.md#fill-in-recording-information) ·
     [Add a recording in several files](build-an-experiment.md#add-a-recording-in-several-files) ·

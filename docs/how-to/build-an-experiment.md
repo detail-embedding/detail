@@ -5,17 +5,17 @@ Start an experiment, add your videos as recordings, and fill in their Recording 
 
 <div class="step-strip" markdown>
 
-1. [New experiment](#new-experiment)
+1. [Create a new experiment](#create-a-new-experiment)
 2. [Add videos as recordings](#add-videos-as-recordings)
 3. [Fill in Recording information](#fill-in-recording-information)
 
 </div>
 
-Also here: [a recording in several video files](#add-a-recording-in-several-files) ·
-[many recordings from a manifest](#add-many-recordings-from-a-manifest)
+Also here: [add a recording in several files](#add-a-recording-in-several-files) ·
+[add many recordings from a manifest](#add-many-recordings-from-a-manifest)
 { .step-also }
 
-## New experiment
+## Create a new experiment
 
 **Use this when** you start a new study in Detail. An **experiment** holds your recordings and
 every result Detail makes from them.<br>

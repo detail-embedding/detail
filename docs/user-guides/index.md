@@ -74,7 +74,7 @@ run it.
 ## Hardware and disk space
 
 Like all of us, Detail needs a little room. Here's what we recommend for Windows and Linux (a
-Mac needs about 4 GB of disk space, plus the models: see [its install page](../getting-started.md)):
+Mac needs about 4 GB of disk space, plus the models: see [Installing on macOS](../getting-started.md)):
 
 | | Minimum | Recommended |
 |---|---|---|

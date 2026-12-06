@@ -22,7 +22,7 @@ To complete setup, we need to check off every item in Detail's **Configuration**
     On a Mac, you will skip steps 1 and 5, and request and download only DINOv3, because a Mac
     has no NVIDIA GPU and cannot run SAM 3. **Setup complete** appears only once you add a
     detection model that runs without one: see **What runs on a Mac** on
-    [the macOS install page](../getting-started.md#what-runs-on-a-mac).
+    [Installing on macOS](../getting-started.md#what-runs-on-a-mac).
 
 ## Setup at a glance
 

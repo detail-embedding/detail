@@ -12,9 +12,9 @@ export, compare behavioral differences between groups of recordings with tables 
 
 </div>
 
-Also here: [screening clusters](#screen-clusters-for-differences) ·
-[exporting a comparison](#export-a-comparison) ·
-[finishing a scan or clustering](#finish-a-behavior-scan-or-clustering)
+Also here: [screen clusters for differences](#screen-clusters-for-differences) ·
+[export a comparison](#export-a-comparison) ·
+[finish a behavior scan or clustering](#finish-a-behavior-scan-or-clustering)
 { .step-also }
 
 ## Read the measures

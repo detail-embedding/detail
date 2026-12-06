@@ -106,15 +106,15 @@ The steps are on [Create an experiment](how-to/build-an-experiment.md).
 ### Experiment
 
 An experiment is the top-level data object in Detail. Each experiment is a self-contained project
-made up of recordings, experimental metadata (e.g. animal ID, treatment type) stored in one
+made up of recordings, experimental metadata (such as animal ID, treatment type) stored in one
 table, models trained within it, and all data generated during data processing and analysis.
 All paths within an experiment are relative, so an experiment can be copied or moved to another
 machine.
 
 ### Recording { #recording }
 
-A recording is one animal in one session and holds its video, stream data (e.g. events, sensor
-data), and scene geometry (e.g. field of view, regions of interest, points of interest, distance
+A recording is one animal in one session and holds its video, stream data (such as events, sensor
+data), and scene geometry (such as field of view, regions of interest, points of interest, distance
 calibration).
 
 A recording has a **name**, which is yours and can change, and an **id** the tool assigns, which
@@ -134,7 +134,7 @@ during data processing. Point Detail at a moved file with **Locate video** (`rec
 ### Recording information
 
 Experimental metadata is stored in a single table with one row per recording and any number of
-user-defined columns (e.g. animal ID, treatment). Metadata can be entered in the GUI or CLI, or
+user-defined columns (such as animal ID, treatment). Metadata can be entered in the GUI or CLI, or
 bulk imported from a CSV file, and is used to filter, group and compare results.
 
 ### Where experiments live (the managed workspace)
@@ -209,7 +209,7 @@ training data for each experiment.
 
 Detail uses a text-promptable segmentation model, SAM 3, to detect the subject of interest. Given
 a text string such as "rat" or "fish", SAM 3 produces bounding boxes and pixel-level masks of
-objects matching that string. Multi-class prompts (e.g. "mouse" and "cable") are supported to
+objects matching that string. Multi-class prompts (such as "mouse" and "cable") are supported to
 remove detection artifacts from complex recording scenes.
 
 Detection is run on every video frame by default. Detail saves the bounding box, mask, and confidence
@@ -284,7 +284,7 @@ The steps are on [Orient with keypoints](how-to/keypoints.md).
 
 ### Keypoints { #keypoints }
 
-Keypoints in Detail exist to track the animal's orientation (e.g. the location of its head and
+Keypoints in Detail exist to track the animal's orientation (such as the location of its head and
 tail base) without the need to train a pose estimation model. Tracking orientation allows Detail
 to rotate and align the segmented animal to create an egocentric pose image before generating
 embeddings, so that analysis reflects changes in posture rather than orientation.
@@ -449,10 +449,10 @@ Comparisons compare behavior, movement, and body shape across experimental metad
 treatment, sex, or dose. Users choose how recordings are grouped, and Detail selects the matching
 statistical design:
 
-- A variable that is the same for all of an animal's recordings (e.g. sex) is compared
+- A variable that is the same for all of an animal's recordings (such as sex) is compared
   **between** animals, by the log ratio of group means.
 - A variable that changes within an animal is compared **within** each animal: by the mean log
-  ratio for two levels, or the mean Spearman correlation for a numeric variable (e.g. dose).
+  ratio for two levels, or the mean Spearman correlation for a numeric variable (such as dose).
   Within-animal effects are ranked by a moderated t-statistic, so behaviors that change
   consistently across animals rank highest.
 

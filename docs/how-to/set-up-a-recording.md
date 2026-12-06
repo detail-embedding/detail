@@ -13,7 +13,7 @@ copy them to other recordings from the same camera.
 
 </div>
 
-Also here: [data recorded alongside the video](#add-a-stream)
+Also here: [add a stream](#add-a-stream)
 { .step-also }
 
 ## Draw the field of view

@@ -13,7 +13,7 @@ Core terms used across the tool, one line each. A term with more to say links to
 
 **Detection**: the stage that finds subject masks or boxes per frame (a model such as SAM 3 or a trained YOLO). See [Detection run](concepts.md#detection-run).
 
-**Text prompt**: what a prompt-capable detection model (e.g. SAM 3) searches for, e.g. `mouse`. Ignored by closed-set local models, which detect the classes they were trained on.
+**Text prompt**: what a prompt-capable detection model, such as SAM 3, searches for: a word such as `mouse`. Ignored by closed-set local models, which detect the classes they were trained on.
 {: #text-prompt }
 
 **Class name**: the label stored on each detection, how it appears in the outputs. Often the same word as the text prompt.
@@ -28,6 +28,10 @@ Core terms used across the tool, one line each. A term with more to say links to
 **Skeleton**: the list of keypoints, in the order the tool stores them, plus the edges that join them and the left/right pairs among them. Skeletons live in the machine's **Keypoints manager** library.
 
 **Example set**: a skeleton plus a few frames with its points marked by hand, which the patch-matching keypoint method learns from.
+
+**Score cutoff**: in a keypoint distill, the score a point the teacher placed needs to be taught to the student as visible; a point below it is taught as not visible. Set it with **Test cut-off…**. See [Set the score cutoff](how-to/keypoints.md#set-the-score-cutoff).
+
+**Heading**: which way the animal faces, the direction from its back to its front, made from keypoints you choose as the front and the back. An embedding uses it to turn every animal the same way. See [Define a heading](how-to/embedding.md#define-a-heading).
 
 **Field of view**: an optional polygon that restricts tracking to an area of the video; detections whose bounding box center falls outside it are excluded. See [Field of view](concepts.md#field-of-view).
 
@@ -72,7 +76,7 @@ Core terms used across the tool, one line each. A term with more to say links to
 
 **Imported model**: your own YOLO weights registered in the machine-global catalog. See [Imported model](concepts.md#imported-model).
 
-**Stream**: a time-series aligned to video time (e.g. MED-PC operant data), keyed by `t_ns` so it joins the pipeline outputs. See [Stream](concepts.md#stream).
+**Stream**: a time-series aligned to video time (such as MED-PC operant data), keyed by `t_ns` so it joins the pipeline outputs. See [Stream](concepts.md#stream).
 
 **Behavior labels**: human-scored ground truth of which behavior occurs over which frames, imported as a stream (from a plain interval CSV or a BORIS export). See [Behavior labels](concepts.md#behavior-labels).
 

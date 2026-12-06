@@ -14,9 +14,9 @@ tracking for your experiment.
 
 </div>
 
-Also here: [your own skeleton](#make-your-own-skeleton) ·
-[keypoints to DeepLabCut, SLEAP or NWB](#take-keypoints-to-deeplabcut-sleap-or-nwb) ·
-[side-view or isometric recordings](#work-with-a-side-view-or-isometric-recording)
+Also here: [make your own skeleton](#make-your-own-skeleton) ·
+[take keypoints to DeepLabCut, SLEAP or NWB](#take-keypoints-to-deeplabcut-sleap-or-nwb) ·
+[work with a side-view or isometric recording](#work-with-a-side-view-or-isometric-recording)
 { .step-also }
 
 ## Make your own skeleton
@@ -142,8 +142,9 @@ pointing up the screen, the animal's left ear is on the left of the picture.
   pose add little; frames of different poses add more. That is why **Varied frames** picks
   them. Recordings with many occlusions may need upwards of 50, and side-view and isometric ones
   more than from above: see [Work with a side-view or isometric recording](#work-with-a-side-view-or-isometric-recording).
-- **Every box.** Lighting and camera angle differ between boxes, so take frames from each.
-  **Varied frames** picks from every recording; check the list names each box.
+- **Boxes that differ.** If your boxes differ in lighting or camera angle, make the one to
+  three frames from different boxes. **Varied frames** picks from every recording; check the
+  list names the boxes you want.
 - **Mark what you see.** If a point is hidden, mark it **Not visible** rather than guessing
   where it would be. The teacher learns from both.
 - **To move a point,** drag it, or click it in **Keypoints** and click again on the video.
@@ -257,8 +258,7 @@ doing its job: raising it keeps fewer, better points.
 - **Left and right are swapped on many frames:** check the example set. A swap in your marks
   teaches the teacher a swap. Open it with **Mark frames…**, and look for frames where a
   left point, such as the left ear, is placed on the animal's right side.
-- **Points are far off on one box only:** add two or three frames from that box to the
-  example set.
+- **Points are far off on one box only:** add a frame from that box to the example set.
 
 ## Distill a keypoint model
 

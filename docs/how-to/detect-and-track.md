@@ -13,20 +13,21 @@ your experiment.
 
 </div>
 
-Also here: [training again with a smaller batch](#train-again-with-a-smaller-batch) ·
-[a detector in other experiments](#use-a-detector-in-other-experiments) ·
-[tracks as files](#save-the-tracks-as-files)
+Also here: [train again with a smaller batch](#train-again-with-a-smaller-batch) ·
+[use a detector in other experiments](#use-a-detector-in-other-experiments) ·
+[save the tracks as files](#save-the-tracks-as-files)
 { .step-also }
+
+!!! info ""
+    SAM 3 needs an NVIDIA GPU, so testing a prompt and distilling a detector do not run on a
+    Mac. See **What runs on a Mac** near the top of
+    [Installing on macOS](../getting-started.md#what-runs-on-a-mac).
 
 ## Test a detection prompt
 
 **Use this when** you are about to distill a detector, to check that SAM 3 finds your animal
 from a few words.<br>
 **Where:** an experiment › **Models** › **＋ Distill new model** › **Test prompts**
-
-!!! info ""
-    SAM 3 needs an NVIDIA GPU, so this task does not run on a Mac. See **What runs on a Mac**
-    near the top of [Installing on macOS](../getting-started.md#what-runs-on-a-mac).
 
 1. Click **Models** in the list on the left, then **＋ Distill new model**.
 2. **Model type:** choose **Detector (boxes, masks)**.
@@ -88,10 +89,6 @@ cable and no part of the animal, such as its tail. With SAM 3, `cable` finds a t
 SAM 3 finds animals from a few words, but it is slow. So SAM 3 labels a few hundred frames, a
 small fast model learns from them, and that fast model detects every frame. [Test the
 prompt](#test-a-detection-prompt) first.
-
-!!! info ""
-    SAM 3 needs an NVIDIA GPU, so this task does not run on a Mac. See **What runs on a Mac**
-    near the top of [Installing on macOS](../getting-started.md#what-runs-on-a-mac).
 
 1. Click **Models** in the list on the left, then **＋ Distill new model**, unless the dialog
    is still open from testing the prompt.
@@ -332,7 +329,7 @@ than the others needs a look: click **›** on it to see its detections on the v
 | 12 | **Cancel** | Closes the dialog without starting anything. |
 | 13 | **?** | A short explanation of the setting beside it. |
 
-#### Advanced Settings for detection
+### Advanced Settings for detection
 
 ![The detection dialog's Advanced Settings: batch size 4, backend cuda and CUDA device 0. Numbered markers sit on each setting.](../assets/user-guides/single-animal/detect/launch-detection-advanced.png)
 
@@ -437,7 +434,7 @@ is outlined on every frame where it is inside the field of view.
 | 12 | **Cancel** | Closes the dialog without starting anything. |
 | 13 | **?** | A short explanation of the setting beside it. |
 
-#### Advanced Settings for tracking
+### Advanced Settings for tracking
 
 ![The tracking dialog's Advanced Settings: number of subjects, minimum detection confidence, secondary confidence, fragment overlap, maximum secondary detections and require contiguous mask. Numbered markers sit on each setting.](../assets/user-guides/single-animal/detect/launch-tracking-advanced.png)
 

@@ -124,7 +124,7 @@ detail model list                      # confirm: installed
 - **A trained or imported YOLO runs anywhere:** closed-set, no Hugging Face account, CPU/MPS/CUDA. It is the distillation target: label a sample with SAM 3, train a YOLO, then run the fast YOLO everywhere. **Distill** does both as one durable run (`detail distill run`, or **＋ Distill new model** on the Model manager) that survives closing the app and resumes a failed one. Labeling (CUDA-only SAM 3) and training take their own compute target.
 - **Promote a trained model to reuse it elsewhere.** It is usable in its own experiment at once; `detail train promote`, or the model page's **Promote to global**, joins it to the machine-global catalog as a *distilled* model carrying its provenance (source experiment, dataset, base model, metrics).
 - **Gated models** (SAM 3, DINOv3) need a Hugging Face token *and* access granted to each repo (see [Hugging Face access](user-guides/configure.md#2-make-a-hugging-face-account)). `detail model check <id>` explains what's missing. Access alone isn't enough: a granted model still reports `not_installed` until you install it.
-- **DINOv3 read-out and input size** are per-run knobs. `--readout` picks how the backbone output becomes one vector (ConvNeXt: `pooler` (default) / `gap` / `gmp` / `gap_gmp`; ViT adds `cls_patch`). `--input-size` sets the model input resolution.
+- **DINOv3 read-out and input size** are per-run settings. `--readout` picks how the backbone output becomes one vector (ConvNeXt: `pooler` (default) / `gap` / `gmp` / `gap_gmp`; ViT adds `cls_patch`). `--input-size` sets the model input resolution.
 
 The *why* behind each model is in [Core concepts](concepts.md).
 
@@ -396,13 +396,13 @@ there is no `--conf`: on this command a threshold is a way of looking, not a set
 `--detection det_NN`, `--tracker {anchor_tracker,iou_single_tracker}`
 (default `anchor_tracker`), the tracker's hyperparameters, and optional `--arena <name>`.
 Each hyperparameter has a dedicated flag (e.g. `--iou-threshold`,
-`--max-secondary`); `--hyperparam KEY=VALUE` (repeatable) sets *any* knob in the
+`--max-secondary`); `--hyperparam KEY=VALUE` (repeatable) sets *any* setting in the
 selected tracker's schema (coerced to its declared type) for parameters
 without a dedicated flag. See [Choosing a tracker](#tracking). Writes `track_NN`.
 
-**The knobs belong to the tracker, not to the command.** Each tracker declares its own
+**The settings belong to the tracker, not to the command.** Each tracker declares its own
 set, so a flag one accepts another rejects: `--max-secondary` is `anchor_tracker`'s and
-`--iou-threshold` is not a knob `iou_single_tracker` has. Setting one the chosen tracker
+`--iou-threshold` is not a setting `iou_single_tracker` has. Setting one the chosen tracker
 does not declare fails by name and lists what it does accept. Check the table for the
 tracker you picked.
 
@@ -934,7 +934,7 @@ selection, written to `analysis/<an_NN>/`.
   the three CSVs. Same output as `locations export`, but recorded, with progress + batch.
   It takes `--sample-fps` as [`locations export`](#locations-export) does, and refuses it
   for any other module.
-- `query --experiment <dir> --search <id> [--search <id> …] --embed-run <emb_NN> --method <id> [--method-param <name>=<value> …] [--behavior <name> …] --example <[name=]recording:start-end> [--example … | --from-csv <clips.csv>] [--non-example <[name=]recording:start-end> …] [--track 0] [--split-gap <s>] [--min-match <s>] [--strict]`: search a cohort for behaviors you can name, from a few example clips each. One run searches **several behaviors**: declare names with `--behavior rear --behavior groom` and attach clips with a `name=` prefix (`--example rear=s1:0:12.4-13.1`); a bare `--example` makes one default behavior. Spans are **seconds** by default (`s1:0:12.4-13.1`, `recording[:track]:start-end`) or **frames** with an `f` suffix (`s1:0:1240f-1310f`). `--from-csv` reuses a prior clip CSV's rows as examples, which is also how you reuse a previous run's. Writes one opaque shard per (behavior × recording × subject) under `analysis/<an_NN>/search/`. **There is no threshold flag**: the search stores no cutoff, so choosing one afterwards costs nothing and never a second search. The run therefore finishes **open** rather than complete: it stays open until you close it. Turn the results into behavior instances with `analysis query-calibrate`, below. `--method` defaults to [`soft_knn`](modules/soft_knn.md), which is fast; its page says what is and is not known about how well it retrieves. `--min-match <s>` sets the shortest match the search returns, in seconds (default 0, no minimum). It is applied while matches are formed, so a brief spike cannot crowd out a longer match beside it, and changing it means searching again.
+- `query --experiment <dir> --search <id> [--search <id> …] --embed-run <emb_NN> --method <id> [--method-param <name>=<value> …] [--behavior <name> …] --example <[name=]recording:start-end> [--example … | --from-csv <clips.csv>] [--non-example <[name=]recording:start-end> …] [--track 0] [--split-gap <s>] [--min-match <s>] [--strict]`: search a cohort for behaviors you can name, from a few example clips each. One run searches **several behaviors**: declare names with `--behavior rear --behavior groom` and attach clips with a `name=` prefix (`--example rear=s1:0:12.4-13.1`); a bare `--example` makes one default behavior. Spans are **seconds** by default (`s1:0:12.4-13.1`, `recording[:track]:start-end`) or **frames** with an `f` suffix (`s1:0:1240f-1310f`). `--from-csv` reuses a prior clip CSV's rows as examples, which is also how you reuse a previous run's. Writes one results file per (behavior × recording × subject) under `analysis/<an_NN>/search/`. **There is no threshold flag**: the search stores no cutoff, so choosing one afterwards costs nothing and never a second search. The run therefore finishes **open** rather than complete: it stays open until you close it. Turn the results into behavior instances with `analysis query-calibrate`, below. `--method` defaults to [`soft_knn`](modules/soft_knn.md), which is fast; its page says what is and is not known about how well it retrieves. `--min-match <s>` sets the shortest match the search returns, in seconds (default 0, no minimum). It is applied while matches are formed, so a brief spike cannot crowd out a longer match beside it, and changing it means searching again.
 
   The method's own parameters are set with `--method-param <name>=<value>`, repeatable,
   `--method-param k=30 --method-param duration_max_mult=3`. There is no generated
@@ -1077,10 +1077,10 @@ selection, written to `analysis/<an_NN>/`.
   frame against it, then recovers the stretches with a decode, so its cost grows in proportion to
   the video pooled rather than with the square of the bout count. `--fit-share` is the percent of each recording the
   codebook is built from, so every video is sampled at the same density however large the study.
-  `--codewords` is how many codewords it has, and the cost knob: the decode costs roughly the
+  `--codewords` is how many codewords it has, and the setting that decides the cost: the decode costs roughly the
   square of it on every frame pooled, so doubling it roughly quadruples the decode. `--fit-rows`
   was removed when the sample became a share, and is refused with the two flags that replace it. They tie on vocabulary quality; the bout path draws slightly better boundaries. Each
-  method's knobs are its own: passing one that belongs to the other is refused rather than
+  method's settings are its own: passing one that belongs to the other is refused rather than
   ignored, with a message naming what the method does accept.
 
   After the fit, the run prepares the evidence every cluster shows in the GUI, however small the
@@ -1981,7 +1981,7 @@ rejected.
 follows the subject frame-to-frame by IoU continuity, so a distractor's sudden one-frame
 jump in confidence can't steal it, and it rejects glass reflections by mask overlap.
 Usually the better single-subject choice. Takes `--conf-threshold` and `--arena`;
-set its other knobs with `--hyperparam KEY=VALUE`:
+set its other settings with `--hyperparam KEY=VALUE`:
 
 | Knob (`--hyperparam KEY=VALUE`) | Meaning | Default |
 |--------|---------|---------|

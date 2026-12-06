@@ -14,10 +14,10 @@ comparison or export.
 
 </div>
 
-Also here: [filters](#narrow-clusters-with-filters) ·
-[one cluster's clips](#watch-a-clusters-clips) ·
-[saving clips](#save-a-clusters-clips) ·
-[every labeled bout](#browse-labeled-bouts)
+Also here: [narrow clusters with filters](#narrow-clusters-with-filters) ·
+[watch a cluster's clips](#watch-a-clusters-clips) ·
+[save a cluster's clips](#save-a-clusters-clips) ·
+[browse labeled bouts](#browse-labeled-bouts)
 { .step-also }
 
 !!! note "The labels in the pictures are ours"

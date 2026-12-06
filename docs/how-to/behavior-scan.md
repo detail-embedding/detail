@@ -13,8 +13,8 @@ example clips. The matches you keep count as the behavior, for comparison or exp
 
 </div>
 
-Also here: [non-examples](#add-non-examples) ·
-[browsing every match](#browse-a-scans-matches)
+Also here: [add non-examples](#add-non-examples) ·
+[browse a scan's matches](#browse-a-scans-matches)
 { .step-also }
 
 !!! note "The examples and cutoffs in the pictures are ours"

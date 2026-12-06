@@ -72,7 +72,7 @@ resource. The app also opens a copy that matches your install, offline: the Docs
 - [Concepts](https://detail-embedding.github.io/detail/concepts.html): how the tool and its data are organized
 - [GUI](https://detail-embedding.github.io/detail/gui.html) and [CLI](https://detail-embedding.github.io/detail/cli.html): what every screen and every command does
 - [Tools](https://detail-embedding.github.io/detail/tools.html): one-off runs like Quick segment, no experiment needed
-- [Python API](https://detail-embedding.github.io/detail/reference/api.html): the reference for scripts and agentic tools
+- [Python API](https://detail-embedding.github.io/detail/reference/api.html): the reference for scripts and other programs that drive Detail
 
 ## Citing Detail
 
