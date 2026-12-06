@@ -900,6 +900,10 @@ class ComparisonLaunchDialog(Dialog):
             self._aggregate_to.clear()
             for name, text in offered:
                 self._aggregate_to.addItem(_checkable(text, data=name))
+        # A kept tick counts only while its row is still offered: a column the user has just
+        # moved to *Compare across* leaves this list, and keeping its name would block the new
+        # guess while ticking nothing.
+        already &= {name for name, _ in offered}
         _set_checked(
             self._aggregate_to,
             already or ({self._subject_column} if self._subject_column else set()),
