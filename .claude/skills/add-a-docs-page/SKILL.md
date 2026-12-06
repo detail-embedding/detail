@@ -46,6 +46,9 @@ the section's name.
 - **Generated page** → a `scripts/gen_docs_*.py` listed under the `gen-files` plugin in
   `mkdocs.yml`. Generated pages are **not on disk**, so `test_docs_nav.py` does not see them and
   they need no exclusion. `tests/test_docs_generated_pages.py` is their guard.
+- **A page you move, rename or remove** → add its old path to `MOVED_PAGES` in
+  `detail/docs_moves.py`, so the published address forwards to the new one. Never a redirects
+  plugin: `tests/test_docs_moves.py` says why.
 - **Internal agent-facing doc** → declare it on line 3 the way `docs/how_we_work.md` does:
   *"**Agent-facing. Not a user page** — it is in `mkdocs.yml`'s `exclude_docs`."*
 

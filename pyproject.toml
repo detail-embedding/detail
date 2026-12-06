@@ -40,7 +40,6 @@ dependencies = [
     "mkdocstrings[python]",
     "mkdocs-click",
     "mkdocs-gen-files",
-    "mkdocs-redirects",  # old page addresses forward to where the page moved (mkdocs.yml)
 ]
 
 [project.urls]
@@ -120,7 +119,6 @@ docs = [
     "mkdocstrings[python]",
     "mkdocs-click",
     "mkdocs-gen-files",
-    "mkdocs-redirects",
     "mike",
 ]
 

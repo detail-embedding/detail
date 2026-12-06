@@ -12,6 +12,7 @@ import pytest
 
 import detail
 from detail import docs_access
+from detail import docs_moves
 from detail import help as help_mod
 from detail.configs.describe import (
     describe_config,
@@ -163,3 +164,18 @@ def test_every_mapped_anchor_is_a_real_id_in_the_built_site(built_site):
         ):
             missing.append(f"{page}#{anchor}")
     assert not missing, "mapped anchors not in the built site: " + ", ".join(missing)
+
+
+def test_every_moved_page_forwards_to_a_built_page(built_site):
+    # tests/test_docs_moves.py holds the class; this is its check against the real build.
+    broken = []
+    for old, new in docs_moves.MOVED_PAGES.items():
+        stub = built_site / docs_moves.built_path(old)
+        link = docs_moves.forwarding_link(old, new)
+        if not stub.is_file():
+            broken.append(f"{old} (no forwarding page in the built site)")
+        elif f'url={link}"' not in stub.read_text(encoding="utf-8-sig"):
+            broken.append(f"{old} (does not forward to {link})")
+        elif not docs_moves.is_url(new) and not (stub.parent / link).is_file():
+            broken.append(f"{old} (forwards to {link}, which was not built)")
+    assert not broken, "moved pages that no longer forward: " + ", ".join(broken)

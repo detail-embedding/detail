@@ -94,18 +94,6 @@ plugins:
   # local offline build (detail/docs_access.py sets DETAIL_DOCS_OFFLINE=true).
   - offline:
       enabled: !ENV [DETAIL_DOCS_OFFLINE, false]
-  # A page that moved keeps its old address: the old .html forwards to the new page.
-  - redirects:
-      redirect_maps:
-        user-guides/single-animal/create-an-experiment.md: how-to/build-an-experiment.md
-        user-guides/single-animal/set-up-recordings.md: how-to/set-up-a-recording.md
-        user-guides/single-animal/detect-and-track.md: how-to/detect-and-track.md
-        user-guides/single-animal/keypoints.md: how-to/keypoints.md
-        user-guides/single-animal/embedding.md: how-to/embedding.md
-        user-guides/single-animal/location-export.md: how-to/location-export.md
-        user-guides/single-animal/behavior-scan.md: how-to/behavior-scan.md
-        user-guides/single-animal/clustering.md: how-to/clustering.md
-        known-issues.md: https://github.com/detail-embedding/detail/issues
   - gen-files:
       scripts:
         - scripts/gen_docs_modules.py
@@ -115,6 +103,8 @@ plugins:
         - scripts/gen_docs_measures.py
         - scripts/gen_docs_manifest.py
         - scripts/gen_docs_requirements.py
+        # A page that moved keeps its old address: the old .html forwards to the new page.
+        - scripts/gen_docs_moved_pages.py
   - mkdocstrings:
       handlers:
         python:
