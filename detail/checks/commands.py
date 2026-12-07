@@ -11,7 +11,8 @@ folders), clearly the docs form.
 Pure and Qt-free (``os`` / ``sys`` / ``pathlib``, no backend imports), so both the CLI
 (``detail doctor``) and the GUI (``Sam3BackendPage``) reach it through ``api/checks``. The
 invariant parts of the commands (repo URL, extras, the setuptools cap, the Windows Triton line)
-mirror ``docs/getting-started.md`` — a drift test keeps them in step.
+are written in the install pages only where a reader types them (the extras); the rest
+reach the reader through this module, in ``detail doctor`` and the SAM 3 backend screen.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SAM3_REPO_URL = "https://github.com/facebookresearch/sam3"
-# Kept in sync with docs/getting-started.md § Install. The full set the tool needs to run.
+# Kept in sync with the install pages' install line. The full set the tool needs to run.
 DETAIL_EXTRAS = "yolo,torch,gui,analysis,sam3"
 # The extra holding the libraries SAM 3 imports but its own package does not declare.
 SAM3_EXTRA = "sam3"

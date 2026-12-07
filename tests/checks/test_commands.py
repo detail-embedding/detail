@@ -1,6 +1,11 @@
 """Machine-tailored install sequences (§1): the per-OS scripts, real-path detection, the
-terminal-launch argv, and that the invariant command parts stay in step with
-docs/getting-started.md (the drift guard).
+terminal-launch argv, and that the invariant command parts stay in step with the written
+install pages (the drift guard): the extras in docs/getting-started.md (macOS).
+
+The SAM 3 clone line, the setuptools cap and the Windows Triton line were once written out on
+the macOS page too, in a from-source section that repeated Configure Detail. That section is
+gone: a reader gets those commands from this module (`detail doctor`, the SAM 3 backend
+screen), so there is no written copy left for them to drift from.
 
 The class guarded here: **a Windows command that only works in an activated environment.**
 Activating runs `.venv\\Scripts\\Activate.ps1`, a PowerShell script. Windows' default
@@ -303,17 +308,12 @@ def test_detail_repo_root_is_the_source_checkout():
 
 
 def test_invariant_command_parts_match_the_docs():
-    """The parts of the commands that don't depend on machine paths (repo URL, extras, the
-    setuptools cap, the Windows Triton line) must appear in getting-started.md, so the
-    generated commands and the written install guide can't drift apart."""
+    """The extras the generated commands install must be the ones the macOS install page
+    writes, and the Windows script must run Detail's own executable rather than activate the
+    environment, so the generated commands and the written install pages can't drift apart.
+    """
     docs = _GETTING_STARTED.read_text(encoding="utf-8-sig")
-    for fragment in (
-        SAM3_REPO_URL,
-        f".[{DETAIL_EXTRAS}]",
-        'uv pip install "setuptools<81"',
-        "uv pip install triton-windows",
-    ):
-        assert fragment in docs, fragment
+    assert f".[{DETAIL_EXTRAS}]" in docs
     windows_docs_form = _windows_scripts()[-1].commands
     assert windows_docs_form[-1].startswith(".venv\\Scripts\\detail.exe ")
 

@@ -26,6 +26,8 @@ detail/
 ├── console.py            # stdout that degrades the glyph, never the command
 ├── help.py               # per-field `?` help text
 ├── docs_access.py        # where the built docs live / how a surface opens them
+├── docs_moves.py         # docs pages that moved: the old address → new address table and the
+│                         # forwarding page written at each old address
 ├── core/
 │   ├── protocols.py      # ABCs: Model (the one install/load contract, §5; VariantedModel is its
 │   │                     # optional size-variant axis) → DetectionModel / EmbeddingModel /
