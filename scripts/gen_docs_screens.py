@@ -1739,7 +1739,7 @@ def _render_keypoints(demo_dir: Path) -> None:
 
 
 def _render_new_skeleton(demo_dir: Path) -> None:
-    """Chapter 4's *Optional: make your own skeleton*: the Keypoints manager and a 5-point
+    """The keypoints page's *Make your own skeleton*: the Keypoints manager and a 5-point
     skeleton (the midline with the ears) drawn in the editor. Nothing is saved.
 
     The library is shown with its presets only, so this machine's own skeletons stay out of

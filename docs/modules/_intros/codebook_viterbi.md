@@ -12,7 +12,7 @@ bouts, and the number of bouts grows with the study, so a longer study costs mor
 the decode, which costs roughly the *square* of **Codewords** on every frame of every recording you
 pooled. **Codewords** is a number you set, so the expensive part grows with your study only in
 proportion, not with its square. It runs at the finest codebook size whatever level of the tree you
-label afterwards, so labelling coarsely does not make it cheaper. If a fit is taking longer than you
+label afterwards, so labeling coarsely does not make it cheaper. If a fit is taking longer than you
 expect, lower **Codewords** first.
 
 **Share of each recording** is how many of each video's frames the codebook is built from, evenly

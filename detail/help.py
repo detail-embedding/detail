@@ -54,8 +54,10 @@ HELP: dict[str, HelpTopic] = {
     "comparison-floor": HelpTopic("gui", "comparison-floor"),
     "comparison-locations": HelpTopic("gui", "comparison-locations"),
     "comparison-snapshot": HelpTopic("gui", "comparison-snapshot"),
-    "gpu": HelpTopic("getting-started", "gpu-and-cuda"),
-    "hf-token": HelpTopic("getting-started", "hugging-face-access"),
+    # The setup screens' help reads the GUI manual, never the macOS / from-source install
+    # page: a Windows or Linux user who follows it there lands on the wrong install.
+    "gpu": HelpTopic("gui", "gpu-cuda"),
+    "hf-token": HelpTopic("gui", "first-run-setup"),
 }
 
 # Screen topics — one per navigable sidebar kind (detail/gui/app.py::_navigate), so every page
@@ -65,9 +67,9 @@ PAGE_DOCS: dict[str, HelpTopic] = {
     "config_group": HelpTopic("gui", "configuration"),
     "model_manager_group": HelpTopic("gui", "models"),
     "keypoints_manager_group": HelpTopic("gui", "keypoints-manager"),
-    "gpu_cuda": HelpTopic("getting-started", "gpu-and-cuda"),
-    "sam3_backend": HelpTopic("getting-started", "sam3-backend"),
-    "hugging_face": HelpTopic("getting-started", "hugging-face-access"),
+    "gpu_cuda": HelpTopic("gui", "gpu-cuda"),
+    "sam3_backend": HelpTopic("gui", "sam3-backend"),
+    "hugging_face": HelpTopic("gui", "first-run-setup"),
     "global_models": HelpTopic("gui", "models"),
     "distill_model": HelpTopic("gui", "distill"),
     "distill_run": HelpTopic("gui", "distill"),
