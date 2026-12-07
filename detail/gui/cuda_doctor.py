@@ -16,7 +16,6 @@ from detail.core.utils import cuda_available, cuda_device_names, mps_available
 # CUDA version the driver reports, which is a maximum, not the version to match. Read off
 # https://download.pytorch.org/whl/torch/ on 2026-09-30; cu117 and older stop at torch 2.0.
 # A tag missing here is never suggested, so re-read the index when PyTorch adds one.
-# docs/getting-started.md's GPU and CUDA section follows this list.
 _CUDA_WHEELS = ("132", "130", "129", "128", "126", "124", "121", "118")
 NVIDIA_DRIVER_URL = "https://www.nvidia.com/download/index.aspx"
 PYTORCH_SELECTOR_URL = "https://pytorch.org/get-started/locally/"

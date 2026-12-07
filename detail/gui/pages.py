@@ -1822,8 +1822,8 @@ class DocumentationPage(QWidget):
         layout.addWidget(_heading("Documentation"))
         layout.addWidget(
             _instructions(
-                "The full DETAIL documentation — user guides, the manual, concepts, and the "
-                "CLI and API reference. It opens in your browser and works offline. The first "
+                "The full DETAIL documentation — install, using Detail, concepts, the app and "
+                "CLI reference, and the API reference. It opens in your browser and works offline. The first "
                 "open builds the site (a few seconds); later opens are instant."
             )
         )
