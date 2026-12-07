@@ -84,6 +84,11 @@ FILE_TIER = {
     "tests/models/test_sam3.py": "slow",
     "tests/gui/test_fatal_slots.py": "slow",
     "tests/checks/test_checks.py": "slow",
+    # Children started from folders that hold another `detail`: a fresh interpreter each.
+    "tests/core/test_child_python_children.py": "slow",
+    # The real setup probe, started from such a folder. It goes through
+    # `checks._run_in_subprocess`, so the signature scan sees no heavy symbol here.
+    "tests/api/test_checks_start_folder.py": "slow",
     # Real runs of the lock script contending for one lock, one of them killed mid-hold, ~4s:
     # a fresh interpreter each.
     "tests/scripts/test_with_suite_lock.py": "slow",
@@ -236,6 +241,9 @@ GUARD_FILES = frozenset(
         # job: the cost model is invisible to every behavioural test.
         "tests/storage/test_dirscan.py",
         "tests/models/test_no_implicit_network.py",
+        # A detector distilled with a negative prompt never reports that class, on every
+        # path that builds one; a site that forgot the ids would put the cable back silently.
+        "tests/models/test_negative_classes.py",
         # A package probe in the app answers from startup; an editable install made while
         # it is open stays invisible until the .pth files are re-read (#506).
         "tests/core/test_installed.py",
@@ -367,14 +375,20 @@ GUARD_FILES = frozenset(
         # A screen that could have no floor is refused before measuring: the rule before
         # and the ranking after must agree on every shape the rule claims to know.
         "tests/analysis/test_no_floor_before_measuring.py",
+        # A child Python imports this install's package wherever Detail was started: every
+        # spawn goes through core/child_python.py.
+        "tests/core/test_child_python.py",
         # --- documentation / help anti-drift -------------------------------------- #
         "tests/test_docs_nav.py",
         "tests/test_docs_cli_examples.py",
         "tests/test_docs_voice.py",
         "tests/test_product_name.py",
         "tests/test_user_guide_legends.py",
+        "tests/test_docs_how_to.py",
+        "tests/test_docs_install_linux.py",
         "tests/test_docs_generated_pages.py",
         "tests/test_docs_map.py",
+        "tests/test_docs_moves.py",
         "tests/test_docs_modules_nav.py",
         "tests/test_design_plan_status.py",
         # The always-loaded file itself: a line ceiling, and a router that has to resolve. 122 of

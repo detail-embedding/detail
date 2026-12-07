@@ -26,6 +26,8 @@ detail/
 ├── console.py            # stdout that degrades the glyph, never the command
 ├── help.py               # per-field `?` help text
 ├── docs_access.py        # where the built docs live / how a surface opens them
+├── docs_moves.py         # docs pages that moved: the old address → new address table and the
+│                         # forwarding page written at each old address
 ├── core/
 │   ├── protocols.py      # ABCs: Model (the one install/load contract, §5; VariantedModel is its
 │   │                     # optional size-variant axis) → DetectionModel / EmbeddingModel /
@@ -49,9 +51,12 @@ detail/
 │   │                     # membership test with no decode (utils.decode_mask is the dense read)
 │   ├── ids.py
 │   ├── hostinfo.py       # this machine: the performance report's machine block, machine.yaml,
-│   │                     # `detail doctor`'s System section; the one `nvidia-smi` reader
+│   │                     # `detail doctor`'s System section; the one NVIDIA driver reader (NVML)
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
 │   │                     # miss so an editable install made with the app open is seen
+│   ├── child_python.py   # module_command / module_env: the one way a child Python that imports
+│   │                     # detail is started, so it imports this install's package wherever
+│   │                     # Detail was started from
 │   ├── buildinfo.py      # the running build + history + update check, read from git;
 │   │                     # the one place detail shells out to `git`
 │   ├── progress.py       # ThrottledProgress + PROGRESS_INTERVAL_S, remaining_seconds,

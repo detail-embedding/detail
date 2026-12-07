@@ -77,7 +77,7 @@ detail tools delete run_003  # remove one
 ### Requirements
 
 Quick segment auto-picks **SAM 3**, which needs an NVIDIA GPU + CUDA (see
-[getting started](getting-started.md)), unless you choose one of your own imported or
+[Set up PyTorch for your GPU](user-guides/configure.md#1-set-up-pytorch-for-your-gpu)), unless you choose one of your own imported or
 distilled models, which run anywhere and take no prompt.
 
 ## What's saved

@@ -60,6 +60,7 @@ from detail.api import previews
 from detail.api.experiment import Experiment
 from detail.api.readiness import ReadinessSignals
 from detail.checks import commands
+from detail.core import hostinfo
 from detail.core.dataclasses import CheckResult, CheckStatus, ComputeTarget
 from detail.gui import app as app_module
 from detail.gui import arena
@@ -444,8 +445,9 @@ def _fresh_machine() -> None:
         cuda_devices=[],
         torch_installed=True,
         torch_cuda_build=None,
-        driver_version="566.36",
-        driver_cuda="12.7",
+        driver=hostinfo.NvidiaDriver(
+            hostinfo.DriverState.READ, version="566.36", cuda="12.7"
+        ),
     )
     api_checks.run_checks = lambda **kwargs: [
         CheckResult("cuda", CheckStatus.FAIL),
