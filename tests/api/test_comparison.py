@@ -793,9 +793,9 @@ DOSES = {
     for d in (0, 25, 50, 75)
 }
 
-#: One animal, two sessions: a paired design whose null has nothing to flip (#39). The
-#: animal has a sex, so the launch dialog can tell it from a track slot and infer the unit
-#: (`cohort.infer_subject_column`: a one-value column earns its place by determining another).
+#: One animal, two sessions: a paired design whose null has nothing to flip (#39). Its column
+#: is named `animal`, so the launch dialog can tell it from a single day's `date` and infer the
+#: unit (`cohort.infer_subject_column`: a one-value column is the animal only when named like one).
 ONE_ANIMAL = {
     "r1": ({"animal": "A", "sex": "F", "drug": "veh"}, 2),
     "r2": ({"animal": "A", "sex": "F", "drug": "fent"}, 4),

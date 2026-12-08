@@ -16,24 +16,26 @@ CLI, not only the dialog that prompted it.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Sequence
 
-#: Column names that suggest an animal identity rather than a manipulation. A *tiebreak only* —
-#: the structural signals below decide, and a cohort that names its animals `panda` still works.
-_SUBJECT_NAME_HINTS = (
-    "animal",
-    "animal_id",
-    "subject",
-    "subject_id",
-    "mouse",
-    "mouse_id",
-    "rat",
-    "rat_id",
-    "cage",
-    "cohort",
-)
+#: The grouping keys a comparison reads off each measures row rather than out of
+#: ``metadata.csv``: ``subject`` is the track slot and ``window_id`` the window. A metadata column
+#: of either name is replaced by the row's own value when a comparison runs (`compare._factors`).
+ROW_KEYS = ("subject", "window_id")
+
+#: The words a column's name uses for **one** animal, read by :func:`named_like_an_animal`. A word
+#: for a batch of animals (`cage`, `cohort`, `session`) is deliberately absent: the name is what
+#: decides where structure cannot, so a batch word here makes a batch the animal.
+_ANIMAL_WORDS = frozenset({"animal", "subject", "mouse", "rat", "individual"})
+
+#: Words that turn an animal word into an identifier of one: `animal_id`, `MouseName`, `Rat No`.
+_IDENTIFIER_WORDS = frozenset({"id", "name", "no", "num", "number", "code", "tag"})
+
+#: The words of a column name, however it is cased or separated: `AnimalID` → `Animal`, `ID`.
+_NAME_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 
 #: Above this many distinct values, listing them is noise, so the summary reports the shape.
 _MAX_LISTED_VALUES = 4
@@ -55,6 +57,22 @@ def cell(row: Mapping[str, str], column: str) -> str:
     """The value of ``column`` in a metadata row, stripped, ``""`` when it is missing."""
     value = row.get(column)
     return "" if missing(value) else str(value).strip()
+
+
+def named_like_an_animal(column: str) -> bool:
+    """Whether ``column`` is named for one animal: `animal`, `AnimalID`, `Subject ID`,
+    `mouse_name`, `RAT_NO`, `individual`.
+
+    Matched on the name's words, not its spelling, because the spelling is whatever a spreadsheet
+    header happened to say. A bare ``id`` is not one (it may as well number the recordings), and
+    neither is a row key: ``subject`` is Detail's track slot, not the user's animal.
+    """
+    if column in ROW_KEYS:
+        return False
+    words = [word.lower() for word in _NAME_WORD.findall(column)]
+    if len(words) == 2 and words[1] in _IDENTIFIER_WORDS:
+        words.pop()
+    return len(words) == 1 and words[0] in _ANIMAL_WORDS
 
 
 @dataclass(frozen=True)
@@ -234,6 +252,17 @@ def infer_subject_column(
     ``compare._factors`` turns a missing value into ``""`` and every unfilled recording would
     silently pool into one convincing-looking extra animal.
 
+    Structure decides, except where it cannot (:func:`named_like_an_animal` is the name test):
+
+    - A column holding **one value** is the animal only when it is named like one. One animal
+      under two treatments, a single day's `date` and a track slot all repeat and cross every
+      group identically, and a constant column "determines" every other constant one, so nothing
+      structural is left to tell them apart.
+    - A column **not** named like an animal is refused when it mixes the animals of a complete
+      column that is: a `session` holding three mice is a batch, whatever its shape says.
+    - Otherwise columns are ranked by how many of their values cross the compared groups, then by
+      how much more they determine than determine them, then by the name.
+
     This is a *suggestion*, and every surface using it must show which column it picked. It is
     inferred rather than configured because nothing in ``metadata.csv`` marks a column's role
     (`storage/metadata.py` reserves exactly one name, ``recording_id``), and asking every user to
@@ -241,14 +270,28 @@ def infer_subject_column(
     """
     if columns is None:
         columns = sorted({key for row in metadata.values() for key in row})
+    columns = list(columns)
     group_by = list(group_by)
+    summaries = describe_columns(metadata, recordings, columns)
+    animals = [
+        s.name
+        for s in summaries
+        if s.n_values and not s.blank and named_like_an_animal(s.name)
+    ]
 
     scored = []
-    for summary in describe_columns(metadata, recordings, columns):
+    for summary in summaries:
         column = summary.name
+        named = named_like_an_animal(column)
         if column in group_by or column == "recording_id":
             continue
         if summary.blank or not summary.has_repeats:
+            continue
+        if summary.n_values < 2 and not named:
+            continue
+        if not named and not all(
+            _determines(metadata, recordings, column, animal) for animal in animals
+        ):
             continue
         determines = sum(
             1
@@ -260,26 +303,18 @@ def infer_subject_column(
             for other in columns
             if other != column and _determines(metadata, recordings, other, column)
         )
-        # A *constant* column is structurally indistinguishable from a single-animal
-        # crossover — `subject`, which is the track index `0` in every experiment that
-        # exists, repeats and crosses every group exactly the way one animal measured under
-        # two treatments does. What separates them is that a real identity **explains
-        # something else**: an animal has a sex and an id, while a track slot explains
-        # nothing. So a one-value column earns its place only by determining another.
-        if summary.n_values < 2 and determines == 0:
-            continue
         scored.append(
             (
                 _crossing(metadata, recordings, column, group_by),
                 determines - determined_by,
-                column.lower() in _SUBJECT_NAME_HINTS,
+                named,
                 -summary.n_values,  # fewer subjects, each with more recordings, first
                 column,
             )
         )
     if not scored:
         return None
-    # `max` over the tuple: crossing, then the determination asymmetry, then the name hint.
+    # `max` over the tuple: crossing, then the determination asymmetry, then the name.
     # The trailing name keeps the choice stable when a cohort carries two equivalent identity
     # columns (`animal` beside `animal_id`), which is common and must not flip between runs.
     return max(scored)[-1]

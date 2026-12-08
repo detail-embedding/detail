@@ -112,7 +112,10 @@ how many groups.
 
 When one animal contributed several recordings, averaging each animal first and counting every
 recording separately give different answers, so the form asks. It names the column it takes to
-identify your animals, with averaging within it chosen. Change the column if it guessed wrong.
+identify your animals, with averaging within it chosen. Name that column like an animal
+(`animal`, `AnimalID`, `Mouse ID` and the like) and the guess can use it: a column with one value
+on every recording is taken for the animal only when named like one, and a session or date that
+holds several of those animals is not taken at all. Change the column if it guessed wrong.
 When no animal contributed more than one recording there is nothing to decide, and the form says
 so instead of asking.
 

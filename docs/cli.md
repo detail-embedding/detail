@@ -1387,13 +1387,16 @@ the recordings by a column of `metadata.csv`, and report how the groups differ.
   `--snapshot snap_NN` re-runs against an earlier one. Comparisons saved before snapshots existed
   keep working and read the run's current artifact.
 
-  **`--aggregate-to` is required whenever your cohort has repeats.** It is the unit of analysis,
+  **`--aggregate-to` is required whenever an animal contributed more than one recording.** It is the unit of analysis,
   what one point in the result *is*. `--aggregate-to animal` averages each animal's recordings
   first, so one animal contributes one observation; `--aggregate-to none` treats every recording as
   its own observation. When one animal contributed several recordings the two give different
   answers and the output looks identical either way, so the CLI refuses rather than choosing, and
   the refusal names the column it found and how many recordings it covers, so you know which one to
-  pass. When no animal contributed more than one recording there is nothing to decide, and the
+  pass. It finds the animal the way the New comparison form does: a column with one value on every
+  recording counts only when named like an animal (`animal`, `AnimalID`, `Mouse ID`), and a column
+  that holds several of the animals of such a column, such as a session filmed with three mice,
+  does not. When no animal contributed more than one recording there is nothing to decide, and the
   command runs with one observation per recording. The recordings counted are the ones the source
   run covers (or `--recording`'s, when you name them), not every recording in the experiment. It is recorded on every row of `stats.csv` and
   in `summary.md`.
