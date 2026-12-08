@@ -43,22 +43,23 @@ You need an embedding of the recordings first: [Run an embedding](embedding.md#r
 | # | Control | What it does |
 |---|---|---|
 | 1 | **Module** | What to run, here **Behavior scan**. |
-| 2 | **Start from** | Fills the form from a previous run's settings, examples included. |
-| 3 | **Recordings** | The recordings to search. They must all be in the embed run. |
-| 4 | **Select all** | Ticks every recording. |
-| 5 | **Clear** | Unticks them. |
-| 6 | **Embed run** | Which embedding to search. |
-| 7 | **Subject** | Which tracked animal to search. One animal is **0**. |
-| 8 | **Behaviors** | Each behavior's name, how many example and non-example clips it has, how they spread over recordings and animals, and their total time. Empty until you mark examples. |
-| 9 | **Mark examples…** | Opens the video to mark each behavior's clips ([Mark example clips](#mark-example-clips)). |
-| 10 | **Min match length** | The shortest match to return, in seconds. **off** returns every length. |
-| 11 | **Smoothing** | How much the score is smoothed over time before matches are formed, as a share of the example clips' length. Higher joins brief matches into one. |
-| 12 | **Extent fraction** | Where a match ends: it grows out from its best frame while the score stays above this share of the best. Lower gives longer matches. |
-| 13 | **Max duration** | The longest match, as a multiple of the example clips' length. |
-| 14 | **Advanced Settings** | Opens more settings ([below](#advanced-settings)). |
-| 15 | **Run** | Starts the scan. |
-| 16 | **Cancel** | Closes the dialog without starting anything. |
-| 17 | **?** | A short explanation of the setting beside it. |
+| 2 | **Scrollbar** | Scrolls the dialog. |
+| 3 | **Start from** | Fills the form from a previous run's settings, examples included. |
+| 4 | **Recordings** | The recordings to search. They must all be in the embed run. |
+| 5 | **Select all** | Ticks every recording. |
+| 6 | **Clear** | Unticks them. |
+| 7 | **Embed run** | Which embedding to search. |
+| 8 | **Subject** | Which tracked animal to search. One animal is **0**. |
+| 9 | **Behaviors** | Each behavior's name, how many example and non-example clips it has, how they spread over recordings and animals, and their total time. Empty until you mark examples. |
+| 10 | **Mark examples…** | Opens the video to mark each behavior's clips ([Mark example clips](#mark-example-clips)). |
+| 11 | **Min match length** | The shortest match to return, in seconds. **off** returns every length. |
+| 12 | **Smoothing** | How much the score is smoothed over time before matches are formed, as a share of the example clips' length. Higher joins brief matches into one. |
+| 13 | **Extent fraction** | Where a match ends: it grows out from its best frame while the score stays above this share of the best. Lower gives longer matches. |
+| 14 | **Max duration** | The longest match, as a multiple of the example clips' length. |
+| 15 | **Advanced Settings** | Opens more settings ([below](#advanced-settings)). |
+| 16 | **Run** | Starts the scan. |
+| 17 | **Cancel** | Closes the dialog without starting anything. |
+| 18 | **?** | A short explanation of the setting beside it. |
 
 A line under the table, when there is one, is advice, not an error: for example, that
 a clip is under 2 seconds, since longer clips give a steadier result.
@@ -296,18 +297,20 @@ minute of every video, or only in one corner of one box, is worth a second look.
 
 ### The Calibrate view
 
-| Control | What it does |
-|---|---|
-| **Behavior** | Which behavior's cutoff to choose. Each behavior has its own. |
-| **Keep clips from … up** | Saves the cutoff on screen. Grayed out while the shown cutoff is the saved one. |
-| **Cutoff slider** | Moves the cutoff. The curve's line, the grid's dashed line and the counts follow. |
-| **Cutoff** | The cutoff, to type in. Beside it, how many matches it keeps. |
-| **Show ▾** | What the clips show. |
-| **Size** | How big the clips are. |
-| **Export ▾** | Saves the clips: as one video, as a GIF, as one file per clip, or as a list. |
-| **Scrollbar** | Scrolls the grid. Scrolled past the dashed line, a bar over the grid says the clips in view are dropped, with **↑ Back to the cutoff**. |
-| **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). It can be reopened. Grayed out until every behavior has a cutoff. |
-| **Reopen** | Opens a finished run again, to change a cutoff. Grayed out while the run is open. |
+![The Calibrate view for rearing: the line saying the cutoff 0.5 is saved and keeps 59 of 360 clips; the curve of clips kept at each cutoff, with 0.5 marked; the cutoff slider and the clips kept per recording; and under them the grid of clips, most confident first, each outlined, the first few tagged your example. Numbered markers sit on every control.](../assets/user-guides/single-animal/behavior-scan/calibrate.png)
+
+| # | Control | What it does |
+|---|---|---|
+| 1 | **Behavior** | Which behavior's cutoff to choose. Each behavior has its own. |
+| 2 | **Keep clips from … up** | Saves the cutoff on screen. Grayed out while the shown cutoff is the saved one. |
+| 3 | **Cutoff** | The cutoff, to type in. Beside it, how many matches it keeps. |
+| 4 | **Cutoff slider** | Moves the cutoff. The curve's line, the grid's dashed line and the counts follow. |
+| 5 | **Show ▾** | What the clips show. |
+| 6 | **Size** | How big the clips are. |
+| 7 | **Export ▾** | Saves the clips: as one video, as a GIF, as one file per clip, or as a list. |
+| 8 | **Scrollbar** | Scrolls the grid. Scrolled past the dashed line, a bar over the grid says the clips in view are dropped, with **↑ Back to the cutoff**. |
+| 9 | **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). It can be reopened. Grayed out until every behavior has a cutoff. |
+| 10 | **Reopen** | Opens a finished run again, to change a cutoff. Grayed out while the run is open. |
 
 The line at the top says whether the cutoff is saved, and how many clips it keeps. The curve
 shows how many matches would be kept at every cutoff: left is loose, right is strict. **Kept
@@ -340,22 +343,31 @@ such as a mouse leaning on one wall counted as rearing, stands out in a list. Ma
 
 ### The Browse view
 
-![The Browse view for rearing at cutoff 0.5: the list of kept matches, each with its recording, start, end and confidence, and the player beside it playing the first one. Numbered markers sit on every control.](../assets/user-guides/single-animal/behavior-scan/browse.png)
+![The Browse view for rearing at cutoff 0.5: 113 kept matches of both behaviors; the behaviors, recordings and metadata filters on the left; the ethogram of the three recordings across the top; the list of matches with behavior, recording, start, duration and confidence; and the player beside it on the first one. Numbered markers sit on every control.](../assets/user-guides/single-animal/behavior-scan/browse.png)
 
 | # | Control | What it does |
 |---|---|---|
-| 1 | **The matches** | Every match above the cutoff. Click a column's heading to sort by it, such as **Confidence**. Click a row to play it. |
-| 2 | **The slider** | Moves through the match playing. |
-| 3 | **Play** | Plays or pauses the match. |
-| 4 | **Speed** | How fast **Play** plays. |
-| 5 | **Prev frame** | Steps one frame back. |
-| 6 | **Next frame** | Steps one frame forward. |
-| 7 | **Export video…** | Saves the match as a video file. |
-| 8 | **Context** | Plays a few seconds either side too. |
-| 9 | **Masks** | Tints the animal's outline. |
-| 10 | **Frame number** | The frame shown. |
-| 11 | **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). |
-| 12 | **Reopen** | Opens a finished run again. |
+| 1 | **Behavior** | Which behavior's cutoff is shown. |
+| 2 | **Clear filters** | Ticks every behavior, recording and group again. |
+| 3 | **Ethogram** | Folds the ethogram away or opens it again: one row per recording, each kept match marked in its behavior's color. Click a mark to play it; scroll over it to zoom. |
+| 4 | **Behaviors** | Each behavior, with its matches and time. Untick one to leave it out. |
+| 5 | **Search recordings** | Narrows the recordings below to those whose name has the text. |
+| 6 | **Recordings** | Untick a recording to leave it out. |
+| 7 | **The matches** | Every kept match, with its behavior, recording, start, duration and confidence. Click a heading to sort by it; click a row to play it. |
+| 8 | **Metadata** | Shows one group of recordings, such as one drug, or **Any group**. |
+| 9 | **The slider** | Moves through the match playing. |
+| 10 | **Play** | Plays the match. |
+| 11 | **Speed** | How fast **Play** plays. |
+| 12 | **Prev frame** | Steps one frame back. |
+| 13 | **Next frame** | Steps one frame forward. |
+| 14 | **Export video…** | Saves the match as a video file. |
+| 15 | **Context** | Plays a few seconds either side too. **off** plays the match alone. |
+| 16 | **Masks** | Tints the animal's outline. |
+| 17 | **Frame number** | The frame shown. |
+| 18 | **Export … selected** | Saves the matches selected in the list. |
+| 19 | **Export all …** | Saves every match in the list. |
+| 20 | **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). It can be reopened. Grayed out until every behavior has a cutoff. |
+| 21 | **Reopen** | Opens a finished run again, to change a cutoff. Grayed out while the run is open. |
 
 ## Audit a scan's matches
 
@@ -395,17 +407,19 @@ review it again.
 
 ### The Audit view
 
-| Control | What it does |
-|---|---|
-| **Behavior** | Which behavior to review. |
-| **Recordings** | Every recording, with how many clips the cutoff keeps in it and whether it is reviewed, with its precision once it is. Click one to open its clips. |
-| **✓ Finish review** | Says you have watched every clip of the open recording. Grayed out until you have scrolled to the last one. |
-| **Undo (⌘Z)** | Puts back the last clip you took out. On Windows and Linux the key is ++ctrl+z++. |
-| **Show ▾** | What the clips show. |
-| **Export ▾** | Saves the clips: as one video, as a GIF, as one file per clip, or as a list. |
-| **Size** | How big the clips are. |
-| **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). |
-| **Reopen** | Opens a finished run again. |
+![The Audit view for rearing before any review: no recordings reviewed yet at the cutoff 0.50, each recording listed with its clips and not reviewed, and the grid empty until a recording is chosen. Numbered markers sit on every control.](../assets/user-guides/single-animal/behavior-scan/audit.png)
+
+| # | Control | What it does |
+|---|---|---|
+| 1 | **Behavior** | Which behavior to review. |
+| 2 | **Recordings** | Every recording, with how many clips the cutoff keeps in it and whether it is reviewed, with its precision once it is. Click one to open its clips. |
+| 3 | **✓ Finish review** | Says you have watched every clip of the open recording. Grayed out until you have scrolled to the last one. |
+| 4 | **Undo (⌘Z)** | Puts back the last clip you took out. On Windows and Linux the key is ++ctrl+z++. |
+| 5 | **Show ▾** | What the clips show. |
+| 6 | **Export ▾** | Saves the clips: as one video, as a GIF, as one file per clip, or as a list. |
+| 7 | **Size** | How big the clips are. |
+| 8 | **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). |
+| 9 | **Reopen** | Opens a finished run again. |
 
 The line above the list says how many recordings are reviewed, and at which cutoff.
 
