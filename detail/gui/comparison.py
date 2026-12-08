@@ -1127,10 +1127,12 @@ class ComparisonLaunchDialog(Dialog):
         contain the words "pseudoreplication" or "unit of analysis" nowhere in any UI — so this
         is a gap to fill rather than a pattern to copy.
         """
+        # Say what was looked for, not that nothing repeats: a session or a date that holds
+        # several animals repeats too, and is rightly not the animal (`cohort.infer_subject_column`).
         if not self._subject_column:
             return (
-                f"Each of the {len(recordings)} recording(s) is one observation — no value of "
-                f"any column covers more than one of them."
+                f"Each of the {len(recordings)} recording(s) is one observation — no animal "
+                f"was found with more than one of them."
             )
         counts = cohort.describe_columns(
             self._metadata, recordings, [self._subject_column]

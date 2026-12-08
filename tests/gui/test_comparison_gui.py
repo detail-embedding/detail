@@ -196,8 +196,44 @@ def test_no_repeats_means_the_question_is_not_asked(qapp, tmp_path):
     _check(dialog._group_by, "drug")
 
     assert not dialog._per_column.isVisibleTo(dialog)
-    assert "no value of any column covers more than one" in dialog._unit_note.text()
+    assert dialog._unit_note.text() == (
+        "Each of the 4 recording(s) is one observation — no animal was found with more "
+        "than one of them."
+    )
     assert dialog.config()["aggregate_to"] == []
+
+
+def test_a_session_holding_several_mice_is_not_asked_about_or_misdescribed(
+    qapp, tmp_path
+):
+    """Filmed over two sessions, each mouse once: `session` and `date` repeat and cross the
+    drug groups, but each holds three mice, so nothing is asked. The sentence the form shows
+    instead used to say *no value of any column covers more than one* recording, which a
+    `session` covering three makes false on the screen the user is reading."""
+    plan = {
+        f"r{i}": (
+            {
+                "animal": str(i),
+                "drug": "veh" if i % 2 == 0 else "fent",
+                "date": "2000-01-01" if i < 3 else "2000-01-02",
+                "session": "s1" if i < 3 else "s2",
+            },
+            2 + i,
+        )
+        for i in range(6)
+    }
+    exp = _cohort(tmp_path, plan)
+    dialog = ComparisonLaunchDialog(exp)
+    _check(dialog._group_by, "drug")
+
+    assert dialog._subject_column is None
+    assert not dialog._per_column.isVisibleTo(dialog)
+    assert dialog.aggregate_to() == []
+    assert dialog.validation_error() is None
+    assert dialog._unit_note.text() == (
+        "Each of the 6 recording(s) is one observation — no animal was found with more "
+        "than one of them."
+    )
     assert _ok(dialog), dialog.validation_error()
 
 
