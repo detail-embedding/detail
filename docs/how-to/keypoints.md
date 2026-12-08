@@ -21,13 +21,14 @@ Also here: [make your own skeleton](#make-your-own-skeleton) ·
 
 ## Make your own skeleton
 
-**Use this when** you want points the presets do not have, such as ears or a tail tip. Make
-it before you make the example set.<br>
+**Use this when** you want points the presets do not have, such as the ears or the paws.
+Make it before you make the example set.<br>
 **Where:** **Keypoints manager** › **+ New skeleton**
 
 A **skeleton** is the list of points to mark, the lines joining them, and which points are a
-left/right pair. Detail comes with two presets: **Midline (3 points)** (head, midpoint and
-tail) and **Midline (2 points)** (head and tail).
+left/right pair. Detail comes with two presets: **Midline (3 points)** (`head`, `midpoint` and
+`tail`) and **Midline (2 points)** (`head` and `tail`). **Midline (3 points)** is all the
+later stages need: its head and tail give the heading the embedding turns each animal by.
 
 1. Click **Keypoints manager** in the bar along the top of the window, then **+ New
    skeleton**.
@@ -39,11 +40,11 @@ tail) and **Midline (2 points)** (head and tail).
    **Side** to `left`.
 7. Click **Save**.
 
-The picture builds a six-point skeleton for a mouse seen from above, named `mouse 6-point`:
-`nose`, `left_ear`, `right_ear`, `neck`, `back` and `tail_base`, with each ear joined to the
-nose, then nose to neck, neck to back, and back to tail base.
+The picture adds the ears to the midline, for a mouse seen from above, in a skeleton named
+`mouse 5-point`: `nose`, `left_ear`, `right_ear`, `back` and `tail_base`, with each ear joined
+to the nose, then nose to back, and back to tail base.
 
-![The New skeleton window: the name mouse 6-point and the six points drawn on the canvas, the nose at the top joined to both ears and to the neck, then the back and the tail base below; left_ear is chosen, paired with right_ear on the left side. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/new-skeleton.png)
+![The New skeleton window: the name mouse 5-point and the five points drawn on the canvas, the nose at the top joined to both ears and to the back, then the tail base below; left_ear is chosen, paired with right_ear on the left side. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/new-skeleton.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -73,11 +74,13 @@ a right one, green for the middle of the body. The point's **Side** setting name
   gives the teacher little to match.
 - **Plan for the heading.** [Generate pose embeddings](embedding.md) turns
   every animal by a heading made from front and back points, so include points at the front
-  and the back of the body. With the six-point skeleton above, use `nose` and `neck` as the front
-  and `tail_base` as the back.
+  and the back of the body. With the five-point skeleton above, use `nose` as the front and
+  `tail_base` as the back.
+- **Mark in the list's order.** The marking window asks for the points in the order
+  **Keypoints** lists them.
 
-Filmed from the side or at an angle? See [Work with a side-view or isometric
-recording](#work-with-a-side-view-or-isometric-recording) for a skeleton to start from.
+Filmed from the side or at an angle? The presets work there too: see [Work with a side-view or
+isometric recording](#work-with-a-side-view-or-isometric-recording).
 
 ### The Keypoints manager
 
@@ -102,17 +105,17 @@ already done.
 marked them on these frames.<br>
 **Where:** Models › **＋ Distill new model** › **New example set…**
 
-**Keypoints** are named points on the body, such as the nose, the ears and the base of the
-tail: they say how the animal is posed and which way it faces. You mark them by hand on a few
-frames, and Detail trains a fast model that places them on every frame.
+**Keypoints** are named points on the body, such as the head, the middle of the back and the
+base of the tail: they say which way the animal faces and how its body bends. You mark them
+by hand on a few frames, and Detail trains a fast model that places them on every frame.
 
-An **example set** is a few frames on which you mark the points by hand. To use points of
-your own, first [make your own skeleton](#make-your-own-skeleton).
+An **example set** is a few frames on which you mark the points by hand. To mark other points,
+such as the ears, first [make your own skeleton](#make-your-own-skeleton).
 
 1. Click **Models** in the list on the left, then **＋ Distill new model**, and set **Model
    type** to **Keypoints**.
-2. Click **New example set…**. Give the set a **Name**, choose the **Skeleton**, and click
-   **Create and mark frames**.
+2. Click **New example set…**. Give the set a **Name**, choose the **Skeleton**, such as
+   **Midline (3 points)**, and click **Create and mark frames**.
 3. Next to **Add frames**, set how many frames, leave **Varied frames**, and click **Add
    frames**.
 4. Click the first frame in **Example frames**. The video goes to it.
@@ -130,11 +133,19 @@ marked**, and the line under the video says every keypoint is marked. Back in th
 new model** dialog, the set is chosen under **Example set**, with how many of its frames are
 fully marked beside it.
 
+### Where the midline points go
+
+With **Midline (3 points)**, click the tip of the nose for `head`, the middle of the back for
+`midpoint`, and the base of the tail, where it leaves the body, for `tail`. When the head is
+tucked under the body, mark `head` **Not visible**. Put each point on the same spot of the
+body on every frame: the teacher matches what the picture looks like there.
+
 ### Left and right
 
 Each point is drawn in its side's color: blue for a left point, vermillion for a right one,
-green for the middle of the body. **Left and right are the animal's own**, not the picture's: from above, with the nose
-pointing up the screen, the animal's left ear is on the left of the picture.
+green for the middle of the body, as every point of the presets is. In a skeleton of your own
+with left/right pairs, **left and right are the animal's own**, not the picture's: from above,
+with the nose pointing up the screen, the animal's left ear is on the left of the picture.
 
 ### What makes a good example set
 
@@ -173,7 +184,7 @@ them.
 
 The marking window opens on the first recording.
 
-![The marking window: the video of box1 at frame 2559 with the mouse's points placed and joined by the skeleton's lines, the keypoints list with every point placed or not visible, the controls to add frames, and the list of 11 example frames, each all marked. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/labeling.png)
+![The marking window: the video of box3 at frame 2358 with the mouse's head, midpoint and tail placed and joined by the skeleton's lines, the keypoints list with every point placed or not visible, the controls to add frames, and the list of 11 example frames, each all marked. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/labeling.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -221,20 +232,20 @@ dinov3_match has no default cutoff, so **Distill** stays grayed out until you se
 **Test cut-off…** is grayed out, with the reason, until an example set is chosen and a
 recording has tracking.
 
-![The Test cutoff window: 12 frames with the teacher's points drawn, filled where they are taught and hollow where they are under the cutoff; the score cutoff slider at 0.75, with 128 of 144 points taught; and the check against your example clicks: a median of 38.8 pixels, 21.6% of body size, at or above the cutoff. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/test-cutoff.png)
+![The Test cutoff window: 12 frames with the teacher's points drawn, filled where they are taught and hollow where they are under the cutoff; the score cutoff slider at 0.75, with 34 of 36 points taught; and the check against your example clicks: a median of 20.7 pixels, 11.3% of body size, at or above the cutoff. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/test-cutoff.png)
 
 | # | Control | What it does |
 |---|---|---|
-| 1 | **Scrollbar** | Scrolls the frames up and down. |
-| 2 | **The slider** | Moves the cutoff. The frames update as you slide. |
-| 3 | **Score cut-off** | The cutoff, to type in. Beside it, how many points are taught. |
-| 4 | **Use this cut-off** | Closes the window and puts this cutoff in the Distill dialog. |
-| 5 | **Another sample** | Draws 12 other frames. |
-| 6 | **Close** | Closes the window without changing the cutoff. |
+| 1 | **The slider** | Moves the cutoff. The frames update as you slide. |
+| 2 | **Score cut-off** | The cutoff, to type in. Beside it, how many points are taught. |
+| 3 | **Use this cut-off** | Closes the window and puts this cutoff in the Distill dialog. |
+| 4 | **Another sample** | Draws 12 other frames. |
+| 5 | **Close** | Closes the window without changing the cutoff. |
 
 **Check:** on most frames, most points are filled and sit on the right part of the body.
-Hollow points should be mostly the hard ones: the tail tip, or an ear turned away. The
-dialog shows your cutoff in **Score cut-off**.
+Hollow points should be mostly the hard ones: a head tucked under the body while the animal
+grooms, a tail base hidden as it rears, or an ear turned away. The dialog shows your cutoff in
+**Score cut-off**.
 
 ### What the window shows
 
@@ -255,9 +266,10 @@ doing its job: raising it keeps fewer, better points.
 
 ### If the cutoff test doesn't work
 
-- **Left and right are swapped on many frames:** check the example set. A swap in your marks
-  teaches the teacher a swap. Open it with **Mark frames…**, and look for frames where a
-  left point, such as the left ear, is placed on the animal's right side.
+- **Head and tail, or left and right, are swapped on many frames:** check the example set. A
+  swap in your marks teaches the teacher a swap. Open it with **Mark frames…**, and look for
+  frames where `head` sits on the tail, or a left point, such as the left ear, on the animal's
+  right side.
 - **Points are far off on one box only:** add a frame from that box to the example set.
 
 ## Distill a keypoint model
@@ -354,7 +366,7 @@ is, is what the cutoff test measures.
 
 ### The Distill new model dialog
 
-![The Distill new model dialog for keypoints: model type Keypoints, the name mouse keypoints, the teacher Patch method + example set with dinov3_match at vit_large, the skeleton mouse overhead, the example set mouse overhead with 11 of 11 frames, the tracking, 300 frames to label, the score cutoff still to set, the student yolo11s-pose.pt, and Distill grayed out with its reason at the bottom. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/distill-keypoints.png)
+![The Distill new model dialog for keypoints: model type Keypoints, the name mouse keypoints, the teacher Patch method + example set with dinov3_match at vit_large, the skeleton Midline (3 points), the example set mouse overhead with 11 of 11 frames, the tracking, 300 frames to label, the score cutoff still to set, the student yolo11s-pose.pt, and Distill grayed out with its reason at the bottom. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/distill-keypoints.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -364,7 +376,7 @@ is, is what the cutoff test measures.
 | 4 | **Teacher** | What labels the frames. **Patch method + example set** places the points from your example set. **Finished keypoint detect run** uses a keypoint run you already have instead. |
 | 5 | **Method** | The patch method. **dinov3_match** is the one to use. |
 | 6 | **Size** | The method's size. **vit_large** is the most accurate, and the one downloaded in [Configure Detail](../user-guides/configure.md). |
-| 7 | **Skeleton** | The points to mark and the lines joining them. Your own skeletons are listed here ([Make your own skeleton](#make-your-own-skeleton)), after the two presets, **Midline (3 points)** and **Midline (2 points)**. |
+| 7 | **Skeleton** | The points to mark and the lines joining them. The presets come first: **Midline (3 points)** is `head`, `midpoint` and `tail`, joined in a line, and **Midline (2 points)** is the head and tail alone. Your own skeletons are listed after them ([Make your own skeleton](#make-your-own-skeleton)). |
 | 8 | **Example set** | Which example set the teacher learns from. The count beside it says how many of its frames are fully marked. |
 | 9 | **New example set…** | Makes an empty example set and opens it for marking ([Mark an example set](#mark-an-example-set)). |
 | 10 | **Mark frames…** | Opens the chosen example set for marking, to add or fix frames. |
@@ -461,7 +473,7 @@ GPU.
    the video.
 
 **Check:** play a few seconds of each recording. The points stay on the body as the animal
-moves, and the nose stays at the front.
+moves, and the head stays at the front.
 
 ### If keypoint tracking doesn't work
 
@@ -517,7 +529,7 @@ The lines above the video say how many of the tracked frames were given a pose. 
 under the controls mark the frames with no animal and the frames with an animal but no
 keypoints; the last line gives each point's coverage.
 
-![A recording's keypoint track result: the video of box1 with the mouse's tracked outline and its points joined by the skeleton's lines, a frame scrubber, the strips of frames with no animal and with no keypoints, and the coverage of each point. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/keypoint-result.png)
+![A recording's keypoint track result: the video of box3 with the mouse's tracked outline and its head, midpoint and tail joined by the skeleton's lines, a frame scrubber, the strips of frames with no animal and with no keypoints, and the coverage of each point. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/keypoint-result.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -601,36 +613,23 @@ free in the folder you chose.
 
 **Use this when** your camera looks at the animal from the side, or from above at an angle
 (an **isometric** recording).<br>
-**Where:** **Keypoints manager**, then Models › **＋ Distill new model** › **New example set…**
+**Where:** Models › **＋ Distill new model** › **New example set…**
 
-The keypoint tasks are the same as from above, with three differences. For an isometric
+The keypoint tasks are the same as from above, with two differences. For an isometric
 recording they matter even more: from an angle the animal is seen in many more orientations,
-so the example set has to cover them all.
+so the example set has to cover them all. Keep **Midline (3 points)**: the head, midpoint and
+tail can be seen from any side.
 
-1. [Make a skeleton](#make-your-own-skeleton) for the view. From the side, 5 points is a good
-   start: nose, left ear, right ear, middle of the back and tail base, with the ears as a
-   left/right pair.
-2. [Mark an example set](#mark-an-example-set) with more frames than from above: about 30,
-   or 50 for an isometric view, with **Varied frames**.
-3. Look down **Example frames**. If the animal faces the same way in most of them, go on the
+1. [Mark an example set](#mark-an-example-set) on **Midline (3 points)**, with more frames
+   than from above: about 30, or 50 for an isometric view, with **Varied frames**.
+2. Look down **Example frames**. If the animal faces the same way in most of them, go on the
    slider to moments it faces the other ways, and mark it there. A frame you mark is added to
    the set.
-4. Where one ear is hidden behind the head, mark it **Not visible** (++n++).
-5. In [Generate pose embeddings](embedding.md), set **Egocentric alignment**
-   to **Side camera: flip so the animal faces right**, and define the heading from a front
-   point, such as the nose, and a back point, such as the tail base.
-
-![The skeleton editor showing a 5-point side-view skeleton, mouse side: the nose at the left, joined to the left ear, the right ear and the middle of the back, which is joined to the tail base. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/side-skeleton.png)
-
-| # | Control | What it does |
-|---|---|---|
-| 1 | **Name** | The skeleton's name. |
-| 2 | **Point** | The chosen point's name. |
-| 3 | **Pair with** | The chosen point's partner on the other side of the body. **(none)** for the nose, which is on the middle of the body. |
-| 4 | **Side** | The side of the body, for a paired point. Grayed out for the nose. |
-| 5 | **Remove point** | Removes the chosen point. |
-| 6 | **Save** | Saves the skeleton. |
-| 7 | **Cancel** | Closes the window. |
+3. Where the animal faces the camera, its midpoint and tail are hidden behind it: mark them
+   **Not visible** (++n++).
+4. In [Generate pose embeddings](embedding.md), set **Egocentric alignment**
+   to **Side camera: flip so the animal faces right**, and define the heading with `head` as
+   the front and `tail` as the back, as from above.
 
 **Check:** **Example frames** has the animal facing the camera, facing away and side on.
 
@@ -638,8 +637,8 @@ so the example set has to cover them all.
 
 The tasks work the same for a camera beside the animal. What changes:
 
-- **The keypoints.** A view from above and a side view see different body points, so they
-  use different skeletons ([Make your own skeleton](#make-your-own-skeleton)).
+- **The keypoints.** Both use the same three points, head, midpoint and tail, but from the
+  side the example set has to show the animal facing more ways.
 - **Turning the animal.** Before describing each frame, Detail turns the animal to face one
   way: from above it turns the head to point right, from the side it flips the animal to
   face right ([Generate pose embeddings](embedding.md)).
@@ -649,12 +648,13 @@ The tasks work the same for a camera beside the animal. What changes:
 
 ### Choosing the skeleton
 
-An isometric view often sees more of the body than a side view, such as the paws. If only
-the body's line matters, the preset **Midline (3 points)** needs no skeleton of your own.
+**Midline (3 points)** works from every side, and needs no skeleton of your own. An isometric
+view often sees more of the body than a side view, such as the paws: to mark those too,
+[make your own skeleton](#make-your-own-skeleton).
 
 ### Why every direction
 
 From the side or at an angle, the animal looks very different facing the camera, facing away
-and side on, so the example set needs each. From the side, one ear is usually hidden behind
-the head: marking it **Not visible** on those frames is how the teacher learns which ear is
-in view.
+and side on, so the example set needs each. Facing the camera, its midpoint and tail are
+hidden behind it: marking them **Not visible** on those frames is how the teacher learns they
+are out of view.
