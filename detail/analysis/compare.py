@@ -57,13 +57,14 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from detail.analysis.cohort import ROW_KEYS
 from detail.analysis.cohort import cell
 from detail.analysis.cohort import left_out
 from detail.analysis.cohort import missing
 
-# The group-by keys that are not metadata columns. ``subject`` and ``window_id`` come off the
-# measures row itself; everything else is looked up in metadata.csv.
-ROW_KEYS = ("subject", "window_id")
+# ``ROW_KEYS`` (``subject``, ``window_id``) are the group-by keys that are not metadata columns:
+# they come off the measures row itself; everything else is looked up in metadata.csv. Defined in
+# `cohort` so the subject guess, which `cohort` makes before anything is measured, can refuse them.
 
 # What identifies the thing being measured, independent of who was measured. A pairwise measure
 # keys on both labels (§23), which needs no branch here — the key is a tuple either way.
