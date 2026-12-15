@@ -170,7 +170,7 @@ class _Container:
         stream = type("S", (), {})()
         stream.time_base = Fraction(1, 1000)
         stream.start_time = 0
-        stream.thread_type = None
+        stream.codec_context = type("C", (), {"thread_type": None, "thread_count": 0})()
         self.streams = type("Streams", (), {"video": [stream]})()
         self._pts = pts_list
 
