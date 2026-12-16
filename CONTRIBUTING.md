@@ -114,11 +114,23 @@ on these terms before you sign.
 3. Run `pytest -q -n auto --dist loadfile` and read the last line (the pass count), not just the
    exit code.
 4. Open the pull request. Say what changed, which command you ran and its result line, and, if
-   you fixed a bug, what test now fails without your fix.
+   you fixed a bug, what test now fails without your fix. If it fixes an issue, put
+   `Closes #N` on its own line.
 
 A fix is expected to cover the kind of bug, not only the one instance you hit. The
 [`fix-the-class`](.claude/skills/fix-the-class/SKILL.md) procedure describes how, and
 [`docs/recorded_classes.md`](docs/recorded_classes.md) lists the kinds already guarded against.
+
+## Issues
+
+- **Issues are for bugs, docs problems and feature requests** (the forms under **Issues**), and
+  for work a maintainer is about to start. The maintainers keep their own ideas and later work as
+  notes on a project board, not as issues.
+- **Before fixing a bug from an issue, reproduce it on `main`**, with a failing test where you
+  can. If it does not reproduce, say so on the issue instead of changing code.
+- **A pull request names the issue it fixes** with `Closes #N` on its own line. When it merges
+  into `main`, GitHub closes the issue.
+- **The person doing the work is the issue's assignee.**
 
 ## Public and private work
 

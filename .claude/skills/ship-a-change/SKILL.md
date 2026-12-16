@@ -143,6 +143,8 @@ Surface parity — a capability reaching the API, CLI *and* GUI — is the `wire
 There is no PR template, so write a body that answers:
 
 - **what changed**, and what class of bug it fixes — `fix-the-class` for the shape of that
+- **which issue it fixes**, if any: `Closes #N` on its own line, so the issue closes when the PR
+  merges into `main`
 - **which command you ran** and its actual result line
 - **what the guard is**, and that you watched it fail — `guard-that-can-fail`
 - **where the fix stops**: every swept site marked fixed / deliberately-not / hidden, with reasons
