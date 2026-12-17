@@ -2561,21 +2561,25 @@ class Experiment:
         cannot be read is skipped, so it costs only itself (#152).
         """
         active = recording_store.ACTIVE_IMPORT_STATUSES
+
+        def status(rdir: Path) -> str | None:
+            """``import_status`` on disk; ``None`` for a file that cannot be read (#152)."""
+            try:
+                return recording_store.read_recording(rdir).get("import_status")
+            except dirscan.UNREADABLE_RECORD_ERRORS:
+                return None
+
         # By id, not `self.recordings`: a `Recording` reads its file to be built.
         for recording_id in experiment_store.discover_recordings(self._dir):
             rdir = experiment_store.recording_path(self._dir, recording_id)
-            try:
-                status = recording_store.read_recording(rdir).get("import_status")
-            except (FileNotFoundError, UserInputError):
-                continue
-            if status not in active:
+            if status(rdir) not in active:
                 continue
             alive = owner_file.owner_alive(recording_store.import_owner_path(rdir))
             if alive:
                 continue
             # Read again: an importer writes how its import ended before it removes its owner
             # file, so one that ended since the status above was read is seen here, not failed.
-            if recording_store.read_recording(rdir).get("import_status") not in active:
+            if status(rdir) not in active:
                 continue
             if alive is None:
                 recording_store.set_import_status(rdir, "failed")
