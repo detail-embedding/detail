@@ -15,6 +15,12 @@ shipped while two identical instances sat in `cli.py`. Two more PRs gave analysi
 that processing runs had had all along. Every one was found by a user months later, and every one
 was a `grep` away at the time of the original fix.
 
+**Before step 1, reproduce it on `main`.** A bug from an issue or a review may already be fixed,
+or may have been found by reading the code only. Show it on current `main` with a failing test (or
+a script) first. If it does not reproduce, stop and report what you tried, and on which platform,
+instead of fixing it. A bug reported from a machine you cannot reach (another OS, a GPU) may
+reproduce only there: not reproducing here is not the same as fixed.
+
 ## The six steps, in order (3.5 is a half-step)
 
 ### 1. Name the class
