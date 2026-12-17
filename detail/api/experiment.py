@@ -2543,34 +2543,45 @@ class Experiment:
             FileNotFoundError: If the recording doesn't exist.
         """
         recording = self.get_recording(recording_id)
-        if recording.import_status not in ("queued", "importing"):
+        if recording.import_status not in recording_store.ACTIVE_IMPORT_STATUSES:
             return
         recording_store.set_import_status(recording.dir, "cancelled")
 
     def reconcile_imports(self) -> None:
         """Settle import statuses (``queued`` / ``importing``) whose import is no longer going,
-        so they're visible + deletable, not stuck. Called on experiment open before the import
-        queue starts (the in-memory queue can't resume — §3).
+        so they're visible + deletable, not stuck. Called wherever an experiment is opened — the
+        GUI, before its import queue starts (the in-memory queue can't resume — §3), and every
+        CLI command.
 
         Decided by the import's owner file (``storage/owner_file.py``, #54): an import whose
         process is still running — another window's queue, or an import in another terminal —
         is left alone; one whose process is gone (killed outright) is ``cancelled``, with
         ``import_error`` saying so. A recording with no owner file was queued before owner
-        files existed and is marked ``failed``, as it always was.
+        files existed and is marked ``failed``, as it always was. One whose ``recording.yaml``
+        cannot be read is skipped, so it costs only itself (#152).
         """
-        for recording in self.recordings:
-            if recording.import_status not in recording_store.ACTIVE_IMPORT_STATUSES:
+        active = recording_store.ACTIVE_IMPORT_STATUSES
+        # By id, not `self.recordings`: a `Recording` reads its file to be built.
+        for recording_id in experiment_store.discover_recordings(self._dir):
+            rdir = experiment_store.recording_path(self._dir, recording_id)
+            try:
+                status = recording_store.read_recording(rdir).get("import_status")
+            except (FileNotFoundError, UserInputError):
                 continue
-            alive = owner_file.owner_alive(
-                recording_store.import_owner_path(recording.dir)
-            )
+            if status not in active:
+                continue
+            alive = owner_file.owner_alive(recording_store.import_owner_path(rdir))
             if alive:
                 continue
+            # Read again: an importer writes how its import ended before it removes its owner
+            # file, so one that ended since the status above was read is seen here, not failed.
+            if recording_store.read_recording(rdir).get("import_status") not in active:
+                continue
             if alive is None:
-                recording_store.set_import_status(recording.dir, "failed")
+                recording_store.set_import_status(rdir, "failed")
             else:
                 recording_store.set_import_status(
-                    recording.dir, "cancelled", reason=owner_file.GONE_REASON
+                    rdir, "cancelled", reason=owner_file.GONE_REASON
                 )
 
     def reconcile_runs(self) -> None:

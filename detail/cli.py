@@ -136,6 +136,9 @@ def _open_experiment(experiment_dir: Path) -> Experiment:
     # waited leaves `recording.yaml` behind its `job.json`; every command adopts the real
     # status first, as the GUI does on open (issue #28, finding 5).
     experiment.reconcile_recording_runs()
+    # An import whose `detail` command was killed outright leaves its recordings `queued` or
+    # `importing`; its owner file tells it from one still going in another terminal (#54).
+    experiment.reconcile_imports()
     return experiment
 
 

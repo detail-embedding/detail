@@ -22,6 +22,13 @@ killed child the system still lists. Each test here starts the work in a child p
 until the record says it is going, reads it while the child lives (left alone), kills the child
 outright, and reads again (settled). Without the owner file the killed record stays going and
 the second assertion fails.
+
+**Who reads, and when.** A `detail` command settles imports when it opens the experiment, as the
+app does, so a command-line import killed outright is not left `importing` until someone opens
+the app; a `recording.yaml` it cannot read costs only that recording (#152). And an importer
+writes how its import ended *before* it removes its owner file, so a reader that finds no owner
+file reads the status again before settling: otherwise an import that ended while the reader
+looked would be failed.
 """
 
 import os
@@ -31,11 +38,13 @@ import sys
 import time
 from pathlib import Path
 
+from click.testing import CliRunner
 import pytest
 
 import detail
 from detail.api import tools as api_tools
 from detail.api.experiment import Experiment
+from detail.cli import main
 from detail.executor import local
 from detail.storage import locations
 from detail.storage import owner_file
@@ -170,6 +179,52 @@ def test_a_killed_import_is_cancelled_by_reconcile_and_a_live_one_is_not(
     assert data["import_status"] == "cancelled"
     assert data["import_error"] == owner_file.GONE_REASON
     assert not recording_store.import_owner_path(recording.dir).exists()
+
+
+def test_every_cli_command_settles_a_killed_import_and_survives_an_unreadable_recording(
+    tmp_path,
+):
+    experiment = Experiment.create("p", tmp_path)
+    killed, live, damaged = (
+        experiment.create_recording(name).dir for name in ("killed", "live", "damaged")
+    )
+    for rdir in (killed, live):
+        recording_store.set_import_status(rdir, "importing")  # owned by this process
+    # This process's id with another start time: the importer is gone, as after a kill.
+    recording_store.import_owner_path(killed).write_text(
+        f'{{"pid": {os.getpid()}, "create_time": 1.0}}', encoding="utf-8"
+    )
+    (damaged / recording_store.RECORDING_FILENAME).write_text("{not", encoding="utf-8")
+
+    result = CliRunner().invoke(
+        main, ["experiment", "status", "--experiment", str(experiment.dir)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert recording_store.read_recording(killed)["import_status"] == "cancelled"
+    assert recording_store.read_recording(live)["import_status"] == "importing"
+
+
+def test_reconcile_reads_again_so_an_import_that_ends_meanwhile_is_not_failed(
+    tmp_path, monkeypatch
+):
+    # The real owner check runs; the wrapper only has the importer end as it is asked, which is
+    # the order a finishing importer writes in: its outcome, then the owner file removed.
+    experiment = Experiment.create("p", tmp_path)
+    rdir = experiment.create_recording("one").dir
+    recording_store.set_import_status(rdir, "importing")
+    check = owner_file.owner_alive
+
+    def the_importer_ends_first(path):
+        recording_store.set_import_status(rdir, "ready")
+        return check(path)
+
+    monkeypatch.setattr(
+        "detail.api.experiment.owner_file.owner_alive", the_importer_ends_first
+    )
+    experiment.reconcile_imports()
+
+    assert recording_store.read_recording(rdir)["import_status"] == "ready"
 
 
 def test_an_import_that_ends_removes_its_owner_file(tmp_path):
