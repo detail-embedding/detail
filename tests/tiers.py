@@ -209,6 +209,8 @@ GUARD_FILES = frozenset(
         "tests/core/test_cpu.py",
         # Every tracker refuses an out-of-range setting at launch, swept over TRACKERS (#161).
         "tests/trackers/test_tracker_params.py",
+        # Its siblings: dataset export and clip size refused at launch, from the model / range.
+        "tests/api/test_settings_checked_at_launch.py",
         # A track's detections on a frame are one subject, merged only in core/subject.py.
         "tests/core/test_subject.py",
         # The montage's CLI opens on the API's defaults (the window reads them directly).

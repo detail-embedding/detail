@@ -1,11 +1,16 @@
-"""The shared number boxes, and two guards that keep every form using them.
+"""The shared number boxes, the guards that keep every form using them, and one that keeps
+their ranges where the run is checked.
 
 Qt pads a spin box's text to exactly ``decimals`` places and its validator rejects any
 candidate carrying more, so a 4-decimal confidence box shows ``0.5000`` and then swallows
 every digit typed into it. ``gui/spin.py`` fixes that once; these tests pin each half of the
 fix, and the guards stop a new form from hand-building a box that misses it.
+
+Guard 3 is a different class: a range written into a box is a range only the GUI enforces
+(#161). Its write-up is beside ``LITERAL_RANGES``.
 """
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -246,6 +251,160 @@ def test_the_scan_would_actually_catch_one():
 
 
 # --------------------------------------------------------------------------- #
+# Guard 3: no spin box writes its own range for a value a run is started with
+# --------------------------------------------------------------------------- #
+# The class (#161): a setting whose range is declared where one surface reads it and checked
+# nowhere the run starts. A box's range written as numbers in the GUI is that declaration: the
+# CLI and the Python API never see it, so they start the run the box would have refused. It
+# hid three times. Tracker settings were bounded only by the tracking form, so a
+# `conf_threshold` of 5 ran (now `configs/tracker_params.py`, `tests/trackers/
+# test_tracker_params.py`). The dataset dialog's every-Nth-frame box was its only range, and
+# `generate_dataset` checked neither it nor the split, so a `val_split` of 1.5 emptied the
+# training set (now `configs/dataset_export.py`). The export's clip size was 64-4096 in the
+# dialog alone, so `--size 0` wrote 2-pixel clips or failed inside the resize (now
+# `clip_render.CLIP_SIZE_RANGE`, checked by `exporters.check_request`). Both are refused at
+# launch in `tests/api/test_settings_checked_at_launch.py`.
+#
+# The rule: a shared spin box takes its range from a config model (`field_widget`) or from a
+# constant the run's own check reads, never from numbers in the GUI. Each entry below is a
+# literal range kept on purpose, with why: a display cap on a value that is valid past it,
+# or a floor the run checks again itself. An entry that stops matching fails, so this cannot
+# become a way of muting the scan.
+LITERAL_RANGES: dict[tuple[str, str], str] = {
+    ("arena.py", "self._distance"): (
+        "A display cap: any positive length is a valid calibration, and "
+        "`spatial.set_distance_calibration` refuses 0 or less itself."
+    ),
+    ("compute_target.py", "self.device"): (
+        "The real bound is the machine's GPU count, which "
+        "`core.utils.check_cuda_indices` checks at launch; `_MAX_DEVICE_INDEX` only "
+        "sizes the box."
+    ),
+    ("export.py", "self._kp_cutoff"): (
+        "-1 is the box's 'the method's default' value and is never sent. The real range "
+        "is each keypoint method's own score scale; past either end every point shows "
+        "or none does, which the box's ends already reach."
+    ),
+    ("export.py", "self._max_per_cluster"): (
+        "A display cap: any count is valid, and 0 (sent as none) means every bout."
+    ),
+    ("keypoint_labeling.py", "self._n_frames"): (
+        "A display cap on example frames: more is valid, and "
+        "`pipeline/subject_frames.py` refuses fewer than 1 itself."
+    ),
+    ("keypoint_test.py", "self._n"): (
+        "A display cap on test frames: more is valid, and "
+        "`pipeline/keypoint_preview.py` refuses fewer than 1 itself."
+    ),
+    ("modules/_every_n.py", "self._spin"): (
+        "`every_n_frames` is `ge=1` on the detection, tracking and embedding models, "
+        "checked at launch; `_MAX` only caps the box."
+    ),
+    ("preview.py", "self._n"): (
+        "A display cap on prompt-test frames: more is valid, and "
+        "`Recording.run_prompt_test` refuses 0 or less itself."
+    ),
+    ("streams.py", "self._offset"): (
+        "A display cap: any offset is a valid alignment, and the int64 nanosecond range "
+        "is checked where seconds become `t_ns`."
+    ),
+}
+
+_SPIN_CLASSES = ("IntSpin", "FloatSpin")
+_RANGE_SETTERS = ("setRange", "setMinimum", "setMaximum")
+
+
+def _is_number(node: ast.expr, constants: set[str]) -> bool:
+    """A number written in the source, or a module-level name bound to one (``_MAX = 10_000``)."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (int, float)) and not isinstance(node.value, bool)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        return _is_number(node.operand, constants)
+    if isinstance(node, ast.BinOp):
+        return _is_number(node.left, constants) and _is_number(node.right, constants)
+    return isinstance(node, ast.Name) and node.id in constants
+
+
+def _literal_ranges_in(source: str, rel: str) -> set[tuple[str, str]]:
+    """``(file, box)`` for each shared spin box ``source`` gives a range written as numbers."""
+    tree = ast.parse(source)
+    constants = {
+        target.id
+        for node in tree.body
+        if isinstance(node, ast.Assign) and _is_number(node.value, set())
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    boxes = {
+        ast.unparse(target)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+        and getattr(node.value.func, "id", getattr(node.value.func, "attr", None))
+        in _SPIN_CLASSES
+        for target in node.targets
+    }  # fmt: skip
+    return {
+        (rel, ast.unparse(node.func.value))
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _RANGE_SETTERS
+        and ast.unparse(node.func.value) in boxes
+        and any(_is_number(arg, constants) for arg in node.args)
+    }
+
+
+def _literal_ranges() -> set[tuple[str, str]]:
+    return {
+        found
+        for path in _GUI.rglob("*.py")
+        for found in _literal_ranges_in(
+            path.read_text(encoding="utf-8-sig"), path.relative_to(_GUI).as_posix()
+        )
+    }
+
+
+def test_no_spin_box_writes_its_own_range():
+    offenders = _literal_ranges() - set(LITERAL_RANGES)
+    assert not offenders, (
+        "these spin boxes take a range written as numbers in the GUI, which the CLI and the "
+        "Python API never see, so they start a run the box would refuse. Read the range from "
+        "the config model (field_widget) or from a constant the run's own check reads; if "
+        f"it is only a display cap, list it in LITERAL_RANGES with why: {sorted(offenders)}"
+    )
+
+
+def test_every_literal_range_entry_still_matches():
+    stale = set(LITERAL_RANGES) - _literal_ranges()
+    assert not stale, f"LITERAL_RANGES entries that no longer exist: {sorted(stale)}"
+
+
+def test_the_range_scan_would_actually_catch_one():
+    """Guard the guard, both ways: the shapes the three bugs had are caught, and a range read
+    from a model field or an imported constant is not."""
+    caught = _literal_ranges_in(
+        "_MAX = 4096\n"
+        "class D:\n"
+        "    def __init__(self):\n"
+        "        self._size = IntSpin()\n"
+        "        self._size.setRange(64, _MAX)\n"
+        "        spin = FloatSpin(FRACTION)\n"
+        "        spin.setMaximum(-1.0)\n",
+        "planted.py",
+    )
+    assert caught == {("planted.py", "self._size"), ("planted.py", "spin")}
+    assert not _literal_ranges_in(
+        "class D:\n"
+        "    def __init__(self):\n"
+        "        self._size = IntSpin()\n"
+        "        self._size.setRange(*clip_render.CLIP_SIZE_RANGE)\n"
+        "        self._bar = QProgressBar()\n"
+        "        self._bar.setRange(0, 1000)\n",
+        "planted.py",
+    )
+
+
+# --------------------------------------------------------------------------- #
 # Guard 2: every built form's spin boxes are the shared ones
 # --------------------------------------------------------------------------- #
 def _all_forms() -> dict[str, object]:
@@ -257,7 +416,7 @@ def _all_forms() -> dict[str, object]:
 @pytest.mark.parametrize("form_id", sorted(_all_forms()))
 def test_every_form_spin_box_is_a_shared_one(qapp, form_id):
     """The source scan cannot see a row built at runtime — the tracker hyperparameters are
-    generated from the selected tracker's schema, so they only exist once the form is.
+    generated from the selected tracker's ``config_model``, so they only exist once the form is.
     """
     widget = _all_forms()[form_id].config_widget()
     strangers = [
@@ -271,8 +430,8 @@ def test_every_form_spin_box_is_a_shared_one(qapp, form_id):
 def test_a_tracker_knob_can_reach_a_value_the_tracker_accepts(qapp):
     """``iou_weight`` defaults to 1.0, and the form used to guess its range as
     ``min(0, default)..max(1, default)`` — pinning the box at the default and making a
-    value the CLI and API take (validate_hyperparams checks types, not ranges)
-    unreachable in the GUI."""
+    value the CLI and API take unreachable in the GUI. The box now reads ``ui_max`` from the
+    tracker's ``config_model``, which bounds the weight below only."""
     from detail.gui.modules.tracking import _TrackingConfig
 
     widget = _TrackingConfig()

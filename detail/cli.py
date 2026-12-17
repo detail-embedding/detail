@@ -33,6 +33,8 @@ from detail import console
 from detail import docs_access
 from detail import surfaces
 from detail.api import clip_montage as _clip_montage
+from detail.api.clip_render import CLIP_SIZE_PX
+from detail.api.clip_render import CLIP_SIZE_RANGE
 from detail.api.experiment import Experiment
 from detail.api.location_plots import FORMATS as LOCATION_PLOT_FORMATS
 from detail.api import tools as api_tools
@@ -43,6 +45,8 @@ from detail.cli_compute import backend_options
 from detail.cli_compute import compute_target
 from detail.cli_paths import UserPath
 from detail.configs.stream_select import BorisSelectionConfig, MedpcSessionConfig
+from detail.configs.dataset_export import DatasetExportConfig
+from detail.configs.dataset_export import frame_selection as dataset_frame_selection
 from detail.configs.detection import DetectionConfig
 from detail.configs.display import ConfidenceView
 from detail.configs.embedding import EmbeddingConfig
@@ -100,6 +104,7 @@ _BORIS = BorisSelectionConfig.model_fields
 _DET_DOC = {p["name"]: p for p in describe_config(DetectionConfig)}
 _EMB_DOC = {p["name"]: p for p in describe_config(EmbeddingConfig)}
 _QRY_DOC = {p["name"]: p for p in describe_config(QueryConfig)}
+_DSX_DOC = {p["name"]: p for p in describe_config(DatasetExportConfig)}
 _QSEG_DOC = {p["name"]: p for p in describe_config(QuickSegmentConfig)}
 _VIEW_DOC = {p["name"]: p for p in describe_config(ConfidenceView)}
 
@@ -3873,25 +3878,25 @@ def dataset() -> None:
 @click.option(
     "--every-n",
     "every_n",
-    type=click.IntRange(min=1),
-    default=None,
-    help="Keep every Nth frame (default: all frames).",
+    type=_int_range(_DSX_DOC["every_n"]),
+    default=_DSX_DOC["every_n"]["default"],
+    help=_DSX_DOC["every_n"]["help"],
 )
 @click.option(
     "--val-split",
     "val_split",
-    type=FINITE_FLOAT,
-    default=0.15,
+    type=_float_range(_DSX_DOC["val_split"]),
+    default=_DSX_DOC["val_split"]["default"],
     show_default=True,
-    help="Fraction of frames held out for validation.",
+    help=_DSX_DOC["val_split"]["help"],
 )
 @click.option(
     "--min-contour-area",
     "min_contour_area",
-    type=int,
-    default=100,
+    type=_int_range(_DSX_DOC["min_contour_area"]),
+    default=_DSX_DOC["min_contour_area"]["default"],
     show_default=True,
-    help="Drop polygons smaller than this area (px).",
+    help=_DSX_DOC["min_contour_area"]["help"],
 )
 def dataset_create(
     experiment_dir: Path,
@@ -3903,12 +3908,11 @@ def dataset_create(
 ) -> None:
     """Export a YOLO dataset from a processing run; blocks until complete."""
     proj = _open_experiment(experiment_dir)
-    frame_selection = {"mode": "every_n", "n": every_n} if every_n else {"mode": "all"}
     try:
         run = proj.generate_dataset(
             name=name,
             source_run_id=source_run_id,
-            frame_selection=frame_selection,
+            frame_selection=dataset_frame_selection(every_n),
             val_split=val_split,
             min_contour_area=min_contour_area,
         )
@@ -8455,8 +8459,8 @@ def _frame_range(text: str | None) -> tuple[int, int] | None:
     help="Cut a square around the subject rather than keeping the whole field of view.",
 )  # fmt: skip
 @click.option(
-    "--size", "size", type=int, default=None,
-    help="Longest side of an exported clip, in pixels (default 640).",
+    "--size", "size", type=click.IntRange(*CLIP_SIZE_RANGE), default=None,
+    help=f"Longest side of an exported clip, in pixels (default {CLIP_SIZE_PX}).",
 )  # fmt: skip
 @click.option(
     "--for-recording", "for_recordings", multiple=True,

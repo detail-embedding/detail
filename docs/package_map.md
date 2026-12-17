@@ -89,6 +89,8 @@ detail/
 │   ├── location_plots.py # LocationPlotView: how a location export is drawn (a view model, like
 │   │                     # display.py; its fields are the Plots view's controls and the CLI's flags)
 │   ├── keypoint_dataset.py  # the label stage of a keypoint distill (§12 *Distill keypoints*)
+│   ├── dataset_export.py # a dataset built from a finished run (§12): every_n, and the split and
+│   │                     # contour floor it shares with labeling.py
 │   ├── query_soft_knn.py, temporal_codebook.py, temporal_dtw_finch.py  # a registry method's own
 │   │                     # parameters (the method's half of the config)
 │   ├── stream_csv.py     # the CSV stream importer's config (§3)

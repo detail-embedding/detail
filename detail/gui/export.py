@@ -465,8 +465,8 @@ class ExportDialog(Dialog):
             form.addRow("", self._crop)
 
             self._size = IntSpin()
-            self._size.setRange(64, 4096)
-            self._size.setValue(640)
+            self._size.setRange(*clip_render.CLIP_SIZE_RANGE)
+            self._size.setValue(clip_render.CLIP_SIZE_PX)
             self._size.setToolTip(
                 "Longest side of each clip; the source aspect is kept. Barely affects run "
                 "time — decoding the full-resolution source dominates."

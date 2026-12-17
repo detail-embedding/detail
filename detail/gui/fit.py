@@ -29,6 +29,8 @@ from PyQt6.QtWidgets import (
 from detail.api._runner_modules import PIPELINE_RUNNERS
 from detail.api.experiment import Experiment
 from detail.api.models import prompt_capable_models
+from detail.configs.dataset_export import DatasetExportConfig
+from detail.configs.dataset_export import frame_selection as dataset_frame_selection
 from detail.configs.distill import DEFAULT_N_FRAMES
 from detail.configs.labeling import LabelingConfig
 from detail.configs.labeling import number_classes
@@ -45,7 +47,6 @@ from detail.gui._pydantic_form import (
     field_meta,
     field_widget,
 )
-from detail.gui.spin import IntSpin
 from detail.gui.preview import PromptTestDialog
 from detail.core.registries import MODELS, TRAINERS
 from detail.executor.runners import import_runner_modules
@@ -150,17 +151,17 @@ class GenerateDatasetDialog(Dialog):
         self._mode.addItem("Every N frames", "every_n")
         self._mode.currentIndexChanged.connect(self._sync_every_n)
         form.addRow("Frames:", self._mode)
-        self._every_n = IntSpin()  # dataset-export's own sampling; no config model
-        self._every_n.setRange(2, 100000)
+        # Its range and help are DatasetExportConfig's, the bounds generate_dataset checks.
+        # The model's "unset" is the "All frames" choice above, so the box opens on a
+        # starting suggestion rather than a default.
+        self._every_n = field_widget(DatasetExportConfig, "every_n")
         self._every_n.setValue(10)
         form.addRow("N:", self._every_n)
-        # Same two parameters the labeling runner takes, so they read their bounds and
-        # help from its model rather than repeating them here. Their labels are plain
-        # strings, so each says where it belongs instead of being routed from the model
-        # the way a ``field_label`` row is.
-        self._val_split = field_widget(LabelingConfig, "val_split")
+        # Their labels are plain strings, so each says where it belongs instead of being
+        # routed from the model the way a ``field_label`` row is.
+        self._val_split = field_widget(DatasetExportConfig, "val_split")
         form.addRow("Validation split:", self._val_split, advanced=True)
-        self._min_area = field_widget(LabelingConfig, "min_contour_area")
+        self._min_area = field_widget(DatasetExportConfig, "min_contour_area")
         form.addRow("Min contour area (px):", self._min_area, advanced=True)
         form.finish()
         layout.addStretch()
@@ -178,9 +179,10 @@ class GenerateDatasetDialog(Dialog):
         self._every_n.setEnabled(self._mode.currentData() == "every_n")
 
     def _frame_selection(self) -> dict:
-        if self._mode.currentData() == "every_n":
-            return {"mode": "every_n", "n": self._every_n.value()}
-        return {"mode": "all"}
+        every_n = (
+            self._every_n.value() if self._mode.currentData() == "every_n" else None
+        )
+        return dataset_frame_selection(every_n)
 
     def _run(self) -> None:
         name = self._name.text().strip()

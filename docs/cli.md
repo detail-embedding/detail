@@ -728,9 +728,10 @@ for its background color), then the run's own progress follows.
 ### `dataset`
 - `create --experiment <dir> --name <name> --source-run <run_NNN>`: export a YOLO
   dataset from a processing run (detection or tracking). Optional `--every-n N`
-  (keep every Nth frame; default all), `--val-split` (default `0.15`),
-  `--min-contour-area` (px, default `100`). No new inference; it reuses the run's
-  stored masks. Writes `dataset_NNN`.
+  (keep every Nth frame; default all), `--val-split` (default `0.15`, below `1`),
+  `--min-contour-area` (px, default `100`). A value outside its range is refused before
+  the export starts. No new inference; it reuses the run's stored masks. Writes
+  `dataset_NNN`.
 - `label --experiment <dir> --name <name> --class NAME:PROMPT [--class …] --n-frames N`:
   the second dataset source (no existing run needed). Each `--class` needs its own name and
   prompt; the classes are numbered in the order given. Sample N frames across recordings
@@ -906,7 +907,8 @@ Figure options, for every target that writes a figure (`instances`, `ethogram`):
 A comparison's figures are exported with `comparison export`, which takes the same `--theme`.
 
 Clip options, for `--target clip` and `--target clips`: `--render raw|overlay|mask`
-(repeatable), `--crop` / `--full-frame`, and `--size <px>`. `--target clip` needs
+(repeatable), `--crop` / `--full-frame`, and `--size <px>` (the clip's longest side, 64 to
+4096, default 640). `--target clip` needs
 `--frames START:END` (the inclusive frame range to write; without it the export is refused) and
 `--embed-run <emb_NN>`, and takes `--track <id>`, which must be a track that embedding run has:
 

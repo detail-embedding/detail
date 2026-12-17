@@ -25,6 +25,9 @@ from detail.api import spatial_categories
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
 from detail.api.models import ImportedModelRef  # re-exported; machine-global (§5)
 from detail.api.recording import Recording
+from detail.configs.dataset_export import DatasetExportConfig
+from detail.configs.dataset_export import every_n_of
+from detail.configs.dataset_export import frame_selection as dataset_frame_selection
 from detail.configs.distill import DistillConfig
 from detail.configs.labeling import LabelingConfig
 from detail.configs.labeling import check_classes
@@ -3650,16 +3653,30 @@ class Experiment:
         name: str,
         source_run_id: str,
         frame_selection: dict | None = None,
-        val_split: float = 0.15,
-        min_contour_area: int = 100,
+        val_split: float = DatasetExportConfig.model_fields["val_split"].default,
+        min_contour_area: int = DatasetExportConfig.model_fields[
+            "min_contour_area"
+        ].default,
     ) -> DatasetRun:
         """Export a YOLO training dataset from a completed detection/tracking run
         (§12). No new inference — reuses the run's masks. Returns a run handle.
 
+        The settings are checked against :class:`DatasetExportConfig` before anything is
+        written, the same bounds the dialog's boxes read.
+
         Raises:
             FileNotFoundError: If the source run record is absent.
-            ValueError: If the source run is not a complete detection/tracking run.
+            ValueError: If the source run is not a complete detection/tracking run, or a
+                setting is outside its range or ``frame_selection`` is neither
+                ``{"mode": "all"}`` nor ``{"mode": "every_n", "n": N}``.
         """
+        cfg = DatasetExportConfig.model_validate(
+            {
+                "every_n": every_n_of(frame_selection),
+                "val_split": val_split,
+                "min_contour_area": min_contour_area,
+            }
+        )
         import_runner_modules(_PIPELINE_RUNNERS)
         record = runs_store.read_run(self._dir, source_run_id)  # raises if missing
         if record.get("module_id") not in ("detection", "tracking"):
@@ -3678,9 +3695,9 @@ class Experiment:
             dataset_id=dataset_id,
             name=name,
             source_run_id=source_run_id,
-            frame_selection=frame_selection or {"mode": "all"},
-            val_split=val_split,
-            min_contour_area=min_contour_area,
+            frame_selection=dataset_frame_selection(cfg.every_n),
+            val_split=cfg.val_split,
+            min_contour_area=cfg.min_contour_area,
             created_at=utc_timestamp(),
         )
         # An initial record so the dataset is discoverable while it runs, written
@@ -4704,7 +4721,8 @@ class Experiment:
         Raises:
             ExportError: if a target is unknown, cannot run for this subject, or the request is
                 one ``exporters.check_request`` refuses (a target twice, a scope a target does
-                not take, a cluster or frame range the subject does not have).
+                not take, a cluster or frame range the subject does not have, a clip ``size``
+                outside ``clip_render.CLIP_SIZE_RANGE``).
             ValueError: if ``options["theme"]`` is not a chart theme (``light`` / ``dark``).
         """
         from detail.api import exporters
@@ -4721,7 +4739,7 @@ class Experiment:
                     f"cannot export {target.label.lower()}: {reason}"
                 )
         self._check_export_recordings(subject, scope)
-        exporters.check_request(subject, targets, scope)
+        exporters.check_request(subject, targets, scope, options)
         if options.get("theme") is not None:
             from detail.core.chart_theme import theme as chart_theme
 
@@ -4826,7 +4844,7 @@ class Experiment:
         targets = [exporters.target(subject_kind, t) for t in target_ids]
         scope = scope or exporters.ExportScope()
         self._check_export_recordings(subject, scope)
-        exporters.check_request(subject, targets, scope)
+        exporters.check_request(subject, targets, scope, options)
         return exporters.estimate(
             subject, targets, scope=scope, parent=parent, **options
         )
