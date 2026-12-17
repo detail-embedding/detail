@@ -10,11 +10,16 @@ crops). Twelve readers had their own copy of the merge; three were wrong when #1
 and four more were found by sweeping for the shape.
 
 **The guard.** The merge lives in ``detail/core/subject.py``. The source scan below fails on
-any equality test against a detection's ``object_id`` (an attribute, or a column named for
-it) anywhere else in ``detail/``, unless the site is listed in ``ALLOWED`` with why it does
-not pick one subject. Picking a track's detections on a frame is how a reader starts its own
-copy of the merge, so a new one fails here before it ships. The scan's own negative cases
-are the three shapes above. ``tests/api/test_subject_readers.py`` runs the readers.
+any equality or membership test against a detection's ``object_id`` (an attribute, or a
+column named for it) anywhere else in ``detail/``: ``==``, ``!=``, ``in``, ``not in`` and
+``np.isin``. A site listed in ``ALLOWED``, with why it does not pick one subject, passes.
+Picking a track's detections on a frame is how a reader starts its own copy of the merge, so
+a new one fails here before it ships. The scan's own negative cases are the three shapes
+above, and each spelling. ``tests/api/test_subject_readers.py`` runs the readers.
+
+Membership is in the scan because one of the twelve copies selected its tracks' rows with
+``np.isin(object_id, wanted)`` (``embedding._largest_mask_px``), which an ``==``-only scan
+passed: on ``main`` before the fix it found 13 sites, and with ``isin`` and ``in`` it finds 14.
 """
 
 import ast
@@ -28,7 +33,8 @@ from detail.core.dataclasses import Detection
 
 PACKAGE = Path(__file__).resolve().parents[2] / "detail"
 
-#: Sites that test a detection's ``object_id`` for equality and are not a subject merge.
+#: Sites that test a detection's ``object_id`` for equality or membership and are not a
+#: subject merge.
 ALLOWED = {
     # The mask pane colours every detection: the subject's pieces in the tint, other
     # animals grey. Every piece is drawn, so none is dropped.
@@ -63,21 +69,33 @@ def _is_object_id(node: ast.AST) -> bool:
     return False
 
 
+def _is_isin(node: ast.AST) -> bool:
+    """``np.isin(object_id, ...)``: a membership test on the ids, spelled as a call."""
+    if not isinstance(node, ast.Call) or not node.args:
+        return False
+    name = node.func.attr if isinstance(node.func, ast.Attribute) else None
+    name = node.func.id if isinstance(node.func, ast.Name) else name
+    return name == "isin" and _is_object_id(node.args[0])
+
+
 def _object_id_tests(source: str) -> list[tuple[str, int]]:
-    """``(enclosing function, line)`` of every ``==`` / ``!=`` against an ``object_id``."""
+    """``(enclosing function, line)`` of every ``==`` / ``!=`` against an ``object_id``,
+    every ``in`` / ``not in`` with one on the left, and every ``isin`` of them."""
     tree = ast.parse(source)
     found = []
 
     def visit(node: ast.AST, scope: str) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             scope = node.name
-        if isinstance(node, ast.Compare) and any(
-            isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops
-        ):
-            if _is_object_id(node.left) or any(
-                _is_object_id(c) for c in node.comparators
-            ):
+        if isinstance(node, ast.Compare):
+            equal = any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops)
+            member = any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops)
+            if (equal or member) and _is_object_id(node.left):
                 found.append((scope, node.lineno))
+            elif equal and any(_is_object_id(c) for c in node.comparators):
+                found.append((scope, node.lineno))
+        if _is_isin(node):
+            found.append((scope, node.lineno))
         for child in ast.iter_child_nodes(node):
             visit(child, scope)
 
@@ -93,14 +111,28 @@ def _object_id_tests(source: str) -> list[tuple[str, int]]:
         # The last piece wins, or the frame repeats: what track_rows and from_tracking did.
         "def f(object_id, t):\n    return np.flatnonzero(object_id == t)",
         "def f(a, t):\n    return a.column('object_id')[:].astype(int) == t",
+        # Membership: what embedding._largest_mask_px selected its tracks' rows with.
+        "def f(object_id, wanted):\n    return np.isin(object_id.astype(int), wanted)",
+        "def f(a, wanted):\n    return isin(a.column('object_id')[:], wanted)",
+        "def f(dets, wanted):\n    return [d for d in dets if d.object_id in wanted]",
+        "def f(dets, gone):\n    return [d for d in dets if d.object_id not in gone]",
     ],
 )
 def test_scan_catches_a_hand_written_subject_lookup(snippet):
     assert _object_id_tests(snippet) == [("f", 2)]
 
 
-def test_scan_ignores_other_comparisons():
-    assert _object_id_tests("def f(a, b):\n    return a.track_id == b") == []
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def f(a, b):\n    return a.track_id == b",
+        "def f(a, wanted):\n    return np.isin(a.leaf, wanted)",
+        # A tuple holding an id is a (frame, track) key, already one subject.
+        "def f(frame, object_id, kept):\n    return (frame, object_id) not in kept",
+    ],
+)
+def test_scan_ignores_other_comparisons(snippet):
+    assert _object_id_tests(snippet) == []
 
 
 def test_only_core_subject_picks_a_tracks_detections():
