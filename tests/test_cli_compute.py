@@ -16,7 +16,12 @@ Two more of the same family came with it:
   API wrappers that happened to fill one in (``run_embedding``, ``run_keypoints``) avoided it;
   ``run_detection`` and ``run_prompt_test`` required one.
 - **``--device`` without ``--backend`` was dropped.** Three commands built no target at all
-  when ``--backend`` was left out, so ``--device 1`` ran on GPU 0 without a word.
+  when ``--backend`` was left out, so ``--device 1`` ran on GPU 0 without a word, and the
+  ``--teacher detect`` branch of ``keypoints test`` / ``keypoints distill`` / ``dataset
+  keypoints`` refused ``--label-backend`` but never looked at ``--label-device``.
+- **An API path picked its own default.** ``compute or default_compute(...)`` stood in the
+  API's training, labeling, distill and recording methods and in the keypoint teacher test,
+  each skipping some of the checks a typed target gets.
 
 **How it hid.** Every test passed a backend. A default is wrong only where nobody chose one.
 
@@ -26,8 +31,9 @@ Two more of the same family came with it:
   ``core.utils.resolve_compute`` — the fastest backend this machine has that the component runs
   on — and writes it back, so the run record says what ran. The API methods that launch a
   run without a stage (training, labeling, the prompt test) call the same function. The
-  supported-backend, install and CUDA-device checks live there too, once; the scan below fails
-  on a copy of them anywhere else.
+  supported-backend, install and CUDA-device checks live there too, once; the scans below fail
+  on a copy of them anywhere else, and on a call to ``default_compute`` or
+  ``best_supported_backend`` outside the files ``MAY_PICK_A_DEFAULT`` names with a reason.
 - Every CLI backend option comes from ``cli_compute.backend_options``: ``--<prefix>backend``
   defaulting to ``None`` with one help text, and ``--<prefix>device``, which needs ``cuda``.
   The walk below fails on a backend or device option made any other way.
@@ -174,6 +180,35 @@ def test_a_command_refuses_a_lone_device(tmp_path):
     assert "add --backend cuda" in result.output
 
 
+@pytest.mark.parametrize(
+    "command",
+    [["keypoints", "test"], ["keypoints", "distill"], ["dataset", "keypoints"]],
+)
+def test_a_detect_teacher_refuses_a_label_device_it_would_drop(tmp_path, command):
+    """``--teacher detect`` reads finished runs and refuses ``--label-backend``; a lone
+    ``--label-device`` used to fall through that check and vanish."""
+    from detail.api.experiment import Experiment
+
+    experiment = Experiment.create("e", tmp_path)
+    result = CliRunner().invoke(
+        main,
+        [
+            *command,
+            "--experiment",
+            str(experiment.dir),
+            "--teacher",
+            "detect",
+            "--detect-run",
+            "recording_001:kd_01",
+            *(["--name", "m", "--n-frames", "10"] if command[-1] != "test" else []),
+            "--label-device",
+            "1",
+        ],
+    )
+    assert result.exit_code != 0, result.output
+    assert "--label-device are for --teacher patch" in result.output, result.output
+
+
 # --------------------------------------------------------------------------- #
 # The stage resolves it, once, and writes it back
 # --------------------------------------------------------------------------- #
@@ -285,3 +320,70 @@ def test_the_scan_catches_a_planted_copy():
         )
         == 0
     )
+
+
+#: Files that may pick a default backend themselves rather than through ``resolve_compute``,
+#: and why. An entry that no longer picks one fails (``test_every_pick_entry_still_picks``).
+MAY_PICK_A_DEFAULT = {
+    "core/utils.py": "default_compute and resolve_compute themselves",
+    "gui/compute_target.py": (
+        "the app's compute row shows its pick before the run, where the user can change it, "
+        "and hands the run an explicit target"
+    ),
+    "api/keypoint_distill.py": (
+        "a detect-run teacher resumes the compute its run recorded; the pick is only for a run "
+        "recorded without one"
+    ),
+    "pipeline/subject_frames.py": (
+        "embed_subjects takes a torch device name (`keypoints examples sample --device`), "
+        "not a ComputeTarget"
+    ),
+}
+
+_PICKERS = {"default_compute", "best_supported_backend"}
+
+
+def _default_picks(source: str) -> int:
+    """Calls to ``default_compute`` / ``best_supported_backend`` in ``source``."""
+    return sum(
+        isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id in _PICKERS)
+            or (isinstance(node.func, ast.Attribute) and node.func.attr in _PICKERS)
+        )
+        for node in ast.walk(ast.parse(source))
+    )
+
+
+def _picks_by_file() -> dict[str, int]:
+    return {
+        path.relative_to(PACKAGE).as_posix(): _default_picks(
+            path.read_text(encoding="utf-8-sig")
+        )
+        for path in sorted(PACKAGE.rglob("*.py"))
+    }
+
+
+def test_no_surface_or_api_method_picks_its_own_default():
+    """``compute or default_compute(...)`` is the copy the class started from: it skips the
+    checks ``resolve_compute`` makes on a target somebody typed."""
+    copies = [
+        rel
+        for rel, picks in _picks_by_file().items()
+        if picks and rel not in MAY_PICK_A_DEFAULT
+    ]
+    assert copies == [], (
+        "pass None on to the stage, or call core.utils.resolve_compute, rather than picking "
+        f"a default here (or record why in MAY_PICK_A_DEFAULT): {copies}"
+    )
+
+
+def test_every_pick_entry_still_picks():
+    picks = _picks_by_file()
+    assert [rel for rel in MAY_PICK_A_DEFAULT if not picks.get(rel)] == []
+
+
+def test_the_pick_scan_catches_a_planted_default():
+    assert _default_picks("c = compute or default_compute(m.supported_backends)") == 1
+    assert _default_picks("b = utils.best_supported_backend(['cuda', 'cpu'])") == 1
+    assert _default_picks("from detail.core.utils import default_compute") == 0

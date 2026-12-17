@@ -861,10 +861,10 @@ def _teacher_args(
     """The API's teacher keywords from the CLI's options, refusing a mix."""
     settings = {name: value for name, value in settings.items() if value is not None}
     if teacher == "detect":
-        if example_set or label_backend:
+        if example_set or label_backend or label_devices:
             raise click.ClickException(
-                "--example-set and --label-backend are for --teacher patch; --teacher "
-                "detect reads finished keypoint detect runs"
+                "--example-set, --label-backend and --label-device are for --teacher patch; "
+                "--teacher detect reads finished keypoint detect runs"
             )
         if settings:
             raise click.ClickException(

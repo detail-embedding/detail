@@ -5,7 +5,7 @@ Device resolution (Section 12), track-id resolution (Section 13), and canonical
 reference (Tenet 8).
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 import math
 import os
@@ -329,7 +329,7 @@ def resolve_compute(
     supported_backends: Sequence[str],
     *,
     what: str,
-    check_backend=None,
+    check_backend: Callable[[str], None] | None = None,
 ) -> ComputeTarget:
     """The compute target a run uses: the one asked for, checked, or the fastest default.
 
