@@ -17,21 +17,31 @@ derived, and both halves read it. A user column takes its header and the derived
 left out; the import keeps a column the experiment holds as its own. `load_import_csv`
 takes the experiment's columns as a required argument, so no caller can forget them.
 
-Found and left: the GUI's Recording information table shows a fixed `file` column beside
-the user columns, so a user column called `file` appears twice on screen. Each cell is
-saved by position, so nothing is lost there.
+The cases are read from `derived_columns`, so a column the export comes to derive is
+round-tripped under a user column of its name the day it is added.
+
+Found and left (#198): comparisons group by user columns and by two keys Detail reads off
+each row, `subject` and `window_id`, in one list of names, so a user column of either
+name is silently replaced by Detail's value. Giving way, as here, cannot fix that: a
+comparison needs both. And the GUI's Recording information table shows a fixed `file`
+column beside the user columns, so a user column called `file` appears twice on screen.
+Each cell is saved by position, so nothing is lost there.
 """
 
 import pytest
 
 from detail.api.experiment import Experiment
+from detail.storage import metadata as metadata_store
 from tests.api.test_experiment import _give_video_files
+
+#: Every column the export derives, as the experiment with no columns sees it.
+_DERIVED = metadata_store.derived_columns([])
 
 
 @pytest.mark.parametrize(
     "own_columns",
-    [(), ("file",), ("name",), ("name", "file")],
-    ids=["neither", "file", "name", "both"],
+    [(), *((column,) for column in _DERIVED), _DERIVED],
+    ids=["neither", *_DERIVED, "all"],
 )
 def test_an_exported_table_imports_back_unchanged_whatever_its_columns_are_called(
     tmp_path, own_columns
@@ -49,7 +59,7 @@ def test_an_exported_table_imports_back_unchanged_whatever_its_columns_are_calle
     experiment.export_metadata_csv(out)
     header = out.read_text(encoding="utf-8-sig").splitlines()[0].split(",")
     assert len(header) == len(set(header))
-    assert {"name", "file"} <= set(header)  # the user's column, or the derived one
+    assert set(_DERIVED) <= set(header)  # the user's column, or the derived one
     experiment.set_recording_metadata(recording.id, dict.fromkeys(table, ""))
     errors, _warnings, applied = experiment.import_metadata_csv(out)
 
