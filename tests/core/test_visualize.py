@@ -1,6 +1,23 @@
+"""Overlay drawing (``core.visualize``).
+
+One recorded class is guarded here: **every proposal a model found, drawn by decoding each mask
+to a full frame and blending it alone** (#144). A view that keeps every proposal and redraws at
+a threshold the user moves pays that per mask, about 2 ms at 720p, so a 50-frame, 3-prompt
+Quick segment grid at a threshold of 0 (30,000 proposals) took minutes to redraw, and the
+prompt-test grid did the same on the UI thread. It hid because each call was correct and fast
+at the threshold the views open on. Those views draw through ``draw_encoded_detections``, which
+reads how many masks cover each pixel from their runs (``core.rle.coverage``) and blends once.
+The tests here hold the two drawers to the same bytes for every count, colour order and size;
+check that the encoded one decodes nothing and blends no mask alone; and check the closed-form
+blend against the sequential one for every value. The views' own wiring is checked in
+``tests/tools/test_quick_segment.py::test_a_redraw_decodes_no_mask`` and
+``tests/gui/test_preview.py::test_the_prompt_grid_redraws_from_the_masks_runs``.
+"""
+
 import numpy as np
 import pytest
 
+from detail.core import rle
 from detail.core import visualize
 from detail.core.dataclasses import Detection
 from detail.core.skeleton import Skeleton
@@ -219,6 +236,129 @@ def test_draw_detections_by_class_honours_min_conf():
     colors = {"mouse": (255, 0, 0)}
     out = draw_detections_by_class(frame, [_det(0.2)], colors, min_conf=0.5)
     np.testing.assert_array_equal(out, frame)
+
+
+def test_outlines_are_drawn_over_every_mask():
+    """Every mask first, then every outline: a later mask used to tint the box and label of
+    each detection before it, so where proposals overlapped their text went half-hidden.
+
+    The later mask is another class's colour: blended into a box of its own colour, a mask
+    changes nothing, and the old order passed. ``draw_detections`` draws through this one.
+    """
+    frame = _frame(fill=0)
+    below = _det(0.9, row=2)  # its box's top-left corner is pixel (2, 2)
+    over = Detection(
+        mask=np.ones(frame.shape[:2], dtype=bool),  # a later mask covering all of it
+        bbox=None,
+        class_name="rat",
+        confidence=0.9,
+        object_id=None,
+    )
+    colors = {"mouse": (200, 100, 50), "rat": (0, 0, 255)}
+    out = draw_detections_by_class(frame, [below, over], colors)
+    assert out[2, 2].tolist() == [200, 100, 50], "the box was drawn under a later mask"
+
+
+# --- encoded detections: the same picture, drawn from the masks' runs (#144) ---------------- #
+def test_one_closed_form_blend_is_k_sequential_blends_for_every_value():
+    """``_blend_coverage_into`` stands for ``k`` blends at alpha 0.5 by a formula, so it is only
+    correct if it lands on the same byte as blending one mask at a time — for every frame value,
+    every tint value and every overlap depth, including past the point where it saturates.
+    """
+    values = np.arange(256, dtype=np.uint8)
+    frame = np.repeat(
+        values[None, :, None], 3, axis=2
+    )  # (1, 256, 3): every frame value
+    mask = np.ones((1, 256), dtype=bool)
+    for tint in range(256):
+        color = (tint, 255 - tint, tint // 2)
+        sequential = frame.copy()
+        for k in range(1, 21):
+            visualize._blend_mask_into(sequential, mask, color, 0.5)
+            closed = frame.copy()
+            covered = rle.Coverage(
+                0, 0, np.full((1, 256), k, dtype=np.int32), ((0, 1, 0, 256),)
+            )
+            visualize._blend_coverage_into(closed, covered, color)
+            assert np.array_equal(closed, sequential), (tint, k)
+
+
+def _encoded_case(seed: int, n: int, classes: tuple[str, ...]):
+    """``n`` random, overlapping detections on one frame, as decoded ``Detection``s and as the
+    detection zarr's columns — an eighth of them with no box, a tenth with an empty mask.
+    """
+    from pycocotools import mask as mask_utils
+
+    def encode(mask):
+        rle = mask_utils.encode(np.asfortranarray(mask.astype(np.uint8)))
+        return rle["counts"].decode("ascii")
+
+    rng = np.random.default_rng(seed)
+    h, w = 60, 80
+    yy, xx = np.mgrid[0:h, 0:w]
+    frame = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+    dets, columns = [], {"mask_rle": [], "bbox": [], "class_name": [], "confidence": []}
+    for _ in range(n):
+        cx, cy = rng.uniform(0, w), rng.uniform(0, h)
+        rx, ry = rng.uniform(1, 50), rng.uniform(1, 40)
+        mask = ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 <= 1
+        if rng.random() < 0.1:
+            mask[:] = False
+        x0, y0 = rng.uniform(0, 0.5, 2)
+        bbox = None if rng.random() < 0.125 else (x0, y0, x0 + 0.4, y0 + 0.4)
+        name, conf = str(rng.choice(classes)), float(np.float32(rng.random()))
+        dets.append(Detection(mask, bbox, name, conf, object_id=None))
+        for key, value in zip(columns, (encode(mask), bbox, name, conf)):
+            columns[key].append(value)
+    return frame, dets, columns
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 40])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_the_encoded_drawer_draws_the_decoded_drawers_picture(seed, n):
+    """The encoded drawer is an optimisation, so the only thing that makes it correct is that
+    it draws the same bytes. The oracle is the decoded drawer, which blends one mask at a time:
+    asserting the new code against itself would pass on any behaviour."""
+    frame, dets, columns = _encoded_case(seed, n, ("mouse",))
+    got = visualize.draw_encoded_detections(frame, columns, (0, 114, 178))
+    assert np.array_equal(got, draw_detections(frame, dets, (0, 114, 178)))
+    assert n == 0 or not np.array_equal(got, frame), "nothing drawn: the check is empty"
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_the_encoded_drawer_keeps_the_order_two_colours_overlap_in(seed):
+    """By class, consecutive rows of one colour fold into one blend; folding *every* row of a
+    colour into one would reorder an overlap of two colours. Interleaved classes, as a model
+    with several targets returns them, are the case that would catch it."""
+    frame, dets, columns = _encoded_case(seed, 40, ("mouse", "cage", "rat"))
+    colors = {"mouse": (230, 159, 0), "cage": (86, 180, 233)}  # "rat" takes the default
+    got = visualize.draw_encoded_detections_by_class(frame, columns, colors)
+    assert np.array_equal(got, draw_detections_by_class(frame, dets, colors))
+    names = columns["class_name"]
+    assert any(a != b for a, b in zip(names, names[1:])), "the classes never interleave"
+
+
+def test_the_encoded_drawer_decodes_no_mask_and_blends_no_mask_alone(monkeypatch):
+    """What makes it cheap: no mask is decoded to a frame-sized array, and none is blended on
+    its own. Either one, per mask, is what took a 50-frame grid minutes at a threshold of 0.
+    """
+    from pycocotools import mask as mask_utils
+
+    calls = []
+    monkeypatch.setattr(mask_utils, "decode", lambda *a: calls.append("decode"))
+    monkeypatch.setattr(
+        visualize, "_blend_mask_into", lambda *a: calls.append("blend one")
+    )
+    frame, _dets, columns = _encoded_case(0, 40, ("mouse",))
+    got = visualize.draw_encoded_detections(frame, columns, (0, 114, 178))
+    assert calls == []
+    assert not np.array_equal(got, frame)
+
+
+def test_an_encoded_mask_of_another_size_is_refused():
+    frame, _dets, columns = _encoded_case(0, 3, ("mouse",))
+    with pytest.raises(ValueError, match="RLE runs cover"):
+        visualize.draw_encoded_detections(frame[:, :-1], columns, (0, 114, 178))
 
 
 def test_bgr_to_rgb_matches_the_numpy_reverse_it_replaces():

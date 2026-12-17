@@ -32,9 +32,12 @@ from PyQt6.QtWidgets import (
 )
 
 from detail.api import run_spec
-from detail.core.dataclasses import Detection, Prompt, PromptTarget, TextCue
-from detail.core.utils import decode_mask
-from detail.core.visualize import assign_colors, draw_detections
+from detail.core.dataclasses import Prompt, PromptTarget, TextCue
+from detail.core.visualize import (
+    ENCODED_COLUMNS,
+    assign_colors,
+    draw_encoded_detections,
+)
 from detail.gui.confidence import ConfidenceRow, showing_caption
 from detail.gui.dialog import Dialog
 from detail.gui.full_frame import EnlargeableThumb
@@ -144,14 +147,14 @@ class _CompactFrame:
     The dialog has to hold every sampled frame to redraw it at a new threshold, and the
     run now keeps every proposal the model found. A full-resolution mask is ~2 MB, so
     holding them decoded across frames × prompts is gigabytes; encoded, a mask is
-    kilobytes and decodes in the draw that needs it. This is why the dialog consumes
-    results through ``on_result`` rather than taking the list.
+    kilobytes, and the grid draws from the runs without decoding it at all
+    (``draw_encoded_detections``). This is why the dialog consumes results through
+    ``on_result`` rather than taking the list.
     """
 
     def __init__(self, result):
         self.frame_idx = result.frame_idx
         self.frame_image = result.frame_image
-        self.size = (result.frame_image.shape[0], result.frame_image.shape[1])
         self.rows: dict[str, list[tuple]] = {
             label: [
                 (_encode_mask(d.mask), d.bbox, d.class_name, float(d.confidence))
@@ -160,18 +163,13 @@ class _CompactFrame:
             for label, det in result.results.items()
         }
 
-    def detections(self, label: str, min_conf: float) -> list[Detection]:
-        return [
-            Detection(
-                mask=decode_mask(rle, self.size),
-                bbox=bbox,
-                class_name=class_name,
-                confidence=confidence,
-                object_id=None,
-            )
-            for rle, bbox, class_name, confidence in self.rows.get(label, [])
-            if confidence >= min_conf
-        ]
+    def columns(self, label: str, min_conf: float) -> dict[str, list]:
+        """``label``'s detections at or above ``min_conf``, as the columns an encoded drawer
+        reads (``core.visualize.ENCODED_COLUMNS``), masks still encoded."""
+        kept = [row for row in self.rows.get(label, []) if row[3] >= min_conf]
+        return {
+            name: [row[i] for row in kept] for i, name in enumerate(ENCODED_COLUMNS)
+        }
 
     def count(self, label: str, min_conf: float) -> int:
         return sum(1 for row in self.rows.get(label, []) if row[3] >= min_conf)
@@ -224,18 +222,18 @@ class _PromptMatrix(QScrollArea):
                 cell = self._cells.get((i, label))
                 if cell is None:
                     continue
-                dets = frame.detections(label, value)
+                columns = frame.columns(label, value)
                 color = self._colors.get(label, (255, 255, 255))
-                overlay = draw_detections(frame.frame_image, dets, color)
+                overlay = draw_encoded_detections(frame.frame_image, columns, color)
                 # The *current* threshold, read when the cell is opened rather than captured
                 # here: `set_min_conf` runs again on every slider move, so a cell always
                 # carries a recipe for what it is showing.
-                render = lambda f=frame, lb=label, c=color: draw_detections(
-                    f.frame_image, f.detections(lb, self._min_conf), c
+                render = lambda f=frame, lb=label, c=color: draw_encoded_detections(
+                    f.frame_image, f.columns(lb, self._min_conf), c
                 )
                 cell.show_overlay(
                     overlay,
-                    len(dets),
+                    len(columns["mask_rle"]),
                     render=render,
                     title=f"frame {frame.frame_idx} · {self._prompt_text(label)}",
                 )

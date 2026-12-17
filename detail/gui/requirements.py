@@ -1018,6 +1018,69 @@ def a_reload_supersedes_its_last_call(package) -> None:
     )
 
 
+#: Classes that build a ``FrameScrubber`` and show no decode overlay over its picture, and why.
+#: Keyed by ``file:Class``. Empty: every host found wires one.
+_SCRUBBER_WITHOUT_DECODE_OVERLAY: dict[str, str] = {}
+
+
+def _scrubbers_without_decode_overlay(package) -> list[str]:
+    """``file:Class`` of each class that constructs a ``FrameScrubber`` and never calls
+    ``decode_overlay`` — read from the AST."""
+    import ast
+
+    def called(node, name: str) -> bool:
+        return any(
+            isinstance(n, ast.Call)
+            and name in (getattr(n.func, "id", None), getattr(n.func, "attr", None))
+            for n in ast.walk(node)
+        )
+
+    found = []
+    for source in sorted(package.rglob("*.py")):
+        if source.name in _SCAN_EXEMPT:
+            continue
+        tree = ast.parse(source.read_text(encoding="utf-8-sig"))
+        rel = source.relative_to(package).as_posix()
+        for cls in ast.walk(tree):
+            if not isinstance(cls, ast.ClassDef) or cls.name == "FrameScrubber":
+                continue
+            if called(cls, "FrameScrubber") and not called(cls, "decode_overlay"):
+                key = f"{rel}:{cls.name}"
+                if key not in _SCRUBBER_WITHOUT_DECODE_OVERLAY:
+                    found.append(key)
+    return found
+
+
+@requirement(
+    kinds=("package",),
+    counterexample=lambda: _a_package_that(
+        "pass",
+        extra=(
+            "class Player:\n"
+            "    def __init__(self):\n"
+            "        self._scrubber = FrameScrubber(playable=True)\n\n\n"
+        ),
+    ),
+)
+def a_scrubbed_picture_says_it_is_being_redrawn(package) -> None:
+    """A picture a ``FrameScrubber`` renders shows ``busy.decode_overlay`` while a frame is drawn.
+
+    The scrubber decodes off the UI thread, so between a request and its frame the pane keeps
+    the previous picture, while whatever describes the picture (the frame readout, a count
+    beside a confidence slider) has already changed. On Quick segment's two players a threshold
+    move put the new count over the old overlays for as long as the redraw took — seconds at a
+    low threshold (#144). Nine hosts wired the overlay; those two had been written without it.
+    Wire it, or list the class in :data:`_SCRUBBER_WITHOUT_DECODE_OVERLAY` with the reason its
+    picture never disagrees with what is said about it.
+    """
+    found = _scrubbers_without_decode_overlay(package)
+    assert not found, (
+        f"{found} build a FrameScrubber and show nothing while its frame is redrawn: wire "
+        "`decode_overlay(scrubber, picture)`, so the old picture is never read against what "
+        "the page already says about the new one"
+    )
+
+
 #: The GUI's thread classes and the two helpers that start one. A call to any of them starts work
 #: whose result is delivered back to a widget.
 _WORKER_STARTS = frozenset(
