@@ -489,9 +489,13 @@ def test_active_processes_says_its_scan_failed_rather_than_reading_for_good(
     monkeypatch.setattr(active, "list_active", broken)
     page = ActiveProcessesPage(on_open=None)
     assert drain_until(qapp, lambda: not page._reading), "still reading"
-    for section in (page._runs, page._exports, page._imports):
+    for section, what in (
+        (page._runs, "runs"),
+        (page._exports, "exports"),
+        (page._imports, "imports"),
+    ):
         assert section._caption.text() == (
-            "(The runs could not be read: the share holding the workspace went away)"
+            f"(The {what} could not be read: the share holding the workspace went away)"
         )
         assert section._table.isHidden(), "an empty table would say nothing is running"
 

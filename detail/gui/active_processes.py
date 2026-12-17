@@ -87,6 +87,7 @@ class _Section(QWidget):
         #: Whether this family's rows carry `ActiveRun.detail`. A section says so rather than
         #: the page branching on which section it is building.
         self._detail = detail
+        self._title = title
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -150,14 +151,16 @@ class _Section(QWidget):
             summary + (" — double-click a row to open it" if rows else "")
         )
 
-    def set_failed(self, notice: str) -> None:
+    def set_failed(self, entry: dirscan.UnreadableEntry) -> None:
         """Say the read failed where *Reading every experiment…* was, never leave it up (#157).
 
         The table stays hidden: nothing was read, so its empty notice would claim that nothing
         is running.
         """
         self._rows = []
-        self._caption.setText(notice)
+        self._caption.setText(
+            unreadable_ui.table_notice(f"The {self._title.lower()}", entry)
+        )
 
     def _open(self, index) -> None:
         if self._on_open is None or index is None:
@@ -233,9 +236,8 @@ class ActiveProcessesPage(QWidget):
         """
         self._reading = False
         entry = dirscan.unreadable_entry("runs", "", "", exc)
-        notice = unreadable_ui.table_notice("The runs", entry)
         for section in (self._runs, self._exports, self._imports):
-            section.set_failed(notice)
+            section.set_failed(entry)
 
     def _show(self, runs) -> None:
         rows = list(runs)
