@@ -1,5 +1,6 @@
 # Every file is owned by the maintainers team (mlurbur, DrCoffey, SamAGolden).
-# The "main: maintainer approval (non-maintainers)" rule set requires a code owner's
-# approval on a pull request from anyone outside that team; without this file that
-# requirement had nothing to point at, and any approval counted.
+# The "main: maintainer approval (everyone)" rule set requires a code owner's approval;
+# without this file that requirement had nothing to point at, and any approval counted.
+# The maintainers team may bypass it to merge its own pull requests, but never the
+# required checks in "main: PR + CI (everyone)".
 * @detail-embedding/maintainers
