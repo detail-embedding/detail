@@ -501,14 +501,16 @@ def apply_import(
     the number of recordings updated. Assumes :func:`validate_import` passed.
 
     One read-modify-write for the whole import, so a reader sees the table before it or
-    after it, never part-way through.
+    after it, never part-way through. An import that changes nothing writes nothing.
     """
     with _editing(experiment_dir):
         cols, table = _read_raw(experiment_dir)
+        before = (list(cols), {k: dict(v) for k, v in table.items()})
         _add_columns(cols, list(columns))
         for recording_id, values in rows:
             _merge_row(
                 cols, table, recording_id, {k: v for k, v in values.items() if v != ""}
             )
-        _write_raw(experiment_dir, cols, table)
+        if (cols, table) != before:
+            _write_raw(experiment_dir, cols, table)
     return len(rows)

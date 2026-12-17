@@ -18,6 +18,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from detail.core import atomic
 from detail.core import utils as core_utils
 from detail.core.dataclasses import PolygonKeyframes
 from detail.core.errors import UserInputError
@@ -163,6 +164,11 @@ def arena_keyframes_path(recording_dir: Path | str, arena_id: str) -> Path:
     return keyframes_path(recording_dir, "arena", arena_id)
 
 
+def _read_csv_rows(path: Path) -> list[list[str]]:
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        return list(csv.reader(f))
+
+
 def read_keyframes(
     recording_dir: Path | str, kind: str, def_id: str, n_vertices: int
 ) -> PolygonKeyframes:
@@ -176,22 +182,21 @@ def read_keyframes(
     if not path.is_file():
         raise FileNotFoundError(f"no keyframes file at {path}")
     expected_cols = 1 + 2 * n_vertices
+    # Retried: write_keyframes replaces the file by a move, which a Windows open can hit.
+    table = atomic.retry_on_lock(lambda: _read_csv_rows(path))
+    header = table[0] if table else None
+    if header is None or len(header) != expected_cols:
+        raise ValueError(
+            f"{path}: expected {expected_cols} columns for n_vertices={n_vertices}, "
+            f"got {len(header) if header else 0}"
+        )
     keyframes: Keyframes = []
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        reader = csv.reader(f)
-        header = next(reader, None)
-        if header is None or len(header) != expected_cols:
-            raise ValueError(
-                f"{path}: expected {expected_cols} columns for n_vertices={n_vertices}, "
-                f"got {len(header) if header else 0}"
-            )
-        for row in reader:
-            frame_idx = int(row[0])
-            vertices = [
-                (float(row[1 + 2 * i]), float(row[2 + 2 * i]))
-                for i in range(n_vertices)
-            ]
-            keyframes.append((frame_idx, vertices))
+    for row in table[1:]:
+        frame_idx = int(row[0])
+        vertices = [
+            (float(row[1 + 2 * i]), float(row[2 + 2 * i])) for i in range(n_vertices)
+        ]
+        keyframes.append((frame_idx, vertices))
     return PolygonKeyframes(n_vertices=n_vertices, keyframes=keyframes)
 
 
