@@ -14,6 +14,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The token is read-only by default here, so this setting no longer depends on the
+# repository's settings. A job that needs more declares its own block, which replaces
+# this one (see `changes`).
+permissions:
+  contents: read
+
 env:
   QT_QPA_PLATFORM: offscreen
 

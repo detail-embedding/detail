@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# The token is read-only by default here, so this setting no longer depends on the
+# repository's settings. `deploy` declares its own block, which replaces this one.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
