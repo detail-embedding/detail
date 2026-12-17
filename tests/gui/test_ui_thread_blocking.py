@@ -170,8 +170,11 @@ _SEAMS = (
 # Property seams: an O(recordings) / O(runs) sweep spelled as an attribute, so nothing
 # above can match it. `\b` keeps `.recordings_dir` and `.recording_ids` out — the latter is
 # the *listing*, one enumeration, which is what a caller wanting a count should reach for.
+# `.recording_listing(` reads every `recording.yaml` just as `.recordings` does — it only
+# keeps the ones it cannot read as rows (#152) — so it is the same seam under another name;
+# a screen moved to it must not slip out of this scan.
 _PROPERTY_SEAMS = {
-    ".recordings": re.compile(r"\.recordings\b"),
+    ".recordings": re.compile(r"\.recording(?:s|_listing)\b"),
     ".processing_runs": re.compile(r"\.processing_runs\b"),
     ".analysis_runs": re.compile(r"\.analysis_runs\b"),
 }
@@ -298,6 +301,9 @@ def test_the_scan_would_actually_catch_one():
 def test_the_scan_would_catch_a_property_seam():
     """The half a `name(` pattern is blind to — no parentheses, nothing to match on."""
     assert _seams_in("        n = len(self._experiment.recordings)") == {".recordings"}
+    assert _seams_in("        rows = self._experiment.recording_listing().items") == {
+        ".recordings"
+    }
     assert _seams_in("        for run in experiment.processing_runs:") == {
         ".processing_runs"
     }

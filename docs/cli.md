@@ -202,8 +202,9 @@ table, see the [Parameters reference](reference/parameters.md).
 - `create <name> --dir <parent>`: create `<parent>/<name>/`. Use
   `--dir ~/Documents/DetailExperiments` to put it in the GUI's managed workspace.
 - `status --experiment <dir>`: identity + recording list + per-recording run counts. A
-  recording whose `recording.yaml` cannot be read (a hand edit, a sync conflict) is listed
-  as damaged, with the file and line, and the rest are still shown.
+  recording whose `recording.yaml` cannot be read (a hand edit, a sync conflict, a file you
+  may not read) is listed by its id as `(cannot be read: <file> <why>)`, and the rest are
+  still shown.
 - `import-metadata --experiment <dir> --csv <file> [--key <column>] [--dry-run]`: bulk-set
   recording grouping variables from a CSV (see [Recording information](#recording-information)).
 - `export-metadata --experiment <dir> --csv <file>`: write the current metadata to a
