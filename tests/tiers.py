@@ -121,6 +121,7 @@ FILE_TIER = {
     "tests/pipeline/test_detection_worker.py": "slow",
     "tests/pipeline/test_embedding.py": "slow",
     "tests/pipeline/test_embedding_worker.py": "slow",
+    "tests/pipeline/test_pool_args_parity.py": "slow",
     "tests/pipeline/test_labeling.py": "slow",
     "tests/pipeline/test_prompt_test.py": "slow",
     "tests/pipeline/test_render_preview.py": "slow",
@@ -406,6 +407,8 @@ GUARD_FILES = frozenset(
         "tests/test_fixture_imports.py",
         # One tool pinned in three places, and the only full-suite gate while CI is down.
         "tests/test_pre_commit_config.py",
+        # CI installs uv.lock's versions; a floating `pip install` re-opens release-day reds.
+        "tests/test_ci_lock.py",
         "tests/test_help.py",
         "tests/analysis/test_measures_docs.py",
         "tests/transforms/test_constructor_docs.py",

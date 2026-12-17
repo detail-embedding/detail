@@ -43,7 +43,8 @@ from detail.storage.zarr_io import (
 PROGRESS_DIRNAME = "parts"
 STOP_FLAG_NAME = "stop.flag"
 
-# Populated by pool_initializer in the multi-GPU path; not used inline.
+# A pool worker's ``load_worker`` state, set by ``pool_initializer``; the inline path keeps its
+# own and never writes here.
 _WORKER_STATE: dict = {}
 
 
@@ -384,88 +385,110 @@ def embed_one(
 
 
 # --------------------------------------------------------------------------- #
-# Pool initializer (multi-GPU path only)
+# One worker, two hosts: the coordinator's own process, or a pool process per GPU
 # --------------------------------------------------------------------------- #
-def pool_initializer(
-    gpu_idx: int,
-    model_id: str,
-    model_variant: str | None,
-    renderer_spec: list[dict],
-    pipeline_runner_modules: tuple[str, ...],
-    readout: str | None = None,
-    input_size: int | None = None,
-    share: int = 1,
-) -> None:
-    """Pin this worker to ``gpu_idx``, load the model + renderer once. Module-
-    level globals are safe in a spawn-mode pool — each worker has isolated
-    state, and tasks dispatched to the same worker reuse it.
+# Both paths are handed the **job** and each **unit** whole and go through the two functions
+# below: ``load_worker`` (model + renderer from the job) and ``run_unit`` (one unit). There is
+# no list of fields to copy from the job into a pool's arguments, so none can be left out
+# (#150: such a list dropped the heading, and earlier the temporal stack, on two or more GPUs
+# only). Guard: tests/pipeline/test_pool_args_parity.py.
 
-    Must run **before any torch import** so ``CUDA_VISIBLE_DEVICES`` takes
-    effect — that's why we set the env var first and then import inside.
+
+def unit_call_args(job, unit: dict) -> dict:
+    """``embed_one``'s per-unit keyword arguments, from the job and one unit."""
+    return {
+        "track_id": unit["track_id"],
+        "part_index": unit["part_index"],
+        "part_id": unit["part_id"],
+        "video_path": Path(unit["video_path"]),
+        "det_zarr_path": Path(unit["det_zarr_path"]),
+        "assignment_zarr_path": Path(unit["assignment_zarr_path"]),
+        "mask_size": tuple(unit["mask_size"]),
+        "out_zarr_path": Path(unit["out_zarr_path"]),
+        "progress_json_path": Path(unit["progress_json_path"]),
+        "stop_flag_path": Path(unit["stop_flag_path"]),
+        "batch_size": int(job.batch_size),
+        "every_n_frames": int(getattr(job, "every_n_frames", 1) or 1),
+        "heading": unit.get("heading"),
+    }
+
+
+def load_worker(job, *, device: str | None, gpu_idx: int | None) -> dict:
+    """Build a worker's state from the job: its model (loaded), renderer and output size.
+
+    ``device`` ``None`` resolves the job's compute target (the inline path); a pool worker
+    passes ``"0"``, the only GPU its ``CUDA_VISIBLE_DEVICES`` leaves visible.
     """
-    os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_idx)
-    from detail.core.registries import EMBEDDING_MODELS, construct_embedding_model
-    from detail.executor.runners import import_runner_modules
-    from detail.transforms import (
-        basic as _basic,
-    )  # noqa: F401 — registers transforms
+    from detail.core.registries import EMBEDDING_MODELS
+    from detail.core.registries import construct_embedding_model
+    from detail.core.utils import resolve_device
+    from detail.transforms import basic as _basic  # noqa: F401 — registers transforms
     from detail.transforms.renderer import MaskRenderer
 
-    import_runner_modules(pipeline_runner_modules)
-    model_cls = EMBEDDING_MODELS[model_id]
     model = construct_embedding_model(
-        model_cls, model_variant, readout=readout, input_size=input_size
+        EMBEDDING_MODELS[job.model_id],
+        job.model_variant,
+        readout=job.readout,
+        input_size=job.input_size,
     )
-    # ``model.load`` expects the Ultralytics-style index string (``"0"``), not a
-    # ``"cuda:N"`` device string — backends prefix ``cuda:`` themselves and
-    # would otherwise build ``cuda:cuda:0``. With CUDA_VISIBLE_DEVICES set to
-    # the assigned GPU, the only visible device is index 0 from the child's
-    # perspective.
-    model.load("0")
-    _WORKER_STATE["model"] = model
-    _WORKER_STATE["renderer"] = MaskRenderer.from_spec(renderer_spec)
-    _WORKER_STATE["output_dim"] = int(model.output_dim)
-    _WORKER_STATE["gpu_idx"] = int(gpu_idx)
-    _WORKER_STATE["share"] = max(1, int(share))  # sibling GPU workers on this machine
+    # ``model.load`` takes the Ultralytics-style index string (``"0"``), never
+    # ``"cuda:N"``: backends prefix ``cuda:`` themselves and would build ``cuda:cuda:0``.
+    model.load(
+        resolve_device(job.compute, model.supported_backends)
+        if device is None
+        else device
+    )
+    return {
+        "job": job,
+        "model": model,
+        "renderer": MaskRenderer.from_spec(job.renderer_spec),
+        "output_dim": int(model.output_dim),
+        "gpu_idx": gpu_idx,
+    }
 
 
-def pool_run_one(args: dict) -> dict:
-    """Pool task entry — pulls model/renderer from worker-local state, calls
-    ``embed_one``, and catches any exception so one bad unit doesn't crash the
-    pool. Returns the same status dict shape with ``status="failed"`` on
-    exception and the exception string in ``error``.
+def run_unit(state: dict, unit: dict) -> dict:
+    """Embed one unit with a worker's state: the one call both paths make."""
+    return embed_one(
+        **unit_call_args(state["job"], unit),
+        model=state["model"],
+        renderer=state["renderer"],
+        output_dim=state["output_dim"],
+        gpu_idx=state["gpu_idx"],
+    )
+
+
+def pool_initializer(
+    gpu_idx: int,
+    job,
+    pipeline_runner_modules: tuple[str, ...],
+    share: int = 1,
+) -> None:
+    """Pin this pool worker to ``gpu_idx`` and load its state once from the job.
+
+    Module-level state is safe in a spawn-mode pool: each worker process has its own, and
+    tasks sent to the same worker reuse it. Sets ``CUDA_VISIBLE_DEVICES`` **before any torch
+    import**, so the imports are inside. ``share`` is how many GPU workers this machine is
+    running, which the render threads divide the cores among.
     """
+    os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_idx)
+    from detail.executor.runners import import_runner_modules
+
+    import_runner_modules(pipeline_runner_modules)
+    _WORKER_STATE.update(load_worker(job, device="0", gpu_idx=int(gpu_idx)))
+    _WORKER_STATE["share"] = max(1, int(share))
+
+
+def pool_run_one(unit: dict) -> dict:
+    """Pool task entry: ``run_unit`` on this worker's state, with any exception returned
+    as a failed status (``error`` holds it) so one bad unit doesn't stop the pool."""
     try:
-        return embed_one(
-            track_id=args["track_id"],
-            part_index=args["part_index"],
-            part_id=args["part_id"],
-            video_path=Path(args["video_path"]),
-            det_zarr_path=Path(args["det_zarr_path"]),
-            assignment_zarr_path=Path(args["assignment_zarr_path"]),
-            mask_size=tuple(args["mask_size"]),
-            out_zarr_path=Path(args["out_zarr_path"]),
-            progress_json_path=(
-                Path(args["progress_json_path"])
-                if args.get("progress_json_path")
-                else None
-            ),
-            stop_flag_path=(
-                Path(args["stop_flag_path"]) if args.get("stop_flag_path") else None
-            ),
-            model=_WORKER_STATE["model"],
-            renderer=_WORKER_STATE["renderer"],
-            output_dim=_WORKER_STATE["output_dim"],
-            batch_size=int(args["batch_size"]),
-            every_n_frames=int(args.get("every_n_frames", 1) or 1),
-            gpu_idx=_WORKER_STATE.get("gpu_idx"),
-            heading=args.get("heading"),
-        )
-    except Exception as e:
+        return run_unit(_WORKER_STATE, unit)
+    except Exception as e:  # isolation boundary: one unit, inside a pool worker
         return {
-            "track_id": int(args["track_id"]),
-            "part_index": int(args["part_index"]),
-            "part_id": args["part_id"],
+            "track_id": int(unit["track_id"]),
+            "part_index": int(unit["part_index"]),
+            "part_id": unit["part_id"],
             "gpu": _WORKER_STATE.get("gpu_idx"),
             "status": "failed",
             "frames_done": 0,

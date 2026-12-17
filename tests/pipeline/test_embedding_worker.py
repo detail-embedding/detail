@@ -343,6 +343,21 @@ def test_embed_one_progress_json_updates_per_batch(tmp_path):
 # --------------------------------------------------------------------------- #
 # pool_initializer + pool_run_one
 # --------------------------------------------------------------------------- #
+def _pool_job(model_id: str):
+    """The fields of an embedding job ``load_worker`` reads."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        model_id=model_id,
+        model_variant=None,
+        readout=None,
+        input_size=None,
+        renderer_spec=RENDERER_SPEC,
+        batch_size=2,
+        every_n_frames=1,
+    )
+
+
 def test_pool_initializer_loads_with_ultralytics_index_format(monkeypatch):
     """Regression: ``pool_initializer`` must call ``model.load("0")`` — backends
     prefix ``cuda:`` themselves and would otherwise build ``cuda:cuda:0``
@@ -361,9 +376,7 @@ def test_pool_initializer_loads_with_ultralytics_index_format(monkeypatch):
         _embedding_worker._WORKER_STATE.clear()
         _embedding_worker.pool_initializer(
             gpu_idx=7,
-            model_id="spy_embedder",
-            model_variant=None,
-            renderer_spec=RENDERER_SPEC,
+            job=_pool_job("spy_embedder"),
             pipeline_runner_modules=(),
         )
     finally:
@@ -392,9 +405,7 @@ def test_pool_initializer_sets_cuda_visible_devices(monkeypatch):
         _embedding_worker._WORKER_STATE.clear()
         _embedding_worker.pool_initializer(
             gpu_idx=3,
-            model_id="noop_embedder",
-            model_variant=None,
-            renderer_spec=RENDERER_SPEC,
+            job=_pool_job("noop_embedder"),
             pipeline_runner_modules=(),
         )
     finally:
@@ -443,6 +454,7 @@ def test_pool_run_one_propagates_state_to_embed_one(tmp_path):
             "renderer": renderer,
             "output_dim": D,
             "gpu_idx": 2,
+            "job": _pool_job("fake_embedder"),
         }
     )
     try:

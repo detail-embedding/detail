@@ -375,30 +375,11 @@ class _SyncPool:
             # Translate the real initializer into in-process state population
             # so pool_run_part finds the model. We bypass real CUDA pinning
             # since this is a unit test.
-            (
-                gpu_idx,
-                experiment_root,
-                model_id,
-                weights_source,
-                model_variant,
-                prompt_dict,
-                conf_threshold,
-                batch_size,
-                _runners,
-            ) = initargs
-            from detail.core.dataclasses import Prompt
-            from detail.models.resolve import resolve_detection_model
-
-            model = resolve_detection_model(
-                experiment_root, model_id, weights_source, model_variant
+            gpu_idx, experiment_root, job, _runners = initargs
+            # what pool_initializer does after pinning the GPU, on the CPU
+            _dw._WORKER_STATE.update(
+                _dw.load_worker(job, experiment_root, device="cpu", gpu_idx=gpu_idx)
             )
-            model.load("cpu")
-            model.set_conf_threshold(conf_threshold)
-            _dw._WORKER_STATE["model"] = model
-            _dw._WORKER_STATE["prompt"] = Prompt.from_dict(prompt_dict)
-            _dw._WORKER_STATE["conf_threshold"] = conf_threshold
-            _dw._WORKER_STATE["batch_size"] = batch_size
-            _dw._WORKER_STATE["gpu_idx"] = gpu_idx
 
     def submit(self, fn, *args, **kwargs):
         return _completed_future(fn(*args, **kwargs))

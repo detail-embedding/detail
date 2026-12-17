@@ -50,7 +50,6 @@ from detail.core.utils import (
     check_cuda_indices,
     decode_mask,
     mask_boxes,
-    resolve_device,
     resolve_downstream_every_n,
     utc_timestamp,
 )
@@ -865,7 +864,10 @@ def run(job: EmbeddingJob, run_dir, progress_cb, stop_event) -> None:
         run_dir / "embedding.yaml",
         job,
         output_dim,
-        "partial" if interrupted else "complete",
+        _run_status(
+            results,
+            stopped=interrupted or (stop_event is not None and stop_event.is_set()),
+        ),
         heading_coverage=coverage,
     )
     _raise_if_any_failed(results)
@@ -993,13 +995,8 @@ def _run_inline(
     if units:  # bar at 0% with "loading model" during the (slow) weight load
         _emit(units[0]["track_id"], [], message="loading model")
 
-    model_cls = EMBEDDING_MODELS[job.model_id]
-    model = construct_embedding_model(
-        model_cls, job.model_variant, readout=job.readout, input_size=job.input_size
-    )
-    model.load(resolve_device(job.compute, model.supported_backends))
-    renderer = MaskRenderer.from_spec(job.renderer_spec)
-    output_dim = int(model.output_dim)
+    # The same state a pool worker loads (``_embedding_worker.load_worker``), held here.
+    state = _embedding_worker.load_worker(job, device=None, gpu_idx=None)
 
     results: list[dict] = []
     interrupted = False
@@ -1013,25 +1010,7 @@ def _run_inline(
         result_holder: dict[str, dict] = {}
 
         def _work(unit=unit):
-            result_holder["result"] = _embedding_worker.embed_one(
-                track_id=unit["track_id"],
-                part_index=unit["part_index"],
-                part_id=unit["part_id"],
-                video_path=unit["video_path"],
-                det_zarr_path=unit["det_zarr_path"],
-                assignment_zarr_path=unit["assignment_zarr_path"],
-                mask_size=unit["mask_size"],
-                out_zarr_path=unit["out_zarr_path"],
-                progress_json_path=unit["progress_json_path"],
-                stop_flag_path=unit["stop_flag_path"],
-                model=model,
-                renderer=renderer,
-                output_dim=output_dim,
-                batch_size=int(job.batch_size),
-                every_n_frames=int(getattr(job, "every_n_frames", 1) or 1),
-                gpu_idx=None,
-                heading=unit.get("heading"),
-            )
+            result_holder["result"] = _embedding_worker.run_unit(state, unit)
 
         worker = threading.Thread(target=_work)
         worker.start()
@@ -1090,14 +1069,11 @@ def _run_multi_gpu(
                 max_workers=1,
                 mp_context=mp_ctx,
                 initializer=_embedding_worker.pool_initializer,
+                # The job itself, never fields copied out of it (#150).
                 initargs=(
                     int(gpu_idx),
-                    job.model_id,
-                    job.model_variant,
-                    list(job.renderer_spec),
+                    job,
                     PIPELINE_RUNNERS,
-                    job.readout,
-                    job.input_size,
                     n_workers,  # the render pools share this machine's cores
                 ),
             )
@@ -1106,24 +1082,7 @@ def _run_multi_gpu(
         futures = {}
         for unit_index, unit in enumerate(units):
             assigned = unit_index % n_workers
-            args = {
-                "track_id": unit["track_id"],
-                "part_index": unit["part_index"],
-                "part_id": unit["part_id"],
-                "video_path": str(unit["video_path"]),
-                "det_zarr_path": str(unit["det_zarr_path"]),
-                "assignment_zarr_path": str(unit["assignment_zarr_path"]),
-                "mask_size": list(unit["mask_size"]),
-                "out_zarr_path": str(unit["out_zarr_path"]),
-                "progress_json_path": str(unit["progress_json_path"]),
-                "stop_flag_path": str(unit["stop_flag_path"]),
-                "batch_size": int(job.batch_size),
-                # Must travel in the args dict: the pool worker rebuilds the call from it,
-                # so a job field that stops here is silently dropped on the multi-GPU path
-                # only — which is exactly what happened to the retired temporal stack.
-                "every_n_frames": int(getattr(job, "every_n_frames", 1) or 1),
-            }
-            fut = pools[assigned].submit(_embedding_worker.pool_run_one, args)
+            fut = pools[assigned].submit(_embedding_worker.pool_run_one, unit)
             futures[fut] = unit_index
 
         pending = set(futures)
@@ -1257,6 +1216,20 @@ def _first_output_dim(results: list[dict]) -> int:
 
 def _any_failed(results: list[dict]) -> bool:
     return any(r.get("status") == "failed" for r in results)
+
+
+def _run_status(results: list[dict], *, stopped: bool) -> str:
+    """``embedding.yaml``'s status: the word the run record will hold for this run.
+
+    A stop is ``cancelled`` however the units ended (embedding does not resume, so the
+    executor records a processing module's cancel as ``cancelled``, never ``partial``); a
+    failed unit makes the run ``failed``, as ``_raise_if_any_failed`` then raises (#150).
+    """
+    if stopped:
+        return "cancelled"
+    if any(r.get("status") == "failed" for r in results):
+        return "failed"
+    return "complete"
 
 
 def _raise_if_any_failed(results: list[dict]) -> None:
