@@ -29,6 +29,7 @@ repeated name has an empty class, and labeling it again is the fix.
 import pytest
 
 from detail.api.experiment import Experiment
+from detail.configs.labeling import number_classes
 from detail.core.dataclasses import LabelingClass
 from detail.storage import datasets as datasets_store
 
@@ -41,12 +42,25 @@ _REPEATED_NAME = [
 _BAD = pytest.mark.parametrize(
     "classes, message",
     [
+        ([], "labeling needs at least one class"),
         (_GAP, "class ids must be 0 to 1, one each; got 0, 2"),
         (_REPEATED_ID, "class ids must be 0 to 1, one each; got 0, 0"),
         (_REPEATED_NAME, "two classes are named 'mouse'"),
     ],
-    ids=["gap", "repeated-id", "repeated-name"],
+    ids=["none", "gap", "repeated-id", "repeated-name"],
 )
+
+
+def test_typed_rows_are_numbered_0_to_n_minus_1_in_order():
+    """`number_classes` is where every id is minted from typed rows: 0 to n-1 in the order
+    given, each name and prompt stripped. A caller drops blank rows before it, so there is
+    no row index left to number by."""
+    classes = number_classes([(" mouse ", "a mouse"), ("pellet", " a pellet ")])
+
+    assert classes == [
+        LabelingClass(0, "mouse", "a mouse"),
+        LabelingClass(1, "pellet", "a pellet"),
+    ]
 
 
 def _label(experiment, classes):

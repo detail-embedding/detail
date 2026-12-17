@@ -4,7 +4,9 @@ nested inputs (``classes``, ``source_recording_ids``, ``compute``, ``name``) sta
 ``Experiment.label_dataset`` since they need recording data or are nested dataclasses.
 """
 
-from typing import Iterable, Literal, Sequence
+from collections.abc import Iterable
+from collections.abc import Sequence
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
