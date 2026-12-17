@@ -13,8 +13,17 @@ git checkout -b descriptive-branch-name
 git push -u origin HEAD
 ```
 
+**A part of a large feature** branches from the feature's branch instead, and its pull request goes
+into that branch (`CONTRIBUTING.md`, *Rules in the public repository*):
+
+```
+git fetch origin && git checkout -b part-name origin/<feature-branch>
+git push -u origin HEAD
+```
+
 **Run `git push -u origin HEAD` before any commits.** Creating a branch off `origin/main` sets its
-upstream to `origin/main`, so a later bare `git push` can go **to main directly**. Verify:
+upstream to `origin/main`, so a later bare `git push` can go **to main directly**; one created off
+`origin/<feature-branch>` goes into the feature branch the same way. Verify:
 
 ```
 git config branch.<branchname>.merge   # must show refs/heads/<branchname>
@@ -22,15 +31,16 @@ git config branch.<branchname>.merge   # must show refs/heads/<branchname>
 
 Short, lowercase, hyphen-separated names (`add-csv-importer`, `fix-zarr-chunk-size`).
 
-**In a worktree, branch off `origin/main` explicitly** (`git checkout -b name origin/main`) — `main`
-is checked out elsewhere. And **fetch first**: `origin/main` as a local ref is only as fresh as your
-last fetch, so branching right after merging another PR silently gives you the previous state. That
-happened in this repo's own doc-debt series, and the symptom was a whole merged PR missing from the
-new branch.
+**In a worktree, branch off `origin/main` explicitly** (`git checkout -b name origin/main`; a part:
+`git checkout -b name origin/<feature-branch>`) — `main` is checked out elsewhere. And **fetch
+first**: `origin/main` as a local ref is only as fresh as your last fetch, so branching right after
+merging another PR silently gives you the previous state. That happened in this repo's own doc-debt
+series, and the symptom was a whole merged PR missing from the new branch.
 
 ## 2. Check what moved under you
 
-**At session start, and before each push:**
+**At session start, and before each push**, against the branch the pull request merges into:
+`main`, or for a part its feature branch (`origin/<feature-branch>` in place of `origin/main`).
 
 ```
 git fetch origin main && git log --oneline HEAD..origin/main
@@ -45,7 +55,7 @@ decision. If a commit there touches a file you are editing, read it before conti
 ```
 pytest -q $(python scripts/select_tests.py)                        # the edit loop: this change + every guard
 pytest -q $(python scripts/select_tests.py --no-guards)            # tighter, one file
-pytest -q $(python scripts/select_tests.py --against origin/main)  # before pushing
+pytest -q $(python scripts/select_tests.py --against origin/main)  # before pushing (a part: origin/<feature-branch>)
 pytest -q -n auto --dist loadfile                                  # the gate (through the lock on a shared machine)
 ```
 
@@ -69,16 +79,22 @@ when you are triaging a wide failure.
 
 ## 4. Before opening the PR
 
-1. `git fetch origin main && git merge origin/main`
+1. `git fetch origin main && git merge origin/main` (a part merges its feature branch instead:
+   `git fetch origin && git merge origin/<feature-branch>`; merging `main` would put `main`'s newer
+   commits into the part's pull request)
 2. `black detail/ tests/`
 3. `pytest -q -n auto --dist loadfile` in full, and **read the "N passed" line** — not the exit code, not a `tail` chained to
    a merge command
 4. Update user docs if the change touched the CLI, GUI, public API, install/extras or the pipeline
    model — see below
 5. `git push origin HEAD && gh pr create --fill` — `--fill` takes the title from your commits or
-   branch name; make it the user-facing summary (§6)
+   branch name; make it the user-facing summary (§6). A part: `gh pr create --base <feature-branch>
+   --fill`; without `--base` the pull request goes to `main`
 
-### Right before merging: verify against the `main` you are merging into
+### Right before merging: verify against the branch you are merging into
+
+That is `main`, or for a part of a large feature its feature branch: read `origin/<feature-branch>`
+for `origin/main` in the steps below.
 
 **The full local run is the gate.** CI gates too (`main` takes only a squash-merged PR whose required checks pass), but it runs Linux and CPU only, so it does not replace the local run. There is **deliberately no pre-push hook** — one runs the suite on every push, which gates the wrong event: a branch is pushed many times (on creation, per commit, after merging `main` in) and merged once. The suite belongs at merge, so these four steps are the gate:
 
@@ -147,7 +163,8 @@ There is no PR template, so write a body that answers:
   a linked issue or pull request, or "nothing" (`CLAUDE.md`, *Issues*). Copy it from the issue the
   PR fixes, and add anything the work turned up
 - **which issue it fixes**, if any: `Closes #N` on its own line, so the issue closes when the PR
-  merges into `main`
+  merges into `main`. A part names its own sub-issue, and the feature branch's pull request into
+  `main` names the feature's issue
 - **which command you ran** and its actual result line
 - **what the guard is**, and that you watched it fail — `guard-that-can-fail`
 - **where the fix stops**: every swept site marked fixed / deliberately-not / hidden, with reasons
@@ -163,7 +180,9 @@ makes the subject the PR title plus `(#N)`, so the title *is* the one-line summa
 what the change does for them, not how it was built. GitHub's default merge commit makes the subject
 `Merge pull request #N from owner/branch` and puts the title on its third line, where the panel does
 not look, so users read the branch name instead.
-`main` allows only squash merges, so the PR title is always the line that ships.
+`main` allows only squash merges, so the PR title is always the line that ships. A part's pull
+request into a feature branch does not reach Version History; the feature branch's own pull request
+into `main` does, so its title is the line that ships.
 
 ## 7. The gates, and when there are none
 

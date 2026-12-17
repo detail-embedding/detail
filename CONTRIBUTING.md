@@ -118,6 +118,15 @@ on these terms before you sign.
    git push -u origin HEAD
    ```
 
+   A part of a large feature branches from the feature's branch instead, and its pull request goes
+   into that branch:
+
+   ```
+   git fetch origin && git checkout -b short-name origin/<feature-branch>
+   git push -u origin HEAD
+   gh pr create --base <feature-branch>
+   ```
+
 2. Make the change. If it changes anything a user sees or types, update the matching page under
    `docs/` in the same pull request. The table in
    [`ship-a-change`](.claude/skills/ship-a-change/SKILL.md) §5 lists which page goes with which
@@ -144,14 +153,20 @@ A fix is expected to cover the kind of bug, not only the one instance you hit. T
   only there, so "not on my machine" leaves the issue open.
 - **A pull request names the issue it fixes** with `Closes #N` on its own line. When it merges
   into `main`, GitHub closes the issue.
+- **A large feature is one issue with a sub-issue for each part.** Each part is a pull request into
+  the feature's branch that names its own sub-issue with `Closes #N`; the feature branch's pull
+  request into `main` names the feature's issue. GitHub ignores `Closes` in a pull request into any
+  branch but `main`, so `.github/workflows/close-part-issues.yml` closes a part's sub-issue when
+  the part merges.
 - **Check an issue's *Depends on* section before starting it, and again before merging.** If an
   issue listed there is still open, wait for it.
 - **The person doing the work is the issue's assignee.**
 
 ## Public and private work
 
-All work happens on feature branches and merges into `main` of the public repository,
-`github.com/detail-embedding/detail`, when it is ready.
+All work happens on feature branches and reaches `main` of the public repository,
+`github.com/detail-embedding/detail`, when it is ready: directly, or as a part of a large
+feature's branch.
 
 A branch pushed to the public repository is visible to everyone. A feature that must stay
 secret until it is ready keeps its branch in the private repository instead. That is the
@@ -170,15 +185,21 @@ Run `git remote get-url origin`.
 ### Rules in both repositories
 
 - A feature branch holds one piece of work: one feature, one fix, or one docs change.
-- Start it from `main`. Merge `main` into it regularly.
-- Unfinished work stays on its feature branch until it is ready. Do not merge it early and hide
-  it; `surfaces.HIDDEN` is not for work in progress.
+- Start it from `main`, or, for a part of a large feature, from that feature's branch. Merge
+  `main` into it regularly; a part merges its feature branch into it instead.
+- Unfinished work stays off `main` until it is ready (a large feature's finished parts wait on its
+  feature branch). Do not merge it into `main` early and hide it; `surfaces.HIDDEN` is not for
+  work in progress.
 - Never commit credentials or unpublished data.
 
 ### Rules in the public repository
 
 - Use it for everything that can be seen while in progress, including every bug fix.
-- A feature branch merges into `main` through a pull request.
+- A feature branch merges into `main` through a pull request; a part of a large feature merges
+  into the feature's branch through a pull request.
+- A large feature may be built on a feature branch from `main` whose parts are pull requests into
+  it. The feature branch merges to `main` once, when the feature is complete, so `main` only ever
+  holds whole features.
 - A maintainer may merge their own pull request once every required check passes; a second
   maintainer's approval is welcome but not required. Every other pull request needs a
   maintainer's approval before it merges.
