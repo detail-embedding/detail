@@ -596,7 +596,7 @@ def test_assignment_rasterises_no_mask(tracked, monkeypatch):
     def rasterised(*_args, **_kwargs):
         raise AssertionError("assignment rasterised a mask")
 
-    monkeypatch.setattr("detail.pipeline.subject_frames.decode_mask", rasterised)
+    monkeypatch.setattr("detail.core.subject.decode_mask", rasterised)
     monkeypatch.setattr("detail.core.utils.decode_mask", rasterised)
     monkeypatch.setattr(pose_match.cv2, "dilate", rasterised)
     sid, _inside, _per_subject = pose_match.assign_part(
