@@ -430,36 +430,19 @@ def pool_initializer(
 
 
 def pool_run_one(args: dict) -> dict:
-    """Pool task entry — pulls model/renderer from worker-local state, calls
-    ``embed_one``, and catches any exception so one bad unit doesn't crash the
-    pool. Returns the same status dict shape with ``status="failed"`` on
-    exception and the exception string in ``error``.
+    """Pool task entry — calls ``embed_one`` with ``args`` unchanged (the coordinator's
+    ``embedding._unit_call_args``, the same arguments the inline path passes) plus the
+    model/renderer from worker-local state, and catches any exception so one bad unit
+    doesn't crash the pool. Returns the same status dict shape with ``status="failed"``
+    on exception and the exception string in ``error``.
     """
     try:
         return embed_one(
-            track_id=args["track_id"],
-            part_index=args["part_index"],
-            part_id=args["part_id"],
-            video_path=Path(args["video_path"]),
-            det_zarr_path=Path(args["det_zarr_path"]),
-            assignment_zarr_path=Path(args["assignment_zarr_path"]),
-            mask_size=tuple(args["mask_size"]),
-            out_zarr_path=Path(args["out_zarr_path"]),
-            progress_json_path=(
-                Path(args["progress_json_path"])
-                if args.get("progress_json_path")
-                else None
-            ),
-            stop_flag_path=(
-                Path(args["stop_flag_path"]) if args.get("stop_flag_path") else None
-            ),
+            **args,
             model=_WORKER_STATE["model"],
             renderer=_WORKER_STATE["renderer"],
             output_dim=_WORKER_STATE["output_dim"],
-            batch_size=int(args["batch_size"]),
-            every_n_frames=int(args.get("every_n_frames", 1) or 1),
             gpu_idx=_WORKER_STATE.get("gpu_idx"),
-            heading=args.get("heading"),
         )
     except Exception as e:
         return {

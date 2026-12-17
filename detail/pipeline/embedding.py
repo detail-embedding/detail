@@ -865,7 +865,10 @@ def run(job: EmbeddingJob, run_dir, progress_cb, stop_event) -> None:
         run_dir / "embedding.yaml",
         job,
         output_dim,
-        "partial" if interrupted else "complete",
+        _run_status(
+            results,
+            stopped=interrupted or (stop_event is not None and stop_event.is_set()),
+        ),
         heading_coverage=coverage,
     )
     _raise_if_any_failed(results)
@@ -960,6 +963,39 @@ def _build_units(
 
 
 # --------------------------------------------------------------------------- #
+# The per-unit call both paths make
+# --------------------------------------------------------------------------- #
+# ``embed_one``'s parameters that each process supplies for itself: the inline path from
+# the model it loaded, a pool worker from its initializer. Every other parameter comes
+# from the unit, through ``_unit_call_args``.
+PER_PROCESS_ARGS = frozenset({"model", "renderer", "output_dim", "gpu_idx"})
+
+
+def _unit_call_args(job: EmbeddingJob, unit: dict) -> dict:
+    """The per-unit keyword arguments of ``embed_one``, built once for both paths.
+
+    The multi-GPU path sends these to a pool worker, which calls ``embed_one`` with them
+    unchanged, so a field cannot reach one path and not the other (#150: the heading was
+    passed inline and dropped on two or more GPUs). Every value pickles.
+    """
+    return {
+        "track_id": unit["track_id"],
+        "part_index": unit["part_index"],
+        "part_id": unit["part_id"],
+        "video_path": Path(unit["video_path"]),
+        "det_zarr_path": Path(unit["det_zarr_path"]),
+        "assignment_zarr_path": Path(unit["assignment_zarr_path"]),
+        "mask_size": tuple(unit["mask_size"]),
+        "out_zarr_path": Path(unit["out_zarr_path"]),
+        "progress_json_path": Path(unit["progress_json_path"]),
+        "stop_flag_path": Path(unit["stop_flag_path"]),
+        "batch_size": int(job.batch_size),
+        "every_n_frames": int(getattr(job, "every_n_frames", 1) or 1),
+        "heading": unit.get("heading"),
+    }
+
+
+# --------------------------------------------------------------------------- #
 # Inline (single-device) path
 # --------------------------------------------------------------------------- #
 def _run_inline(
@@ -1014,23 +1050,11 @@ def _run_inline(
 
         def _work(unit=unit):
             result_holder["result"] = _embedding_worker.embed_one(
-                track_id=unit["track_id"],
-                part_index=unit["part_index"],
-                part_id=unit["part_id"],
-                video_path=unit["video_path"],
-                det_zarr_path=unit["det_zarr_path"],
-                assignment_zarr_path=unit["assignment_zarr_path"],
-                mask_size=unit["mask_size"],
-                out_zarr_path=unit["out_zarr_path"],
-                progress_json_path=unit["progress_json_path"],
-                stop_flag_path=unit["stop_flag_path"],
+                **_unit_call_args(job, unit),
                 model=model,
                 renderer=renderer,
                 output_dim=output_dim,
-                batch_size=int(job.batch_size),
-                every_n_frames=int(getattr(job, "every_n_frames", 1) or 1),
                 gpu_idx=None,
-                heading=unit.get("heading"),
             )
 
         worker = threading.Thread(target=_work)
@@ -1106,23 +1130,7 @@ def _run_multi_gpu(
         futures = {}
         for unit_index, unit in enumerate(units):
             assigned = unit_index % n_workers
-            args = {
-                "track_id": unit["track_id"],
-                "part_index": unit["part_index"],
-                "part_id": unit["part_id"],
-                "video_path": str(unit["video_path"]),
-                "det_zarr_path": str(unit["det_zarr_path"]),
-                "assignment_zarr_path": str(unit["assignment_zarr_path"]),
-                "mask_size": list(unit["mask_size"]),
-                "out_zarr_path": str(unit["out_zarr_path"]),
-                "progress_json_path": str(unit["progress_json_path"]),
-                "stop_flag_path": str(unit["stop_flag_path"]),
-                "batch_size": int(job.batch_size),
-                # Must travel in the args dict: the pool worker rebuilds the call from it,
-                # so a job field that stops here is silently dropped on the multi-GPU path
-                # only — which is exactly what happened to the retired temporal stack.
-                "every_n_frames": int(getattr(job, "every_n_frames", 1) or 1),
-            }
+            args = _unit_call_args(job, unit)
             fut = pools[assigned].submit(_embedding_worker.pool_run_one, args)
             futures[fut] = unit_index
 
@@ -1257,6 +1265,20 @@ def _first_output_dim(results: list[dict]) -> int:
 
 def _any_failed(results: list[dict]) -> bool:
     return any(r.get("status") == "failed" for r in results)
+
+
+def _run_status(results: list[dict], *, stopped: bool) -> str:
+    """``embedding.yaml``'s status: the word the run record will hold for this run.
+
+    A stop is ``cancelled`` however the units ended (embedding does not resume, so the
+    executor records a processing module's cancel as ``cancelled``, never ``partial``); a
+    failed unit makes the run ``failed``, as ``_raise_if_any_failed`` then raises (#150).
+    """
+    if stopped:
+        return "cancelled"
+    if any(r.get("status") == "failed" for r in results):
+        return "failed"
+    return "complete"
 
 
 def _raise_if_any_failed(results: list[dict]) -> None:

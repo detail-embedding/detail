@@ -275,6 +275,14 @@ def _run_inline(
 # --------------------------------------------------------------------------- #
 # Multi-GPU pool path
 # --------------------------------------------------------------------------- #
+# ``run_part``'s parameters a pool worker supplies from its initializer; every other one
+# must travel in the ``args`` dict below, as the inline path passes it (#150's class:
+# tests/pipeline/test_pool_args_parity.py).
+PER_PROCESS_ARGS = frozenset(
+    {"model", "prompt", "conf_threshold", "gpu_idx", "batch_size"}
+)
+
+
 def _run_multi_gpu(
     *,
     job,

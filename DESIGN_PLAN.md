@@ -4388,7 +4388,9 @@ When `compute.backend == "cuda"` and `len(device_indices) > 1`, the coordinator 
 
 **Topology: one `ProcessPoolExecutor(max_workers=1)` per GPU.** Each pool's `initializer` pins `CUDA_VISIBLE_DEVICES=<idx>` *before* importing torch, then loads the model + builds the `MaskRenderer` once and stashes them in worker-local state. Tasks dispatched to the same pool reuse that state, so model load is amortized across all units that GPU handles. Units are dispatched round-robin: `units[i]` goes to `pools[i % K]`. We need one initializer per GPU but `ProcessPoolExecutor`'s initializer is shared across all workers — so we create `K` separate single-worker pools rather than one `K`-worker pool. Same shape as multi-GPU detection (§7).
 
-**Stop = fail** (not partial). The coordinator touches `<run_dir>/stop.flag`; workers poll it between batches and exit early with `status="failed"`. Embedding has no resume support, so a partial run would be misleading — surfacing as `failed` is honest. Mirrors detection's stop contract.
+**Stop = fail** (not partial). The coordinator touches `<run_dir>/stop.flag`; workers poll it between batches and exit early with `status="failed"`. Embedding has no resume support, so a partial run would be misleading — surfacing as `failed` is honest. Mirrors detection's stop contract. `embedding.yaml` records the run as its run record will: `cancelled` after a stop, `failed` when any unit failed, otherwise `complete` (#150; it used to say `partial` after a stop and `complete` after a failed unit).
+
+**One argument builder for both paths.** `embedding._unit_call_args(job, unit)` builds every per-unit argument of `_embedding_worker.embed_one`; the inline path passes it straight in, and the multi-GPU path sends the same dict to `pool_run_one`, which adds only the per-process arguments (`PER_PROCESS_ARGS`: model, renderer, output_dim, gpu_idx). A hand-built pool `args` dict once dropped the heading, so oriented runs on two or more GPUs failed (`rotate`) or were not mirrored (`mirror`) (#150). Guard: `tests/pipeline/test_pool_args_parity.py`.
 
 **Cross-process channel is file-based.** Per-unit progress JSONs land at `<run_dir>/parts/track_<tid>_<part_id>.json`, written atomically (tmp + `core.atomic.replace`) so readers never see torn writes. Progress events are emitted whenever a unit's future completes — scoped to that unit's `track_id`, with `parts_done` climbing as units for that track complete (out-of-submission-order is fine since each track's parts are independent).
 
@@ -4527,7 +4529,7 @@ max_gap_s: 0.5
 mirror_hold_s: 1.0
 facing_camera_ratio: 0.5
 heading_coverage: {}
-status: "complete"          # "pending" | "running" | "complete" | "failed" | "partial"
+status: "complete"          # "complete" | "failed" | "cancelled": what the run record says (§14 Stop = fail)
 ```
 
 ---
