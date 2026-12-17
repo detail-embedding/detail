@@ -187,8 +187,10 @@ A recording is an experimental unit carrying *optional* video, streams, and
   progress surfaces on the status bar: a bar plus one line naming the recording in flight,
   its position (`3/21`), its phase and the ETA, rendered from the queue's folded
   `ImportProgress` by `workers.import_progress_fraction` (DESIGN_PLAN §3). Not on the
-  Active processes page, which routes rather than reports. A crash reconciles orphaned `queued`/
-  `importing` → `failed` on the next open.
+  Active processes page, which routes rather than reports. On the next open, a `queued`/
+  `importing` recording whose importing process is gone (killed outright) becomes `cancelled`,
+  and one still importing in another window or terminal is left alone (its `import.pid` owner
+  file, DESIGN_PLAN §3; #54).
 - **Import bundle** — pick a bundle folder, validate the whole YAML manifest
   (errors → a report, import nothing), confirm, enqueue. Multi-part video + streams
   + metadata in one file (DESIGN_PLAN §3). Bulk-imported streams land at offset 0 →
