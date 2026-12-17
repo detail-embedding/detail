@@ -1,0 +1,25 @@
+/* Click-to-enlarge for screenshots shown smaller than they are (assets/javascripts/image-zoom.js). */
+
+.md-typeset img.image-zoom {
+  cursor: zoom-in;
+}
+
+.image-zoom-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2vh 2vw;
+  background: rgba(0, 0, 0, 0.8);
+  cursor: zoom-out;
+}
+
+.image-zoom-overlay img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  background: var(--md-default-bg-color);
+  box-shadow: 0 0.2rem 1rem rgba(0, 0, 0, 0.5);
+}

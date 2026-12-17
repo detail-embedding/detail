@@ -110,7 +110,8 @@ def _artifact_dir(experiment_dir: Path, source_run_id: str) -> Path:
     if not behavior_output.has_behavior_output(run_dir):
         raise ComparisonRunError(
             f"run {source_run_id!r} has no behavior output to compare. A comparison reads the "
-            f"§19 artifact (instances + coverage + manifest), which only a producing module writes."
+            f"behavior output (instances + coverage + manifest), which only a producing module "
+            f"writes."
         )
     return run_dir
 
@@ -212,7 +213,7 @@ def _location_run(experiment_dir: Path, source_run_id: str) -> tuple[Path, dict]
         raise ComparisonRunError(
             f"the locations source reads a location-export run, and {source_run_id} is a "
             f"{record.get('module_id')} run. Pick a location-export run, or another source "
-            "for this one (§24)."
+            "for this one."
         )
     if record.get("status") not in ("complete", "partial"):
         raise ComparisonRunError(
@@ -528,7 +529,7 @@ def prepare_comparison(
         if cfg.windows.kind != "whole":
             raise ComparisonRunError(
                 f"the node source measures the whole recording; windows '{cfg.windows.kind}' "
-                f"are not available over nodes (§24)."
+                f"are not available over nodes."
             )
         # Refused rather than ignored: a snapshot pins the run's labelled artifact, which the
         # node source does not read, and a screen without its ranking family (share of time)
@@ -537,12 +538,12 @@ def prepare_comparison(
             raise ComparisonRunError(
                 f"the node source measures run {cfg.source_run_id}'s current node cache; "
                 f"snapshot {cfg.source_snapshot!r} pins its labelled artifact, which a screen "
-                f"over every cluster does not read. Leave the snapshot unset (§24)."
+                f"over every cluster does not read. Leave the snapshot unset."
             )
         if cfg.measures and set(cfg.measures) != set(node_measures.MEASURES):
             raise ComparisonRunError(
                 f"the node source always measures {', '.join(node_measures.MEASURES)}; "
-                f"got {', '.join(cfg.measures)}. Leave measures unset (§24)."
+                f"got {', '.join(cfg.measures)}. Leave measures unset."
             )
         report("loading", 0.0, cfg.source_run_id)
         view = _node_view(experiment, cfg.source_run_id)
@@ -587,7 +588,7 @@ def prepare_comparison(
             raise ComparisonRunError(
                 f"the locations source reads location-export run {cfg.source_run_id}'s "
                 f"tables, which have no snapshots; snapshot {cfg.source_snapshot!r} cannot "
-                "apply. Leave the snapshot unset (§24)."
+                "apply. Leave the snapshot unset."
             )
         run_dir, run_record = _location_run(experiment_dir, cfg.source_run_id)
         snapshot_id = None

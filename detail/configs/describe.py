@@ -467,25 +467,53 @@ def _default_str(p: dict) -> str:
 #: It lives here rather than on the GUI class because this module imports no Qt, so the
 #: dependency runs the safe direction: the GUI may read ``detail.configs``, never the reverse.
 #: An id that mangles correctly needs no entry; ``location_export`` → "Location export" already.
+#: A registry member with its own ``display_name`` (a stream importer, a tool) needs none
+#: either: :func:`module_display_name` reads that attribute, so the picker that shows it and
+#: the docs page cannot drift apart.
 _DISPLAY_NAMES = {
     "query": "Behavior scan",
     "temporal_clustering": "Behavior clustering",
-    # The importer's own `display_name`, which is what the picker shows. Left to the
-    # fallback the page would be titled "Timeseries csv" while the app says "Time-series
-    # CSV (sensor data)" — the exact drift this table exists to close.
-    "timeseries_csv": "Time-series CSV (sensor data)",
+    # Methods and trainers carry no display name of their own; these match the tail of
+    # their Modules nav label ("Query method - soft k-NN"), which the mangled id did not
+    # ("Soft knn", "Dtw finch", "Ultralytics yolo").
+    "soft_knn": "Soft k-NN",
+    "dtw_finch": "DTW+FINCH",
+    "codebook_viterbi": "Codebook",
+    "ultralytics_yolo": "YOLO",
+    "despike_smooth": "Despike and smooth",
 }
+
+
+def _registered_display_name(module_id: str) -> str | None:
+    """The ``display_name`` a stream importer or tool declares for itself, if any."""
+    from detail.core.registries import STREAM_IMPORTERS
+    from detail.core.registries import TOOLS
+    from detail.importers import import_stream_importers
+    from detail.tools import import_tools
+
+    import_stream_importers()
+    import_tools()
+    for registry in (STREAM_IMPORTERS, TOOLS):
+        entry = registry.get(module_id)
+        if entry is not None and getattr(entry, "display_name", None):
+            return entry.display_name
+    return None
 
 
 def module_display_name(module_id: str) -> str:
     """A module's display name — the launch picker's label and its docs page title.
 
-    Falls back to the id with underscores removed, which is right for most modules. The
-    fallback is why this went unnoticed: the docs page for ``query`` was titled "Query" while
-    the app called it "Behavior scan", and nothing compared the two —
-    ``tests/test_docs_modules_nav.py`` matches nav entries to pages by *path*.
+    Order: the table above, then the registry member's own ``display_name``, then the id with
+    underscores removed, which is right for most modules. The fallback is why this went
+    unnoticed: the docs page for ``query`` was titled "Query" while the app called it
+    "Behavior scan", and ``boris`` was "Boris" while the import picker said "Behavior labels
+    (BORIS tabular events export)". ``tests/test_docs_modules_nav.py`` guards the fallback.
     """
-    return _DISPLAY_NAMES.get(module_id) or module_id.replace("_", " ").capitalize()
+    return (
+        _DISPLAY_NAMES.get(module_id)
+        or _registered_display_name(module_id)
+        or module_id.replace("_", " ").capitalize()
+    )
 
 
 def render_module_markdown(
@@ -573,6 +601,16 @@ def surfaced_config_models() -> list[tuple[str, type[BaseModel]]]:
     ]
 
 
+def _param_cell(label: str, name: str) -> str:
+    """The Parameter column: the label, then the field name on a line of its own.
+
+    The theme lets inline code break anywhere, so in this narrow column ``conf_threshold``
+    wrapped as "conf_thresho / ld". The ``param-name`` class keeps the name on one line
+    (``docs/assets/stylesheets/reference.css``); the column widens to fit the longest name.
+    """
+    return f'{label}<br><code class="param-name">{name}</code>'
+
+
 def render_parameters_markdown() -> str:
     """The full Parameters reference page — one section + table per module."""
     lines = [
@@ -583,15 +621,15 @@ def render_parameters_markdown() -> str:
         "",
     ]
     for module_id, model_cls in surfaced_config_models():
-        lines.append(f"## {module_id.replace('_', ' ').capitalize()}")
+        lines.append(f"## {module_display_name(module_id)}")
         lines.append("")
         lines.append("| Parameter | Type | Default | Range | Description |")
         lines.append("| --- | --- | --- | --- | --- |")
         for p in describe_config(model_cls):
             help_txt = p["help"] + (f" ({p['unit']})" if p["unit"] else "")
             lines.append(
-                f"| {p['label']} (`{p['name']}`) | {p['type'] or '—'} | {_default_str(p)} | "
-                f"{_range_str(p)} | {help_txt} |"
+                f"| {_param_cell(p['label'], p['name'])} | {p['type'] or '—'} | "
+                f"{_default_str(p)} | {_range_str(p)} | {help_txt} |"
             )
         lines.append("")
     return "\n".join(lines)

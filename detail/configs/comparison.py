@@ -25,12 +25,12 @@ class ComparisonConfig(BaseModel):
 
     source_run_id: str = Field(
         ...,
-        description="The analysis run whose behavior output is compared (§19).",
+        description="The analysis run whose behavior output is compared.",
         json_schema_extra={"scope": "selection", "label": "Source run"},
     )
     source_snapshot: str | None = Field(
         default=None,
-        description="Which pinned copy of that run's artifact to compare (§21). Left unset, the "
+        description="Which pinned copy of that run's artifact to compare. Left unset, the "
         "comparison pins the run's current artifact and records the id it got, so its numbers "
         "stay reproducible after the run is reopened and re-cut. The node source reads the run's "
         "current node cache and takes no snapshot.",
@@ -38,7 +38,7 @@ class ComparisonConfig(BaseModel):
     )
     source: Literal["labels", "nodes", "locations"] = Field(
         "labels",
-        description="What is measured: the run's labelled behaviors (its §19 artifact); every "
+        description="What is measured: the run's labelled behaviors (its behavior output); every "
         "candidate node of a clustering run's node cache, labelled or not: the difference screen "
         "over clusters nobody has named yet; or locations: distance travelled, time moving, "
         "speed and body shape, read from a location-export run. Nodes need a clustering run "
@@ -74,7 +74,7 @@ class ComparisonConfig(BaseModel):
     )
     measures: list[str] | None = Field(
         None,
-        description="Which §23 measures to compute; unset computes every registered measure. "
+        description="Which measures to compute; unset computes every registered measure. "
         "The node source always measures share of time, rate, total time and mean duration, "
         "and refuses a subset.",
         json_schema_extra={"advanced": True, "label": "Measures"},

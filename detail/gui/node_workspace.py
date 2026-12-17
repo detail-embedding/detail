@@ -2709,7 +2709,7 @@ class NodeInterpretTab(QWidget):
         """Why this run's labels cannot change here, or ``""`` where they can."""
         if not getattr(self._run, "editable", False):
             return (
-                "This is a snapshot of the run as it was, frozen by design (§21). Go back to "
+                "This is a snapshot of the run as it was, frozen by design. Go back to "
                 "the live run to change it."
             )
         if self._finishing:

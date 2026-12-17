@@ -60,7 +60,7 @@ class QueryConfig(BaseModel):
         description="Search method, by id. The default is chosen on measured cost, not on "
         "accuracy: soft_knn is fast. Which method "
         "retrieves *better* has never been measured, so each method's page says what is and "
-        "is not known about it (§20).",
+        "is not known about it.",
         json_schema_extra={"label": "Method", "advanced": True},
     )
     trajectory_split_gap_s: float | None = Field(

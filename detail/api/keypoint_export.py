@@ -725,7 +725,7 @@ def write_nwb(
         name=f"skeleton_{skeleton.digest()}", nodes=list(skeleton.names), edges=edges
     )
     behavior = nwbfile.create_processing_module(
-        "behavior", "keypoints placed by DETAIL (§26)"
+        "behavior", "keypoints placed by DETAIL"
     )
     behavior.add(Skeletons(skeletons=[nwb_skeleton]))
     for track_id, rows in source.rows_in(part_id).items():
