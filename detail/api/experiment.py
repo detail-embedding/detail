@@ -2417,7 +2417,9 @@ class Experiment:
         Returns ``(errors, warnings, recordings_updated)``.
         """
         try:
-            kind, columns, rows = metadata_store.load_import_csv(path, key_column)
+            kind, columns, rows = metadata_store.load_import_csv(
+                path, key_column, user_columns=metadata_store.columns(self._dir)
+            )
         except (FileNotFoundError, ValueError) as exc:
             return [str(exc)], [], 0
         if kind != metadata_store.RECORDING_KEY:
@@ -2498,7 +2500,8 @@ class Experiment:
     def export_metadata_csv(self, path: Path | str) -> None:
         """Write the current grouping variables to ``path`` as a fill-in CSV template
         (§11) — ``recording_id``, ``name``, ``file``, then every column, one row per
-        recording.
+        recording. A user column called ``name`` or ``file`` takes that header instead of
+        the derived one (``metadata_store.derived_columns``).
 
         ``name`` and ``file`` (the first video part's file name, as the table shows it)
         ride along so the sheet is legible — an id alone tells a person filling it in
