@@ -97,13 +97,16 @@ from a terminal, `.github/bug_report_body.md` with `gh issue create --body-file`
 
 ## Issues
 
-**Open an issue only when a maintainer asks for that issue.** Otherwise propose it in your reply.
-The maintainers keep ideas and later work as notes on their project board, so the issue list holds
-only reports from the forms and work someone is about to start.
+**Open an issue only when the person you are working with asks for that issue**, a bug report
+through `file-a-bug-report` included. Otherwise propose it in your reply. The maintainers keep
+ideas and later work as notes on their project board, so the issue list holds only reports from
+the forms and work someone is about to start.
 
 **Reproduce a bug from an issue on `main` before fixing it**, with a failing test where one can be
 written. A finding can be stale, or found by reading the code only. If it does not reproduce, stop
-and report what you tried; do not fix it.
+and report what you tried and on which platform; do not fix it. Not reproducing *here* is not the
+same as fixed: a bug reported from a machine you cannot reach (another OS, a GPU) may reproduce
+only there, so the issue stays open until someone on such a machine checks it.
 
 **A pull request names the issue it fixes** with `Closes #N` on its own line in its body. When it
 merges into `main`, GitHub closes the issue and the board moves it to Done.
@@ -113,7 +116,7 @@ opens with a *Depends on* section: **Start after**, what must be merged before t
 and **Merge after**, what must be merged before it merges; each item a linked issue or pull
 request, or "nothing". On an issue, GitHub's *blocked by* links list the same issues. Check the
 section before you start and again before you merge: if anything listed is still open, do not
-start, or do not merge; say so on the issue and stop.
+start, or do not merge; say so on the issue or pull request and stop.
 
 ## Hard Rules
 

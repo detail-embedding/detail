@@ -128,7 +128,9 @@ A fix is expected to cover the kind of bug, not only the one instance you hit. T
   for work a maintainer is about to start. The maintainers keep their own ideas and later work as
   notes on a project board, not as issues.
 - **Before fixing a bug from an issue, reproduce it on `main`**, with a failing test where you
-  can. If it does not reproduce, say so on the issue instead of changing code.
+  can. If it does not reproduce, say so on the issue, with the platform you tried, instead of
+  changing code. A bug reported from another operating system or a GPU machine may reproduce
+  only there, so "not on my machine" leaves the issue open.
 - **A pull request names the issue it fixes** with `Closes #N` on its own line. When it merges
   into `main`, GitHub closes the issue.
 - **Check an issue's *Depends on* section before starting it, and again before merging.** If an

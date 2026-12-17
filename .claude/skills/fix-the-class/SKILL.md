@@ -17,7 +17,9 @@ was a `grep` away at the time of the original fix.
 
 **Before step 1, reproduce it on `main`.** A bug from an issue or a review may already be fixed,
 or may have been found by reading the code only. Show it on current `main` with a failing test (or
-a script) first. If it does not reproduce, stop and report what you tried instead of fixing it.
+a script) first. If it does not reproduce, stop and report what you tried, and on which platform,
+instead of fixing it. A bug reported from a machine you cannot reach (another OS, a GPU) may
+reproduce only there: not reproducing here is not the same as fixed.
 
 ## The six steps, in order (3.5 is a half-step)
 
