@@ -447,7 +447,10 @@ Project rail (only inside a project — open an experiment from Experiments):
     the UI thread; and the table shows a
     **reading** notice rather than its empty one, since an empty state is a claim about the
     data and zero rows mean nothing until the read is done. A page in flight sets `_reading`,
-    which is what the empty-state guard settles on.
+    which is what the empty-state guard settles on. A read that fails replaces the notice
+    with why (`unreadable.table_notice`), never leaves *reading…* up; and a view of many
+    independent things — Home's cards — reads them one at a time (`workers.BackgroundEach`),
+    so one that cannot be read costs its own card (`tests/gui/test_background_each.py`).
 > **Two copies of these rules exist, and this is the one with no test behind it.**
 > `detail/gui/requirements.py` holds each as a predicate with a counterexample, checked by
 > `tests/gui/test_requirements.py` and generating `reference/gui-requirements.md` at docs-build

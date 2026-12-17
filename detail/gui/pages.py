@@ -145,6 +145,7 @@ from detail.gui.status_color import (
 )
 from detail.gui.workers import (
     BackgroundCall,
+    BackgroundEach,
     FitProgressWorker,
     InstallModelWorker,
     RunProgressWorker,
@@ -1937,9 +1938,8 @@ _CARD_STAGES = (("detection", "detect"), ("tracking", "track"), ("embedding", "e
 def _card_facts(experiment) -> dict:
     """Everything a card says beyond its name, in one pass, off the UI thread.
 
-    Qt-free and returning plain data, so ``HomePage`` can compute it for the whole
-    workspace in a ``BackgroundCall`` — the same treatment ``preview_image`` already gets,
-    for the same reason. Every read here scales with the experiment: the recording listing,
+    Qt-free and returning plain data, so ``HomePage`` can compute it for each experiment in
+    a ``BackgroundEach`` — the same treatment ``preview_image`` gets, for the same reason. Every read here scales with the experiment: the recording listing,
     the run records, three stats for the mtime.
 
     Recording-scoped CLI runs (``detection run`` ...) carry no ``run_NNN`` and so are not
@@ -2049,6 +2049,30 @@ class _ExperimentCard(QFrame):
             "  ·  ".join(f"{label} {counts[module]}" for module, label in _CARD_STAGES)
         )
 
+    def set_facts_failed(self, exc: BaseException) -> None:
+        """Say the counts could not be read, and why, where they would have been (#157)."""
+        entry = self._failure(exc)
+        self._summary.setText(unreadable_ui.failure_line(entry))
+        self._summary.setToolTip(entry.reason)
+        # Elided by the layout rather than wrapped: the card keeps its neighbours' height.
+        self._summary.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        set_label_color(self._summary, WARN)
+        self._stages.setText("")
+
+    def set_preview_failed(self, exc: BaseException) -> None:
+        """Say the still could not be made, with why on hover — never a stuck "…" (#157)."""
+        self._thumb.setText(unreadable_ui.CANNOT_BE_READ)
+        self._thumb.setToolTip(self._failure(exc).reason)
+        set_label_color(self._thumb, MUTED)
+
+    def _failure(self, exc: BaseException):
+        experiment_dir = Path(self._experiment.dir)
+        return unreadable_ui.failure(
+            "experiment", experiment_dir.name, experiment_dir, exc
+        )
+
     def set_preview(self, path) -> None:
         """Show the cached still, or say why there isn't one (never an empty box)."""
         if path is None:
@@ -2152,7 +2176,7 @@ class _UnreadableExperimentCard(QFrame):
         font.setBold(True)
         name.setFont(font)
         text.addWidget(name)
-        detail = QLabel(f"{unreadable_ui.CANNOT_BE_READ}: {unreadable.detail}")
+        detail = QLabel(unreadable_ui.failure_line(unreadable))
         detail.setToolTip(unreadable.reason)
         # Elided by the layout rather than wrapped: the card keeps its neighbours' height.
         detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -2259,55 +2283,68 @@ class HomePage(QWidget):
         "not responding" — and it scales with the number of experiments. Same treatment as
         the stills below, for the same reason: cards render immediately and the numbers
         arrive when they arrive.
+
+        Each card's counts are read **on their own** (`BackgroundEach`): one experiment
+        whose counts cannot be read says so on its own card, and every other card still gets
+        its numbers (#157).
         """
         experiments = list(self._experiments)
         if not experiments:
             return
         generation = self._preview_gen
-        self._facts_worker = BackgroundCall(
-            lambda: [_card_facts(e) for e in experiments], receiver=self
+        self._facts_worker = BackgroundEach(experiments, _card_facts, receiver=self)
+        self._facts_worker.item_done.connect(
+            lambda i, facts, g=generation: self._apply_facts(g, i, facts)
         )
-        self._facts_worker.done.connect(
-            lambda facts, g=generation: self._apply_facts(g, facts)
+        self._facts_worker.item_failed.connect(
+            lambda i, exc, g=generation: self._apply_facts(g, i, exc)
         )
-        self._facts_worker.failed.connect(
-            lambda _exc: None
-        )  # cards keep their placeholder
         self._facts_worker.start()
 
-    def _apply_facts(self, generation: int, facts: object) -> None:
-        if generation != self._preview_gen:  # see _apply_previews
+    def _apply_facts(self, generation: int, index: int, facts: object) -> None:
+        """One card's counts, or the exception reading them raised."""
+        if generation != self._preview_gen:  # see _apply_preview
             return
-        for card, card_fact in zip(self._cards, facts):
-            card.set_facts(card_fact)
+        card = self._cards[index]
+        if isinstance(facts, BaseException):
+            card.set_facts_failed(facts)
+        else:
+            card.set_facts(facts)
 
     def _load_previews(self) -> None:
         """Fill the stills in off the UI thread.
 
         The first listing of a workspace decodes a frame per experiment; after that each
         is a file read. Either way Home must not decode video while someone is looking at
-        it, so cards render immediately and the pictures arrive when they arrive.
+        it, so cards render immediately and the pictures arrive when they arrive — each on its
+        own, like the counts (#157).
         """
         experiments = list(self._experiments)
         if not experiments:
             return
         generation = self._preview_gen
-        self._preview_worker = BackgroundCall(
-            lambda: [e.preview_image() for e in experiments], receiver=self
+        self._preview_worker = BackgroundEach(
+            experiments, lambda e: e.preview_image(), receiver=self
         )
-        self._preview_worker.done.connect(
-            lambda paths, g=generation: self._apply_previews(g, paths)
+        self._preview_worker.item_done.connect(
+            lambda i, path, g=generation: self._apply_preview(g, i, path)
         )
-        self._preview_worker.failed.connect(lambda _exc: None)  # cards keep their text
+        self._preview_worker.item_failed.connect(
+            lambda i, exc, g=generation: self._apply_preview(g, i, exc)
+        )
         self._preview_worker.start()
 
-    def _apply_previews(self, generation: int, paths: object) -> None:
+    def _apply_preview(self, generation: int, index: int, path: object) -> None:
+        """One card's still, or the exception making it raised."""
         # A *refresh* replaced the cards this result was computed for. The page closing is
         # the other way these cards go away, and a generation cannot see it — nothing runs
         # here on the way out — so that half is the worker's `receiver=self` (`GuiWorker`).
         if generation != self._preview_gen:
             return
-        for card, path in zip(self._cards, paths):
+        card = self._cards[index]
+        if isinstance(path, BaseException):
+            card.set_preview_failed(path)
+        else:
             card.set_preview(path)
 
     def _new_experiment(self) -> None:
@@ -3746,9 +3783,24 @@ class ExperimentRecordingsPage(QWidget):
             lambda result, g=generation: self._apply_rows(g, result)
         )
         self._rows_worker.failed.connect(
-            lambda _exc: None
-        )  # the table keeps what it has
+            lambda exc, g=generation: self._rows_failed(g, exc)
+        )
         self._rows_worker.start()
+
+    def _rows_failed(self, generation: int, exc: BaseException) -> None:
+        """Say the table could not be read, rather than "reading…" for good (#157).
+
+        Rows already on screen from an earlier read stay: they are the last good answer, and
+        the refresh that failed is retried by the next one.
+        """
+        if generation != self._table_gen:
+            return
+        self._reading = False
+        if not self._ids:
+            entry = unreadable_ui.failure(
+                "recordings", "", Path(self._experiment.dir), exc
+            )
+            self._install_table([], unreadable_ui.table_notice("The recordings", entry))
 
     def _apply_rows(self, generation: int, result) -> None:
         # A later rebuild owns the table now (the generation); the page going away is the
@@ -7716,8 +7768,16 @@ class ExperimentAnalysisPage(QWidget):
             lambda: _analysis_rows(experiment), receiver=self  # off-thread
         )
         self._rows_worker.done.connect(self._apply_rows)
-        self._rows_worker.failed.connect(lambda _exc: None)  # the notice stays as it is
+        self._rows_worker.failed.connect(self._rows_failed)
         self._rows_worker.start()
+
+    def _rows_failed(self, exc: BaseException) -> None:
+        """Say the runs could not be read, rather than "reading…" for good (#157)."""
+        self._reading = False
+        entry = unreadable_ui.failure("analysis", "", Path(self._experiment.dir), exc)
+        self._table.set_empty_text(
+            unreadable_ui.table_notice("The analysis runs", entry)
+        )
 
     def _apply_rows(self, result) -> None:
         ids, rows = result

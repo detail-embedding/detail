@@ -1740,9 +1740,16 @@ class Experiment:
         ``modified_at``, so listing a workspace costs a file read rather than a decode per
         experiment.
 
-        Never raises. ``None`` means there is nothing to show — no recordings, no video, a
-        referenced video that isn't on this machine (§5 reference-in-place), or a cache that
-        couldn't be written (read-only media) — and the caller renders a placeholder.
+        ``None`` means there is nothing to show — no recordings, no video, a referenced
+        video that isn't on this machine (§5 reference-in-place), a frame that will not
+        decode, or a cache that couldn't be written (read-only media) — and the caller renders
+        a placeholder. A recording whose ``recording.yaml`` cannot be read is passed over.
+
+        Raises:
+            OSError: A folder or file this needs cannot be opened (a permission, a share
+                gone away).
+            UserInputError: A file it reads is damaged (a timestamp map that will not
+                parse). Home shows either on the experiment's own card (#157).
         """
         import cv2
 

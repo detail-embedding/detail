@@ -234,6 +234,9 @@ GUARD_FILES = frozenset(
         # through a strict reader (#152); then what each screen shows for it.
         "tests/api/test_unreadable_records.py",
         "tests/gui/test_unreadable_records.py",
+        # One thing a screen cannot read costs that thing and says so: a view of many things
+        # is read item by item, and no failure handler drops its error unexplained (#157).
+        "tests/gui/test_background_each.py",
         # A file a user hands in is parsed through one reader per format, so a malformed
         # one is a message naming the file and line, not the parser's traceback (#33).
         "tests/storage/test_user_file_readers.py",
