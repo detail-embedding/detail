@@ -43,7 +43,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 def _declared_in_pyproject() -> str:
     """torch's combined requirement, read from ``pyproject.toml`` itself."""
-    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))[
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8-sig"))[
         "project"
     ]
     lines = [

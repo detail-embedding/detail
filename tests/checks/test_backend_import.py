@@ -143,7 +143,7 @@ def test_model_check_keeps_ready_when_sam3_imports(planted, fake_hf_snapshot):
 def test_the_sam3_extra_keeps_torch_below_2_16():
     # Every documented install includes the sam3 extra, and SAM 3 is installed
     # `--no-deps`, so this bound is the only thing keeping torch 2.16 out.
-    extras = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))[
+    extras = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8-sig"))[
         "project"
     ]["optional-dependencies"]
     torch_lines = [line for line in extras["sam3"] if line.startswith("torch")]
