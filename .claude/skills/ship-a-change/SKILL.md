@@ -143,6 +143,9 @@ Surface parity — a capability reaching the API, CLI *and* GUI — is the `wire
 There is no PR template, so write a body that answers:
 
 - **what changed**, and what class of bug it fixes — `fix-the-class` for the shape of that
+- **what it depends on**, first: a *Depends on* section, **Start after** and **Merge after**, each
+  a linked issue or pull request, or "nothing" (`CLAUDE.md`, *Issues*). Copy it from the issue the
+  PR fixes, and add anything the work turned up
 - **which issue it fixes**, if any: `Closes #N` on its own line, so the issue closes when the PR
   merges into `main`
 - **which command you ran** and its actual result line

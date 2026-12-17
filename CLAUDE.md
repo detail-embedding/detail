@@ -108,10 +108,12 @@ and report what you tried; do not fix it.
 **A pull request names the issue it fixes** with `Closes #N` on its own line in its body. When it
 merges into `main`, GitHub closes the issue and the board moves it to Done.
 
-**Check an issue's dependencies before you start it, and again before you merge.** An issue for
-planned work opens with a *Depends on* section: what must be merged before the work starts, and
-what must be merged before it merges. GitHub's *blocked by* links on the issue list the same
-issues. If any of them is still open, do not start, or do not merge: say so on the issue and stop.
+**Every pull request, and every issue a maintainer or agent writes, says what it depends on.** It
+opens with a *Depends on* section: **Start after**, what must be merged before the work starts,
+and **Merge after**, what must be merged before it merges; each item a linked issue or pull
+request, or "nothing". On an issue, GitHub's *blocked by* links list the same issues. Check the
+section before you start and again before you merge: if anything listed is still open, do not
+start, or do not merge; say so on the issue and stop.
 
 ## Hard Rules
 

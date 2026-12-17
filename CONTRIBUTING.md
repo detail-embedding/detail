@@ -115,7 +115,8 @@ on these terms before you sign.
    exit code.
 4. Open the pull request. Say what changed, which command you ran and its result line, and, if
    you fixed a bug, what test now fails without your fix. If it fixes an issue, put
-   `Closes #N` on its own line.
+   `Closes #N` on its own line. Start the body with a *Depends on* section: the issues or pull
+   requests that must be merged before it, or "nothing".
 
 A fix is expected to cover the kind of bug, not only the one instance you hit. The
 [`fix-the-class`](.claude/skills/fix-the-class/SKILL.md) procedure describes how, and
