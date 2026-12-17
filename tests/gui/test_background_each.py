@@ -28,12 +28,18 @@ that does not wait for it, like one that has not gone away *yet*.
   handler that discards its exception, unless :data:`DROPS_ITS_FAILURE` records why the screen
   is complete without that read. The wording is ``gui/unreadable.py``'s, shared with the rows
   for unreadable records (#152).
+- Two quieter shapes of the same drop count too: a handler that only logs (a log line is not
+  on the screen), and a worker whose failure signal no handler is connected to at all, in the
+  function that makes it — ``BackgroundCall`` logs nothing, so that failure left no trace
+  anywhere. Active processes said *Reading every experiment…* for good that way, and the
+  Export dialog said nothing about packing video, which reads as "it will be packed".
 """
 
 from __future__ import annotations
 
 import ast
 import dataclasses
+import functools
 import os
 import pathlib
 import sys
@@ -82,6 +88,18 @@ DROPS_ITS_FAILURE = {
         "the frame count behind the run-time estimate; on failure the estimate is redrawn "
         "without it (`_sync_estimate`)"
     ),
+    "app.py::MainWindow.__init__": (
+        "the build beside Version History; `build_info` already falls back to the bare "
+        "version when git fails, and the window is complete without the label"
+    ),
+    "app.py::MainWindow._refresh_readiness": (
+        "the shell's copy of the setup checks, for its banners; the Get started panel runs "
+        "the same checks and shows their failure (`_ReadinessPanel._on_error`)"
+    ),
+    "label_browse.py::LabelBrowseTab._read_lane": (
+        "INTERPRET's selected cluster drawn again as a lane under BROWSE's strips; INTERPRET "
+        "shows that cluster itself, and the strips are complete without the lane"
+    ),
 }
 
 # --------------------------------------------------------------------------- #
@@ -89,6 +107,61 @@ DROPS_ITS_FAILURE = {
 # --------------------------------------------------------------------------- #
 
 _COLLECTIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_LOGGING = frozenset({"debug", "info", "warning", "error", "exception"})
+
+
+@functools.cache
+def _failure_signals() -> dict[str, str]:
+    """Each GUI class that reports a failure → the signal it reports it on, from the source.
+
+    ``item_failed`` before ``failed`` (``BackgroundEach`` has both and reports on the first);
+    a subclass declaring neither reports through its base's. Read, not listed, so a worker
+    written tomorrow is scanned the day it lands.
+    """
+    declared: dict[str, str] = {}
+    bases: dict[str, list[str]] = {}
+    for path in GUI.rglob("*.py"):
+        for cls in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+            if not isinstance(cls, ast.ClassDef):
+                continue
+            bases[cls.name] = [ast.unparse(b).rsplit(".", 1)[-1] for b in cls.bases]
+            signals = {
+                target.id
+                for stmt in cls.body
+                if isinstance(stmt, ast.Assign)
+                and "pyqtSignal" in ast.unparse(stmt.value)
+                for target in stmt.targets
+                if isinstance(target, ast.Name)
+            }
+            found = [name for name in ("item_failed", "failed") if name in signals]
+            if found:
+                declared[cls.name] = found[0]
+    while inherited := {
+        cls: next(declared[b] for b in parents if b in declared)
+        for cls, parents in bases.items()
+        if cls not in declared and any(b in declared for b in parents)
+    }:
+        declared.update(inherited)
+    return declared
+
+
+@dataclasses.dataclass
+class _Frame:
+    """One function's workers: which it made, which it listens to fail, which it hands on."""
+
+    made: dict[str, str] = dataclasses.field(default_factory=dict)  # expr → its signal
+    alias: dict[str, str] = dataclasses.field(default_factory=dict)  # expr → the worker
+    heard: set[tuple[str, str]] = dataclasses.field(default_factory=set)
+    returned: set[str] = dataclasses.field(default_factory=set)
+
+    def worker(self, expr: str) -> str:
+        return self.alias.get(expr, expr)
+
+    def unheard(self) -> bool:
+        return any(
+            (worker, signal) not in self.heard and worker not in self.returned
+            for worker, signal in self.made.items()
+        )
 
 
 class _Sites(ast.NodeVisitor):
@@ -97,6 +170,7 @@ class _Sites(ast.NodeVisitor):
     def __init__(self, name: str) -> None:
         self.name = name
         self.stack: list[str] = []
+        self.frames: list[_Frame] = []
         self.batch_calls: list[str] = []
         self.dropped: list[str] = []
 
@@ -105,10 +179,36 @@ class _Sites(ast.NodeVisitor):
 
     def _scoped(self, node) -> None:
         self.stack.append(node.name)
+        function = not isinstance(node, ast.ClassDef)
+        if function:
+            self.frames.append(_Frame())
         self.generic_visit(node)
+        if function and self.frames.pop().unheard():
+            self.dropped.append(self._where())  # a worker whose failure nothing hears
         self.stack.pop()
 
     visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = _scoped
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if self.frames:
+            frame = self.frames[-1]
+            value = node.value
+            signal = None
+            if isinstance(value, ast.Call):
+                callee = ast.unparse(value.func).rsplit(".", 1)[-1]
+                signal = _failure_signals().get(callee)
+            for target in map(ast.unparse, node.targets):
+                if signal:
+                    frame.made[target] = signal
+                elif frame.worker(ast.unparse(value)) in frame.made:
+                    frame.alias[target] = frame.worker(ast.unparse(value))
+        self.generic_visit(node)
+
+    def visit_Return(self, node: ast.Return) -> None:
+        if self.frames and node.value is not None:
+            frame = self.frames[-1]
+            frame.returned.add(frame.worker(ast.unparse(node.value)))
+        self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
@@ -121,6 +221,9 @@ class _Sites(ast.NodeVisitor):
                 self.batch_calls.append(self._where())
         signal = getattr(getattr(func, "value", None), "attr", None)
         if callee == "connect" and signal in ("failed", "item_failed") and node.args:
+            if self.frames:
+                frame = self.frames[-1]
+                frame.heard.add((frame.worker(ast.unparse(func.value.value)), signal))
             handler = node.args[0]
             if isinstance(handler, ast.Lambda):
                 params = [a.arg for a in handler.args.args]
@@ -130,7 +233,11 @@ class _Sites(ast.NodeVisitor):
                     isinstance(n, ast.Name) and n.id == exc
                     for n in ast.walk(handler.body)
                 )
-                if not used:
+                logged_only = (
+                    isinstance(handler.body, ast.Call)
+                    and getattr(handler.body.func, "attr", None) in _LOGGING
+                )
+                if not used or logged_only:
                     self.dropped.append(self._where())
         self.generic_visit(node)
 
@@ -199,6 +306,44 @@ def test_the_scan_catches_a_planted_batch_and_a_dropped_failure():
         "        e.item_failed.connect(lambda i, exc, g=1: self.say(i, exc))\n"
     )
     assert (_scan(handled).batch_calls, _scan(handled).dropped) == ([], [])
+
+
+def test_the_scan_catches_a_failure_nothing_hears_or_that_is_only_logged():
+    planted = (
+        "class Page:\n"
+        "    def unheard(self):\n"
+        "        w = BackgroundCall(f, receiver=self)\n"
+        "        w.done.connect(self.show)\n"
+        "    def only_logged(self):\n"
+        "        w = BackgroundCall(f, receiver=self)\n"
+        "        w.failed.connect(lambda exc: log.warning('not read: %s', exc))\n"
+        "    def wrong_signal(self):\n"
+        "        e = BackgroundEach(items, f, receiver=self)\n"
+        "        e.failed.connect(self.say)\n"  # BackgroundEach reports on item_failed
+        "    def readiness(self):\n"
+        "        self._signals = _CallSignals()\n"
+        "        self._signals.done.connect(self.show)\n"
+    )
+    assert sorted(_scan(planted).dropped) == [
+        "planted.py::Page.only_logged",
+        "planted.py::Page.readiness",
+        "planted.py::Page.unheard",
+        "planted.py::Page.wrong_signal",
+    ]
+    handled = (
+        "class Page:\n"
+        "    def aliased(self):\n"
+        "        w = StageProgressWorker(f, receiver=self)\n"
+        "        self._worker = w\n"
+        "        self._worker.failed.connect(self.say)\n"
+        "    def handed_on(self):\n"
+        "        self._queue = PreviewQueue(self._experiment)\n"
+        "        return self._queue\n"
+        "    def shown(self):\n"
+        "        w = BackgroundCall(f, receiver=self)\n"
+        "        w.failed.connect(lambda exc: log.warning('%s', exc) or self.say(exc))\n"
+    )
+    assert _scan(handled).dropped == []
 
 
 # --------------------------------------------------------------------------- #
@@ -330,6 +475,25 @@ def test_the_recordings_table_says_its_rows_could_not_be_read(
     assert page._table._notice.text() == (
         "(The recordings could not be read: the share holding this experiment went away)"
     )
+
+
+def test_active_processes_says_its_scan_failed_rather_than_reading_for_good(
+    qapp, monkeypatch
+):
+    from detail.api import active
+    from detail.gui.active_processes import ActiveProcessesPage
+
+    def broken(**_kwargs):
+        raise OSError("the share holding the workspace went away")
+
+    monkeypatch.setattr(active, "list_active", broken)
+    page = ActiveProcessesPage(on_open=None)
+    assert drain_until(qapp, lambda: not page._reading), "still reading"
+    for section in (page._runs, page._exports, page._imports):
+        assert section._caption.text() == (
+            "(The runs could not be read: the share holding the workspace went away)"
+        )
+        assert section._table.isHidden(), "an empty table would say nothing is running"
 
 
 def test_a_sidebar_folder_says_its_contents_could_not_be_read(

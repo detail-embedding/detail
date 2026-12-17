@@ -36,9 +36,11 @@ from __future__ import annotations
 
 from PyQt6.QtWidgets import QVBoxLayout, QWidget
 
+from detail.gui import unreadable as unreadable_ui
 from detail.gui.pages import IndexTable, _heading, _instructions
 from detail.gui.tables import fit_table_height, give_slack_to, row_id
 from detail.gui.workers import BackgroundCall
+from detail.storage import dirscan
 
 #: A run's row. An export's differs — see `_EXPORT_COLUMNS` — which is the argument for sections.
 _COLUMNS = ["experiment", "what", "run", "status", "started"]
@@ -148,6 +150,15 @@ class _Section(QWidget):
             summary + (" — double-click a row to open it" if rows else "")
         )
 
+    def set_failed(self, notice: str) -> None:
+        """Say the read failed where *Reading every experiment…* was, never leave it up (#157).
+
+        The table stays hidden: nothing was read, so its empty notice would claim that nothing
+        is running.
+        """
+        self._rows = []
+        self._caption.setText(notice)
+
     def _open(self, index) -> None:
         if self._on_open is None or index is None:
             return
@@ -210,7 +221,21 @@ class ActiveProcessesPage(QWidget):
 
         call = BackgroundCall(active.list_active, receiver=self)
         call.done.connect(self._show)
+        call.failed.connect(self._failed)
         call.start()
+
+    def _failed(self, exc: BaseException) -> None:
+        """Every section says the scan failed, and why (#157).
+
+        `list_active` already reads each experiment on its own (`api.active._safe`), so what
+        reaches here is the listing itself failing; with no handler it said *Reading every
+        experiment…* for good, and logged nothing.
+        """
+        self._reading = False
+        entry = dirscan.unreadable_entry("runs", "", "", exc)
+        notice = unreadable_ui.table_notice("The runs", entry)
+        for section in (self._runs, self._exports, self._imports):
+            section.set_failed(notice)
 
     def _show(self, runs) -> None:
         rows = list(runs)
