@@ -36,11 +36,6 @@ from detail.storage import user_tables
 _ROWS = 500
 
 
-def _rows_in(path):
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        return sum(1 for _ in csv.reader(f)) - 1
-
-
 def test_write_table_writes_header_then_rows_and_leaves_no_temporary_file(tmp_path):
     path = tmp_path / "t.csv"
     user_tables.write_table(path, ["a", "b"], [["1", "x,y"], [2, ""]])
