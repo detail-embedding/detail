@@ -47,9 +47,9 @@ from detail.core.registries import (
     construct_embedding_model,
 )
 from detail.core.utils import (
-    check_cuda_indices,
     decode_mask,
     mask_boxes,
+    resolve_compute,
     resolve_downstream_every_n,
     utc_timestamp,
 )
@@ -1590,7 +1590,6 @@ class EmbeddingModule(ProcessingModule):
         recording_id = Path(recording_dir).name
         tracking_run_id = config["tracking_run_id"]
         model_id = config["model_id"]
-        compute = config["compute"]
         run_entry = {r["id"]: r for r in recording_data.get("tracking_runs", [])}.get(
             tracking_run_id
         )
@@ -1694,8 +1693,6 @@ class EmbeddingModule(ProcessingModule):
             raise ValueError(
                 f"unknown model_id {model_id!r}; available: {sorted(EMBEDDING_MODELS)}"
             )
-        if compute.backend == "cuda" and compute.device_indices:
-            check_cuda_indices(compute.device_indices)
         # constructing validates the variant + read-out (raises ValueError if unknown) and
         # rejects an input_size / read-out on a model that does not support one.
         model = construct_embedding_model(
@@ -1712,12 +1709,13 @@ class EmbeddingModule(ProcessingModule):
         status = model.readiness()
         if not status.ready:
             raise ModelNotReadyError(status)
-        if compute.backend not in model.supported_backends:
-            raise ValueError(
-                f"model {model_id!r} does not support backend {compute.backend!r}; "
-                f"supports {model.supported_backends}"
-            )
-        model.check_backend(compute.backend)  # this *install* on this backend (§5)
+        # Left out (`None`) means the fastest this model can run on here, written back (#156).
+        config["compute"] = resolve_compute(
+            config.get("compute"),
+            model.supported_backends,
+            what=f"model {model_id!r}",
+            check_backend=model.check_backend,
+        )
         unknown = [s["type"] for s in renderer_spec if s["type"] not in TRANSFORMS]
         if unknown:
             raise ValueError(

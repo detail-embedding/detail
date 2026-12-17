@@ -59,7 +59,7 @@ from detail.core.errors import UserInputError
 from detail.core.progress import remaining_seconds
 from detail.core.registries import TRAINERS
 from detail.models import distilled as distilled_store
-from detail.core.utils import check_cuda_indices, default_compute, utc_timestamp
+from detail.core.utils import resolve_compute, utc_timestamp
 from detail.core.visualize import rgb_to_bgr
 from detail.executor import rundir
 from detail.executor.base import RunHandle
@@ -3191,14 +3191,9 @@ class Experiment:
             raise ValueError(
                 f"trainer {trainer_id!r} is not ready (install its backend)"
             )
-        train_compute = train_compute or default_compute(trainer.supported_backends)
-        if train_compute.backend not in trainer.supported_backends:
-            raise ValueError(
-                f"trainer {trainer_id!r} does not support backend "
-                f"{train_compute.backend!r}; supports {trainer.supported_backends}"
-            )
-        if train_compute.backend == "cuda" and train_compute.device_indices:
-            check_cuda_indices(train_compute.device_indices)
+        train_compute = resolve_compute(
+            train_compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
+        )
         hyperparams = trainer.validate_hyperparams(hyperparams or {})
         # Enforce the run-level composition + a non-empty name before the recording sweep.
         DistillConfig.model_validate(
@@ -3234,8 +3229,10 @@ class Experiment:
         access = self.check_model_access(lab_cfg.model_id)
         if not access.ready:
             raise ValueError(f"{lab_cfg.model_id} is not ready — {access.message}")
-        label_compute = label_compute or default_compute(
-            api_models.supported_backends(lab_cfg.model_id)
+        label_compute = resolve_compute(
+            label_compute,
+            api_models.supported_backends(lab_cfg.model_id),
+            what=f"model {lab_cfg.model_id!r}",
         )
         run_id = distill_store.next_distill_id(self._dir)
         config = {
@@ -3657,7 +3654,6 @@ class Experiment:
         """
         import_runner_modules(_PIPELINE_RUNNERS)
         recording_ids = self._sampling_recordings(source_recording_ids)
-        compute = compute or default_compute(api_models.supported_backends(model_id))
         if not classes:
             raise ValueError("labeling needs at least one class (a name + text prompt)")
         prompts = [c.prompt for c in classes]
@@ -3712,6 +3708,10 @@ class Experiment:
         status = self.check_model_access(cfg.model_id)
         if not status.ready:
             raise ValueError(f"{cfg.model_id} is not ready — {status.message}")
+        # Last: what the user typed is checked before where it can run (#156).
+        compute = resolve_compute(
+            compute, api_models.supported_backends(model_id), what=f"model {model_id!r}"
+        )
 
         dataset_id = datasets_store.next_dataset_id(self._dir)
         job = LabelingJob(
@@ -3983,14 +3983,9 @@ class Experiment:
             raise ValueError(
                 f"trainer {trainer_id!r} is not ready (install its backend)"
             )
-        compute = compute or default_compute(trainer.supported_backends)
-        if compute.backend not in trainer.supported_backends:
-            raise ValueError(
-                f"trainer {trainer_id!r} does not support backend "
-                f"{compute.backend!r}; supports {trainer.supported_backends}"
-            )
-        if compute.backend == "cuda" and compute.device_indices:
-            check_cuda_indices(compute.device_indices)
+        compute = resolve_compute(
+            compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
+        )
         hyperparams = trainer.validate_hyperparams(hyperparams or {})
         # A base checkpoint that cannot learn the dataset's labels (a -seg base on a pose
         # dataset, or the reverse) fails here, before anything is downloaded or written.

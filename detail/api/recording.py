@@ -35,7 +35,7 @@ from detail.core.dataclasses import (
 from detail.core.errors import UserInputError
 from detail.core.protocols import ModelNotReadyError
 from detail.core.registries import STREAM_CONSUMERS, STREAM_IMPORTERS, TRANSFORMS
-from detail.core.utils import active_polygon_at_frame, default_compute
+from detail.core.utils import active_polygon_at_frame, resolve_compute
 from detail.core.visualize import bgr_to_rgb
 from detail.executor import rundir
 from detail.executor.base import RunHandle
@@ -2582,8 +2582,7 @@ class Recording:
                 "max_gap_s": max_gap_s,
                 "mirror_hold_s": mirror_hold_s,
                 "facing_camera_ratio": facing_camera_ratio,
-                "compute": compute
-                or default_compute(api_models.supported_backends(model_id)),
+                "compute": compute,  # None: the stage's validate picks (#156)
             },
         )
 
@@ -2685,7 +2684,7 @@ class Recording:
         model_id: str,
         prompts: list[Prompt],
         n_sample_frames: int,
-        compute: ComputeTarget,
+        compute: ComputeTarget | None = None,
         save_as: str | None = None,
         seed: int | None = None,
         model_variant: str | None = None,
@@ -2725,7 +2724,7 @@ class Recording:
         """
         import_runner_modules(_PIPELINE_RUNNERS)
         data = recording_store.read_recording(self.dir)
-        closed_set, model_classes = self._validate_prompt_test(
+        closed_set, model_classes, compute = self._validate_prompt_test(
             data,
             model_id,
             prompts,
@@ -2764,7 +2763,7 @@ class Recording:
         self,
         model_id: str,
         prompt: Prompt,
-        compute: ComputeTarget,
+        compute: ComputeTarget | None = None,
         conf_threshold: float = 0.5,
         confirm_fn=None,
         model_variant: str | None = None,
@@ -2859,8 +2858,7 @@ class Recording:
             "side_rule": side_rule,
             "crop_px": crop_px,
             "every_n_frames": every_n_frames,
-            "compute": compute
-            or default_compute(api_models.supported_backends(model_id)),
+            "compute": compute,  # None: the stage's validate picks (#156)
         }
         if batch_size is not None:
             config["batch_size"] = int(batch_size)
@@ -3006,9 +3004,10 @@ class Recording:
         compute,
         model_variant=None,
         display_classes=None,
-    ) -> tuple[bool, list[str]]:
-        """Validate a prompt-test request. Returns ``(closed_set, model_classes)`` so
-        the caller can build the closed-set class columns. Resolves through the shared
+    ) -> tuple[bool, list[str], ComputeTarget]:
+        """Validate a prompt-test request. Returns ``(closed_set, model_classes, compute)``
+        so the caller can build the closed-set class columns, with ``compute`` the one it
+        checked: the fastest this model can run on here when it was ``None`` (#156). Resolves through the shared
         resolver so a trained/imported model id (not just a pretrained one) is accepted.
         """
         if n_sample_frames <= 0:
@@ -3016,11 +3015,12 @@ class Recording:
         model, _ = resolve_detection_model_auto(
             self.dir.parents[1], model_id, model_variant
         )
-        if compute.backend not in model.supported_backends:
-            raise ValueError(
-                f"backend {compute.backend!r} not supported by {model_id!r}; "
-                f"supported: {list(model.supported_backends)}"
-            )
+        compute = resolve_compute(
+            compute,
+            model.supported_backends,
+            what=f"model {model_id!r}",
+            check_backend=model.check_backend,
+        )
         closed_set = not model.supported_cue_types
         model_classes = list(getattr(model, "classes", []))
         if closed_set:
@@ -3067,7 +3067,7 @@ class Recording:
                     f"video for part {recording_store.part_stem(part)!r} is missing "
                     f"(expected at {src})"
                 )
-        return closed_set, model_classes
+        return closed_set, model_classes, compute
 
     # --- recording.yaml bookkeeping ------------------------------------------- #
     def _next_run_id(self, runs: list[dict], prefix: str) -> str:

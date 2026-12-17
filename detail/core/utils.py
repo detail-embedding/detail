@@ -324,6 +324,62 @@ def default_compute(supported_backends: list[str] | None = None) -> ComputeTarge
     return ComputeTarget(backend, device_indices, None, None)
 
 
+def resolve_compute(
+    compute: ComputeTarget | None,
+    supported_backends: Sequence[str],
+    *,
+    what: str,
+    check_backend=None,
+) -> ComputeTarget:
+    """The compute target a run uses: the one asked for, checked, or the fastest default.
+
+    ``None`` means nobody chose one. Every surface passes ``None`` for that — the CLI when
+    ``--backend`` is left out, an API caller who omits ``compute`` — and a stage resolves it
+    here, in its ``validate()``, writing the result back into the config, so the run record
+    says which backend ran (Tenet 9) and every surface means the same thing by "not chosen".
+    Before this, the CLI spelled it ``cpu``, three API methods each resolved it themselves, and
+    a processing config without one passed ``validate()`` and failed in ``build_job`` (#156).
+
+    Then the checks every caller made by hand: the component supports the backend, this
+    *install* can run it (``check_backend``, a model's; a trainer has none), and requested
+    CUDA devices exist.
+
+    Args:
+        compute: The requested target, or ``None`` for the default.
+        supported_backends: What the component accepts.
+        what: The component, for the messages (``"model 'yolo11n'"``).
+        check_backend: The component's install check, when it has one.
+
+    Returns:
+        The target to run on.
+
+    Raises:
+        ValueError: The component cannot run on the requested backend, or on any backend
+            this machine has.
+    """
+    supported = list(supported_backends)
+    asked = compute is not None
+    if compute is None:
+        compute = default_compute(supported)
+        if compute.backend not in supported:
+            raise ValueError(
+                f"{what} runs only on {supported}, and this machine has none of them"
+                + (" (CUDA needs an NVIDIA GPU)" if supported == ["cuda"] else "")
+            )
+    if compute.backend not in supported:
+        raise ValueError(
+            f"{what} does not support the {compute.backend!r} backend; it runs on "
+            f"{supported}"
+            + (" (CUDA needs an NVIDIA GPU)" if supported == ["cuda"] else "")
+        )
+    if check_backend is not None:
+        check_backend(compute.backend)  # this *install* on this backend (§5)
+    # Only devices somebody asked for: the default's GPU 0 is there by construction.
+    if asked and compute.backend == "cuda" and compute.device_indices:
+        check_cuda_indices(compute.device_indices)
+    return compute
+
+
 def resolve_track_id(track_id: int | str, subject_labels: dict | None) -> int:
     """Resolve a track selector to a concrete integer track id.
 

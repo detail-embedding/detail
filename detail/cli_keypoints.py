@@ -16,6 +16,8 @@ from pathlib import Path
 import click
 
 from detail.api.keypoint_distill import DEFAULT_POSE_BASE
+from detail.cli_compute import backend_options
+from detail.cli_compute import compute_target
 from detail.cli_numbers import FINITE_FLOAT
 from detail.cli_numbers import finite_float_range
 from detail.cli_paths import UserPath
@@ -436,20 +438,7 @@ _KD = KeypointDetectConfig.model_fields
     show_default=True,
     help=_KD["batch_size"].description,
 )
-@click.option(
-    "--backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default="cpu",
-    show_default=True,
-    help="Compute backend.",
-)
-@click.option(
-    "--device",
-    "devices",
-    multiple=True,
-    type=int,
-    help="Device index (repeatable for multi-GPU; cuda only). Left out: GPU 0 alone.",
-)
+@backend_options()
 def keypoints_detect(
     experiment_dir: Path,
     recording_ids: tuple[str, ...],
@@ -477,7 +466,6 @@ def keypoints_detect(
     """
     from detail.cli import (
         _check_status,
-        _compute_target,
         _resolve_recording_refs,
         _spec_from_ref,
         _stream_processing_progress,
@@ -498,7 +486,7 @@ def keypoints_detect(
         "crop_px": crop_px,
         "every_n_frames": every_n_frames,
         "batch_size": batch_size,
-        "compute": _compute_target(backend, devices),
+        "compute": compute_target(backend, devices),
     }
     if detection_ref:
         config["detection_spec"] = _spec_from_ref(proj, "detection", detection_ref)
@@ -756,20 +744,7 @@ _TEACHER_OPTIONS = (
         type=str,
         help="--teacher patch: the method's size (default: its own default).",
     ),
-    click.option(
-        "--label-backend",
-        "label_backend",
-        type=click.Choice(["cpu", "cuda", "mps"]),
-        default=None,
-        help="--teacher patch: where the method runs (default: CUDA if available).",
-    ),
-    click.option(
-        "--label-device",
-        "label_devices",
-        multiple=True,
-        type=int,
-        help="--teacher patch: CUDA device index for labelling (repeatable).",
-    ),
+    backend_options("label-", "--teacher patch: where the method runs"),
     # The patch method's settings: test and distill take the same ones, so a cut-off judged in
     # `keypoints test` is the one the distill labels with.
     click.option(
@@ -918,8 +893,6 @@ def _teacher_args(
         raise click.ClickException(
             "--teacher patch learns from an example set: give --example-set ex_NN"
         )
-    from detail.cli import _compute_target
-
     return {
         "example_set": example_set,
         "tracking": _named_runs(
@@ -932,7 +905,7 @@ def _teacher_args(
         "model_id": model_id,
         "model_variant": model_variant,
         "label_compute": (
-            _compute_target(label_backend, label_devices) if label_backend else None
+            compute_target(label_backend, label_devices, prefix="label-")
         ),
         **({"settings": settings} if settings else {}),
     }
@@ -1085,20 +1058,7 @@ def keypoints_test(
 )
 @click.option("--imgsz", type=int, default=None, help=_TRAIN["imgsz"].description)
 @click.option("--patience", type=int, default=None, help=_TRAIN["patience"].description)
-@click.option(
-    "--train-backend",
-    "train_backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default=None,
-    help="Training backend (default: CUDA if available, else CPU).",
-)
-@click.option(
-    "--train-device",
-    "train_devices",
-    multiple=True,
-    type=int,
-    help="Training CUDA device index (repeatable).",
-)
+@backend_options("train-", "Training backend")
 def keypoints_distill(
     experiment_dir: Path,
     name: str,
@@ -1133,7 +1093,7 @@ def keypoints_distill(
     sampled frames (`--teacher patch`) or finished keypoint detect runs (`--teacher detect`).
     Blocks until complete (Ctrl-C detaches; the run keeps going, `distill attach` rejoins).
     """
-    from detail.cli import _check_status, _compute_target, _stream_distill_progress
+    from detail.cli import _check_status, _stream_distill_progress
 
     proj = _open(experiment_dir)
     teacher_args = _teacher_args(
@@ -1170,7 +1130,7 @@ def keypoints_distill(
             trainer_id=trainer_id,
             hyperparams=hyperparams or None,
             train_compute=(
-                _compute_target(train_backend, train_devices) if train_backend else None
+                compute_target(train_backend, train_devices, prefix="train-")
             ),
         )
     except _RECOVERABLE as e:
