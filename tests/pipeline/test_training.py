@@ -411,7 +411,7 @@ def test_train_model_unknown_trainer(tmp_path):
 def test_train_model_unsupported_backend(tmp_path):
     proj = _dataset(experiment_store.create_experiment(tmp_path, "p"))
     with _registered_stub():
-        with pytest.raises(ValueError, match="does not support backend"):
+        with pytest.raises(ValueError, match="does not support the 'cuda' backend"):
             Experiment(proj).train_model(
                 "m",
                 "dataset_001",
@@ -574,8 +574,7 @@ def test_train_model_defaults_to_cuda_when_available(tmp_path, monkeypatch):
     monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
     checked = []
     monkeypatch.setattr(
-        "detail.api.experiment.check_cuda_indices",
-        lambda idx: checked.append(list(idx)),
+        "detail.core.utils.check_cuda_indices", lambda idx: checked.append(list(idx))
     )
     submitted = []
     monkeypatch.setattr(
@@ -586,7 +585,8 @@ def test_train_model_defaults_to_cuda_when_available(tmp_path, monkeypatch):
         Experiment(proj).train_model("m", "dataset_001", "cuda_stub", "yolo11s-seg.pt")
     assert submitted[0].compute.backend == "cuda"  # not CPU by default
     assert submitted[0].compute.device_indices == [0]
-    assert checked == [[0]]  # preflight validated the requested device
+    # GPU 0 was chosen because CUDA is there; only a device somebody named is checked (#156).
+    assert checked == []
 
 
 def test_train_model_defaults_to_mps_when_only_mps(tmp_path, monkeypatch):

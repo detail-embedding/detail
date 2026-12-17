@@ -231,7 +231,9 @@ class GenerateLabelingDialog(Dialog):
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
         with read_cache.pinned():
-            with_video = fill_sampling_list(self._recordings, experiment.recordings)
+            with_video = fill_sampling_list(
+                self._recordings, experiment.recording_listing()
+            )
         form.addRow(QLabel(sampling_label(with_video)), self._recordings)
         # Model + size/variant, mirroring the detection form: only prompt-capable models can
         # label. A no-variant model (SAM3) shows "(default)" → data None (a non-None variant on a
@@ -365,8 +367,9 @@ class GenerateLabelingDialog(Dialog):
         if classes is None:
             return None
         selected = selected_recording_ids(self._recordings)
+        # Every readable recording: an unreadable one is a greyed row in the picker (#152).
         recordings = [self._experiment.get_recording(sid) for sid in selected] or list(
-            self._experiment.recordings
+            self._experiment.recording_listing().items
         )
         if not recordings:
             QMessageBox.information(self, "Test prompts", "Add a recording to test on.")
@@ -579,7 +582,9 @@ class DistillDialog(Dialog):
         # replacing any workspace duplicate by dir, so a caller holding it — the app, a test
         # that monkeypatches its ``.distill`` — acts on the *same* object, not a fresh
         # Experiment for the same directory.
-        self._experiments = Experiment.list_all()
+        # The readable ones: an experiment whose config.yaml cannot be read is a card on Home
+        # saying why, and cannot be distilled from (#152).
+        self._experiments = list(Experiment.listing_all().items)
         if experiment is not None:
             self._experiments = [experiment] + [
                 e for e in self._experiments if e.dir != experiment.dir
@@ -777,7 +782,7 @@ class DistillDialog(Dialog):
             return
         with read_cache.pinned():
             with_video = fill_sampling_list(
-                self._recordings, self._experiment.recordings
+                self._recordings, self._experiment.recording_listing()
             )
         self._recordings_label.setText(sampling_label(with_video))
 
@@ -842,8 +847,9 @@ class DistillDialog(Dialog):
         if classes is None:
             return
         selected = selected_recording_ids(self._recordings)
+        # Every readable recording: an unreadable one is a greyed row in the picker (#152).
         recordings = [self._experiment.get_recording(sid) for sid in selected] or list(
-            self._experiment.recordings
+            self._experiment.recording_listing().items
         )
         if not recordings:
             QMessageBox.information(self, "Test prompts", "Add a recording to test on.")

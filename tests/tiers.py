@@ -100,6 +100,8 @@ FILE_TIER = {
     "tests/scripts/test_flaky_report.py": "slow",
     # Runs the sh launcher against fake PATHs shaped like Windows and macOS: a subprocess each.
     "tests/scripts/test_run_python.py": "slow",
+    # A Quick tools run and an import in a fresh interpreter each, killed outright: ~4s.
+    "tests/api/test_killed_owner.py": "slow",
     # --- a real LocalExecutor run: worker subprocess, job.json, poll loop ----------- #
     "tests/api/test_experiment.py": "slow",
     "tests/pipeline/test_tracking.py": "slow",
@@ -229,6 +231,11 @@ GUARD_FILES = frozenset(
         # Scans for a listing that reads its records bare, and plants the crash shape (a
         # zero-filled record) under every listing a page reads.
         "tests/storage/test_crash_consistency.py",
+        # One unreadable recording.yaml or config.yaml costs its own row, never the screen:
+        # every cause, the reconciles on open, the CLI, and a scan for a screen that lists
+        # through a strict reader (#152); then what each screen shows for it.
+        "tests/api/test_unreadable_records.py",
+        "tests/gui/test_unreadable_records.py",
         # A file a user hands in is parsed through one reader per format, so a malformed
         # one is a message naming the file and line, not the parser's traceback (#33).
         "tests/storage/test_user_file_readers.py",
@@ -238,6 +245,8 @@ GUARD_FILES = frozenset(
         "tests/test_user_file_shapes.py",
         # Every CLI path option is `cli_paths.UserPath`, so a quoted `~` is the home folder.
         "tests/test_cli_paths.py",
+        # Every CLI backend option leaves the choice to the stage, which resolves it once.
+        "tests/test_cli_compute.py",
         # The CLI root shows a UserInputError as one line and lets a bug's traceback
         # through; one row per #33 finding with a CLI step.
         "tests/test_cli_user_errors.py",

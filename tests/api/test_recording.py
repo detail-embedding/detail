@@ -1192,7 +1192,7 @@ def test_run_prompt_test_unsupported_backend(tmp_path):
     recording = _make_recording(tmp_path)
     _add_video(recording)
     with _registered_fake_model():
-        with pytest.raises(ValueError, match="not supported"):
+        with pytest.raises(ValueError, match="does not support the .cuda. backend"):
             recording.run_prompt_test(
                 "fake_detector",
                 [_text_prompt()],
@@ -1467,6 +1467,8 @@ def test_run_embedding_invalid_cuda_indices(tmp_path, monkeypatch):
                 return 1
 
     monkeypatch.setitem(__import__("sys").modules, "torch", _FakeTorch)
+    # A model that runs on CUDA, so the device numbers are what is wrong.
+    monkeypatch.setattr(_FakeEmbedder, "supported_backends", ["cpu", "cuda"])
     with _registered_embedder():
         with pytest.raises(ValueError, match="not available"):
             recording.run_embedding(

@@ -200,8 +200,9 @@ table, see the [Parameters reference](reference/parameters.md).
 - `create <name> --dir <parent>`: create `<parent>/<name>/`. Use
   `--dir ~/Documents/DetailExperiments` to put it in the GUI's managed workspace.
 - `status --experiment <dir>`: identity + recording list + per-recording run counts. A
-  recording whose `recording.yaml` cannot be read (a hand edit, a sync conflict) is listed
-  as damaged, with the file and line, and the rest are still shown.
+  recording whose `recording.yaml` cannot be read (a hand edit, a sync conflict, a file you
+  may not read) is listed by its id as `(cannot be read: <file> <why>)`, and the rest are
+  still shown.
 - `import-metadata --experiment <dir> --csv <file> [--key <column>] [--dry-run]`: bulk-set
   recording grouping variables from a CSV (see [Recording information](#recording-information)).
 - `export-metadata --experiment <dir> --csv <file>`: write the current metadata to a
@@ -1590,9 +1591,9 @@ prompt**, compared side by side (comma-separate to put several classes in one pr
 across each clip; `--consecutive` reads straight through from frame 0: one clip, one
 prompt, and `--whole-video` removes the limit entirely (that run can take hours; it is
 stoppable in the GUI). `--min-conf` (default `0.5`), `--backend` / `--device`, `--model`
-(default: auto, SAM 3 on an NVIDIA GPU). Left out, `--backend` takes the best backend the
-machine has that the model supports (cuda > mps > cpu), so SAM 3 runs on CUDA with no flag;
-the run records the backend it used. A closed-set `--model` (one of your
+(default: auto, SAM 3 on an NVIDIA GPU). Left out, `--backend` takes the fastest the model
+runs on, as on every command, so SAM 3 runs on CUDA with no flag; the run records the backend
+it used. A closed-set `--model` (one of your
 imported or distilled models) finds its own classes and ignores the prompt's text, but
 `--prompt` is still required. `--export out.mp4` renders the overlay clip and
 needs `--consecutive`, since sampled frames are not contiguous; without it the command
@@ -2015,11 +2016,16 @@ detail tracking run --experiment $PROJ --recording recording_001 \
 
 ## Compute & multi-GPU
 
-Detection and embedding take:
+Every command that runs a model takes:
 
-- `--backend {cpu,cuda,mps}` (default `cpu`)
-- `--device N`: CUDA device index, **repeatable** for multiple GPUs. Left out, a CUDA run uses
-  GPU 0 alone, not every GPU the machine has
+- `--backend {cpu,cuda,mps}`. Left out, the fastest this machine has that the model runs on
+  (CUDA, then MPS, then CPU)
+- `--device N`: CUDA device index, **repeatable** for multiple GPUs. It needs `--backend cuda`;
+  without it the command stops and says so. Left out, a CUDA run uses GPU 0 alone, not every
+  GPU the machine has
+
+A command with two steps that run in different places names them: `--label-backend` /
+`--label-device` and `--train-backend` / `--train-device`.
 
 ```bash
 # single GPU
@@ -2030,14 +2036,9 @@ detail detection run … --backend cuda --device 0 --device 1
 
 DINOv3 and a trained/imported YOLO run on `cpu`/`mps`/`cuda`; SAM 3 is officially CUDA-only.
 
-**Stage commands default to `cpu`; training, distilling and quick segment pick the best
-backend.** The `--backend` of `detection run`, `detection prompt-test`, `embedding run`,
-`process detection`, `process embedding`, `keypoints detect` and `dataset label` defaults to
-`cpu`, so a scripted or headless run is predictable; pass `--backend cuda` (or `mps`) to use an
-accelerator. `train run --backend`, `tools quick-segment --backend`, the `--label-backend` /
-`--train-backend` of `distill run` and `keypoints distill`, and the `--label-backend` of
-`keypoints test` and `dataset keypoints` have no default: left out, they take the best backend present (cuda > mps > cpu), narrowed to
-what the model or trainer supports. The GUI forms and the Python API default the same way.
+**Leaving out `--backend` picks the same backend the app and the Python API pick**: the
+fastest this machine has that the model or trainer runs on. The run record says which one ran.
+For a script that must run the same way on every machine, pass `--backend`.
 
 ## Inspecting and troubleshooting runs
 
@@ -2072,6 +2073,10 @@ what the model or trainer supports. The GUI forms and the Python API default the
   Lists (in the app and here) leave that run out, so the rest still opens, and print
   `skipping unreadable record <run id>` to the terminal. The run can't be recovered from
   that record: move its folder out of the experiment.
+- **An import whose command was closed by force** (not Ctrl-C) leaves its recordings
+  `queued` or `importing`. The next `detail` command, or the app when it opens the
+  experiment, marks them `cancelled`; an import still going in another terminal is left
+  alone. An import does not resume: delete the recording in the app and import it again.
 - Outputs live beside the inputs in the experiment tree
   (`detections/det_01/`, `tracking/track_01/`, `embeddings/emb_01/`); they are
   zarr stores read by the GUI and the Python API.

@@ -626,7 +626,7 @@ All timestamps are **integer nanoseconds from the first shown frame of the first
 
 ### Recording import (queue + bundle manifest)
 
-Recordings are imported **non-blockingly**: the GUI hands a batch to an app-level queue (`gui/import_queue.py`) and returns immediately; one background worker drains it batch by batch. Within a batch, `api/imports.py::import_pending` imports recordings **in parallel** when `core/utils.transcode_parallelism()` is above 1 (`min(4, cpu_count)`, overridden by `DETAIL_MAX_TRANSCODE_PARALLELISM`) and more than one recording has video or streams to import, and sequentially otherwise. At submit, **all** the recording shells are created at once (dir + metadata row + tags) so the whole bout is visible immediately — metadata-only recordings land `ready`, ones with pending video/streams land `queued`. `recording.yaml`'s `import_status` (`ready` | `queued` | `importing` | `failed` | `cancelled`) is persisted so a crashed import is visible + deletable, not stuck; on experiment open, orphaned `queued`/`importing` (no resume — in-memory queue) are reconciled to `failed` (`Experiment.reconcile_imports`). The GUI's Add recordings window and the bundle import (`build_specs`, from the GUI and the CLI) produce a `RecordingImportSpec` (`api/imports.py`: a `name`, an optional `id` — `create_shell` mints one when it is absent and keeps the one a bundle names — grouping vars + *optional* ordered video parts + streams) executed by one path — `create_shell` (fast) then `import_data` (video parts in order, then streams; the slow, deferrable part). The CLI's `recording create` and `recording add-video` build no spec: they call `Experiment.add_recording` and `Recording.add_video_part` directly. The **source video path is never persisted** (Tenet 6 — it's external/absolute); a queued recording's pending source is held in the in-memory queue and shown in the Recordings view. Cancel keeps completed recordings and marks the remaining `queued` ones `cancelled` (tags preserved, not deleted).
+Recordings are imported **non-blockingly**: the GUI hands a batch to an app-level queue (`gui/import_queue.py`) and returns immediately; one background worker drains it batch by batch. Within a batch, `api/imports.py::import_pending` imports recordings **in parallel** when `core/utils.transcode_parallelism()` is above 1 (`min(4, cpu_count)`, overridden by `DETAIL_MAX_TRANSCODE_PARALLELISM`) and more than one recording has video or streams to import, and sequentially otherwise. At submit, **all** the recording shells are created at once (dir + metadata row + tags) so the whole bout is visible immediately — metadata-only recordings land `ready`, ones with pending video/streams land `queued`. `recording.yaml`'s `import_status` (`ready` | `queued` | `importing` | `failed` | `cancelled`) is persisted so a crashed import is visible + deletable, not stuck. **The process doing an import owns it** (#54): `storage/recording.py::set_import_status` writes an owner file, `import.pid` beside `recording.yaml` (`storage/owner_file.py`: the process id and the process's start time, which tells it from a later process given the same id), before it writes `queued` or `importing`, and removes it after it writes any other status. Wherever an experiment is opened (the GUI, and every `detail` command), `Experiment.reconcile_imports` settles each `queued`/`importing` recording (no resume — in-memory queue) by its owner: an owner still running (another window's queue, an import in another terminal) is left alone; one that is gone, killed outright, is `cancelled` with `import_error: the process stopped without reporting (it may have been killed)`; a recording with no owner file (queued before #54) is `failed`, as before; one whose `recording.yaml` cannot be read is skipped. `import_error` is present only with that settled status. The GUI's Add recordings window and the bundle import (`build_specs`, from the GUI and the CLI) produce a `RecordingImportSpec` (`api/imports.py`: a `name`, an optional `id` — `create_shell` mints one when it is absent and keeps the one a bundle names — grouping vars + *optional* ordered video parts + streams) executed by one path — `create_shell` (fast) then `import_data` (video parts in order, then streams; the slow, deferrable part). The CLI's `recording create` and `recording add-video` build no spec: they call `Experiment.add_recording` and `Recording.add_video_part` directly. The **source video path is never persisted** (Tenet 6 — it's external/absolute); a queued recording's pending source is held in the in-memory queue and shown in the Recordings view. Cancel keeps completed recordings and marks the remaining `queued` ones `cancelled` (tags preserved, not deleted).
 
 **Previews after import.** A finished import queues the recording's display-only previews
 (§3 *Video preview cache*) on the GUI's background queue; the CLI's `recording add-video` builds
@@ -1191,9 +1191,16 @@ every surface displays.
 - **Names are unique.** A collision the tool caused (an import proposing two files with the same
   stem) is suffixed: `m27_day3` becomes `m27_day3_2` (`Experiment.unique_name`). A name a user
   typed (`Recording.set_name`) is refused with a `ValueError` if another recording has it.
-- **Lookup.** `Experiment.recording_names()` is the `{recording_id: name}` display map.
+- **Lookup.** `Experiment.recording_names()` is the `{recording_id: name}` display map; a
+  recording whose `recording.yaml` cannot be read is in it under its id.
   `Experiment.resolve_recording(ref)` takes what a user types: an exact id wins, then a unique
   name; anything else raises `KeyError` rather than guessing. Display a name wherever one will do.
+- **Listing versus computing.** A screen lists recordings through
+  `Experiment.recording_listing()` (experiments: `Experiment.listing_all()`), which returns the
+  records it read and an `UnreadableEntry` (file, reason) for each it could not, so one bad file
+  costs its own row (#152). `Experiment.recordings` raises on the first unreadable one, naming
+  the file: a computation over every recording must not quietly run over fewer. Guard:
+  `tests/api/test_unreadable_records.py`.
 
 Guard: `tests/api/test_recording_identity.py`.
 
@@ -1410,7 +1417,7 @@ class ComputeTarget:
     cloud_instance: str | None          # for cloud: "A100" | "g4dn.xlarge" | etc.
 ```
 
-The `ComputeTarget` rides on the job (no `config.yaml` default; §1). The model receives only the resolved device string from `core/utils.resolve_device`: Ultralytics-style indices for CUDA (`"0"`, `"0,1"`), or `"mps"` / `"cpu"`. A torch-backed model's `load` turns that into a torch device with `core/utils.torch_device` (`"0,1"` → `"cuda:0"`). `device_indices: None` resolves to GPU 0 — spreading a run over every available GPU when none are named is not built; name the indices to use more than one. The `"cloud"` backend and the two `cloud_*` fields are design (§6): `resolve_device` refuses `"cloud"`.
+The `ComputeTarget` rides on the job (no `config.yaml` default; §1). Left out (`None`, from a CLI command with no `--backend` or an API call with no `compute`), it is resolved by `core/utils.resolve_compute` to the fastest backend this machine has that the component runs on, in the stage's `validate()` (written back, Tenet 9) or in the API method that launches without a stage. No CLI command or API path picks one of its own; the app's compute row shows its pick before the run, where the user can change it (`tests/test_cli_compute.py`). The model receives only the resolved device string from `core/utils.resolve_device`: Ultralytics-style indices for CUDA (`"0"`, `"0,1"`), or `"mps"` / `"cpu"`. A torch-backed model's `load` turns that into a torch device with `core/utils.torch_device` (`"0,1"` → `"cuda:0"`). `device_indices: None` resolves to GPU 0 — spreading a run over every available GPU when none are named is not built; name the indices to use more than one. The `"cloud"` backend and the two `cloud_*` fields are design (§6): `resolve_device` refuses `"cloud"`.
 
 ### Model variants (size axis)
 
@@ -5068,7 +5075,7 @@ Also built: `Experiment.set_metadata` (name/description; `description` is a `con
 
 **Import progress (§3)** — `Recording.add_video_part(path, progress=None)` copies the part in at its original rate and resolution; a stage that wants fewer frames sets a `every_n_frames` on the run (§4). `progress(stage, fraction, detail)` reports the import stage (Reading timestamps → Copying). `DINOv3.readiness` now reports missing `torch`/`transformers` (not-ready) so the pre-run check explains what to install instead of failing deep in the worker.
 
-**Managed workspace:** experiments live under the `default` storage location's root (§2, `storage/locations.py`). `Experiment.list_all()` lists them and `Experiment.create(name)` defaults there — so the GUI Home lists/creates experiments with no folder picker (experiments are tracked in one managed location, not imported from arbitrary folders). The full `StorageLocation` surface (storage.yaml config UI, cloud backends) is still to come.
+**Managed workspace:** experiments live under the `default` storage location's root (§2, `storage/locations.py`). `Experiment.listing_all()` lists them (an experiment whose `config.yaml` cannot be read is an `UnreadableEntry`, a card of its own on Home) and `Experiment.create(name)` defaults there — so the GUI Home lists/creates experiments with no folder picker (experiments are tracked in one managed location, not imported from arbitrary folders). The full `StorageLocation` surface (storage.yaml config UI, cloud backends) is still to come.
 
 ---
 
@@ -11438,6 +11445,7 @@ Tool runs are machine-global, in a `tools/` tree beside the experiments in the m
   <tool_id>/
     run_NNN/
       tool.yaml     # the run record
+      tool.pid      # the owner file, only while the run says running
       ...           # what the tool wrote, named in result.outputs
 ```
 
@@ -11448,7 +11456,16 @@ names a run without its tool (`detail tools delete run_003`). Runs are found by 
 ### The run record
 
 `api/tools.py::run_tool` writes `tool.yaml` with `status: running` before the work starts, so a
-crash leaves a visible record, then rewrites it when the tool returns or raises. The GUI reads a
+crash leaves a visible record, then rewrites it when the tool returns or raises.
+
+**A run whose process is killed outright is settled at the next read** (#54). `run_tool` writes
+an owner file, `tool.pid` beside `tool.yaml` (`storage/owner_file.py`: the process id and its
+start time), before the record says `running`, and removes it after the record says how the run
+ended. `api/tools.py::list_tool_runs` and `read_tool_run` mark a `running` record whose owner is
+gone `failed`, with `error: the process stopped without reporting (it may have been killed)`; a
+live owner, in this process or another, is left alone, and a run with no owner file (made before
+#54) is left as it reads. `failed`, not `stopped`: a stopped run opens to its result, and a killed
+run wrote none. The GUI reads a
 manifest while the run rewrites it, so every write goes to a sibling `.tmp` and is moved into place
 with `core.atomic.replace`. `schema_version: 1` is the first key.
 

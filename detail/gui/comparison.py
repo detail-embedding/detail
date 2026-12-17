@@ -395,7 +395,7 @@ class ComparisonLaunchDialog(Dialog):
         self._recordings.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
-        fill_recording_list(self._recordings, list(experiment.recordings))
+        fill_recording_list(self._recordings, experiment.recording_listing())
         fit_list_height(self._recordings)
         self._recordings.itemSelectionChanged.connect(self._on_recordings_changed)
         form.addRow(
