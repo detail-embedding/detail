@@ -263,7 +263,7 @@ detail/
 ├── trackers/
 │   ├── anchor_tracker.py    # the default (`configs/tracking.py::DEFAULT_TRACKER`)
 │   ├── iou_single_tracker.py
-│   └── _common.py, _single_subject.py  # part_handoff.json resume + the shared per-frame gate
+│   └── _common.py, _single_subject.py  # part_handoff.json (written at each part boundary; no run resumes) + the shared per-frame gate
 ├── transforms/
 │   ├── basic.py          # init_binary_mask, crop_to_bbox, pad_to_square, resize, apply_mask, center_in_square
 │   ├── constructors.py   # named input-image recipes (*_centered / full_frame) + CONSTRUCTORS
@@ -399,7 +399,7 @@ detail/
     ├── skeleton_editor.py  # §26: SkeletonCanvas (on ArenaCanvas) + SkeletonEditor, the drawing half
     ├── keypoint_labeling.py  # §26: the labeling screen (a player + the example set), the
     │                     # open_labeling (the detect form's entry point)
-    ├── keypoint_distill.py  # §12 *Distill keypoints*: the Distill keypoints… dialog (teacher runs read
+    ├── keypoint_distill.py  # §12 *Distill keypoints*: the keypoint form of the Distill new model dialog (teacher runs read
     │                     # off the UI thread, label knobs off KeypointDatasetConfig)
     ├── keypoint_test.py  # §12: *Test cut-off…* (distill dialog) and *Test keypoints* (detect form)
     ├── scrubber.py       # FrameScrubber (playback, busy_changed) + frame_source.py, decode_order.py
