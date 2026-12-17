@@ -98,7 +98,8 @@ prompt](#test-a-detection-prompt) first.
 3. **Recordings:** leave none selected to use every recording that has video.
 4. **Frames to label:** set how many frames SAM 3 labels (see [Frames to
    label](#frames-to-label)).
-5. **Classes:** type the class name and the text prompt you tested.
+5. **Classes:** type the class name and the text prompt you tested. Give each class its own
+   name and prompt; a row left blank is ignored.
 6. Click **▶ Advanced Settings**, and set **Batch size** for your GPU (see [Batch size and
    your GPU](#batch-size-and-your-gpu)). Leave the others as they are.
 7. Click **Distill**.

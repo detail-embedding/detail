@@ -45,6 +45,7 @@ from detail.configs.detection import DetectionConfig
 from detail.configs.display import ConfidenceView
 from detail.configs.embedding import EmbeddingConfig
 from detail.configs.labeling import LabelingConfig
+from detail.configs.labeling import number_classes
 from detail.configs.location_export import LocationExportConfig
 from detail.configs.location_plots import LocationPlotView
 from detail.configs.temporal_clustering import TemporalClusteringConfig
@@ -123,6 +124,21 @@ def _compute_target(backend: str, devices: tuple[int, ...] | None) -> ComputeTar
         cloud_provider=None,
         cloud_instance=None,
     )
+
+
+def _classes_from_specs(class_specs: tuple[str, ...]) -> list[LabelingClass]:
+    """``--class NAME:PROMPT`` values as classes numbered 0 to n-1 (``number_classes``).
+
+    Raises:
+        click.ClickException: A value with no ``:`` or a blank name or prompt.
+    """
+    rows = []
+    for spec in class_specs:
+        cname, sep, prompt = spec.partition(":")
+        if not sep or not cname.strip() or not prompt.strip():
+            raise click.ClickException(f"--class must be NAME:PROMPT, got {spec!r}")
+        rows.append((cname, prompt))
+    return number_classes(rows)
 
 
 def _open_experiment(experiment_dir: Path) -> Experiment:
@@ -4039,14 +4055,7 @@ def dataset_label(
     proj = _open_experiment(experiment_dir)
     if not class_specs:
         raise click.ClickException("provide at least one --class NAME:PROMPT")
-    classes = []
-    for i, spec in enumerate(class_specs):
-        cname, sep, prompt = spec.partition(":")
-        if not sep or not cname.strip() or not prompt.strip():
-            raise click.ClickException(f"--class must be NAME:PROMPT, got {spec!r}")
-        classes.append(
-            LabelingClass(class_id=i, name=cname.strip(), prompt=prompt.strip())
-        )
+    classes = _classes_from_specs(class_specs)
     try:
         run = proj.label_dataset(
             name=name,
@@ -4633,14 +4642,7 @@ def distill_run(
     proj = _open_experiment(experiment_dir)
     if not class_specs:
         raise click.ClickException("provide at least one --class NAME:PROMPT")
-    classes = []
-    for i, spec in enumerate(class_specs):
-        cname, sep, prompt = spec.partition(":")
-        if not sep or not cname.strip() or not prompt.strip():
-            raise click.ClickException(f"--class must be NAME:PROMPT, got {spec!r}")
-        classes.append(
-            LabelingClass(class_id=i, name=cname.strip(), prompt=prompt.strip())
-        )
+    classes = _classes_from_specs(class_specs)
     hyperparams: dict = {}
     if epochs is not None:
         hyperparams["epochs"] = epochs
