@@ -18,6 +18,15 @@ memory in its own cache (5.12 GB after one SAM 3 test), where a worker process s
 next cannot use it, and nothing ever emptied it. So letting go is always followed by
 ``release_dropped_model``: collect, then empty the cache, in that order.
 
+**On Linux the process keeps the memory too.** glibc holds freed heap for its own next
+allocation instead of returning it to the system, and a load frees a great deal: SAM 3 is
+read to CPU memory and then copied to the GPU. Measured in an Ubuntu 24.04 container (glibc
+2.39): 6.7 GB still resident after the load with the model on the GPU, and 8.6 GB after
+four loads with no model alive, of which ``malloc_trim`` handed back 4.6 and 6.4 GB in about
+0.1 s. On a 16 GB machine that idle heap is what the next load did not fit beside (#139). So
+``return_freed_heap`` follows every load and every release. Windows showed no such retention
+in the same test (2.6 GB resident with the model loaded), and the function does nothing there.
+
 **One exception, and it is the GUI.** An application that has turned the collector off owns
 where collections happen: the GUI runs them on the UI thread only (``gui/ui_thread_gc.py``),
 and a run ends on whatever thread ran it. There ``release_dropped_model`` collects nothing;
@@ -27,6 +36,7 @@ it records that a model was dropped, and the application's own collector asks
 No backend import (Tenet 13): torch is used only if the model already imported it.
 """
 
+import ctypes
 import gc
 import sys
 import threading
@@ -53,16 +63,49 @@ def empty_device_cache() -> None:
         torch.cuda.empty_cache()
 
 
+def return_freed_heap() -> None:
+    """Hand the process's freed memory back to the operating system (glibc only).
+
+    glibc keeps freed heap for its own next allocation, so a process that loaded a model
+    stays gigabytes larger than what it holds until it is trimmed. Safe on any thread: it
+    touches no Python object. A no-op where the C library has no ``malloc_trim`` (Windows,
+    macOS, musl).
+    """
+    trim = _glibc_malloc_trim()
+    if trim is not None:
+        trim(0)
+
+
+def _glibc_malloc_trim() -> Callable[[int], int] | None:
+    """glibc's ``malloc_trim``, or ``None`` where this process's C library has none."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        return ctypes.CDLL(None).malloc_trim
+    except (OSError, AttributeError):
+        return None
+
+
+def hand_back_freed_memory() -> None:
+    """What follows the collection that freed a model: the GPU's cache, then the heap.
+
+    Call it after the collection, never before: until then the weights are still
+    allocated and there is nothing to hand back.
+    """
+    empty_device_cache()
+    return_freed_heap()
+
+
 def release_dropped_model() -> None:
     """Free a model the caller has just let go of. Call it with no reference left.
 
-    Collects, then empties the device cache: emptying first hands back nothing, because
-    the weights are still allocated. With the collector off, records the drop for the
-    application that turned it off (``take_dropped``) and collects nothing here.
+    Collects, then hands the freed memory back (``hand_back_freed_memory``). With the
+    collector off, records the drop for the application that turned it off
+    (``take_dropped``) and collects nothing here.
     """
     if gc.isenabled():
         gc.collect()
-        empty_device_cache()
+        hand_back_freed_memory()
     else:
         _DROPPED.set()
 
@@ -71,7 +114,7 @@ def take_dropped() -> bool:
     """Whether a model was dropped, with the collector off, since the last call.
 
     For the application that owns collection: on ``True`` it collects on its own thread
-    and then calls ``empty_device_cache``.
+    and then calls ``hand_back_freed_memory``.
     """
     if not _DROPPED.is_set():
         return False
@@ -145,6 +188,9 @@ class ModelSession:
                     self._drop()
                     self._model = load()
                     self._key = key
+                    # The load's CPU copy of the weights is freed by now, and on Linux
+                    # still resident.
+                    return_freed_heap()
                 return fn(self._model)
             except BaseException as exc:
                 _clear_finished_frames(exc)

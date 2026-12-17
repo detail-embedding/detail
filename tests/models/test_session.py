@@ -20,6 +20,15 @@ at once. So it is a matter of when the collector last ran, which in the GUI is a
 another thread. And in every case torch keeps the freed memory in its own cache, where a worker
 process cannot use it: 5.12 GB still reserved until ``empty_cache()``, which nothing called.
 
+**The third: on Linux the process keeps the memory after the model is freed.** glibc holds
+freed heap for its own next allocation, and a load frees gigabytes (the checkpoint is read to
+CPU memory, then copied to the GPU). Measured in an Ubuntu 24.04 container on ``main``, in the
+real window, whose loads run on worker threads and so in separate glibc arenas: 7.5 GB
+resident after the first test, 13.5 GB after the second, with no model alive and for as long
+as the app stayed open. That, not a leak, is what filled the 16 GB VM. ``malloc_trim`` hands it
+back in about 0.1 s, so ``return_freed_heap`` follows every load (3.0 GB resident with the
+model loaded instead of 7.5) and every release (2.7 GB after closing).
+
 So ``_Model`` below is unreachable-but-uncollected the moment it is let go of (it references
 itself, standing for the load's leftovers), and "freed" is asserted through a weak reference,
 never through the session's own bookkeeping: a session that only forgot its model would pass
@@ -34,6 +43,7 @@ session must not do it from whatever thread a run ended on, so it records the dr
 """
 
 import gc
+import platform
 import sys
 import threading
 import types
@@ -45,6 +55,7 @@ from detail.models import session as session_module
 from detail.models.session import ModelSession
 from detail.models.session import empty_device_cache
 from detail.models.session import release_dropped_model
+from detail.models.session import return_freed_heap
 from detail.models.session import take_dropped
 from tests.waits import WORKER_TIMEOUT_MS
 
@@ -212,6 +223,45 @@ def test_the_device_cache_is_emptied_after_the_model_is_collected(
     assert alive_when_emptied == [False]
 
 
+def test_the_heap_is_handed_back_after_a_load_and_before_the_run(
+    collector_on, monkeypatch
+):
+    """The load's CPU copy of the weights is free once the model is on its device, and on
+    Linux still resident: handed back then, it is not held for as long as the model is.
+    """
+    order = []
+    monkeypatch.setattr(
+        session_module, "return_freed_heap", lambda: order.append("heap")
+    )
+
+    def load() -> _Model:
+        order.append("load")
+        return _Model()
+
+    session = ModelSession()
+    session.run("k", load, lambda model: order.append("run"))
+    session.run("k", load, lambda model: order.append("run"))
+    assert order == ["load", "heap", "run", "run"]
+    session.close()
+
+
+def test_the_heap_is_handed_back_after_the_model_is_collected(
+    collector_on, monkeypatch
+):
+    """Trimmed before the collection, the heap still holds what the model's garbage holds."""
+    load = _Loader()
+    session = ModelSession()
+    session.run("k", load, _noop)
+    alive_when_returned = []
+    monkeypatch.setattr(
+        session_module,
+        "return_freed_heap",
+        lambda: alive_when_returned.extend(load.alive()),
+    )
+    session.close()
+    assert alive_when_returned == [False]
+
+
 def test_closing_an_empty_session_collects_nothing(collector_on, monkeypatch):
     emptied = []
     monkeypatch.setattr(
@@ -367,3 +417,40 @@ def test_empty_device_cache_never_imports_torch(monkeypatch):
     monkeypatch.delitem(sys.modules, "torch", raising=False)
     empty_device_cache()
     assert "torch" not in sys.modules
+
+
+def test_return_freed_heap_trims_through_glibc(monkeypatch):
+    trimmed = []
+    monkeypatch.setattr(session_module, "_glibc_malloc_trim", lambda: trimmed.append)
+    return_freed_heap()
+    assert trimmed == [0]
+
+
+def test_return_freed_heap_does_nothing_where_the_c_library_cannot_trim(monkeypatch):
+    monkeypatch.setattr(session_module, "_glibc_malloc_trim", lambda: None)
+    return_freed_heap()
+
+
+def test_there_is_no_malloc_trim_off_linux(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert session_module._glibc_malloc_trim() is None
+
+
+def test_there_is_no_malloc_trim_in_a_linux_c_library_without_one(monkeypatch):
+    """musl: the process loads, and the symbol is not there."""
+
+    class _Musl:
+        def __getattr__(self, name: str):
+            raise AttributeError(name)
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(session_module.ctypes, "CDLL", lambda name: _Musl())
+    assert session_module._glibc_malloc_trim() is None
+
+
+@pytest.mark.skipif(
+    platform.libc_ver()[0] != "glibc", reason="malloc_trim is glibc's (Linux CI has it)"
+)
+def test_on_glibc_the_real_malloc_trim_is_found_and_runs():
+    assert session_module._glibc_malloc_trim() is not None
+    return_freed_heap()

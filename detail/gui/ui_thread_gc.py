@@ -55,12 +55,13 @@ def collect_due() -> int:
     the load, 3.36 GB stayed on the GPU after the last reference went; and in every case the
     5.12 GB torch had reserved was never handed back, so the worker of the run launched next
     had that much less. So when a model was dropped since the last call, collect in full now
-    and then empty the device cache.
+    and then hand the freed memory back: torch's cache, and on Linux the heap glibc keeps
+    (about 0.1 s for SAM 3's 6 GB).
     """
     global _last_full
     if model_session.take_dropped():
         collected = collect_now()
-        model_session.empty_device_cache()
+        model_session.hand_back_freed_memory()
         return collected
     counts = gc.get_count()
     thresholds = gc.get_threshold()

@@ -113,7 +113,8 @@ def test_a_dropped_model_is_collected_at_the_next_tick_and_the_gpu_cache_emptied
 ):
     """The session lets go on a worker thread and may not collect there; this module does,
     on the UI thread, and empties torch's cache *after* the collection has freed the
-    weights (emptied first, it hands back nothing)."""
+    weights (emptied first, it hands back nothing). The heap glibc keeps goes back to the
+    system in the same tick, and for the same reason after the collection."""
     import weakref
 
     from detail.models import session as model_session
@@ -132,6 +133,12 @@ def test_a_dropped_model_is_collected_at_the_next_tick_and_the_gpu_cache_emptied
         "empty_device_cache",
         lambda: alive_when_emptied.append(dead() is not None),
     )
+    alive_when_heap_returned = []
+    monkeypatch.setattr(
+        model_session,
+        "return_freed_heap",
+        lambda: alive_when_heap_returned.append(dead() is not None),
+    )
     del model
 
     dropper = threading.Thread(target=model_session.release_dropped_model)
@@ -144,6 +151,7 @@ def test_a_dropped_model_is_collected_at_the_next_tick_and_the_gpu_cache_emptied
     assert ui_thread_gc.collect_due() >= 1
     assert dead() is None
     assert alive_when_emptied == [False]
+    assert alive_when_heap_returned == [False]
     assert (
         ui_thread_gc.collect_due() == 0
     )  # taken once: the next tick is the schedule's

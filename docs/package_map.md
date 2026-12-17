@@ -241,7 +241,7 @@ detail/
 │   │                     # loaded_model_key: what a loaded copy depends on
 │   ├── session.py        # ModelSession: one loaded model kept between a preview's runs (§8);
 │   │                     # release_dropped_model: THE way a model loaded in the caller's
-│   │                     # process is freed (collect, then empty torch's cache)
+│   │                     # process is freed (collect, empty torch's cache, trim glibc's heap)
 │   ├── sam3.py           # SAM3(HFHubModel, DetectionModel)
 │   ├── trained_yolo.py   # TrainedYOLO(DetectionModel) — Ultralytics, closed-set local weights (§12)
 │   ├── yolo_pose.py      # TrainedYoloPose(KeypointModel) — the distilled student (§12 *Distill keypoints*)
