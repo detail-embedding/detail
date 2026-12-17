@@ -13,6 +13,10 @@ What would bring it back, each pinned here:
 - **A test process not installing it** (the ``qapp`` fixture). ``test_a_gui_test_process_collects_on_the_ui_thread_only``.
 - **A schedule that never collects**, so turning the automatic collector off leaks every cycle.
   ``test_a_due_collection_runs_and_frees_a_cycle``.
+- **A dropped model left to the schedule.** A preview's model is let go of on a worker thread,
+  which may not collect, so it stays on the GPU until this module collects, and nothing about
+  dropping it makes a collection due (#139; ``tests/models/test_session.py`` has the class).
+  ``test_a_dropped_model_is_collected_at_the_next_tick_and_the_gpu_cache_emptied``.
 
 The probe is a background thread that allocates far past the threshold; the negative case shows
 the same thread *does* collect when the automatic collector is on, so the check can fail.
@@ -86,6 +90,87 @@ def test_a_due_collection_runs_and_frees_a_cycle(qapp):
     ui_thread_gc.collect_due()
     assert dead() is None
     del keep
+
+
+def test_collect_now_frees_a_cycle_the_schedule_would_leave(qapp):
+    import weakref
+
+    class Node:
+        pass
+
+    gc.collect()
+    node = Node()
+    node.me = node
+    dead = weakref.ref(node)
+    del node
+    assert ui_thread_gc.collect_due() == 0 and dead() is not None, "nothing was due"
+    assert ui_thread_gc.collect_now() >= 1
+    assert dead() is None
+
+
+def test_a_dropped_model_is_collected_at_the_next_tick_and_the_gpu_cache_emptied(
+    qapp, monkeypatch
+):
+    """The session lets go on a worker thread and may not collect there; this module does,
+    on the UI thread, and empties torch's cache *after* the collection has freed the
+    weights (emptied first, it hands back nothing)."""
+    import weakref
+
+    from detail.models import session as model_session
+
+    class Model:
+        pass
+
+    alive_when_emptied = []
+    gc.collect()
+    model_session.take_dropped()
+    model = Model()
+    model.me = model
+    dead = weakref.ref(model)
+    monkeypatch.setattr(
+        model_session,
+        "empty_device_cache",
+        lambda: alive_when_emptied.append(dead() is not None),
+    )
+    del model
+
+    dropper = threading.Thread(target=model_session.release_dropped_model)
+    dropper.start()
+    dropper.join()
+    assert (
+        dead() is not None
+    ), "the worker thread collected: the class this module exists for"
+
+    assert ui_thread_gc.collect_due() >= 1
+    assert dead() is None
+    assert alive_when_emptied == [False]
+    assert (
+        ui_thread_gc.collect_due() == 0
+    )  # taken once: the next tick is the schedule's
+    assert alive_when_emptied == [False]
+
+
+def test_no_dropped_model_means_no_extra_collection(qapp, monkeypatch):
+    """The negative case: a tick with nothing dropped stays on the schedule."""
+    from detail.models import session as model_session
+
+    gc.collect()
+    model_session.take_dropped()
+    ran = []
+    monkeypatch.setattr(ui_thread_gc, "collect_now", lambda: ran.append(True) or 0)
+    ui_thread_gc.collect_due()
+    assert ran == []
+
+
+def test_collect_now_counts_as_the_full_collection_it_is(qapp, monkeypatch):
+    """The schedule spaces full collections out; one just run by hand is the last one."""
+    monkeypatch.setattr(ui_thread_gc, "_last_full", float("-inf"))
+    ui_thread_gc.collect_now()
+    ran = []
+    monkeypatch.setattr(gc, "get_count", lambda: (0, 0, 10**6))  # gen 2 far over
+    monkeypatch.setattr(gc, "collect", lambda generation=2: ran.append(generation) or 0)
+    ui_thread_gc.collect_due()
+    assert ran == [], "a full collection ran again inside the spacing window"
 
 
 def test_the_app_collects_on_the_ui_thread_only(qapp, monkeypatch):

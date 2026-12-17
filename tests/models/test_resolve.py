@@ -6,6 +6,7 @@ from detail.core.protocols import DetectionModel
 from detail.core.registries import MODELS, TRAINED_LOADERS
 from detail.models import imported as imported_store
 from detail.models.resolve import (
+    loaded_model_key,
     resolve_detection_model,
     resolve_detection_model_auto,
 )
@@ -175,6 +176,62 @@ def test_auto_unknown_model_raises(tmp_path):
     proj = experiment_store.create_experiment(tmp_path, "p")
     with pytest.raises(ValueError, match="unknown model"):
         resolve_detection_model_auto(proj, "nope")
+
+
+# --- loaded_model_key: what a loaded copy depends on (models/session.py) ------------- #
+def test_a_pretrained_models_key_is_its_id_and_variant(tmp_path, monkeypatch):
+    monkeypatch.setitem(MODELS, "stub_pretrained", _StubPretrained)
+    key = loaded_model_key(tmp_path, "stub_pretrained", "large")
+    assert key == loaded_model_key(tmp_path, "stub_pretrained", "large")
+    assert key != loaded_model_key(tmp_path, "stub_pretrained", "small")
+
+
+def test_a_trained_models_key_is_stable_while_its_files_are(tmp_path):
+    proj = experiment_store.create_experiment(tmp_path, "p")
+    _write_trained_model(proj)
+    assert loaded_model_key(proj, "model_001") == loaded_model_key(proj, "model_001")
+
+
+def test_a_trained_models_key_changes_when_its_weights_are_replaced(tmp_path):
+    """An id can be deleted and minted again: a session matching on the id alone would
+    go on answering with the weights it replaced."""
+    proj = experiment_store.create_experiment(tmp_path, "p")
+    mdir = _write_trained_model(proj)
+    before = loaded_model_key(proj, "model_001")
+    (mdir / "run" / "best.pt").write_bytes(b"other weights, another length")
+    assert loaded_model_key(proj, "model_001") != before
+
+
+def test_a_trained_models_key_changes_when_its_record_is_rewritten(tmp_path):
+    """The classes and the negative class live in ``model.yaml``, and the loader is built
+    from them."""
+    proj = experiment_store.create_experiment(tmp_path, "p")
+    mdir = _write_trained_model(proj)
+    before = loaded_model_key(proj, "model_001")
+    record = models_store.read_model_yaml(mdir)
+    record["classes"].append({"id": 2, "name": "a class added after the fact"})
+    models_store.write_model_yaml(mdir, record)
+    assert loaded_model_key(proj, "model_001") != before
+
+
+def test_two_experiments_models_with_one_id_have_different_keys(tmp_path):
+    one = experiment_store.create_experiment(tmp_path / "a", "p")
+    two = experiment_store.create_experiment(tmp_path / "b", "p")
+    _write_trained_model(one)
+    _write_trained_model(two)
+    assert loaded_model_key(one, "model_001") != loaded_model_key(two, "model_001")
+
+
+def test_an_imported_models_key_names_its_source(tmp_path):
+    proj = experiment_store.create_experiment(tmp_path, "p")
+    _write_imported_model("ext_model")
+    assert loaded_model_key(proj, "ext_model")[0] == "imported"
+
+
+def test_loaded_model_key_unknown_model_raises(tmp_path):
+    proj = experiment_store.create_experiment(tmp_path, "p")
+    with pytest.raises(ValueError, match="unknown model"):
+        loaded_model_key(proj, "nope")
 
 
 # --- a trained keypoint student is a method too (§12 *Distill keypoints*) ------------- #

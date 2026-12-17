@@ -36,9 +36,10 @@ from a few words.<br>
 4. Click **Test prompts**.
 5. In the window that opens, click **Run prompt test**.
 
-SAM 3 looks for the prompt on a few frames of the first recording and shows what it found. It
-takes a minute the first time, while SAM 3 loads. SAM 3 is the model you set up in [Configure
-Detail](../user-guides/configure.md).
+SAM 3 looks for the prompt on a few frames of the first recording and shows what it found. The
+first test in a window takes a minute, while SAM 3 loads. Later tests in the same window start
+at once: SAM 3 stays loaded until you close the window. SAM 3 is the model you set up in
+[Configure Detail](../user-guides/configure.md).
 
 ![The prompt test window: the recording box1, the prompt mouse, 6 sample frames, the confidence slider at 0.5 showing 6 of 1200 found, and the results, each frame with the mouse outlined. Numbered markers sit on every control.](../assets/user-guides/single-animal/detect/prompt-test.png)
 
@@ -47,19 +48,20 @@ Detail](../user-guides/configure.md).
 | 1 | **Recording** | Which recording to take frames from. |
 | 2 | **Candidate prompts** | The words to try, one set per line. Several lines are tested side by side, to compare them. |
 | 3 | **Sample frames** | How many frames to try. |
-| 4 | **Run prompt test** | Runs SAM 3 on the frames. It takes a minute the first time, while SAM 3 loads. |
+| 4 | **Run prompt test** | Runs SAM 3 on the frames. The first test in a window takes a minute, while SAM 3 loads. Later ones don't. |
 | 5 | **Detection confidence threshold** | Hides what SAM 3 found below this confidence, to see which cutoff leaves only the animal. Beside it, how many are shown. |
 | 6 | **Threshold** | The same cutoff, to type in. |
 | 7 | **Scrollbar** | Scrolls the results: each frame with what SAM 3 found outlined, and how many it found. |
-| 8 | **Close** | Closes the window. Nothing is saved. |
+| 8 | **Close** | Closes the window and frees the memory SAM 3 used. Nothing is saved. |
 
 **Check:** on every frame, the animal is outlined, and nothing else is.
 
 ### If the prompt test doesn't work
 
 - **The animal is missed on some frames:** try other words, each on its own line, such as
-  `white mouse` or `rodent`, and run again to compare. Use the line that finds the animal on
-  the most frames in **Text prompt**.
+  `white mouse` or `rodent`, and run again to compare. Keep the window open while you try
+  them, so SAM 3 loads once. Use the line that finds the animal on the most frames in
+  **Text prompt**.
 - **Something else is outlined too,** such as a reflection or a lever: raise the **Detection
   confidence threshold** (5) until only the animal is left. Use that value as the distill's
   **Confidence threshold** under **Advanced Settings**.

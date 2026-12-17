@@ -30,6 +30,8 @@ import time
 
 from PyQt6.QtCore import QObject, QTimer
 
+from detail.models import session as model_session
+
 #: How often the UI thread checks whether a collection is due. The automatic collector checks on
 #: every allocation; half a second is far below any interval at which garbage costs memory.
 _INTERVAL_MS = 500
@@ -46,8 +48,20 @@ def collect_due() -> int:
     after the last one — the job CPython's own long-lived-objects ratio does, which is not
     readable from Python; without it a heap the size of this app's pays a full collection
     every tenth young one. Returns the number of objects collected.
+
+    **A dropped model does not wait for the schedule.** A preview that ran a model in this
+    process lets go of it on its own thread, where it may not collect (``models/session.py``),
+    and nothing about that makes a collection due. Measured on SAM 3: with no collection since
+    the load, 3.36 GB stayed on the GPU after the last reference went; and in every case the
+    5.12 GB torch had reserved was never handed back, so the worker of the run launched next
+    had that much less. So when a model was dropped since the last call, collect in full now
+    and then empty the device cache.
     """
     global _last_full
+    if model_session.take_dropped():
+        collected = collect_now()
+        model_session.empty_device_cache()
+        return collected
     counts = gc.get_count()
     thresholds = gc.get_threshold()
     for generation in (2, 1, 0):
@@ -60,6 +74,18 @@ def collect_due() -> int:
             _last_full = now
         return gc.collect(generation)
     return 0
+
+
+def collect_now() -> int:
+    """A full collection now. **Call on the UI thread** — that is the whole point of this module.
+
+    For garbage that cannot wait for the schedule: what loading a model leaves behind can
+    keep gigabytes of its weights on the GPU after the model is dropped. Returns the number of
+    objects collected.
+    """
+    global _last_full
+    _last_full = time.monotonic()
+    return gc.collect()
 
 
 def install(parent: QObject) -> QTimer:

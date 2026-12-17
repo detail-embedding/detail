@@ -916,10 +916,9 @@ def embed_subjects(
 ) -> np.ndarray:
     """``(N, D)`` unit vectors: each subject's DINOv3 ViT embedding of its padded square
     crop (``subject_crop``), the backbone the patch-matching method is built on."""
-    import torch
-
     from detail.core.utils import default_compute, resolve_device
     from detail.models.dinov3 import DINOv3ViT
+    from detail.models.session import release_dropped_model
 
     model = DINOv3ViT(variant=variant)
     if device is None:
@@ -940,9 +939,12 @@ def embed_subjects(
         if progress is not None:
             done = min(stop, len(images))
             progress("embedding", done / len(images), f"{done}/{len(images)} frames")
+    # Collect, then empty the device cache (``models/session.py``). Emptying the cache
+    # alone, as this did, hands back nothing while the weights are still allocated, and
+    # after ``del`` they can be: what the load left behind still references them until a
+    # collection runs. Where the collector is off (the GUI), neither ran here at all.
     del model
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    release_dropped_model()
     return np.stack(out)
 
 
