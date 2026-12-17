@@ -1390,6 +1390,39 @@ def test_export_metadata_carries_the_name_and_file_for_the_person_filling_it_in(
     assert "file" not in experiment.metadata_columns  # derived, never stored
 
 
+@pytest.mark.parametrize(
+    "own_columns",
+    [(), ("file",), ("name",), ("name", "file")],
+    ids=["neither", "file", "name", "both"],
+)
+def test_an_exported_table_imports_back_unchanged_whatever_its_columns_are_called(
+    tmp_path, own_columns
+):
+    """#153: only `recording_id` is reserved, so a user column may be called `name` or
+    `file`, the headers the export adds for legibility. The export wrote both under one
+    header, which the import refused; and the import dropped every `name` and `file`
+    column as derived. A round trip must give the table back exactly: the user's column
+    with its values, and no derived column gained when the user has none."""
+    experiment = Experiment.create("p", tmp_path)
+    recording = experiment.add_recording("m27_day3")
+    _give_video_files(recording, "/data/rig1/m27_day3.mp4")
+    table = {"dose": "0.5", **{column: f"user {column}" for column in own_columns}}
+    experiment.set_recording_metadata(recording.id, table)
+    columns_before = experiment.metadata_columns
+    out = tmp_path / "template.csv"
+
+    experiment.export_metadata_csv(out)
+    header = out.read_text(encoding="utf-8-sig").splitlines()[0].split(",")
+    assert len(header) == len(set(header))
+    assert {"name", "file"} <= set(header)  # the user's column, or the derived one
+    experiment.set_recording_metadata(recording.id, dict.fromkeys(table, ""))
+    errors, _warnings, applied = experiment.import_metadata_csv(out)
+
+    assert errors == [] and applied == 1
+    assert experiment.metadata_columns == columns_before
+    assert experiment.recording_metadata[recording.id] == table
+
+
 def _give_video_files(recording, *paths: str) -> None:
     """Seed just enough of `video.files` for `video_sources` to name each part, without
     writing a video — `origin_name` is the pre-fingerprint fallback path."""
