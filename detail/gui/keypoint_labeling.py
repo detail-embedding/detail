@@ -442,8 +442,7 @@ class KeypointLabelingDialog(Dialog):
             set_available(
                 button,
                 kind == "point",
-                f"A {label.lower()} mark is reserved in the schema; nothing reads one yet "
-                "(DESIGN_PLAN §26).",
+                f"A {label.lower()} mark is reserved in the schema; nothing reads one yet.",
             )
         self._tool_buttons["point"].setChecked(True)
         tools.addStretch()

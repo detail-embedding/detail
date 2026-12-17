@@ -1733,7 +1733,7 @@ class AuthoredRun(AnalysisRun):
             raise ReadOnlyRunError(
                 f"{self.kind} {self.id} is being read as it was at "
                 f"{getattr(self, '_snapshot_id', 'a snapshot')}, so it will not {op}. Snapshots "
-                "are frozen by design (§21); work on the run itself instead."
+                "are frozen by design; work on the run itself instead."
             )
 
     # -- the reliability audit (§19) ------------------------------------------------------

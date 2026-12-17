@@ -621,6 +621,11 @@ Material attaches a page to a group only when the page is the group's first chil
 - A `docs` optional-dependency group in `pyproject.toml` (`mkdocs`, `mkdocs-material`,
   `mkdocstrings[python]`, `mkdocs-click`, `mkdocs-gen-files`, `matplotlib` for the build-time
   figures, `mike`); install with `pip install -e .[docs]`.
+- `docs/assets/stylesheets/` and `docs/assets/javascripts/`: the site's own CSS and JS, listed in
+  `mkdocs.yml`'s `extra_css` / `extra_javascript`. Click-to-enlarge for screenshots is
+  `image-zoom.js` rather than a plugin, because the build toolchain is a base dependency (the app
+  builds the offline docs) and a new plugin breaks that build for anyone who updates without
+  reinstalling. Prefer a small file here over a new plugin for the same reason.
 - `site/` is build output — gitignored.
 
 **Commands.**
