@@ -239,7 +239,11 @@ detail/
 │   ├── hf_access.py      # HFHubModel mixin + cache-first readiness
 │   ├── _ultralytics.py   # the sole seam allowed to import ultralytics (YOLO_OFFLINE lives here);
 │   │                     # SplitPredict: predict cut at its own stages (§7, §26 *Execution*)
-│   ├── resolve.py        # weights_source resolution: pretrained / trained / imported
+│   ├── resolve.py        # weights_source resolution: pretrained / trained / imported;
+│   │                     # loaded_model_key: what a loaded copy depends on
+│   ├── session.py        # ModelSession: one loaded model kept between a preview's runs (§8);
+│   │                     # release_dropped_model: THE way a model loaded in the caller's
+│   │                     # process is freed (collect, empty torch's cache, trim glibc's heap)
 │   ├── sam3.py           # SAM3(HFHubModel, DetectionModel)
 │   ├── trained_yolo.py   # TrainedYOLO(DetectionModel) — Ultralytics, closed-set local weights (§12)
 │   ├── yolo_pose.py      # TrainedYoloPose(KeypointModel) — the distilled student (§12 *Distill keypoints*)
@@ -387,7 +391,8 @@ detail/
     ├── menus.py          # open_once: a menu built per opening is deleted when it closes
     ├── workers.py        # GuiWorker (every thread names its receiver=) + BackgroundCall
     ├── lifetime.py       # whether a Qt object is still there to be talked to
-    ├── ui_thread_gc.py   # the cyclic collector runs on the UI thread only (app + qapp fixture)
+    ├── ui_thread_gc.py   # the cyclic collector runs on the UI thread only (app + qapp fixture);
+    │                     # frees a model a preview dropped (models/session.py) at its next tick
     ├── image_view.py     # the one image pane; `zoomable` has no default
     ├── full_frame.py     # a thumbnail that opens the frame behind it, full size and zoomable
     ├── selectable.py     # text on screen can be selected and copied

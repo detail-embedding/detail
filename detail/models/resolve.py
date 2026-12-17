@@ -83,6 +83,52 @@ def resolve_detection_model_auto(
     )
 
 
+def loaded_model_key(
+    experiment_root: Path | str, model_id: str, model_variant: str | None = None
+) -> tuple:
+    """What a *loaded* copy of this model depends on, as a hashable key.
+
+    Two requests with equal keys load the same weights, so a ``ModelSession`` may serve the
+    second from the first's load. A pretrained model is its id and variant. A trained or
+    imported one is its ``model.yaml`` and weights file **as they are on disk now** (path,
+    size, modification time): an id can be deleted and minted again, and a session that
+    matched on the id alone would go on answering with the weights it replaced.
+
+    Raises:
+        ValueError: ``model_id`` matches no source.
+    """
+    if model_id in MODELS:
+        return ("pretrained", model_id, model_variant)
+    for source, model_dir in (
+        ("trained", models_store.model_dir(experiment_root, model_id)),
+        ("imported", imported_store.model_dir(model_id)),
+    ):
+        yaml_path = model_dir / models_store.MODEL_FILENAME
+        if not yaml_path.is_file():
+            continue
+        record = models_store.read_model_yaml(model_dir)
+        best = record.get("weights", {}).get("best")
+        return (
+            source,
+            model_dir.resolve().as_posix(),
+            _file_stamp(yaml_path),
+            best,
+            None if best is None else _file_stamp(model_dir / best),
+        )
+    raise ValueError(
+        f"unknown model {model_id!r} — not a built-in model ({sorted(MODELS)}), a "
+        "trained model in this experiment, or an imported model (see `model list`)"
+    )
+
+
+def _file_stamp(path: Path) -> tuple[int, int] | None:
+    """``(size, mtime_ns)`` of ``path``, or ``None`` when it is not there."""
+    if not path.is_file():
+        return None
+    stat = path.stat()
+    return (stat.st_size, stat.st_mtime_ns)
+
+
 def resolve_pretrained_or_imported(
     model_id: str, model_variant: str | None = None
 ) -> DetectionModel:
