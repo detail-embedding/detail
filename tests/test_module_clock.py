@@ -2,11 +2,11 @@
 
 **The class: a patch through a module's ``time`` attribute is a patch of ``time`` itself.**
 ``monkeypatch.setattr(core_progress.time, "monotonic", fake)`` looks local and is global, because
-``core_progress.time`` *is* the one ``time`` module. Ten tests did it, two of them through a dotted
-string, ``setattr("detail.gui.scrubber.time.monotonic", …)``, which a first sweep for the attribute
-form missed. On CI the unit job runs in a
-single process with the stall watchdog's thread, which read the simulated clock (set to about
-1,000 s on a runner up for 286 s) as 714 s of silence and ended a run 8 minutes old. On a laptop up
+``core_progress.time`` *is* the one ``time`` module. Ten tests did it; two, in ``test_scrubber.py``,
+through a dotted string target, ``setattr("pkg.module.time.monotonic", …)``, which a first sweep for
+the attribute form missed. On CI the unit job runs in a single process with the stall watchdog's
+thread, which read the simulated clock (set to about 1,000 s on a runner up for 286 s) as 714 s of
+silence and ended a run 8 minutes old. On a laptop up
 for days the same subtraction comes out negative, and tests run in xdist workers, so it never fired
 locally. The five ``sleep`` patches made the watchdog's loop spin instead of wait.
 
@@ -55,16 +55,16 @@ def test_the_scan_catches_each_form_and_not_the_helper() -> None:
     assert _offending_lines('monkeypatch.setattr("time.time", f)') == [1]
     assert _offending_lines('with mock.patch("time.sleep"):') == [1]
     assert _offending_lines("with mock.patch.object(time, 'monotonic'):") == [1]
-    assert _offending_lines(
-        'monkeypatch.setattr("detail.gui.scrubber.time.monotonic", f)'
-    ) == [1]
-    assert _offending_lines('with mock.patch("detail.core.atomic.time.sleep"):') == [1]
+    assert _offending_lines('monkeypatch.setattr("pkg.module.time.monotonic", f)') == [
+        1
+    ]
+    assert _offending_lines('with mock.patch("pkg.module.time.sleep"):') == [1]
     assert _offending_lines(
         'x = 1\nmonkeypatch.setattr(\n    core_progress.time, "monotonic", f\n)'
     ) == [2]
     assert _offending_lines("patch_module_time(monkeypatch, atomic, sleep=f)") == []
     assert _offending_lines('monkeypatch.setattr(busy, "time", fake)') == []
-    assert _offending_lines('mock.patch("detail.core.progress.time", fake)') == []
+    assert _offending_lines('mock.patch("pkg.module.time", fake)') == []
     assert _offending_lines('mock.patch("pkg.datetime.now", f)') == []
     assert _offending_lines('monkeypatch.setattr(runtime, "x", f)') == []
     assert _offending_lines('monkeypatch.setattr(item, "start_time", f)') == []
