@@ -618,8 +618,8 @@ def write_vfr_video():
         path.parent.mkdir(parents=True, exist_ok=True)
         with av.open(str(path), "w") as container:
             stream = container.add_stream("mpeg4", rate=Fraction(50, 1))
-            stream.width, stream.height = width, height
-            stream.pix_fmt = "yuv420p"
+            stream.codec_context.width, stream.codec_context.height = width, height
+            stream.codec_context.pix_fmt = "yuv420p"
             if b_frames:
                 stream.codec_context.options = {"bf": str(b_frames)}
             stream.time_base = Fraction(1, 1000)
