@@ -46,6 +46,16 @@ bare ``open`` / ``Path.read_text``.
     package now, and ``json.load`` / ``json.loads`` are reads too: a scope is a claim about
     where the class cannot occur, and nothing checked that one.
 
+(4) **A table the scan could not see** (#149). The write scan knew YAML and JSON only, so the
+    experiment's recordings table, ``metadata.csv``, written row by row through ``csv.writer``
+    into ``open(path, "w")`` on every cell edit, import and new recording, was invisible to it.
+    A window reading the table mid-edit saw it empty or short, and two writers dropped each
+    other's change. So was ``storage/spatial.py::write_keyframes``, which rewrote an arena's or
+    ROI's ``keyframes.csv`` in place. Both now go through ``storage/user_tables.write_table``;
+    ``metadata.csv``'s edits also hold ``metadata.csv.lock``, which this scan cannot check and
+    ``tests/storage/test_user_tables.py`` does. A ``csv.writer`` / ``csv.DictWriter`` is a write
+    here now, so every CSV export below is an ``ALLOWED`` entry saying why it is not one.
+
 **How it hid.** The two halves hide differently. A truncating write tears on *every* OS — the
 file is empty from the ``open`` until the dump finishes — but the window is microseconds and a
 reader has to land in it, so it is rare on an idle box and routine on one running several
@@ -57,7 +67,8 @@ see it at all.
 hit. Each runs per scope — every function, and the module body — so a finding names the
 function it is in and ``ALLOWED`` can key on that identity rather than a whole file:
 
-- **raw write**: YAML/JSON (``dump`` / ``safe_dump`` / ``dumps``) written to a file by
+- **raw write**: YAML/JSON (``dump`` / ``safe_dump`` / ``dumps``) or CSV (``csv.writer`` /
+  ``csv.DictWriter``) written to a file by
   ``with open(<p>, "w")`` or ``with <p>.open("w")``, or by ``<p>.write_text(...)``, where the
   written path is never the *source* of an ``atomic.replace`` in the same scope. Matching the
   source, not merely the presence of a replace, is what keeps a function that commits one file
@@ -96,12 +107,27 @@ _BEST_EFFORT_POLL = (
     "next tick; a retry would stall the poll loop for the update it saves"
 )
 ALLOWED = {
+    "api/behavior_clips.py::_write_csv": _WRITE_ONCE_ARTIFACT,
+    "api/clip_export.py::export_clip": _WRITE_ONCE_ARTIFACT,
+    "api/export_targets.py::_run_frame_labels": _WRITE_ONCE_ARTIFACT,
     "api/export_targets.py::_run_masks": _WRITE_ONCE_ARTIFACT,
+    "api/export_targets.py::_write_aligned_stream": _WRITE_ONCE_ARTIFACT,
+    "api/export_targets.py::_write_csv": _WRITE_ONCE_ARTIFACT,
+    "api/exporters.py::_write_params": _WRITE_ONCE_ARTIFACT,
+    "api/keypoint_export.py::write_csv": _WRITE_ONCE_ARTIFACT,
+    "api/keypoint_export.py::write_dlc": _WRITE_ONCE_ARTIFACT,
+    "api/measures.py::_write_frames": _WRITE_ONCE_ARTIFACT,
     "api/measures.py::export": _WRITE_ONCE_ARTIFACT,
     "analysis/comparison_report.py::_write_manifest": _WRITE_ONCE_ARTIFACT,
     "pipeline/prompt_test.py::save_prompt_test_results": _WRITE_ONCE_ARTIFACT,
     "pipeline/render_preview.py::_save_results": _WRITE_ONCE_ARTIFACT,
+    "storage/location_export.py::_write_csv": _WRITE_ONCE_ARTIFACT,
     "storage/location_export.py::write_location_tables": _WRITE_ONCE_ARTIFACT,
+    "storage/metadata.py::export_metadata": (
+        "writes a fill-in template to a path the user picks, outside the experiment; the "
+        "experiment's own metadata.csv is written by user_tables.write_table"
+    ),
+    "storage/spatial.py::export_spatial": _WRITE_ONCE_ARTIFACT,
     "storage/stream_presets.py::export_preset": _WRITE_ONCE_ARTIFACT,
     "storage/heading_definitions.py::export_definition": _WRITE_ONCE_ARTIFACT,
     "tools/quick_segment.py::_save_sampled": _WRITE_ONCE_ARTIFACT,
@@ -124,7 +150,8 @@ ALLOWED = {
     "pipeline/_embedding_worker.py::read_progress_json": _BEST_EFFORT_POLL,
 }
 
-_DUMPS = ("dump", "safe_dump", "dumps")
+#: A call that writes a record into an open handle: a YAML/JSON dump, or a CSV writer bound to it.
+_DUMPS = ("dump", "safe_dump", "dumps", "writer", "DictWriter")
 
 
 def _module_paths():
@@ -459,3 +486,26 @@ def test_the_write_scan_skips_a_read_mode_open():
         "        return yaml.safe_load(f)",
     )
     assert caught == []
+
+
+def test_the_write_scan_would_catch_a_csv_table_rewritten_in_place():
+    # metadata.py::_write_csv's shape before #149: a csv.writer into open(path, "w").
+    caught = _writes(
+        "def write_x(path, rows):",
+        "    with open(path, 'w', newline='', encoding='utf-8') as f:",
+        "        writer = csv.writer(f)",
+        "        writer.writerows(rows)",
+    )
+    assert caught == [2]
+
+
+def test_the_write_scan_passes_a_csv_table_committed_atomically():
+    assert (
+        _writes(
+            "def write_x(path, tmp, rows):",
+            "    with open(tmp, 'w', newline='', encoding='utf-8') as f:",
+            "        csv.writer(f).writerows(rows)",
+            "    atomic.replace(tmp, path)",
+        )
+        == []
+    )

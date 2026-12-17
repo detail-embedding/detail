@@ -209,6 +209,8 @@ GUARD_FILES = frozenset(
         # k-means built outside `_common.kmeans_level` runs uncapped OpenMP over OpenBLAS.
         "tests/cluster_methods/test_blas_safe_openmp.py",
         "tests/storage/test_zarr_seam.py",
+        # Runs the race a source scan cannot see: a missing lock around metadata.csv edits.
+        "tests/storage/test_user_tables.py",
         # Pins the preview cache's keys, layout and encode parameters, and the node cache's
         # version: a change there makes every user rebuild, and no fresh-cache test sees it.
         "tests/storage/test_cache_compat.py",

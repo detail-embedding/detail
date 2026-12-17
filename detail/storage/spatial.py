@@ -26,6 +26,7 @@ from detail.storage import dirscan
 from detail.storage import id_allocator
 from detail.storage import locations
 from detail.storage import recording as recording_store
+from detail.storage import user_tables
 
 KEYFRAMES_FILENAME = "keyframes.csv"
 ARENAS_DIRNAME = "arenas"
@@ -140,14 +141,15 @@ def write_keyframes(
     n_vertices = _validate_keyframes(keyframes, k.min_vertices, k.max_vertices)
     target = _def_dir(recording_dir, kind, def_id)
     target.mkdir(parents=True, exist_ok=True)
-    with open(target / KEYFRAMES_FILENAME, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(_csv_header(n_vertices))
-        for frame_idx, vertices in keyframes:
-            row: list[object] = [frame_idx]
-            for x, y in vertices:
-                row.extend([float(x), float(y)])
-            writer.writerow(row)
+    # Atomic: the GUI and a starting stage read a definition while a redraw rewrites it.
+    user_tables.write_table(
+        target / KEYFRAMES_FILENAME,
+        _csv_header(n_vertices),
+        (
+            [frame_idx, *(float(c) for x, y in vertices for c in (x, y))]
+            for frame_idx, vertices in keyframes
+        ),
+    )
     return n_vertices
 
 

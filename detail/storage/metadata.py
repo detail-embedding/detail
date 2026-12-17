@@ -6,6 +6,10 @@ the key (always the first column), all other columns user-defined and addable at
 time. The file is the **single source of truth** (no generated/user split, no
 ``schema_version`` — it is plain user-owned CSV). Rows preserve insertion order;
 columns preserve header order with new ones appended; missing cells are empty strings.
+
+Every edit is one read-modify-write under ``storage.user_tables.editing`` and ends in
+``user_tables.write_table``'s atomic replace (#149): a reader never sees the table
+half-written, and two writers never drop each other's change.
 """
 
 import csv
@@ -16,6 +20,7 @@ from pathlib import Path
 
 from detail.core.errors import UserInputError
 from detail.importers import _csv_common
+from detail.storage import user_tables
 
 METADATA_FILENAME = "metadata.csv"
 RECORDING_KEY = "recording_id"
@@ -122,19 +127,51 @@ def _read_raw(
     return cols, rows
 
 
-def _write_csv(path: Path, cols: list[str], rows: dict[str, dict[str, str]]) -> None:
-    """Write ``recording_id`` first, then ``cols``; one row per recording, blanks empty."""
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow([RECORDING_KEY, *cols])
-        for recording_id, values in rows.items():
-            writer.writerow([recording_id, *(values.get(c, "") for c in cols)])
-
-
 def _write_raw(
     experiment_dir: Path | str, cols: list[str], rows: dict[str, dict[str, str]]
 ) -> None:
-    _write_csv(metadata_path(experiment_dir), cols, rows)
+    """Write ``recording_id`` first, then ``cols``; one row per recording, blanks empty.
+
+    Atomic; the caller holds :func:`_editing` for the read this write follows.
+    """
+    user_tables.write_table(
+        metadata_path(experiment_dir),
+        [RECORDING_KEY, *cols],
+        (
+            [recording_id, *(values.get(c, "") for c in cols)]
+            for recording_id, values in rows.items()
+        ),
+    )
+
+
+def _editing(experiment_dir: Path | str):
+    """The table's edit lock, held across one read-modify-write (not re-entrant)."""
+    return user_tables.editing(metadata_path(experiment_dir))
+
+
+def _add_columns(cols: list[str], names: list[str]) -> None:
+    for name in names:
+        if name != RECORDING_KEY and name not in cols:
+            cols.append(name)
+
+
+def _merge_row(
+    cols: list[str],
+    rows: dict[str, dict[str, str]],
+    recording_id: str,
+    values: dict[str, str],
+) -> None:
+    """Set ``values`` on a recording's row in memory, creating it and any new column."""
+    _add_columns(cols, list(values))
+    row = rows.get(recording_id, {})
+    row.update(
+        {
+            k: ("" if v is None else str(v))
+            for k, v in values.items()
+            if k != RECORDING_KEY
+        }
+    )
+    rows[recording_id] = row
 
 
 def export_metadata(
@@ -277,41 +314,32 @@ def upsert_row(
     """
     if not recording_id:
         raise ValueError("recording_id must be non-empty")
-    cols, rows = _read_raw(experiment_dir)
-    values = values or {}
-    for key in values:
-        if key != RECORDING_KEY and key not in cols:
-            cols.append(key)
-    row = rows.get(recording_id, {})
-    row.update(
-        {
-            k: ("" if v is None else str(v))
-            for k, v in values.items()
-            if k != RECORDING_KEY
-        }
-    )
-    rows[recording_id] = row
-    _write_raw(experiment_dir, cols, rows)
+    with _editing(experiment_dir):
+        cols, rows = _read_raw(experiment_dir)
+        _merge_row(cols, rows, recording_id, values or {})
+        _write_raw(experiment_dir, cols, rows)
 
 
 def remove_row(experiment_dir: Path | str, recording_id: str) -> None:
     """Drop a recording's row. Idempotent — absent recording or file is a no-op."""
     if not metadata_path(experiment_dir).is_file():
         return
-    cols, rows = _read_raw(experiment_dir)
-    if recording_id in rows:
-        del rows[recording_id]
-        _write_raw(experiment_dir, cols, rows)
+    with _editing(experiment_dir):
+        cols, rows = _read_raw(experiment_dir)
+        if recording_id in rows:
+            del rows[recording_id]
+            _write_raw(experiment_dir, cols, rows)
 
 
 def add_column(experiment_dir: Path | str, name: str) -> None:
     """Add an (empty) user column so the cohort table can show it before any value."""
     if not name or name == RECORDING_KEY:
         raise ValueError(f"invalid metadata column name {name!r}")
-    cols, rows = _read_raw(experiment_dir)
-    if name not in cols:
-        cols.append(name)
-        _write_raw(experiment_dir, cols, rows)
+    with _editing(experiment_dir):
+        cols, rows = _read_raw(experiment_dir)
+        if name not in cols:
+            cols.append(name)
+            _write_raw(experiment_dir, cols, rows)
 
 
 def delete_column(experiment_dir: Path | str, name: str) -> None:
@@ -319,12 +347,13 @@ def delete_column(experiment_dir: Path | str, name: str) -> None:
     the reserved ``recording_id`` cannot be deleted."""
     if name == RECORDING_KEY:
         raise ValueError(f"cannot delete the reserved column {name!r}")
-    cols, rows = _read_raw(experiment_dir)
-    if name in cols:
-        cols.remove(name)
-        for values in rows.values():
-            values.pop(name, None)
-        _write_raw(experiment_dir, cols, rows)
+    with _editing(experiment_dir):
+        cols, rows = _read_raw(experiment_dir)
+        if name in cols:
+            cols.remove(name)
+            for values in rows.values():
+                values.pop(name, None)
+            _write_raw(experiment_dir, cols, rows)
 
 
 def write_metadata(
@@ -334,9 +363,13 @@ def write_metadata(
 ) -> None:
     """Replace the whole cohort table in one write: header ``recording_id`` + ``columns``,
     one row per ``rows`` entry. The bulk counterpart to :func:`upsert_row` — commits a fully
-    edited table (added/deleted columns and cell edits together) atomically-in-intent.
+    edited table (added/deleted columns and cell edits together) in one atomic write.
+
+    Whatever another writer changed since ``rows`` was read is replaced: the lock orders
+    the two writes, it cannot merge them.
     """
-    _write_raw(experiment_dir, list(columns), dict(rows))
+    with _editing(experiment_dir):
+        _write_raw(experiment_dir, list(columns), dict(rows))
 
 
 # --- bulk CSV import (§11) --------------------------------------------------- #
@@ -465,11 +498,17 @@ def apply_import(
 ) -> int:
     """Merge validated rows into ``metadata.csv``: add the CSV's columns, then for
     each row set its **non-blank** cells (blanks keep the existing value). Returns
-    the number of recordings updated. Assumes :func:`validate_import` passed."""
-    for column in columns:
-        add_column(experiment_dir, column)
-    for recording_id, values in rows:
-        upsert_row(
-            experiment_dir, recording_id, {k: v for k, v in values.items() if v != ""}
-        )
+    the number of recordings updated. Assumes :func:`validate_import` passed.
+
+    One read-modify-write for the whole import, so a reader sees the table before it or
+    after it, never part-way through.
+    """
+    with _editing(experiment_dir):
+        cols, table = _read_raw(experiment_dir)
+        _add_columns(cols, list(columns))
+        for recording_id, values in rows:
+            _merge_row(
+                cols, table, recording_id, {k: v for k, v in values.items() if v != ""}
+            )
+        _write_raw(experiment_dir, cols, table)
     return len(rows)
