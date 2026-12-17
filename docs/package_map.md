@@ -151,6 +151,8 @@ detail/
 │   ├── comparisons.py, datasets.py, distill_runs.py, models.py, query_runs.py, temporal_runs.py,
 │   │   snapshots.py, notes.py   # §24, §12, §12, §12, §20, §22, §21, §15 (an entry's notes.md)
 │   ├── metadata.py       # grouping variables (§11)
+│   ├── user_tables.py    # THE writer for a CSV table several windows read and edit: atomic
+│   │                     # replace + a sibling .lock per read-modify-write (metadata.csv, keyframes)
 │   ├── spatial.py        # arena / ROI / POI keyframes (§10)
 │   ├── streams.py, stream_presets.py, clocks.py  # §3: canonical stream CSVs + alignment, saved
 │   │                     # import presets, and each importer's clock → video t_ns
