@@ -121,11 +121,11 @@ def check_class_numbering(classes: Sequence[tuple[int, str]]) -> None:
     Raises:
         ValueError: An id outside 0 to n-1 or used twice, or a name used twice.
     """
-    ids = sorted(class_id for class_id, _ in classes)
-    if ids != list(range(len(ids))):
+    class_ids = sorted(class_id for class_id, _ in classes)
+    if class_ids != list(range(len(class_ids))):
         raise ValueError(
-            f"class ids must be 0 to {len(ids) - 1}, one each; got "
-            f"{', '.join(str(i) for i in ids)}"
+            f"class ids must be 0 to {len(class_ids) - 1}, one each; got "
+            f"{', '.join(str(i) for i in class_ids)}"
         )
     names = [name for _, name in classes]
     repeated = sorted({name for name in names if names.count(name) > 1})
