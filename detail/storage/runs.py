@@ -115,10 +115,21 @@ def discover_runs(experiment_dir: Path | str) -> list[str]:
     return dirscan.discover_ids(runs_dir(experiment_dir), RUN_FILENAME)
 
 
-def list_runs(experiment_dir: Path | str) -> list[dict]:
-    """All run records, ordered by run id."""
+def list_runs(
+    experiment_dir: Path | str,
+    *,
+    skipped: list[dirscan.UnreadableEntry] | None = None,
+) -> list[dict]:
+    """All run records, ordered by run id. ``skipped`` receives what could not be read
+    (``dirscan.read_each``)."""
     return dirscan.read_each(
-        discover_runs(experiment_dir), lambda rid: read_run(experiment_dir, rid)
+        discover_runs(experiment_dir),
+        lambda rid: read_run(experiment_dir, rid),
+        skipped=skipped,
+        kind="run",
+        path_of=lambda rid: (run_dir(experiment_dir, rid) / RUN_FILENAME)
+        .relative_to(experiment_dir)
+        .as_posix(),
     )
 
 
