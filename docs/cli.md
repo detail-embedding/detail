@@ -200,8 +200,9 @@ table, see the [Parameters reference](reference/parameters.md).
 - `create <name> --dir <parent>`: create `<parent>/<name>/`. Use
   `--dir ~/Documents/DetailExperiments` to put it in the GUI's managed workspace.
 - `status --experiment <dir>`: identity + recording list + per-recording run counts. A
-  recording whose `recording.yaml` cannot be read (a hand edit, a sync conflict) is listed
-  as damaged, with the file and line, and the rest are still shown.
+  recording whose `recording.yaml` cannot be read (a hand edit, a sync conflict, a file you
+  may not read) is listed by its id as `(cannot be read: <file> <why>)`, and the rest are
+  still shown.
 - `import-metadata --experiment <dir> --csv <file> [--key <column>] [--dry-run]`: bulk-set
   recording grouping variables from a CSV (see [Recording information](#recording-information)).
 - `export-metadata --experiment <dir> --csv <file>`: write the current metadata to a
@@ -2071,6 +2072,10 @@ For a script that must run the same way on every machine, pass `--backend`.
   Lists (in the app and here) leave that run out, so the rest still opens, and print
   `skipping unreadable record <run id>` to the terminal. The run can't be recovered from
   that record: move its folder out of the experiment.
+- **An import whose command was closed by force** (not Ctrl-C) leaves its recordings
+  `queued` or `importing`. The next `detail` command, or the app when it opens the
+  experiment, marks them `cancelled`; an import still going in another terminal is left
+  alone. An import does not resume: delete the recording in the app and import it again.
 - Outputs live beside the inputs in the experiment tree
   (`detections/det_01/`, `tracking/track_01/`, `embeddings/emb_01/`); they are
   zarr stores read by the GUI and the Python API.

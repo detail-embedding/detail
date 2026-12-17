@@ -48,9 +48,11 @@ class Section:
 def _recordings(experiment):
     # The name is the handle (§11) — the id is the tool's, opaque, and shown on the
     # recording's own page for when you need to quote it.
+    # Readable recordings only. One that cannot be read has no page to open, so a rail child
+    # would lead nowhere; it is a row on the Recordings page this section opens (#152).
     return [
         (r.name, (experiment, r.id))
-        for r in experiment.recordings  # off-thread (see the docstring)
+        for r in experiment.recording_listing().items  # off-thread (see the docstring)
     ]
 
 

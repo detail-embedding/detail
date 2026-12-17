@@ -2120,7 +2120,7 @@ class Recording:
         holder = next(
             (
                 rid
-                for rid, existing in experiment.recording_names().items()
+                for rid, existing in experiment.recording_names(strict=True).items()
                 if existing == name and rid != self.id
             ),
             None,

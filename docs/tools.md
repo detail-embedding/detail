@@ -26,7 +26,9 @@ whatever it finished. A stopped run opens like a finished one: you can play it a
 and its summary line says it stopped early. One stopped before its first frame says there is
 nothing to show. A tool run happens inside the app or the `detail tools` command that
 started it, so it is not listed under **Active processes**: its page under **Quick tools** is
-where you watch it.
+where you watch it. If that app or command is closed by force while the run is going, the run
+reads `failed` the next time it is listed, saying the process stopped without reporting; it
+kept no result to open, so delete it and run it again.
 
 ### GUI
 
