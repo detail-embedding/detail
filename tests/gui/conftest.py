@@ -17,6 +17,7 @@ Indexed in ``docs/recorded_classes.md`` against
 ``tests/gui/conftest.py::_slot_exceptions_are_failures``.
 """
 
+import contextlib
 import os
 import sys
 
@@ -316,13 +317,45 @@ def _windows_die_with_their_test(qapp):
     their teardown while every closure and attribute still exists, on the UI thread, inside the
     test that made them. What the collector finds afterwards is Python objects whose C++ side is
     already gone, which it can clear without anything calling back. Windows that existed before
-    the test (a module- or session-scoped fixture's) are left alone.
+    the test (a module-scoped fixture's) are left alone here, and destroyed when their module ends
+    (:func:`_windows_die_with_their_module`).
     """
+    with windows_die_after(qapp):
+        yield
+
+
+@contextlib.contextmanager
+def windows_die_after(qapp):
+    """Destroy, on leaving the block, every Python-owned window made inside it
+    (:func:`destroy_new_windows`); the windows that existed when it began are left alone. The one
+    body both fixtures share."""
     from PyQt6 import sip
 
     before = {int(sip.unwrapinstance(w)) for w in qapp.topLevelWidgets()}
     yield
     destroy_new_windows(qapp, before)
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _windows_die_with_their_module(qapp):
+    """The same at a module's end, for the windows a module-scoped fixture builds.
+
+    :func:`_windows_die_with_their_test` leaves those alone, since they existed before each test,
+    so a fixture that builds its windows once for a whole file dropped them at its teardown and
+    left them to the collector: the class above, through a door that fixture does not cover.
+    ``test_requirements.py``'s ``walked`` builds every page and dialog once, and 168 top-level
+    windows outlived its module. Measured 2026-12-17: CI's guard job, which runs every guard file
+    in one process, failed in ``test_worker_lifetime.py``'s Home refresh test with
+    ``'ClipPaneWindow' object has no attribute '_held_by'`` raised from ``Dialog.reject``, a clip
+    window ``walked`` had built three files earlier. It failed only on branches that changed what
+    Home allocates (#200, and the Home card facts), which moved the collection into that test.
+
+    Autouse at module scope, so it is set up before the module's own module-scoped fixtures and
+    torn down after them. Their windows are still whole when it destroys them, because automatic
+    collection is off (``detail.gui.ui_thread_gc``), so nothing collects in between.
+    """
+    with windows_die_after(qapp):
+        yield
 
 
 # --- which tests raced their own off-thread work (#533) ------------------------------------ #
