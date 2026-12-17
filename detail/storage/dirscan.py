@@ -81,9 +81,14 @@ class Listing(Generic[T]):
 def unreadable_entry(
     kind: str, item_id: str, path: str, exc: BaseException
 ) -> UnreadableEntry:
-    """What ``exc``, raised reading ``item_id``, says on a row or card (see `UnreadableEntry`)."""
-    if isinstance(exc, PermissionError) and exc.filename:
-        reason = f"{exc.filename} cannot be read: {exc.strerror or 'permission denied'}"
+    """What ``exc``, raised reading ``item_id``, says on a row or card (see `UnreadableEntry`).
+
+    An OS error that names its file is worded file first: ``str()`` puts the path last, quoted
+    (on Windows with every backslash doubled), so cutting the message at the file kept only
+    ``recordings'`` and lost why (#157).
+    """
+    if isinstance(exc, OSError) and exc.filename:
+        reason = f"{exc.filename} cannot be read: {exc.strerror or type(exc).__name__}"
     else:
         reason = str(exc) or type(exc).__name__
     return UnreadableEntry(

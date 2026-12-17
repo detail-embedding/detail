@@ -105,6 +105,9 @@ A row names the recording; double-click it to open that recording. When a batch 
 finishes, the strip under **Export…** names the recordings that came in and any that failed,
 with a button to **Active processes**.
 
+An experiment that cannot be read leaves out only its own runs. If the listing as a whole
+cannot be read, each section says so and why, in place of *Reading every experiment…*.
+
 **Imports stop when you quit.** Runs do not: their workers are separate processes, which is why quitting offers to leave them going. An import is part of the app, so closing the window ends it and the recording is marked `failed` the next time you open that experiment; there is no resume. The quit prompt says which of the two you have in flight.
 
 Open an experiment from **Experiments** to see its **overview** (identity, **Export…**, **Delete**, one summary row per section): it becomes the active target for new runs, and its sections list in the left rail under **Overview**, which is the overview screen itself and takes you back to it whenever you want it. Each collection screen is a table: **double-click a row** to open its detail or results.
@@ -1204,7 +1207,8 @@ The same catalog is on the command line as `detail export`, see the
 - **Source video that would pack nothing says so.** With **Source video** ticked, the Export
   dialog says "No video will be packed" and why when no recording has video to pack here: their
   copied video is not on this computer (put it back with **Locate video**), or their video is
-  used in place, which never travels in an archive.
+  used in place, which never travels in an archive. If the check itself fails, the dialog says
+  it could not check, and why, rather than nothing.
 - **Gzip is rarely worth ticking.** Detail's data files are compressed already, so it barely shrinks the bundle and makes the export much slower.
 - **Video used in place is found again.** When a recording's video was used where it was (not
   copied), the archive notes which folder it was in on the computer that exported it. Importing

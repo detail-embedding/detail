@@ -1942,8 +1942,9 @@ def _card_facts(experiment) -> dict:
     """Everything a card says beyond its name, in one pass, off the UI thread.
 
     Qt-free and returning plain data, so ``HomePage`` can compute it for each experiment in
-    a ``BackgroundEach`` — the same treatment ``preview_image`` gets, for the same reason. Every read here scales with the experiment: the recording listing,
-    the run records, three stats for the mtime.
+    a ``BackgroundEach`` — the same treatment ``preview_image`` gets, for the same reason.
+    Every read here scales with the experiment: the recording listing, the run records, three
+    stats for the mtime.
 
     Recording-scoped CLI runs (``detection run`` ...) carry no ``run_NNN`` and so are not
     counted; those commands are being retired in favour of ``process <stage>``,
