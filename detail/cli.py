@@ -2943,30 +2943,37 @@ def detection_prompt_test(
 # --------------------------------------------------------------------------- #
 # tracking
 # --------------------------------------------------------------------------- #
-def _coerce_hyperparam(schema: dict, key: str, raw: str):
-    """Coerce a CLI ``--hyperparam KEY=VALUE`` string to the type the selected
-    tracker declares in ``HYPERPARAMS_SCHEMA`` — so the generic flag works for any
-    tracker, present or future, the same way the GUI's schema-driven form does."""
-    if key not in schema:
-        raise click.ClickException(
-            f"unknown hyperparam {key!r}; allowed: {sorted(schema)}"
-        )
-    typ = schema[key][0]
-    if typ is bool:
-        low = raw.strip().lower()
-        if low in ("true", "1", "yes"):
-            return True
-        if low in ("false", "0", "no"):
-            return False
-        raise click.ClickException(
-            f"--hyperparam {key}: cannot read {raw!r} as bool (use true/false)"
-        )
-    try:
-        return typ(raw)
-    except (ValueError, TypeError):
-        raise click.ClickException(
-            f"--hyperparam {key}: cannot read {raw!r} as {typ.__name__}"
-        )
+def _hyperparam_pairs(
+    pairs: tuple[str, ...], taken: dict, owner: type | None
+) -> dict[str, str]:
+    """``--hyperparam KEY=VALUE`` pairs as ``{key: value}``, the values left as **strings**.
+
+    As with ``--method-param``, the owner's ``config_model`` (the chosen tracker's or trainer's)
+    types and range-checks them: it is the single source (§6.5) and the only thing that knows
+    what the chosen owner takes, so typing them here would be a second copy of every setting's
+    type. ``taken`` holds what the dedicated flags already set, and naming one of those again is
+    refused rather than silently resolved. With the owner's class given, the merged settings go
+    through its own ``validate_hyperparams`` here, so a mistyped name or a value out of range is
+    refused before the command looks anything else up; an unknown owner is left to the API,
+    which names it.
+    """
+    out: dict[str, str] = {}
+    for item in pairs:
+        key, sep, raw = item.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise click.ClickException(f"--hyperparam must be KEY=VALUE, got {item!r}")
+        if key in taken or key in out:
+            raise click.ClickException(
+                f"hyperparam {key!r} set twice (a dedicated flag and --hyperparam)"
+            )
+        out[key] = raw.strip()
+    if owner is not None:
+        try:
+            owner().validate_hyperparams({**taken, **out})
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    return out
 
 
 def _tracking_opts(f):
@@ -3146,8 +3153,9 @@ def _missed_key(tracker_id: str) -> str:
 
     from detail.core.registries import TRACKERS
 
-    schema = getattr(TRACKERS.get(tracker_id), "HYPERPARAMS_SCHEMA", {})
-    return next((key for key in _MISSED_KEYS if key in schema), _MISSED_KEYS[0])
+    model = getattr(TRACKERS.get(tracker_id), "config_model", None)
+    fields = model.model_fields if model is not None else {}
+    return next((key for key in _MISSED_KEYS if key in fields), _MISSED_KEYS[0])
 
 
 def _build_tracking_hyperparams(
@@ -3161,8 +3169,9 @@ def _build_tracking_hyperparams(
     require_contiguous: bool | None,
     raw_hyperparams: tuple[str, ...],
 ) -> dict:
-    """Collect dedicated flags + ``--hyperparam KEY=VALUE`` into the tracker's
-    hyperparam dict, coerced against its schema (shared by recording + process runs)."""
+    """Collect dedicated flags + ``--hyperparam KEY=VALUE`` into the tracker's hyperparam
+    dict (shared by recording + process runs); the tracker's ``config_model`` checks it.
+    """
     hyperparams: dict = {}
     if iou_threshold is not None:
         hyperparams["iou_threshold"] = iou_threshold
@@ -3178,29 +3187,13 @@ def _build_tracking_hyperparams(
         hyperparams["max_secondary"] = max_secondary
     if require_contiguous is not None:
         hyperparams["require_contiguous"] = require_contiguous
-    if raw_hyperparams:
-        import detail.pipeline.tracking  # noqa: F401 — registers TRACKERS
+    import detail.pipeline.tracking  # noqa: F401 — registers TRACKERS
 
-        from detail.core.registries import TRACKERS
+    from detail.core.registries import TRACKERS
 
-        tracker_cls = TRACKERS.get(tracker_id)
-        if tracker_cls is None:
-            raise click.ClickException(
-                f"unknown tracker {tracker_id!r}; available: {_surfaced_trackers()}"
-            )
-        schema = dict(getattr(tracker_cls, "HYPERPARAMS_SCHEMA", {}))
-        for item in raw_hyperparams:
-            if "=" not in item:
-                raise click.ClickException(
-                    f"--hyperparam must be KEY=VALUE, got {item!r}"
-                )
-            key, raw = item.split("=", 1)
-            key = key.strip()
-            if key in hyperparams:
-                raise click.ClickException(
-                    f"hyperparam {key!r} set twice (a dedicated flag and --hyperparam)"
-                )
-            hyperparams[key] = _coerce_hyperparam(schema, key, raw)
+    hyperparams.update(
+        _hyperparam_pairs(raw_hyperparams, hyperparams, TRACKERS.get(tracker_id))
+    )
     return hyperparams
 
 
@@ -4220,37 +4213,13 @@ def train_run(
         hyperparams["imgsz"] = imgsz
     if patience is not None:
         hyperparams["patience"] = patience
-    if raw_hyperparams:
-        import detail.trainers.ultralytics_yolo  # noqa: F401 — registers TRAINERS
+    import detail.trainers.ultralytics_yolo  # noqa: F401 — registers TRAINERS
 
-        from detail.core.registries import TRAINERS
+    from detail.core.registries import TRAINERS
 
-        trainer_cls = TRAINERS.get(trainer_id)
-        if trainer_cls is None:
-            raise click.ClickException(
-                f"unknown trainer {trainer_id!r}; available: {sorted(TRAINERS)}"
-            )
-        model_cls = getattr(trainer_cls, "config_model", None)
-        schema = (
-            {
-                name: (field.annotation, field.default)
-                for name, field in model_cls.model_fields.items()
-            }
-            if model_cls is not None
-            else {}
-        )
-        for item in raw_hyperparams:
-            if "=" not in item:
-                raise click.ClickException(
-                    f"--hyperparam must be KEY=VALUE, got {item!r}"
-                )
-            key, raw = item.split("=", 1)
-            key = key.strip()
-            if key in hyperparams:
-                raise click.ClickException(
-                    f"hyperparam {key!r} set twice (a dedicated flag and --hyperparam)"
-                )
-            hyperparams[key] = _coerce_hyperparam(schema, key, raw)
+    hyperparams.update(
+        _hyperparam_pairs(raw_hyperparams, hyperparams, TRAINERS.get(trainer_id))
+    )
     try:
         run = proj.train_model(
             name=name,

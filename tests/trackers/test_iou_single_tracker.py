@@ -97,7 +97,7 @@ def test_validate_hyperparams_defaults():
 
 def test_validate_hyperparams_rejects_bool_for_float():
     # bool is an int subclass — a True typo must not silently become 1.0.
-    with pytest.raises(ValueError, match="must be float"):
+    with pytest.raises(ValueError, match="take a number, not true/false"):
         IoUSingleTracker().validate_hyperparams({"iou_weight": True})
 
 

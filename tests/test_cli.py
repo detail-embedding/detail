@@ -36,7 +36,7 @@ import pytest
 from click.testing import CliRunner
 
 from detail.cli import (
-    _coerce_hyperparam,
+    _hyperparam_pairs,
     _progress_postfix,
     _stream_distill_progress,
     _stream_processing_progress,
@@ -783,9 +783,11 @@ def test_embedding_run_requires_tracks_or_all_tracks(tmp_path):
     assert "provide --tracks or --all-tracks" in result.output
 
 
-def test_tracking_run_hyperparam_unknown_key(tmp_path):
+def test_tracking_run_hyperparam_unknown_key(processed_recording):
+    # A recording with a real detection run: the tracker's model checks the name at launch,
+    # after the run it would track is found.
     r = _runner()
-    pdir = _proj_with_recording(r, tmp_path)
+    pdir = str(processed_recording.experiment.dir)
     result = r.invoke(
         main,
         [
@@ -802,12 +804,11 @@ def test_tracking_run_hyperparam_unknown_key(tmp_path):
         ],
     )
     assert result.exit_code != 0
-    assert "unknown hyperparam" in result.output
-    # The command names no --tracker, so the schema `bogus` is rejected against is the
+    assert "has no parameter(s) ['bogus']" in result.output
+    # The command names no --tracker, so the model `bogus` is rejected against is the
     # *default* tracker's. Asserting the listed keys rather than the phrase, because the
     # phrase is satisfied by whichever tracker happens to be the default.
-    schema = TRACKERS[DEFAULT_TRACKER].HYPERPARAMS_SCHEMA
-    for name in schema:
+    for name in TRACKERS[DEFAULT_TRACKER].config_model.model_fields:
         assert name in result.output, f"the allowed list does not name {name!r}"
 
 
@@ -823,12 +824,17 @@ def test_max_missed_writes_whichever_key_the_chosen_tracker_declares():
     from detail.cli import _build_tracking_hyperparams
 
     for tracker_id, cls in sorted(TRACKERS.items()):
-        schema = cls.HYPERPARAMS_SCHEMA
+        schema = cls.config_model.model_fields
+        if not {"max_missed", "max_missed_frames"} & set(schema):
+            # A tracker with no such concept refuses the flag, naming what it takes.
+            with pytest.raises(click.ClickException, match="has no parameter"):
+                _build_tracking_hyperparams(
+                    tracker_id, None, 45, None, None, None, None, None, ()
+                )
+            continue
         built = _build_tracking_hyperparams(
             tracker_id, None, 45, None, None, None, None, None, ()
         )
-        if not {"max_missed", "max_missed_frames"} & set(schema):
-            continue  # a tracker with no such concept; nothing to spell
         assert len(built) == 1
         [key] = built
         assert key in schema, f"--max-missed writes {key!r}, which {tracker_id} rejects"
@@ -862,26 +868,25 @@ def test_tracking_run_hyperparam_conflicts_with_typed_flag(tmp_path):
     assert "set twice" in result.output
 
 
-def test_coerce_hyperparam_coerces_per_schema_type():
-    schema = {
-        "max_missed_frames": (int, 5),
-        "iou_threshold": (float, 0.5),
-        "require_contiguous": (bool, True),
+def test_hyperparam_pairs_leave_values_for_the_model_to_type():
+    # Strings: the tracker's or trainer's config_model types and range-checks them.
+    assert _hyperparam_pairs(("max_missed=3", " iou_weight = 0.25 "), {}, None) == {
+        "max_missed": "3",
+        "iou_weight": "0.25",
     }
-    assert _coerce_hyperparam(schema, "max_missed_frames", "3") == 3
-    assert _coerce_hyperparam(schema, "iou_threshold", "0.25") == 0.25
-    assert _coerce_hyperparam(schema, "require_contiguous", "false") is False
-    assert _coerce_hyperparam(schema, "require_contiguous", "TRUE") is True
 
 
-def test_coerce_hyperparam_unknown_key_lists_allowed():
-    with pytest.raises(click.ClickException, match="unknown hyperparam"):
-        _coerce_hyperparam({"iou_threshold": (float, 0.5)}, "bogus", "1")
+def test_hyperparam_pairs_rejects_a_malformed_pair():
+    for bad in ("max_missed", "=3"):
+        with pytest.raises(click.ClickException, match="KEY=VALUE"):
+            _hyperparam_pairs((bad,), {}, None)
 
 
-def test_coerce_hyperparam_bad_value():
-    with pytest.raises(click.ClickException, match="as int"):
-        _coerce_hyperparam({"max_missed_frames": (int, 5)}, "max_missed_frames", "x")
+def test_hyperparam_pairs_rejects_a_name_given_twice():
+    with pytest.raises(click.ClickException, match="set twice"):
+        _hyperparam_pairs(("max_missed=3",), {"max_missed": 4}, None)
+    with pytest.raises(click.ClickException, match="set twice"):
+        _hyperparam_pairs(("max_missed=3", "max_missed=4"), {}, None)
 
 
 # --- model check + install with a fake model ------------------------------- #
@@ -3772,13 +3777,13 @@ def test_train_run_rejects_unknown_hyperparam(tmp_path):
             "--name",
             "m",
             "--dataset",
-            "ds_999",
+            "dataset_001",
             "--hyperparam",
             "bogus=1",
         ],
     )
     assert res.exit_code != 0
-    assert "unknown hyperparam" in res.output
+    assert "has no parameter(s) ['bogus']" in res.output, res.output
 
 
 def _capture_train_model(monkeypatch):
@@ -3838,7 +3843,11 @@ def test_train_run_hyperparam_patience_coerces_via_model(tmp_path, monkeypatch):
         ],
     )
     assert res.exit_code != 0
-    assert captured["hyperparams"] == {"patience": 9}  # coerced to int via config_model
+    # The CLI hands the value on as typed; the trainer's config_model makes it an int.
+    from detail.core.registries import TRAINERS
+
+    trainer = TRAINERS[captured["trainer_id"]]()
+    assert trainer.validate_hyperparams(captured["hyperparams"])["patience"] == 9
 
 
 def test_train_list_empty(tmp_path):

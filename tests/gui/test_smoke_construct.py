@@ -68,8 +68,8 @@ def test_analysis_module_config_widget_builds(qapp, module_id):
 
 
 def test_tracking_form_rebuilds_for_iou_single_tracker(qapp):
-    # The tracking form is schema-driven; selecting a tracker rebuilds its
-    # hyperparam widgets from HYPERPARAMS_SCHEMA. Exercise the new tracker's schema
+    # The tracking form is model-driven; selecting a tracker rebuilds its
+    # hyperparam widgets from its config_model. Exercise the second tracker's model
     # (its own float/int/bool knobs) so a change that breaks the rebuild is caught.
     widget = GUI_MODULES["tracking"].config_widget()
     widget._tracker.setCurrentText("iou_single_tracker")

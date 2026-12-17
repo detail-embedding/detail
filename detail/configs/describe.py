@@ -319,10 +319,6 @@ def _registered_defaults(thing_id: str) -> tuple[dict | None, dict]:
                 {f["name"]: f["default"] for f in described},
                 {f["name"]: _rank(f) for f in described},
             )
-        # A tracker declares `{name: (type, default)}` rather than a pydantic model.
-        schema = getattr(owner, "HYPERPARAMS_SCHEMA", None)
-        if schema:
-            return {name: default for name, (_type, default) in schema.items()}, {}
     return None, {}
 
 
@@ -356,17 +352,18 @@ def summarize_settings(
 
 def iter_config_models() -> list[tuple[str, type[BaseModel]]]:
     """`(module_id, config_model)` for every registered thing that declares one — processing
-    then analysis modules, the runners outside those registries (§12 dataset sources, a
-    comparison, the keypoint track methods), the §27 tools, the §20 query methods, and the §12 trainers. Each group
-    sorted by id, so the output is stable. Imports what it needs to populate the registries.
+        then analysis modules, the runners outside those registries (§12 dataset sources, a
+        comparison, the keypoint track methods), the §27 tools, the §20 query methods, the §13 trackers
+    and the §12 trainers. Each group
+        sorted by id, so the output is stable. Imports what it needs to populate the registries.
 
-    **Every registry whose members can declare a `config_model` is walked here.** This is the
-    one enumeration point for a parameter: `detail help`, the generated docs pages, the
-    unit-convention scan, the advanced-form guard and the help-anchor map all read it, so a
-    registry left out is a family of parameters undocumented *and* unguarded at once — which
-    is how `min_separation_rows` reached a default without ever meeting the frames-as-a-unit
-    scan. `tests/configs/test_describe.py` fails when a registry grows a config model this
-    does not reach.
+        **Every registry whose members can declare a `config_model` is walked here.** This is the
+        one enumeration point for a parameter: `detail help`, the generated docs pages, the
+        unit-convention scan, the advanced-form guard and the help-anchor map all read it, so a
+        registry left out is a family of parameters undocumented *and* unguarded at once — which
+        is how `min_separation_rows` reached a default without ever meeting the frames-as-a-unit
+        scan. `tests/configs/test_describe.py` fails when a registry grows a config model this
+        does not reach.
     """
     from detail.api._runner_modules import PIPELINE_RUNNERS
     from detail.core.registries import (
@@ -375,6 +372,7 @@ def iter_config_models() -> list[tuple[str, type[BaseModel]]]:
         STREAM_IMPORTERS,
         TEMPORAL_CLUSTER_METHODS,
         TOOLS,
+        TRACKERS,
         TRAINERS,
     )
     from detail.executor.runners import (
@@ -411,6 +409,7 @@ def iter_config_models() -> list[tuple[str, type[BaseModel]]]:
         QUERY_METHODS,
         POSE_CLUSTER_METHODS,
         TEMPORAL_CLUSTER_METHODS,
+        TRACKERS,
         TRAINERS,
         STREAM_IMPORTERS,
     ):
@@ -480,6 +479,8 @@ _DISPLAY_NAMES = {
     "dtw_finch": "DTW+FINCH",
     "codebook_viterbi": "Codebook",
     "ultralytics_yolo": "YOLO",
+    "anchor_tracker": "Anchor",
+    "iou_single_tracker": "IoU single",
     "despike_smooth": "Despike and smooth",
 }
 
@@ -547,29 +548,7 @@ def render_module_markdown(
         lines += [" · ".join(meta), ""]
         if p["help"]:
             lines += [p["help"], ""]
-    lines += _extra_field_markdown(module_id)
     return "\n".join(lines)
-
-
-def _extra_field_markdown(module_id: str) -> list[str]:
-    """Anchored doc entries for a module's non-pydantic fields — today the tracker
-    hyperparameters, one ``### <label> {#<name>}`` per knob any tracker exposes, so a
-    field ``?`` on a dynamically-built tracker row deep-links its definition."""
-    if module_id != "tracking":
-        return []
-    from detail.configs.tracker_params import TRACKER_HYPERPARAM_DOCS
-
-    lines = [
-        "## Tracker parameters",
-        "",
-        "Tuning knobs for the chosen tracker. Which ones appear depends on the "
-        "tracker you select.",
-        "",
-    ]
-    for name, param in TRACKER_HYPERPARAM_DOCS.items():
-        meta = f"`{name}` · range {_num(param.minimum)}–{_num(param.maximum)}"
-        lines += [f"### {param.label} {{#{name}}}", "", meta, "", param.help, ""]
-    return lines
 
 
 def surfaced_config_models() -> list[tuple[str, type[BaseModel]]]:

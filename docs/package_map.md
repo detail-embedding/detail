@@ -95,7 +95,9 @@ detail/
 │   ├── display.py        # view parameters: what a finished result shows, not what a run computes
 │   ├── describe.py       # renders the generated parameter reference from the models (§7)
 │   ├── baselines.py      # loads named presets from configs/baselines/ (none ship today)
-│   ├── tracker_params.py, method_params.py  # the non-model knob tables
+│   ├── tracker_params.py # each tracker's settings model (AnchorTrackerConfig …), §13
+│   ├── method_params.py  # resolve_method_params: a registry member's settings checked
+│   │                     # against its config_model (query methods, trackers, trainers)
 │   └── clustering_legacy.py  # drops the retired size floor's keys on read (§22)
 ├── storage/              # the modules a rule names first, then the per-artifact record stores:
 │   ├── experiment.py     # config.yaml read/write (identity only) + experiment path resolution

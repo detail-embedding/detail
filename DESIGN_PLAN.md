@@ -3680,15 +3680,23 @@ class AnchorTracker(Tracker):
     tracker_id = "anchor_tracker"
     supported_backends = ["cpu"]
 
-    HYPERPARAMS_SCHEMA = {
-        "num_subjects":       (int,   1),   # restricted to 1 for now
-        "conf_threshold":     (float, 0.1), # primary/anchor minimum
-        "secondary_conf":     (float, 0.05),# secondary minimum (≤ conf_threshold)
-        "iou_threshold":      (float, 0.1), # secondary must overlap an anchor by ≥ this
-        "max_secondary":      (int,   2),   # cap per anchor
-        "require_contiguous": (bool,  False),# veto masks with >1 connected component
-    }
+    config_model = AnchorTrackerConfig  # configs/tracker_params.py
+    # num_subjects        int   1     ≥ 1, restricted to 1 for now
+    # conf_threshold      float 0.1   0–1, primary/anchor minimum
+    # secondary_conf      float 0.05  0–1, secondary minimum (≤ conf_threshold)
+    # iou_threshold       float 0.1   0–1, secondary must overlap an anchor by ≥ this
+    # max_secondary       int   2     ≥ 0, cap per anchor
+    # require_contiguous  bool  False veto masks with >1 connected component
 ```
+
+**A tracker's settings are a pydantic model**, like a trainer's or a query method's (§6.5):
+`configs/tracker_params.py` declares one per tracker, carrying each setting's type, default,
+range, label and help. `validate_hyperparams` checks a run's `hyperparams` against it through
+`configs/method_params.resolve_method_params`, so an unknown name, a `true`/`false` for a number
+or a value out of range is refused at launch, from the CLI and the Python API as from the GUI.
+The GUI form, the CLI's `--hyperparam` (whose values stay strings for the model to type) and the
+generated settings page (`modules/<tracker_id>.md`) all read the same model. A fraction is
+bounded 0–1; a count or weight is bounded below only, with `ui_max` capping the form's box.
 
 `require_contiguous` is **off by default**. On, it is a *veto*, not a preference: `select_subject`
 walks candidates in score order and skips every one whose mask is more than one connected region,
@@ -3713,16 +3721,15 @@ class IoUSingleTracker(Tracker):
     tracker_id = "iou_single_tracker"
     supported_backends = ["cpu"]
 
-    HYPERPARAMS_SCHEMA = {
-        "conf_threshold":     (float, 0.05), # min conf to be a subject candidate
-        "secondary_conf":     (float, 0.05), # min conf for an attachable fragment (≤ conf_threshold)
-        "merge_iou":          (float, 0.1),  # bbox-overlap pre-filter for fragment merging
-        "merge_mask_iou":     (float, 0.5),  # mask-overlap floor: rejects glass reflections
-        "max_merge":          (int,   0),    # fragments merged per frame (0 = cleanest silhouette)
-        "iou_weight":         (float, 1.0),  # weight of the IoU-continuity bonus in the score
-        "max_missed":         (int,   30),   # frames the subject may be absent before re-acquire
-        "require_contiguous": (bool,  False),# off: IoU continuity already locks onto the subject
-    }
+    config_model = IoUSingleTrackerConfig  # configs/tracker_params.py
+    # conf_threshold      float 0.05  0–1, min conf to be a subject candidate
+    # secondary_conf      float 0.05  0–1, min conf for an attachable fragment (≤ conf_threshold)
+    # merge_iou           float 0.1   0–1, bbox-overlap pre-filter for fragment merging
+    # merge_mask_iou      float 0.5   0–1, mask-overlap floor: rejects glass reflections
+    # max_merge           int   0     ≥ 0, fragments merged per frame (0 = cleanest silhouette)
+    # iou_weight          float 1.0   ≥ 0, weight of the IoU-continuity bonus in the score
+    # max_missed          int   30    ≥ 0, frames the subject may be absent before re-acquire
+    # require_contiguous  bool  False off: IoU continuity already locks onto the subject
 ```
 
 Single-subject (`object_id 0`) like `AnchorTracker`, but selection has **memory**. `AnchorTracker` picks the per-frame argmax-confidence detection with no state, so a one-frame confidence spike on a distractor steals the subject. `IoUSingleTracker` instead walks the full detection span (a zero-detection frame still ages the subject) and per frame:
