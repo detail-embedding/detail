@@ -39,12 +39,15 @@ from detail.api import tools as api_tools
 from detail.cli_numbers import FINITE_FLOAT
 from detail.cli_numbers import finite_float_range
 from detail.cli_numbers import parse_finite
+from detail.cli_compute import backend_options
+from detail.cli_compute import compute_target
 from detail.cli_paths import UserPath
 from detail.configs.stream_select import BorisSelectionConfig, MedpcSessionConfig
 from detail.configs.detection import DetectionConfig
 from detail.configs.display import ConfidenceView
 from detail.configs.embedding import EmbeddingConfig
 from detail.configs.labeling import LabelingConfig
+from detail.configs.labeling import number_classes
 from detail.configs.location_export import LocationExportConfig
 from detail.configs.location_plots import LocationPlotView
 from detail.configs.temporal_clustering import TemporalClusteringConfig
@@ -57,7 +60,6 @@ from detail.configs.windows import WindowSpec
 from detail.configs.training import UltralyticsYOLOConfig
 from detail.core import buildinfo
 from detail.core.dataclasses import (
-    ComputeTarget,
     InstallProgress,
     LabelingClass,
     Prompt,
@@ -67,7 +69,7 @@ from detail.core.dataclasses import (
 from detail.core.errors import UserInputError
 from detail.core.ids import sorted_by_id
 from detail.core.protocols import ModelNotReadyError
-from detail.core.utils import best_supported_backend, seconds_to_t_ns
+from detail.core.utils import resolve_compute, seconds_to_t_ns
 from detail.storage import metadata as metadata_store
 from detail.storage import snapshots as snapshots_store
 from detail.storage import streams as streams_store
@@ -117,13 +119,19 @@ def _float_range(doc: dict) -> click.ParamType:
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-def _compute_target(backend: str, devices: tuple[int, ...] | None) -> ComputeTarget:
-    return ComputeTarget(
-        backend=backend,
-        device_indices=list(devices) if devices else None,
-        cloud_provider=None,
-        cloud_instance=None,
-    )
+def _classes_from_specs(class_specs: tuple[str, ...]) -> list[LabelingClass]:
+    """``--class NAME:PROMPT`` values as classes numbered 0 to n-1 (``number_classes``).
+
+    Raises:
+        click.ClickException: A value with no ``:`` or a blank name or prompt.
+    """
+    rows = []
+    for spec in class_specs:
+        cname, sep, prompt = spec.partition(":")
+        if not sep or not cname.strip() or not prompt.strip():
+            raise click.ClickException(f"--class must be NAME:PROMPT, got {spec!r}")
+        rows.append((cname, prompt))
+    return number_classes(rows)
 
 
 def _open_experiment(experiment_dir: Path) -> Experiment:
@@ -767,20 +775,8 @@ def _alignment_config(align, heading, max_gap_s, mirror_hold_s, facing_camera_ra
     }
 
 
-_BACKEND_OPT = click.option(
-    "--backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default="cpu",
-    show_default=True,
-    help="Compute backend.",
-)
-_DEVICE_OPT = click.option(
-    "--device",
-    "devices",
-    multiple=True,
-    type=int,
-    help="Device index (repeatable for multi-GPU; cuda only). Left out: GPU 0 alone.",
-)
+#: ``--backend`` and ``--device``; left out, the stage picks the fastest (`cli_compute`).
+_BACKEND_OPTS = backend_options()
 # The CLI twin of the GUI's confidence slider (gui/confidence.ConfidenceRow). These
 # commands run the model wide open and keep every proposal, so this filters what gets
 # counted, drawn and written — never what runs. Defined once, so both commands say the
@@ -2723,7 +2719,7 @@ def _detection_config(
         "model_id": model_id,
         "model_variant": model_variant,
         "prompt": _detection_prompt(class_name, prompt),
-        "compute": _compute_target(backend, devices),
+        "compute": compute_target(backend, devices),
         "conf_threshold": conf_threshold,
         "batch_size": batch_size,
         "every_n_frames": every_n_frames,
@@ -2739,8 +2735,7 @@ def detection() -> None:
 @_EXPERIMENT_OPT
 @_RECORDING_OPT
 @_detection_opts
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def detection_run(
     experiment_dir: Path,
     recording_id: str,
@@ -2763,7 +2758,7 @@ def detection_run(
             model_id=model_id,
             model_variant=model_variant,
             prompt=p,
-            compute=_compute_target(backend, devices),
+            compute=compute_target(backend, devices),
             conf_threshold=conf_threshold,
             batch_size=batch_size,
             every_n_frames=every_n_frames,
@@ -2887,8 +2882,7 @@ def _echo_prompt_test_summary(
 @click.option(
     "--seed", type=int, default=None, help="RNG seed for reproducible sampling."
 )
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def detection_prompt_test(
     experiment_dir: Path,
     recording_id: str,
@@ -2933,7 +2927,7 @@ def detection_prompt_test(
             prompts=prompt_objs,
             display_classes=list(show_classes) or None,
             n_sample_frames=n_sample_frames,
-            compute=_compute_target(backend, devices),
+            compute=compute_target(backend, devices),
             save_as=save_as,
             seed=seed,
             model_variant=model_variant,
@@ -3357,8 +3351,7 @@ def embedding() -> None:
     help=_EMB["every_n_frames"].description,
 )
 @_ALIGN_OPTS
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def embedding_run(
     experiment_dir: Path,
     recording_id: str,
@@ -3432,7 +3425,7 @@ def embedding_run(
             input_size=input_size,
             batch_size=batch_size,
             every_n_frames=every_n_frames,
-            compute=_compute_target(backend, devices),
+            compute=compute_target(backend, devices),
             align=alignment["align"],
             keypoint_run_id=keypoint_run_id,
             heading=alignment["heading"],
@@ -3460,8 +3453,7 @@ def process() -> None:
 @_EXPERIMENT_OPT
 @_RECORDINGS_OPT
 @_detection_opts
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def process_detection(
     experiment_dir: Path,
     recording_ids: tuple[str, ...],
@@ -3675,8 +3667,7 @@ def process_tracking(
     help="RECORDING:kt_NN — derive the keypoint track kind from this run and resolve each "
     "recording's own match (alternative to --keypoint-run, for divergent ids).",
 )
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def process_embedding(
     experiment_dir: Path,
     recording_ids: tuple[str, ...],
@@ -3741,7 +3732,7 @@ def process_embedding(
         "every_n_frames": every_n_frames,
         "all_tracks": all_tracks,
         "track_ids": ids,
-        "compute": _compute_target(backend, devices),
+        "compute": compute_target(backend, devices),
         **_alignment_config(
             align, heading, max_gap_s, mirror_hold_s, facing_camera_ratio
         ),
@@ -4018,8 +4009,7 @@ def dataset_create(
     metavar="TEXT",
     help=_LAB["negative_prompt"].description,
 )
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def dataset_label(
     experiment_dir: Path,
     name: str,
@@ -4042,14 +4032,7 @@ def dataset_label(
     proj = _open_experiment(experiment_dir)
     if not class_specs:
         raise click.ClickException("provide at least one --class NAME:PROMPT")
-    classes = []
-    for i, spec in enumerate(class_specs):
-        cname, sep, prompt = spec.partition(":")
-        if not sep or not cname.strip() or not prompt.strip():
-            raise click.ClickException(f"--class must be NAME:PROMPT, got {spec!r}")
-        classes.append(
-            LabelingClass(class_id=i, name=cname.strip(), prompt=prompt.strip())
-        )
+    classes = _classes_from_specs(class_specs)
     try:
         run = proj.label_dataset(
             name=name,
@@ -4061,7 +4044,7 @@ def dataset_label(
             val_split=val_split,
             background_share=background_share,
             negative_prompt=negative_prompt,
-            compute=_compute_target(backend, devices),
+            compute=compute_target(backend, devices),
             sampling=sampling,
             model_id=model_id,
             model_variant=model_variant,
@@ -4192,13 +4175,7 @@ def train() -> None:
     help="Set any trainer hyperparam (repeatable); checked against the trainer's own "
     "settings and their ranges.",
 )
-@click.option(
-    "--backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default=None,
-    help="Compute backend (default: the best available: CUDA, then MPS, then CPU).",
-)
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def train_run(
     experiment_dir: Path,
     name: str,
@@ -4238,7 +4215,7 @@ def train_run(
             trainer_id=trainer_id,
             base_model=base_model,
             hyperparams=hyperparams,
-            compute=_compute_target(backend, devices) if backend else None,
+            compute=compute_target(backend, devices),
         )
     except (FileNotFoundError, ValueError) as e:
         raise click.ClickException(str(e))
@@ -4555,34 +4532,8 @@ def distill() -> None:
 )
 @click.option("--imgsz", type=int, default=None, help=_TRAIN["imgsz"].description)
 @click.option("--patience", type=int, default=None, help=_TRAIN["patience"].description)
-@click.option(
-    "--label-backend",
-    "label_backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default=None,
-    help="Labeling backend (SAM3 requires CUDA; default: best available).",
-)
-@click.option(
-    "--label-device",
-    "label_devices",
-    multiple=True,
-    type=int,
-    help="Labeling CUDA device index (repeatable).",
-)
-@click.option(
-    "--train-backend",
-    "train_backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default=None,
-    help="Training backend (default: the best available: CUDA, then MPS, then CPU).",
-)
-@click.option(
-    "--train-device",
-    "train_devices",
-    multiple=True,
-    type=int,
-    help="Training CUDA device index (repeatable).",
-)
+@backend_options("label-", "Labeling backend (SAM 3 needs CUDA)")
+@backend_options("train-", "Training backend")
 def distill_run(
     experiment_dir: Path,
     name: str,
@@ -4613,14 +4564,7 @@ def distill_run(
     proj = _open_experiment(experiment_dir)
     if not class_specs:
         raise click.ClickException("provide at least one --class NAME:PROMPT")
-    classes = []
-    for i, spec in enumerate(class_specs):
-        cname, sep, prompt = spec.partition(":")
-        if not sep or not cname.strip() or not prompt.strip():
-            raise click.ClickException(f"--class must be NAME:PROMPT, got {spec!r}")
-        classes.append(
-            LabelingClass(class_id=i, name=cname.strip(), prompt=prompt.strip())
-        )
+    classes = _classes_from_specs(class_specs)
     hyperparams: dict = {}
     if epochs is not None:
         hyperparams["epochs"] = epochs
@@ -4645,13 +4589,13 @@ def distill_run(
             label_model_id=label_model_id,
             label_model_variant=label_model_variant,
             label_compute=(
-                _compute_target(label_backend, label_devices) if label_backend else None
+                compute_target(label_backend, label_devices, prefix="label-")
             ),
             base_model=base_model,
             trainer_id=trainer_id,
             hyperparams=hyperparams or None,
             train_compute=(
-                _compute_target(train_backend, train_devices) if train_backend else None
+                compute_target(train_backend, train_devices, prefix="train-")
             ),
         )
     except (FileNotFoundError, ValueError) as e:
@@ -8137,14 +8081,7 @@ def tools() -> None:
     help=_QSEG_DOC["n_frames"]["help"],
 )
 @_MIN_CONF_OPT
-@click.option(
-    "--backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default=None,
-    help="Compute backend (default: the best one this machine has that the model "
-    "supports: CUDA, then MPS, then CPU).",
-)
-@_DEVICE_OPT
+@_BACKEND_OPTS
 @click.option(
     "--export",
     "export_path",
@@ -8172,10 +8109,6 @@ def tools_quick_segment(
             model_id = api_tools.default_model_for_machine()
         except RuntimeError as e:
             raise click.ClickException(str(e))
-    if backend is None:
-        # The GUI's compute row picks the same way (gui/compute_target.ComputeTargetRow), and
-        # the resolved backend is what the run's manifest records.
-        backend = best_supported_backend(api_models.supported_backends(model_id))
     sample = mode == "sample"
     if not sample and len(videos) > 1:
         raise click.ClickException(
@@ -8192,6 +8125,18 @@ def tools_quick_segment(
             "--export needs --consecutive: --sample frames are spread across the clip, so "
             "there is no clip to render"
         )
+    # A tool takes the target its surface assembles (`Tool`'s docstring) and has no
+    # `validate()` to pick one in, so the choice is made here, after the options are checked,
+    # through the one resolver every stage uses. The GUI's compute row picks the same way,
+    # and the manifest records it.
+    try:
+        compute = resolve_compute(
+            compute_target(backend, devices),
+            api_models.supported_backends(model_id),
+            what=f"model {model_id!r}",
+        )
+    except ValueError as e:
+        raise click.ClickException(str(e))
     parsed = [
         Prompt(
             targets=[
@@ -8209,7 +8154,7 @@ def tools_quick_segment(
         "prompt": parsed[0],
         "model_id": model_id,
         "model_variant": None,
-        "compute": _compute_target(backend, devices),
+        "compute": compute,
         "mode": mode,
         "whole_video": whole_video,
         "n_frames": n_frames,

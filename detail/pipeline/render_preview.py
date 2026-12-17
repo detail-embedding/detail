@@ -27,13 +27,13 @@ import numpy as np
 import yaml
 
 from detail.core import atomic
+from detail.core import subject
 from detail.core.dataclasses import (
     RenderContext,
     RenderPreviewJob,
     RenderPreviewResult,
 )
 from detail.core.registries import TRANSFORMS
-from detail.core.utils import decode_mask
 from detail.core.visualize import assign_colors, bgr_to_rgb, draw_mask, rgb_to_bgr
 from detail.executor import rundir
 from detail.storage import recording as recording_store
@@ -116,9 +116,7 @@ def run_render_preview(
         if actual_frame != cand.frame_idx:
             continue  # never pair a picture with another frame's stored mask
         frame_rgb = bgr_to_rgb(frame_bgr)
-        mask = decode_mask(cand.mask_rles[0], (frame_h, frame_w))
-        for extra in cand.mask_rles[1:]:  # OR-merge a frame's detections
-            mask = mask | decode_mask(extra, (frame_h, frame_w))
+        mask = subject.union_mask(cand.mask_rles, (frame_h, frame_w))
 
         ctx = RenderContext(
             frame=frame_rgb,
@@ -208,52 +206,45 @@ def _collect_candidates(
     tracking_dir: Path,
     requested: set[int],
 ) -> list[_Candidate]:
-    # Group detection rows by (track, part, frame); a group renders as one image
-    # (its masks OR-merged), matching what the embedding stage embeds. ``part_index`` is the
-    # part's **play** index — what ``video_files`` and the timestamp maps are indexed by —
-    # not its position in the sorted folder listing, which a part move makes differ.
-    groups: dict[tuple[int, int, int], list[int]] = {}
-    readers: dict[int, dict] = {}
+    # One candidate per (track, part, frame): the track's detections there are one subject
+    # (``core/subject.py``), rendered as one image, matching what the embedding stage embeds.
+    # Candidates are in order of their first detection row, part by part, which is the order
+    # ``_sample`` draws from. ``part_index`` is the part's **play** index — what
+    # ``video_files`` and the timestamp maps are indexed by — not its position in the sorted
+    # folder listing, which a part move makes differ.
+    out: list[_Candidate] = []
     for part_index, part_path in recording_store.parts_in_play_order(
         recording_dir, detection_dir, data
     ):
         det = DetectionPartReader(part_path).read()
-        readers[part_index] = det
         object_id = PartZarrReader(
             tracking_dir / "assignments" / part_path.name
         ).read()["object_id"]
-        for row in range(len(det["frame_idx"])):
-            tid = int(object_id[row])
-            if tid not in requested:
-                continue
-            groups.setdefault((tid, part_index, int(det["frame_idx"][row])), []).append(
-                row
-            )
-
-    out: list[_Candidate] = []
-    for (tid, part_index, frame), rows in groups.items():
-        det = readers[part_index]
-        rep = max(rows, key=lambda r: float(det["confidence"][r]))
-        boxes = [det["bbox"][r] for r in rows]
-        union = (
-            min(float(b[0]) for b in boxes),
-            min(float(b[1]) for b in boxes),
-            max(float(b[2]) for b in boxes),
-            max(float(b[3]) for b in boxes),
-        )
-        out.append(
-            _Candidate(
-                track_id=tid,
-                part_index=part_index,
-                det_row=rep,
-                frame_idx=frame,
-                t_ns=int(det["t_ns"][rep]),
-                bbox=union,
-                mask_rles=[str(det["mask_rle"][r]) for r in rows],
-                class_name=str(det["class_name"][rep]),
-                confidence=float(det["confidence"][rep]),
-            )
-        )
+        part: list[tuple[int, _Candidate]] = []
+        for tid in sorted(requested):
+            groups = subject.track_frames(det["frame_idx"], object_id, tid)
+            boxes = subject.union_boxes(np.asarray(det["bbox"]), groups)
+            leads = subject.lead_rows(det["confidence"], groups)
+            for i, frame in enumerate(groups.frames.tolist()):
+                rows = groups.rows_of(i)
+                rep = int(leads[i])
+                part.append(
+                    (
+                        int(rows[0]),
+                        _Candidate(
+                            track_id=tid,
+                            part_index=part_index,
+                            det_row=rep,
+                            frame_idx=frame,
+                            t_ns=int(det["t_ns"][rep]),
+                            bbox=tuple(float(v) for v in boxes[i]),
+                            mask_rles=[str(det["mask_rle"][r]) for r in rows],
+                            class_name=str(det["class_name"][rep]),
+                            confidence=float(det["confidence"][rep]),
+                        ),
+                    )
+                )
+        out.extend(cand for _, cand in sorted(part, key=lambda item: item[0]))
     return out
 
 

@@ -209,6 +209,8 @@ GUARD_FILES = frozenset(
         "tests/core/test_cpu.py",
         # Every tracker refuses an out-of-range setting at launch, swept over TRACKERS (#161).
         "tests/trackers/test_tracker_params.py",
+        # A track's detections on a frame are one subject, merged only in core/subject.py.
+        "tests/core/test_subject.py",
         # The montage's CLI opens on the API's defaults (the window reads them directly).
         "tests/api/test_montage_surface_parity.py",
         # A numpy channel swap is a strided copy ~45x slower than visualize's cv2 helpers.
@@ -247,6 +249,8 @@ GUARD_FILES = frozenset(
         "tests/test_user_file_shapes.py",
         # Every CLI path option is `cli_paths.UserPath`, so a quoted `~` is the home folder.
         "tests/test_cli_paths.py",
+        # Every CLI backend option leaves the choice to the stage, which resolves it once.
+        "tests/test_cli_compute.py",
         # The CLI root shows a UserInputError as one line and lets a bug's traceback
         # through; one row per #33 finding with a CLI step.
         "tests/test_cli_user_errors.py",

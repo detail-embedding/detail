@@ -32,10 +32,11 @@ import numpy as np
 import yaml
 
 from detail.core import atomic
+from detail.core import subject
 from detail.analysis.geometry import mask_extent
 from detail.analysis.geometry import window_centre_norm
 from detail.configs.location_export import LocationExportConfig
-from detail.core.utils import active_polygon_at_frame, decode_mask
+from detail.core.utils import active_polygon_at_frame
 from detail.executor import rundir
 from detail.storage import recording as recording_store
 from detail.storage import spatial as spatial_store
@@ -365,11 +366,14 @@ def _plan_groups(parts, tracking_dir: Path, offsets: list[int]) -> list[tuple]:
         frame_idx = np.asarray(reader.column("frame_idx"))
         t_ns = np.asarray(reader.column("t_ns"))
         offset = offsets[part_index] if part_index < len(offsets) else offsets[-1]
-        groups: dict[tuple[int, int], list[int]] = defaultdict(list)
-        for i in np.where(object_id >= 0)[0]:
-            groups[(int(frame_idx[i]) + offset, int(object_id[i]))].append(int(i))
+        # A track's detections on a frame are one subject (core/subject.py).
+        groups: dict[tuple[int, int], list[int]] = {}
+        for oid in np.unique(object_id[object_id >= 0]).tolist():
+            by_frame = subject.track_frames(frame_idx, object_id, oid)
+            for i, frame in enumerate(by_frame.frames.tolist()):
+                groups[(frame + offset, oid)] = by_frame.rows_of(i).tolist()
         times = {key: int(t_ns[rows[0]]) for key, rows in groups.items()}
-        planned.append((det_part, dict(groups), times))
+        planned.append((det_part, groups, times))
     return planned
 
 
@@ -385,14 +389,6 @@ def _sampled_keys(planned: list[tuple], sample_fps: float) -> set[tuple[int, int
         t_ns = np.array([t for t, _frame in seen], dtype=np.int64)
         kept.update((seen[i][1], oid) for i in sampled_indices(t_ns, sample_fps))
     return kept
-
-
-def _group_mask(mask_rle, rows: list[int], shape: tuple[int, int]) -> np.ndarray:
-    """One track's mask on one frame: its detections OR-merged, like embedding (§14)."""
-    mask = decode_mask(str(mask_rle[rows[0]]), shape).astype(bool)
-    for j in rows[1:]:
-        mask = mask | decode_mask(str(mask_rle[j]), shape).astype(bool)
-    return mask
 
 
 def compute_location_tables(
@@ -514,12 +510,8 @@ def compute_location_tables(
                 cache_frame = gframe
 
             t = int(t_ns[idxs[0]])
-            boxes = bbox[idxs]
-            box = (
-                boxes[:, 0].min(), boxes[:, 1].min(),
-                boxes[:, 2].max(), boxes[:, 3].max(),
-            )  # fmt: skip
-            mask = _group_mask(mask_rle, idxs, (mask_h, mask_w))
+            box = tuple(subject.union_box(bbox[idxs]))
+            mask = subject.union_mask([mask_rle[j] for j in idxs], (mask_h, mask_w))
 
             bf = _bbox_features(box, fw, fh)
             # Everything about the mask is measured on its own window of the grid: an

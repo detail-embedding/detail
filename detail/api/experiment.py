@@ -27,6 +27,7 @@ from detail.api.models import ImportedModelRef  # re-exported; machine-global (�
 from detail.api.recording import Recording
 from detail.configs.distill import DistillConfig
 from detail.configs.labeling import LabelingConfig
+from detail.configs.labeling import check_classes
 from detail.configs.labeling import with_negative_prompt
 from detail.core import progress as progress_mod
 from detail.core.dataclasses import (
@@ -58,7 +59,7 @@ from detail.core.ids import sorted_by_id
 from detail.core.progress import remaining_seconds
 from detail.core.registries import TRAINERS
 from detail.models import distilled as distilled_store
-from detail.core.utils import check_cuda_indices, default_compute, utc_timestamp
+from detail.core.utils import resolve_compute, utc_timestamp
 from detail.core.visualize import rgb_to_bgr
 from detail.executor import rundir
 from detail.executor.base import RunHandle
@@ -3239,23 +3240,18 @@ class Experiment:
         once); promote it with :meth:`promote_model` for cross-experiment reuse.
 
         Raises:
-            ValueError: no/duplicate classes, a non-prompt-capable label model, a recording
+            ValueError: no classes, class ids not 0 to n-1, a repeated class name or
+                prompt (``check_classes``), a non-prompt-capable label model, a recording
                 without video, ``n_frames`` above the frames available, the label model not
                 ready, an unknown/unready trainer, an unsupported train backend, or invalid
                 hyperparameters; or a ``negative_prompt`` that is also one of the classes.
         """
         import_runner_modules(_PIPELINE_RUNNERS)
         recording_ids = self._sampling_recordings(source_recording_ids)
-        if not classes:
-            raise ValueError("labeling needs at least one class (a name + text prompt)")
+        check_classes(classes)
         # The label stage adds the negative class itself (label_dataset); the clash is refused
         # here too, so a bad combination fails before the run exists (Tenet 10).
         with_negative_prompt(classes, negative_prompt)
-        prompts = [c.prompt for c in classes]
-        if len(set(prompts)) != len(prompts):
-            raise ValueError(
-                "two classes share a text prompt; prompts must be distinct"
-            )
         capable = api_models.prompt_capable_models()
         if label_model_id not in capable:
             raise ValueError(
@@ -3285,14 +3281,9 @@ class Experiment:
             raise ValueError(
                 f"trainer {trainer_id!r} is not ready (install its backend)"
             )
-        train_compute = train_compute or default_compute(trainer.supported_backends)
-        if train_compute.backend not in trainer.supported_backends:
-            raise ValueError(
-                f"trainer {trainer_id!r} does not support backend "
-                f"{train_compute.backend!r}; supports {trainer.supported_backends}"
-            )
-        if train_compute.backend == "cuda" and train_compute.device_indices:
-            check_cuda_indices(train_compute.device_indices)
+        train_compute = resolve_compute(
+            train_compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
+        )
         hyperparams = trainer.validate_hyperparams(hyperparams or {})
         # Enforce the run-level composition + a non-empty name before the recording sweep.
         DistillConfig.model_validate(
@@ -3328,8 +3319,10 @@ class Experiment:
         access = self.check_model_access(lab_cfg.model_id)
         if not access.ready:
             raise ValueError(f"{lab_cfg.model_id} is not ready — {access.message}")
-        label_compute = label_compute or default_compute(
-            api_models.supported_backends(lab_cfg.model_id)
+        label_compute = resolve_compute(
+            label_compute,
+            api_models.supported_backends(lab_cfg.model_id),
+            what=f"model {lab_cfg.model_id!r}",
         )
         run_id = distill_store.next_distill_id(self._dir)
         config = {
@@ -3745,7 +3738,8 @@ class Experiment:
         :class:`LabelingConfig`; the checks below need recording data and stay here.
 
         Raises:
-            ValueError: no classes, duplicate class prompts, a scalar out of its model bounds
+            ValueError: no classes, class ids not 0 to n-1, a repeated class name or
+                prompt (``check_classes``), a scalar out of its model bounds
                 (bad ``sampling`` / ``val_split`` / ``n_frames`` / thresholds), a model that is not
                 prompt-capable, a recording without video, ``n_frames`` above the frames available,
                 the chosen model not ready, or a ``negative_prompt`` that is also one of the
@@ -3753,14 +3747,7 @@ class Experiment:
         """
         import_runner_modules(_PIPELINE_RUNNERS)
         recording_ids = self._sampling_recordings(source_recording_ids)
-        compute = compute or default_compute(api_models.supported_backends(model_id))
-        if not classes:
-            raise ValueError("labeling needs at least one class (a name + text prompt)")
-        prompts = [c.prompt for c in classes]
-        if len(set(prompts)) != len(prompts):
-            raise ValueError(
-                "two classes share a text prompt; prompts must be distinct"
-            )
+        check_classes(classes)
         capable = api_models.prompt_capable_models()
         if model_id not in capable:
             raise ValueError(
@@ -3808,6 +3795,10 @@ class Experiment:
         status = self.check_model_access(cfg.model_id)
         if not status.ready:
             raise ValueError(f"{cfg.model_id} is not ready — {status.message}")
+        # Last: what the user typed is checked before where it can run (#156).
+        compute = resolve_compute(
+            compute, api_models.supported_backends(model_id), what=f"model {model_id!r}"
+        )
 
         dataset_id = datasets_store.next_dataset_id(self._dir)
         job = LabelingJob(
@@ -4079,14 +4070,9 @@ class Experiment:
             raise ValueError(
                 f"trainer {trainer_id!r} is not ready (install its backend)"
             )
-        compute = compute or default_compute(trainer.supported_backends)
-        if compute.backend not in trainer.supported_backends:
-            raise ValueError(
-                f"trainer {trainer_id!r} does not support backend "
-                f"{compute.backend!r}; supports {trainer.supported_backends}"
-            )
-        if compute.backend == "cuda" and compute.device_indices:
-            check_cuda_indices(compute.device_indices)
+        compute = resolve_compute(
+            compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
+        )
         hyperparams = trainer.validate_hyperparams(hyperparams or {})
         # A base checkpoint that cannot learn the dataset's labels (a -seg base on a pose
         # dataset, or the reverse) fails here, before anything is downloaded or written.

@@ -1417,7 +1417,7 @@ class ComputeTarget:
     cloud_instance: str | None          # for cloud: "A100" | "g4dn.xlarge" | etc.
 ```
 
-The `ComputeTarget` rides on the job (no `config.yaml` default; §1). The model receives only the resolved device string from `core/utils.resolve_device`: Ultralytics-style indices for CUDA (`"0"`, `"0,1"`), or `"mps"` / `"cpu"`. A torch-backed model's `load` turns that into a torch device with `core/utils.torch_device` (`"0,1"` → `"cuda:0"`). `device_indices: None` resolves to GPU 0 — spreading a run over every available GPU when none are named is not built; name the indices to use more than one. The `"cloud"` backend and the two `cloud_*` fields are design (§6): `resolve_device` refuses `"cloud"`.
+The `ComputeTarget` rides on the job (no `config.yaml` default; §1). Left out (`None`, from a CLI command with no `--backend` or an API call with no `compute`), it is resolved by `core/utils.resolve_compute` to the fastest backend this machine has that the component runs on, in the stage's `validate()` (written back, Tenet 9) or in the API method that launches without a stage. No CLI command or API path picks one of its own; the app's compute row shows its pick before the run, where the user can change it (`tests/test_cli_compute.py`). The model receives only the resolved device string from `core/utils.resolve_device`: Ultralytics-style indices for CUDA (`"0"`, `"0,1"`), or `"mps"` / `"cpu"`. A torch-backed model's `load` turns that into a torch device with `core/utils.torch_device` (`"0,1"` → `"cuda:0"`). `device_indices: None` resolves to GPU 0 — spreading a run over every available GPU when none are named is not built; name the indices to use more than one. The `"cloud"` backend and the two `cloud_*` fields are design (§6): `resolve_device` refuses `"cloud"`.
 
 ### Model variants (size axis)
 
@@ -2952,9 +2952,9 @@ MPS and CPU are supported if the trainer declares them in `supported_backends`. 
 ```python
 @dataclass
 class LabelingClass:
-    class_id: int
-    name: str
-    prompt: str       # SAM3 text prompt for this class
+    class_id: int     # 0 to n-1 over a job's classes, one each (Ultralytics refuses a gap)
+    name: str         # distinct: labeling maps a detection to its id by class name
+    prompt: str       # SAM3 text prompt for this class; distinct
 
 @dataclass
 class LabelingJob:
@@ -3090,6 +3090,8 @@ status: "complete"          # "running" | "complete" | "partial" | "failed"
 > source. Frames are read by seeking, each decoded exactly (`read_frame_at` with the
 > part's timestamp map; Tenet 11's labeling-sampler exception); a frame the decoder cannot
 > land on is skipped and redrawn from the same part, seeded by the dataset id.
+
+**Class ids.** A surface never numbers classes itself: it hands the `(name, prompt)` rows it keeps to `configs/labeling.number_classes`, which numbers them 0 to n-1 in order, so a blank form row leaves no gap (#155). `Experiment.label_dataset` and `distill` refuse, before a run exists, a class list whose ids are not 0 to n-1 one each, or in which a name or a prompt repeats (`configs/labeling.check_classes`). `storage/datasets.write_data_yaml`, which every dataset source writes through, applies the same id-and-name rule (`check_class_numbering`).
 
 Sampling is proportional to recording frame count — longer recordings contribute more frames. The total `n_frames` is distributed across source recordings weighted by their frame counts. Within each video, `LabelingJob.sampling` picks the draw: `"stratified"` (the default) spreads the frames evenly across time, `"uniform"` draws them at random without replacement.
 
@@ -3718,7 +3720,7 @@ a *preference* — is the better fix and is not yet built.
 
 For the known-subject-count case (one animal per recording) at a low detection threshold, a multi-subject IoU tracker spawns a track per spurious detection. `AnchorTracker` instead, per frame: (1) keeps the single top-confidence detection above `conf_threshold` whose bbox center is in the arena, as the subject anchor (`object_id 0`) — and, when `require_contiguous` is on, whose mask is a single connected component (a `cv2.connectedComponents` contiguity gate); (2) attaches nearby lower-confidence detections (above `secondary_conf`, bbox IoU ≥ `iou_threshold` with the anchor, up to `max_secondary`) with the **same** `object_id` — recovering fragments when the detector splits the animal across detections; (3) leaves everything else `object_id = -1`. Identity is trivial for one subject (track 0 in every frame); `num_subjects > 1` requires a cross-frame association layer and is rejected by `validate_hyperparams` until built. The mask resolution for the contiguity decode is read once from the detection run's `job.json` envelope (`mask_resolution`).
 
-**A track may hold more than one detection per frame.** The assignment zarr already permits this (one `object_id` per detection row; the id simply repeats within a frame). The embedding stage (§14) groups a track's detection rows by frame and **OR-merges their masks into one subject silhouette per frame** — so the secondaries become full-silhouette recovery, and there is exactly one embedded image per frame. This is a no-op for a tracker run that assigns ≤1 detection per track-frame (e.g. `iou_single_tracker` at its default `max_merge = 0`, where each group has size 1). The render-preview (§14) merges the same way so its input-image preview matches what is embedded.
+**A track may hold more than one detection per frame.** The assignment zarr already permits this (one `object_id` per detection row; the id simply repeats within a frame). The embedding stage (§14) groups a track's detection rows by frame and **OR-merges their masks into one subject silhouette per frame** — so the secondaries become full-silhouette recovery, and there is exactly one embedded image per frame. This is a no-op for a tracker run that assigns ≤1 detection per track-frame (e.g. `iou_single_tracker` at its default `max_merge = 0`, where each group has size 1). The render-preview (§14) merges the same way so its input-image preview matches what is embedded. **Every reader of "the track on this frame" merges, and they merge through one function**: `core/subject.py` groups a track's rows by frame, takes the union of their boxes, ORs their masks, and takes the class, confidence and `det_row` of the highest-confidence piece. Clip footage and montages, frame slices, the masked crops, the sampler, embedding, kinematics, the location tables and the preview cache all call it, so a split animal is one animal everywhere; a reader that keeps one piece, or lists the frame once per piece, is the bug `tests/core/test_subject.py` scans for. Viewers that draw every detection (the run preview's overlay, the mask pane) keep the pieces apart on purpose.
 
 ### `IoUSingleTracker` — IoU-continuity single-subject tracker
 

@@ -47,6 +47,8 @@ detail/
 │   ├── atomic.py         # replace / retry_on_lock / file_lock — the seam every
 │   │                     # concurrently-read experiment file is written through
 │   ├── utils.py          # resolve_device, resolve_track_id, t_ns conv, polygon_at_frame
+│   ├── subject.py        # one subject per frame: a track's detections on a frame (anchor
+│   │                     # secondaries) grouped, box union, mask OR — every reader's one merge
 │   ├── rle.py            # §26: RunMask, a COCO RLE mask read as runs; the assignment's few-pixel
 │   │                     # membership test with no decode (utils.decode_mask is the dense read)
 │   ├── ids.py
@@ -351,6 +353,7 @@ detail/
 │   └── _runner_modules.py# shared PIPELINE_RUNNERS list (Experiment + Recording use it)
 ├── cli.py                # click-based CLI; entry point `detail` (or `python -m detail`)
 ├── cli_paths.py          # UserPath: the one path type for every CLI path option (expands `~`)
+├── cli_compute.py        # --backend / --device for every command; left out, the stage picks
 ├── cli_keypoints.py      # §26: the `keypoints` command group, registered on cli.py's root
 │                         # group — its own module so the keypoint work never edits one region of cli.py
 ├── cli_numbers.py        # the finite float option types every float option in cli*.py uses

@@ -184,6 +184,27 @@ def test_labeling_dialog_requires_a_class(qapp, tmp_path, monkeypatch):
     assert dialog.run_handle is None  # not launched
 
 
+@pytest.mark.parametrize("dialog_name", ["GenerateLabelingDialog", "DistillDialog"])
+def test_a_blank_class_row_leaves_no_gap_in_the_class_ids(qapp, tmp_path, dialog_name):
+    """#155: the form numbered a class by its row, so a blank row between two filled ones
+    made classes 0 and 2, which Ultralytics refuses at training. `_classes` is what both
+    forms' Run hands the API."""
+    from detail.gui import fit as fitmod
+
+    dialog = getattr(fitmod, dialog_name)(Experiment.create("p", tmp_path))
+    while len(dialog._class_rows) < 3:
+        dialog._add_class_row()
+    for (name, prompt, _row), (n, p) in zip(
+        dialog._class_rows, [("mouse", "a mouse"), ("", ""), ("pellet", "a pellet")]
+    ):
+        name.setText(n)
+        prompt.setText(p)
+
+    classes = dialog._classes()
+
+    assert [(c.class_id, c.name) for c in classes] == [(0, "mouse"), (1, "pellet")]
+
+
 def test_labeling_prompt_test_seeds_from_classes(qapp, tmp_path, stub_yolo_model):
     from detail.gui.fit import GenerateLabelingDialog
     from detail.gui.preview import PromptTestDialog

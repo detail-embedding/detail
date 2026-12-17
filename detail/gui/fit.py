@@ -31,6 +31,7 @@ from detail.api.experiment import Experiment
 from detail.api.models import prompt_capable_models
 from detail.configs.distill import DEFAULT_N_FRAMES
 from detail.configs.labeling import LabelingConfig
+from detail.configs.labeling import number_classes
 from detail.configs.labeling import with_negative_prompt
 from detail.core.dataclasses import LabelingClass
 from detail.gui.compute_target import ComputeTargetRow
@@ -91,6 +92,16 @@ def _prompt_test_classes(
     except ValueError as exc:
         QMessageBox.information(parent, "Test prompts", str(exc))
         return None
+
+
+def _filled_classes(class_rows: list) -> list[LabelingClass]:
+    """The classes a form's ``(name, prompt, row)`` rows give: the rows with both filled
+    in, numbered over the rows kept (``number_classes``), so a blank row leaves no gap in
+    the class ids (#155)."""
+    texts = (
+        (name.text().strip(), prompt.text().strip()) for name, prompt, _ in class_rows
+    )
+    return number_classes((name, prompt) for name, prompt in texts if name and prompt)
 
 
 def _colored(label: QLabel, ok: bool) -> None:
@@ -340,12 +351,7 @@ class GenerateLabelingDialog(Dialog):
         row.setParent(None)
 
     def _classes(self) -> list[LabelingClass]:
-        classes = []
-        for i, (name, prompt, _) in enumerate(self._class_rows):
-            n, p = name.text().strip(), prompt.text().strip()
-            if n and p:
-                classes.append(LabelingClass(class_id=i, name=n, prompt=p))
-        return classes
+        return _filled_classes(self._class_rows)
 
     def _open_prompt_test(self) -> None:
         dialog = self._build_prompt_test()
@@ -834,12 +840,7 @@ class DistillDialog(Dialog):
         row.setParent(None)
 
     def _classes(self) -> list[LabelingClass]:
-        classes = []
-        for i, (name, prompt, _) in enumerate(self._class_rows):
-            n, p = name.text().strip(), prompt.text().strip()
-            if n and p:
-                classes.append(LabelingClass(class_id=i, name=n, prompt=p))
-        return classes
+        return _filled_classes(self._class_rows)
 
     def _open_prompt_test(self) -> None:
         classes = _prompt_test_classes(self, self._classes(), self._negative.text())
