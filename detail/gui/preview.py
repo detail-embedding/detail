@@ -41,6 +41,7 @@ from detail.gui.full_frame import EnlargeableThumb
 from detail.gui.run_preview import _to_pixmap
 from detail.gui.spin import IntSpin
 from detail.gui.workers import GuiWorker
+from detail.models.session import ModelSession
 from detail.pipeline._detection_worker import _encode_mask
 
 
@@ -297,7 +298,7 @@ class _PreviewDialog(Dialog):
             QMessageBox.warning(self, self.windowTitle(), error)
             return
         self._run_btn.setEnabled(False)
-        self._status.setText("Running…")
+        self._status.setText(self._running_text())
         self._worker = _PreviewWorker(
             self._make_fn(self._current_recording()), receiver=self
         )
@@ -344,6 +345,10 @@ class _PreviewDialog(Dialog):
     def _run_label(self) -> str:
         return "Run"
 
+    def _running_text(self) -> str:
+        """The status line while the run is in flight."""
+        return "Running…"
+
     def _validate(self) -> str | None:
         return None
 
@@ -369,8 +374,29 @@ class PromptTestDialog(_PreviewDialog):
         self._seed_text = prompt_text
         self._closed_set = closed_set
         self._classes = list(classes or [])
+        #: The loaded model, kept from this window's first test until it closes: every
+        #: test after the first skips the load, which for SAM 3 is nearly all of a test's
+        #: time and memory. The model, variant and compute are fixed when the window
+        #: opens, so every test asks for the same one.
+        self._session = ModelSession()
         super().__init__(recordings, parent)
         self.setWindowTitle("Detection test" if closed_set else "Prompt test")
+
+    def done(self, result: int) -> None:
+        """Every way of closing ends here (Close, Esc, the window's button): let go of the
+        model.
+
+        Never waits: closed while a test runs, the session lets go when that test ends.
+        Either way the app's collector frees the model within its next tick
+        (``ui_thread_gc.collect_due``); nothing is collected from here.
+        """
+        self._session.close()
+        super().done(result)
+
+    def _running_text(self) -> str:
+        if self._session.loaded:
+            return "Running…"
+        return "Loading the model, then running…"
 
     def _build_form(self, form: QFormLayout) -> None:
         if self._closed_set:
@@ -452,6 +478,7 @@ class PromptTestDialog(_PreviewDialog):
         n = self._n.value()
         model_id, compute = self._model_id, self._compute
         model_variant = self._model_variant
+        session = self._session
         # Closed-set: no text prompts; preview the chosen trained classes instead.
         prompts = [] if self._closed_set else self._prompt_list()
         display_classes = self._checked_classes() if self._closed_set else None
@@ -478,6 +505,7 @@ class PromptTestDialog(_PreviewDialog):
                 n_sample_frames=n,
                 compute=compute,
                 on_result=lambda result: frames.append(_CompactFrame(result)),
+                session=session,
             )
             labels = list(frames[0].rows) if frames else []
             prompt_columns = [

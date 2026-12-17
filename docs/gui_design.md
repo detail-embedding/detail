@@ -358,7 +358,8 @@ Banner:  [ Experiments ] [ Active processes ] [ Configuration ] [ Model manager 
          [ Keypoints manager ] [ Quick tools ] [ Docs ]               <running build>
 
 Experiments        full-width — one card per experiment (double-click a card → that project)
-Active processes   full-width — every run and export in flight, across every experiment
+Active processes   full-width — three sections across every experiment: Runs (running and failed),
+                     Exports and Imports (each also keeps its 10 most recent finished)
 Configuration      full-width — the setup checklist; each step drills in:
                      GPU / CUDA                          accelerator status + CUDA doctor (§1)
                      Hugging Face access                 token for gated downloads (§1)
@@ -1247,8 +1248,9 @@ cross-references above do not silently renumber.
   **Edit scene geometry…** opens `arena.SceneGeometryDialog`
   (`RecordingDetailPage._open_scene_geometry`, the one call site).
 - **Naming:** the user-facing term is **field of view**; `arena` survives as the *kind id* and
-  the storage directory (`SpatialKind(id="arena", label="Field of view")`). A single field of
-  view per recording — a deliberate reversal (2026-08-07) — so this is not a list to manage.
+  the storage directory (`SpatialKind(id="arena", label="Field of view")`). A recording may hold
+  any number of fields of view (`singleton=False`; the editor names new ones *field of view 1*,
+  *field of view 2*, …), as DESIGN_PLAN §10 says; a tracking run uses at most one.
 
 ### 4.9b Recording detail — Streams section *(content-area, on the recording page)*
 - **Purpose:** import + align + inspect time-series streams (§3).
@@ -1296,9 +1298,12 @@ cross-references above do not silently renumber.
   - module picker ← `PROCESSING_MODULES` (registry, §6.5) paired with its `ModuleUI` (§3.2)
   - recording multi-select ← `Experiment.recordings`, each annotated with **eligibility** (is `module.upstream` complete for it? derived from per-recording run status) — ineligible recordings disabled with a reason
   - config ← the module's `config_widget()`, which embeds its iteration tool (prompt-test F5 / render-preview F6) and pre-fills the settled config
-  - compute target (backend / devices)
+  - compute target (backend / devices): not a row of the dialog, but a row in the Advanced
+    Settings of each form that has one (`ComputeTargetRow`; detection, embedding and keypoint
+    detect — the tracking, keypoint track and analysis forms have none)
   - `[Run]` → `Experiment.run_processing(module_id, recording_ids, config)` `(new)` → fans out to per-recording `Recording.run` (§6.5)
-- **States:** validation (no/zero-eligible recordings, invalid config → inline errors).
+- **States:** validation (no/zero-eligible recordings, invalid config → the form's
+  `validation_error()` shown in a message box when Run is clicked).
 
 ### 4.14 Run detail — summary / management *(content-area detail)*
 - **Purpose:** progress + results + manage one run.

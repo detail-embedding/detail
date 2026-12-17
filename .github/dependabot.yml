@@ -1,0 +1,21 @@
+# Library upgrades arrive as one pull request a week that changes uv.lock, and nothing else.
+#
+# CI installs exactly what uv.lock names (.github/actions/constraints), so main and every other
+# pull request stay green when a library releases. This is where new releases get tested
+# instead: if this pull request goes red, the upgrade broke something, and the fix goes here.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    # Only uv.lock moves. pyproject.toml's ranges are what users install against and are
+    # changed by hand, for a reason (a floor a feature needs, a cap like ultralytics' minor
+    # series); a bot raising every floor to this week's release would narrow them for nothing.
+    versioning-strategy: lockfile-only
+    groups:
+      python-libraries:
+        patterns: ["*"]
+    commit-message:
+      prefix: "Libraries"

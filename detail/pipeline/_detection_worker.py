@@ -45,7 +45,8 @@ _PROGRESS_EVERY = 20
 PROGRESS_DIRNAME = "parts"
 STOP_FLAG_NAME = "stop.flag"
 
-# Populated by pool_initializer in the multi-GPU path; not used inline.
+# A pool worker's ``load_worker`` state, set by ``pool_initializer``; the inline path keeps its
+# own and never writes here.
 _WORKER_STATE: dict = {}
 
 
@@ -308,83 +309,70 @@ def _dropped_tail(src_path: Path, frame_idx: int, in_total: int) -> list[int]:
 
 
 # --------------------------------------------------------------------------- #
-# Pool initializer (multi-GPU path only)
+# One worker, two hosts: the coordinator's own process, or a pool process per GPU
 # --------------------------------------------------------------------------- #
-def pool_initializer(
-    gpu_idx: int,
-    experiment_root: str,
-    model_id: str,
-    weights_source: str,
-    model_variant: str | None,
-    prompt_dict: dict,
-    conf_threshold: float,
-    batch_size: int,
-    pipeline_runner_modules: tuple[str, ...],
-) -> None:
-    """Pin this worker to ``gpu_idx``, load the model + prompt once. Module-
-    level globals are safe in a spawn-mode pool — each worker has isolated
-    state, and tasks dispatched to the same worker reuse it.
+# Both paths are handed the **job** and each part's **unit** whole and go through
+# ``load_worker`` and ``run_unit``; no job field is copied into a pool's arguments by hand,
+# so none can be left out on two or more GPUs only (#150's class).
+# Guard: tests/pipeline/test_pool_args_parity.py.
 
-    Must run **before any torch import** so ``CUDA_VISIBLE_DEVICES`` takes
-    effect — that's why we set the env var first and then import inside.
+
+def load_worker(
+    job, experiment_root: Path | str, *, device: str | None, gpu_idx: int | None
+) -> dict:
+    """Build a worker's state from the job: its model, loaded, at the job's threshold.
+
+    ``device`` ``None`` resolves the job's compute target (the inline path); a pool worker
+    passes ``"0"``, the only GPU its ``CUDA_VISIBLE_DEVICES`` leaves visible.
     """
-    os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_idx)
-    from detail.executor.runners import import_runner_modules
+    from detail.core.utils import resolve_device
     from detail.models.resolve import resolve_detection_model
 
-    import_runner_modules(pipeline_runner_modules)  # populates the model registries
     model = resolve_detection_model(
-        experiment_root, model_id, weights_source, model_variant
+        experiment_root, job.model_id, job.weights_source, job.model_variant
     )
-    # ``model.load`` expects the Ultralytics-style index string that
-    # ``resolve_device`` produces (``"0"``, ``"0,1"``), not a ``"cuda:N"`` device
-    # string — backends like SAM3 prefix ``cuda:`` themselves and would otherwise
-    # build ``cuda:cuda:0``. With CUDA_VISIBLE_DEVICES set to the assigned GPU,
-    # the only visible device is index 0 from the child's perspective.
-    model.load("0")
-    model.set_conf_threshold(conf_threshold)
-    _WORKER_STATE["model"] = model
-    _WORKER_STATE["prompt"] = Prompt.from_dict(prompt_dict)
-    _WORKER_STATE["conf_threshold"] = conf_threshold
-    _WORKER_STATE["batch_size"] = batch_size
-    _WORKER_STATE["gpu_idx"] = gpu_idx
+    # ``model.load`` takes the Ultralytics-style index string (``"0"``, ``"0,1"``), never
+    # ``"cuda:N"``: backends like SAM3 prefix ``cuda:`` themselves and would build
+    # ``cuda:cuda:0``.
+    model.load(
+        resolve_device(job.compute, model.supported_backends)
+        if device is None
+        else device
+    )
+    model.set_conf_threshold(job.conf_threshold)
+    return {"job": job, "model": model, "gpu_idx": gpu_idx}
 
 
-def pool_run_part(args: dict) -> dict:
-    """Pool task entry — pulls model/prompt from worker-local state, calls
-    ``run_part``, and catches any exception so one bad part doesn't crash the
-    pool. Returns the same status dict shape with ``status="failed"`` on
-    exception and the exception string in ``error``.
+def run_unit(state: dict, unit: dict) -> dict:
+    """Detect one part with a worker's state: the one call both paths make.
+
+    Any exception comes back as the part's failed status, so one bad part (a batch out of
+    memory, say) fails that part and not the coordinator or the pool.
     """
     try:
+        job = state["job"]
         return run_part(
-            part=args["part"],
-            part_index=args["part_index"],
-            parts_total=args["parts_total"],
-            recording_dir=Path(args["recording_dir"]),
-            recording_data=args["recording_data"],
-            every_n_frames=int(args.get("every_n_frames") or 1),
-            out_zarr_path=Path(args["out_zarr_path"]),
-            progress_json_path=(
-                Path(args["progress_json_path"])
-                if args.get("progress_json_path")
-                else None
-            ),
-            stop_flag_path=(
-                Path(args["stop_flag_path"]) if args.get("stop_flag_path") else None
-            ),
-            model=_WORKER_STATE["model"],
-            prompt=_WORKER_STATE["prompt"],
-            conf_threshold=_WORKER_STATE["conf_threshold"],
-            gpu_idx=_WORKER_STATE.get("gpu_idx"),
-            batch_size=_WORKER_STATE.get("batch_size", 1),
+            part=unit["part"],
+            part_index=unit["part_index"],
+            parts_total=unit["parts_total"],
+            recording_dir=Path(unit["recording_dir"]),
+            recording_data=unit["recording_data"],
+            out_zarr_path=Path(unit["out_zarr_path"]),
+            progress_json_path=Path(unit["progress_json_path"]),
+            stop_flag_path=Path(unit["stop_flag_path"]),
+            every_n_frames=int(job.every_n_frames or 1),
+            model=state["model"],
+            prompt=job.prompt,
+            conf_threshold=job.conf_threshold,
+            batch_size=job.batch_size,
+            gpu_idx=state["gpu_idx"],
         )
-    except Exception as e:
-        # Capture-and-return so the pool keeps running other parts.
+    except Exception as e:  # isolation boundary: one part
+        part = unit["part"]
         return {
-            "id": recording_store.part_stem(args["part"]),
-            "file": args["part"].get("file") or recording_store.part_stem(args["part"]),
-            "gpu": _WORKER_STATE.get("gpu_idx"),
+            "id": recording_store.part_stem(part),
+            "file": part.get("file") or recording_store.part_stem(part),
+            "gpu": state.get("gpu_idx"),
             "status": "failed",
             "frames_done": 0,
             "frames_total": 0,
@@ -392,6 +380,32 @@ def pool_run_part(args: dict) -> dict:
             "dropped_frames": [],
             "error": f"{type(e).__name__}: {e}",
         }
+
+
+def pool_initializer(
+    gpu_idx: int,
+    experiment_root: str,
+    job,
+    pipeline_runner_modules: tuple[str, ...],
+) -> None:
+    """Pin this pool worker to ``gpu_idx`` and load its state once from the job.
+
+    Module-level state is safe in a spawn-mode pool: each worker process has its own, and
+    tasks sent to the same worker reuse it. Sets ``CUDA_VISIBLE_DEVICES`` **before any torch
+    import**, so the imports are inside.
+    """
+    os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_idx)
+    from detail.executor.runners import import_runner_modules
+
+    import_runner_modules(pipeline_runner_modules)  # populates the model registries
+    _WORKER_STATE.update(
+        load_worker(job, experiment_root, device="0", gpu_idx=int(gpu_idx))
+    )
+
+
+def pool_run_part(unit: dict) -> dict:
+    """Pool task entry: ``run_unit`` on this worker's state."""
+    return run_unit(_WORKER_STATE, unit)
 
 
 # --------------------------------------------------------------------------- #

@@ -994,3 +994,38 @@ def test_exporting_a_run_whose_clip_moved_names_it_and_writes_nothing(
             quick_segment.export_frames(run_dir, record, out)
     assert "video-excluded" not in str(err.value)
     assert not out.exists()
+
+
+# --- the model is freed when the run ends (models/session.py, #139) ------------------- #
+@pytest.mark.parametrize("mode", ["sample", "consecutive"])
+def test_a_run_frees_its_model_before_it_returns(tmp_path, isolated_tools, mode):
+    """The tool runs in the app's own process. A model it merely let go of can stay on the
+    GPU until a collection runs, and torch keeps what was freed until its cache is emptied.
+    ``tests/models/test_session.py`` has the class; the stub here references itself, so
+    only a collection frees it, and "freed" is read through a weak reference."""
+    import gc
+    import weakref
+
+    loaded = []
+
+    class _Cyclic(_StubDetector):
+        model_id = "stub_cyclic"
+
+        def load(self, device):
+            self.me = self
+            loaded.append(weakref.ref(self))
+
+    register_model("stub_cyclic")(_Cyclic)
+    video = tmp_path / "clip.mp4"
+    _write_video(video, n_frames=6)
+    cfg = _config(video, n_frames=4, mode=mode)
+    cfg["model_id"] = "stub_cyclic"
+    was_enabled = gc.isenabled()
+    gc.enable()  # as in a script; a GUI test earlier in this worker turned it off
+    try:
+        record = api_tools.run_tool("quick_segment", cfg)
+        assert record["status"] == "complete"
+        assert [ref() for ref in loaded] == [None]
+    finally:
+        if not was_enabled:
+            gc.disable()

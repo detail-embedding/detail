@@ -53,13 +53,26 @@ A side camera tells them apart far better.
 
 ### A behavior scan's Measures view
 
-![The Measures view: a table of recording, subject, label, measure, value, unit and n, with bouts, rate, total time, share of time, mean and median bout length, bout length spread, time to first bout and gap between bouts, for grooming and rearing in each recording. Numbered markers sit on every control.](../assets/user-guides/single-animal/behavior-scan/measures.png)
+![The behavior scan's Measures view: the table of measures by recording, subject, label, measure, value, unit and n; the locations of each kept rearing match, one square per recording, with a note that all of one recording's fall in the top third; the player beside them; and the Interpretation section with Measure this run. Numbered markers sit on every control.](../assets/user-guides/single-animal/behavior-scan/measures.png)
 
 | # | Control | What it does |
 |---|---|---|
-| 1 | **The measures** | One row per recording, behavior and measure, with its value, unit and how many bouts it comes from (**n**). Click a heading to sort. |
-| 2 | **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](#finish-a-behavior-scan-or-clustering)). |
-| 3 | **Reopen** | Opens a finished run again. |
+| 1 | **Behavior** | Which behavior the locations and the interpretation below are for. |
+| 2 | **The measures** | One row per recording, behavior and measure, with its value, unit and how many bouts it comes from (**n**). Click a heading to sort. |
+| 3 | **Locations** | Folds away or opens one square per recording, with a dot where each kept match happened. Click a dot to play it beside them. |
+| 4 | **The slider** | Moves through the match playing. |
+| 5 | **Play** | Plays the match. |
+| 6 | **Speed** | How fast **Play** plays. |
+| 7 | **Prev frame** | Steps one frame back. |
+| 8 | **Next frame** | Steps one frame forward. |
+| 9 | **Export video…** | Saves the match as a video file. |
+| 10 | **Context** | Plays a few seconds either side too. **off** plays the match alone. |
+| 11 | **Masks** | Tints the animal's outline. |
+| 12 | **Frame number** | The frame shown. |
+| 13 | **Interpretation** | Folds away or opens the measures of the kept matches, such as how fast the animal moved during them. |
+| 14 | **Measure this run** | Works those measures out. It reads every match's tracking, which can take a minute on a long run. |
+| 15 | **Finish** | Says you are done with the run ([Finish a behavior scan or clustering](#finish-a-behavior-scan-or-clustering)). It can be reopened. Grayed out until every behavior has a cutoff. |
+| 16 | **Reopen** | Opens a finished run again, to change a cutoff. Grayed out while the run is open. |
 
 ### A clustering's Measures view
 
@@ -99,7 +112,10 @@ how many groups.
 
 When one animal contributed several recordings, averaging each animal first and counting every
 recording separately give different answers, so the form asks. It names the column it takes to
-identify your animals, with averaging within it chosen. Change the column if it guessed wrong.
+identify your animals, with averaging within it chosen. Name that column like an animal
+(`animal`, `AnimalID`, `Mouse ID` and the like) and the guess can use it: a column with one value
+on every recording is taken for the animal only when named like one, and a session or date that
+holds several of those animals is not taken at all. Change the column if it guessed wrong.
 When no animal contributed more than one recording there is nothing to decide, and the form says
 so instead of asking.
 

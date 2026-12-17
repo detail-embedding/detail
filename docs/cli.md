@@ -391,6 +391,9 @@ per-column detection summary; `--save-as <name>` also writes overlay JPGs + a
 `test.json` under `detections/prompt_tests/<name>/`, one JPG per frame and prompt, named by
 video part and frame (`part_000_frame_000042_prompt_0.jpg`). Creates no run.
 
+Each command loads the model, runs, and exits. Loading is most of the time for SAM 3, so
+compare candidates in one command (repeat `--prompt`), not one command per candidate.
+
 The model runs **wide open** and keeps every proposal it found, so `--min-conf` chooses
 what the summary counts and what the saved overlays draw, not what runs. Re-run with a
 different `--min-conf` to see another threshold; nothing was thrown away. (In the GUI the
@@ -1387,13 +1390,16 @@ the recordings by a column of `metadata.csv`, and report how the groups differ.
   `--snapshot snap_NN` re-runs against an earlier one. Comparisons saved before snapshots existed
   keep working and read the run's current artifact.
 
-  **`--aggregate-to` is required whenever your cohort has repeats.** It is the unit of analysis,
+  **`--aggregate-to` is required whenever an animal contributed more than one recording.** It is the unit of analysis,
   what one point in the result *is*. `--aggregate-to animal` averages each animal's recordings
   first, so one animal contributes one observation; `--aggregate-to none` treats every recording as
   its own observation. When one animal contributed several recordings the two give different
   answers and the output looks identical either way, so the CLI refuses rather than choosing, and
   the refusal names the column it found and how many recordings it covers, so you know which one to
-  pass. When no animal contributed more than one recording there is nothing to decide, and the
+  pass. It finds the animal the way the New comparison form does: a column with one value on every
+  recording counts only when named like an animal (`animal`, `AnimalID`, `Mouse ID`), and a column
+  that holds several of the animals of such a column, such as a session filmed with three mice,
+  does not. When no animal contributed more than one recording there is nothing to decide, and the
   command runs with one observation per recording. The recordings counted are the ones the source
   run covers (or `--recording`'s, when you name them), not every recording in the experiment. It is recorded on every row of `stats.csv` and
   in `summary.md`.
@@ -2616,6 +2622,11 @@ in the [GUI](gui.md), not the CLI. A few are gaps, and say so:
   its embedding run also identifies the *exemplar* recordings, so the spec resolution
   is bespoke (planned).
 - **Renderer preview**: preview the masked input image embedding will use.
+- **Keeping a model loaded between prompt tests**: the API's
+  `Recording.run_prompt_test(session=...)` takes a `detail.models.session.ModelSession` that
+  keeps the loaded model for the next test, and the GUI's prompt-test window keeps one while
+  it is open. A CLI command is one process that loads the model and exits, so it has nothing
+  to keep: give every candidate to one `detection prompt-test` (`--prompt` repeats).
 - **The clip window's enlarged panes and their exports**: opening a clip's Masks or Keypoints
   pane large, and writing it as an mp4 or GIF, is a thing you do while watching the clip window
   it follows, so it lives there. The API is `detail.api.clip_views.export_clip_pane`, which a

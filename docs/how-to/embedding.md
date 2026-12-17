@@ -165,14 +165,19 @@ Detail warns when the heading was known on fewer than 95% of the tracked frames,
 for more than 2 seconds at a time. Those frames are left out rather than embedded the wrong way
 round.
 
+The picture above shows the warning: on that recording the heading was lost for long stretches,
+and the run left those frames out.
+
 A short gap is fine to carry on with. Much less coverage means the keypoints are often unsure
-of the nose or tail: mark a few more example frames, especially of the poses where the heading
-was lost, and distill the keypoint model again.
+of the head or tail: mark a few more example frames, especially of the poses where the heading
+was lost, and distill the keypoint model again. A heading with one front point and one back
+point, as **Midline (3 points)** gives, is lost whenever either point is unsure; see [Choosing
+the points](#choosing-the-points).
 
 #### If the embedding looks wrong
 
 - **The head points left or up in Model input on many frames:** the heading's front and back
-  points are swapped, or the keypoints put the nose at the tail. Check the keypoints on the
+  points are swapped, or the keypoints put the head at the tail. Check the keypoints on the
   video.
 - **Very few frames are embedded:** the **Keypoint track run** does not match the **Tracking
   run**. [Run the embedding](#run-an-embedding) again with the keypoint track run made from
@@ -189,11 +194,11 @@ choose which keypoints are the front and which the back.
 
 1. In the embedding's **Launch a processing run** dialog, next to **Heading**, click **Define…**.
 2. Type a name in **Name**. Use letters, digits, `-` and `_` only.
-3. Under **Front points**, tick the points at the front of the animal.
-4. Under **Back points**, tick the points at the back.
+3. Under **Front points**, tick the points at the front of the animal, such as `head`.
+4. Under **Back points**, tick the points at the back, such as `tail`.
 5. Click **Save**.
 
-![The Define a heading dialog: the name body_axis, nose and neck_base ticked as front points, and tail_base ticked as the back point. Numbered markers sit on every control.](../assets/user-guides/single-animal/embedding/define-heading.png)
+![The Define a heading dialog: the name body_axis, head ticked as the front point, and tail ticked as the back point. Numbered markers sit on every control.](../assets/user-guides/single-animal/embedding/define-heading.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -210,7 +215,11 @@ the front points, an arrow, then the back points.
 
 The heading runs from the middle of the back points to the middle of the front points.
 
-- **Two front points rather than one**, such as the nose and the base of the neck: when the
-  nose is hidden for a frame, the neck still gives a heading.
+- **With Midline (3 points),** tick `head` as the front and `tail` as the back: the longest
+  line along the body, so the direction is steady. Leave `midpoint` out. It sits between the
+  two, so it adds nothing to the direction, and when the animal bends it pulls the heading to
+  one side.
+- **Two front points rather than one**, in a skeleton of your own, such as the nose and the
+  base of the neck: when the nose is hidden for a frame, the neck still gives a heading.
 - **Leave out the tail tip and the middle of the tail.** The tail swings on its own; the base
   of the tail stays in line with the body.
