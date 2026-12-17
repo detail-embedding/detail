@@ -730,7 +730,8 @@ for its background color), then the run's own progress follows.
   `--min-contour-area` (px, default `100`). No new inference; it reuses the run's
   stored masks. Writes `dataset_NNN`.
 - `label --experiment <dir> --name <name> --class NAME:PROMPT [--class …] --n-frames N`:
-  the second dataset source (no existing run needed). Sample N frames across recordings
+  the second dataset source (no existing run needed). Each `--class` needs its own name and
+  prompt; the classes are numbered in the order given. Sample N frames across recordings
   and label them with a prompt-capable model into a YOLO dataset. Options: `--model`
   (default `sam3` (gated)) and `--model-variant` (if the model has size options;
   omit for the model default), `--recording <id>` (repeatable; default every recording),

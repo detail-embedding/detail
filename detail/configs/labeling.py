@@ -4,6 +4,8 @@ nested inputs (``classes``, ``source_recording_ids``, ``compute``, ``name``) sta
 ``Experiment.label_dataset`` since they need recording data or are nested dataclasses.
 """
 
+from collections.abc import Iterable
+from collections.abc import Sequence
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -91,6 +93,62 @@ class LabelingConfig(BaseModel):
         if isinstance(value, str):
             return value.strip() or None
         return value
+
+
+def number_classes(rows: Iterable[tuple[str, str]]) -> list[LabelingClass]:
+    """``(name, prompt)`` rows as classes numbered 0 to n-1 in order, both stripped.
+
+    The one place a class id is minted from what a person typed: a form or a command line
+    gives the rows it keeps and never numbers them itself. Numbering by a form's row put a
+    gap in the ids wherever a blank row was skipped, and Ultralytics refuses that dataset
+    at training (#155).
+    """
+    return [
+        LabelingClass(class_id=i, name=name.strip(), prompt=prompt.strip())
+        for i, (name, prompt) in enumerate(rows)
+    ]
+
+
+def check_class_numbering(classes: Sequence[tuple[int, str]]) -> None:
+    """Raise unless ``(class_id, name)`` pairs are what a YOLO dataset can hold.
+
+    The ids are 0 to n-1, one each: Ultralytics refuses any other ``names`` at training.
+    Each name appears once: labeling maps a detection to its id by class name, so two
+    classes of one name put every label under one id and leave the other empty, which
+    trains without a word (#155). Read by the API before a run and by
+    ``datasets.write_data_yaml``, which every dataset source writes through.
+
+    Raises:
+        ValueError: An id outside 0 to n-1 or used twice, or a name used twice.
+    """
+    class_ids = sorted(class_id for class_id, _ in classes)
+    if class_ids != list(range(len(class_ids))):
+        raise ValueError(
+            f"class ids must be 0 to {len(class_ids) - 1}, one each; got "
+            f"{', '.join(str(i) for i in class_ids)}"
+        )
+    names = [name for _, name in classes]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        raise ValueError(
+            f"two classes are named {repeated[0]!r}; give each class its own name, "
+            "since a trained model reports a class by its name"
+        )
+
+
+def check_classes(classes: Sequence[LabelingClass]) -> None:
+    """Refuse a class list before a labeling run starts (Tenet 10): none at all, ids or
+    names :func:`check_class_numbering` refuses, or two classes with one text prompt.
+
+    Raises:
+        ValueError: As above, saying which.
+    """
+    if not classes:
+        raise ValueError("labeling needs at least one class (a name + text prompt)")
+    check_class_numbering([(c.class_id, c.name) for c in classes])
+    prompts = [c.prompt for c in classes]
+    if len(set(prompts)) != len(prompts):
+        raise ValueError("two classes share a text prompt; prompts must be distinct")
 
 
 def with_negative_prompt(

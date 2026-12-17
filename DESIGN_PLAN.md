@@ -2952,9 +2952,9 @@ MPS and CPU are supported if the trainer declares them in `supported_backends`. 
 ```python
 @dataclass
 class LabelingClass:
-    class_id: int
-    name: str
-    prompt: str       # SAM3 text prompt for this class
+    class_id: int     # 0 to n-1 over a job's classes, one each (Ultralytics refuses a gap)
+    name: str         # distinct: labeling maps a detection to its id by class name
+    prompt: str       # SAM3 text prompt for this class; distinct
 
 @dataclass
 class LabelingJob:
@@ -3090,6 +3090,8 @@ status: "complete"          # "running" | "complete" | "partial" | "failed"
 > source. Frames are read by seeking, each decoded exactly (`read_frame_at` with the
 > part's timestamp map; Tenet 11's labeling-sampler exception); a frame the decoder cannot
 > land on is skipped and redrawn from the same part, seeded by the dataset id.
+
+**Class ids.** A surface never numbers classes itself: it hands the `(name, prompt)` rows it keeps to `configs/labeling.number_classes`, which numbers them 0 to n-1 in order, so a blank form row leaves no gap (#155). `Experiment.label_dataset` and `distill` refuse, before a run exists, a class list whose ids are not 0 to n-1 one each, or in which a name or a prompt repeats (`configs/labeling.check_classes`). `storage/datasets.write_data_yaml`, which every dataset source writes through, applies the same id-and-name rule (`check_class_numbering`).
 
 Sampling is proportional to recording frame count — longer recordings contribute more frames. The total `n_frames` is distributed across source recordings weighted by their frame counts. Within each video, `LabelingJob.sampling` picks the draw: `"stratified"` (the default) spreads the frames evenly across time, `"uniform"` draws them at random without replacement.
 
