@@ -130,6 +130,8 @@ A fix is expected to cover the kind of bug, not only the one instance you hit. T
   can. If it does not reproduce, say so on the issue instead of changing code.
 - **A pull request names the issue it fixes** with `Closes #N` on its own line. When it merges
   into `main`, GitHub closes the issue.
+- **Check an issue's *Depends on* section before starting it, and again before merging.** If an
+  issue listed there is still open, wait for it.
 - **The person doing the work is the issue's assignee.**
 
 ## Public and private work
