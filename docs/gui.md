@@ -387,7 +387,7 @@ For bulk work, **Import CSV** merges a filled-in CSV and **Export CSV** writes a
 
 **Import matches your sheet on `recording_id`, `name`, or the video file name**, whichever you have. Hover **Import CSV** for the list. A sheet made before you imported the videos usually has the file name: head that column `file`, `file_name`, `filename`, `video`, `video_file` or `video_name` (any case). A file name matches on its base name, in any case, with or without the extension, against any of a recording's video parts. If the sheet has none of those headings, the import asks which column holds the video file name. Pick it from the list of the sheet's columns, or cancel.
 
-A key column only *matches* rows; it never renames anything (rename on the recording's page). Blank cells keep the existing value. A key that matches no recording, a file name two recordings share, or two rows for the same recording are all reported, and nothing is applied. **Export CSV** writes `recording_id`, `name` and `file` before your columns, so a filled-in template imports back on any of them.
+A key column only *matches* rows; it never renames anything (rename on the recording's page). Blank cells keep the existing value. A key that matches no recording, a file name two recordings share, or two rows for the same recording are all reported, and nothing is applied. **Export CSV** writes `recording_id`, `name` and `file` before your columns, so a filled-in template imports back on any of them. A column of your own called `name` or `file` takes that heading instead, and the import keeps it.
 
 ### Names, ids, and where a video came from {#recording-identity}
 
