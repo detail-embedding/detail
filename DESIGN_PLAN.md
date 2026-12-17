@@ -121,7 +121,7 @@ All pre-run checks complete before any output directory is created or any comput
 Frame reading within a part is always forward-sequential. No `cap.set(CAP_PROP_POS_FRAMES, ...)` during batch processing loops — only at part start, for lightweight preview and prompt-test operations, and in the **labeling sampler** (`pipeline/_dataset_common.py::exact_sampled_frames`), which reads a sparse random sample by seeking to each index. That last exception is allowed because a labeling frame's index is a *label*, not a join key, so it may seek — but each frame is decoded **exactly** (`read_frame_at` with the part's timestamp map, never cv2's `CAP_PROP_POS_FRAMES`), and a frame the decoder cannot land on is redrawn rather than labelled under another frame's index. It is **not** allowed for pipeline data that must stay frame-exact — detection, embedding, and the run-export dataset source keep forward-only `sequential_frames` so each frame lines up with its zarr row. Never accumulate an unbounded / whole-video list of frames; a **bounded** buffer of up to `batch_size` frames for batched GPU inference is allowed (memory stays O(batch_size), not O(video)). This is a hard memory constraint for long recordings.
 
 **12. Zarr writes use buffer-flush. Status reflects partial progress.**
-Outputs are written to zarr incrementally in fixed-size buffers, never accumulated in memory and dumped at the end. Each flush grows the array along axis 0 — `n = arr.shape[0]; arr.resize((n + m, *arr.shape[1:])); arr[n:] = buf` (zarr v3 has no `Array.append`). Flush buffer sizes are a whole multiple of the chunk size so a completed flush writes whole chunks. A long job that fails or is stopped is **re-run**, not continued: a processing run's retry (`Experiment.retry_run`, §15) runs each incomplete recording again, whole, under a fresh stage run id, so nothing appends to a half-written store. Only these pick up where they stopped: tracking resumes at a part boundary (§13, `part_handoff.json`); a cancelled or failed training or distill resumes from its last checkpoint (`Experiment.resume_training` / `resume_distill`, §12); and Query's runner skips search shards already on disk (§20). Job status has a `"partial"` state for a run that was interrupted and kept what it had written. The storage layer targets **zarr v3** (zarr-python ≥ 3.2); see "Zarr write idiom (v3)" in Section 9 for the canonical create/grow/encode pattern.
+Outputs are written to zarr incrementally in fixed-size buffers, never accumulated in memory and dumped at the end. Each flush grows the array along axis 0 — `n = arr.shape[0]; arr.resize((n + m, *arr.shape[1:])); arr[n:] = buf` (zarr v3 has no `Array.append`). Flush buffer sizes are a whole multiple of the chunk size so a completed flush writes whole chunks. A long job that fails or is stopped is **re-run**, not continued: a processing run's retry (`Experiment.retry_run`, §15) runs each incomplete recording again, whole, under a fresh stage run id, so nothing appends to a half-written store. Only these pick up where they stopped: a cancelled or failed training or distill resumes from its last checkpoint (`Experiment.resume_training` / `resume_distill`, §12); and Query's runner skips search shards already on disk (§20). Tracking does not: its trackers still write `part_handoff.json` at each part boundary, but no tracking run is ever started again under its own id, so none resumes (§13). Job status has a `"partial"` state for a cancelled run of any runner other than a processing module; every processing module (§6.5) records a cancel as `"cancelled"` instead, because none resumes and `"partial"` would promise a resume (§6 *What a cancel is recorded as*). The storage layer targets **zarr v3** (zarr-python ≥ 3.2); see "Zarr write idiom (v3)" in Section 9 for the canonical create/grow/encode pattern.
 
 **13. Backend-specific imports are lazy and module-local.**
 `from ultralytics import YOLO`, `import torch`, and any other backend import appears only inside the methods of the concrete implementation class, never at module top level. Excluding a backend means not importing its module — the registry never sees it and nothing else breaks.
@@ -300,6 +300,8 @@ name: "my_experiment"
 created_at: "2026-05-21T10:00:00Z"
 ```
 
+The first `Experiment.add_recording` adds `next_recording_index`, the counter recording ids are minted from (`storage/experiment.py::next_recording_id`, §3 *Recording id and name*). It only goes up; an experiment without it starts at 0.
+
 ### What is explicitly excluded from `config.yaml`
 
 - Video paths (recordings are discovered by scanning `recordings/`)
@@ -325,8 +327,8 @@ it, in this order:
    (`huggingface_hub.get_token()` — `HF_TOKEN` / `~/.cache/huggingface/token`), so
    a user who has already run `huggingface-cli login` needs no extra setup.
 
-`credentials.yaml` is keyed by provider so other secrets (cloud API keys, §6)
-live alongside the HF token, and is written with `0600` permissions:
+`credentials.yaml` is keyed by provider, and is written with `0600` permissions. Today it
+holds one key, the Hugging Face token (`storage/credentials.py`):
 
 ```yaml
 huggingface: "hf_xxx"
@@ -355,6 +357,8 @@ Video files and output data may live on a local SSD, an external hard drive, or 
 **Level 1 — experiment config** (`config.yaml`): references storage locations by name only. Never contains absolute paths.
 
 **Level 2 — machine-local storage config** (`~/.config/detail/storage.yaml`): maps names to actual paths or URIs on the current machine. Never committed or shared.
+
+The machine folder that holds `storage.yaml` and `credentials.yaml` (§1) is `~/.config/detail/` unless the `DETAIL_CONFIG_DIR` environment variable names another (`storage/locations.py::CONFIG_DIR`, `storage/credentials.py::CONFIG_DIR`). It is read at import, so a spawned worker uses its parent's folder; the test suite sets it so no test touches the real one.
 
 ```yaml
 # ~/.config/detail/storage.yaml
@@ -486,7 +490,7 @@ name: "recording_001"
 created_at: "2026-05-21T10:00:00Z"
 
 video:
-  storage: "default"
+  storage: "default"            # the first part's import mode, "default" (copied) or "reference"; read by nothing
   fps_container: 30.0
   fps_actual: 30.0
   fps_source: "container"       # the only value written today
@@ -618,11 +622,11 @@ The `index` field is the canonical ordering for both video files and stream file
 
 ### Time reference
 
-All timestamps are **integer nanoseconds from the start of the first video file** (`t=0`), stored as `int64`. This is the universal join key across all streams and video frames. A recording with no video has no video anchor; its streams use their own native clock.
+All timestamps are **integer nanoseconds from the first shown frame of the first video part** (`t=0`; Tenet 8), stored as `int64`. This is the universal join key across all streams and video frames. A recording with no video has no video anchor; its streams use their own native clock.
 
 ### Recording import (queue + bundle manifest)
 
-Recordings are imported **non-blockingly**: the GUI hands a batch to an app-level queue (`gui/import_queue.py`) and returns immediately; one background worker drains it batch by batch. Within a batch, `api/imports.py::import_pending` imports recordings **in parallel** when `core/utils.transcode_parallelism()` is above 1 (`min(4, cpu_count)`, overridden by `DETAIL_MAX_TRANSCODE_PARALLELISM`) and more than one recording has video or streams to import, and sequentially otherwise. At submit, **all** the recording shells are created at once (dir + metadata row + tags) so the whole bout is visible immediately — metadata-only recordings land `ready`, ones with pending video/streams land `queued`. `recording.yaml`'s `import_status` (`ready` | `queued` | `importing` | `failed` | `cancelled`) is persisted so a crashed import is visible + deletable, not stuck; on experiment open, orphaned `queued`/`importing` (no resume — in-memory queue) are reconciled to `failed` (`Experiment.reconcile_imports`). Every entry path produces the same `RecordingImportSpec` (`api/imports.py`: id + grouping vars + *optional* ordered video parts + streams) executed by one path — `create_shell` (fast) then `import_data` (video parts in order, then streams; the slow, deferrable part). The **source video path is never persisted** (Tenet 6 — it's external/absolute); a queued recording's pending source is held in the in-memory queue and shown in the Recordings view. Cancel keeps completed recordings and marks the remaining `queued` ones `cancelled` (tags preserved, not deleted).
+Recordings are imported **non-blockingly**: the GUI hands a batch to an app-level queue (`gui/import_queue.py`) and returns immediately; one background worker drains it batch by batch. Within a batch, `api/imports.py::import_pending` imports recordings **in parallel** when `core/utils.transcode_parallelism()` is above 1 (`min(4, cpu_count)`, overridden by `DETAIL_MAX_TRANSCODE_PARALLELISM`) and more than one recording has video or streams to import, and sequentially otherwise. At submit, **all** the recording shells are created at once (dir + metadata row + tags) so the whole bout is visible immediately — metadata-only recordings land `ready`, ones with pending video/streams land `queued`. `recording.yaml`'s `import_status` (`ready` | `queued` | `importing` | `failed` | `cancelled`) is persisted so a crashed import is visible + deletable, not stuck; on experiment open, orphaned `queued`/`importing` (no resume — in-memory queue) are reconciled to `failed` (`Experiment.reconcile_imports`). The GUI's Add recordings window and the bundle import (`build_specs`, from the GUI and the CLI) produce a `RecordingImportSpec` (`api/imports.py`: a `name`, an optional `id` — `create_shell` mints one when it is absent and keeps the one a bundle names — grouping vars + *optional* ordered video parts + streams) executed by one path — `create_shell` (fast) then `import_data` (video parts in order, then streams; the slow, deferrable part). The CLI's `recording create` and `recording add-video` build no spec: they call `Experiment.add_recording` and `Recording.add_video_part` directly. The **source video path is never persisted** (Tenet 6 — it's external/absolute); a queued recording's pending source is held in the in-memory queue and shown in the Recordings view. Cancel keeps completed recordings and marks the remaining `queued` ones `cancelled` (tags preserved, not deleted).
 
 **Previews after import.** A finished import queues the recording's display-only previews
 (§3 *Video preview cache*) on the GUI's background queue; the CLI's `recording add-video` builds
@@ -848,7 +852,7 @@ deliberately, with a version and a message; a *run output* never is.
 | video preview cache (§3) | machine-local, `preview_cache_dir()` | the GUI queue, `cache previews build` | minutes per hour of video per computer (above); hours on a big experiment | the key inputs above; silently mixed by an encode-parameter change | Compatibility contract above; pinned by `tests/storage/test_cache_compat.py` |
 | node cache (§22) | `<run>/node_cache.zarr` | **Rebuild clips**, `--rebuild-cache` | seconds per run; no video decode | a `built_from` mismatch, including `RULES` (`NodeView.stale_reason`) | Allowed when deliberate: bump `storage/node_cache.RULES` with a line in its list, so the INTERPRET banner says why and **Rebuild clips** fixes it. `RULES = 2` (a bout's run ended one span late, `8d9afd6a`) is the worked example: stale only for the bout methods it changed, `schema_version` kept at 1 because the arrays kept their names and meaning. Pinned in the same guard |
 | model weights | `model_cache_dir()` (`~/.cache/detail/models/`) | `install()` (Configuration, `detail model install`) | a download of GBs (SAM 3 and DINOv3 are multi-GB each) | a changed `hf_files` manifest, repo id or revision, or cache-dir resolution: `is_installed()` turns false | Change a manifest only for a new or corrected model; the run path never re-downloads (Hard Rules, *Model weights*) |
-| run outputs: detections, tracking, embeddings, analysis results | inside the experiment | re-running the stage | GPU hours on a big experiment, and the user's own decisions (labels, audits) attached to the run | **nothing**: not a cache | A schema change keeps old runs readable (an old column read as absent, a reader that branches on what the store has); never a "re-run to upgrade" |
+| run outputs: detections, tracking, embeddings, analysis results | inside the experiment | re-running the stage | GPU hours on a big experiment, and the user's own decisions (labels, audits) attached to the run | **nothing**: not a cache | A schema change keeps old runs readable (an old column read as absent, a reader that branches on what the store has); never a "re-run to upgrade". Two formats from before the first release are the exceptions, refused with a message that says to re-run: a keypoint run in the per-track layout (§26) and a run made on the removed downsampled video (§4) |
 
 
 ### Frame timestamp maps
@@ -1458,6 +1462,7 @@ class Model(VariantedModel, ABC):
 
 class DetectionModel(Model):
     supported_cue_types: list[type[Cue]]   # [] = closed set (a trained YOLO); [TextCue] = prompt-capable
+    supports_batching: bool = False        # True → predict_batch runs one batched forward pass
 
     def is_installed(self) -> bool:
         """Pure disk check: are this variant's `hf_files` all present in the cache?
@@ -1470,8 +1475,8 @@ class DetectionModel(Model):
         the backend explicitly (cache_dir= + local_files_only=True, or a resolved
         checkpoint path), and raise if they are absent rather than downloading —
         this runs in a pool worker with no progress channel, so a download here is
-        invisible by construction. Must call model.eval() and optionally
-        torch.compile(model) before returning."""
+        invisible by construction. Must call model.eval() before returning
+        (no model calls torch.compile, §12)."""
 
     def install(self, progress_cb: Callable[[InstallProgress], None] | None = None) -> None:
         """Make this model's weights present locally (the one-time, possibly large
@@ -1616,6 +1621,9 @@ live network call on every run.
 class ModelReadiness:
     ready: bool
     reason: str                 # "ok" | "not_installed" | "no_token" | "no_access" | "offline" | "bad_token"
+                                # | "missing_dependency" (a backend package is not installed: SAM3, DINOv3,
+                                #   trained YOLO, YOLO-pose) | "missing_weights" (a trained or YOLO-pose
+                                #   model's weights file is gone)
     message: str                # human, actionable
     action_url: str | None      # token settings, or the exact gate page
     repo_id: str | None
@@ -1647,7 +1655,9 @@ class SAM3(HFHubModel, DetectionModel):
     model_id = "sam3"
     hf_repo = "facebook/sam3"
     gated = True
+    hf_files = ["config.json", "sam3.pt"]   # the manifest: what is_installed() checks, what install() fetches
     supported_cue_types = [TextCue]
+    supported_backends = ["cuda"]           # no CPU or MPS path
     # load()/predict() import the backend lazily (Tenet 13)
 ```
 
@@ -1693,6 +1703,7 @@ class Executor(ABC):
     def status(self, job_id: str) -> JobStatus: ...
     def cancel(self, job_id: str) -> None: ...
     def stream_progress(self, job_id: str) -> Iterator[ProgressEvent]: ...
+    def error(self, job_id: str) -> str | None:             # a failed job's message; default None
 ```
 
 `Job`, `JobStatus`, and `ProgressEvent` are the shared types that cross the executor boundary. All are defined in `core/dataclasses.py`:
@@ -1701,10 +1712,10 @@ class Executor(ABC):
 class JobStatus(str, Enum):
     PENDING = "pending"
     RUNNING = "running"
-    PARTIAL = "partial"      # interrupted; kept what it had written (Tenet 12)
+    PARTIAL = "partial"      # a cancel of a runner other than a processing module (Tenet 12)
     COMPLETE = "complete"
     FAILED = "failed"
-    CANCELLED = "cancelled"  # via Executor.cancel
+    CANCELLED = "cancelled"  # via Executor.cancel; every processing module's cancel
 
 Job = (
     DetectionJob
@@ -1725,7 +1736,9 @@ ProgressEvent = (
 )
 ```
 
-These unions name the first-party types in `core/dataclasses.py`. A processing or analysis module (and a runner such as `keypoint_dataset` or `export_run`) registers its own job and event classes on import (*Job and progress-event registration*, §6.5), so the registry holds more types than the unions list.
+These unions name the first-party types in `core/dataclasses.py`. A processing or analysis module (and a runner such as `keypoint_dataset`) registers its own job and event classes on import (*Job and progress-event registration*, §6.5), so the registry holds more types than the unions list. `ExportJob` is defined and registered in `core/dataclasses.py` with the first-party types, though the unions omit it; `export_run` registers only its progress event.
+
+**What a cancel is recorded as.** A cancelled run of a processing module (§6.5) is recorded `cancelled`, however the runner ended: `register_processing_module` sets `RunnerSpec.cancel_status` from the module's `resumes`, which every registered module sets `False`, because `partial` would promise a resume the module does not have. Every other runner (analysis, training, labeling, dataset and export runs) keeps the worker's general mapping: `partial` when the runner returned after the cancel, `failed` when it raised.
 
 `JobStatus` is a `str`-subclass enum (not `StrEnum`, which is 3.11+) so its members serialize as their plain string value through `json.dumps` / `yaml.dump` — `job.json` and `recording.yaml` store `status: complete`, etc., with no special handling.
 
@@ -1793,7 +1806,7 @@ Cloud execution (not built) would write progress events to a status channel (S3 
 
 ### Run directory and `job.json`
 
-`LocalExecutor` IPC is filesystem-only. `submit` resolves the job's **run directory** — co-located with the stage's outputs; each runner registers a `run_dir_for(experiment_root, job)` resolver alongside its runner in `JOB_RUNNERS` — writes `job.json`, and spawns one worker subprocess (`python -m detail.executor.worker <run_dir>`). Stages self-register their runners via the modules named in `DETAIL_RUNNER_MODULES`, imported by both the executor and the worker.
+`LocalExecutor` IPC is filesystem-only. `submit` resolves the job's **run directory** — co-located with the stage's outputs; each runner registers a `run_dir_for(experiment_root, job)` resolver alongside its runner in `JOB_RUNNERS` — writes `job.json`, and spawns one worker subprocess (`python -P -m detail.executor.worker <run_dir>`). Every child Python that imports `detail` is started through `core/child_python.py` (`module_command`, `module_env`): `-P` keeps the folder the child was started in off its import path, and, unless the package is a regular site-packages install, this process's package folder goes first on `PYTHONPATH`, so the child imports the same `detail` (`docs/recorded_classes.md`; guard `tests/core/test_child_python.py`). Stages self-register their runners via the modules named in `DETAIL_RUNNER_MODULES`, which each spawn sets from its executor's own tuple; they are imported by the executor, the worker and both coordinators (`executor/coordinator.py`, `executor/distill_coordinator.py`).
 
 `job.json` is a **generic envelope** the executor reads, plus **stage-specific payload** keys it never touches:
 
@@ -1815,7 +1828,7 @@ Cloud execution (not built) would write progress events to a status channel (S3 
 - `pid` — the worker's process id, recorded by `LocalExecutor.submit` right after the spawn; what Cancel signals and the PID-reuse guard checks.
 - stage payload (e.g. detection's `parts[]` and `mask_resolution`, Section 7/9) lives alongside these keys and is managed entirely by the runner.
 
-Writes are atomic — a unique temp file per write (`tempfile.mkstemp`), moved into place with `core.atomic.replace` — so the polling reader never sees a torn file. Two processes write it during a run's startup (the executor records the worker's `pid` while the worker writes `status: running`); the unique temp name is what keeps one writer's replace from consuming the other's temp, and the last replace wins. Once running, the worker is the only writer and the executor only reads, so no locking is needed. One worker subprocess runs per job; multi-GPU part-parallelism lives inside the detection runner, not the executor.
+Writes are atomic — a unique temp file per write (`tempfile.mkstemp`), moved into place with `core.atomic.replace` — so the polling reader never sees a torn file. Two processes write it during a run's startup (the executor records the worker's `pid` while the worker writes `status: running`); the unique temp name is what keeps one writer's replace from consuming the other's temp, and the last replace wins. Once running, the worker is the only writer and the executor only reads, so no locking is needed. One worker subprocess runs per job; multi-GPU parallelism lives inside the detection and embedding runners, not the executor.
 
 **Stopping a run is two operations, and the difference is not a tuning parameter.**
 
@@ -1869,7 +1882,18 @@ class ProcessingModule(ABC):
     runs_key: str         # "detection_runs" — the recording.yaml list this module appends to
     upstream: str | None  # "video" | another module_id | None — the single input dependency
     job_class: type[Job]  # the typed, serializable Job dataclass (registered dynamically)
+    progress_counts_frames: bool  # required, no default: is frames_total a count of frames? (§6)
+    resumes: bool         # required, no default: False (every module today) records a cancel
+                          # as `cancelled`, through RunnerSpec.cancel_status (§6)
+    progress_event_class: type | None = None     # the stage's ProgressEvent, registered with the job
     config_model: type[BaseModel] | None = None  # the pydantic config model (§6.5, below)
+    identity_fields: tuple[str, ...] = ()        # record keys that define the run's spec (*Upstream run specs*)
+    identity_defaults: dict[str, object] = {}    # what an identity field means on a record that predates it
+    lineage_ref: tuple[str, str] | None = None   # (upstream module_id, record field) lineage recurses through
+    aux_refs: tuple[tuple[str, str], ...] = ()   # other inputs a run may read beside its lineage parent (§26)
+    offered_after: tuple[str, ...] | None = None # stages whose finished run offers this one next in the GUI;
+                                                 # None = the upstream plus every aux_refs module
+    batch: bool = False                          # one job over the whole selection (*Scope*)
 
     def validate(self, recording_dir: Path, recording_data: dict, config: dict) -> dict:
         """All pre-run checks (Tenet 10); raise specific errors; return normalized
@@ -1887,6 +1911,17 @@ class ProcessingModule(ABC):
 
     def output_path(self, run_id: str) -> str:
         """Recording-relative output dir recorded in recording.yaml (e.g. detections/det_01/)."""
+
+    # Hooks with defaults, overridden where a stage needs them.
+    def resolve_shared_config(self, experiment_dir, recording_ids, config, on_recording=None) -> dict:
+        """Values that must be identical across the selection, resolved once before the
+        per-recording validate loop. Default: config unchanged."""
+    def recording_parallelism(self) -> int:
+        """Recordings run at once in one processing run. Default 1; no module overrides it (§15)."""
+    def recompute_identity_from_job(self, job) -> dict:
+        """Derived identity fields recovered from the job for a record written before them."""
+    def resolve_upstream_spec(self, recording_dir, recording_data: dict, config: dict) -> dict:
+        """A batch `<upstream>_spec` resolved to this recording's own upstream run id."""
 
     # Provided by the base class; modules override only the extras hook.
     def run_record(self, run_id: str, config: dict, status: str) -> dict:
@@ -2140,7 +2175,7 @@ grab/retrieve, stride  model.prepare_batch  ─►  model.run_prepared  ─►  
 
 ### Multi-GPU parallel processing
 
-One independent process is assigned per video part, round-robin across available GPUs. Each worker reads its video part sequentially from start — no frame seeking, no shared state, no communication during execution. This is functionally identical to running independent detection scripts manually.
+One independent process is assigned per video part, round-robin across the GPUs named in `ComputeTarget.device_indices` (part *i* to the *i* mod *n*-th). Each worker reads its video part sequentially from start — no frame seeking, no shared state, no communication during execution. This is functionally identical to running independent detection scripts manually.
 
 ```
 Recording: part_001.mp4, part_002.mp4, part_003.mp4 — 2 GPUs
@@ -2159,7 +2194,7 @@ A list of indices in `ComputeTarget.device_indices` names the GPUs to use; `null
 - **`spawn` multiprocessing context.** Forking after CUDA init corrupts driver state; the pool uses `multiprocessing.get_context("spawn")`.
 - **Per-worker model load.** One `ProcessPoolExecutor(max_workers=1)` per assigned GPU; the pool's `initializer` loads the model once on that GPU. Parts dispatched round-robin reuse the loaded model.
 - **Cross-process channel.** File-based: each worker writes its per-part progress JSON under `<run_dir>/parts/<part_id>.json` (a sibling `.tmp` moved into place with `core.atomic.replace`). Stop signal is `<run_dir>/stop.flag`; workers poll before each forward pass (*Execution* above).
-- **Stop = failed (not partial).** A stopped detection run is reported as `status="failed"` rather than `"partial"`: detection does not resume, so `partial` would promise something it cannot do. A failed or stopped run is re-run, not continued (Tenet 12). Embedding treats a stop the same way (§14).
+- **Stop = failed (not partial).** A stopped part is reported as `status="failed"` rather than `"partial"`, and the run's own record says `cancelled` (`DetectionModule.resumes = False`, §6 *What a cancel is recorded as*): detection does not resume, so `partial` would promise something it cannot do. A failed or stopped run is re-run, not continued (Tenet 12). Embedding treats a stop the same way (§14).
 - **One worker failure ≠ run failure (mid-run); aggregate failure is final.** A worker that raises returns `status="failed"` to the coordinator via `pool_run_part`'s exception capture, and other parts continue. After all parts complete, the coordinator raises `RuntimeError` if any part failed — surfacing to the executor envelope as `status="failed"` for the whole run. A GPU out-of-memory error follows this path (*Validation checks* below).
 
 ### Directory structure
@@ -2269,7 +2304,7 @@ Zero detections on a frame is valid — the frame is walked and simply writes no
 
 ## 8. Prompt Testing
 
-A lightweight pre-detection step for evaluating prompts before committing to a full run. Runs on M randomly sampled frames with N prompts in parallel, returns results immediately for visual inspection. No chunking, no recovery, no zarr output.
+A lightweight pre-detection step for evaluating prompts before committing to a full run. Runs on M randomly sampled frames, the N prompts one after another on each frame (`pipeline/prompt_test.py`; a closed-set model runs once per frame and its detections are split by class), and returns results immediately for visual inspection. No chunking, no recovery, no zarr output.
 
 Prompt-test always samples the recording's own video and stamps `t_ns` from its active timestamp map, so its results join on the same time reference as everything else.
 
@@ -2285,6 +2320,8 @@ class PromptTestJob:
 ```
 
 There is no threshold on the job: the run keeps every proposal, and `Recording.run_prompt_test(..., min_conf=0.0)` takes the threshold as a **view** — what the saved images are drawn at and counted at (§9 *Confidence threshold*).
+
+A closed-set model (a trained or imported YOLO) takes no typed prompts: `run_prompt_test(..., display_classes=None)` builds one prompt per class to show — the model's own classes by default, or the ones `display_classes` names — so each class is one result column.
 
 Results are returned directly — one entry per sampled frame, one `FrameResult` (§5) per prompt:
 
@@ -2657,10 +2694,10 @@ recording_003,M001,vehicle,control,day 2
 
 - `recording_id` is the key column — always present, auto-populated when a new recording is created.
 - All other columns are user-defined. New columns can be added at any time.
-- Type inference from values (numeric, string, datetime) is applied at analysis time.
+- Type inference from values (number, date, time of day or category; `storage/metadata.py::infer_column_types`) is applied at analysis time.
 - The file is the single source of truth. There is no generated/user split — all content is user-owned.
 
-**Editing.** Cell-by-cell in the GUI's **Recording information** section (+ Add column), per-row in the Add recordings dialog, or in bulk via **CSV import** (`Experiment.import_metadata_csv` / `detail experiment import-metadata --csv`; GUI "Import CSV"). Import is **merge-only**: it sets the cells present, leaves recordings/columns not in the CSV untouched, and adds new columns. Requirements: a UTF-8 CSV with non-empty, non-duplicate headers and one **key column** — `recording_id`, else `name`, else a video-file-name column (`metadata.VIDEO_KEY_HEADERS`: `file`, `file_name`, `filename`, `video`, `video_file`, `video_name`, compared ignoring case, spaces and hyphens), or any column the caller names as `key_column` (matched as a video file name unless it is `recording_id` / `name`). With none recognised and none named, the import is refused with `MissingKeyColumnError`, which carries the header so a surface can ask (the GUI does; the CLI takes `--key`). A **video file name** matches on its base name, case-insensitive, extension optional, against every video part of every recording (`Experiment._video_file_matches` — the same rule `apply_stream_preset(by_video=True)` uses, #330). Key values must be non-empty; **every row must match exactly one existing recording, and no two rows the same one** — an unknown key, a file name shared by several recordings, or a duplicate is a hard error, all reported at once, and the whole import is rejected (nothing applied; Tenet 10). The key column and the derived export columns `name` / `file` are never stored as values. **Blank cells are skipped** (kept, never cleared). Export writes `recording_id`, `name`, `file` (the first video part's file name), then every column. `storage/metadata.py`: `load_import_csv` + `validate_import` (pure) → `apply_import` (reuses `upsert_row` / `add_column`).
+**Editing.** Cell-by-cell in the GUI's **Recording information** section (+ Add column), per-row in the Add recordings dialog, or in bulk via **CSV import** (`Experiment.import_metadata_csv` / `detail experiment import-metadata --csv`; GUI "Import CSV"). Import is **merge-only**: it sets the cells present, leaves recordings/columns not in the CSV untouched, and adds new columns. Requirements: a UTF-8 CSV with non-empty, non-duplicate headers and one **key column** — `recording_id`, else `name`, else a video-file-name column (`metadata.VIDEO_KEY_HEADERS`: `file`, `file_name`, `filename`, `video`, `video_file`, `video_name`, compared ignoring case, spaces and hyphens), or any column the caller names as `key_column` (matched as a video file name unless it is `recording_id` / `name`). With none recognised and none named, the import is refused: `load_import_csv` raises `MissingKeyColumnError`, and `import_metadata_csv` returns its message among the errors, like every other refusal. A surface asks before importing instead: `Experiment.metadata_csv_key(path)` returns the key column it would use (`None` when none is recognised) and the header, and the GUI then asks which column holds the video file name; the CLI takes `--key`. A **video file name** matches on its base name, case-insensitive, extension optional, against every video part of every recording (`Experiment._video_file_matches` — the same rule `apply_stream_preset(by_video=True)` uses, #330). Key values must be non-empty; **every row must match exactly one existing recording, and no two rows the same one** — an unknown key, a file name shared by several recordings, or a duplicate is a hard error, all reported at once, and the whole import is rejected (nothing applied; Tenet 10). The key column and the derived export columns `name` / `file` are never stored as values. **Blank cells are skipped** (kept, never cleared). Export writes `recording_id`, `name`, `file` (the first video part's file name), then every column. `storage/metadata.py`: `load_import_csv` + `validate_import` (pure) → `apply_import` (reuses `upsert_row` / `add_column`).
 
 ---
 
@@ -3226,7 +3263,7 @@ stage can resume from its checkpoint, the label stage cannot (see **Resume** bel
 
 **Detached coordinator.** `Experiment.distill(...)` validates up-front (the union of the
 labeling and training pre-flight checks), reserves the run record, and spawns a **detached
-coordinator** (`python -m detail.executor.distill_coordinator <distill/<id>/>`, its own process
+coordinator** (`python -P -m detail.executor.distill_coordinator <distill/<id>/>`, started through `core/child_python.py` like a worker, §6; its own process
 group — survives the launching app closing), distinct from the processing-run coordinator (§15).
 The coordinator owns the two child worker processes in turn: it calls `label_dataset(...).wait()`,
 then `train_model(dataset_id, ...).wait()`, folding each stage's native progress
@@ -3447,7 +3484,7 @@ resume / attach and the run page; only the stage bodies differ.
 
 **Surfaces (parity):** `Experiment.distill_keypoints(...)`, `Experiment.keypoint_dataset(...)`
 (API) · `detail keypoints distill`, `detail dataset keypoints`, the register stage in
-`distill status` (CLI) · **Distill keypoints…** on the experiment's Models page, fields generated
+`distill status` (CLI) · **＋ Distill new model** on the experiment's Models page with *Model type: Keypoints* (`gui/fit.py::DistillDialog`, embedding `gui/keypoint_distill.py::KeypointDistillForm`), fields generated
 from `KeypointDatasetConfig` and the trainer's config; the run page shows the three stage rows
 (GUI). The machine-wide Model manager has no distill button: a keypoint distill needs an
 experiment's keypoint runs.
@@ -3551,7 +3588,7 @@ provenance:
 
 > Implemented as a `ProcessingModule` (§6.5), `upstream = "detection"`. The schemas below are unchanged.
 
-Tracking assigns a consistent `object_id` to each detection across frames — linking the same animal through time. A **track** is the sequence of detections sharing the same `object_id`. Downstream stages (embedding, analysis) select which track(s) to use, which handles single-animal and multi-animal cases without special-casing: for one animal the user selects track 0; for two animals, tracks 0 and 1.
+Tracking assigns a consistent `object_id` to each detection across frames — linking the same animal through time. A **track** is the sequence of detections sharing the same `object_id`. Downstream stages (embedding, analysis) select which track(s) to use by track id. Both registered trackers (`anchor_tracker`, `iou_single_tracker`) follow one subject, as track 0, so a tracking run holds at most one track.
 
 Tracking subsumes what would otherwise be a separate filtering step. The confidence threshold and arena restriction are inputs to the tracker — detections that fail them are never linked into a track. What the downstream stage receives is not a filtered list but a set of identified subjects.
 
@@ -3581,7 +3618,7 @@ class Tracker(ABC):
     ) -> None: ...
 ```
 
-`arena_polygons` maps arena ID to its keyframe table (Section 10). `None` or empty dict means no arena restriction. `part_frame_offsets[i]` is the recording-global frame index of part `i`'s frame 0 — used for the per-frame arena lookup and for recording-global frame numbering in the output (a tracker can't derive it from detections alone: zero-detection frames leave no rows, §9); `None` means part-local indexing (single-part or no-arena runs). `tracking.run` always supplies it. Parts are processed in index order; the tracker maintains track continuity across part boundaries and **resumes** at them (see below).
+`arena_polygons` maps arena ID to its keyframe table (Section 10). `None` or empty dict means no arena restriction. `part_frame_offsets[i]` is the recording-global frame index of part `i`'s frame 0 — used for the per-frame arena lookup and for recording-global frame numbering in the output (a tracker can't derive it from detections alone: zero-detection frames leave no rows, §9); `None` means part-local indexing (single-part or no-arena runs). `tracking.run` always supplies it. Parts are processed in index order; the tracker maintains track continuity across part boundaries (see below).
 
 ### Tracker registry
 
@@ -3626,7 +3663,9 @@ class TrackingProgressEvent:
 
 ### Cross-part continuity and resume
 
-**Cross-part continuity + resume (all trackers)**: after each completed part the tracker atomically commits `part_handoff.json` — `{schema_version, parts_completed, state}`, where `state` is that tracker's own live cross-part snapshot (`anchor_tracker`: the subject's summary accumulators; `iou_single_tracker`: also the subject bbox and missed-frame count). The handoff write is the commit point, so it always follows the part's assignment write. A re-invoked `track()` reads the handoff, skips the completed parts, restores `state`, and continues — a run interrupted at a part boundary resumes to output identical to an uninterrupted one (Tenet 12). The per-part assignment writer opens `mode="a"`, so a reprocessed part's stale store (and `tracks.zarr`, re-emitted from the accumulators) is cleared before the fresh write to avoid appended duplicates. `stop_event` yields status `partial`; a fresh run (no handoff) starts at part 0.
+**Cross-part continuity (all trackers)**: after each completed part the tracker atomically commits `part_handoff.json` — `{schema_version, parts_completed, state}`, where `state` is that tracker's own live cross-part snapshot (`anchor_tracker`: the subject's summary accumulators; `iou_single_tracker`: also the subject bbox and missed-frame count). The handoff write always follows the part's assignment write. `track()` reads the handoff on entry and, if it finds one, skips the completed parts and restores `state`. The per-part assignment writer opens `mode="a"`, so a reprocessed part's stale store (and `tracks.zarr`, re-emitted from the accumulators) is cleared before the fresh write to avoid appended duplicates. `stop_event` yields status `partial` in `track.yaml`.
+
+**No tracking run resumes.** `TrackingModule.resumes` is `False` (`pipeline/tracking.py`): nothing starts a tracking run again under its own id, so a run's output folder never holds a handoff when it starts and every run begins at part 0. A cancelled run is recorded `cancelled` (§6), and a retry (`Experiment.retry_run`, §15) runs the recording again whole under a fresh run id.
 
 ### `AnchorTracker` — confidence-anchored single-subject tracker
 
@@ -3752,17 +3791,21 @@ id: "track_01"
 created_at: "2026-06-03T10:00:00Z"
 detection_run_id: "det_01"
 tracker_id: "anchor_tracker"
-hyperparams:
+hyperparams:            # every hyperparameter validate_hyperparams returns, defaults filled
   num_subjects: 1
   conf_threshold: 0.1
+  secondary_conf: 0.05
   iou_threshold: 0.1
+  max_secondary: 2
+  require_contiguous: false
 arena_ids: []
 
-subject_labels: null    # null until identity is assigned
+subject_labels: null    # null until identity is assigned (every tracker writes null today)
                         # when populated: {0: "M001", 1: "M002"}
 
-status: "complete"      # "pending" | "running" | "complete" | "failed" | "partial"
-n_tracks: 2
+status: "complete"      # written once, when the tracker returns: "complete", or "partial" when
+                        # it was stopped; a run that raises writes no track.yaml
+n_tracks: 1             # 0 or 1: both registered trackers follow one subject
 n_detections_assigned: 87210
 n_detections_unassigned: 1222
 ```
@@ -3780,10 +3823,16 @@ detection_runs:
 
 tracking_runs:
   - id: "track_01"
-    detection_run_id: "det_01"
-    tracker_id: "anchor_tracker"
     status: "complete"
     output: "tracking/track_01/"
+    created_at: "2026-06-03T10:00:00Z"
+    detection_run_id: "det_01"
+    tracker_id: "anchor_tracker"
+    arena_ids: ["arena_001"]           # this recording's own arena id; [] = no restriction
+    arena_name: "open field"           # the field of view as chosen, or null
+    hyperparams: {num_subjects: 1, conf_threshold: 0.1, ...}   # the validated hyperparameters
+    every_n_frames: 1
+    processing_run_id: "run_003"       # the experiment run that launched it, when one did (§15)
 ```
 
 ### Arena restriction
@@ -3837,9 +3886,15 @@ Tracking runs are the authoritative and exclusive source of identity. The detect
 
 | Check | Action on failure |
 |-------|-------------------|
+| Detection run exists in the recording | Error |
 | Detection run `status: "complete"` | Error |
+| Detection run's output still on disk (`recording_store.require_run_output`) | Error — run detection again, or delete that run |
+| Detection run not made on the removed downsampled video (§4) | Error — re-run detection |
+| `every_n_frames` not finer than, and a whole multiple of, the detection run's (`resolve_downstream_every_n`, §4) | Error — names the reachable strides |
 | `tracker_id` present in TRACKERS registry | Error — list available trackers |
 | `tracker.validate_hyperparams()` passes | Error with field-level detail |
+| A field of view chosen by name exists in the recording (a bare arena id is accepted too) | Error — lists the recording's names |
+| At most one arena id | Error |
 | Arena IDs exist in recording arenas | Error |
 | No active tracking run already running on this detection run | Error |
 
@@ -3861,7 +3916,7 @@ Tracking runs are the authoritative and exclusive source of identity. The detect
 | Check | Action on failure |
 |-------|-------------------|
 | All parts complete | Report which failed/partial; the run can be re-run (`detail process retry`) |
-| At least one track produced | Error — zero tracks produced; raise with message indicating hyperparams may be too strict |
+| At least one track produced | Error — zero tracks produced (`trackers/_common.py::zero_tracks_error`). When the detection run has no detections the message says so and points to detection; otherwise it says the tracker's settings may be too strict and names `conf_threshold` and `require_contiguous` |
 
 ---
 
@@ -3969,14 +4024,15 @@ class ApplyMask(MaskTransform):
     """Keep ctx.frame's pixels under the mask, flatten the rest to `background`.
     Leads a masked-RGB pipeline (initializes ctx.image from ctx.frame); resizes
     the mask to the frame when their resolutions differ."""
-    background: int = 0
+    background: int | list[int] = 0   # a scalar (grey) or [B, G, R]
 
 @register_transform("center_in_square")
 class CenterInSquare(MaskTransform):
-    """Place ctx.image, unscaled, centered in a size×size black canvas — so
+    """Place ctx.image, unscaled, centered in a size×size canvas — so
     different-sized masks keep their true relative scale. Larger-than-canvas
     images are center-cropped."""
     size: int
+    fill: int | list[int] = 0         # the canvas: a scalar (black) or [B, G, R]
 ```
 
 Also registered (`transforms/basic.py`): `init_frame` (the whole decoded frame — the `full_frame` constructor), `fill_background_noise` and `fill_background_bands`, and the alignment steps `align_rotate` / `align_mirror` (*Egocentric alignment* below).
@@ -4145,31 +4201,20 @@ Samples are drawn uniformly across all parts and all requested `track_ids`. **No
 ### `EmbeddingModel` protocol and registry
 
 ```python
-class EmbeddingModel(ABC):
-    model_id: str
+class EmbeddingModel(Model):
+    # model_id, supported_backends, VARIANTS and the is_installed / load / install /
+    # readiness / is_ready contract are Model's (§5 *Model protocol*): load() never
+    # touches the network and must call model.eval().
     output_dim: int
-    supported_backends: list[str]
-
-    def is_installed(self) -> bool: ...   # pure disk check, never the network
-
-    def load(self, device: str) -> None:
-        """Load present weights into memory (assumes install() has run). Never touches
-        the network — resolve a local path under model_cache_dir() and pass it explicitly,
-        raising if absent (§5). Must call model.eval()."""
-
-    def install(self, progress_cb: Callable[[InstallProgress], None] | None = None) -> None:
-        """Make weights present locally (one-time download). Idempotent; default no-op.
-        Same readiness/install/mixin pattern as DetectionModel (Section 5)."""
-
-    def readiness(self) -> ModelReadiness: ...
-
-    def is_ready(self) -> bool: ...   # return self.readiness().ready
+    input_size: int = 224   # the square pixel size the model consumes; the renderer targets it
+                            # (*Render at the model's input size*). Known without loading weights.
 
     def embed(self, image: np.ndarray) -> np.ndarray:
         """Single image convenience method. (H,W,C) → (D,). Wraps embed_batch internally."""
 
-    def embed_batch(self, images: torch.Tensor) -> torch.Tensor:
-        """(B,H,W,C) tensor → (B,D) tensor.
+    def embed_batch(self, images: list[np.ndarray]) -> torch.Tensor:
+        """A list of RGB uint8 (H,W,3) images → (B,D). (core/protocols.py still annotates
+        the argument as a (B,H,W,C) tensor; every caller passes a list, *Execution* below.)
         Must be wrapped in torch.inference_mode().
         CUDA implementations should also wrap with torch.autocast(device_type='cuda', dtype=torch.float16).
         Caller writes output as .cpu().numpy() to zarr."""
@@ -4629,14 +4674,22 @@ heading-leakage check (can a kNN recover heading from the embedding).
 
 | Check | Action on failure |
 |-------|-------------------|
-| Tracking run `status: "complete"` | Error |
-| All `track_ids` exist in `tracks.zarr` | Error |
+| Tracking run exists in the recording, `status: "complete"` | Error |
+| Its detection run is in the recording and was not made on the removed downsampled video (§4) | Error |
+| `every_n_frames` not finer than, and a whole multiple of, the tracking run's (`resolve_downstream_every_n`, §4) | Error — names the reachable strides |
+| The source videos pass the integrity check (`video_integrity.validate_source_videos`, §3) | Error |
+| The tracking run's output still on disk (`recording_store.require_run_output`) | Error |
+| All `track_ids` exist in `tracks.zarr`; with `all_tracks`, the run has at least one track | Error |
+| The alignment checks (*Pre-run (embedding with alignment)* above) | Error |
+| An explicit `renderer_spec` carries exactly the alignment step `align` names | Error |
 | `model_id` in EMBEDDING_MODELS registry | Error |
+| GPU numbers exist on this computer (`check_cuda_indices`) | Error |
+| The variant, read-out and `input_size` are ones the model supports (`construct_embedding_model`) | Error |
 | Model `readiness().ready` (Section 5) | Error — `ModelNotReadyError` with message + `action_url` |
-| `compute.backend` in `model.supported_backends` | Error |
+| `compute.backend` in `model.supported_backends`, and this install can run on it (`model.check_backend`, §5) | Error |
 | All transform types in `renderer_spec` registered in TRANSFORMS | Error — list unknown transforms |
-| Output directory writable | Error |
-| Existing `complete` run at this output path | Error — prevent silent overwrite |
+
+There is no check of the output folder or of an existing run at its path: every run is given a fresh id that is never reused (§3 *Ids are never reused*), so neither can fail, and several embedding runs may run on one recording at once.
 
 **Per-part:**
 
@@ -4858,7 +4911,8 @@ class Recording:
 
     def run_detection(
         self, model_id: str, prompt: Prompt, compute: ComputeTarget,
-        conf_threshold: float = 0.5, model_variant: str | None = None,
+        conf_threshold: float = 0.5, confirm_fn=None,   # accepted and ignored (*No `confirm_fn`* below)
+        model_variant: str | None = None,
         batch_size: int | None = None, every_n_frames: int = 1,
     ) -> RunHandle: ...
 
@@ -4977,7 +5031,7 @@ The GUI design (`docs/gui_design.md`) drove these additions; all are now **imple
 
 - **Record & discovery** — each run is `runs/<run_id>/run.yaml` (experiment-level `runs/` dir, in `storage/runs.py`), discovered by scanning `runs/`. The record holds module_id, config, recording_ids, the per-recording run-id map, aggregate status, created_at. Experiment-monotonic `run_001`… ids; the index (`Experiment.processing_runs`) groups by `module_id`. A single-recording run is a selection of one.
 - **Validation** — every selected recording is validated up front (`module.validate`) before anything runs (Tenet 10). It reads each recording's outputs, so over a large selection it is minutes, and it reports through the `(stage, fraction, detail)` `progress` callback (§6): `Resolving shared settings` while `resolve_shared_config` reads each recording (it calls its `on_recording(recording_id)` hook first), then `Validating`, each step naming the recording and its place (`Rat 12 (3/48)`). `retry_run(run_id, progress=)` reports its re-validation the same way. The CLI drives a bar (`_with_stage_progress`); the launch dialog and the run page's *Retry* replace their status line with each report. Recordings count equally — the bar does not move *within* one, and a module's `validate` has no progress channel of its own.
-- **Execution — durable, via a detached run coordinator.** `run_processing` reserves `run.yaml`, then spawns a **detached coordinator subprocess** (`executor/coordinator.py`, `python -m …`, own process group like a worker) and returns an **`AttachedRun`** that polls the run's `progress.json`. The coordinator runs the orchestration loop (`api/experiment.py::RunOrchestrator`): **serial by default**, **concurrent when the module opts in** via `ProcessingModule.recording_parallelism()` (default `1`; GPU stages stay `1`). **No registered module opts in today**, so every processing run is serial; a CPU-bound module would return a core count (as video import does with `core.utils.transcode_parallelism`, env `DETAIL_MAX_TRANSCODE_PARALLELISM`, in its own queue). Each recording is still its own detached subprocess + run dir; a `> 1` degree runs them through a bounded `ThreadPoolExecutor`. Because orchestration lives in the coordinator, **the whole run keeps going and completes with the launching app (GUI or CLI) closed** — the app is a thin client. The coordinator publishes `ProcessingProgress` (`recordings_done / recordings_total`, current recording, inner per-recording event, run-level `elapsed_s` for a whole-run ETA) to `runs/<id>/progress.json` (atomic, unique-temp — several recording threads emit at once); `AttachedRun.progress()` polls it and yields until terminal. **Reattach** from any process — a GUI reopen (`Experiment.attach_active_run`) or `detail process attach <run_id>`. `cancel()` writes the cancel sentinel, cancels every in-flight recording, and kills the coordinator.
+- **Execution — durable, via a detached run coordinator.** `run_processing` reserves `run.yaml`, then spawns a **detached coordinator subprocess** (`executor/coordinator.py`, `python -P -m …` through `core/child_python.py`, own process group like a worker, §6) and returns an **`AttachedRun`** that polls the run's `progress.json`. The coordinator runs the orchestration loop (`api/experiment.py::RunOrchestrator`): **serial by default**, **concurrent when the module opts in** via `ProcessingModule.recording_parallelism()` (default `1`; GPU stages stay `1`). **No registered module opts in today**, so every processing run is serial; a CPU-bound module would return a core count (as video import does with `core.utils.transcode_parallelism`, env `DETAIL_MAX_TRANSCODE_PARALLELISM`, in its own queue). Each recording is still its own detached subprocess + run dir; a `> 1` degree runs them through a bounded `ThreadPoolExecutor`. Because orchestration lives in the coordinator, **the whole run keeps going and completes with the launching app (GUI or CLI) closed** — the app is a thin client. The coordinator publishes `ProcessingProgress` (`recordings_done / recordings_total`, current recording, inner per-recording event, run-level `elapsed_s` for a whole-run ETA) to `runs/<id>/progress.json` (atomic, unique-temp — several recording threads emit at once); `AttachedRun.progress()` polls it and yields until terminal. **Reattach** from any process — a GUI reopen (`Experiment.attach_active_run`) or `detail process attach <run_id>`. `cancel()` (`Experiment.cancel_run`) writes the cancel sentinel, kills the coordinator so it cannot launch the next recording before it sees the sentinel, then cancels every in-flight recording.
 - **Single-job runs reattach the same way** — `AttachedJobRun` + `Experiment.attach_job_run(kind, run_id)` / `attach_active_job_run(...)`, with typed wrappers per kind (`attach_active_analysis_run` / `_dataset_run` / `_model_run` / `_export_run`) and CLI `attach` on each group. Analysis (§16), dataset export, training (§12) and exports are **one job, not a fan-out**, so they have no coordinator — but they have the same problem: the launch-time handles (`AnalysisRun`, `DatasetRun`, …) wrap an `ExecutorRunHandle` over a `LocalExecutor` that keeps run dirs **in memory**, populated by `submit`, so **no process can stream a run it did not launch**. `AttachedJobRun` polls the run dir's `job.json` (status + progress + pid — what the worker writes) instead. The four kinds (analysis, dataset, model, export) differ only in where their record lives, so one table (`Experiment._JOB_RUN_KINDS`, `(run_dir, read_record, set_status, discover)`) drives every attach, and the caller passes a guarded write that adopts a terminal job status **only where the runner never finalized the record**. It is also these runs' **SIGKILL backstop**: a dead worker pid with an active record is failed rather than streamed forever — without which a killed analysis run reads `running` for good *and cannot be deleted*, since the delete methods refuse an active run. `Experiment.reconcile_job_runs()` runs the same check over every kind on experiment open (the GUI calls it beside `reconcile_runs()`); `reconcile_analysis_runs()` is its analysis slice, which `detail analysis list` calls. A fifth run kind inherits all of it by adding a table entry, and `tests/api/test_job_reattach.py` is data-driven over the table so the tests come with it.
 - **Reconcile on open** — `Experiment.reconcile_runs()` / `_reconcile_run(record)` (beside `reconcile_imports`) folds an orphaned run to its real status, keyed on the **coordinator pid** (the liveness authority): coordinator alive → leave `running` (a client reattaches); coordinator gone → adopt each recording's terminal `job.json` result (recovering work finished after close), keep a genuinely-live detached recording worker `running` (`worker_alive`, PID-reuse guarded), fail a provably-gone one, and **fail recordings the coordinator never launched**. This is the SIGKILL backstop that guarantees a terminal status even if the coordinator is force-killed; `AttachedRun.progress()` runs the same reconcile when it observes the coordinator gone, so it never hangs.
 - **Failure policy** — a per-recording failure is recorded and the batch **continues**; status is `complete` only if every recording completed, else `failed`, with the per-recording breakdown preserved.
@@ -5104,7 +5158,7 @@ Pure functions, no class hierarchy: there is no state to share between calls. Ca
 
 ### CLI entry points
 
-Each command is a thin click wrapper over the `Experiment` / `Recording` API. The CLI lives in `detail/cli.py`, with the `keypoints` and `skeleton` groups in `detail/cli_keypoints.py` and `detail/cli_skeletons.py`; the entry point `detail` is registered via `[project.scripts]` in `pyproject.toml`, and `python -m detail` works the same way.
+Each command is a thin click wrapper over the `Experiment` / `Recording` API. The CLI lives in `detail/cli.py`, with the `keypoints` and `skeleton` groups in `detail/cli_keypoints.py` and `detail/cli_skeletons.py`; the entry point `detail` is registered via `[project.scripts]` in `pyproject.toml`, and `python -m detail` works the same way. The same table registers the GUI's entry point, `detail-gui` (`detail.gui.__main__:main`), which `python -m detail.gui` also runs.
 
 **MVP commands (built):**
 
@@ -5112,14 +5166,14 @@ Each command is a thin click wrapper over the `Experiment` / `Recording` API. Th
 # Experiment and recording lifecycle
 detail experiment create my_experiment --dir /path/to/parent
 detail experiment status --experiment /path
-detail recording create --experiment /path --name recording_001   # --name is taken as the id (create_recording)
-detail recording add-video --experiment /path --recording recording_001 --video /path/to/video.mp4
-detail recording status --experiment /path --recording recording_001
+detail recording create --experiment /path --name m27_day3   # the name only; the tool mints the id (add_recording: recording_000, …)
+detail recording add-video --experiment /path --recording m27_day3 --video /path/to/video.mp4
+detail recording status --experiment /path --recording m27_day3
 
 # Pipeline runs (block until complete; print ProgressEvents to stderr)
-detail detection run --experiment /path --recording recording_001 --model sam3 --class mouse --prompt "mouse" [--every-n-frames 2]
-detail tracking run --experiment /path --recording recording_001 --detection det_01 --tracker anchor_tracker --conf-threshold 0.1 [--arena arena_001]
-detail embedding run --experiment /path --recording recording_001 --tracking track_01 --tracks 0,1   # --model defaults to dinov3_vit (vit_large)
+detail detection run --experiment /path --recording m27_day3 --model sam3 --class mouse --prompt "mouse" [--every-n-frames 2]
+detail tracking run --experiment /path --recording m27_day3 --detection det_01 --tracker anchor_tracker --conf-threshold 0.1 [--arena "<field of view name>"]   # by name, resolved per recording; this recording's own arena id is accepted too
+detail embedding run --experiment /path --recording m27_day3 --tracking track_01 --tracks 0   # --model defaults to dinov3_vit (vit_large)
 
 # Credentials + model install (machine-local; experiment param optional)
 detail hf-token hf_xxxxx
@@ -5463,7 +5517,7 @@ readable form the compiled kernel in `_dtw_numba.py` is checked against) and
 left with `query_eval`, a module since removed. Bout segmentation helpers live in
 `analysis/bout_segmentation.py`.
 
-**The clip CSV** (`storage/clip_query_csv.py`, `schema_version` first): one tidy table,
+**The clip CSV** (`storage/clip_query_csv.py`; it carries no `schema_version`): one tidy table,
 `query_id`/`query_name` the leading columns, then `kind` (`query` | `match`), `rank`,
 `recording_id`, `track_id`, `embed_run_id`, `start_t_ns`, `end_t_ns`, `start_frame`,
 `end_frame`, `length`, `score`, `example_idx`. Query rows (the exemplars) carry no score/rank.
@@ -6168,9 +6222,9 @@ rows read an empty answer.
 ### Subject
 
 `subject` is a first-class dimension in every table from the start and is never collapsed away,
-even while every current recording has exactly one tracked animal. It already exists in the
-underlying zarr schemas (§13) and is written-but-nullable in the behavior stream (§3), so this
-costs nothing now.
+even while every current recording has exactly one tracked animal. The producers write the
+tracking run's track id into it (§13's stores have no `subject` column: they hold `object_id` and
+`track_id`), and it is written-but-nullable in the behavior stream (§3), so this costs nothing now.
 
 What multi-animal recordings will need later is **per-subject metadata** — which animal is track 0
 in this recording. `metadata.csv` is recording-level today (§11); because the measures table
@@ -9947,7 +10001,7 @@ names — a name can mean the same thing in two runs in a way an id never can.
   reads a saved node comparison back instead. The tests use it to hold a live ranking and a saved
   one together.
 - **CLI** — `comparison run` (`--source-run`, `--snapshot`, `--recording` (repeatable: the
-  filter), `--group-by`, `--aggregate-to`, `--source labels|nodes`, `--level A --level B`,
+  filter), `--group-by`, `--aggregate-to`, `--source labels|nodes|locations` (read off `ComparisonConfig.source`), `--level A --level B`,
   `--measure`, the window options, `--draws`, `--seed`, `--presence-s`, `--pseudo-count-s`,
   `--min-units-fraction`, `--candidate-floor-s`, `--no-suppress-nesting`, `--statistic
   moderated_t|effect`), printing the design it resolved and what the ranking scores by; `comparison export`, `comparison list`, `comparison delete`. `--aggregate-to` is **required when the cohort has
@@ -10407,8 +10461,8 @@ Example set:  [overhead rats ▾]  8 / 8 frames      (this experiment's sets on 
   A frame with no marks holds no points and does not fix it. `update_example_set(skeleton=)` is the
   one rule; the screen's greying is a courtesy.
 - The picker is one widget (`gui/example_set_picker.py`), shown by: the **keypoint detect** form
-  and **Test keypoints…** when the method is `dinov3_match`, and the **Distill keypoints…** dialog
-  when its teacher is the patch method (§12). It is hidden for a model that does not need examples.
+  and **Test keypoints…** when the method is `dinov3_match`, and the keypoint form of the **Distill
+  new model** dialog when its teacher is the patch method (§12). It is hidden for a model that does not need examples.
 - A set belongs to a skeleton by its `skeleton_ref.id` when that entry holds the set's skeleton
   (same digest); otherwise (no ref, made before the library or from a bare `Skeleton` or file, or a
   ref whose id names another skeleton here) it matches the first library entry with the same
@@ -10680,7 +10734,7 @@ class KeypointProgressEvent:                     # both stages; §6's contract
     parts_done: int; parts_total: int
     frames_done: int; frames_total: int
     elapsed_s: float; eta_s: float | None
-    message: str | None = None                   # "loading model" → "placing keypoints" / "assigning" → "decoding" → "filtering"
+    message: str | None = None                   # detect: "counting frames" → "loading model" → "placing keypoints" → "complete" | "stopped"; track: "assigning" → "decoding" → "filtering"
 ```
 
 Phases advance and force an emit at each boundary (§6): the detect stage counts its frames up
@@ -10786,7 +10840,7 @@ side_rule: "auto"                                            # as asked; what ea
 matching: {refine_tau: 0.01, skel_tau: 0.05, topk: 5, topk_wide: 10, len_tol: 0.25, len_floor: 0.02, side_penalty: 4.0}
 resolved: {side_rules: {"left_ear/right_ear": "midline"}}   # Model.resolved(), after load()
 batch_size: 32
-compute: {backend: "cuda", device_indices: [0]}
+compute: {backend: "cuda", device_indices: [0], cloud_provider: null, cloud_instance: null}   # ComputeTarget.to_dict()
 # appended when the run ends:
 coverage: {part_001: {frames: 61311, frames_with_instance: 61290, instances: 63402}}   # frames walked / with ≥ 1 row / rows
 timing: {frames: 61311, seconds: 594.1, frames_per_s: 103.2}
@@ -10983,9 +11037,10 @@ class KeypointDetectModule(ProcessingModule):
     id_prefix = "kd"
     runs_key = "keypoint_detect_runs"
     upstream = "detection"
+    offered_after = ("tracking",)              # met after tracking in the GUI (*Launching* below)
     job_class = KeypointDetectJob
     config_model = KeypointDetectConfig       # configs/keypoint_detect.py
-    identity_fields = ("model_id", "model_variant", "backbone_id", "backbone_variant",
+    identity_fields = ("model_id", "model_variant", "weights_source", "backbone_id", "backbone_variant",
                        "skeleton_digest", "example_set_digest", "n_candidates",
                        "every_n_frames", "crop_px", "decode", "side_rule", "matching",
                        "min_pose_confidence")
@@ -11001,13 +11056,16 @@ class KeypointTrackModule(ProcessingModule):
     config_model = KeypointTrackConfig        # configs/keypoint_track.py: method + that method's config_model
     identity_fields = ("tracking_identity", "match", "method", "config")   # the tracking run's settings, not its id; every field of the method's config
     lineage_ref = ("keypoint_detect", "detect_run_id")
+    aux_refs = (("tracking", "tracking_run_id"),)   # the subjects the poses are assigned to (*Assignment*)
+    offered_after = ("keypoint_detect",)
 ```
 
 `KeypointDetectConfig`: `detection_run_id`, `model_id` — **no default**: which method fits is a
 fact about the animal and the camera, and a default is where a wrong one hides — `model_variant`,
 `example_set_id` (required iff `needs_examples`; refused otherwise), `min_pose_confidence` (0.25
 for a method that `reports_confidence`; refused otherwise), `decode`, `side_rule`, `crop_px`,
-`every_n_frames`, `batch_size`, compute. `validate()` resolves every defaulted input and writes it
+`every_n_frames`, `batch_size`. Compute is not a field of the model: the launch sets it, and it
+stays outside the subset model with the other enrichment (`configs/keypoint_detect.py`). `validate()` resolves every defaulted input and writes it
 back (Tenet 9): the variant, the backbone, `decode` (`skeleton` when the skeleton has edges),
 `side_rule` (`off` when it has no pairs; an explicit `hard` without pairs refused), the matching
 constants, `min_pose_confidence`, the set's digest, frames and marks, the skeleton copy and digest.
@@ -11015,7 +11073,8 @@ constants, `min_pose_confidence`, the set's digest, frames and marks, the skelet
 run on the detect run's detection run; several → refused, naming them — resolving to "the first"
 would make the same command assign differently tomorrow), `match_min_inside` (0.5),
 `match_mask_grow` (0.05 of body scale), `method` (default: the detect run's method's
-`default_track_method`), and the method's own fields.
+`default_track_method`), and `config`: the method's own fields, validated by that method's
+`config_model` (`--method-param` on the CLI).
 
 **Detect runner** (`pipeline/keypoint_detect.py`). Per part: **one** forward-sequential
 `cv2.VideoCapture` walk (Tenet 11). A per-detection method visits the frames that have detections
@@ -11060,10 +11119,10 @@ walk, BGR→RGB, mask decode  model.prepare_batch  ─►  model.run_prepared  �
 **Track runner** (`pipeline/keypoint_track.py`). Per part: read the detect part and the tracking
 run's subjects, run *Assignment* and write `assignments/`; then per (subject, part) build the
 subject's series, call the method, write the track part; CPU only. **The
-tracking run's assignment zarr is joined to the detection rows by row id, never by position**: with
-a class-filtered tracking run the assignment covers only the tracked class's rows, and a
+tracking run's assignment zarr is joined to the detection rows by row id, never by position**: a
 positional pairing put every track on the wrong frame after the first dropped row (found in user testing,
-#657).
+#657). No registered tracker filters by class, so today every `assignments/` store has one row per
+detection row, −1 for a row given to no track (§13).
 
 **Launching.** Each stage is launched like tracking is: **Run keypoint track →** on a finished
 detect run's page seeds the module and the recordings, or *New run* → `keypoint_track` with
@@ -11085,7 +11144,8 @@ old and new runs). The §6.5 identity table carries both rows.
 ### Analysis and export
 
 - **One reader.** `Recording.keypoints(track_run_id, track_id) -> dict[str, dict]`, one entry per
-  video part: `{part_id: {frame_idx, t_ns, points, point_scores, changed}}`; the skeleton is the
+  video part: `{part_id: {frame_idx, t_ns, instance_row, points, point_scores, changed}}`, every
+  column of the track part (*Run directory structure*); the skeleton is the
   run's (`Recording.keypoint_track_run(run_id).skeleton`). `Recording.keypoint_instances(
   detect_run_id, part_id)` for the raw stage — every instance with its box, confidence, detection
   row and candidates, no subject. Every consumer below goes through them.
@@ -11150,14 +11210,18 @@ still read, and the distill's rule that audit frames never build a student stays
 | Check | Action on failure |
 |---|---|
 | Detection run `status: "complete"` | Error |
+| Detection run's output still on disk (`recording_store.require_run_output`) | Error |
+| Detection run not made on the removed downsampled video (§4) | Error — re-run detection |
+| The source videos pass the integrity check (`video_integrity.validate_source_videos`, §3) | Error |
 | `model_id` in `KEYPOINT_MODELS` or a catalog record with `role: keypoints` | Error — list available methods |
 | `min_pose_confidence` in [0, 1], and set only for a method that `reports_confidence` | Error — name the method |
 | Model installed (`readiness()`, §5); `compute.backend` in `supported_backends`; `check_backend` passes | `ModelNotReadyError` with the install action / Error |
+| GPU numbers exist on this computer (`check_cuda_indices`) | Error |
 | Example set given iff the model `needs_examples`; it exists and `purpose: example` | Error |
 | Every skeleton point clicked visible on at least one example frame | Error — name the keypoints with none |
 | `Skeleton.validate` passes | Error with the offending point |
 | `decode = "skeleton"` requires edges; an explicit `hard` / `midline` side rule requires a pair | Error — name the setting to change |
-| `crop_px` a multiple of the backbone's `patch_size` | Error — name the nearest values |
+| `crop_px` a multiple of the backbone's `patch_size` | Error — `crop_px must be a multiple of 16; got 450` (the patch size and the value given) |
 | `every_n_frames` not finer than the detection run's, and a multiple of it (§4) | Error |
 
 **Per-part / post-part:** the writer flushes on frame boundaries (Tenet 12); K matches the
@@ -11222,7 +11286,7 @@ Every capability on all three surfaces in the change that adds it (`wire-every-s
   *Not visible (N)* and *Clear*, example frames as slider ticks, removing a saved frame confirms,
   OK reads *Use these frames*, a tool row with *Point* alone enabled); **Test keypoints…** on the
   detect form (detection's *Test prompts…* pattern); the heading picker (§14) as one shared widget;
-  *Distill keypoints…* on the Models page (§12); the Model manager saying what each model is for
+  *Distill new model* with *Model type: Keypoints* on the Models page (§12); the Model manager saying what each model is for
   (*embedding · patch features · keypoints*); keypoint exports through the one Export control. All
   slow loads off the UI thread through `gui/busy.py`; names shown, ids as item data; sizes in
   `lines()`; a greyed control says why.
@@ -11239,7 +11303,8 @@ Every capability on all three surfaces in the change that adds it (`wire-every-s
   new ones included; `PatchFeatures.patch_grids` after `load()` only.
 - Schema-edge tests (`schema-edge-tests`) for both stages: a part with no subject frames, a track
   absent from a part, `n_candidates = 1` (no `candidates` column), a stopped run's coverage, a
-  skeleton whose K differs from the zarr's attrs, a class-filtered tracking run.
+  skeleton whose K differs from the zarr's attrs, a class-filtered tracking run (no registered
+  tracker makes one).
 - Label leakage: not covered. No guard drives the keypoint stages with labels permuted, and the
   audit whose labels it would permute is not built.
 - Export round-trips: each format opened by its own loader.
