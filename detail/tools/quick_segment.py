@@ -52,6 +52,7 @@ from detail.core.visualize import (
     rgb_to_bgr,
 )
 from detail.executor.runners import import_runner_modules
+from detail.models.session import ModelSession
 from detail.pipeline._detection_worker import _NO_BBOX, _encode_mask
 from detail.storage import video as video_store
 from detail.storage.zarr_io import DetectionPartReader, DetectionPartWriter
@@ -105,22 +106,32 @@ class QuickSegment(Tool):
         prompts = list(config.get("prompts") or [config["prompt"]])
         mode = config.get("mode", "sample")
 
-        model = self._resolve_model(config["model_id"], config.get("model_variant"))
-        # The tool loads the model in the caller's process, so check readiness first: a
-        # missing backend then reads as what to install, not a bare ModuleNotFoundError,
-        # and the probe re-reads site-packages so a backend installed with the app open
-        # imports here too.
-        status = model.readiness()
-        if not status.ready:
-            raise ModelNotReadyError(status)
-        model.load(resolve_device(config["compute"], model.supported_backends))
-        if mode == "sample":
-            return self._run_sampled(
-                videos, prompts, model, config, out_dir, progress, stop_check
+        def _load():
+            # Built here, not in ``run``: an instance this frame held would still be
+            # referenced when the session frees it, and a referenced model is not freed.
+            model = self._resolve_model(config["model_id"], config.get("model_variant"))
+            # The tool loads the model in the caller's process, so check readiness first:
+            # a missing backend then reads as what to install, not a bare
+            # ModuleNotFoundError, and the probe re-reads site-packages so a backend
+            # installed with the app open imports here too.
+            status = model.readiness()
+            if not status.ready:
+                raise ModelNotReadyError(status)
+            model.load(resolve_device(config["compute"], model.supported_backends))
+            return model
+
+        run_mode = self._run_sampled if mode == "sample" else self._run_consecutive
+        # Loaded for this run and freed before it returns (``models/session.py``): the
+        # tool runs in the app's own process, where the memory of a model merely let go
+        # of stays out of reach of the worker of whatever run is launched next.
+        with ModelSession() as own:
+            return own.run(
+                "quick_segment",
+                _load,
+                lambda model: run_mode(
+                    videos, prompts, model, config, out_dir, progress, stop_check
+                ),
             )
-        return self._run_consecutive(
-            videos, prompts, model, config, out_dir, progress, stop_check
-        )
 
     def _run_consecutive(
         self,

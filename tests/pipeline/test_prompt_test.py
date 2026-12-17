@@ -13,7 +13,9 @@ second part's overwrote the first's. Each result carries ``part_index``, ``test.
 """
 
 import contextlib
+import gc
 import json
+import weakref
 from pathlib import Path
 
 import cv2
@@ -39,9 +41,11 @@ from detail.core.registries import (
     register_model,
     register_trained_loader,
 )
+from detail.models.session import ModelSession
 from detail.pipeline.prompt_test import _sample_frames, run_prompt_test
 from detail.storage import models as models_store
 from detail.storage import recording as recording_store
+from tests.experiments import build_recording_dir
 
 H, W = 24, 32
 
@@ -471,3 +475,137 @@ def test_two_parts_frame_with_the_same_number_keep_their_own_overlays(
     assert (1, 3) not in decoded
     assert {p for p, _ in decoded} == {0, 1}
     assert [(r.part_index, r.frame_idx) for r in results] == decoded
+
+
+# --- one load for several tests (models/session.py, #139) -------------------------- #
+class _CountingDetector(_FakeDetector):
+    """Records every load, and references itself so that only a collection frees it, as
+    the weights of a real model can be after a load (``tests/models/test_session.py``).
+    """
+
+    supported_backends = ["cpu", "cuda"]
+    VARIANTS = {"small": "s.pt", "large": "l.pt"}
+    DEFAULT_VARIANT = "small"
+    loads: list = []  # (weak reference, device, variant) per load
+
+    def load(self, device):
+        self.me = self
+        type(self).loads.append((weakref.ref(self), device, self.variant))
+
+
+@contextlib.contextmanager
+def _registered_counting():
+    """``_CountingDetector`` as ``fake_pt_detector``, with the collector on as in a script
+    (a GUI test earlier in this worker's session turns it off for good)."""
+    _CountingDetector.loads = []
+    register_model("fake_pt_detector")(_CountingDetector)
+    was_enabled = gc.isenabled()
+    gc.enable()
+    try:
+        yield _CountingDetector.loads
+    finally:
+        MODELS.pop("fake_pt_detector", None)
+        if not was_enabled:
+            gc.disable()
+
+
+def test_a_session_loads_the_model_once_for_several_tests(recording_dir):
+    """The reported bug: the second prompt test loaded SAM 3 again, 8 GB at the peak for
+    six frames."""
+    _seed_recording(recording_dir, n_frames=8)
+    with _registered_counting() as loads, ModelSession() as session:
+        for seed in range(3):
+            results = run_prompt_test(
+                recording_dir, _job([_one_prompt()], n=2), seed=seed, session=session
+            )
+            assert len(results) == 2
+        assert len(loads) == 1
+        assert loads[0][0]() is not None  # still loaded: the session is open
+
+
+def test_closing_the_session_frees_the_model(recording_dir):
+    _seed_recording(recording_dir, n_frames=8)
+    with _registered_counting() as loads:
+        with ModelSession() as session:
+            run_prompt_test(recording_dir, _job([_one_prompt()], n=2), session=session)
+        assert [ref() for ref, _device, _variant in loads] == [None]
+
+
+def test_without_a_session_each_test_loads_its_model_and_frees_it(recording_dir):
+    """A caller who asked for nothing to be kept gets nothing kept: the model is gone
+    when the call returns, not whenever the collector next runs."""
+    _seed_recording(recording_dir, n_frames=8)
+    with _registered_counting() as loads:
+        run_prompt_test(recording_dir, _job([_one_prompt()], n=2), seed=0)
+        assert [ref() for ref, _device, _variant in loads] == [None]
+        run_prompt_test(recording_dir, _job([_one_prompt()], n=2), seed=1)
+        assert [ref() for ref, _device, _variant in loads] == [None, None]
+
+
+def test_a_session_loads_again_for_another_device(recording_dir):
+    _seed_recording(recording_dir, n_frames=8)
+    on_cpu = _job([_one_prompt()], n=2)
+    on_gpu = PromptTestJob(
+        recording_id="recording_001",
+        model_id="fake_pt_detector",
+        prompts=[_one_prompt()],
+        n_sample_frames=2,
+        compute=ComputeTarget("cuda", [1], None, None),
+    )
+    with _registered_counting() as loads, ModelSession() as session:
+        run_prompt_test(recording_dir, on_cpu, session=session)
+        run_prompt_test(recording_dir, on_gpu, session=session)
+        assert [device for _ref, device, _variant in loads] == ["cpu", "1"]
+        assert loads[0][0]() is None  # the first was freed, not kept beside the second
+
+
+def test_a_session_loads_again_for_another_variant(recording_dir):
+    _seed_recording(recording_dir, n_frames=8)
+
+    def job(variant):
+        return PromptTestJob(
+            recording_id="recording_001",
+            model_id="fake_pt_detector",
+            prompts=[_one_prompt()],
+            n_sample_frames=2,
+            compute=ComputeTarget("cpu", None, None, None),
+            model_variant=variant,
+        )
+
+    with _registered_counting() as loads, ModelSession() as session:
+        run_prompt_test(recording_dir, job("small"), session=session)
+        run_prompt_test(recording_dir, job("small"), session=session)
+        run_prompt_test(recording_dir, job("large"), session=session)
+        assert [variant for _ref, _device, variant in loads] == ["small", "large"]
+
+
+def test_a_session_serves_every_recording_of_the_experiment(experiment_dir):
+    """The window's recording picker: another recording is not another model."""
+    first = build_recording_dir(experiment_dir)
+    second = first.parent / "recording_002"
+    (second / "video" / "timestamps" / "generated").mkdir(parents=True)
+    recording_store.write_recording(
+        second, {**recording_store.read_recording(first), "id": "recording_002"}
+    )
+    _seed_recording(first, n_frames=8)
+    _seed_recording(second, n_frames=8)
+    with _registered_counting() as loads, ModelSession() as session:
+        run_prompt_test(first, _job([_one_prompt()], n=2), session=session)
+        run_prompt_test(second, _job([_one_prompt()], n=2), session=session)
+        assert len(loads) == 1
+
+
+def test_a_test_that_fails_leaves_the_session_empty(recording_dir, monkeypatch):
+    _seed_recording(recording_dir, n_frames=8)
+    with _registered_counting() as loads, ModelSession() as session:
+        monkeypatch.setattr(
+            _CountingDetector,
+            "predict",
+            lambda self, frame, prompt: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        with pytest.raises(RuntimeError, match="boom"):
+            run_prompt_test(recording_dir, _job([_one_prompt()], n=2), session=session)
+        assert not session.loaded
+        monkeypatch.undo()
+        run_prompt_test(recording_dir, _job([_one_prompt()], n=2), session=session)
+        assert len(loads) == 2

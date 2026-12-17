@@ -38,6 +38,7 @@ from detail.configs.keypoint_dataset import KeypointDatasetConfig
 from detail.core.keypoints import KeypointDatasetJob
 from detail.core.registries import KEYPOINT_MODELS, TRAINERS
 from detail.core.utils import check_cuda_indices, default_compute, utc_timestamp
+from detail.models.session import release_dropped_model
 from detail.storage import datasets as datasets_store
 from detail.storage import distill_runs as distill_store
 from detail.storage import experiment as experiment_store
@@ -435,16 +436,23 @@ def keypoint_test(
         label_compute=label_compute,
         settings=settings,
     )
-    return run_teacher_test(
-        experiment.dir,
-        teacher,
-        compute=compute,
-        n_frames=n_frames,
-        seed=seed,
-        every_n_frames=every_n_frames,
-        exclude_audit_s=exclude_audit_s,
-        progress=progress,
-    )
+    try:
+        return run_teacher_test(
+            experiment.dir,
+            teacher,
+            compute=compute,
+            n_frames=n_frames,
+            seed=seed,
+            every_n_frames=every_n_frames,
+            exclude_audit_s=exclude_audit_s,
+            progress=progress,
+        )
+    finally:
+        # The teacher was loaded in this process and the test has let go of it. That
+        # alone does not reliably free it or hand its memory back (``models/session.py``):
+        # measured on DINOv3 ViT-L with no collection since the load, 1.16 GB stayed on
+        # the GPU, and torch kept the rest reserved.
+        release_dropped_model()
 
 
 def plan_keypoint_dataset(

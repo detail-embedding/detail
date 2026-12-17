@@ -563,3 +563,51 @@ def test_the_cli_distill_takes_the_same_settings_as_keypoints_test(
         + ["--teacher", "detect", "--recording", "recording_002", "--crop-px", "96"],
     )
     assert result.exit_code != 0 and "are for --teacher patch" in result.output
+
+
+# --- the teacher is freed when the test returns (models/session.py, #139) -------------- #
+def test_a_keypoint_test_frees_its_teacher_before_it_returns(
+    patch_teacher, monkeypatch
+):
+    """*Test keypoints…* loads its teacher in the app's own process. A model merely let go
+    of can stay on the GPU until a collection runs (measured on DINOv3 ViT-L with no
+    collection since the load: 1.16 GB), so the test frees it.
+    ``tests/models/test_session.py`` has the class; the teacher here is made to reference
+    itself, so only a collection frees it."""
+    import gc
+    import weakref
+
+    from detail.core.registries import KEYPOINT_MODELS
+
+    it, _recording, set_id, _seen = patch_teacher
+    learner = KEYPOINT_MODELS["fake_learner"]
+    loaded = []
+    real_load = learner.load
+
+    def load(self, device):
+        real_load(self, device)
+        self.me = self
+        loaded.append(weakref.ref(self))
+
+    class _KeepsNothing(list):
+        def append(self, item):
+            pass
+
+    monkeypatch.setattr(learner, "load", load)
+    # The fake records every instance for other tests' assertions; held there, nothing
+    # the code under test does could free it.
+    monkeypatch.setattr(learner, "instances", _KeepsNothing())
+    was_enabled = gc.isenabled()
+    gc.enable()  # as in a script; a GUI test earlier in this worker turned it off
+    try:
+        result = it.experiment.test_keypoints(
+            example_set=set_id,
+            tracking=["recording_002"],
+            model_id="fake_learner",
+            n_frames=2,
+        )
+        assert result.frames  # the teacher ran
+        assert loaded and [ref() for ref in loaded] == [None] * len(loaded)
+    finally:
+        if not was_enabled:
+            gc.disable()
