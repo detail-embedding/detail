@@ -783,11 +783,11 @@ def test_embedding_run_requires_tracks_or_all_tracks(tmp_path):
     assert "provide --tracks or --all-tracks" in result.output
 
 
-def test_tracking_run_hyperparam_unknown_key(processed_recording):
-    # A recording with a real detection run: the tracker's model checks the name at launch,
-    # after the run it would track is found.
+def test_tracking_run_hyperparam_unknown_key(tmp_path):
+    # A recording with no detection run: the name is refused before the run it would track
+    # is looked up, so a typo is the first thing the user hears about.
     r = _runner()
-    pdir = str(processed_recording.experiment.dir)
+    pdir = _proj_with_recording(r, tmp_path)
     result = r.invoke(
         main,
         [
@@ -826,8 +826,11 @@ def test_max_missed_writes_whichever_key_the_chosen_tracker_declares():
     for tracker_id, cls in sorted(TRACKERS.items()):
         schema = cls.config_model.model_fields
         if not {"max_missed", "max_missed_frames"} & set(schema):
-            # A tracker with no such concept refuses the flag, naming what it takes.
-            with pytest.raises(click.ClickException, match="has no parameter"):
+            # A tracker with no such concept refuses the flag, naming what it takes and the
+            # flag's own spelling, not one no offered tracker uses.
+            with pytest.raises(
+                click.ClickException, match=r"has no parameter\(s\) \['max_missed'\]"
+            ):
                 _build_tracking_hyperparams(
                     tracker_id, None, 45, None, None, None, None, None, ()
                 )
@@ -3777,12 +3780,13 @@ def test_train_run_rejects_unknown_hyperparam(tmp_path):
             "--name",
             "m",
             "--dataset",
-            "dataset_001",
+            "ds_999",
             "--hyperparam",
             "bogus=1",
         ],
     )
     assert res.exit_code != 0
+    # Refused by name before the dataset (which does not exist) is looked up.
     assert "has no parameter(s) ['bogus']" in res.output, res.output
 
 

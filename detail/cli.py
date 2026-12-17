@@ -3012,8 +3012,9 @@ def _tracking_opts(f):
             multiple=True,
             metavar="KEY=VALUE",
             help="Set any hyperparam of the selected tracker (repeatable), e.g. "
-            "--hyperparam max_secondary=3. Coerced to the type the tracker declares; "
-            "see the tracker's schema. For knobs without a dedicated flag above.",
+            "--hyperparam max_secondary=3. Checked against the tracker's own settings "
+            "and their ranges, listed on the tracker's page in the docs. For knobs "
+            "without a dedicated flag above.",
         ),
         click.option(
             "--require-contiguous/--no-require-contiguous",
@@ -3133,7 +3134,9 @@ def _spec_selection(proj, module_id: str, refs: tuple[str, ...]) -> dict:
 #: ends". One flag, because it is one idea: a tracker may call it `max_missed_frames` or
 #: `max_missed` (the single-subject trackers), and a flag hardcoded to either spelling is a
 #: flag that fails on the other — offered on a command whose `--tracker` reaches both.
-_MISSED_KEYS = ("max_missed_frames", "max_missed")
+#: `max_missed` comes first: a tracker with neither is refused naming the first, and that
+#: should be the flag's own spelling, not one no offered tracker uses.
+_MISSED_KEYS = ("max_missed", "max_missed_frames")
 
 
 def _surfaced_trackers() -> list[str]:
@@ -4186,7 +4189,8 @@ def train() -> None:
     "raw_hyperparams",
     multiple=True,
     metavar="KEY=VALUE",
-    help="Set any trainer hyperparam (repeatable); coerced to its declared type.",
+    help="Set any trainer hyperparam (repeatable); checked against the trainer's own "
+    "settings and their ranges.",
 )
 @click.option(
     "--backend",

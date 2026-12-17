@@ -405,15 +405,17 @@ there is no `--conf`: on this command a threshold is a way of looking, not a set
 `--detection det_NN`, `--tracker {anchor_tracker,iou_single_tracker}`
 (default `anchor_tracker`), the tracker's hyperparameters, and optional `--arena <name>`.
 Each hyperparameter has a dedicated flag (e.g. `--iou-threshold`,
-`--max-secondary`); `--hyperparam KEY=VALUE` (repeatable) sets *any* setting in the
-selected tracker's schema (coerced to its declared type) for parameters
-without a dedicated flag. See [Choosing a tracker](#tracking). Writes `track_NN`.
+`--max-secondary`); `--hyperparam KEY=VALUE` (repeatable) sets *any* setting of the
+selected tracker, for parameters without a dedicated flag. See
+[Choosing a tracker](#tracking). Writes `track_NN`.
 
 **The settings belong to the tracker, not to the command.** Each tracker declares its own
 set, so a flag one accepts another rejects: `--max-secondary` is `anchor_tracker`'s and
 `--iou-threshold` is not a setting `iou_single_tracker` has. Setting one the chosen tracker
-does not declare fails by name and lists what it does accept. Check the table for the
-tracker you picked.
+does not declare fails by name and lists what it does accept, and a value outside a
+setting's range (a confidence of `5`, a negative count) is refused before the run starts.
+Each tracker's settings and their ranges are on its page:
+[anchor tracker](modules/anchor_tracker.md), [IoU single tracker](modules/iou_single_tracker.md).
 
 ### `embedding run`
 `--tracking track_NN`, then either `--tracks 0` (comma-separated track ids, e.g.

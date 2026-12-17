@@ -715,7 +715,9 @@ preview turns each frame the way the run will and shows no input where the run w
 none. Alignment needs a cropped, true-scale input image, and an aligned run never compares
 with an unaligned one.
 
-The tracking config's hyperparameter fields adapt to the tracker you pick. See the [Tracking parameters](modules/tracking.md#tracker-parameters).
+The tracking config's hyperparameter fields adapt to the tracker you pick. Each tracker's
+settings and their ranges are on its own page: [anchor tracker](modules/anchor_tracker.md)
+and [IoU single tracker](modules/iou_single_tracker.md).
 
 ### While it runs
 

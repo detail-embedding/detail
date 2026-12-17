@@ -352,18 +352,18 @@ def summarize_settings(
 
 def iter_config_models() -> list[tuple[str, type[BaseModel]]]:
     """`(module_id, config_model)` for every registered thing that declares one — processing
-        then analysis modules, the runners outside those registries (§12 dataset sources, a
-        comparison, the keypoint track methods), the §27 tools, the §20 query methods, the §13 trackers
-    and the §12 trainers. Each group
-        sorted by id, so the output is stable. Imports what it needs to populate the registries.
+    then analysis modules, the runners outside those registries (§12 dataset sources, a
+    comparison, the keypoint track methods), the §27 tools, the §20 query methods, the §13
+    trackers and the §12 trainers. Each group sorted by id, so the output is stable. Imports
+    what it needs to populate the registries.
 
-        **Every registry whose members can declare a `config_model` is walked here.** This is the
-        one enumeration point for a parameter: `detail help`, the generated docs pages, the
-        unit-convention scan, the advanced-form guard and the help-anchor map all read it, so a
-        registry left out is a family of parameters undocumented *and* unguarded at once — which
-        is how `min_separation_rows` reached a default without ever meeting the frames-as-a-unit
-        scan. `tests/configs/test_describe.py` fails when a registry grows a config model this
-        does not reach.
+    **Every registry whose members can declare a `config_model` is walked here.** This is the
+    one enumeration point for a parameter: `detail help`, the generated docs pages, the
+    unit-convention scan, the advanced-form guard and the help-anchor map all read it, so a
+    registry left out is a family of parameters undocumented *and* unguarded at once — which
+    is how `min_separation_rows` reached a default without ever meeting the frames-as-a-unit
+    scan. `tests/configs/test_describe.py` fails when a registry grows a config model this
+    does not reach.
     """
     from detail.api._runner_modules import PIPELINE_RUNNERS
     from detail.core.registries import (

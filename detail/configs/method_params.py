@@ -49,8 +49,9 @@ def resolve_method_params(
     Raises:
         ValueError: if a key is not one of the method's parameters (a ``RETIRED_PARAMS``
             name is dropped instead), a ``True`` / ``False`` is given for a number, or a
-            value is out of the bounds the model declares. Both name the method, because a user picking a method
-            from a registry has no other way to know whose parameter list they got wrong.
+            value is out of the bounds the model declares. Each names the method, because a
+            user picking a method from a registry has no other way to know whose parameter
+            list they got wrong.
     """
     model_cls: type[BaseModel] = method.config_model
     method_id = owner_id or getattr(method, "method_id", model_cls.__name__)
