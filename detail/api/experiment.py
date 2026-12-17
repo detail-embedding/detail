@@ -19,8 +19,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import yaml
-
 
 from detail.api import models as api_models
 from detail.api import spatial_categories
@@ -56,6 +54,7 @@ from detail.core.dataclasses import (
     reconciled_status,
 )
 from detail.core.errors import UserInputError
+from detail.core.ids import sorted_by_id
 from detail.core.progress import remaining_seconds
 from detail.core.registries import TRAINERS
 from detail.models import distilled as distilled_store
@@ -1600,8 +1599,25 @@ class Experiment:
 
     @classmethod
     def list_all(cls) -> list["Experiment"]:
-        """All experiments in the managed workspace (storage ``default`` root, §2)."""
+        """All experiments in the managed workspace (storage ``default`` root, §2).
+
+        Nothing is read here: an experiment whose ``config.yaml`` cannot be read raises at its
+        first read (``name``, say). A screen lists through :meth:`listing_all` instead (#152).
+        """
         return [cls(p) for p in locations.list_experiment_dirs()]
+
+    @classmethod
+    def listing_all(cls) -> "dirscan.Listing[Experiment]":
+        """:meth:`list_all` as a listing: the experiments whose ``config.yaml`` can be read,
+        and one :class:`~detail.storage.dirscan.UnreadableEntry` (``kind="experiment"``, ``id``
+        the folder name) for each one that cannot. Home shows both (#152)."""
+        dirs = {p.name: p for p in locations.list_experiment_dirs()}
+        return dirscan.list_each(
+            dirs,
+            lambda name: cls.open(dirs[name]),
+            kind="experiment",
+            path_of=lambda _name: experiment_store.CONFIG_FILENAME,
+        )
 
     @classmethod
     def import_archive(
@@ -1748,7 +1764,7 @@ class Experiment:
 
     def _middle_frame(self):
         """The midpoint frame of the first recording with usable video, else ``None``."""
-        for recording in self.recordings:
+        for recording in self.recording_listing().items:
             if not recording.video_available:
                 continue
             counts = recording.part_frame_counts
@@ -1815,7 +1831,29 @@ class Experiment:
 
     @property
     def recordings(self) -> list[Recording]:
+        """Every recording, read. **Raises** on one whose ``recording.yaml`` cannot be read,
+        naming the file: a computation over "every recording" must not quietly run over fewer.
+        A surface that *lists* recordings reads :meth:`recording_listing` instead."""
         return [Recording(self._dir, sid) for sid in self.recording_ids]
+
+    def recording_listing(self) -> "dirscan.Listing[Recording]":
+        """The recordings a surface lists: those that can be read, and an
+        :class:`~detail.storage.dirscan.UnreadableEntry` for each that cannot (#152).
+
+        One unreadable ``recording.yaml`` (a hand edit, a sync conflict, an interrupted copy, a
+        file this user may not read) costs its own row, and the row is still there to show.
+        """
+        return dirscan.list_each(
+            self.recording_ids,
+            lambda sid: Recording(self._dir, sid),
+            kind="recording",
+            path_of=lambda sid: (
+                experiment_store.recording_path(self._dir, sid)
+                / recording_store.RECORDING_FILENAME
+            )
+            .relative_to(self._dir)
+            .as_posix(),
+        )
 
     def create_recording(
         self, recording_id: str, metadata: dict[str, str] | None = None
@@ -1885,14 +1923,25 @@ class Experiment:
             progress,
         )
 
-    def recording_names(self) -> dict[str, str]:
+    def recording_names(self, *, strict: bool = False) -> dict[str, str]:
         """``{recording_id: name}`` for every recording — the display map.
 
         The name is the handle on every surface, so this is read per page build. It rides
         the mtime-cached ``recording_store.read_recording``, the same read the recordings
         table already makes several of per row (no new I/O class — the UI-thread rule).
+
+        A recording whose ``recording.yaml`` cannot be read shows under its id (#152). That is
+        right for showing names and wrong for *checking* them: its real name is in the file,
+        so a new name may already be taken, and a typed name may be its. ``strict=True`` is
+        for those checks, and raises naming the file instead.
         """
-        return {r.id: r.name for r in self.recordings}
+        if strict:
+            return {r.id: r.name for r in self.recordings}
+        listing = self.recording_listing()
+        names = {r.id: r.name for r in listing.items}
+        # The name lives in the file that cannot be read, so the id is all there is to show.
+        names.update({entry.id: entry.id for entry in listing.unreadable})
+        return {rid: names[rid] for rid in sorted_by_id(names)}
 
     def unique_name(self, name: str, *, exclude: str | None = None) -> str:
         """``name``, or the first free ``name_2`` / ``name_3`` … variant.
@@ -1900,7 +1949,9 @@ class Experiment:
         ``exclude`` skips one recording's own name, so renaming a recording to what it is
         already called is not a collision with itself.
         """
-        taken = {n for rid, n in self.recording_names().items() if rid != exclude}
+        taken = {
+            n for rid, n in self.recording_names(strict=True).items() if rid != exclude
+        }
         if name not in taken:
             return name
         suffix = 2
@@ -1944,9 +1995,11 @@ class Experiment:
             KeyError: no recording matches, or the name is ambiguous (only possible in an
                 experiment whose names predate the uniqueness rule).
         """
-        names = self.recording_names()
-        if ref in names:
+        # An id needs no names, so one recording that cannot be read does not stop the others
+        # from being named by id; matching a typed name is a check over every name (#152).
+        if ref in self.recording_ids:
             return Recording(self._dir, ref)
+        names = self.recording_names(strict=True)
         matches = [rid for rid, name in names.items() if name == ref]
         if len(matches) == 1:
             return Recording(self._dir, matches[0])
@@ -2504,7 +2557,9 @@ class Experiment:
         """
         runs: list[dict] = []
         with read_cache.pinned():
-            for recording in self.recordings:
+            # An unreadable recording has no import to report (#152); the quit guard asks
+            # this on the UI thread, so it must not raise.
+            for recording in self.recording_listing().items:
                 record = recording_store.read_recording(recording.dir)
                 # The key, not `Recording.import_status`, which defaults a missing one to
                 # "ready". Only an import writes it: a recording made before the field existed,
@@ -2558,15 +2613,18 @@ class Experiment:
         is left alone; one whose process is gone (killed outright) is ``cancelled``, with
         ``import_error`` saying so. A recording with no owner file was queued before owner
         files existed and is marked ``failed``, as it always was. One whose ``recording.yaml``
-        cannot be read is skipped, so it costs only itself (#152).
+        cannot be read is skipped, so it costs only itself: the Recordings table lists it as
+        unreadable (:meth:`recording_listing`, #152).
         """
         active = recording_store.ACTIVE_IMPORT_STATUSES
 
         def status(rdir: Path) -> str | None:
-            """``import_status`` on disk; ``None`` for a file that cannot be read (#152)."""
+            """``import_status`` on disk; ``None`` for a file that cannot be read (#152),
+            a permission error included: the listing reports it, so skipping it hides nothing.
+            """
             try:
                 return recording_store.read_recording(rdir).get("import_status")
-            except dirscan.UNREADABLE_RECORD_ERRORS:
+            except dirscan.REPORTED_RECORD_ERRORS:
                 return None
 
         # By id, not `self.recordings`: a `Recording` reads its file to be built.
@@ -2595,7 +2653,9 @@ class Experiment:
         Evidence-based (see :meth:`_reconcile_run`). Mirrors :meth:`reconcile_imports`.
         """
         import_runner_modules(_PIPELINE_RUNNERS)
-        for record in runs_store.list_runs(self._dir):
+        # `skipped=` makes a record this user may not read skip like a broken one, so the
+        # experiment still opens (#152); the record has nothing here to settle.
+        for record in runs_store.list_runs(self._dir, skipped=[]):
             self._reconcile_run(record)
 
     def reconcile_recording_runs(self) -> int:
@@ -2629,10 +2689,8 @@ class Experiment:
         rdir = experiment_store.recording_path(self._dir, recording_id)
         try:
             data = recording_store.read_recording(rdir)
-        except (
-            Exception
-        ):  # noqa: BLE001 — one unreadable recording must not stop the rest
-            return 0
+        except dirscan.REPORTED_RECORD_ERRORS:
+            return 0  # one unreadable recording must not stop the rest (#152)
         changed = 0
         for runs_key, module in modules.items():
             for entry in data.get(runs_key) or []:
@@ -3454,7 +3512,9 @@ class Experiment:
         experiment open (§12) — the SIGKILL backstop, mirroring :meth:`reconcile_runs`.
         """
         import_runner_modules(_PIPELINE_RUNNERS)
-        for record in distill_store.list_runs(self._dir):
+        # `skipped=` makes a record this user may not read skip like a broken one, so the
+        # experiment still opens (#152); the record has nothing here to settle.
+        for record in distill_store.list_runs(self._dir, skipped=[]):
             self._reconcile_distill_run(record)
 
     def _distill_stage_status(
@@ -4525,7 +4585,7 @@ class Experiment:
         run_dir = run_dir_for(self._dir, run_id)
         try:
             record = read_record(run_dir)
-        except (FileNotFoundError, ValueError, yaml.YAMLError):
+        except dirscan.REPORTED_RECORD_ERRORS:
             # **A record we cannot parse is one we cannot reconcile**, and that is all it is.
             # This runs on every experiment open, so an exception here does not fail a run — it
             # makes the *experiment* impossible to open, and there is no way back to the record

@@ -1191,9 +1191,16 @@ every surface displays.
 - **Names are unique.** A collision the tool caused (an import proposing two files with the same
   stem) is suffixed: `m27_day3` becomes `m27_day3_2` (`Experiment.unique_name`). A name a user
   typed (`Recording.set_name`) is refused with a `ValueError` if another recording has it.
-- **Lookup.** `Experiment.recording_names()` is the `{recording_id: name}` display map.
+- **Lookup.** `Experiment.recording_names()` is the `{recording_id: name}` display map; a
+  recording whose `recording.yaml` cannot be read is in it under its id.
   `Experiment.resolve_recording(ref)` takes what a user types: an exact id wins, then a unique
   name; anything else raises `KeyError` rather than guessing. Display a name wherever one will do.
+- **Listing versus computing.** A screen lists recordings through
+  `Experiment.recording_listing()` (experiments: `Experiment.listing_all()`), which returns the
+  records it read and an `UnreadableEntry` (file, reason) for each it could not, so one bad file
+  costs its own row (#152). `Experiment.recordings` raises on the first unreadable one, naming
+  the file: a computation over every recording must not quietly run over fewer. Guard:
+  `tests/api/test_unreadable_records.py`.
 
 Guard: `tests/api/test_recording_identity.py`.
 
@@ -5073,7 +5080,7 @@ Also built: `Experiment.set_metadata` (name/description; `description` is a `con
 
 **Import progress (§3)** — `Recording.add_video_part(path, progress=None)` copies the part in at its original rate and resolution; a stage that wants fewer frames sets a `every_n_frames` on the run (§4). `progress(stage, fraction, detail)` reports the import stage (Reading timestamps → Copying). `DINOv3.readiness` now reports missing `torch`/`transformers` (not-ready) so the pre-run check explains what to install instead of failing deep in the worker.
 
-**Managed workspace:** experiments live under the `default` storage location's root (§2, `storage/locations.py`). `Experiment.list_all()` lists them and `Experiment.create(name)` defaults there — so the GUI Home lists/creates experiments with no folder picker (experiments are tracked in one managed location, not imported from arbitrary folders). The full `StorageLocation` surface (storage.yaml config UI, cloud backends) is still to come.
+**Managed workspace:** experiments live under the `default` storage location's root (§2, `storage/locations.py`). `Experiment.listing_all()` lists them (an experiment whose `config.yaml` cannot be read is an `UnreadableEntry`, a card of its own on Home) and `Experiment.create(name)` defaults there — so the GUI Home lists/creates experiments with no folder picker (experiments are tracked in one managed location, not imported from arbitrary folders). The full `StorageLocation` surface (storage.yaml config UI, cloud backends) is still to come.
 
 ---
 
