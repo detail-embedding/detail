@@ -404,6 +404,8 @@ GUARD_FILES = frozenset(
         "tests/test_fixture_imports.py",
         # One tool pinned in three places, and the only full-suite gate while CI is down.
         "tests/test_pre_commit_config.py",
+        # CI installs uv.lock's versions; a floating `pip install` re-opens release-day reds.
+        "tests/test_ci_lock.py",
         "tests/test_help.py",
         "tests/analysis/test_measures_docs.py",
         "tests/transforms/test_constructor_docs.py",

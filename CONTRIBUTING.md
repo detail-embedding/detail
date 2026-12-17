@@ -20,6 +20,17 @@ SLEAP, DeepLabCut H5 and NWB export tests; without its packages they skip. A CPU
 enough; no test needs a GPU. On Linux, Qt also needs a few system libraries (`libegl1 libgl1
 libxkbcommon0 libdbus-1-3` on Debian and Ubuntu).
 
+### Library versions
+
+`pyproject.toml` gives the ranges a user's install accepts; `uv.lock` names the exact version of
+every library CI installs. CI installs only those versions, so a library's new release cannot turn
+`main` red on its own.
+
+- **If you change a dependency in `pyproject.toml`, run `uv lock` and commit `uv.lock` with it.**
+  CI refuses a lock that no longer matches `pyproject.toml`.
+- **New releases arrive once a week** as a Dependabot pull request that changes only `uv.lock`. If
+  it goes red, the new release broke something: fix it on that pull request.
+
 Then install the git hooks, once per clone:
 
 ```
