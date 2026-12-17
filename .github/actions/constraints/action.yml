@@ -1,0 +1,30 @@
+name: "Pin installs to uv.lock"
+description: >
+  Exports uv.lock as a pip constraints file, so every `pip install -c` in the job gets the
+  versions the lock names instead of whatever was released this morning. Fails when
+  pyproject.toml has changed and uv.lock was not regenerated (`uv lock`).
+
+# Why: with no lock, CI installed the newest release of every library on every run, so a
+# release elsewhere could turn main red with no commit here (PyAV 19.1 and pytest-xdist 3.9.0,
+# 2026-12-15). Versions now move only through a pull request that changes uv.lock, which
+# Dependabot opens weekly (.github/dependabot.yml), so a red run means that change broke it.
+
+outputs:
+  path:
+    description: The constraints file to pass to `pip install -c`.
+    value: ${{ steps.export.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: python -m pip install "uv==0.11.21"
+    # --locked: refuse a uv.lock that no longer matches pyproject.toml.
+    # --all-extras: one file constrains every install, whichever extras a job picks.
+    # --no-emit-project: the project itself is installed from the checkout, not pinned.
+    # --no-hashes: pip refuses constraints that carry hashes unless every install has them.
+    - id: export
+      shell: bash
+      run: |
+        uv export --locked --all-extras --no-hashes --no-emit-project --quiet -o "$RUNNER_TEMP/constraints.txt"
+        echo "path=$RUNNER_TEMP/constraints.txt" >> "$GITHUB_OUTPUT"

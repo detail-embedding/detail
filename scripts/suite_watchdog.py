@@ -10,7 +10,8 @@ naming the test it died in. Neither can see a stall that is not inside a test:
   handed a finished file is sent an empty list, never reports again, and is never given more —
   so every worker idles and the controller waits forever: one segfault, then a run that
   never ends. Restarts are off for that reason; this is what catches the next stall of
-  that shape.
+  that shape. pytest-xdist 3.9 no longer re-queues finished files, but an older install
+  still can.
 - **A process that will not exit.** A non-daemon thread a test leaked keeps the interpreter
   alive after the summary has printed.
 

@@ -161,7 +161,8 @@ pythonpath = ["."]
 # a worker that dies (a segfault, faulthandler_timeout below) fails the run at once naming its
 # test: with restarts on, pytest-xdist 3.8's `--dist loadfile` re-queues every file the dead worker
 # had finished, a finished file is sent to a worker as an empty list, that worker never reports
-# again, and the run waits forever with every worker idle. It also ends any run with no
+# again, and the run waits forever with every worker idle (3.9 fixed that; an older install
+# still hangs, and a dead worker should fail the run anyway). It also ends any run with no
 # progress for `suite_stall_timeout` seconds, printing
 # what it was waiting on.
 addopts = "--import-mode=importlib --strict-markers --maxfail=10 -p scripts.suite_progress_plugin -p scripts.suite_watchdog"

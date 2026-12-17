@@ -44,6 +44,7 @@ from detail.executor.local import LocalExecutor, cancel_run_dir
 from detail.executor.runners import PROCESSING_MODULES, import_runner_modules
 from detail.importers import import_stream_importers
 from detail.models.resolve import resolve_detection_model_auto
+from detail.models.session import ModelSession
 from detail.pipeline import prompt_test as _prompt_test_pipeline
 from detail.pipeline import render_preview as _render_preview_pipeline
 from detail.storage import clocks as clock_store
@@ -2691,6 +2692,7 @@ class Recording:
         display_classes: list[str] | None = None,
         min_conf: float = 0.0,
         on_result=None,
+        session: ModelSession | None = None,
     ) -> list[PromptTestResult]:
         """Preview a detection model on M sampled frames and return per-frame results (Section 8).
 
@@ -2707,6 +2709,15 @@ class Recording:
         Synchronous: blocks until the predictions complete. Not an executor job — no
         zarr, no recovery, no recording.yaml entry. ``save_as`` writes overlay JPGs and
         ``test.json`` to ``detections/prompt_tests/<save_as>/`` for inspection.
+
+        Each call loads the model and frees it before returning. To run several tests,
+        pass one ``detail.models.session.ModelSession`` as ``session``: the model is
+        loaded by the first and kept for the rest, on any recording of this experiment,
+        until the session is closed::
+
+            with ModelSession() as session:
+                for text in ("mouse", "black mouse"):
+                    recording.run_prompt_test(..., session=session)
 
         Raises:
             ValueError: For any failed pre-run validation.
@@ -2746,6 +2757,7 @@ class Recording:
             seed=seed,
             min_conf=min_conf,
             on_result=on_result,
+            session=session,
         )
 
     def run_detection(

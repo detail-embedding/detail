@@ -20,6 +20,17 @@ SLEAP, DeepLabCut H5 and NWB export tests; without its packages they skip. A CPU
 enough; no test needs a GPU. On Linux, Qt also needs a few system libraries (`libegl1 libgl1
 libxkbcommon0 libdbus-1-3` on Debian and Ubuntu).
 
+### Library versions
+
+`pyproject.toml` gives the ranges a user's install accepts; `uv.lock` names the exact version of
+every library CI installs. CI installs only those versions, so a library's new release cannot turn
+`main` red on its own.
+
+- **If you change a dependency in `pyproject.toml`, run `uv lock` and commit `uv.lock` with it.**
+  CI refuses a lock that no longer matches `pyproject.toml`.
+- **New releases arrive once a week** as a Dependabot pull request that changes only `uv.lock`. If
+  it goes red, the new release broke something: fix it on that pull request.
+
 Then install the git hooks, once per clone:
 
 ```
@@ -114,11 +125,28 @@ on these terms before you sign.
 3. Run `pytest -q -n auto --dist loadfile` and read the last line (the pass count), not just the
    exit code.
 4. Open the pull request. Say what changed, which command you ran and its result line, and, if
-   you fixed a bug, what test now fails without your fix.
+   you fixed a bug, what test now fails without your fix. If it fixes an issue, put
+   `Closes #N` on its own line. Start the body with a *Depends on* section: the issues or pull
+   requests that must be merged before it, or "nothing".
 
 A fix is expected to cover the kind of bug, not only the one instance you hit. The
 [`fix-the-class`](.claude/skills/fix-the-class/SKILL.md) procedure describes how, and
 [`docs/recorded_classes.md`](docs/recorded_classes.md) lists the kinds already guarded against.
+
+## Issues
+
+- **Issues are for bugs, docs problems and feature requests** (the forms under **Issues**), and
+  for work a maintainer is about to start. The maintainers keep their own ideas and later work as
+  notes on a project board, not as issues.
+- **Before fixing a bug from an issue, reproduce it on `main`**, with a failing test where you
+  can. If it does not reproduce, say so on the issue, with the platform you tried, instead of
+  changing code. A bug reported from another operating system or a GPU machine may reproduce
+  only there, so "not on my machine" leaves the issue open.
+- **A pull request names the issue it fixes** with `Closes #N` on its own line. When it merges
+  into `main`, GitHub closes the issue.
+- **Check an issue's *Depends on* section before starting it, and again before merging.** If an
+  issue listed there is still open, wait for it.
+- **The person doing the work is the issue's assignee.**
 
 ## Public and private work
 
@@ -151,6 +179,9 @@ Run `git remote get-url origin`.
 
 - Use it for everything that can be seen while in progress, including every bug fix.
 - A feature branch merges into `main` through a pull request.
+- A maintainer may merge their own pull request once every required check passes; a second
+  maintainer's approval is welcome but not required. Every other pull request needs a
+  maintainer's approval before it merges.
 - Never name work from the private repository in a commit message, pull request or issue.
 
 ### Rules in the private repository
@@ -176,7 +207,7 @@ Only a maintainer does this. An agent does it only on an explicit instruction.
 3. Read the full diff against `upstream/main`. Anything pushed to the public repository is
    permanent.
 4. Push that one branch to the public repository and open a pull request there.
-5. A second maintainer approves the pull request.
+5. CI must be green on the pull request. The maintainer who opened it may then merge it.
 6. After it merges: fast-forward `main` in the private repository, delete the feature branch
    there, and rebuild `integration`.
 

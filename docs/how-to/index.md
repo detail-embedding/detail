@@ -54,7 +54,7 @@ documentation.
 -   **<span class="n">4</span>[Orient with keypoints](keypoints.md)**
 
     <span class="where where-app">Models</span> <span class="where where-app">Processing pipeline</span> <span class="where where-gpu">GPU</span>
-    <span class="note">Place body points on the animal: nose, paws, tail base.</span>
+    <span class="note">Place body points on the animal: head, middle of the back, tail base.</span>
 
     ---
 

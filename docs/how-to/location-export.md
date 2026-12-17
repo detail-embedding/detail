@@ -86,10 +86,7 @@ shows the dialog.
 
 ### The Launch an analysis run dialog
 
-The picture was taken before **Keypoint track run** and **Rows per second** were added. They sit
-under **Tracking run**, each with a **?** beside it.
-
-![The Launch an analysis run dialog for Location export: module Location export, all three recordings ticked, and the tracking run list with one tracking ticked, highlighted. Numbered markers sit on every control.](../assets/user-guides/single-animal/location-export/launch-location-export.png)
+![The Launch an analysis run dialog for Location export: module Location export, all three recordings ticked, the tracking run list with one tracking ticked, highlighted, the keypoint track run at (none), and rows per second at every frame. Numbered markers sit on every control.](../assets/user-guides/single-animal/location-export/launch-location-export.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -99,9 +96,11 @@ under **Tracking run**, each with a **?** beside it.
 | 4 | **Select all** | Ticks every recording. |
 | 5 | **Clear** | Unticks them. |
 | 6 | **Tracking run** | Which tracking to read the animal's position from, with how many of the ticked recordings have it. Tick more than one only when different recordings were tracked in different ways. |
-| 7 | **Run** | Starts the export. |
-| 8 | **Cancel** | Closes the dialog without starting anything. |
-| 9 | **?** | A short explanation of the setting beside it. |
+| 7 | **Keypoint track run** | The body points to write as well ([The body points](#the-body-points)). **(none)** writes none. |
+| 8 | **Rows per second** | How many rows a second to write. **every frame** writes one for every tracked frame ([Rows per second](#rows-per-second)). |
+| 9 | **Run** | Starts the export. |
+| 10 | **Cancel** | Closes the dialog without starting anything. |
+| 11 | **?** | A short explanation of the setting beside it. |
 
 ## Open the location files
 
@@ -180,7 +179,7 @@ frames as `tracks.csv`.
 
 | Column | What it is |
 |---|---|
-| `keypoint` | The body point, such as `nose`. |
+| `keypoint` | The body point, such as `head`. |
 | `x`, `y` | Where it was, in `_norm`, `_px` and `_mm`. Blank on a frame it was not placed. |
 | `score` | How sure the keypoint model was. |
 | `visible` | 1 if the score was over the cutoff, 0 if not; a point under it keeps its place. |
@@ -210,17 +209,15 @@ alongside by its folder name.
 
 ### The run's page
 
-The pictures in this section were taken before the **Plots** card was added, when **Files ›**
-was called **Results ›**.
-
-![The Location export run's page: complete, with the Results card, and the Open output folder, Delete analysis and Start new analysis buttons. Numbered markers sit on every control.](../assets/user-guides/single-animal/location-export/location-export-run.png)
+![The Location export run's page: complete, with the Plots and Files cards, and the Open output folder, Delete analysis and Start new analysis buttons. Numbered markers sit on every control.](../assets/user-guides/single-animal/location-export/location-export-run.png)
 
 | # | Control | What it does |
 |---|---|---|
-| 1 | **Results ›**, now **Files ›** | The files the run wrote. Click it to list them. |
-| 2 | **Open output folder** | Opens the folder that holds them, to copy them or open them in a spreadsheet, R or Python. |
-| 3 | **Delete analysis** | Deletes the run and its files, after asking. |
-| 4 | **Start new analysis** | Opens **New analysis** again. |
+| 1 | **Plots ›** | The animal's path, where it spent its time, its speed and its body ([Plot paths, speed and body shape](#plot-paths-speed-and-body-shape)). |
+| 2 | **Files ›** | The files the run wrote. Click it to list them. |
+| 3 | **Open output folder** | Opens the folder that holds them, to copy them or open them in a spreadsheet, R or Python. |
+| 4 | **Delete analysis** | Deletes the run and its files, after asking. |
+| 5 | **Start new analysis** | Opens **New analysis** again. |
 
 The **Notes** button at the top of the window opens a notes box for the run.
 
@@ -266,7 +263,7 @@ is the whole outline, tail and all, so **body** and **mask** follow the same poi
 
 When the export read a keypoint track run ([The body
 points](#the-body-points)), **Position** lists the body points too: a path
-follows the nose, say, with a gap wherever the nose was hidden. **Keypoints** draws several
+follows the head, say, with a gap wherever the head was hidden. **Keypoints** draws several
 points on one path, a color each.
 
 ### Body outlines

@@ -175,27 +175,29 @@ can hold few clips but much time, when its bouts are long.
 The tree is at the top, the clips of the chosen cluster below it, and the
 [filters](#narrow-clusters-with-filters) on the left.
 
-![The Interpret view with cluster #20 chosen: the filters on the left, the tree at the top with #20 outlined, and under it the cluster's label bar, saying Behavior #20, not labeled, 37 clips, 3.9 min, 31.6% of the run, and its clips playing in a grid. Numbered markers sit on every control.](../assets/user-guides/single-animal/clustering/interpret.png)
+![The Interpret view with cluster #20 chosen: the filters on the left, the tree at the top with #20 outlined, and under it the cluster's label bar, saying Behavior #20, not labeled, 38 clips, 2.2 min, 27.0% of the run, and its clips playing in a grid. Numbered markers sit on every control.](../assets/user-guides/single-animal/clustering/interpret.png)
 
 | # | Control | What it does |
 |---|---|---|
-| 1 | **−** | Zooms the tree out. |
-| 2 | **+** | Zooms the tree in, to tell small clusters apart. Scrolling over the tree does the same. |
-| 3 | **Whole tree** | Shows the whole tree again. |
-| 4 | **The tree** | Every cluster, as a block under its parent. Click a block to choose it; right-click it for **Label…**, **Remove label**, **Open in window** and **Zoom to this**. Drag the dotted handle under the tree to give it more or less height. |
-| 5 | **Most typical ▾** | The order of the clips: **Most typical** first, **Least typical** first, or **Random**. The least typical ones show where a cluster's edges are. |
-| 6 | **Show ▾** | What the clips show: the video, the animal's outline, a trail of where the outline has been, the keypoints, **As recorded** or **Aligned** (head up from above; from the side, flipped to face right as the embedding saw them), and how much footage either side. |
-| 7 | **Export ▾** | Saves the clips ([Save a cluster's clips](#save-a-clusters-clips)). |
-| 8 | **Size** | How big the clips are. |
-| 9 | **Label this behavior** | Type a label for the chosen cluster ([Label clusters](#label-clusters)). |
-| 10 | **Label** | Puts the label typed beside it on the cluster. ++enter++ does the same. |
-| 11 | **Remove** | Takes the chosen cluster's label off. |
-| 12 | **Labels ▾** | The labels you have used, to put one on with a click, and to rename or merge labels. |
-| 13 | **Undo (⌘Z)** | Undoes the last label change. On Windows and Linux the key is ++ctrl+z++. |
-| 14 | **Open in window** | Opens the chosen cluster in a window of its own ([Watch a cluster's clips](#watch-a-clusters-clips)). |
-| 15 | **Scrollbar** | Scrolls the clips. |
-| 16 | **Finish** | Says you are done labeling. Grayed out, with the reason beside it, until a behavior is labeled. It can be reopened ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). |
-| 17 | **Reopen** | Opens a finished run again, to change its labels. Grayed out while the run is open. |
+| 1 | **Find behaviors** | Type a cluster's number, such as `20`, or a label, to go to it in the tree. |
+| 2 | **Find** | Goes to it. ++enter++ does the same. |
+| 3 | **−** | Zooms the tree out. |
+| 4 | **+** | Zooms the tree in, to tell small clusters apart. Scrolling over the tree does the same. |
+| 5 | **Whole tree** | Shows the whole tree again. |
+| 6 | **The tree** | Every cluster, as a block under its parent. Click a block to choose it; right-click it for **Label…**, **Remove label**, **Open in window** and **Zoom to this**. Drag the dotted handle under the tree to give it more or less height. |
+| 7 | **Most typical ▾** | The order of the clips: **Most typical** first, **Least typical** first, or **Random**. The least typical ones show where a cluster's edges are. |
+| 8 | **Show ▾** | What the clips show: the video, the animal's outline, a trail of where the outline has been, the keypoints, **As recorded** or **Aligned** (head up from above; from the side, flipped to face right as the embedding saw them), and how much footage either side. |
+| 9 | **Export ▾** | Saves the clips ([Save a cluster's clips](#save-a-clusters-clips)). |
+| 10 | **Size** | How big the clips are. |
+| 11 | **Label this behavior** | Type a label for the chosen cluster ([Label clusters](#label-clusters)). |
+| 12 | **Label** | Puts the label typed beside it on the cluster. ++enter++ does the same. |
+| 13 | **Remove** | Takes the chosen cluster's label off. |
+| 14 | **Labels ▾** | The labels you have used, to put one on with a click, and to rename or merge labels. |
+| 15 | **Undo (⌘Z)** | Undoes the last label change. On Windows and Linux the key is ++ctrl+z++. |
+| 16 | **Open in window** | Opens the chosen cluster in a window of its own ([Watch a cluster's clips](#watch-a-clusters-clips)). |
+| 17 | **Scrollbar** | Scrolls the clips. |
+| 18 | **Finish** | Says you are done labeling. Grayed out, with the reason beside it, until a behavior is labeled. It can be reopened ([Finish a behavior scan or clustering](compare-groups.md#finish-a-behavior-scan-or-clustering)). |
+| 19 | **Reopen** | Opens a finished run again, to change its labels. Grayed out while the run is open. |
 
 ## Narrow clusters with filters
 
@@ -218,7 +220,7 @@ match in gray.
 In the picture, the **drug** section is open with **on** ticked, to see which clusters come
 from drug-on recordings.
 
-![The Interpret view with the drug filter set to on: the filters on the left highlighted, saying 81 of 109 clips match, with the drug section open and on ticked; the tree's blocks shaded by how many of their clips match; and the montage with the clips from drug-off recordings drawn in gray.](../assets/user-guides/single-animal/clustering/filters.png)
+![The Interpret view with the drug filter set to on: the filters on the left highlighted, saying 92 of 122 clips match, with the drug section open and on ticked; the tree's blocks shaded by how many of their clips match; and the montage with the clips from drug-off recordings drawn in gray.](../assets/user-guides/single-animal/clustering/filters.png)
 
 **Check:** **Clips that match** counts the clips the filters let through, of all of them; the
 tree's blocks are shaded by how many of their clips match; and the clips that do not match are
@@ -282,7 +284,7 @@ Several can be open at once. The clip window plays the clip from the original vi
 The line at the top says which clip this is: its recording, its length, where it starts, and
 its place in the order.
 
-![The clip window: clip 1 of 37 of cluster #20, a mouse in box3 with its outline drawn, with the advanced view showing the outline and keypoints on their own beside it and the speed, area, length, bend and turning traces under the video. Numbered markers sit on every control.](../assets/user-guides/single-animal/clustering/clip-window.png)
+![The clip window: clip 1 of 38 of cluster #20, a mouse in box2 with its outline drawn, with the advanced view showing the outline and keypoints on their own beside it and the speed, area, length, bend and turning traces under the video. Numbered markers sit on every control.](../assets/user-guides/single-animal/clustering/clip-window.png)
 
 | # | Control | What it does |
 |---|---|---|
@@ -346,7 +348,7 @@ Detail counts: how often, for how long, in which recordings.<br>
 3. Type the behavior's name in **Label this behavior**, such as `walking`.
 4. Press ++enter++, or click **Label**.
 
-![The Interpret view after labeling: cluster #20 labeled walking, in orange, and cluster #1 staying in place, in blue; the key above the tree lists walking 3m51s and staying in place 3m17s; the label bar for #20 is highlighted.](../assets/user-guides/single-animal/clustering/labelled.png)
+![The Interpret view after labeling: cluster #20 labeled walking, in pink, and cluster #3 staying in place, in green; the key above the tree lists walking 2m12s and staying in place 1m28s; the label bar for #20 is highlighted.](../assets/user-guides/single-animal/clustering/labelled.png)
 
 **Check:** the block in the tree takes the label's color, and the key above the tree lists
 every label with its total time. The label goes on at once; there is no Save button.
@@ -437,7 +439,7 @@ recording: where in the video each label falls.
 
 ### The Browse view
 
-![The Browse view: 47 labeled bouts; on the left the labels with their bouts and time, the recordings and a metadata filter; on the right the ethogram of box1, box2 and box3 in the labels' colors and patterns, the list of bouts with behavior, recording, start, duration and audit, and the player playing the first one. Numbered markers sit on every control.](../assets/user-guides/single-animal/clustering/browse.png)
+![The Browse view: 53 labeled bouts; on the left the labels with their bouts and time, the recordings and a metadata filter; on the right the ethogram of box1, box2 and box3 in the labels' colors and patterns, the list of bouts with behavior, recording, start, duration and audit, and the player playing a walking bout. Numbered markers sit on every control.](../assets/user-guides/single-animal/clustering/browse.png)
 
 | # | Control | What it does |
 |---|---|---|
