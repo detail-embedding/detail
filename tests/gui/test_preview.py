@@ -113,18 +113,48 @@ def test_prompt_matrix_threshold_changes_the_counts_it_shows(qapp):
     assert "2 total" in matrix._headers["prompt_0"]._label.text()
 
 
+def test_the_prompt_grid_redraws_from_the_masks_runs(qapp, monkeypatch):
+    """At a threshold of 0 the grid holds every proposal the model found, on up to a hundred
+    frames, and redraws them all on the UI thread as the slider moves. Decoded to full-frame
+    arrays and blended one at a time, that was about 2 ms a mask (#144); drawn from the runs
+    it is one blend a cell. Put the decode back and this fails."""
+    from pycocotools import mask as mask_utils
+
+    from detail.core import rle
+    from detail.core import visualize
+    from detail.gui.preview import _PromptMatrix
+
+    frames = _compact_frames([{"prompt_0": [0.9, 0.8, 0.2]}, {"prompt_0": [0.7]}])
+    colors = {"prompt_0": (230, 159, 0)}
+    matrix = _PromptMatrix(frames, [("prompt_0", "mouse")], colors, 0.5)
+    calls, reached = [], []
+    monkeypatch.setattr(mask_utils, "decode", lambda *a: calls.append("decode"))
+    monkeypatch.setattr(
+        visualize, "_blend_mask_into", lambda *a: calls.append("blend one")
+    )
+    real = rle.coverage
+    monkeypatch.setattr(rle, "coverage", lambda *a: reached.append(1) or real(*a))
+    matrix.set_min_conf(0.0)
+    assert calls == []
+    assert reached, "the grid drew nothing, so the check above proves nothing"
+
+
 def test_compact_frame_round_trips_masks_through_rle(qapp):
     """Masks are stored encoded so the dialog can hold every proposal; a decode that
     lost the mask would draw an empty overlay and look like "no detections"."""
+    from detail.core.utils import decode_mask
+    from detail.core.visualize import draw_encoded_detections
     from detail.gui.preview import _CompactFrame  # noqa: F401  (built via helper)
 
     frame = _compact_frames([{"prompt_0": [0.9]}])[0]
-    (restored,) = frame.detections("prompt_0", 0.0)
-    assert restored.confidence == pytest.approx(
-        0.9
-    )  # FrameResult rows are float32 (§5)
-    assert restored.mask.shape == (16, 16)
-    assert restored.mask.sum() > 0  # the encoded mask survived the round trip
+    columns = frame.columns("prompt_0", 0.0)
+    (confidence,) = columns["confidence"]
+    assert confidence == pytest.approx(0.9)  # FrameResult rows are float32 (§5)
+    (encoded,) = columns["mask_rle"]
+    assert decode_mask(encoded, (16, 16)).sum() > 0  # the mask survived the round trip
+    # And the grid's drawer reaches it: the overlay is not the bare frame.
+    drawn = draw_encoded_detections(frame.frame_image, columns, (230, 159, 0))
+    assert not np.array_equal(drawn, frame.frame_image)
 
 
 def test_prompt_test_dialog(qapp):
