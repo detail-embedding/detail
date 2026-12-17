@@ -626,7 +626,7 @@ All timestamps are **integer nanoseconds from the first shown frame of the first
 
 ### Recording import (queue + bundle manifest)
 
-Recordings are imported **non-blockingly**: the GUI hands a batch to an app-level queue (`gui/import_queue.py`) and returns immediately; one background worker drains it batch by batch. Within a batch, `api/imports.py::import_pending` imports recordings **in parallel** when `core/utils.transcode_parallelism()` is above 1 (`min(4, cpu_count)`, overridden by `DETAIL_MAX_TRANSCODE_PARALLELISM`) and more than one recording has video or streams to import, and sequentially otherwise. At submit, **all** the recording shells are created at once (dir + metadata row + tags) so the whole bout is visible immediately — metadata-only recordings land `ready`, ones with pending video/streams land `queued`. `recording.yaml`'s `import_status` (`ready` | `queued` | `importing` | `failed` | `cancelled`) is persisted so a crashed import is visible + deletable, not stuck; on experiment open, orphaned `queued`/`importing` (no resume — in-memory queue) are reconciled to `failed` (`Experiment.reconcile_imports`). The GUI's Add recordings window and the bundle import (`build_specs`, from the GUI and the CLI) produce a `RecordingImportSpec` (`api/imports.py`: a `name`, an optional `id` — `create_shell` mints one when it is absent and keeps the one a bundle names — grouping vars + *optional* ordered video parts + streams) executed by one path — `create_shell` (fast) then `import_data` (video parts in order, then streams; the slow, deferrable part). The CLI's `recording create` and `recording add-video` build no spec: they call `Experiment.add_recording` and `Recording.add_video_part` directly. The **source video path is never persisted** (Tenet 6 — it's external/absolute); a queued recording's pending source is held in the in-memory queue and shown in the Recordings view. Cancel keeps completed recordings and marks the remaining `queued` ones `cancelled` (tags preserved, not deleted).
+Recordings are imported **non-blockingly**: the GUI hands a batch to an app-level queue (`gui/import_queue.py`) and returns immediately; one background worker drains it batch by batch. Within a batch, `api/imports.py::import_pending` imports recordings **in parallel** when `core/utils.transcode_parallelism()` is above 1 (`min(4, cpu_count)`, overridden by `DETAIL_MAX_TRANSCODE_PARALLELISM`) and more than one recording has video or streams to import, and sequentially otherwise. At submit, **all** the recording shells are created at once (dir + metadata row + tags) so the whole bout is visible immediately — metadata-only recordings land `ready`, ones with pending video/streams land `queued`. `recording.yaml`'s `import_status` (`ready` | `queued` | `importing` | `failed` | `cancelled`) is persisted so a crashed import is visible + deletable, not stuck. **The process doing an import owns it** (#54): `storage/recording.py::set_import_status` writes an owner file, `import.pid` beside `recording.yaml` (`storage/owner_file.py`: the process id and the process's start time, which tells it from a later process given the same id), before it writes `queued` or `importing`, and removes it after it writes any other status. Wherever an experiment is opened (the GUI, and every `detail` command), `Experiment.reconcile_imports` settles each `queued`/`importing` recording (no resume — in-memory queue) by its owner: an owner still running (another window's queue, an import in another terminal) is left alone; one that is gone, killed outright, is `cancelled` with `import_error: the process stopped without reporting (it may have been killed)`; a recording with no owner file (queued before #54) is `failed`, as before; one whose `recording.yaml` cannot be read is skipped. `import_error` is present only with that settled status. The GUI's Add recordings window and the bundle import (`build_specs`, from the GUI and the CLI) produce a `RecordingImportSpec` (`api/imports.py`: a `name`, an optional `id` — `create_shell` mints one when it is absent and keeps the one a bundle names — grouping vars + *optional* ordered video parts + streams) executed by one path — `create_shell` (fast) then `import_data` (video parts in order, then streams; the slow, deferrable part). The CLI's `recording create` and `recording add-video` build no spec: they call `Experiment.add_recording` and `Recording.add_video_part` directly. The **source video path is never persisted** (Tenet 6 — it's external/absolute); a queued recording's pending source is held in the in-memory queue and shown in the Recordings view. Cancel keeps completed recordings and marks the remaining `queued` ones `cancelled` (tags preserved, not deleted).
 
 **Previews after import.** A finished import queues the recording's display-only previews
 (§3 *Video preview cache*) on the GUI's background queue; the CLI's `recording add-video` builds
@@ -11446,6 +11446,7 @@ Tool runs are machine-global, in a `tools/` tree beside the experiments in the m
   <tool_id>/
     run_NNN/
       tool.yaml     # the run record
+      tool.pid      # the owner file, only while the run says running
       ...           # what the tool wrote, named in result.outputs
 ```
 
@@ -11456,7 +11457,16 @@ names a run without its tool (`detail tools delete run_003`). Runs are found by 
 ### The run record
 
 `api/tools.py::run_tool` writes `tool.yaml` with `status: running` before the work starts, so a
-crash leaves a visible record, then rewrites it when the tool returns or raises. The GUI reads a
+crash leaves a visible record, then rewrites it when the tool returns or raises.
+
+**A run whose process is killed outright is settled at the next read** (#54). `run_tool` writes
+an owner file, `tool.pid` beside `tool.yaml` (`storage/owner_file.py`: the process id and its
+start time), before the record says `running`, and removes it after the record says how the run
+ended. `api/tools.py::list_tool_runs` and `read_tool_run` mark a `running` record whose owner is
+gone `failed`, with `error: the process stopped without reporting (it may have been killed)`; a
+live owner, in this process or another, is left alone, and a run with no owner file (made before
+#54) is left as it reads. `failed`, not `stopped`: a stopped run opens to its result, and a killed
+run wrote none. The GUI reads a
 manifest while the run rewrites it, so every write goes to a sibling `.tmp` and is moved into place
 with `core.atomic.replace`. `schema_version: 1` is the first key.
 

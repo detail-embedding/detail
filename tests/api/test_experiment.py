@@ -1089,19 +1089,19 @@ def test_metadata_only_recording_is_well_formed(tmp_path):
     assert [s.id for s in experiment.recordings] == ["recording_001"]
 
 
-def test_reconcile_imports_flips_orphaned(tmp_path):
+def test_reconcile_imports_flips_orphaned_without_an_owner_file(tmp_path):
+    # A recording queued before owner files existed (#54) has none: it is failed, as before.
+    # One with an owner is decided by whether that process lives: tests/api/test_killed_owner.py.
     from detail.storage import recording as recording_store
 
     experiment = Experiment.create("p", tmp_path)
     experiment.create_recording("queued_one")
     experiment.create_recording("importing_one")
     experiment.create_recording("ready_one")
-    recording_store.set_import_status(
-        experiment.get_recording("queued_one").dir, "queued"
-    )
-    recording_store.set_import_status(
-        experiment.get_recording("importing_one").dir, "importing"
-    )
+    for name, status in (("queued_one", "queued"), ("importing_one", "importing")):
+        rdir = experiment.get_recording(name).dir
+        recording_store.set_import_status(rdir, status)
+        recording_store.import_owner_path(rdir).unlink()
     # ready_one defaults to ready
     experiment.reconcile_imports()
     assert experiment.get_recording("queued_one").import_status == "failed"

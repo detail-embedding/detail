@@ -168,10 +168,10 @@ works.
 - **A recording's status stays on importing:** the import is still going. The bar at the
   bottom of the window shows its progress. Large videos, and videos on a network drive, take
   longer.
-- **A recording's status says failed:** Detail was closed, or the computer shut down, while it
-  imported. An import cannot carry on where it stopped: double-click the recording to open its
+- **A recording's status says cancelled or failed:** Detail, or the `detail` command importing
+  it, was closed or shut down while it imported. An import cannot carry on where it stopped: double-click the recording to open its
   page, click **Delete recording** at the bottom, then add the video again with **Add
-  recordings**.
+  recordings**. An import still going in another window or terminal is left alone.
 
 ### The Recordings page
 
