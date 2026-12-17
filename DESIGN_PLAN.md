@@ -2459,6 +2459,8 @@ binary_mask = mask_utils.decode(rle)
 
 The mask resolution (height, width) is recorded once at the detection run level in `job.json` — it is the same for all masks in a run, so it is not stored per row.
 
+**Every detection has a mask.** An empty mask is stored as its runs (an all-off RLE, never `""`), and the writer (`pipeline/_detection_worker._encode_mask`) refuses a detection with no mask, so a stored run never holds an absent mask that would read back as an empty one (#160; box-only checkpoints are refused at import, §12 *Keypoint models in the catalog*).
+
 The detection pipeline performs this encode/decode. `storage/` imports no `pycocotools`: the writer receives the already-encoded ASCII `counts` string and the reader returns it verbatim.
 
 ### Zarr write idiom (v3)
@@ -3549,6 +3551,13 @@ then it is offered in any experiment's keypoint detect form. Before this, the ke
 only the current experiment's students, promote dropped the skeleton (so a promoted student could
 not be rebuilt), an imported pose `.pt` landed as a *detection* model that failed when built, and
 no GUI control restored a zip at all, though the docs said one did.
+
+**A detection checkpoint must predict masks** (#160). Only `segment` and `pose` checkpoints import;
+a box-only one (`detect`, or any other task) is refused by `imported.refuse_maskless`, at import,
+in the import dialog's pre-check (`api/models.inspect_checkpoint`) and, for a record imported before
+the rule, where a detection model is built (`models/resolve._load_from_model_yaml`). Every stage
+after detection reads each detection's mask (§9), and a box-only detection's absent mask read back
+as an empty one.
 
 ```yaml
 # model_cache_dir()/imported/<id>/model.yaml — a keypoint model
@@ -10684,7 +10693,8 @@ PatchFeatures backbone ─► ExampleBank ─► SimilarityMaps ─► point rea
 3. **Similarity maps**: one `bank @ grid` matrix product per frame, then for each target the
    **max** over its rows — a cell scores as high as its single closest example. Cells outside the
    detection's mask dilated by one patch are set to −inf (`needs_mask`); the mask never changes what
-   the backbone sees.
+   the backbone sees. An empty mask therefore allows no cell and places no point (NaN); only a
+   method that reads no masks (`None`) leaves every cell allowed (#160).
 4. **Candidates**: the top local maxima of each map (true peaks, so a runner-up is a competing
    place and not the shoulder of the best peak) and, for pair members, the top cells under greedy
    suppression; each refined to sub-patch position by a soft-argmax over its 3 × 3 neighbourhood
