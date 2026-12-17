@@ -13,6 +13,7 @@ from typing import Callable
 
 from detail.core.registries import TOOLS
 from detail.core.utils import cuda_available, utc_timestamp
+from detail.storage import owner_file
 from detail.storage import tool_runs
 from detail.tools import import_tools
 
@@ -72,6 +73,10 @@ def run_tool(
     it early (the partial output is still there and still openable), or ``failed`` with
     the error, re-raised for the caller to surface.
 
+    This process claims the run's owner file (``tool.pid``) before the manifest says
+    ``running`` and releases it once the manifest says how the run ended, so a reader can
+    tell a run whose process was killed outright from one still going (:func:`_settle`).
+
     Raises:
         ValueError: Unknown ``tool_id``.
     """
@@ -110,6 +115,8 @@ def run_tool(
         "status": "running",
         "created_at": utc_timestamp(),
     }
+    owner = tool_runs.owner_path(tool_id, run_id)
+    owner_file.claim(owner)
     tool_runs.write_tool_run(tool_id, run_id, record)
 
     try:
@@ -118,21 +125,54 @@ def run_tool(
         record["status"] = "failed"
         record["error"] = str(exc)
         tool_runs.write_tool_run(tool_id, run_id, record)
+        owner_file.release(owner)
         raise
     record["status"] = "stopped" if result.stopped else "complete"
     record["result"] = result.to_dict()
     tool_runs.write_tool_run(tool_id, run_id, record)
+    owner_file.release(owner)
     return record
 
 
+def _settle(record: dict) -> dict:
+    """``record``, marked ``failed`` if it says ``running`` and its process is gone (#54).
+
+    A run whose process was killed outright never rewrites its manifest. Its owner file says
+    which process that was; once that process is gone the run is over, and saying so is what
+    lets the user see and delete it. A run whose owner is alive, in this process or another, is
+    left alone, and so is one with no owner file (made before owner files existed).
+    """
+    tool_id, run_id = record.get("tool_id"), record.get("id")
+    if record.get("status") != "running" or not tool_id or not run_id:
+        return record
+    owner = tool_runs.owner_path(tool_id, run_id)
+    if owner_file.owner_alive(owner) is not False:
+        return record
+    # Read again: the owner may have finished, and written its outcome, since `record` was read.
+    current = tool_runs.read_tool_run(run_id)
+    if current.get("status") != "running":
+        return current
+    current["status"] = "failed"
+    current["error"] = owner_file.GONE_REASON
+    tool_runs.write_tool_run(tool_id, run_id, current)
+    owner_file.release(owner)
+    return current
+
+
 def list_tool_runs(tool_id: str | None = None) -> list[dict]:
-    """All tool-run manifests (one tool or every tool), ordered by run id."""
-    return tool_runs.list_tool_runs(tool_id)
+    """All tool-run manifests (one tool or every tool), ordered by run id.
+
+    A run left ``running`` by a process that was killed outright is marked ``failed`` here.
+    """
+    return [_settle(record) for record in tool_runs.list_tool_runs(tool_id)]
 
 
 def read_tool_run(run_id: str) -> dict:
-    """One tool-run manifest by id (raises ``FileNotFoundError`` if absent)."""
-    return tool_runs.read_tool_run(run_id)
+    """One tool-run manifest by id (raises ``FileNotFoundError`` if absent).
+
+    A run left ``running`` by a process that was killed outright is marked ``failed`` here.
+    """
+    return _settle(tool_runs.read_tool_run(run_id))
 
 
 def delete_tool_run(run_id: str) -> None:

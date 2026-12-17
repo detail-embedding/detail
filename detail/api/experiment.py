@@ -95,6 +95,7 @@ from detail.storage import locations
 from detail.storage import metadata as metadata_store
 from detail.storage import models as models_store
 from detail.storage import notes as notes_store
+from detail.storage import owner_file
 from detail.storage import experiment as experiment_store
 from detail.storage import runs as runs_store
 from detail.storage import read_cache
@@ -2544,13 +2545,30 @@ class Experiment:
         recording_store.set_import_status(recording.dir, "cancelled")
 
     def reconcile_imports(self) -> None:
-        """Flip orphaned import statuses (``queued`` / ``importing`` left by a
-        crash or close, with no active queue) to ``failed`` so they're visible +
-        deletable, not stuck. Called on experiment open before the import queue starts
-        (the in-memory queue can't resume — §3)."""
+        """Settle import statuses (``queued`` / ``importing``) whose import is no longer going,
+        so they're visible + deletable, not stuck. Called on experiment open before the import
+        queue starts (the in-memory queue can't resume — §3).
+
+        Decided by the import's owner file (``storage/owner_file.py``, #54): an import whose
+        process is still running — another window's queue, or an import in another terminal —
+        is left alone; one whose process is gone (killed outright) is ``cancelled``, with
+        ``import_error`` saying so. A recording with no owner file was queued before owner
+        files existed and is marked ``failed``, as it always was.
+        """
         for recording in self.recordings:
-            if recording.import_status in ("queued", "importing"):
+            if recording.import_status not in recording_store.ACTIVE_IMPORT_STATUSES:
+                continue
+            alive = owner_file.owner_alive(
+                recording_store.import_owner_path(recording.dir)
+            )
+            if alive:
+                continue
+            if alive is None:
                 recording_store.set_import_status(recording.dir, "failed")
+            else:
+                recording_store.set_import_status(
+                    recording.dir, "cancelled", reason=owner_file.GONE_REASON
+                )
 
     def reconcile_runs(self) -> None:
         """Fold each still-active processing run's real on-disk status back into its
