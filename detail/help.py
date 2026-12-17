@@ -49,6 +49,7 @@ HELP: dict[str, HelpTopic] = {
     "comparison-design": HelpTopic("gui", "comparison-design"),
     "comparison-unit": HelpTopic("gui", "one-observation"),
     "comparison-windows": HelpTopic("gui", "comparison-windows"),
+    "comparison-windows-start": HelpTopic("gui", "comparison-windows-start"),
     "comparison-recordings": HelpTopic("gui", "comparison-recordings"),
     "comparison-measures": HelpTopic("gui", "comparison-measures"),
     "comparison-floor": HelpTopic("gui", "comparison-floor"),

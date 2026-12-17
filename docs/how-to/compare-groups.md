@@ -179,6 +179,7 @@ comparison from a terminal, see [`comparison`](../cli.md#comparison).
 | **Read snapshot** | Which frozen copy of the run's result to measure. **Current artifact** pins what the run holds now. |
 | **Measures (all if none)** | Which [measures](../measures.md) to compute. A measure the run cannot answer is grayed, with why. |
 | **Windows** | Measure the whole recording, fixed tiles, equal fractions of each recording, or a sliding window. **window_id** then becomes a column to compare across, which is how early against late is compared. |
+| **Windows start at** | Where windows are counted from. **recording_start** is the recording's first video frame, so a window covers the same minutes of every recording. **subject_start** is each subject's first analysed frame: use it when the video started before the animal was in place. A comparison saved before this choice existed was counted from each subject's first frame. |
 | **Difference ranking** | How the floor is built and what the ranking scores: **Floor draws**, **Seed**, **Rank on**, **Presence (s)**, **Pseudo-count (s)**, **Minimum units (share)**, **Candidate floor (s)** and **Suppress nested nodes**. |
 | **Locations** | How a location export is read, for **Movement and body shape** only. |
 | **Run** | Starts the comparison. |

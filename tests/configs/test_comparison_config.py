@@ -127,3 +127,59 @@ def test_min_units_fraction_is_a_share_of_the_cohort():
                 min_units_fraction=bad,
             )
     assert ComparisonConfig.model_fields["min_units_fraction"].default == 0.5
+
+
+# --- where windows start (#151) ------------------------------------------------------------ #
+
+_LATE = 10 * _NS  # a subject first analysed 10 s into its recording
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"kind": "whole"},
+        {"kind": "absolute", "every_s": 60.0},
+        {"kind": "normalized", "parts": 3},
+        {"kind": "sliding", "length_s": 60.0, "step_s": 30.0},
+    ],
+)
+def test_windows_count_from_the_recording_start_by_default(spec):
+    """Issue #151's discriminating case: a unit first analysed at 10 s, absolute windows of 60 s.
+    Cut from the unit's first row, `abs_00` was `[10 s, 70 s)` — a different stretch of every
+    recording whose subject appeared at a different time."""
+    first = WindowSpec(**spec).windows_for(_LATE, 600 * _NS)[0]
+    assert first.start_t_ns == 0
+
+
+def test_subject_start_counts_from_the_subjects_first_row():
+    windows = WindowSpec(
+        kind="absolute", every_s=60.0, anchor="subject_start"
+    ).windows_for(_LATE, 600 * _NS)
+    assert (windows[0].start_t_ns, windows[0].end_t_ns) == (_LATE, _LATE + 60 * _NS)
+
+
+def test_only_the_start_moves():
+    """Both anchors end at the unit's own end: the measures layer reads no timestamp map, so the
+    recording's end is not known there."""
+    for anchor in ("recording_start", "subject_start"):
+        windows = WindowSpec(kind="normalized", parts=3, anchor=anchor).windows_for(
+            _LATE, 600 * _NS
+        )
+        assert windows[-1].end_t_ns == 600 * _NS
+
+
+def test_a_stored_spec_without_an_anchor_reads_as_the_rule_it_was_built_with():
+    """A comparison saved before #151 was cut from each unit's first row. Reading its windows as
+    today's default would describe windows its numbers were not measured over."""
+    assert WindowSpec.stored_anchor({"kind": "absolute", "every_s": 60.0}) == (
+        "subject_start"
+    )
+    assert WindowSpec.stored_anchor({"kind": "whole", "anchor": "recording_start"}) == (
+        "recording_start"
+    )
+    assert WindowSpec.stored_anchor(None) == WindowSpec().anchor == "recording_start"
+
+
+def test_the_record_carries_the_anchor():
+    cfg = ComparisonConfig(source_run_id="an_01", group_by=["drug"], aggregate_to=[])
+    assert cfg.as_record()["windows"]["anchor"] == "recording_start"

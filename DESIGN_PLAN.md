@@ -9272,7 +9272,7 @@ is the overlap of the instance intervals with it, and count is the number of ons
 Windows come from four places, and the model is the same for all of them:
 
 - **Whole recording** — the default.
-- **Absolute** — offsets from the recording start (`0–600 s`, `600–1200 s`, …).
+- **Absolute** — offsets from the recording start (`0–600 s`, `600–1200 s`, …); see *Where windows start* below.
 - **Normalized** — fractions of the recording (`first third`), for cohorts whose recordings differ
   in length.
 - **Event-referenced — not built** — relative to an event (`0–60 s after each lever press`). The
@@ -9285,6 +9285,35 @@ Windows come from four places, and the model is the same for all of them:
 session" is the same measure evaluated at many windows, not a different kind of measure. Binning is
 therefore never a property of the data; it is a choice of where to evaluate, and it never changes
 what an answer is.
+
+### Where windows start (`WindowSpec.anchor`, #151, owner decision)
+
+A unit's coverage (§19) runs from its first analysed row to its last row plus one period, and its
+first row is often not t = 0: the subject enters late, is not detected at first, or has no mask or
+heading on its first frames. Windows cut from that row put `abs_00` at different minutes of
+different recordings, so a comparison by window compared different parts of the sessions.
+
+`anchor` says where every kind of window is counted from:
+
+- **`recording_start`** (the default) — t = 0, the first shown frame of the first video part (§3
+  *Time reference*). `abs_00` is `0–600 s` in every recording; a window before the subject's first
+  row has no observed time and its rows carry a null value; `whole` is `[0, coverage end)`, so
+  `latency_to_first` counts from the start of the recording.
+- **`subject_start`** — the unit's first analysed row, for sessions whose video started before the
+  animal was in place. This was the only rule before #151.
+
+**Only the start moves.** Windows end at the unit's coverage end under either anchor; normalized
+fractions run from the anchor to that end. Reading the recording's own end would need its timestamp
+maps, which the measures layer does not read.
+
+**A stored spec without `anchor` predates it and reads as `subject_start`**
+(`configs/windows.LEGACY_ANCHOR`, `WindowSpec.stored_anchor`): a saved comparison keeps the windows
+its numbers were measured over, and nothing rewrites it. A new comparison's `windows` and an export's
+`measures.yaml` record the anchor with the rest of the spec.
+
+Without a frame view only a window holding the whole coverage span is measurable
+(`measures._denominator_ns`): the span itself, or `whole` counted from t = 0, since nothing is
+observed outside the span.
 
 ### One convention: half-open, and it reaches further than windows
 

@@ -5064,10 +5064,28 @@ def test_the_window_options_come_from_the_model():
 
     for kind in get_args(fields["kind"].annotation):
         assert kind in text, f"--windows does not offer {kind!r}"
-    for name in ("every_s", "parts", "length_s", "step_s"):
+    for anchor in get_args(fields["anchor"].annotation):
+        assert anchor in text, f"--anchor does not offer {anchor!r}"
+    for name in fields:
+        if name == "kind":
+            continue
         assert (
             str(fields[name].default) in text
         ), f"--help does not show {name}'s default of {fields[name].default}"
+
+
+def test_every_window_field_reaches_the_cli_payload():
+    """`_window_spec` is a hand-written dict; one missing a `WindowSpec` field makes every CLI
+    run use that field's default whatever the user typed. Driven from the model, so a field
+    added tomorrow fails here until the CLI sets it."""
+    import inspect
+
+    from detail.cli import _window_spec
+    from detail.configs.windows import WindowSpec
+
+    arity = len(inspect.signature(_window_spec).parameters)
+    payload = _window_spec(*range(arity))
+    assert set(payload) == set(WindowSpec.model_fields)
 
 
 def test_keypoints_detect_is_process_keypoint_detect_and_shapes_the_config(

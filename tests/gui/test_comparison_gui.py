@@ -1602,3 +1602,42 @@ def test_one_unit_per_group_is_refused_as_a_screen_and_warned_as_a_comparison(
     dialog._measure_source.setCurrentIndex(1)
     assert not _ok(dialog)
     assert dialog._status.text().startswith("every group holds at most one recording")
+
+
+def test_the_dialog_sets_every_window_field(qapp, tmp_path):
+    """Driven from `WindowSpec.model_fields`: a field the form leaves out is run at its default
+    whatever the record it was seeded from said (#151 added `anchor`)."""
+    from detail.configs.windows import WindowSpec
+
+    dialog = ComparisonLaunchDialog(_cohort(tmp_path, TWO_ARMS))
+    assert set(dialog.config()["windows"]) == set(WindowSpec.model_fields)
+    assert dialog.config()["windows"]["anchor"] == WindowSpec().anchor
+
+
+def test_a_comparison_saved_before_the_anchor_reopens_counted_from_the_subject(
+    qapp, tmp_path
+):
+    """A record without `windows.anchor` was cut from each unit's first row. "Start from this
+    comparison" must reproduce that, not quietly re-run it under today's default."""
+    exp = _cohort(tmp_path, TWO_ARMS)
+    exp.run_comparison(
+        {
+            "source_run_id": "an_01",
+            "group_by": ["drug"],
+            "aggregate_to": [],
+            "measures": ["n_instances"],
+            "windows": {"kind": "absolute", "every_s": 1.0, "anchor": "subject_start"},
+        }
+    )
+    record = exp.comparisons[-1].record()
+    assert record["windows"]["anchor"] == "subject_start"
+    reopened = ComparisonLaunchDialog(exp, seed=record)
+    assert reopened.config()["windows"]["anchor"] == "subject_start"
+
+    legacy = dict(record, windows={"kind": "absolute", "every_s": 1.0})
+    seeded = ComparisonLaunchDialog(exp, seed=legacy)
+    assert seeded.config()["windows"]["anchor"] == "subject_start"
+
+    loaded = ComparisonLaunchDialog(exp)
+    loaded.load_config(legacy)
+    assert loaded.config()["windows"]["anchor"] == "subject_start"

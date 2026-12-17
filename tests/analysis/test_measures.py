@@ -382,3 +382,72 @@ def test_the_table_writes_every_declared_column(tmp_path):
     out = m.write_measures(tmp_path / "measures.csv", m.measure_run(run))
     header = out.read_text(encoding="utf-8-sig").splitlines()[0].split(",")
     assert header == m.COLUMNS
+
+
+# --- where windows start (#151) ----------------------------------------------------------- #
+
+LATE = 20  # the subject's first analysed frame
+
+
+def _late_artifact(tmp_path, instances, *, view=True):
+    """A unit first analysed at frame ``LATE``: its coverage and frame view start there."""
+    t = _axis()[LATE:]
+    obs = np.ones(len(t), bool)
+    bo.write_behavior_output(
+        tmp_path,
+        instances=instances,
+        coverage=[
+            bo.CoverageRow(
+                "rec", 0, int(t[0]), N_FRAMES * PERIOD, len(t) * PERIOD, len(t)
+            )
+        ],
+        manifest=_manifest(),
+    )
+    if view:
+        fv.write_frame_view(
+            tmp_path,
+            recording_id="rec",
+            subject=0,
+            t_ns=t,
+            observed=obs,
+            instances=instances,
+        )
+    return tmp_path
+
+
+def test_latency_counts_from_the_start_the_windows_were_given(tmp_path):
+    """Through the real loader: with the default anchor the whole window starts at t = 0, so a
+    bout at frame 30 of a subject first seen at frame 20 is 30 frames in, not 10."""
+    from detail.configs.windows import WindowSpec
+
+    run = _late_artifact(tmp_path, [_bout(30, 32)])
+    recording = m.measure_run(run, windows_for=WindowSpec().windows_for_coverage)
+    subject = m.measure_run(
+        run, windows_for=WindowSpec(anchor="subject_start").windows_for_coverage
+    )
+    assert _value(recording, "latency_to_first") == pytest.approx(30 * PERIOD)
+    assert _value(subject, "latency_to_first") == pytest.approx(10 * PERIOD)
+    # The denominator is observed time either way: the frames before 20 were never observed.
+    assert _value(recording, "time_fraction") == _value(subject, "time_fraction")
+
+
+def test_a_window_before_the_subject_appears_has_no_measurement(tmp_path):
+    from detail.configs.windows import WindowSpec
+
+    run = _late_artifact(tmp_path, [_bout(30, 32)])
+    spec = WindowSpec(kind="absolute", every_s=LATE * PERIOD / 1e9)
+    rows = m.measure_run(run, windows_for=spec.windows_for_coverage)
+    first = [r for r in rows if r["window_id"] == "abs_00" and r["measure"] == "rate"]
+    assert first == []
+
+
+def test_without_a_frame_view_the_whole_window_from_the_recording_start_is_answerable(
+    tmp_path,
+):
+    """`whole` counted from t = 0 holds the coverage span, and nothing is observed outside it,
+    so `coverage.observed_ns` is still its exact denominator."""
+    from detail.configs.windows import WindowSpec
+
+    run = _late_artifact(tmp_path, [_bout(30, 32)], view=False)
+    rows = m.measure_run(run, windows_for=WindowSpec().windows_for_coverage)
+    assert _value(rows, "time_fraction") == pytest.approx(3 / (N_FRAMES - LATE))

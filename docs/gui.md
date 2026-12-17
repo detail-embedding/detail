@@ -1007,6 +1007,8 @@ Does this differ between these groups? Pick a result to compare (a behavior resu
   {: #comparison-design }
 - **Windows** (advanced): measure the whole recording, fixed tiles, equal fractions of each recording, or a sliding window for a time-resolved result. `window_id` then becomes a column you can compare across, which is how "early versus late" becomes the same operation as "drug versus vehicle".
   {: #comparison-windows }
+- **Windows start at** (advanced): count windows from the recording's first video frame (`recording_start`, the default), or from each subject's first analysed frame (`subject_start`) when the video started before the animal was in place.
+  {: #comparison-windows-start }
 - **Recordings** (advanced), which recordings take part. Left empty, every recording the chosen result covers is used. A recording it does not cover is grayed, marked *not in* the run, and cannot be picked.
   {: #comparison-recordings }
 - **Read snapshot** (advanced), which pinned copy of the behavior result to measure. Left on **Current artifact**, the comparison pins whatever the run holds now and records the id it got, so its numbers stay reproducible after the run is reopened and re-cut. Pick a snapshot to compare the copy an earlier comparison read.

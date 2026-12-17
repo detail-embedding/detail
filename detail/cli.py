@@ -615,6 +615,13 @@ def _window_options(fn):
             show_default=True,
             help=_WIN["kind"].description,
         ),
+        click.option(
+            "--anchor",
+            type=click.Choice(list(get_args(_WIN["anchor"].annotation))),
+            default=_WIN["anchor"].default,
+            show_default=True,
+            help=_WIN["anchor"].description,
+        ),
         *(
             click.option(
                 f"--{flag}", name, type=kind_type,
@@ -634,10 +641,11 @@ def _window_options(fn):
     return fn
 
 
-def _window_spec(windows, every_s, parts, length_s, step_s) -> dict:
+def _window_spec(windows, anchor, every_s, parts, length_s, step_s) -> dict:
     """The option values as a `configs.windows.WindowSpec` payload."""
     return {
         "kind": windows,
+        "anchor": anchor,
         "every_s": every_s,
         "parts": parts,
         "length_s": length_s,
@@ -7586,7 +7594,8 @@ def measures_list() -> None:
 )  # fmt: skip
 @_window_options
 def measures_export(
-    experiment_dir, run_id, out_dir, measures_opt, windows, every_s, parts, length_s, step_s
+    experiment_dir, run_id, out_dir, measures_opt, windows, anchor, every_s, parts, length_s,
+    step_s,
 ) -> None:  # fmt: skip
     """Measure one analysis run's behavior output and write the tables.
 
@@ -7599,7 +7608,7 @@ def measures_export(
         out = proj.measures(run_id).export(
             out_dir,
             windows=WindowSpec(
-                **_window_spec(windows, every_s, parts, length_s, step_s)
+                **_window_spec(windows, anchor, every_s, parts, length_s, step_s)
             ),
             measures=list(measures_opt) or None,
             progress=bar,
@@ -7843,6 +7852,7 @@ def comparison_run(
     recordings,
     measures_opt,
     windows,
+    anchor,
     every_s,
     parts,
     length_s,
@@ -7907,7 +7917,9 @@ def comparison_run(
                 "levels": list(levels) or None,
                 "recordings": list(recordings) or None,
                 "measures": list(measures_opt) or None,
-                "windows": _window_spec(windows, every_s, parts, length_s, step_s),
+                "windows": _window_spec(
+                    windows, anchor, every_s, parts, length_s, step_s
+                ),
                 "draws": draws,
                 "seed": seed,
                 "presence_s": presence_s,

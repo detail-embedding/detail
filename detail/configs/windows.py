@@ -14,6 +14,14 @@ from detail.core.errors import UserInputError
 
 _NS_PER_S = 1_000_000_000
 
+LEGACY_ANCHOR = "subject_start"
+"""What a stored window spec with no ``anchor`` was built from (#151).
+
+Before the anchor existed every window was cut from the unit's first analysed row, so a record
+written then is read as that rule, never as today's default: reading it as ``recording_start``
+would describe windows the saved numbers were not measured over.
+"""
+
 
 class WindowSpec(BaseModel):
     """Which windows each recording is measured over (§23).
@@ -57,11 +65,34 @@ class WindowSpec(BaseModel):
         description="For kind=sliding: how far the window advances each step.",
         json_schema_extra={"label": "Step", "unit": "s", "ui_max": 86_400.0},
     )
+    anchor: Literal["recording_start", "subject_start"] = Field(
+        "recording_start",
+        description="Where windows are counted from. recording_start: the recording's first "
+        "video frame, so a window covers the same minutes of every recording. subject_start: "
+        "each subject's first analysed frame, for sessions whose video started before the "
+        "animal was in place.",
+        json_schema_extra={"label": "Windows start at"},
+    )
+
+    @classmethod
+    def stored_anchor(cls, stored: dict | None) -> str:
+        """The anchor a stored window spec was built with.
+
+        A stored spec without one predates the field and is :data:`LEGACY_ANCHOR`; no stored
+        spec at all is a request for the defaults, so it is today's default.
+        """
+        if not stored:
+            return cls.model_fields["anchor"].default
+        return stored.get("anchor") or LEGACY_ANCHOR
 
     def windows_for(
         self, start_t_ns: int, end_t_ns: int, *, frame_ns: int | None = None
     ):
-        """This spec resolved against one recording's span — seconds converted here.
+        """This spec resolved against one unit's span — seconds converted here.
+
+        ``start_t_ns`` is the unit's first analysed row. With ``anchor="recording_start"`` the
+        windows are counted from t = 0 instead, so a window covers the same part of every
+        recording whenever its subject was first seen (#151); the end is the unit's either way.
 
         ``frame_ns`` is the recording's frame period, when known: a tile, window or step shorter
         than one frame holds no frame of its own, so it is refused in seconds, naming the frame
@@ -72,6 +103,8 @@ class WindowSpec(BaseModel):
         """
         from detail.analysis import windows as windows_mod
 
+        if self.anchor == "recording_start":
+            start_t_ns = 0
         if self.kind == "whole":
             return windows_mod.whole(start_t_ns, end_t_ns)
         if self.kind == "absolute":

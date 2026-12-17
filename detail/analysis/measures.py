@@ -580,15 +580,19 @@ def _denominator_ns(view, coverage, window: Window) -> int | None:
     """Observed time inside ``window``.
 
     With a frame view this is exact (``observed_ns_in``). Without one it is answerable **only** for
-    the whole-coverage window, where ``coverage.observed_ns`` is exactly right — and refused for
-    any sub-window, because ``coverage`` records how much was unobserved and not *where*. Silently
-    substituting a whole-recording denominator into a sub-window inflates or deflates every rate in
-    proportion to where the gaps happen to fall, which is the specific error the frame view exists
-    to prevent.
+    a window that holds the whole coverage span — the span itself, or the whole window counted from
+    the recording's start — where ``coverage.observed_ns`` is exactly right, since nothing is
+    observed outside the span. It is refused for any sub-window, because ``coverage`` records how
+    much was unobserved and not *where*. Silently substituting a whole-recording denominator into a
+    sub-window inflates or deflates every rate in proportion to where the gaps happen to fall,
+    which is the specific error the frame view exists to prevent.
     """
     if view is not None:
         return frame_view.observed_ns_in(view, window.start_t_ns, window.end_t_ns)
-    if (window.start_t_ns, window.end_t_ns) == (coverage.start_t_ns, coverage.end_t_ns):
+    if (
+        window.start_t_ns <= coverage.start_t_ns
+        and window.end_t_ns >= coverage.end_t_ns
+    ):
         return int(coverage.observed_ns)
     raise MeasureError(
         f"a windowed denominator needs the frame view: {coverage.unit} has none, so only the "
