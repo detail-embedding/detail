@@ -16,6 +16,7 @@ agree with the map, and raises otherwise.
 import json
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -454,10 +455,12 @@ def test_pool_run_part_captures_model_exception(tmp_path, monkeypatch):
     run_dir = recording_dir / "detections" / "det_01"
     run_dir.mkdir(parents=True)
 
-    # stash the model + prompt where pool_run_part looks
+    # the state pool_initializer would have loaded, with a model that raises
+    job = SimpleNamespace(
+        prompt=_prompt(), conf_threshold=0.5, batch_size=1, every_n_frames=1
+    )
+    monkeypatch.setitem(_detection_worker._WORKER_STATE, "job", job)
     monkeypatch.setitem(_detection_worker._WORKER_STATE, "model", _RaisingModel())
-    monkeypatch.setitem(_detection_worker._WORKER_STATE, "prompt", _prompt())
-    monkeypatch.setitem(_detection_worker._WORKER_STATE, "conf_threshold", 0.5)
     monkeypatch.setitem(_detection_worker._WORKER_STATE, "gpu_idx", 0)
 
     result = _detection_worker.pool_run_part(
@@ -534,12 +537,15 @@ def test_pool_initializer_loads_with_ultralytics_index_format(monkeypatch):
         _detection_worker.pool_initializer(
             gpu_idx=0,
             experiment_root=".",  # unused for a pretrained (registry) model
-            model_id="pool_init_probe",
-            weights_source="pretrained",
-            model_variant=None,
-            prompt_dict=Prompt(targets=[PromptTarget("x", TextCue("x"))]).to_dict(),
-            conf_threshold=0.5,
-            batch_size=1,
+            job=SimpleNamespace(
+                model_id="pool_init_probe",
+                weights_source="pretrained",
+                model_variant=None,
+                prompt=Prompt(targets=[PromptTarget("x", TextCue("x"))]),
+                conf_threshold=0.5,
+                batch_size=1,
+                every_n_frames=1,
+            ),
             pipeline_runner_modules=(),
         )
     finally:
