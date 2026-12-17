@@ -32,6 +32,7 @@ from detail.core import atomic
 from detail.core import cpu
 from detail.core import lookahead
 from detail.core import progress as core_progress
+from detail.core import subject
 from detail.storage.zarr_io import (
     DetectionPartReader,
     EmbeddingPartWriter,
@@ -173,21 +174,17 @@ def embed_one(
 
     det = DetectionPartReader(Path(det_zarr_path)).read()
     object_id = PartZarrReader(Path(assignment_zarr_path)).read()["object_id"]
-    keep_idx = np.where(np.asarray(object_id) == int(track_id))[0]
     # Group the track's detections by frame: a frame may hold more than one
-    # detection (e.g. anchor_tracker secondaries), OR-merged into one subject
-    # image downstream — so one embedding row per frame. The representative row
+    # detection (e.g. anchor_tracker secondaries), merged into one subject
+    # (``core/subject.py``): one embedding row per frame. The representative row
     # (highest confidence) is recorded as det_row for traceability.
-    frame_col = np.asarray(det["frame_idx"])
+    groups = subject.track_frames(det["frame_idx"], object_id, track_id)
+    group_of = {f: i for i, f in enumerate(groups.frames.tolist())}
     t_ns_col = np.asarray(det["t_ns"])
-    conf_col = np.asarray(det["confidence"])
-    by_frame: dict[int, list[int]] = {}
-    for row in keep_idx.tolist():
-        by_frame.setdefault(int(frame_col[row]), []).append(row)
     # Thin to this run's cadence. The predicate is on the *source* frame index, so it is
     # the same rule at every stage and composes with whatever detection already skipped —
     # a stride that is a multiple of detection's (validated) selects a subset of these rows.
-    frames = [f for f in sorted(by_frame) if f % every_n_frames == 0]
+    frames = [f for f in group_of if f % every_n_frames == 0]
     aux_per_frame: list[dict] | None = None
     if heading is not None:
         from detail.analysis.body_axis import SOURCE_NONE
@@ -213,23 +210,18 @@ def embed_one(
             for f in kept
         ]
         frames = kept
-    rep_rows = [max(by_frame[f], key=lambda r: float(conf_col[r])) for f in frames]
+    picked = [group_of[f] for f in frames]
+    rep_rows = subject.lead_rows(det["confidence"], groups)[picked].tolist()
     frame_indices = np.asarray(frames, dtype=np.int64)
     frame_t_ns = np.asarray([int(t_ns_col[r]) for r in rep_rows], dtype=np.int64)
     mask_rles_per_frame = [
-        [str(det["mask_rle"][r]) for r in by_frame[f]] for f in frames
+        [str(det["mask_rle"][r]) for r in groups.rows_of(i)] for i in picked
     ]
-    # Union bbox over the frame's detections (matching render_preview) so the
-    # centered constructors crop to the subject, not the frame center (§14).
-    bbox_col = np.asarray(det["bbox"])
+    # Union bbox over the frame's detections so the centered constructors crop to the
+    # subject, not the frame center (§14).
     bbox_per_frame = [
-        (
-            min(float(bbox_col[r][0]) for r in by_frame[f]),
-            min(float(bbox_col[r][1]) for r in by_frame[f]),
-            max(float(bbox_col[r][2]) for r in by_frame[f]),
-            max(float(bbox_col[r][3]) for r in by_frame[f]),
-        )
-        for f in frames
+        tuple(float(v) for v in box)
+        for box in subject.union_boxes(np.asarray(det["bbox"]), groups)[picked]
     ]
     frames_total = int(len(frames))
 

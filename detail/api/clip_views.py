@@ -42,6 +42,7 @@ from detail.api.animation import (
     sample_offsets_ns,
     write_animation,
 )
+from detail.core import subject
 from detail.core import visualize
 from detail.core.dataclasses import Detection
 from detail.core.errors import UserInputError
@@ -148,8 +149,9 @@ class ClipFrame:
     flip: float | None = None
 
     def subject(self, track_id: int) -> Detection | None:
-        """The clip's animal's detection on this frame, or ``None`` when it is not here."""
-        return next((d for d in self.detections if _is_subject(d, track_id)), None)
+        """The clip's animal on this frame, its pieces merged (``core/subject.py``), or
+        ``None`` when it is not here."""
+        return subject.subject_of(self.detections, track_id)
 
     def subject_mask(self, track_id: int) -> np.ndarray | None:
         found = self.subject(track_id)

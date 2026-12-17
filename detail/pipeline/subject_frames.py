@@ -51,9 +51,9 @@ import numpy as np
 import yaml
 
 from detail.core import atomic
+from detail.core import subject
 from detail.core.examples import ExampleFrame, ExampleSet
 from detail.core.progress import ThrottledProgress
-from detail.core.utils import decode_mask
 from detail.core.visualize import bgr_to_rgb
 from detail.executor import rundir
 from detail.storage import example_sets
@@ -100,31 +100,21 @@ def subject_frames(
 
     A track may hold several detections in one frame (an anchor tracker's secondaries); they are
     one subject, so the frame's box is their union and ``rows`` are its detection rows (their
-    masks OR together), the merge embedding does (§13).
+    masks OR together): ``core/subject.py``'s merge (§13).
     """
-    keep = np.flatnonzero(np.asarray(object_id) == int(track_id))
-    frame_col = np.asarray(det["frame_idx"])
-    by_frame: dict[int, list[int]] = {}
-    for row in keep.tolist():
-        by_frame.setdefault(int(frame_col[row]), []).append(row)
-    bbox = np.asarray(det["bbox"])
+    groups = subject.track_frames(det["frame_idx"], object_id, track_id)
+    boxes = subject.union_boxes(np.asarray(det["bbox"]), groups)
     t_ns = np.asarray(det["t_ns"])
     out = []
-    for frame in sorted(by_frame):
+    for i, frame in enumerate(groups.frames.tolist()):
         if frame % every_n_frames:
             continue
-        rows = by_frame[frame]
-        boxes = bbox[rows]
+        rows = groups.rows_of(i).tolist()
         out.append(
             {
                 "frame_idx": frame,
                 "t_ns": int(t_ns[rows[0]]),
-                "bbox": (
-                    float(boxes[:, 0].min()),
-                    float(boxes[:, 1].min()),
-                    float(boxes[:, 2].max()),
-                    float(boxes[:, 3].max()),
-                ),
+                "bbox": tuple(float(v) for v in boxes[i]),
                 "rows": rows,
             }
         )
@@ -774,13 +764,10 @@ def subject_mask(det: dict, rows: list[int], mask_size) -> np.ndarray | None:
     """The subject's mask on one frame: the OR of its detection ``rows``' masks (the rows
     ``subject_frames`` grouped), ``(H, W)`` bool at the detection run's ``mask_size``; None
     when the run kept no masks. The one merge both the sampler and the keypoint stages use,
-    so every stage sees the same animal (§13)."""
+    so every stage sees the same animal (§13); the OR is ``core/subject.union_mask``."""
     if mask_size is None:
         return None
-    mask = decode_mask(str(det["mask_rle"][rows[0]]), mask_size)
-    for r in rows[1:]:
-        mask = mask | decode_mask(str(det["mask_rle"][r]), mask_size)
-    return mask
+    return subject.union_mask([det["mask_rle"][r] for r in rows], mask_size)
 
 
 def _subject_mask(row: dict, mask_size) -> np.ndarray | None:

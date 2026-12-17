@@ -18,6 +18,7 @@ import yaml
 
 from detail.analysis import clip_query
 from detail.core import atomic
+from detail.core import subject
 from detail.core.dataclasses import Detection, RenderContext
 from detail.core.lru import CountLRU
 from detail.core.utils import decode_mask
@@ -771,21 +772,18 @@ class DetectionPreview:
         if lo >= hi:
             return {}
         rows = self.read_rows(part, lo, hi, with_masks=True)
-        object_id = rows["object_id"]
+        if rows["object_id"] is None:
+            return {}
         wanted = set(int(f) for f in local_frames)
+        groups = subject.track_frames(frame_idx[lo:hi], rows["object_id"], track_id)
+        rle = rows["mask_rle"]
         union: dict[int, np.ndarray] = {}
-        for j in range(hi - lo):
-            frame = int(frame_idx[lo + j])
-            if frame not in wanted:
-                continue
-            oid = int(object_id[j]) if object_id is not None else None
-            if oid is None or oid != int(track_id):
-                continue
-            counts = str(rows["mask_rle"][j])
-            if not counts:
-                continue
-            mask = decode_mask(counts, part.get("mask_hw") or size, out=size)
-            union[frame] = (union[frame] | mask) if frame in union else mask
+        for i, frame in enumerate(groups.frames.tolist()):
+            pieces = [str(rle[j]) for j in groups.rows_of(i)]
+            if frame in wanted and any(pieces):
+                union[frame] = subject.union_mask(
+                    pieces, part.get("mask_hw") or size, out=size
+                )
         return union
 
     #: Rows (positions in the part) per cached block: about one chunk of the ``mask_rle``
@@ -851,11 +849,10 @@ class DetectionPreview:
         ids = rows["object_id"]
         if ids is None:
             return empty
-        mine = np.asarray(ids) == int(track_id)
-        return (
-            frame_idx[row_lo:row_hi][mine],
-            np.asarray(rows["bbox"], dtype=np.float64).reshape(-1, 4)[mine],
-        )
+        # One box per frame: a track's pieces on a frame are one subject (core/subject.py).
+        groups = subject.track_frames(frame_idx[row_lo:row_hi], ids, track_id)
+        boxes = np.asarray(rows["bbox"], dtype=np.float64).reshape(-1, 4)
+        return groups.frames, subject.union_boxes(boxes, groups)
 
     def _row_block(self, part: dict, block: int, with_masks: bool) -> dict:
         """Rows ``[block * ROW_BLOCK, (block + 1) * ROW_BLOCK)`` of ``part``, read once and
@@ -1087,8 +1084,8 @@ class InputImagePreview(TrackingPreview):
         if result is None:
             return None
         actual, rgb, detections = result
-        matches = [d for d in detections if d.object_id == int(track_id)]
-        if not matches:
+        merged = subject.subject_of(detections, track_id)
+        if merged is None:
             return actual, rgb, None
         aux: dict = {}
         if self._alignment is not None:
@@ -1098,28 +1095,17 @@ class InputImagePreview(TrackingPreview):
             if heading is None:
                 return actual, rgb, None
             aux = {"heading_deg": heading[0], "align_mirrored": heading[1]}
-        # Merge every detection this track has on the frame — OR the masks, union the
-        # bboxes — so the preview renders exactly what the run embeds; ``embed_one``
-        # merges the same way (§14). A single detection is unchanged.
-        mask = matches[0].mask
-        for det in matches[1:]:
-            mask = np.logical_or(mask, det.mask)
-        bbox = (
-            min(d.bbox[0] for d in matches),
-            min(d.bbox[1] for d in matches),
-            max(d.bbox[2] for d in matches),
-            max(d.bbox[3] for d in matches),
-        )
-        lead = matches[0]
+        # Every detection this track has on the frame, merged (``core/subject.py``), so the
+        # preview renders exactly what the run embeds (§14).
         ctx = RenderContext(
             frame=rgb,
-            mask=mask,
-            bbox=bbox,
+            mask=merged.mask,
+            bbox=merged.bbox,
             image=None,
             frame_idx=actual,
             t_ns=0,
-            class_name=lead.class_name,
-            confidence=lead.confidence,
+            class_name=merged.class_name,
+            confidence=merged.confidence,
             object_id=int(track_id),
             aux=aux,
         )
@@ -2212,7 +2198,7 @@ class ClipQueryPreview:
             return None
         actual, rgb, detections = result
         t_ns = int(source_t_ns[global_frame]) if global_frame < len(source_t_ns) else 0
-        det = next((d for d in detections if d.object_id == int(track_id)), None)
+        det = subject.subject_of(detections, track_id)
         if det is not None and det.mask is not None:
             colour = tuple(int(c) for c in (tint or MASK_TINT))
             rgb = draw_mask(rgb, det.mask, colour, alpha=alpha)
@@ -2246,7 +2232,7 @@ class ClipQueryPreview:
         if result is None:
             return None
         actual, rgb, detections = result
-        det = next((d for d in detections if d.object_id == int(track_id)), None)
+        det = subject.subject_of(detections, track_id)
         if det is None or det.bbox is None:
             raise SubjectNotDetectedError(
                 f"track {int(track_id)} has no detection at frame {actual} of "
@@ -2306,7 +2292,7 @@ class ClipQueryPreview:
                 with_masks=tint is not None,
                 step=step,
             ):
-                det = next((d for d in detections if d.object_id == wanted), None)
+                det = subject.subject_of(detections, wanted)
                 if det is None or det.bbox is None:
                     continue
                 yield _square_crop(
