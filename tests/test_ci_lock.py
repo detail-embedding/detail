@@ -61,7 +61,7 @@ def _run_lines(path: pathlib.Path) -> list[str]:
             for item in node:
                 walk(item)
 
-    walk(yaml.safe_load(path.read_text(encoding="utf-8")))
+    walk(yaml.safe_load(path.read_text(encoding="utf-8-sig")))
     return lines
 
 
@@ -102,14 +102,14 @@ def test_every_install_in_ci_is_pinned():
 
 def test_the_lock_is_committed_and_exported_strictly():
     assert (REPO / "uv.lock").is_file()
-    action = (GITHUB / "actions/constraints/action.yml").read_text(encoding="utf-8")
+    action = (GITHUB / "actions/constraints/action.yml").read_text(encoding="utf-8-sig")
     # --locked is the check that pyproject.toml and uv.lock still agree.
     assert "uv export --locked" in action
 
 
 def test_a_lock_only_change_runs_every_tier():
     """Dependabot's pull request changes uv.lock alone; it must not skip the gui or slow tier."""
-    ci = yaml.safe_load((GITHUB / "workflows/ci.yml").read_text(encoding="utf-8"))
+    ci = yaml.safe_load((GITHUB / "workflows/ci.yml").read_text(encoding="utf-8-sig"))
     filters = yaml.safe_load(ci["jobs"]["changes"]["steps"][-1]["with"]["filters"])
     assert filters, "the tier filter moved; point this test at it"
     for tier, patterns in filters.items():
@@ -117,7 +117,7 @@ def test_a_lock_only_change_runs_every_tier():
 
 
 def test_upgrades_move_only_the_lock():
-    config = yaml.safe_load((GITHUB / "dependabot.yml").read_text(encoding="utf-8"))
+    config = yaml.safe_load((GITHUB / "dependabot.yml").read_text(encoding="utf-8-sig"))
     (update,) = [u for u in config["updates"] if u["package-ecosystem"] == "uv"]
     # Users install against pyproject.toml's ranges; a bot must not raise them.
     assert update["versioning-strategy"] == "lockfile-only"
