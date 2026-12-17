@@ -32,8 +32,10 @@ from PyQt6.QtCore import QEvent, Qt  # noqa: E402
 from PyQt6.QtGui import QKeyEvent  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 
+from detail.gui import scrubber as scrubber_module  # noqa: E402
 from detail.gui.scrubber import FrameScrubber, accelerated_step  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
+from tests.module_clock import patch_module_time  # noqa: E402
 
 
 def test_scrubbed_signal_fires_on_manual_not_programmatic(qapp):
@@ -153,7 +155,7 @@ def test_button_hold_accelerates(qapp, monkeypatch):
     # Ticks 60 ms apart, as Qt's auto-repeat fires them: the speed cap is a rate, so a test
     # firing them all at once would be capped to one frame each and prove nothing.
     clock = _Clock()
-    monkeypatch.setattr("detail.gui.scrubber.time.monotonic", clock)
+    patch_module_time(monkeypatch, scrubber_module, monotonic=clock)
     s = FrameScrubber(playable=False)
     s.set_total(100_000)
     s.set_frame(0, decode=False)
@@ -913,7 +915,7 @@ def test_a_tap_is_still_one_frame():
 def test_holding_an_arrow_key_is_capped_too(qapp, monkeypatch):
     """The keys go through the same cap as the buttons — one rule for one gesture."""
     clock = _Clock()
-    monkeypatch.setattr("detail.gui.scrubber.time.monotonic", clock)
+    patch_module_time(monkeypatch, scrubber_module, monotonic=clock)
     s = _playable(total=100_000, fps=30.0)
     s.set_frame(0, decode=False)
     _key(s, Qt.Key.Key_Right)
