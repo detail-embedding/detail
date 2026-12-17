@@ -1152,6 +1152,42 @@ def test_run_prompt_test_unknown_display_class(tmp_path):
             )
 
 
+def test_run_prompt_test_keeps_the_model_in_a_session(tmp_path):
+    """Through the door a script holds: one ``ModelSession`` for several tests loads the
+    model once (#139). ``tests/models/test_session.py`` has the class."""
+    from detail.models.session import ModelSession
+
+    loads = []
+
+    class _Counting(_FakeClosedSet):
+        supported_cue_types = [TextCue]
+
+        def load(self, device):
+            loads.append(device)
+
+    recording = _make_recording(tmp_path)
+    _add_video(recording)
+    register_model("fake_detector")(_Counting)
+    try:
+        with ModelSession() as session:
+            for _ in range(3):
+                results = recording.run_prompt_test(
+                    "fake_detector",
+                    [_text_prompt()],
+                    n_sample_frames=2,
+                    compute=_cpu(),
+                    session=session,
+                )
+                assert len(results) == 2
+            assert loads == ["cpu"]
+        recording.run_prompt_test(
+            "fake_detector", [_text_prompt()], n_sample_frames=2, compute=_cpu()
+        )
+        assert loads == ["cpu", "cpu"]  # no session: its own load
+    finally:
+        MODELS.pop("fake_detector", None)
+
+
 def test_run_prompt_test_unsupported_backend(tmp_path):
     recording = _make_recording(tmp_path)
     _add_video(recording)

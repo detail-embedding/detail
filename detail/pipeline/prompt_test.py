@@ -39,7 +39,9 @@ from detail.core.visualize import (
     draw_detections,
     rgb_to_bgr,
 )
+from detail.models.resolve import loaded_model_key
 from detail.models.resolve import resolve_detection_model_auto
+from detail.models.session import ModelSession
 from detail.storage import recording as recording_store
 from detail.storage.video import read_frame_at
 
@@ -53,6 +55,7 @@ def run_prompt_test(
     seed: int | None = None,
     min_conf: float = 0.0,
     on_result: Callable[[PromptTestResult], None] | None = None,
+    session: ModelSession | None = None,
 ) -> list[PromptTestResult]:
     """Sample frames, run each prompt on each, return per-frame results.
 
@@ -74,6 +77,10 @@ def run_prompt_test(
             accumulating them (the return is then empty). For a caller that would
             otherwise hold every proposal's full-resolution mask at once — see
             ``run_prompt_test_on_parts``. Cannot be combined with ``save_as``.
+        session: Keeps the loaded model for the next test (``models/session.py``). A test
+            on the same model and device as the session's last one skips the load, which
+            for SAM 3 is nearly all of a test's time and memory. Without one, the model is
+            loaded for this call and freed before it returns. The caller closes the session.
 
     Returns:
         One ``PromptTestResult`` per sampled frame, keyed by ``prompt_0`` …
@@ -97,10 +104,22 @@ def run_prompt_test(
     # Resolve through the shared resolver (not the MODELS registry) so a trained /
     # imported closed-set model id (model_NNN) loads too — the open-vocab path only
     # reached the pretrained registry.
-    model, _ = resolve_detection_model_auto(
-        recording_dir.parents[1], job.model_id, job.model_variant
-    )
-    model.load(resolve_device(job.compute, model.supported_backends))
+    experiment_root = recording_dir.parents[1]
+
+    def _resolve():
+        return resolve_detection_model_auto(
+            experiment_root, job.model_id, job.model_variant
+        )[0]
+
+    device = resolve_device(job.compute, _resolve().supported_backends)
+    key = (*loaded_model_key(experiment_root, job.model_id, job.model_variant), device)
+
+    def _load():
+        # Built here, not above: an instance this frame held would still be referenced
+        # when the session frees it, and a referenced model is not freed.
+        model = _resolve()
+        model.load(device)
+        return model
 
     def _timestamps_for(part_index: int):
         # Loaded before the read, not after: it is also the seek index, so
@@ -109,15 +128,23 @@ def run_prompt_test(
             recording_dir, data, part_index
         ).values
 
-    results, samples, prompt_labels = run_prompt_test_on_parts(
-        [recording_store.resolve_part_video_path(recording_dir, p) for p in files],
-        job.prompts,
-        model,
-        job.n_sample_frames,
-        timestamps_for=_timestamps_for,
-        seed=seed,
-        on_result=on_result,
-    )
+    def _run(model):
+        return run_prompt_test_on_parts(
+            [recording_store.resolve_part_video_path(recording_dir, p) for p in files],
+            job.prompts,
+            model,
+            job.n_sample_frames,
+            timestamps_for=_timestamps_for,
+            seed=seed,
+            on_result=on_result,
+        )
+
+    if session is not None:
+        results, samples, prompt_labels = session.run(key, _load, _run)
+    else:
+        # No session to keep it in: load for this call, and free it before returning.
+        with ModelSession() as own:
+            results, samples, prompt_labels = own.run(key, _load, _run)
 
     if save_as is not None:
         colors = assign_colors(prompt_labels, seed=seed)

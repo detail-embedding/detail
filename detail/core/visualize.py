@@ -16,11 +16,12 @@ same ``fade_weights`` so the two agree about how a trail fades.
 """
 
 import random
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence
 
 import cv2
 import numpy as np
 
+from detail.core import rle
 from detail.core.chart_theme import LIGHT, rgb
 from detail.core.dataclasses import Detection
 from detail.core.skeleton import Skeleton
@@ -166,8 +167,12 @@ def draw_bbox(
     return out
 
 
+def _label(class_name: str, confidence: float) -> str:
+    return f"{class_name} {confidence:.2f}"
+
+
 def _label_for(det: Detection) -> str:
-    return f"{det.class_name} {det.confidence:.2f}"
+    return _label(det.class_name, det.confidence)
 
 
 def draw_detections(
@@ -182,19 +187,19 @@ def draw_detections(
     Mask fill + bbox outline + ``class_name conf`` label per detection. ``min_conf``
     draws only detections scoring at or above it; the default draws everything.
 
+    Every mask first, then every outline and label on top of them. Drawn detection by
+    detection, a later mask tinted the box and label of every detection before it, so where
+    proposals overlap the text went half-hidden; and the order is what lets
+    ``draw_encoded_detections`` draw the same picture byte for byte.
+
     Copies the frame **once**, not once per primitive: the previous form chained
     ``draw_mask`` / ``draw_bbox``, each of which copies, so a frame carrying N
     detections was copied 2N times. That is invisible at a threshold of 0.5 and
     ruinous at 0.0, where a frame can carry every proposal the model found.
     """
-    out = frame.copy()
-    for det in detections:
-        if det.confidence < min_conf:
-            continue
-        _blend_mask_into(out, det.mask, color, 0.5)
-        if det.bbox is not None:
-            _outline_bbox_into(out, det.bbox, color, _label_for(det), 2)
-    return out
+    return draw_detections_by_class(
+        frame, detections, {}, default=color, min_conf=min_conf
+    )
 
 
 def draw_detections_by_class(
@@ -212,14 +217,120 @@ def draw_detections_by_class(
     described above.
     """
     out = frame.copy()
-    for det in detections:
-        if det.confidence < min_conf:
-            continue
-        color = colors.get(det.class_name, default)
-        _blend_mask_into(out, det.mask, color, 0.5)
+    kept = [det for det in detections if det.confidence >= min_conf]
+    for det in kept:
+        _blend_mask_into(out, det.mask, colors.get(det.class_name, default), 0.5)
+    for det in kept:
         if det.bbox is not None:
+            color = colors.get(det.class_name, default)
             _outline_bbox_into(out, det.bbox, color, _label_for(det), 2)
     return out
+
+
+#: The column names of a detection zarr (§9) an encoded drawer reads.
+ENCODED_COLUMNS = ("mask_rle", "bbox", "class_name", "confidence")
+
+#: Blends past this many change nothing. After ``k`` blends at alpha 0.5 a pixel is
+#: ``t + floor((v - t) / 2**k)``, and ``|v - t|`` is under ``2**8``, so from the eighth on it
+#: stays at ``t`` (or ``t - 1`` below it). Eight also keeps ``v + t * (2**k - 1)`` in ``uint16``.
+_SATURATED_BLENDS = 8
+
+
+def draw_encoded_detections(
+    frame: np.ndarray, columns: Mapping[str, Sequence], color: RGB
+) -> np.ndarray:
+    """``draw_detections`` for detections whose masks are still run-length encoded.
+
+    The same picture, byte for byte, at a cost that does not grow with the number of
+    masks the way decoding them does. ``columns`` is a detection zarr's
+    ``ENCODED_COLUMNS`` (§9), one entry per detection, every one of which is drawn: filter
+    on ``confidence`` before calling, so a row nobody will see costs nothing. ``color``
+    is an integer RGB, as every palette here is.
+
+    This is the drawer for a view that holds every proposal a model found and redraws at
+    a threshold the user moves. Decoded one at a time, two hundred proposals on a 720p
+    frame cost two hundred full-frame decodes and blends, about 2 ms each, and a 50-frame
+    grid at a threshold of 0 took minutes (#144). Here the masks' runs give how many of
+    them cover each pixel (``core.rle.coverage``) and one closed-form blend stands for all
+    of them.
+
+    Raises:
+        ValueError: A mask is not a compressed RLE of ``frame``'s size.
+    """
+    n = len(columns["mask_rle"])
+    return _draw_encoded(frame, columns, [color] * n)
+
+
+def draw_encoded_detections_by_class(
+    frame: np.ndarray,
+    columns: Mapping[str, Sequence],
+    colors: dict[str, RGB],
+    *,
+    default: RGB = (255, 255, 255),
+) -> np.ndarray:
+    """``draw_encoded_detections`` where each detection takes its class's own color —
+    ``draw_detections_by_class``'s picture, byte for byte.
+
+    Raises:
+        ValueError: A mask is not a compressed RLE of ``frame``'s size.
+    """
+    names = columns["class_name"]
+    return _draw_encoded(frame, columns, [colors.get(str(c), default) for c in names])
+
+
+def _draw_encoded(
+    frame: np.ndarray, columns: Mapping[str, Sequence], row_colors: list[RGB]
+) -> np.ndarray:
+    out = frame.copy()
+    masks = columns["mask_rle"]
+    # Consecutive detections of one colour fold into one blend; a change of colour starts the
+    # next. Consecutive, never every row of a colour at once: where two colours overlap, the
+    # one blended last is on top, and grouping across the change would reorder them.
+    start = 0
+    for stop in range(1, len(masks) + 1):
+        if stop < len(masks) and row_colors[stop] == row_colors[start]:
+            continue
+        group = [str(m) for m in masks[start:stop]]
+        covered = rle.coverage(group, out.shape[:2])
+        if covered is not None:
+            _blend_coverage_into(out, covered, row_colors[start])
+        start = stop
+    rows = zip(columns["bbox"], columns["class_name"], columns["confidence"])
+    for (bbox, class_name, confidence), color in zip(rows, row_colors):
+        if bbox is None:
+            continue
+        label = _label(str(class_name), float(confidence))
+        _outline_bbox_into(out, tuple(float(x) for x in bbox), color, label, 2)
+    return out
+
+
+def _blend_coverage_into(out: np.ndarray, covered: rle.Coverage, color: RGB) -> None:
+    """Blend ``color`` into ``out`` in place, as if each pixel's covering masks had been
+    blended one after another at alpha 0.5 — and to the same bytes.
+
+    One blend of ``_blend_mask_into`` at alpha 0.5 is ``(v + t) // 2`` exactly: it adds
+    halves of integers, which floating point holds exactly, then truncates. ``k`` of them
+    nest to ``(v + t * (2**k - 1)) >> k`` (``floor((floor(a / m) + c) / n)`` is
+    ``floor((a + c * m) / (m * n))`` for integers), which ``tests/core/test_visualize.py``
+    checks against the sequential blend for every ``v``, ``t`` and ``k``. ``k = 0`` leaves
+    ``v`` as it is, so the formula runs over a whole box with no mask, and in ``uint16``.
+
+    Empties ``covered.counts`` box by box as it goes, so a pixel in two overlapping boxes
+    is blended once.
+
+    One channel at a time: broadcast across all three at once, numpy's innermost loop is
+    three elements long, and a 720p box took 22 ms where three planes take 8.
+    """
+    for y0, y1, x0, x1 in covered.boxes:
+        counts = covered.counts[y0:y1, x0:x1]
+        shift = np.minimum(counts, _SATURATED_BLENDS).astype(np.uint16)
+        scale = (np.uint16(1) << shift) - np.uint16(1)
+        top, left = covered.y0 + y0, covered.x0 + x0
+        window = out[top : top + (y1 - y0), left : left + (x1 - x0)]
+        for channel, tint in enumerate(color):
+            plane = window[..., channel]
+            plane[...] = (plane + scale * np.uint16(tint)) >> shift
+        counts[...] = 0
 
 
 # --------------------------------------------------------------------------- #

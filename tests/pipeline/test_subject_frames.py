@@ -514,3 +514,45 @@ def test_a_cancelled_draw_leaves_no_pictures_and_no_frames(tracked, monkeypatch)
         )
     assert not list(frames_dir.glob("*.png")), "a copied picture was left behind"
     assert example_sets.read_set(tracked.experiment.dir, created.id).frames == []
+
+
+# --- the backbone is freed when the embedding returns (models/session.py, #139) -------- #
+def test_embed_subjects_frees_its_backbone_before_it_returns(monkeypatch):
+    """This ran ``del model`` then emptied torch's cache, which hands back nothing while
+    the weights are still allocated, and after ``del`` they can be: what the load left
+    behind references them until a collection runs (measured on DINOv3 ViT-L with no
+    collection since the load: 1.16 GB). ``tests/models/test_session.py`` has the class.
+    """
+    import gc
+    import weakref
+
+    from detail.models import dinov3
+
+    loaded = []
+
+    class _Backbone:
+        supported_backends = ["cpu"]
+
+        def __init__(self, variant=None):
+            self.variant = variant
+
+        def load(self, device):
+            self.me = self
+            loaded.append(weakref.ref(self))
+
+        def embed_batch(self, crops):
+            return [np.ones(4) for _ in crops]
+
+    monkeypatch.setattr(dinov3, "DINOv3ViT", _Backbone)
+    image = np.zeros((40, 40, 3), np.uint8)
+    was_enabled = gc.isenabled()
+    gc.enable()  # as in a script; a GUI test earlier in this worker turned it off
+    try:
+        vectors = sf.embed_subjects(
+            [image, image], [(0.1, 0.1, 0.9, 0.9)] * 2, "v", None
+        )
+        assert vectors.shape == (2, 4)
+        assert [ref() for ref in loaded] == [None]
+    finally:
+        if not was_enabled:
+            gc.disable()

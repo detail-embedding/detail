@@ -391,6 +391,9 @@ per-column detection summary; `--save-as <name>` also writes overlay JPGs + a
 `test.json` under `detections/prompt_tests/<name>/`, one JPG per frame and prompt, named by
 video part and frame (`part_000_frame_000042_prompt_0.jpg`). Creates no run.
 
+Each command loads the model, runs, and exits. Loading is most of the time for SAM 3, so
+compare candidates in one command (repeat `--prompt`), not one command per candidate.
+
 The model runs **wide open** and keeps every proposal it found, so `--min-conf` chooses
 what the summary counts and what the saved overlays draw, not what runs. Re-run with a
 different `--min-conf` to see another threshold; nothing was thrown away. (In the GUI the
@@ -2620,6 +2623,11 @@ in the [GUI](gui.md), not the CLI. A few are gaps, and say so:
   its embedding run also identifies the *exemplar* recordings, so the spec resolution
   is bespoke (planned).
 - **Renderer preview**: preview the masked input image embedding will use.
+- **Keeping a model loaded between prompt tests**: the API's
+  `Recording.run_prompt_test(session=...)` takes a `detail.models.session.ModelSession` that
+  keeps the loaded model for the next test, and the GUI's prompt-test window keeps one while
+  it is open. A CLI command is one process that loads the model and exits, so it has nothing
+  to keep: give every candidate to one `detection prompt-test` (`--prompt` repeats).
 - **The clip window's enlarged panes and their exports**: opening a clip's Masks or Keypoints
   pane large, and writing it as an mp4 or GIF, is a thing you do while watching the clip window
   it follows, so it lives there. The API is `detail.api.clip_views.export_clip_pane`, which a

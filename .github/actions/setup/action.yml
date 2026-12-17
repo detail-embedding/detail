@@ -11,7 +11,12 @@ runs:
       with:
         python-version: "3.12"
         cache: pip
-        cache-dependency-path: pyproject.toml
+        cache-dependency-path: |
+          pyproject.toml
+          uv.lock
+
+    - id: lock
+      uses: ./.github/actions/constraints
 
     # System libs PyQt6 needs even under the offscreen platform plugin, and libGL for
     # opencv. Cheap enough to install unconditionally; the GUI job is not the only one
@@ -28,7 +33,13 @@ runs:
     # skipping — numba compiles the DTW clustering kernel; umap is not needed.
     # keypoints_export (h5py, pandas, tables, pynwb, ndx-pose) so the SLEAP, DeepLabCut H5
     # and NWB writers are exercised here rather than offered as unavailable.
+    # Every install is pinned to uv.lock (the constraints action). torch comes from the CPU index
+    # as an *extra* index: the lock's `torch==X` matches `X+cpu`, which pip prefers over PyPI's
+    # CUDA build of the same version, and torch's own dependencies still come from PyPI at the
+    # locked versions (the CPU index does not carry every one of them).
     - shell: bash
+      env:
+        CONSTRAINTS: ${{ steps.lock.outputs.path }}
       run: |
-        pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-        pip install -e ".[dev,gui,keypoints_export]" huggingface_hub scikit-learn scipy numba
+        pip install -c "$CONSTRAINTS" torch torchvision --extra-index-url https://download.pytorch.org/whl/cpu
+        pip install -c "$CONSTRAINTS" -e ".[dev,gui,keypoints_export]" huggingface_hub scikit-learn scipy numba

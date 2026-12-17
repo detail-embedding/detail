@@ -20,7 +20,10 @@ jobs:
           python-version: "3.12"
       # mkdocs-click imports detail.cli, which pulls in cv2 (opencv-python needs libGL).
       - run: sudo apt-get update && sudo apt-get install -y libgl1 libegl1
-      - run: pip install -e ".[docs]"
+      # Pinned to uv.lock, as the test jobs are (.github/actions/constraints).
+      - id: lock
+        uses: ./.github/actions/constraints
+      - run: pip install -c "${{ steps.lock.outputs.path }}" -e ".[docs]"
       # The published site's build is the only one that counts page views (scripts/docs_analytics_hook.py).
       - run: mkdocs build --strict
         env:

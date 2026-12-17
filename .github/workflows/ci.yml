@@ -52,6 +52,7 @@ jobs:
               - 'tests/conftest.py'
               - 'tests/tiers.py'
               - 'pyproject.toml'
+              - 'uv.lock'                 # a version bump reaches every tier
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
               - 'detail/gui/**'
@@ -68,6 +69,7 @@ jobs:
               # exactly what happened to the PR that added this line.
               - 'tests/**'
               - 'pyproject.toml'
+              - 'uv.lock'                 # a version bump reaches every tier
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
               - 'detail/executor/**'

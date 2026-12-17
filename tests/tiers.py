@@ -121,6 +121,7 @@ FILE_TIER = {
     "tests/pipeline/test_detection_worker.py": "slow",
     "tests/pipeline/test_embedding.py": "slow",
     "tests/pipeline/test_embedding_worker.py": "slow",
+    "tests/pipeline/test_pool_args_parity.py": "slow",
     "tests/pipeline/test_labeling.py": "slow",
     "tests/pipeline/test_prompt_test.py": "slow",
     "tests/pipeline/test_render_preview.py": "slow",
@@ -209,6 +210,8 @@ GUARD_FILES = frozenset(
         # k-means built outside `_common.kmeans_level` runs uncapped OpenMP over OpenBLAS.
         "tests/cluster_methods/test_blas_safe_openmp.py",
         "tests/storage/test_zarr_seam.py",
+        # Runs the race a source scan cannot see: a missing lock around metadata.csv edits.
+        "tests/storage/test_user_tables.py",
         # Pins the preview cache's keys, layout and encode parameters, and the node cache's
         # version: a change there makes every user rebuild, and no fresh-cache test sees it.
         "tests/storage/test_cache_compat.py",
@@ -375,6 +378,8 @@ GUARD_FILES = frozenset(
         # A screen that could have no floor is refused before measuring: the rule before
         # and the ranking after must agree on every shape the rule claims to know.
         "tests/analysis/test_no_floor_before_measuring.py",
+        # A test that fakes the clock fakes it for one module, never for the watchdog.
+        "tests/test_module_clock.py",
         # A child Python imports this install's package wherever Detail was started: every
         # spawn goes through core/child_python.py.
         "tests/core/test_child_python.py",
@@ -404,6 +409,8 @@ GUARD_FILES = frozenset(
         "tests/test_fixture_imports.py",
         # One tool pinned in three places, and the only full-suite gate while CI is down.
         "tests/test_pre_commit_config.py",
+        # CI installs uv.lock's versions; a floating `pip install` re-opens release-day reds.
+        "tests/test_ci_lock.py",
         "tests/test_help.py",
         "tests/analysis/test_measures_docs.py",
         "tests/transforms/test_constructor_docs.py",
