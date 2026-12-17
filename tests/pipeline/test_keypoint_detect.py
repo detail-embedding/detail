@@ -511,7 +511,7 @@ def test_validate_resolves_and_writes_back_every_defaulted_input(tracked):
         ({"model_id": "dinov3_match"}, "learns from an example set"),
         (
             {"compute": ComputeTarget("cuda", [0], None, None)},
-            "does not support backend",
+            "does not support the 'cuda' backend",
         ),
         ({"min_pose_confidence": 0.3}, "'fake_kp' reports no pose confidence"),
         ({"min_pose_confidence": 1.5}, "less than or equal to 1"),

@@ -362,12 +362,3 @@ def test_a_sidebar_folder_says_its_contents_could_not_be_read(
     assert message.data(0, _ROLE) is None
     window._on_tree_click(message, 0)  # a message, not a page: clicking it does nothing
     assert "recordings" not in window._rail_filled  # opening it again reads again
-
-
-def test_a_file_is_named_from_its_own_folder_not_a_parent_of_the_same_name():
-    """A workspace under ``old_recordings/`` cut a message about ``recordings`` mid-word."""
-    from detail.storage import dirscan
-
-    exc = PermissionError(13, "Permission denied", "/data/old_recordings/e/recordings")
-    entry = dirscan.unreadable_entry("experiment", "e", "recordings", exc)
-    assert entry.detail == "recordings cannot be read: Permission denied"

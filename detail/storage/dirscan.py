@@ -23,6 +23,7 @@ app gets cheaper, including the ones that legitimately run there.
 
 import logging
 import os
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -97,18 +98,21 @@ def unreadable_entry(
 def _detail(reason: str, path: str) -> str:
     """The reason's first line, naming the file by ``path`` rather than by the absolute path
     the message carries: a row has room for ``recordings/rec_a/recording.yaml is not valid
-    YAML (line 2, column 1): ...``, not for the folder it lives in."""
+    YAML (line 2, column 1): ...``, not for the folder it lives in.
+
+    The message spells the path the way the OS does, so on Windows with backslashes: it is
+    looked for in either spelling, and the row names it in ``path``'s POSIX one. Only the
+    file itself matches: whole names, so not inside a folder's name (a workspace under
+    ``old_recordings/``), and the end of the path, so not a parent folder of the same name (a
+    workspace under ``recordings/``) (#157).
+    """
     first = reason.splitlines()[0]
     if not path:
         return first
-    if first.startswith(path):
-        return first
-    # After a folder separator, never inside a folder's name: a workspace under
-    # `old_recordings/` must not cut a message about `recordings` mid-word (#157).
-    for sep in ("/", "\\"):
-        at = first.find(sep + path)
-        if at >= 0:
-            return first[at + 1 :]
+    for spelled in dict.fromkeys((path, path.replace("/", "\\"))):
+        found = re.search(rf"(?:^|(?<=[/\\])){re.escape(spelled)}(?![/\\])", first)
+        if found:
+            return path + first[found.end() :]
     return f"{path}: {first}"
 
 
