@@ -2653,6 +2653,8 @@ class Experiment:
         Evidence-based (see :meth:`_reconcile_run`). Mirrors :meth:`reconcile_imports`.
         """
         import_runner_modules(_PIPELINE_RUNNERS)
+        # `skipped=` makes a record this user may not read skip like a broken one, so the
+        # experiment still opens (#152); the record has nothing here to settle.
         for record in runs_store.list_runs(self._dir, skipped=[]):
             self._reconcile_run(record)
 
@@ -3510,6 +3512,8 @@ class Experiment:
         experiment open (§12) — the SIGKILL backstop, mirroring :meth:`reconcile_runs`.
         """
         import_runner_modules(_PIPELINE_RUNNERS)
+        # `skipped=` makes a record this user may not read skip like a broken one, so the
+        # experiment still opens (#152); the record has nothing here to settle.
         for record in distill_store.list_runs(self._dir, skipped=[]):
             self._reconcile_distill_run(record)
 
