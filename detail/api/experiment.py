@@ -27,6 +27,7 @@ from detail.api.models import ImportedModelRef  # re-exported; machine-global (Â
 from detail.api.recording import Recording
 from detail.configs.distill import DistillConfig
 from detail.configs.labeling import LabelingConfig
+from detail.configs.labeling import check_classes
 from detail.configs.labeling import with_negative_prompt
 from detail.core import progress as progress_mod
 from detail.core.dataclasses import (
@@ -3246,23 +3247,18 @@ class Experiment:
         once); promote it with :meth:`promote_model` for cross-experiment reuse.
 
         Raises:
-            ValueError: no/duplicate classes, a non-prompt-capable label model, a recording
+            ValueError: no classes, class ids not 0 to n-1, a repeated class name or
+                prompt (``check_classes``), a non-prompt-capable label model, a recording
                 without video, ``n_frames`` above the frames available, the label model not
                 ready, an unknown/unready trainer, an unsupported train backend, or invalid
                 hyperparameters; or a ``negative_prompt`` that is also one of the classes.
         """
         import_runner_modules(_PIPELINE_RUNNERS)
         recording_ids = self._sampling_recordings(source_recording_ids)
-        if not classes:
-            raise ValueError("labeling needs at least one class (a name + text prompt)")
+        check_classes(classes)
         # The label stage adds the negative class itself (label_dataset); the clash is refused
         # here too, so a bad combination fails before the run exists (Tenet 10).
         with_negative_prompt(classes, negative_prompt)
-        prompts = [c.prompt for c in classes]
-        if len(set(prompts)) != len(prompts):
-            raise ValueError(
-                "two classes share a text prompt; prompts must be distinct"
-            )
         capable = api_models.prompt_capable_models()
         if label_model_id not in capable:
             raise ValueError(
@@ -3749,7 +3745,8 @@ class Experiment:
         :class:`LabelingConfig`; the checks below need recording data and stay here.
 
         Raises:
-            ValueError: no classes, duplicate class prompts, a scalar out of its model bounds
+            ValueError: no classes, class ids not 0 to n-1, a repeated class name or
+                prompt (``check_classes``), a scalar out of its model bounds
                 (bad ``sampling`` / ``val_split`` / ``n_frames`` / thresholds), a model that is not
                 prompt-capable, a recording without video, ``n_frames`` above the frames available,
                 the chosen model not ready, or a ``negative_prompt`` that is also one of the
@@ -3757,13 +3754,7 @@ class Experiment:
         """
         import_runner_modules(_PIPELINE_RUNNERS)
         recording_ids = self._sampling_recordings(source_recording_ids)
-        if not classes:
-            raise ValueError("labeling needs at least one class (a name + text prompt)")
-        prompts = [c.prompt for c in classes]
-        if len(set(prompts)) != len(prompts):
-            raise ValueError(
-                "two classes share a text prompt; prompts must be distinct"
-            )
+        check_classes(classes)
         capable = api_models.prompt_capable_models()
         if model_id not in capable:
             raise ValueError(
