@@ -43,7 +43,7 @@ def named_experiment(tmp_path):
 # --------------------------------------------------------------------------- #
 def test_a_picker_shows_names_and_returns_ids(qapp, named_experiment):
     widget = QListWidget()
-    fill_recording_list(widget, named_experiment.recordings)
+    fill_recording_list(widget, named_experiment.recording_listing())
 
     shown = [widget.item(i).text() for i in range(widget.count())]
     assert shown == ["Fish tank A", "Fish tank B"]
@@ -54,8 +54,8 @@ def test_a_picker_shows_names_and_returns_ids(qapp, named_experiment):
 
 def test_refilling_does_not_duplicate_rows(qapp, named_experiment):
     widget = QListWidget()
-    fill_recording_list(widget, named_experiment.recordings)
-    fill_recording_list(widget, named_experiment.recordings)
+    fill_recording_list(widget, named_experiment.recording_listing())
+    fill_recording_list(widget, named_experiment.recording_listing())
     assert widget.count() == 2
 
 

@@ -104,6 +104,7 @@ from detail.api import models as api_models
 from detail.api import skeletons as api_skeletons
 from detail.api.spatial_categories import CATEGORIES_BY_KEY, SPATIAL_CATEGORIES
 from detail.gui.arena import SPATIAL_KINDS
+from detail.storage import locations
 from detail.storage import metadata as metadata_store
 from detail.storage import read_cache
 from detail.storage import spatial as spatial_store
@@ -130,6 +131,7 @@ from detail.gui.run_activity import LiveRunPanel
 from detail.gui.scroll import PageScroll
 from detail.gui.tools.registry import TOOL_GUIS, import_tool_uis
 from detail.gui import sections as gui_sections
+from detail.gui import unreadable as unreadable_ui
 from detail.gui.busy import run_busy, run_progress
 from detail.gui.snapshots import snapshot_columns, snapshot_rows
 from detail.gui.status_color import (
@@ -448,8 +450,13 @@ def _recording_display_name(recording) -> str:
 
 
 def _recording_rows(experiment):
-    """``(ids, rows, an import is live)`` for the recordings table. Qt-free, runs OFF the UI
-    thread — it is one ``recording.yaml`` read per recording (mtime-cached).
+    """``(ids, rows, an import is live, unreadable)`` for the recordings table. Qt-free, runs
+    OFF the UI thread — it is one ``recording.yaml`` read per recording (mtime-cached).
+
+    A recording whose ``recording.yaml`` cannot be read is a row of its own, its id and
+    "cannot be read" where the name goes (the name is in that file), after the readable ones;
+    ``unreadable`` maps its id to the entry the row opens (#152). Before, one such file made
+    this raise, and the worker's failure handler left the table empty with nothing said.
 
     Pinned, because a row asks the same file for eight different fields and every
     ``Recording`` property is its own read: 9.0 round trips per recording without it, 2.0
@@ -459,7 +466,8 @@ def _recording_rows(experiment):
     in-memory answer, which it alone can see.
     """
     with read_cache.pinned():
-        recordings = experiment.recordings  # off-thread
+        listing = experiment.recording_listing()  # off-thread
+        recordings = listing.items
         active = any(s.import_status in ("queued", "importing") for s in recordings)
         rows = [
             (
@@ -473,7 +481,12 @@ def _recording_rows(experiment):
             )
             for s in recordings
         ]
-        return [s.id for s in recordings], rows, active
+        rows += [
+            (unreadable_ui.row_label(e), "", "", "", "", "", "")
+            for e in listing.unreadable
+        ]
+        ids = [s.id for s in recordings] + [e.id for e in listing.unreadable]
+        return ids, rows, active, {e.id: e for e in listing.unreadable}
 
 
 #: The Import CSV button's hover text — how a sheet's rows find their recordings, built
@@ -2109,6 +2122,64 @@ class _ExperimentCard(QFrame):
         return super().eventFilter(watched, event)
 
 
+class _UnreadableExperimentCard(QFrame):
+    """An experiment whose ``config.yaml`` cannot be read: its folder name and why, in place of
+    its card (#152).
+
+    Before, Home read every experiment's name while building its cards, so one such file kept
+    every other experiment off the screen and the app's front door would not open. Shaped like
+    :class:`_ExperimentCard` so the list still scans as one list; double-click explains it
+    (`gui/unreadable.py`) rather than opening an experiment nothing can read.
+    """
+
+    def __init__(self, unreadable, root: Path):
+        super().__init__()
+        self._entry = unreadable
+        self._root = Path(root)
+        self.setFrameShape(QFrame.Shape.Box)
+        self.setLineWidth(1)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)  # this card opens something
+        self.setFixedHeight(_ExperimentCard._CARD_H)
+        row = QHBoxLayout(self)
+        thumb = QLabel(unreadable_ui.CANNOT_BE_READ)
+        thumb.setFixedSize(_ExperimentCard._THUMB_W, _ExperimentCard._THUMB_H)
+        thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        set_label_color(thumb, MUTED)
+        row.addWidget(thumb)
+        text = QVBoxLayout()
+        name = QLabel(unreadable.id)
+        font = name.font()
+        font.setBold(True)
+        name.setFont(font)
+        text.addWidget(name)
+        detail = QLabel(f"{unreadable_ui.CANNOT_BE_READ}: {unreadable.detail}")
+        detail.setToolTip(unreadable.reason)
+        # Elided by the layout rather than wrapped: the card keeps its neighbours' height.
+        detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        set_label_color(detail, WARN)
+        text.addWidget(detail)
+        text.addWidget(QLabel("Double-click for what to do."))
+        text.addStretch()
+        row.addLayout(text, 1)
+        for label in self.findChildren(QLabel):
+            label.installEventFilter(self)
+
+    def explain(self) -> None:
+        """What the double-click opens: which file, why, and its folder."""
+        unreadable_ui.UnreadableDialog(self._entry, self._root, self).exec()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.explain()
+        super().mouseDoubleClickEvent(event)
+
+    def eventFilter(self, watched, event) -> bool:
+        """Explain on a double-click over a label too (see `_ExperimentCard.eventFilter`)."""
+        if event.type() == QEvent.Type.MouseButtonDblClick:
+            self.explain()
+            return True
+        return super().eventFilter(watched, event)
+
+
 class HomePage(QWidget):
     """The workspace home: one card per experiment. ``on_open(Experiment)`` opens one.
     (The setup-readiness checklist lives on the Configuration page, not here.)"""
@@ -2133,6 +2204,9 @@ class HomePage(QWidget):
         self._scroll.setWidget(inner)
         self._layout.addWidget(self._scroll, 1)
         self._cards: list[_ExperimentCard] = []
+        #: Experiments whose config.yaml cannot be read (#152) — after the readable ones, and
+        #: kept apart from `_cards`, which the background facts and stills are zipped against.
+        self._unreadable_cards: list[_UnreadableExperimentCard] = []
         self._preview_worker = None
         self._facts_worker = None
         # One counter for both deliveries: a refresh is the single event that invalidates
@@ -2151,18 +2225,27 @@ class HomePage(QWidget):
         self._layout.addLayout(row)
 
     def _refresh(self) -> None:
-        self._experiments = Experiment.list_all()
+        # Read here, once per experiment, rather than by each card asking for its name: one
+        # config.yaml that cannot be read costs its own card, not the screen (#152).
+        listing = Experiment.listing_all()
+        self._experiments = list(listing.items)
         # Bumped here, not in `_load_previews`: it has to cover the cards going away, and
         # a refresh that finds no experiments returns before starting a worker at all.
         self._preview_gen += 1
-        for card in self._cards:
+        for card in self._cards + self._unreadable_cards:
             discard(card)
         self._cards = []
+        self._unreadable_cards = []
         for experiment in self._experiments:
             card = _ExperimentCard(experiment, self._on_open)
             # Before the trailing stretch, so cards stay top-packed as the list grows.
             self._holder.insertWidget(self._holder.count() - 1, card)
             self._cards.append(card)
+        root = locations.experiments_root()
+        for entry in listing.unreadable:
+            card = _UnreadableExperimentCard(entry, root / entry.id)
+            self._holder.insertWidget(self._holder.count() - 1, card)
+            self._unreadable_cards.append(card)
         self._load_facts()
         self._load_previews()
 
@@ -2523,7 +2606,8 @@ def _experiment_summary(experiment) -> dict[str, str]:
     dashboard should show anyway.
     """
     with read_cache.pinned():
-        recordings = experiment.recordings  # off-thread (see the docstring)
+        listing = experiment.recording_listing()  # off-thread (see the docstring)
+        recordings = listing.items
         with_video = sum(1 for r in recordings if r.video_parts)
         empty = len(recordings) - with_video
         runs = experiment.processing_runs  # off-thread
@@ -2534,9 +2618,13 @@ def _experiment_summary(experiment) -> dict[str, str]:
             run_bits.append(f"{running} running")
         if failed:
             run_bits.append(f"{failed} failed")
-        rec_text = f"{len(recordings)} · {with_video} with video"
+        rec_text = (
+            f"{len(recordings) + len(listing.unreadable)} · {with_video} with video"
+        )
         if empty:
             rec_text += f", {empty} empty"
+        if listing.unreadable:
+            rec_text += f", {len(listing.unreadable)} {unreadable_ui.CANNOT_BE_READ}"
         return {
             "metadata": f"{len(experiment.metadata_columns)} columns · "
             f"{len(experiment.recording_metadata)} rows",
@@ -3577,6 +3665,8 @@ class ExperimentRecordingsPage(QWidget):
         self._ids: list[str] = []
         #: Bumped by every rebuild; rows delivered against an older one are dropped.
         self._table_gen = 0
+        #: Id → `UnreadableEntry` for the rows whose recording.yaml cannot be read (#152).
+        self._unreadable: dict = {}
         self._rows_worker = None
         #: Whether a fill is in flight — i.e. whether the table's zero rows mean anything yet.
         self._reading = False
@@ -3666,7 +3756,8 @@ class ExperimentRecordingsPage(QWidget):
         # worker's `receiver=self` (`GuiWorker`).
         if generation != self._table_gen:
             return
-        ids, rows, active = result
+        ids, rows, active, unreadable = result
+        self._unreadable = unreadable
         # The pending source comes from the **in-memory** import queue, so it is read here
         # rather than in the worker — and it is the truer answer while an import is live,
         # since the part is not written yet (TRIAL_NOTES #3).
@@ -3678,6 +3769,7 @@ class ExperimentRecordingsPage(QWidget):
         self._ids = ids
         self._reading = False  # the table's zero rows now *mean* zero recordings
         self._install_table(rows, self._EMPTY_TEXT)
+        self._mark_unreadable()
         self._import_active = active
         if getattr(self, "_cancel_btn", None) is not None:
             self._cancel_btn.setVisible(self._cancel_imports is not None)
@@ -3695,6 +3787,16 @@ class ExperimentRecordingsPage(QWidget):
         self._table_holder.addWidget(table)
         self._table = table
 
+    def _mark_unreadable(self) -> None:
+        """Each unreadable row's reason as its tooltip; a double-click explains it in full."""
+        model = self._table.view.model()
+        for row in range(model.rowCount()):
+            entry = self._unreadable.get(row_id(model.index(row, 0)))
+            if entry is None:
+                continue
+            for column in range(model.columnCount()):
+                model.item(row, column).setToolTip(entry.detail)
+
     def refresh(self) -> None:
         """Re-read the recordings table (the shell calls this on import events)."""
         self._rebuild_table()
@@ -3706,7 +3808,11 @@ class ExperimentRecordingsPage(QWidget):
 
     def _open_row(self, index) -> None:
         key = row_id(index)
-        if key is not None:
+        if key in self._unreadable:
+            unreadable_ui.UnreadableDialog(
+                self._unreadable[key], self._experiment.dir, self
+            ).exec()
+        elif key is not None:
             self._on_open(key)
 
     def _add_recordings(self) -> None:
@@ -3751,7 +3857,9 @@ class ExperimentRecordingsPage(QWidget):
         except (FileNotFoundError, ValueError) as exc:
             QMessageBox.critical(self, "Import bundle", str(exc))
             return
-        existing = [s.id for s in self._experiment.recordings]
+        # The folder listing, not the records: an unreadable recording still owns its id, and a
+        # bundle that reused it would write over it (#152).
+        existing = self._experiment.recording_ids
         errors, warnings = manifest_store.validate_manifest(folder, manifest, existing)
         if errors:
             QMessageBox.critical(
@@ -4262,8 +4370,9 @@ class _ImportSpatialDialog(Dialog):
         self._experiment = experiment
         self.setWindowTitle(f"Import scene geometry — {recording.name}")
         self.resize(560, 480)
+        # Readable recordings only: one that cannot be read has no scene to copy (#152).
         self._others = (
-            [r for r in experiment.recordings if r.id != recording.id]
+            [r for r in experiment.recording_listing().items if r.id != recording.id]
             if experiment is not None
             else []
         )
@@ -4682,7 +4791,10 @@ class CopyToRecordingsDialog(Dialog):
         super().__init__(parent)
         self._recording = recording
         self._experiment = experiment
-        self._others = [r for r in experiment.recordings if r.id != recording.id]
+        # Readable recordings only: one that cannot be read cannot take a scene (#152).
+        self._others = [
+            r for r in experiment.recording_listing().items if r.id != recording.id
+        ]
         #: Target ids the *user* turned off, kept apart from the ones a full block turns
         #: off. Without the split, toggling a category rebuilds every row's check state
         #: and silently rearms a selection somebody had narrowed on purpose — on an
@@ -8620,7 +8732,9 @@ class MetadataPage(QWidget):
         # and every one of those is its own ``recording.yaml`` read without the pin —
         # see ``_recording_rows`` above, and ``tests/gui/test_page_read_cost.py``.
         with read_cache.pinned():
-            recordings = self._experiment.recordings
+            # Readable recordings only; one that cannot be read is a row on the Recordings
+            # page, which says why (#152).
+            recordings = self._experiment.recording_listing().items
             self._recordings = [s.id for s in recordings]
             file_cells = [_file_name_cell(s) for s in recordings]
             self._completion_cells = [

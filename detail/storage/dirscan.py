@@ -24,8 +24,9 @@ app gets cheaper, including the ones that legitimately run there.
 import logging
 import os
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import Generic, TypeVar
 
 import yaml
 
@@ -37,6 +38,70 @@ T = TypeVar("T")
 
 #: What reading a record that exists but is broken raises (see :func:`read_each`).
 UNREADABLE_RECORD_ERRORS = (FileNotFoundError, ValueError, yaml.YAMLError)
+
+#: What a listing that **reports** what it left out may also leave out: a file this user may
+#: not read (a shared drive). A listing that cannot say so must not hide it, so a bare
+#: :func:`read_each` still raises it.
+REPORTED_RECORD_ERRORS = UNREADABLE_RECORD_ERRORS + (PermissionError,)
+
+
+@dataclass(frozen=True)
+class UnreadableEntry:
+    """One item a listing could not read, kept so the surface can show it rather than drop it.
+
+    ``kind`` names the item as ``storage/notes.py:KINDS`` does (``"recording"``, ``"run"``, ...;
+    ``"experiment"`` for one whose ``config.yaml`` cannot be read). ``path`` is the refused file,
+    relative POSIX from the experiment root (from the experiment folder itself for an
+    ``"experiment"``). ``reason`` is the message the read raised, which names the file and,
+    for a syntax error, the line; ``detail`` is its first line, for a row or a card.
+    """
+
+    kind: str
+    id: str
+    path: str
+    reason: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class Listing(Generic[T]):
+    """What a listing read, and what it could not.
+
+    **Deliberately not iterable.** A surface that lists items has to decide what to show for
+    the ones it could not read, and a listing it could loop over would let it skip that
+    decision without a word: the table, the rail and every picker went empty, or the whole
+    experiment failed to open, because one ``recording.yaml`` could not be read (#152).
+    """
+
+    items: tuple[T, ...]
+    unreadable: tuple[UnreadableEntry, ...]
+
+
+def _entry(kind: str, item_id: str, path: str, exc: BaseException) -> UnreadableEntry:
+    if isinstance(exc, PermissionError) and exc.filename:
+        reason = f"{exc.filename} cannot be read: {exc.strerror or 'permission denied'}"
+    else:
+        reason = str(exc) or type(exc).__name__
+    return UnreadableEntry(
+        kind=kind,
+        id=str(item_id),
+        path=path,
+        reason=reason,
+        detail=_detail(reason, path),
+    )
+
+
+def _detail(reason: str, path: str) -> str:
+    """The reason's first line, naming the file by ``path`` rather than by the absolute path
+    the message carries: a row has room for ``recordings/rec_a/recording.yaml is not valid
+    YAML (line 2, column 1): ...``, not for the folder it lives in."""
+    first = reason.splitlines()[0]
+    if not path:
+        return first
+    at = first.find(path)
+    if at >= 0:
+        return first[at:]
+    return f"{path}: {first}"
 
 
 def _entries(root: Path | str) -> list[os.DirEntry]:
@@ -84,8 +149,19 @@ def discover_ids(root: Path | str, filename: str) -> list[str]:
     return sorted_by_id(p.name for p in dirs_containing(root, filename))
 
 
-def read_each(ids: Iterable[T], read: Callable[[T], object]) -> list[dict]:
+def read_each(
+    ids: Iterable[T],
+    read: Callable[[T], object],
+    *,
+    skipped: list[UnreadableEntry] | None = None,
+    kind: str = "",
+    path_of: Callable[[T], str] | None = None,
+) -> list[dict]:
     """``read(id)`` for each id, leaving out any record that cannot be parsed.
+
+    ``skipped``, when given, receives an :class:`UnreadableEntry` for each record left out
+    (``kind`` and ``path_of(id)`` fill it in), and a permission error is then left out too
+    (:data:`REPORTED_RECORD_ERRORS`): the caller can say so, so it is not hidden.
 
     A listing is a *view*: one record it cannot parse costs that row, never the rest.
     ``api/active.py::_safe`` makes the same trade one level up and says why — a view that
@@ -105,15 +181,53 @@ def read_each(ids: Iterable[T], read: Callable[[T], object]) -> list[dict]:
     A lookup of one record by id is not a listing and keeps raising: the caller asked for
     that record, and an absent answer would be a wrong one.
     """
+    errors = UNREADABLE_RECORD_ERRORS if skipped is None else REPORTED_RECORD_ERRORS
+    path = path_of or (lambda _record_id: "")
     records = []
     for record_id in ids:
         try:
             record = read(record_id)
-        except UNREADABLE_RECORD_ERRORS as exc:
+        except errors as exc:
             _log.warning("skipping unreadable record %s: %s", record_id, exc)
+            if skipped is not None:
+                skipped.append(_entry(kind, record_id, path(record_id), exc))
             continue
         if not isinstance(record, dict):
             _log.warning("skipping record %s: not a mapping", record_id)
+            if skipped is not None:
+                skipped.append(
+                    _entry(
+                        kind, record_id, path(record_id), ValueError("not a mapping")
+                    )
+                )
             continue
         records.append(record)
     return records
+
+
+def list_each(
+    ids: Iterable[str],
+    read: Callable[[str], T],
+    *,
+    kind: str,
+    path_of: Callable[[str], str],
+) -> Listing[T]:
+    """``read(id)`` for each id, as a :class:`Listing`: what was read, and what was not.
+
+    The seam for a surface that lists items: one that cannot be read costs its own row, and
+    the row is still there to show (`UnreadableEntry`). Unlike :func:`read_each` the item need
+    not be a mapping — ``read`` may build an object (a ``Recording``) whose constructor reads
+    its file. The catch holds the read and nothing else, and a permission error is left out
+    with the rest, because the listing reports it.
+    """
+    items: list[T] = []
+    unreadable: list[UnreadableEntry] = []
+    for item_id in ids:
+        try:
+            item = read(item_id)
+        except REPORTED_RECORD_ERRORS as exc:
+            _log.warning("listing %s %s as unreadable: %s", kind, item_id, exc)
+            unreadable.append(_entry(kind, item_id, path_of(item_id), exc))
+            continue
+        items.append(item)
+    return Listing(items=tuple(items), unreadable=tuple(unreadable))

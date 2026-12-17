@@ -65,6 +65,7 @@ from detail.core.dataclasses import (
     TextCue,
 )
 from detail.core.errors import UserInputError
+from detail.core.ids import sorted_by_id
 from detail.core.protocols import ModelNotReadyError
 from detail.core.utils import best_supported_backend, seconds_to_t_ns
 from detail.storage import metadata as metadata_store
@@ -964,16 +965,18 @@ def experiment_status(experiment_dir: Path) -> None:
     """Show experiment identity + recording list + per-recording run counts."""
     proj = _open_experiment(experiment_dir)
     click.echo(f"experiment: {proj.dir}")
-    recording_ids = proj.recording_ids
-    click.echo(f"recordings: {len(recording_ids)}")
-    for recording_id in recording_ids:
-        # One damaged recording.yaml (a hand edit, a sync conflict) costs its own line,
-        # never the rest of the listing (`dirscan.read_each` is the same trade).
-        try:
-            sess = proj.get_recording(recording_id)
-        except UserInputError as exc:
-            click.echo(f"  {recording_id}  (damaged: {exc})")
+    # One recording.yaml that cannot be read (a hand edit, a sync conflict, a file this user
+    # may not read) costs its own line, never the rest (`dirscan.list_each`, #152).
+    listing = proj.recording_listing()
+    readable = {r.id: r for r in listing.items}
+    unreadable = {e.id: e for e in listing.unreadable}
+    click.echo(f"recordings: {len(readable) + len(unreadable)}")
+    for recording_id in sorted_by_id([*readable, *unreadable]):
+        if recording_id in unreadable:
+            entry = unreadable[recording_id]
+            click.echo(f"  {recording_id}  (cannot be read: {entry.detail})")
             continue
+        sess = readable[recording_id]
         runs = (
             f"det={len(sess.detection_runs)}, "
             f"track={len(sess.tracking_runs)}, "
@@ -2259,7 +2262,8 @@ def recording_import(experiment_dir: Path, bundle_dir: Path, dry_run: bool) -> N
         manifest = manifest_store.load_manifest(bundle_dir)
     except (FileNotFoundError, ValueError) as e:
         raise click.ClickException(str(e))
-    existing = [s.id for s in proj.recordings]
+    # The folder listing, not the records: an unreadable recording still owns its id (#152).
+    existing = proj.recording_ids
     errors, warnings = manifest_store.validate_manifest(bundle_dir, manifest, existing)
     for warning in warnings:
         click.echo(f"warning: {warning}")
