@@ -84,6 +84,11 @@ FILE_TIER = {
     "tests/models/test_sam3.py": "slow",
     "tests/gui/test_fatal_slots.py": "slow",
     "tests/checks/test_checks.py": "slow",
+    # Children started from folders that hold another `detail`: a fresh interpreter each.
+    "tests/core/test_child_python_children.py": "slow",
+    # The real setup probe, started from such a folder. It goes through
+    # `checks._run_in_subprocess`, so the signature scan sees no heavy symbol here.
+    "tests/api/test_checks_start_folder.py": "slow",
     # Real runs of the lock script contending for one lock, one of them killed mid-hold, ~4s:
     # a fresh interpreter each.
     "tests/scripts/test_with_suite_lock.py": "slow",
@@ -116,6 +121,7 @@ FILE_TIER = {
     "tests/pipeline/test_detection_worker.py": "slow",
     "tests/pipeline/test_embedding.py": "slow",
     "tests/pipeline/test_embedding_worker.py": "slow",
+    "tests/pipeline/test_pool_args_parity.py": "slow",
     "tests/pipeline/test_labeling.py": "slow",
     "tests/pipeline/test_prompt_test.py": "slow",
     "tests/pipeline/test_render_preview.py": "slow",
@@ -206,6 +212,8 @@ GUARD_FILES = frozenset(
         # k-means built outside `_common.kmeans_level` runs uncapped OpenMP over OpenBLAS.
         "tests/cluster_methods/test_blas_safe_openmp.py",
         "tests/storage/test_zarr_seam.py",
+        # Runs the race a source scan cannot see: a missing lock around metadata.csv edits.
+        "tests/storage/test_user_tables.py",
         # Pins the preview cache's keys, layout and encode parameters, and the node cache's
         # version: a change there makes every user rebuild, and no fresh-cache test sees it.
         "tests/storage/test_cache_compat.py",
@@ -372,14 +380,20 @@ GUARD_FILES = frozenset(
         # A screen that could have no floor is refused before measuring: the rule before
         # and the ranking after must agree on every shape the rule claims to know.
         "tests/analysis/test_no_floor_before_measuring.py",
+        # A child Python imports this install's package wherever Detail was started: every
+        # spawn goes through core/child_python.py.
+        "tests/core/test_child_python.py",
         # --- documentation / help anti-drift -------------------------------------- #
         "tests/test_docs_nav.py",
         "tests/test_docs_cli_examples.py",
         "tests/test_docs_voice.py",
         "tests/test_product_name.py",
         "tests/test_user_guide_legends.py",
+        "tests/test_docs_how_to.py",
+        "tests/test_docs_install_linux.py",
         "tests/test_docs_generated_pages.py",
         "tests/test_docs_map.py",
+        "tests/test_docs_moves.py",
         "tests/test_docs_modules_nav.py",
         "tests/test_design_plan_status.py",
         # The always-loaded file itself: a line ceiling, and a router that has to resolve. 122 of
@@ -395,6 +409,8 @@ GUARD_FILES = frozenset(
         "tests/test_fixture_imports.py",
         # One tool pinned in three places, and the only full-suite gate while CI is down.
         "tests/test_pre_commit_config.py",
+        # CI installs uv.lock's versions; a floating `pip install` re-opens release-day reds.
+        "tests/test_ci_lock.py",
         "tests/test_help.py",
         "tests/analysis/test_measures_docs.py",
         "tests/transforms/test_constructor_docs.py",

@@ -9,7 +9,7 @@ its own: a row anyone can type proves nothing. So, for an author outside the org
 - every commit in it that touches the signature file must be by the author's GitHub account.
 
 Organization members (author association ``OWNER`` or ``MEMBER``) may edit any row: they fill in
-the authors' rows and correct typos, and a second maintainer reviews their pull requests anyway.
+the authors' rows and correct typos, and only a maintainer can merge their pull requests.
 
 The commit check reads the GitHub account a commit is linked to through its email. A commit can
 claim someone else's email, so it is a check against honest mistakes (a maintainer adding the

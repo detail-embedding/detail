@@ -18,6 +18,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from detail.core import atomic
 from detail.core import utils as core_utils
 from detail.core.dataclasses import PolygonKeyframes
 from detail.core.errors import UserInputError
@@ -26,6 +27,7 @@ from detail.storage import dirscan
 from detail.storage import id_allocator
 from detail.storage import locations
 from detail.storage import recording as recording_store
+from detail.storage import user_tables
 
 KEYFRAMES_FILENAME = "keyframes.csv"
 ARENAS_DIRNAME = "arenas"
@@ -140,14 +142,15 @@ def write_keyframes(
     n_vertices = _validate_keyframes(keyframes, k.min_vertices, k.max_vertices)
     target = _def_dir(recording_dir, kind, def_id)
     target.mkdir(parents=True, exist_ok=True)
-    with open(target / KEYFRAMES_FILENAME, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(_csv_header(n_vertices))
-        for frame_idx, vertices in keyframes:
-            row: list[object] = [frame_idx]
-            for x, y in vertices:
-                row.extend([float(x), float(y)])
-            writer.writerow(row)
+    # Atomic: the GUI and a starting stage read a definition while a redraw rewrites it.
+    user_tables.write_table(
+        target / KEYFRAMES_FILENAME,
+        _csv_header(n_vertices),
+        (
+            [frame_idx, *(float(c) for x, y in vertices for c in (x, y))]
+            for frame_idx, vertices in keyframes
+        ),
+    )
     return n_vertices
 
 
@@ -159,6 +162,11 @@ def keyframes_path(recording_dir: Path | str, kind: str, def_id: str) -> Path:
 def arena_keyframes_path(recording_dir: Path | str, arena_id: str) -> Path:
     """``arenas/<arena_id>/keyframes.csv``."""
     return keyframes_path(recording_dir, "arena", arena_id)
+
+
+def _read_csv_rows(path: Path) -> list[list[str]]:
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        return list(csv.reader(f))
 
 
 def read_keyframes(
@@ -174,22 +182,21 @@ def read_keyframes(
     if not path.is_file():
         raise FileNotFoundError(f"no keyframes file at {path}")
     expected_cols = 1 + 2 * n_vertices
+    # Retried: write_keyframes replaces the file by a move, which a Windows open can hit.
+    table = atomic.retry_on_lock(lambda: _read_csv_rows(path))
+    header = table[0] if table else None
+    if header is None or len(header) != expected_cols:
+        raise ValueError(
+            f"{path}: expected {expected_cols} columns for n_vertices={n_vertices}, "
+            f"got {len(header) if header else 0}"
+        )
     keyframes: Keyframes = []
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        reader = csv.reader(f)
-        header = next(reader, None)
-        if header is None or len(header) != expected_cols:
-            raise ValueError(
-                f"{path}: expected {expected_cols} columns for n_vertices={n_vertices}, "
-                f"got {len(header) if header else 0}"
-            )
-        for row in reader:
-            frame_idx = int(row[0])
-            vertices = [
-                (float(row[1 + 2 * i]), float(row[2 + 2 * i]))
-                for i in range(n_vertices)
-            ]
-            keyframes.append((frame_idx, vertices))
+    for row in table[1:]:
+        frame_idx = int(row[0])
+        vertices = [
+            (float(row[1 + 2 * i]), float(row[2 + 2 * i])) for i in range(n_vertices)
+        ]
+        keyframes.append((frame_idx, vertices))
     return PolygonKeyframes(n_vertices=n_vertices, keyframes=keyframes)
 
 

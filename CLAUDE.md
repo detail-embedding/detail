@@ -8,6 +8,12 @@ before writing a pipeline stage. Do not invent fields, rename columns, or deviat
 dtypes or chunk sizes. If the spec is ambiguous, stop and ask — do not infer. The 17 Design Tenets
 at the top of `DESIGN_PLAN.md` are non-negotiable; read them before starting any task.
 
+**The spec and the docs can be out of date about what the code does.** Before relying on what
+`DESIGN_PLAN.md` or a doc says today's code does, check the code. Where they disagree, do not pick
+one silently: if the code is right, correct the document (in your change if it is on your topic,
+otherwise tell the maintainer); if the document is right, the code has a bug (`fix-the-class`); if
+you cannot tell which, ask.
+
 ## Start here if you are new to this repo
 
 This file is the rulebook: what must be true of the code. `docs/how_we_work.md` is the judgment
@@ -42,13 +48,13 @@ building. Two copies of a shape can be tolerated; a third is when it becomes one
 
 ## User-Facing Documentation
 
-`README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/gui.md` and the step-by-step guides in
-`docs/user-guides/` are the user-facing docs;
+`README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/gui.md`, the guides in `docs/user-guides/`
+and the task pages in `docs/how-to/` are the user-facing docs;
 `DESIGN_PLAN.md` and specs such as `docs/gui_design.md` and `docs/backend_overview.md` are
 internal. Every file under `docs/` is a user page in `mkdocs.yml`'s nav or an internal doc in
-`exclude_docs` — there is no third state. **Each nav section holds one kind of page, defined by
-the table in `docs/docs_design.md` §4**: a task a user does in the app is a step in a user guide
-chapter, never a page of its own; what a screen or command *is* goes in the Manual.
+`exclude_docs` — there is no third state. **Each nav tab holds the pages defined by the tables in
+`docs/docs_design.md` §4**: a task a user does in the app has one task page, which a chapter of
+*Your first experiment* links to, never repeats; what a screen or command *is* goes in Reference.
 
 **A change that alters anything a user sees or types updates the relevant doc in the same
 change**, not in a follow-up. The change → doc table is in `ship-a-change`; adding a page is
@@ -88,6 +94,29 @@ A report from a machine the fixer cannot reach is the only record of that machin
 and include the one cheap command that separates the hypotheses still standing. Procedure: the
 `file-a-bug-report` skill. Spec: `docs/bug_reports.md`. Form: `.github/ISSUE_TEMPLATE/bug_report.yml`;
 from a terminal, `.github/bug_report_body.md` with `gh issue create --body-file`.
+
+## Issues
+
+**Open an issue only when the person you are working with asks for that issue**, a bug report
+through `file-a-bug-report` included. Otherwise propose it in your reply. The maintainers keep
+ideas and later work as notes on their project board, so the issue list holds only reports from
+the forms and work someone is about to start.
+
+**Reproduce a bug from an issue on `main` before fixing it**, with a failing test where one can be
+written. A finding can be stale, or found by reading the code only. If it does not reproduce, stop
+and report what you tried and on which platform; do not fix it. Not reproducing *here* is not the
+same as fixed: a bug reported from a machine you cannot reach (another OS, a GPU) may reproduce
+only there, so the issue stays open until someone on such a machine checks it.
+
+**A pull request names the issue it fixes** with `Closes #N` on its own line in its body. When it
+merges into `main`, GitHub closes the issue and the board moves it to Done.
+
+**Every pull request, and every issue a maintainer or agent writes, says what it depends on.** It
+opens with a *Depends on* section: **Start after**, what must be merged before the work starts,
+and **Merge after**, what must be merged before it merges; each item a linked issue or pull
+request, or "nothing". On an issue, GitHub's *blocked by* links list the same issues. Check the
+section before you start and again before you merge: if anything listed is still open, do not
+start, or do not merge; say so on the issue or pull request and stop.
 
 ## Hard Rules
 

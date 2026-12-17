@@ -26,6 +26,8 @@ detail/
 ├── console.py            # stdout that degrades the glyph, never the command
 ├── help.py               # per-field `?` help text
 ├── docs_access.py        # where the built docs live / how a surface opens them
+├── docs_moves.py         # docs pages that moved: the old address → new address table and the
+│                         # forwarding page written at each old address
 ├── core/
 │   ├── protocols.py      # ABCs: Model (the one install/load contract, §5; VariantedModel is its
 │   │                     # optional size-variant axis) → DetectionModel / EmbeddingModel /
@@ -49,9 +51,12 @@ detail/
 │   │                     # membership test with no decode (utils.decode_mask is the dense read)
 │   ├── ids.py
 │   ├── hostinfo.py       # this machine: the performance report's machine block, machine.yaml,
-│   │                     # `detail doctor`'s System section; the one `nvidia-smi` reader
+│   │                     # `detail doctor`'s System section; the one NVIDIA driver reader (NVML)
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
 │   │                     # miss so an editable install made with the app open is seen
+│   ├── child_python.py   # module_command / module_env: the one way a child Python that imports
+│   │                     # detail is started, so it imports this install's package wherever
+│   │                     # Detail was started from
 │   ├── buildinfo.py      # the running build + history + update check, read from git;
 │   │                     # the one place detail shells out to `git`
 │   ├── progress.py       # ThrottledProgress + PROGRESS_INTERVAL_S, remaining_seconds,
@@ -146,6 +151,8 @@ detail/
 │   ├── comparisons.py, datasets.py, distill_runs.py, models.py, query_runs.py, temporal_runs.py,
 │   │   snapshots.py, notes.py   # §24, §12, §12, §12, §20, §22, §21, §15 (an entry's notes.md)
 │   ├── metadata.py       # grouping variables (§11)
+│   ├── user_tables.py    # THE writer for a CSV table several windows read and edit: atomic
+│   │                     # replace + a sibling .lock per read-modify-write (metadata.csv, keyframes)
 │   ├── spatial.py        # arena / ROI / POI keyframes (§10)
 │   ├── streams.py, stream_presets.py, clocks.py  # §3: canonical stream CSVs + alignment, saved
 │   │                     # import presets, and each importer's clock → video t_ns
@@ -232,7 +239,11 @@ detail/
 │   ├── hf_access.py      # HFHubModel mixin + cache-first readiness
 │   ├── _ultralytics.py   # the sole seam allowed to import ultralytics (YOLO_OFFLINE lives here);
 │   │                     # SplitPredict: predict cut at its own stages (§7, §26 *Execution*)
-│   ├── resolve.py        # weights_source resolution: pretrained / trained / imported
+│   ├── resolve.py        # weights_source resolution: pretrained / trained / imported;
+│   │                     # loaded_model_key: what a loaded copy depends on
+│   ├── session.py        # ModelSession: one loaded model kept between a preview's runs (§8);
+│   │                     # release_dropped_model: THE way a model loaded in the caller's
+│   │                     # process is freed (collect, empty torch's cache, trim glibc's heap)
 │   ├── sam3.py           # SAM3(HFHubModel, DetectionModel)
 │   ├── trained_yolo.py   # TrainedYOLO(DetectionModel) — Ultralytics, closed-set local weights (§12)
 │   ├── yolo_pose.py      # TrainedYoloPose(KeypointModel) — the distilled student (§12 *Distill keypoints*)
@@ -258,7 +269,7 @@ detail/
 ├── trackers/
 │   ├── anchor_tracker.py    # the default (`configs/tracking.py::DEFAULT_TRACKER`)
 │   ├── iou_single_tracker.py
-│   └── _common.py, _single_subject.py  # part_handoff.json resume + the shared per-frame gate
+│   └── _common.py, _single_subject.py  # part_handoff.json (written at each part boundary; no run resumes) + the shared per-frame gate
 ├── transforms/
 │   ├── basic.py          # init_binary_mask, crop_to_bbox, pad_to_square, resize, apply_mask, center_in_square
 │   ├── constructors.py   # named input-image recipes (*_centered / full_frame) + CONSTRUCTORS
@@ -380,7 +391,8 @@ detail/
     ├── menus.py          # open_once: a menu built per opening is deleted when it closes
     ├── workers.py        # GuiWorker (every thread names its receiver=) + BackgroundCall
     ├── lifetime.py       # whether a Qt object is still there to be talked to
-    ├── ui_thread_gc.py   # the cyclic collector runs on the UI thread only (app + qapp fixture)
+    ├── ui_thread_gc.py   # the cyclic collector runs on the UI thread only (app + qapp fixture);
+    │                     # frees a model a preview dropped (models/session.py) at its next tick
     ├── image_view.py     # the one image pane; `zoomable` has no default
     ├── full_frame.py     # a thumbnail that opens the frame behind it, full size and zoomable
     ├── selectable.py     # text on screen can be selected and copied
@@ -394,7 +406,7 @@ detail/
     ├── skeleton_editor.py  # §26: SkeletonCanvas (on ArenaCanvas) + SkeletonEditor, the drawing half
     ├── keypoint_labeling.py  # §26: the labeling screen (a player + the example set), the
     │                     # open_labeling (the detect form's entry point)
-    ├── keypoint_distill.py  # §12 *Distill keypoints*: the Distill keypoints… dialog (teacher runs read
+    ├── keypoint_distill.py  # §12 *Distill keypoints*: the keypoint form of the Distill new model dialog (teacher runs read
     │                     # off the UI thread, label knobs off KeypointDatasetConfig)
     ├── keypoint_test.py  # §12: *Test cut-off…* (distill dialog) and *Test keypoints* (detect form)
     ├── scrubber.py       # FrameScrubber (playback, busy_changed) + frame_source.py, decode_order.py

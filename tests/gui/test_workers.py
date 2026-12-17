@@ -550,6 +550,39 @@ def test_install_model_worker_emits_error(qapp, monkeypatch):
     assert done and "needs token" in done[0]
 
 
+def test_model_manager_shows_the_refused_link_message(qapp, monkeypatch):
+    """A WinError 1314 during Install reaches the Model manager's error dialog as the
+    plain-words message, through the real worker and the real install path."""
+    import huggingface_hub
+
+    from detail.gui import pages
+    from detail.gui.workers import InstallModelWorker
+    from detail.models import hf_access
+    from detail.storage import credentials
+
+    monkeypatch.setattr(hf_access, "is_installed", lambda *a, **k: False)
+    monkeypatch.setattr(credentials, "get_hf_token", lambda: "tok")
+    monkeypatch.setattr(huggingface_hub, "auth_check", lambda repo_id, token=None: None)
+
+    def refused(*a, **k):
+        err = OSError(1, "A required privilege is not held by the client")
+        err.winerror = 1314
+        raise err
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", refused)
+    shown = []
+    monkeypatch.setattr(
+        pages.QMessageBox, "critical", lambda parent, title, text: shown.append(text)
+    )
+    page = pages.GlobalModelsPage()
+    worker = InstallModelWorker("sam3", receiver=None)
+    worker.finished_install.connect(page._on_install_done)
+    worker.run()  # synchronous; the direct-connected slot fires inline
+    assert len(shown) == 1
+    assert shown[0].startswith("Windows refused to create a link in the model folder")
+    assert "Developer Mode" in shown[0]
+
+
 def test_install_model_worker_installs_the_requested_variant(qapp, monkeypatch):
     """Each size is its own download, so the worker must pass the row's variant —
     without it every Install fetched the model's default variant, and a run

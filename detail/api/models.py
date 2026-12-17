@@ -267,6 +267,23 @@ def suggested_models() -> tuple[tuple[str, str | None], ...]:
     return (("sam3", None), (model_id, cls.default_variant()))
 
 
+def suggested_models_line() -> str:
+    """One sentence naming the suggested models, for the surfaces that list every model.
+
+    A user who opened the Model manager could not tell which of its rows to install: the
+    suggested ones were listed first, and nothing said so. Built from
+    :func:`suggested_models`, so the line cannot name a model the defaults no longer use.
+    """
+    names = [
+        f"{model_id} (size {variant})" if variant else model_id
+        for model_id, variant in suggested_models()
+    ]
+    return (
+        f"Install these first: {' and '.join(names)}. Detection and embedding use them "
+        "by default. The other models are optional."
+    )
+
+
 def list_model_variants() -> list[GlobalModelRow]:
     """The catalog expanded to one row per installable unit — a (model, variant) pair.
 

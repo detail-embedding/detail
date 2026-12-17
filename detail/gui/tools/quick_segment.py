@@ -39,6 +39,7 @@ from detail.configs.quick_segment import QuickSegmentConfig
 from detail.core.dataclasses import Prompt, PromptTarget, TextCue
 from detail.executor.runners import import_runner_modules
 from detail.gui import frame_source
+from detail.gui.busy import decode_overlay, run_progress
 from detail.gui.compute_target import ComputeTargetRow
 from detail.gui.confidence import ConfidenceRow, showing_caption
 from detail.gui.forms import ConfigForm
@@ -434,6 +435,9 @@ class _QuickSegmentResult(QWidget):
         self._scrubber.set_playback_rate(float(result["fps"]) or DEFAULT_PREVIEW_FPS)
         self._scrubber.set_decoder(self._decode)
         self._scrubber.rendered.connect(self._display)
+        # The caption moves with the slider and the frame when its re-render lands; until it
+        # does, the frame says it is being redrawn rather than sit under the new count (#144).
+        self._decode_busy = decode_overlay(self._scrubber, self._pane)
         # Picture directly above its controls, centred in the room this page gives it (#396) —
         # not the picture claiming the whole page and the controls sinking to wherever it ends.
         self._block = PictureWithControls(self._pane, self._scrubber)
@@ -646,6 +650,14 @@ class _SampledMatrix(QScrollArea):
     overlays at the current display threshold. Moving the slider repeats only the draw —
     re-gathering would re-decode every sampled frame on every slider move, which is the
     whole reason the engine splits the two.
+
+    **While a draw runs, the grid says so** (#144). The caption beside the slider changes the
+    moment the slider does; the pictures change when their draw lands. In between, the grid
+    used to go on showing the previous threshold's overlays under the new count, for seconds,
+    or minutes at a threshold of 0. Both passes run through ``busy.run_progress``, which
+    covers the grid with a bar until the pictures match the slider, and stops a draw that a
+    newer threshold has made pointless. The column totals are set with the pictures, never
+    before them, so the grid's own labels always describe what is drawn in it.
     """
 
     _THUMB = 220
@@ -657,8 +669,9 @@ class _SampledMatrix(QScrollArea):
         self._min_conf = min_conf
         self._colors = engine.sampled_prompt_colors(run_dir)
         self._gathered: list | None = None
-        self._draw_workers: set = set()
-        self._draw_generation = 0
+        #: The threshold the pictures on screen were drawn at; ``None`` before the first.
+        self.drawn_min_conf: float | None = None
+        self._draw_worker = None
         self._cells = 0
         inner = QWidget()
         self._grid = QGridLayout(inner)
@@ -686,24 +699,29 @@ class _SampledMatrix(QScrollArea):
         # was laid out at 175px, and worse the wider the window. A trailing stretch row is the
         # grid's form of the top-justify rule (`gui_design` §3).
         self._grid.setRowStretch(self._grid.rowCount(), 1)
-        self._gather_worker = BackgroundCall(self._gather_all, receiver=self)
-        self._gather_worker.done.connect(self._on_gathered)
-        self._gather_worker.failed.connect(lambda _exc: None)
-        self._gather_worker.start()
+        self._gather_worker = run_progress(
+            self,
+            self._gather_all,
+            self._on_gathered,
+            label="Reading the sampled frames…",
+            on_error=self._failed,
+        )
 
     def set_min_conf(self, value: float) -> None:
         """Redraw the grid at a new display threshold — no decode, no store read."""
         self._min_conf = value
         self._redraw()
 
-    def _gather_all(self) -> list:
+    def _gather_all(self, emit) -> list:
         """One decode per sampled frame, kept with its detection columns (off the UI
         thread). Columns rather than decoded masks: a full-resolution mask is megabytes and
         the run holds every proposal, so caching them decoded would cost gigabytes."""
-        return [
-            engine.sampled_frame(self._run_dir, self._sources, i)
-            for i in range(len(self._frames))
-        ]
+        total = len(self._frames)
+        gathered = []
+        for i in range(total):
+            emit("Reading the sampled frames", i / total, f"frame {i + 1} of {total}")
+            gathered.append(engine.sampled_frame(self._run_dir, self._sources, i))
+        return gathered
 
     def _on_gathered(self, gathered: object) -> None:
         self._gathered = list(gathered)
@@ -712,54 +730,65 @@ class _SampledMatrix(QScrollArea):
     def _redraw(self) -> None:
         if self._gathered is None:
             return  # the gather is still in flight; it redraws when it lands
-        self._update_headers()
-        gathered, min_conf = self._gathered, self._min_conf
-        self._draw_generation += 1
-        generation = self._draw_generation
+        gathered, min_conf, colors = self._gathered, self._min_conf, self._colors
+        total = len(gathered)
 
-        def draw() -> list:
-            # Mask decode + draw for the whole grid: off the UI thread, because at a low
-            # threshold a cell can carry every proposal the model found.
-            return [
-                (
+        def draw(emit) -> list:
+            # Off the UI thread. Each report is also where a newer threshold stops this draw
+            # (`busy.run_progress`), so a drag pays for the draw it settles on, not for
+            # every position it passed through.
+            rendered = []
+            for i, (frame_rgb, per_label, frame_idx) in enumerate(gathered):
+                emit("Drawing the overlays", i / total, f"frame {i + 1} of {total}")
+                rendered.append(
                     {}
                     if frame_rgb is None
                     else engine.draw_overlays(
-                        frame_rgb, per_label, frame_idx, self._colors, min_conf
+                        frame_rgb, per_label, frame_idx, colors, min_conf
                     )
                 )
-                for frame_rgb, per_label, frame_idx in gathered
-            ]
+            return rendered
 
-        worker = BackgroundCall(draw, receiver=self)
-        # Held until it finishes, not stored in a single attribute: a drag starts a draw
-        # per settled position, and rebinding one attribute drops the previous QThread's
-        # last reference while it is still running — Qt aborts the process for that.
-        self._draw_workers.add(worker)
-        worker.finished.connect(lambda w=worker: self._draw_workers.discard(w))
-        # A drag can also outrun a draw; only the newest one may paint, or an older,
-        # slower render lands last and the grid disagrees with the slider.
-        worker.done.connect(lambda rendered: self._fill(rendered, generation))
-        worker.failed.connect(lambda _exc: None)
-        worker.start()
+        self._draw_worker = run_progress(
+            self,
+            draw,
+            lambda rendered: self._fill(rendered, min_conf),
+            label="Drawing the overlays…",
+            on_error=self._failed,
+            supersedes="sampled-grid-draw",
+        )
 
-    def _update_headers(self) -> None:
-        """Each prompt's total *at the current threshold* — the run's own stored counts
-        were counted over every proposal and would overstate every column."""
+    def _update_headers(self, min_conf: float) -> None:
+        """Each prompt's total at ``min_conf`` — the run's own stored counts were counted
+        over every proposal and would overstate every column.
+
+        Counted by the engine, which compares in the stored float32, as the draw does: widened
+        to a Python float, a stored 0.9 is 0.89999998, and at a threshold of exactly 0.9 the
+        header undercounted the detections drawn beneath it."""
         for label, header in self._headers.items():
             total = 0
             for _frame_rgb, per_label, frame_idx in self._gathered or []:
                 columns = per_label.get(label)
                 if columns is not None:
                     rows = columns["frame_idx"] == frame_idx
-                    conf = np.asarray(columns["confidence"], dtype=float)
-                    total += int(np.count_nonzero(rows & (conf >= self._min_conf)))
+                    on_frame = {"confidence": columns["confidence"][rows]}
+                    total += engine.frame_detection_count(on_frame, min_conf)
             prompt = next(p for p in self._prompts if p["label"] == label)
             header.setText(f"{_prompt_text(prompt)}\n{total} total")
 
-    def _fill(self, rendered: object, generation: int) -> None:
-        if generation != self._draw_generation:
-            return  # superseded by a newer threshold
+    def _failed(self, exc: BaseException) -> None:
+        """Say in every cell that its picture is missing, rather than leave a picture drawn
+        at another threshold (or "rendering…" for ever) under a count that has moved on.
+        """
+        for pane in self._panes.values():
+            pane.clear()
+            pane.setText(f"could not draw:\n{exc}")
+            pane.set_render(None)
+        self.drawn_min_conf = None
+
+    def _fill(self, rendered: object, min_conf: float) -> None:
+        self._update_headers(min_conf)
+        self.drawn_min_conf = min_conf
         for i, per_prompt in enumerate(rendered):
             for label, rgb in per_prompt.items():
                 pane = self._panes.get((i, label))
@@ -905,6 +934,9 @@ class _SampledFrames(QWidget):
             self._scrubber.set_playback_rate(self._play_fps)
         self._scrubber.set_decoder(self._render)  # off-thread
         self._scrubber.rendered.connect(self._display)
+        # As in the overlay player: a threshold change re-renders here, under a caption that
+        # has already moved, so the frame says it is being redrawn until it lands (#144).
+        self._decode_busy = decode_overlay(self._scrubber, self._pane)
         # Picture directly above its controls, centred in the room this page gives it (#396) —
         # not the picture claiming the whole page and the controls sinking to wherever it ends.
         self._block = PictureWithControls(self._pane, self._scrubber)

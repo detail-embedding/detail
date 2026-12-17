@@ -125,7 +125,7 @@ the doc **in the same change**:
 | changed | update |
 |---|---|
 | a CLI command, option or default (`detail/cli.py`) | `docs/cli.md`, and the README quick-start if its example changed |
-| a GUI screen, flow or launch step (`detail/gui/`) | `docs/gui.md`, and the user guide step that shows that screen (`docs/user-guides/`): its text, its legend and its screenshot (`scripts/gen_docs_screens.py`) |
+| a GUI screen, flow or launch step (`detail/gui/`) | `docs/gui.md`, and the how-to page that shows that screen (`docs/how-to/`, or a guide chapter where no page exists yet): its steps, its legend and its screenshot (`scripts/gen_docs_screens.py`) |
 | the public API a user scripts against (`detail/api/`) | the guide that shows it |
 | install, extras or backend requirements (`pyproject.toml`) | README install |
 | a new stage / tracker / model / importer, or the pipeline mental model or on-disk layout | `docs/concepts.md` |
@@ -143,6 +143,11 @@ Surface parity — a capability reaching the API, CLI *and* GUI — is the `wire
 There is no PR template, so write a body that answers:
 
 - **what changed**, and what class of bug it fixes — `fix-the-class` for the shape of that
+- **what it depends on**, first: a *Depends on* section, **Start after** and **Merge after**, each
+  a linked issue or pull request, or "nothing" (`CLAUDE.md`, *Issues*). Copy it from the issue the
+  PR fixes, and add anything the work turned up
+- **which issue it fixes**, if any: `Closes #N` on its own line, so the issue closes when the PR
+  merges into `main`
 - **which command you ran** and its actual result line
 - **what the guard is**, and that you watched it fail — `guard-that-can-fail`
 - **where the fix stops**: every swept site marked fixed / deliberately-not / hidden, with reasons

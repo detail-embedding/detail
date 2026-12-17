@@ -17,7 +17,7 @@ class HuggingFaceToken(Check):
     check_id = "hf_token"
     label = "Hugging Face token"
     group = "Hugging Face"
-    fix = HelpTopic("getting-started", "hugging-face-access")
+    fix = HelpTopic("user-guides/configure", "4-get-a-token-and-give-it-to-detail")
 
     def run(self, target=None) -> CheckResult:
         from detail.storage import credentials

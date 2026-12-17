@@ -42,8 +42,11 @@ Every result carries a **Detection confidence threshold (slide to change)** box,
 the video and separate from the frame scrubber below it. The run kept every proposal the
 model found, so moving it re-draws and re-counts what you already ran: drop it to see
 faint detections the default hides, raise it to cut noise. The caption beside it says how
-many of the stored detections the current setting keeps. An export bakes in whatever the
-slider is showing, since an image can't be re-thresholded later.
+many of the stored detections the current setting keeps. It changes as soon as you move the
+slider, and until the frames have been drawn again at the new setting they are covered (the
+grid with a bar showing how far its redraw has got, a single frame with *Decoding frame…*),
+so you never read the count against pictures drawn at another setting. An export bakes in
+whatever the slider is showing, since an image can't be re-thresholded later.
 
 **Export** (frames or mp4, by mode) asks where to put it and creates its own folder there,
 named from the clip and the run (`openfield_01_quick-segment_run_003/`), holding the
@@ -77,7 +80,7 @@ detail tools delete run_003  # remove one
 ### Requirements
 
 Quick segment auto-picks **SAM 3**, which needs an NVIDIA GPU + CUDA (see
-[getting started](getting-started.md)), unless you choose one of your own imported or
+[Set up PyTorch for your GPU](user-guides/configure.md#1-set-up-pytorch-for-your-gpu)), unless you choose one of your own imported or
 distilled models, which run anywhere and take no prompt.
 
 ## What's saved

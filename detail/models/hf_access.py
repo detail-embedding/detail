@@ -172,12 +172,50 @@ def install(
     kwargs: dict = {}
     if progress_cb is not None:
         kwargs["tqdm_class"] = _make_tqdm_class(progress_cb)
-    hf.snapshot_download(
-        repo_id,
-        cache_dir=str(model_cache_dir()),
-        token=credentials.get_hf_token(),
-        allow_patterns=files,
-        **kwargs,
+    cache = model_cache_dir()
+    try:
+        hf.snapshot_download(
+            repo_id,
+            cache_dir=str(cache),
+            token=credentials.get_hf_token(),
+            allow_patterns=files,
+            # One file at a time: see LinkRefusedError for the race this closes.
+            max_workers=1,
+            **kwargs,
+        )
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != _ERROR_PRIVILEGE_NOT_HELD:
+            raise
+        raise LinkRefusedError(_link_refused_message(cache, install_cmd)) from exc
+
+
+#: Windows' "A required privilege is not held by the client": creating a symbolic link
+#: without Developer Mode or administrator rights.
+_ERROR_PRIVILEGE_NOT_HELD = 1314
+
+
+class LinkRefusedError(OSError):
+    """Windows refused the download a symbolic link it needs inside the model folder.
+
+    ``huggingface_hub`` stores each file once and links to it, and copies instead where
+    links are not allowed. It decides by trying one link per folder, but it records "links
+    work" *before* that try finishes, so a second download thread asking meanwhile is told
+    yes and fails with WinError 1314. The window is a few file operations wide, so it
+    opens on a computer whose security software slows them (seen with CylancePROTECT).
+    ``install()`` downloads one file at a time, which closes it; this error is what is left
+    if Windows refuses a link anyway, said in words a user can act on.
+    """
+
+
+def _link_refused_message(cache: Path, install_cmd: str | None) -> str:
+    again = f"run `{install_cmd}` again" if install_cmd else "start the install again"
+    return (
+        "Windows refused to create a link in the model folder "
+        f"({cache}), so the download stopped [WinError 1314]. Click Install again, or "
+        f"{again}: it continues where it stopped. If it stops the same way, turn on "
+        "Developer Mode (Windows Settings, then System, then For developers), which "
+        "allows these links. Turning it on needs administrator rights: if you do not have "
+        "them, ask your IT department to turn on Developer Mode for this computer."
     )
 
 

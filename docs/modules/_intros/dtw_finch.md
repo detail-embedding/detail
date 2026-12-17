@@ -21,7 +21,7 @@ number anyone chose, and you label its nodes afterwards.
 **The comparison is the cost, and it grows with the square of the bout count.** A long study has
 many bouts, so a fit over one is slow. **Max bouts** bounds it by evenly sampling the bouts the
 comparison sees; every other bout is then matched to the nearest cluster, so a cap changes what
-the vocabulary is learned from, not what gets labelled. The interpretation screen says when a fit
+the vocabulary is learned from, not what gets labeled. The interpretation screen says when a fit
 was capped. For a long study, [`codebook_viterbi`](codebook_viterbi.md) keeps the cost in
 proportion instead.
 

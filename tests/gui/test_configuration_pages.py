@@ -7,6 +7,7 @@ pytest.importorskip("PyQt6")
 from PyQt6.QtGui import QGuiApplication  # noqa: E402
 from PyQt6.QtWidgets import QLabel, QPushButton  # noqa: E402
 
+from detail.core.hostinfo import DriverState, NvidiaDriver  # noqa: E402
 from detail.gui import cuda_doctor, pages  # noqa: E402
 from detail.gui.cuda_doctor import ProbeResult  # noqa: E402
 from detail.gui.workers import BackgroundCall  # noqa: E402
@@ -26,11 +27,14 @@ def _probe(**kw):
         cuda_devices=[],
         torch_installed=True,
         torch_cuda_build=None,
-        driver_version=None,
-        driver_cuda=None,
+        driver=NvidiaDriver(DriverState.NONE),
     )
     base.update(kw)
     return ProbeResult(**base)
+
+
+def _read(version: str, cuda: str) -> NvidiaDriver:
+    return NvidiaDriver(DriverState.READ, version=version, cuda=cuda)
 
 
 def test_gpu_page_reports_cuda(qapp):
@@ -40,8 +44,7 @@ def test_gpu_page_reports_cuda(qapp):
             cuda=True,
             cuda_devices=["RTX 4070"],
             torch_cuda_build="12.8",
-            driver_version="570.0",
-            driver_cuda="12.8",
+            driver=_read("570.0", "12.8"),
         )
     )
     assert "CUDA working" in page._status.text()
@@ -61,7 +64,7 @@ def test_gpu_page_greys_doctor_without_nvidia(qapp):
 
 def test_gpu_page_copy_button_puts_fix_command_on_clipboard(qapp):
     page = pages.GpuCudaPage()
-    result = _probe(driver_version="560.0", driver_cuda="12.6", torch_cuda_build=None)
+    result = _probe(driver=_read("560.0", "12.6"), torch_cuda_build=None)
     page._render(result)
     command = cuda_doctor.diagnose(result).fix_command
     assert command and "cu126" in command
@@ -74,11 +77,30 @@ def _doctor_labels(page) -> list[str]:
     return [label.text() for label in page._doctor.findChildren(QLabel)]
 
 
+def test_gpu_page_with_an_unreadable_driver_offers_the_cuda_build(qapp):
+    """The page as rendered, not only the diagnosis: no "No NVIDIA GPU" anywhere on it, the
+    driver row carries NVML's error, and the fix command is there to copy."""
+    page = pages.GpuCudaPage()
+    driver = NvidiaDriver(DriverState.UNREADABLE, error="Driver Not Loaded")
+    page._render(_probe(driver=driver, torch_cuda_build=None))
+    texts = [page._status.text(), *_doctor_labels(page)]
+    assert page._status.text() == (
+        "⚠ NVIDIA driver found, but its version couldn't be read."
+    )
+    assert not any("no nvidia gpu" in text.lower() for text in texts)
+    assert any("Driver Not Loaded" in text for text in texts)
+    assert cuda_doctor.AUTO_REASON in texts
+    assert page._doctor.isEnabled()
+    copy = next(b for b in page.findChildren(QPushButton) if b.text() == "Copy")
+    copy.click()
+    assert QGuiApplication.clipboard().text().endswith("--torch-backend=auto")
+
+
 def test_gpu_page_shows_why_this_build_and_to_restart_after_the_fix(qapp):
     # The fix command reinstalls torch under an app that already imported it, so the
     # page has to say a restart is needed, and show how it chose the tag (#506).
     page = pages.GpuCudaPage()
-    result = _probe(driver_version="595.95", driver_cuda="13.2", torch_cuda_build=None)
+    result = _probe(driver=_read("595.95", "13.2"), torch_cuda_build=None)
     page._render(result)
     labels = _doctor_labels(page)
     assert cuda_doctor.diagnose(result).fix_reason in labels
@@ -92,8 +114,7 @@ def test_gpu_page_says_nothing_about_restarting_when_there_is_nothing_to_install
             cuda=True,
             cuda_devices=["RTX 4070"],
             torch_cuda_build="12.8",
-            driver_version="570.0",
-            driver_cuda="12.8",
+            driver=_read("570.0", "12.8"),
         )
     )
     assert cuda_doctor.RESTART_AFTER_FIX not in _doctor_labels(page)

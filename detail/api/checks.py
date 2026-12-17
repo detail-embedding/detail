@@ -10,7 +10,6 @@ callers) with no spawn. A probe that can't answer degrades to ``UNKNOWN``; nothi
 import dataclasses
 import json
 import subprocess
-import sys
 from dataclasses import dataclass
 
 from detail.checks import import_checks
@@ -23,6 +22,7 @@ from detail.checks.commands import (
     terminal_launch_argv,
     terminal_name,
 )
+from detail.core import child_python
 from detail.core import hostinfo
 from detail.core.dataclasses import CheckResult, CheckStatus
 from detail.core.registries import CHECKS
@@ -177,7 +177,8 @@ def _run_in_subprocess(check_ids: list[str]) -> dict[str, CheckResult]:
 
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", "detail.checks._probe"],
+            child_python.module_command("detail.checks._probe"),
+            env=child_python.module_env(),
             capture_output=True,
             text=True,
             # The probe's own JSON is ASCII (`json.dumps` escapes), but backend import

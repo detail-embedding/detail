@@ -257,8 +257,9 @@ def test_every_nav_section_is_one_the_design_defines():
 
     The rule: the table in ``docs/docs_design.md`` §4 lists every top-level section with
     what goes in it and the test a page must pass. A section is defined there before it
-    is in the nav, and a task a user does in the app is a step in a user guide chapter,
-    never a page of its own.
+    is in the nav. A task a user does in the app has one page, under How to, and a Guide
+    chapter links to it rather than repeating its steps (``tests/test_docs_how_to.py``
+    checks that page's shape).
     """
     nav_names = list(_nav_sections(_config()["nav"]))
     defined = _defined_sections(DOCS_DESIGN.read_text(encoding="utf-8-sig"))
@@ -268,7 +269,7 @@ def test_every_nav_section_is_one_the_design_defines():
     assert not problems, (
         "mkdocs.yml's top-level nav and the section table in docs/docs_design.md §4 "
         "disagree. Define a section in the table (what goes in it, the test for a "
-        "page) before adding it to the nav; a task belongs in a user guide chapter, "
+        "page) before adding it to the nav; a task belongs on a How to page, "
         "not in a new section:\n" + "\n".join(problems)
     )
 

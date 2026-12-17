@@ -32,15 +32,19 @@ from PyQt6.QtWidgets import (
 )
 
 from detail.api import run_spec
-from detail.core.dataclasses import Detection, Prompt, PromptTarget, TextCue
-from detail.core.utils import decode_mask
-from detail.core.visualize import assign_colors, draw_detections
+from detail.core.dataclasses import Prompt, PromptTarget, TextCue
+from detail.core.visualize import (
+    ENCODED_COLUMNS,
+    assign_colors,
+    draw_encoded_detections,
+)
 from detail.gui.confidence import ConfidenceRow, showing_caption
 from detail.gui.dialog import Dialog
 from detail.gui.full_frame import EnlargeableThumb
 from detail.gui.run_preview import _to_pixmap
 from detail.gui.spin import IntSpin
 from detail.gui.workers import GuiWorker
+from detail.models.session import ModelSession
 from detail.pipeline._detection_worker import _encode_mask
 
 
@@ -144,14 +148,14 @@ class _CompactFrame:
     The dialog has to hold every sampled frame to redraw it at a new threshold, and the
     run now keeps every proposal the model found. A full-resolution mask is ~2 MB, so
     holding them decoded across frames × prompts is gigabytes; encoded, a mask is
-    kilobytes and decodes in the draw that needs it. This is why the dialog consumes
-    results through ``on_result`` rather than taking the list.
+    kilobytes, and the grid draws from the runs without decoding it at all
+    (``draw_encoded_detections``). This is why the dialog consumes results through
+    ``on_result`` rather than taking the list.
     """
 
     def __init__(self, result):
         self.frame_idx = result.frame_idx
         self.frame_image = result.frame_image
-        self.size = (result.frame_image.shape[0], result.frame_image.shape[1])
         self.rows: dict[str, list[tuple]] = {
             label: [
                 (_encode_mask(d.mask), d.bbox, d.class_name, float(d.confidence))
@@ -160,18 +164,13 @@ class _CompactFrame:
             for label, det in result.results.items()
         }
 
-    def detections(self, label: str, min_conf: float) -> list[Detection]:
-        return [
-            Detection(
-                mask=decode_mask(rle, self.size),
-                bbox=bbox,
-                class_name=class_name,
-                confidence=confidence,
-                object_id=None,
-            )
-            for rle, bbox, class_name, confidence in self.rows.get(label, [])
-            if confidence >= min_conf
-        ]
+    def columns(self, label: str, min_conf: float) -> dict[str, list]:
+        """``label``'s detections at or above ``min_conf``, as the columns an encoded drawer
+        reads (``core.visualize.ENCODED_COLUMNS``), masks still encoded."""
+        kept = [row for row in self.rows.get(label, []) if row[3] >= min_conf]
+        return {
+            name: [row[i] for row in kept] for i, name in enumerate(ENCODED_COLUMNS)
+        }
 
     def count(self, label: str, min_conf: float) -> int:
         return sum(1 for row in self.rows.get(label, []) if row[3] >= min_conf)
@@ -224,18 +223,18 @@ class _PromptMatrix(QScrollArea):
                 cell = self._cells.get((i, label))
                 if cell is None:
                     continue
-                dets = frame.detections(label, value)
+                columns = frame.columns(label, value)
                 color = self._colors.get(label, (255, 255, 255))
-                overlay = draw_detections(frame.frame_image, dets, color)
+                overlay = draw_encoded_detections(frame.frame_image, columns, color)
                 # The *current* threshold, read when the cell is opened rather than captured
                 # here: `set_min_conf` runs again on every slider move, so a cell always
                 # carries a recipe for what it is showing.
-                render = lambda f=frame, lb=label, c=color: draw_detections(
-                    f.frame_image, f.detections(lb, self._min_conf), c
+                render = lambda f=frame, lb=label, c=color: draw_encoded_detections(
+                    f.frame_image, f.columns(lb, self._min_conf), c
                 )
                 cell.show_overlay(
                     overlay,
-                    len(dets),
+                    len(columns["mask_rle"]),
                     render=render,
                     title=f"frame {frame.frame_idx} · {self._prompt_text(label)}",
                 )
@@ -297,7 +296,7 @@ class _PreviewDialog(Dialog):
             QMessageBox.warning(self, self.windowTitle(), error)
             return
         self._run_btn.setEnabled(False)
-        self._status.setText("Running…")
+        self._status.setText(self._running_text())
         self._worker = _PreviewWorker(
             self._make_fn(self._current_recording()), receiver=self
         )
@@ -344,6 +343,10 @@ class _PreviewDialog(Dialog):
     def _run_label(self) -> str:
         return "Run"
 
+    def _running_text(self) -> str:
+        """The status line while the run is in flight."""
+        return "Running…"
+
     def _validate(self) -> str | None:
         return None
 
@@ -369,8 +372,29 @@ class PromptTestDialog(_PreviewDialog):
         self._seed_text = prompt_text
         self._closed_set = closed_set
         self._classes = list(classes or [])
+        #: The loaded model, kept from this window's first test until it closes: every
+        #: test after the first skips the load, which for SAM 3 is nearly all of a test's
+        #: time and memory. The model, variant and compute are fixed when the window
+        #: opens, so every test asks for the same one.
+        self._session = ModelSession()
         super().__init__(recordings, parent)
         self.setWindowTitle("Detection test" if closed_set else "Prompt test")
+
+    def done(self, result: int) -> None:
+        """Every way of closing ends here (Close, Esc, the window's button): let go of the
+        model.
+
+        Never waits: closed while a test runs, the session lets go when that test ends.
+        Either way the app's collector frees the model within its next tick
+        (``ui_thread_gc.collect_due``); nothing is collected from here.
+        """
+        self._session.close()
+        super().done(result)
+
+    def _running_text(self) -> str:
+        if self._session.loaded:
+            return "Running…"
+        return "Loading the model, then running…"
 
     def _build_form(self, form: QFormLayout) -> None:
         if self._closed_set:
@@ -452,6 +476,7 @@ class PromptTestDialog(_PreviewDialog):
         n = self._n.value()
         model_id, compute = self._model_id, self._compute
         model_variant = self._model_variant
+        session = self._session
         # Closed-set: no text prompts; preview the chosen trained classes instead.
         prompts = [] if self._closed_set else self._prompt_list()
         display_classes = self._checked_classes() if self._closed_set else None
@@ -478,6 +503,7 @@ class PromptTestDialog(_PreviewDialog):
                 n_sample_frames=n,
                 compute=compute,
                 on_result=lambda result: frames.append(_CompactFrame(result)),
+                session=session,
             )
             labels = list(frames[0].rows) if frames else []
             prompt_columns = [

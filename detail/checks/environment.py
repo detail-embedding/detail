@@ -30,7 +30,7 @@ class TorchInstalled(Check):
     label = "PyTorch"
     group = "Environment"
     isolation = "subprocess"
-    fix = HelpTopic("getting-started", "gpu-and-cuda")
+    fix = HelpTopic("user-guides/configure", "1-set-up-pytorch-for-your-gpu")
 
     def run(self, target=None) -> CheckResult:
         if _has("torch"):
@@ -48,7 +48,7 @@ class PsutilInstalled(Check):
     label = "psutil (RAM reporting)"
     group = "Environment"
     isolation = "subprocess"
-    fix = HelpTopic("getting-started", "install")
+    fix = HelpTopic("user-guides/launch-and-update", "update-detail")
 
     def run(self, target=None) -> CheckResult:
         if _has("psutil"):
@@ -66,7 +66,7 @@ class CudaAvailable(Check):
     label = "CUDA (GPU)"
     group = "Environment"
     isolation = "subprocess"
-    fix = HelpTopic("getting-started", "gpu-and-cuda")
+    fix = HelpTopic("user-guides/configure", "1-set-up-pytorch-for-your-gpu")
 
     def run(self, target=None) -> CheckResult:
         try:
@@ -90,7 +90,7 @@ class Sam3Backend(Check):
     label = "SAM 3 backend package"
     group = "Environment"
     isolation = "subprocess"
-    fix = HelpTopic("getting-started", "sam3-backend")
+    fix = HelpTopic("user-guides/configure", "5-install-the-sam-3-backend")
 
     def run(self, target=None) -> CheckResult:
         if _has("sam3"):
@@ -108,7 +108,7 @@ class TritonInstalled(Check):
     label = "Triton (Windows)"
     group = "Environment"
     isolation = "subprocess"
-    fix = HelpTopic("getting-started", "sam3-backend")
+    fix = HelpTopic("user-guides/configure", "5-install-the-sam-3-backend")
 
     def run(self, target=None) -> CheckResult:
         if os.name != "nt":
@@ -128,7 +128,7 @@ class Dinov3Backend(Check):
     label = "DINOv3 backend (transformers)"
     group = "Environment"
     isolation = "subprocess"
-    fix = HelpTopic("getting-started", "install")
+    fix = HelpTopic("user-guides/launch-and-update", "update-detail")
 
     def run(self, target=None) -> CheckResult:
         missing = [m for m in ("torch", "transformers") if not _has(m)]

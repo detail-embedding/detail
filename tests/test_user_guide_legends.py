@@ -7,9 +7,11 @@ marker early: the Scene geometry editor showed 27 markers over 24 descriptions, 
 from **Zoom in** on, and nothing about the page looked broken.
 
 ``scripts/gen_docs_screens.py`` records how many markers it drew on each image in
-``docs/assets/user-guides/callouts.json``. This checks every user-guide image listed there
-against the legend box that follows it on its page: one list item per marker, numbered
-1 to N in order.
+``docs/assets/user-guides/callouts.json``. This checks every image listed there against its
+legend, on the user guide or how-to page that shows it: one entry per marker, numbered 1 to N
+in order. A how-to page puts the legend in a table right under the image, one row per
+control (``| 3 | **Fit** | Shows the whole frame again. |``, ``docs/docs_design.md`` §5); a
+guide chapter not yet split into how-to pages still uses a ``??? info "What …"`` box.
 """
 
 import json
@@ -19,24 +21,41 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-GUIDES = ROOT / "docs" / "user-guides"
+# The pages that show numbered screens: the guide chapters and the how-to pages.
+PAGE_DIRS = (ROOT / "docs" / "user-guides", ROOT / "docs" / "how-to")
 CALLOUTS = ROOT / "docs" / "assets" / "user-guides" / "callouts.json"
 
 _IMAGE = re.compile(r"\]\((?:\.\./)+assets/user-guides/(?P<path>[^)]+\.png)\)")
 _LEGEND = re.compile(r'^\?\?\? info "What ')
 _ITEM = re.compile(r"^    (\d+)\. ")
+_ROW = re.compile(r"^\|\s*(\d+)\s*\|")
+
+
+def _table_numbers(lines: list[str], start: int) -> list[int]:
+    """The numbers in the first column of the table starting at ``start``."""
+    numbers = []
+    for line in lines[start:]:
+        if not line.startswith("|"):
+            break
+        match = _ROW.match(line)
+        if match:
+            numbers.append(int(match.group(1)))
+    return numbers
 
 
 def legend_numbers(lines: list[str], image_line: int) -> list[int] | None:
-    """The list numbers of the legend box after ``image_line``, or None if it has none.
+    """The numbers of the legend for the image on ``image_line``, or None if it has none.
 
-    The box is the first ``??? info "What …"`` before the next image or heading; its items
-    are the four-space-indented numbered lines inside it.
+    The legend is the first table, or the first ``??? info "What …"`` box, before the next
+    image or heading. A table's numbers are its first column; a box's are the
+    four-space-indented numbered lines inside it.
     """
     for i in range(image_line + 1, len(lines)):
         line = lines[i]
         if _IMAGE.search(line) or line.startswith("#"):
             return None
+        if line.startswith("|"):
+            return _table_numbers(lines, i)
         if _LEGEND.match(line):
             numbers = []
             for body in lines[i + 1 :]:
@@ -51,7 +70,8 @@ def legend_numbers(lines: list[str], image_line: int) -> list[int] | None:
 
 def _legends() -> dict[str, list[int] | None]:
     found = {}
-    for page in sorted(GUIDES.rglob("*.md")):
+    pages = sorted(page for folder in PAGE_DIRS for page in folder.rglob("*.md"))
+    for page in pages:
         lines = page.read_text(encoding="utf-8-sig").splitlines()
         for n, line in enumerate(lines):
             match = _IMAGE.search(line)
@@ -89,3 +109,20 @@ def test_the_check_catches_a_line_that_names_two_markers():
     ]
     assert legend_numbers(combined, 0) == [1, 2, 4]
     assert legend_numbers(combined, 0) != [1, 2, 3, 4]
+
+
+def test_the_check_reads_a_table_legend_and_catches_a_skipped_row():
+    table = [
+        "![The editor.](../assets/user-guides/x.png)",
+        "",
+        "| # | Control | What it does |",
+        "|---|---|---|",
+        "| 1 | **Zoom out** | Shows more. |",
+        "| 2 | **Zoom in** and **Fit** | Shows less. |",
+        "| 4 | **Close** | Closes it. |",
+        "",
+        "| 9 | a later table | not this image's |",
+    ]
+    assert legend_numbers(table, 0) == [1, 2, 4]
+    # An image with no table or box before the next heading has no legend.
+    assert legend_numbers(["![a](../assets/user-guides/x.png)", "## Next"], 0) is None

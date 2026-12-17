@@ -21,5 +21,5 @@ still join on it, `label_display` holds the name shown (`moving (other)`), and
 `label_is_remainder` is `True` on those rows.
 
 **Time in unnamed clusters** is measured on every clustering run: the time no label of yours
-covers yet, which is all of it before you name anything. A query run names every behavior, so it
+covers yet, which is all of it before you name anything. A behavior scan names every behavior, so it
 has none.

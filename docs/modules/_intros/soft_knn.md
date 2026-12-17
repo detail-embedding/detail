@@ -1,9 +1,9 @@
 Scores **every frame** of the trajectory by how its nearest neighbours vote, then turns the
 score's peaks into instances.
 
-Each frame is compared against a labelled set: the frames of your example clips, plus a
+Each frame is compared against a labeled set: the frames of your example clips, plus a
 **background** the run draws from the rest of the recordings. Its score is a weighted vote over
-its `k` closest labelled frames, close to your examples and far from the background scores
+its `k` closest labeled frames, close to your examples and far from the background scores
 high, close to both lands in between. Because every example clip is pooled into that one set,
 adding more clips costs almost nothing, where a matcher that aligns each clip in turn pays for
 every clip you add.

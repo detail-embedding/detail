@@ -17,6 +17,7 @@ picture with clip B's masks. Each ``PromptTestResult`` now carries its ``part_in
 filed by it (``test_a_sample_that_does_not_decode_leaves_every_other_result_under_its_own_clip``).
 """
 
+import re
 from pathlib import Path
 
 import cv2
@@ -765,11 +766,13 @@ def test_overlay_frame_draws_less_as_the_threshold_rises(
     assert not np.array_equal(strict, nothing)  # then the strong one did
 
 
-def test_a_filtered_row_never_pays_for_its_mask_decode(
+def test_a_filtered_row_never_reaches_the_drawer(
     tmp_path, varied_model, isolated_tools, monkeypatch
 ):
-    """Filtering after decoding would decode every proposal the run stored on every
+    """Filtering after reading the masks would read every proposal the run stored on every
     redraw — the cost the threshold is supposed to avoid."""
+    from detail.core import rle
+
     video = tmp_path / "clip.mp4"
     _write_video(video, n_frames=4)
     record = api_tools.run_tool(
@@ -777,18 +780,65 @@ def test_a_filtered_row_never_pays_for_its_mask_decode(
     )
     run_dir = tool_runs.tool_run_dir("quick_segment", record["id"])
     columns = quick_segment.load_detections(run_dir / "detections.zarr")
+    colors = quick_segment.class_colors(["mouse"])
 
-    decodes = []
-    real = quick_segment.decode_mask
-    monkeypatch.setattr(
-        quick_segment,
-        "decode_mask",
-        lambda rle, size: decodes.append(rle) or real(rle, size),
+    read = []
+    real = rle.runs_of_many
+    monkeypatch.setattr(rle, "runs_of_many", lambda t: read.extend(t) or real(t))
+    quick_segment.overlay_frame(video, 0, columns, colors, min_conf=0.5)
+    # Only the 0.9 row's mask was read; the 0.2 row was dropped on its confidence alone.
+    assert len(read) == 1
+    rows = quick_segment._frame_rows(columns, 0, 0.5)
+    assert [round(float(c), 2) for c in rows["confidence"]] == [0.9]
+
+
+def test_a_redraw_decodes_no_mask(tmp_path, varied_model, isolated_tools, monkeypatch):
+    """Both engine drawers draw from the masks' runs (#144). Decoding each kept proposal to a
+    full-frame array, then blending it alone, was ~2 ms a mask: a 50-frame, 3-prompt grid at a
+    threshold of 0 (30,000 proposals) took minutes to redraw. Put either path back and this
+    fails."""
+    from pycocotools import mask as mask_utils
+
+    from detail.core import visualize
+
+    video = tmp_path / "clip.mp4"
+    _write_video(video, n_frames=16)
+    consecutive = api_tools.run_tool(
+        "quick_segment", _varied_config(video, n_frames=4, classes=("mouse",))
     )
-    quick_segment._frame_detections(columns, 0, (H, W), 0.5)
-    assert (
-        len(decodes) == 1
-    )  # only the 0.9 row; the 0.2 row was skipped before decoding
+    sampled = api_tools.run_tool(
+        "quick_segment",
+        _varied_config(video, n_frames=3, mode="sample", classes=("mouse",)),
+    )
+    run_dir = tool_runs.tool_run_dir("quick_segment", consecutive["id"])
+    columns = quick_segment.load_detections(run_dir / "detections.zarr")
+    sampled_dir = tool_runs.tool_run_dir("quick_segment", sampled["id"])
+    frame_rgb, per_label, frame_idx = quick_segment.sampled_frame(
+        sampled_dir, [str(video)], 0
+    )
+
+    calls = []
+    monkeypatch.setattr(mask_utils, "decode", lambda *a: calls.append("decode"))
+    monkeypatch.setattr(
+        visualize, "_blend_mask_into", lambda *a: calls.append("blend one")
+    )
+    played = quick_segment.overlay_frame(
+        video, 0, columns, quick_segment.class_colors(["mouse"]), min_conf=0.0
+    )
+    drawn = quick_segment.draw_overlays(
+        frame_rgb,
+        per_label,
+        frame_idx,
+        quick_segment.sampled_prompt_colors(sampled_dir),
+        0.0,
+    )
+    assert calls == []
+    # Both drew something: an empty draw would pass the check above for nothing.
+    plain = quick_segment.overlay_frame(
+        video, 0, columns, quick_segment.class_colors(["mouse"]), min_conf=1.0
+    )
+    assert not np.array_equal(played, plain)
+    assert not np.array_equal(drawn["prompt_0"], frame_rgb)
 
 
 def test_sampled_frame_returns_columns_so_a_redraw_costs_no_decode(
@@ -984,10 +1034,47 @@ def test_exporting_a_run_whose_clip_moved_names_it_and_writes_nothing(
     run_dir = tool_runs.tool_run_dir("quick_segment", record["id"])
     video.rename(tmp_path / "moved.mp4")
     out = tmp_path / "exports"
-    with pytest.raises(UserInputError, match=f"no longer at {video}") as err:
+    with pytest.raises(
+        UserInputError, match=f"no longer at {re.escape(str(video))}"
+    ) as err:
         if mode == "consecutive":
             quick_segment.export_mp4(run_dir, record, out / "overlay.mp4")
         else:
             quick_segment.export_frames(run_dir, record, out)
     assert "video-excluded" not in str(err.value)
     assert not out.exists()
+
+
+# --- the model is freed when the run ends (models/session.py, #139) ------------------- #
+@pytest.mark.parametrize("mode", ["sample", "consecutive"])
+def test_a_run_frees_its_model_before_it_returns(tmp_path, isolated_tools, mode):
+    """The tool runs in the app's own process. A model it merely let go of can stay on the
+    GPU until a collection runs, and torch keeps what was freed until its cache is emptied.
+    ``tests/models/test_session.py`` has the class; the stub here references itself, so
+    only a collection frees it, and "freed" is read through a weak reference."""
+    import gc
+    import weakref
+
+    loaded = []
+
+    class _Cyclic(_StubDetector):
+        model_id = "stub_cyclic"
+
+        def load(self, device):
+            self.me = self
+            loaded.append(weakref.ref(self))
+
+    register_model("stub_cyclic")(_Cyclic)
+    video = tmp_path / "clip.mp4"
+    _write_video(video, n_frames=6)
+    cfg = _config(video, n_frames=4, mode=mode)
+    cfg["model_id"] = "stub_cyclic"
+    was_enabled = gc.isenabled()
+    gc.enable()  # as in a script; a GUI test earlier in this worker turned it off
+    try:
+        record = api_tools.run_tool("quick_segment", cfg)
+        assert record["status"] == "complete"
+        assert [ref() for ref in loaded] == [None]
+    finally:
+        if not was_enabled:
+            gc.disable()
