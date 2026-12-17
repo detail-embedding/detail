@@ -151,6 +151,9 @@ Run `git remote get-url origin`.
 
 - Use it for everything that can be seen while in progress, including every bug fix.
 - A feature branch merges into `main` through a pull request.
+- A maintainer may merge their own pull request once every required check passes; a second
+  maintainer's approval is welcome but not required. Every other pull request needs a
+  maintainer's approval before it merges.
 - Never name work from the private repository in a commit message, pull request or issue.
 
 ### Rules in the private repository
@@ -176,7 +179,7 @@ Only a maintainer does this. An agent does it only on an explicit instruction.
 3. Read the full diff against `upstream/main`. Anything pushed to the public repository is
    permanent.
 4. Push that one branch to the public repository and open a pull request there.
-5. A second maintainer approves the pull request.
+5. CI must be green on the pull request. The maintainer who opened it may then merge it.
 6. After it merges: fast-forward `main` in the private repository, delete the feature branch
    there, and rebuild `integration`.
 
