@@ -39,7 +39,7 @@ from detail.core.dataclasses import (
 from detail.core.errors import UserInputError
 from detail.core.progress import PROGRESS_INTERVAL_S, remaining_seconds
 from detail.core.protocols import ModelNotReadyError
-from detail.core.utils import check_cuda_indices, utc_timestamp
+from detail.core.utils import resolve_compute, utc_timestamp
 from detail.executor import rundir
 from detail.executor.runners import (
     ProcessingModule,
@@ -547,7 +547,6 @@ class DetectionModule(ProcessingModule):
         DetectionConfig.model_validate(config)
         model_id = config["model_id"]
         prompt = config["prompt"]
-        compute = config.get("compute")
         # Resolve the id without being told its source (pretrained / experiment-trained
         # / machine-imported); constructing also validates the id + record. Record
         # the discovered source so build_job + the worker re-resolve the same model.
@@ -560,14 +559,13 @@ class DetectionModule(ProcessingModule):
         # order — and `model_variant` is a run **identity** field, so two runs recorded as
         # `None` would compare as the same spec across a code change that reordered VARIANTS.
         config["model_variant"] = model.variant
-        if compute is not None and compute.backend not in model.supported_backends:
-            raise ValueError(
-                f"model {model_id!r} does not support the {compute.backend!r} backend; "
-                f"it requires one of {list(model.supported_backends)} "
-                "(a CUDA-only model like SAM3 needs an NVIDIA GPU)."
-            )
-        if compute is not None:
-            model.check_backend(compute.backend)  # this *install* on this backend (§5)
+        # Left out (`None`) means the fastest this model can run on here, written back (#156).
+        config["compute"] = resolve_compute(
+            config.get("compute"),
+            model.supported_backends,
+            what=f"model {model_id!r}",
+            check_backend=model.check_backend,
+        )
         batch_size = config.get("batch_size")
         if batch_size is None:  # unset -> the model-appropriate default
             config["batch_size"] = (
@@ -578,8 +576,6 @@ class DetectionModule(ProcessingModule):
                 f"model {model_id!r} does not support batched inference; "
                 "set batch size to 1"
             )
-        if compute is not None and compute.backend == "cuda" and compute.device_indices:
-            check_cuda_indices(compute.device_indices)
         supported = list(model.supported_cue_types)
         if not supported:  # closed-set: detects its trained classes, takes no prompt
             if prompt.targets:

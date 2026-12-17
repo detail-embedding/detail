@@ -245,6 +245,8 @@ GUARD_FILES = frozenset(
         "tests/test_user_file_shapes.py",
         # Every CLI path option is `cli_paths.UserPath`, so a quoted `~` is the home folder.
         "tests/test_cli_paths.py",
+        # Every CLI backend option leaves the choice to the stage, which resolves it once.
+        "tests/test_cli_compute.py",
         # The CLI root shows a UserInputError as one line and lets a bug's traceback
         # through; one row per #33 finding with a CLI step.
         "tests/test_cli_user_errors.py",

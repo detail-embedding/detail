@@ -312,7 +312,7 @@ def _load_for_held_out(root: Path, sources: dict, compute, report):
     from the first run's own copy of its set and settings, and loaded, so its examples can be
     scored held out. ``(model or None, device or None, load seconds)``; None for a method with
     no example set (a trained student), which has nothing to hold out."""
-    from detail.core.utils import default_compute, resolve_device
+    from detail.core.utils import resolve_compute, resolve_device
     from detail.models.resolve import keypoint_method_class
     from detail.pipeline.keypoint_detect import METHOD_SETTINGS, build_method
 
@@ -332,8 +332,13 @@ def _load_for_held_out(root: Path, sources: dict, compute, report):
         meta["example_set"],
         meta["skeleton"],
     )
-    device = resolve_device(
-        compute or default_compute(model.supported_backends), model.supported_backends
+    # A detect-run teacher's test gets no compute from the CLI or the app (#156).
+    compute = resolve_compute(
+        compute,
+        model.supported_backends,
+        what=f"method {meta['model_id']!r}",
+        check_backend=model.check_backend,
     )
+    device = resolve_device(compute, model.supported_backends)
     model.load(device)
     return model, device, time.monotonic() - start
