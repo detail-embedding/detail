@@ -5159,7 +5159,7 @@ def test_keypoints_detect_is_process_keypoint_detect_and_shapes_the_config(
     )
     assert config["min_pose_confidence"] is None  # validate resolves it per method
     assert config["batch_size"] == 16  # the model's default, read off the model
-    assert config["compute"].backend == "cpu"
+    assert config["compute"] is None  # left out: the stage picks the fastest (#156)
 
     result = CliRunner().invoke(
         main,

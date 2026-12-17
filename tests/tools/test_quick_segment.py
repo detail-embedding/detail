@@ -5,9 +5,11 @@
 only, while ``--backend`` defaulted to ``cpu`` like the stage commands. So the command as
 documented failed on every machine it could run on, and the docs told users to pass
 ``--backend cuda`` by hand. An omitted ``--backend`` now resolves with
-``best_supported_backend`` over the chosen model's own backends, as the GUI's compute row
+``core.utils.resolve_compute`` over the chosen model's own backends, as the GUI's compute row
 does, and the manifest records the backend chosen
-(``test_cli_quick_segment_with_no_backend_runs_on_one_the_model_supports``).
+(``test_cli_quick_segment_with_no_backend_runs_on_one_the_model_supports``). The fix here
+was one command's; the other seven kept ``cpu`` until #156 made it one rule for every command,
+guarded by ``tests/test_cli_compute.py``.
 
 **Another: two lists paired by position when one producer can skip (#26).** The sampler returns
 every position it asked for; the prompt-test engine returns a result only for a frame that

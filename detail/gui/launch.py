@@ -34,6 +34,7 @@ from detail.gui import modules as _gui_modules  # noqa: F401 — registers UIs
 from detail.gui.dialog import Dialog
 from detail.gui.forms import AdvancedSection
 from detail.gui.modules import registry
+from detail.gui.recording_items import add_unreadable_rows
 from detail.gui.start_from import (
     StartFromRow,
     analysis_runs_for,
@@ -561,7 +562,8 @@ class LaunchRunDialog(Dialog):
         # read of one `recording.yaml` (`read_cache.pinned`). Eligibility read one moment at a
         # time also made the list self-inconsistent — half of it could predate a run finishing.
         with read_cache.pinned():
-            self._all_recordings = self._experiment.recordings
+            listing = self._experiment.recording_listing()
+            self._all_recordings = list(listing.items)
             self._recording_ids = [s.id for s in self._all_recordings]
             self._recording_names = {s.id: s.name for s in self._all_recordings}
             for recording in self._all_recordings:
@@ -581,6 +583,11 @@ class LaunchRunDialog(Dialog):
                 if not eligible:
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
                 self._recordings.addItem(item)
+            # After the readable rows, so a row's position still indexes `_recording_ids`;
+            # never eligible, so `_mark_uncovered` leaves them greyed (#152).
+            for item in add_unreadable_rows(self._recordings, listing.unreadable):
+                item.setData(_ELIGIBLE_ROLE, False)
+            self._recording_ids += [e.id for e in listing.unreadable]
         self._recordings.blockSignals(False)
         fit_list_height(self._recordings)
         self._rebuild_config()
@@ -829,7 +836,8 @@ class LaunchAnalysisDialog(Dialog):
         with (
             read_cache.pinned()
         ):  # one read per recording, not one per `requires` entry
-            self._all_recordings = self._experiment.recordings
+            listing = self._experiment.recording_listing()
+            self._all_recordings = list(listing.items)
             self._recording_ids = [s.id for s in self._all_recordings]
             self._recording_names = {s.id: s.name for s in self._all_recordings}
             for recording in self._all_recordings:
@@ -846,6 +854,9 @@ class LaunchAnalysisDialog(Dialog):
                 if not eligible:
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
                 self._recordings.addItem(item)
+            # After the readable rows, so a row's position still indexes `_recording_ids`.
+            add_unreadable_rows(self._recordings, listing.unreadable)
+            self._recording_ids += [e.id for e in listing.unreadable]
         self._recordings.blockSignals(False)
         # Measured on the reported dialog: a `QListWidget` reports a constant 192px hint
         # whatever its row count — the same number as the table class — so one recording held

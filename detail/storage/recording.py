@@ -23,12 +23,18 @@ import yaml
 from detail.core import atomic
 from detail.core.errors import UserInputError
 from detail.storage import experiment
+from detail.storage import owner_file
 from detail.storage import read_cache
 from detail.storage import video
 from detail.storage.user_yaml import read_user_yaml
 
 SCHEMA_VERSION = 1
 RECORDING_FILENAME = "recording.yaml"
+#: The importing process's owner file (``storage/owner_file.py``), beside ``recording.yaml``
+#: while its ``import_status`` says the import is going (:data:`ACTIVE_IMPORT_STATUSES`).
+IMPORT_OWNER_FILENAME = "import.pid"
+#: The ``import_status`` values that say an import is still to come or under way.
+ACTIVE_IMPORT_STATUSES = ("queued", "importing")
 
 # recording.yaml is read a lot on the UI thread — every Recording property re-reads it,
 # so a batch over N recordings parses it hundreds of times. Memoize the parsed dict
@@ -213,14 +219,38 @@ def set_name(recording_dir: Path | str, name: str) -> None:
     write_recording(recording_dir, recording)
 
 
-def set_import_status(recording_dir: Path | str, status: str) -> None:
-    """Set the recording's ``import_status`` (``ready`` | ``importing`` | ``failed``).
+def import_owner_path(recording_dir: Path | str) -> Path:
+    """The recording's import owner file: present while its import is queued or under way."""
+    return Path(recording_dir) / IMPORT_OWNER_FILENAME
+
+
+def set_import_status(
+    recording_dir: Path | str, status: str, *, reason: str | None = None
+) -> None:
+    """Set the recording's ``import_status`` (``ready`` | ``queued`` | ``importing`` |
+    ``failed`` | ``cancelled``), and ``import_error`` to ``reason`` (removed when ``None``).
 
     Persisted so a crashed/interrupted import is visible + deletable, not stuck.
-    Absent on older recordings → ``ready`` (read via ``.get``)."""
+    Absent on older recordings → ``ready`` (read via ``.get``).
+
+    **Setting an active status makes this process the import's owner** (#54): it writes the
+    owner file before the status says the import is going, and removes it once a status says
+    the import ended. Every status change goes through here, so the owner file can never
+    outlive the import or be missing while it runs; ``Experiment.reconcile_imports`` reads it
+    to tell an import killed outright from one still going in another window or terminal.
+    """
+    owner = import_owner_path(recording_dir)
+    if status in ACTIVE_IMPORT_STATUSES:
+        owner_file.claim(owner)
     recording = read_recording(recording_dir)
     recording["import_status"] = status
+    if reason is None:
+        recording.pop("import_error", None)
+    else:
+        recording["import_error"] = reason
     write_recording(recording_dir, recording)
+    if status not in ACTIVE_IMPORT_STATUSES:
+        owner_file.release(owner)
 
 
 def remove_run_entry(recording_dir: Path | str, runs_key: str, run_id: str) -> bool:

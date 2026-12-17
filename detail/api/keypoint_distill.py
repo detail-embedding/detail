@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING
 from detail.configs.keypoint_dataset import KeypointDatasetConfig
 from detail.core.keypoints import KeypointDatasetJob
 from detail.core.registries import KEYPOINT_MODELS, TRAINERS
-from detail.core.utils import check_cuda_indices, default_compute, utc_timestamp
+from detail.core.utils import default_compute, resolve_compute, utc_timestamp
 from detail.models.session import release_dropped_model
 from detail.storage import datasets as datasets_store
 from detail.storage import distill_runs as distill_store
@@ -286,7 +286,6 @@ def _resolve_patch_teacher(
             "(tracking: recording names, or {recording: tracking run})"
         )
     tracking_runs = resolve_tracking_runs(experiment, tracking)
-    compute = label_compute or default_compute(cls.supported_backends)
     method = {
         "model_id": model_id,
         "model_variant": model_variant,
@@ -294,7 +293,7 @@ def _resolve_patch_teacher(
         **{name: (settings or {}).get(name) for name in METHOD_SETTINGS},
     }
     try:
-        resolve_method(experiment.dir, method, compute)
+        compute = resolve_method(experiment.dir, method, label_compute)
     except ModelNotReadyError as exc:
         # The model's own message already says where to install it.
         raise ValueError(f"{model_id!r} is not ready to run: {exc}") from exc
@@ -746,14 +745,9 @@ def distill_keypoints(
     trainer = trainer_cls()
     if not trainer.is_ready():
         raise ValueError(f"trainer {trainer_id!r} is not ready (install its backend)")
-    train_compute = train_compute or default_compute(trainer.supported_backends)
-    if train_compute.backend not in trainer.supported_backends:
-        raise ValueError(
-            f"trainer {trainer_id!r} does not support backend {train_compute.backend!r}; "
-            f"supports {trainer.supported_backends}"
-        )
-    if train_compute.backend == "cuda" and train_compute.device_indices:
-        check_cuda_indices(train_compute.device_indices)
+    train_compute = resolve_compute(
+        train_compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
+    )
     hyperparams = trainer.validate_hyperparams(hyperparams or {})
     run_id = distill_store.next_distill_id(experiment.dir)
     config = {
