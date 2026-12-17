@@ -2532,9 +2532,9 @@ class Experiment:
         This records a decision; it does not reach into a worker. An import runs on a thread
         owned by whichever app has this experiment open (`gui/import_queue.py`), so there is no
         cross-process handle to pull — and on the path that matters, quitting, the worker dies
-        with the process regardless. What the caller gets is the difference between a record
-        that says ``cancelled`` and one left at ``queued`` for the next open to call ``failed``:
-        the same outcome, one of them blaming the user for it.
+        with the process regardless. What the caller gets is a record that says ``cancelled``
+        now, instead of one left at ``queued`` until the next open settles it from its owner file
+        (:meth:`reconcile_imports`).
 
         Raises:
             FileNotFoundError: If the recording doesn't exist.
