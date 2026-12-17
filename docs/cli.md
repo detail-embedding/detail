@@ -1275,7 +1275,8 @@ full list, with what each one reports and what it needs, is the
 - `list`: every measure, with its name, what it answers, the unit its value carries, and the rule
   it uses at a window edge. `--measure` below takes the id in the first column, not the name.
 - `export --experiment <dir> --run <an_NN> --out <dir> [--measure <name> …]
-  [--windows whole|absolute|normalized|sliding] [--every <seconds>] [--parts N]
+  [--windows whole|absolute|normalized|sliding] [--anchor recording_start|subject_start]
+  [--every <seconds>] [--parts N]
   [--length <seconds>] [--step <seconds>]`: measure the run and write three files into a new
   folder inside `<dir>` (printed; a second export never replaces the first), `measures.csv` (one row per recording, subject, label, window and measure, with the
   observed time each rate was taken against; a label with labels nested inside it counts only
@@ -1289,7 +1290,7 @@ full list, with what each one reports and what it needs, is the
   window model: `whole` measures the
   full recording, `absolute` tiles it into fixed windows of `--every` seconds, `normalized` splits
   it into `--parts` equal fractions (for recordings of differing length), and `sliding` walks a
-  `--length` window forward by `--step` for a time-resolved curve.
+  `--length` window forward by `--step` for a time-resolved curve. `--anchor` says where windows are counted from: `recording_start` (the default) is the recording's first video frame, so `abs_00` covers the same minutes of every recording; `subject_start` is each subject's first analysed frame, for sessions whose video started before the animal was in place.
 
 The instance table is not copied here: the run already writes `instances.csv` in
 `analysis/<an_NN>/`.
@@ -1299,7 +1300,7 @@ Group statistics across recording metadata: take a behavior result or a location
 the recordings by a column of `metadata.csv`, and report how the groups differ.
 
 - `run --experiment <dir> --source-run <an_NN> [--snapshot <snap_NN>] [--source labels|nodes|locations] --group-by <column> --aggregate-to <column|none>
-  [--level <value> --level <value>] [--measure <name> …] [--recording <id> …] [--windows whole|absolute|normalized|sliding]
+  [--level <value> --level <value>] [--measure <name> …] [--recording <id> …] [--windows whole|absolute|normalized|sliding] [--anchor recording_start|subject_start]
   [--every <seconds>] [--parts N] [--length <seconds>] [--step <seconds>] [--draws N] [--seed N]
   [--presence-s <seconds>] [--pseudo-count-s <seconds>] [--min-units-fraction <share>] [--no-suppress-nesting]
   [--statistic moderated_t|effect] [--location-sample-fps <n> | --location-every-row]
@@ -1407,7 +1408,7 @@ the recordings by a column of `metadata.csv`, and report how the groups differ.
   window model: `whole` measures the
   full recording, `absolute` tiles it into fixed windows of `--every` seconds, `normalized`
   splits it into `--parts` equal fractions (for recordings of differing length), and `sliding`
-  walks a `--length` window forward by `--step` for a time-resolved comparison. `--draws` sets how
+  walks a `--length` window forward by `--step` for a time-resolved comparison. `--anchor` says where windows are counted from: `recording_start` (the default) is the recording's first video frame, so `abs_00` covers the same minutes of every recording; `subject_start` is each subject's first analysed frame, for sessions whose video started before the animal was in place. `--draws` sets how
   many permutations the difference ranking's floor is drawn from.
 - `export <cmp_NN> --experiment <dir> --out <dir> [--format pdf|svg|png …] [--theme light|dark]`: write the publication
   tree, `stats.csv` (long form, one row per observation), `tables/` (per measure: groups as rows

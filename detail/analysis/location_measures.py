@@ -448,8 +448,9 @@ def location_rows(
 ) -> list[dict]:
     """Measure rows for every recording, track and window of a location-export run.
 
-    ``windows_for(start_t_ns, end_t_ns, frame_ns=...)`` is ``WindowSpec.windows_for``: each
-    track's windows are cut from its own first to last sample. ``measures`` narrows what is
+    ``windows_for(start_t_ns, end_t_ns, frame_ns=...)`` is ``WindowSpec.windows_for``, given
+    each track's own first to last sample; its ``anchor`` decides whether the windows start at
+    that first sample or at the recording's start. ``measures`` narrows what is
     emitted; ``None`` is every measure. A window with nothing to measure a value from emits a
     blank, which an observation drops rather than reading as zero.
 

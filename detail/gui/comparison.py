@@ -426,6 +426,15 @@ class ComparisonLaunchDialog(Dialog):
             self._windows,
             advanced="Windows",
         )
+        self._anchor = choice_combo(WindowSpec, "anchor")
+        form.addRow(
+            label_with(
+                f"{field_meta(WindowSpec, 'anchor')['label']}:",
+                help_button("comparison-windows"),
+            ),
+            self._anchor,
+            advanced="Windows",
+        )
         self._window_fields = {
             name: field_widget(WindowSpec, name)
             for name in ("every_s", "parts", "length_s", "step_s")
@@ -732,6 +741,7 @@ class ComparisonLaunchDialog(Dialog):
         windows = seed.get("windows") or {}
         if windows.get("kind"):
             self._windows.setCurrentText(windows["kind"])
+        self._set_anchor(windows)
         for name, widget in self._window_fields.items():
             if windows.get(name) is not None:
                 widget.setValue(windows[name])
@@ -912,6 +922,14 @@ class ComparisonLaunchDialog(Dialog):
         fit_list_height(self._aggregate_to)
 
     # -- state ---------------------------------------------------------------- #
+    def _set_anchor(self, windows: dict) -> None:
+        """Restore where a stored comparison's windows started; one saved before the choice
+        existed started at each subject's first frame, and is restored as that (#151).
+        """
+        at = self._anchor.findData(WindowSpec.stored_anchor(windows))
+        if at >= 0:
+            self._anchor.setCurrentIndex(at)
+
     def _sync_window_fields(self, kind: str) -> None:
         shown = {
             "absolute": ("every_s",),
@@ -1238,6 +1256,7 @@ class ComparisonLaunchDialog(Dialog):
         kind = windows.get("kind")
         if kind and self._windows.findText(kind) >= 0:
             self._windows.setCurrentText(kind)
+        self._set_anchor(windows)
         for name, widget in self._window_fields.items():
             if windows.get(name) is not None:
                 widget.setValue(windows[name])
@@ -1293,6 +1312,7 @@ class ComparisonLaunchDialog(Dialog):
             ),
             "windows": {
                 "kind": self._windows.currentText(),
+                "anchor": self._anchor.currentData(),
                 **{
                     name: widget.value() for name, widget in self._window_fields.items()
                 },
