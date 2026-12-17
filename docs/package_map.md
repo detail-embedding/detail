@@ -47,6 +47,8 @@ detail/
 │   ├── atomic.py         # replace / retry_on_lock / file_lock — the seam every
 │   │                     # concurrently-read experiment file is written through
 │   ├── utils.py          # resolve_device, resolve_track_id, t_ns conv, polygon_at_frame
+│   ├── subject.py        # one subject per frame: a track's detections on a frame (anchor
+│   │                     # secondaries) grouped, box union, mask OR — every reader's one merge
 │   ├── rle.py            # §26: RunMask, a COCO RLE mask read as runs; the assignment's few-pixel
 │   │                     # membership test with no decode (utils.decode_mask is the dense read)
 │   ├── ids.py

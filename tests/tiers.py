@@ -205,6 +205,8 @@ GUARD_FILES = frozenset(
         "tests/gui/test_clip_strips_scan.py",
         # One rule for a read-bound pool's thread count; `os.cpu_count()` nowhere else.
         "tests/core/test_cpu.py",
+        # A track's detections on a frame are one subject, merged only in core/subject.py.
+        "tests/core/test_subject.py",
         # The montage's CLI opens on the API's defaults (the window reads them directly).
         "tests/api/test_montage_surface_parity.py",
         # A numpy channel swap is a strided copy ~45x slower than visualize's cv2 helpers.
