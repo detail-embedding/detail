@@ -1,11 +1,21 @@
 """Cadence net (the prevention): every registered tracker must stream *intermediate*
-progress on a single-part run — a live bar, not one event at the end.
+progress on a single-part run — a live bar, not one event at the end — and end it at
+its total.
 
 Data-driven over ``TRACKERS`` so a new tracker is covered automatically; this is
 the guard for the recurring "no live bar on a single part" bug. Patching the one
 shared ``core.progress.PROGRESS_INTERVAL_S`` to 0.0 makes every tracker forward
 its in-loop emits deterministically — so a tracker that only emits at part
 boundaries (no in-loop emit) fails here.
+
+**A done-counter that advances only where the work succeeded, against a total that
+counts every input** (#158). ``frames_total`` is every frame with a detection; both
+trackers counted ``frames_done`` only on a frame where a subject was chosen, after
+``if anchor is None: continue``. A frame whose only detection was below
+``conf_threshold``, or outside the arena, was looked at and never counted, so a finished
+run's bar ended short of 100% — and the fixture here, one confident detection on every
+frame, never had such a frame. It has one now (``LOW_CONF_FRAME``). The rule: a frame
+counts when it is looked at, whatever the tracker decides about it.
 """
 
 import json
@@ -22,6 +32,9 @@ from detail.storage.zarr_io import DetectionPartWriter
 
 MH, MW = 20, 20
 N_FRAMES = 8
+# A frame whose only detection is below every tracker's default conf_threshold: looked at,
+# with no subject chosen.
+LOW_CONF_FRAME = 4
 
 
 def _rect_rle(bbox):
@@ -32,8 +45,9 @@ def _rect_rle(bbox):
 
 
 def _single_part_run(tmp_path):
-    """One part, one contiguous high-conf 'mouse' per frame over N_FRAMES — valid
-    input for every tracker (anchor needs a contiguous mask; iou links by bbox)."""
+    """One part, one contiguous 'mouse' per frame over N_FRAMES — valid input for every
+    tracker (anchor needs a contiguous mask; iou links by bbox) — confident on every
+    frame but ``LOW_CONF_FRAME``."""
     det = tmp_path / "det"
     det.mkdir()
     (det / "job.json").write_text(
@@ -42,7 +56,8 @@ def _single_part_run(tmp_path):
     bbox = (0.3, 0.3, 0.6, 0.6)
     with DetectionPartWriter(det / "part_001.zarr") as w:
         for f in range(N_FRAMES):
-            w.add_row(f, f * 1000, 0, "mouse", 0.9, bbox, _rect_rle(bbox))
+            conf = 0.01 if f == LOW_CONF_FRAME else 0.9
+            w.add_row(f, f * 1000, 0, "mouse", conf, bbox, _rect_rle(bbox))
     return det
 
 
@@ -77,7 +92,11 @@ def test_tracker_streams_intermediate_progress(tmp_path, monkeypatch, tracker_id
         f"{tracker_id} did not stream intermediate progress on a single part "
         f"(frames_done seen: {[e.frames_done for e in frame_events]}, total={total})"
     )
-    assert frame_events[-1].frames_done == total
+    assert total == N_FRAMES  # every frame with a detection, confident or not
+    assert frame_events[-1].frames_done == total, (
+        f"{tracker_id} finished at {frame_events[-1].frames_done} of {total} frames: a "
+        "frame with no subject chosen was looked at and not counted (#158)"
+    )
     # #18: the runner populates eta_s (not None) on a mid-run event.
     mid = [e for e in frame_events if 0 < e.frames_done < total]
     assert any(e.eta_s is not None for e in mid), f"{tracker_id} left eta_s unpopulated"

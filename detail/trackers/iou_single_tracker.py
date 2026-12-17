@@ -220,6 +220,11 @@ class IoUSingleTracker(Tracker):
                 # subject (max_missed counts real elapsed processed frames).
                 for frame in _common.frame_walk(groups, every_n_frames):
                     rows = groups.get(frame, [])
+                    # A frame with a detection counts once it is looked at, whether or not
+                    # a subject is chosen on it: frames_total counts exactly those (#158).
+                    # A walked frame with none is not in the total, so it is not counted.
+                    if frame in groups:
+                        frames_done += 1
                     if arena_polygon is not None and rows:
                         rows = _common.filter_by_arena(
                             rows, bbox, arena_polygon, frame + frame_offset
@@ -278,7 +283,6 @@ class IoUSingleTracker(Tracker):
                         last_frame = global_frame
                         n_present_frames += 1
                         conf_sum += float(conf[subject])
-                        frames_done += 1
                         max_local = max(max_local, frame)
                     emit(_event(part_index))
             n_assigned += int((object_ids >= 0).sum())
@@ -328,7 +332,6 @@ class IoUSingleTracker(Tracker):
             n_tracks=1 if first_frame is not None else 0,
             n_assigned=n_assigned,
             n_unassigned=n_unassigned,
-            status="partial" if interrupted else "complete",
         )
 
     def _write_tracks_zarr(
@@ -366,8 +369,10 @@ class IoUSingleTracker(Tracker):
             )
 
     def _write_track_yaml(
-        self, path, job, params, *, n_tracks, n_assigned, n_unassigned, status
+        self, path, job, params, *, n_tracks, n_assigned, n_unassigned
     ) -> None:
+        # No `status`: the run record is the only status. A tracker sees only that it was
+        # stopped, not whether the worker will call that cancelled or complete (#158).
         data = {
             "schema_version": SCHEMA_VERSION,
             "id": job.track_id,
@@ -377,7 +382,6 @@ class IoUSingleTracker(Tracker):
             "hyperparams": params,
             "arena_ids": list(job.arena_ids),
             "subject_labels": None,
-            "status": status,
             "n_tracks": n_tracks,
             "n_detections_assigned": n_assigned,
             "n_detections_unassigned": n_unassigned,

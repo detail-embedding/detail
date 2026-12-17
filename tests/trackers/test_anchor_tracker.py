@@ -366,7 +366,7 @@ def test_track_yaml_counts_rows_and_frames(tmp_path):
     assert data["id"] == "track_01"
     assert data["tracker_id"] == "anchor_tracker"
     assert data["subject_labels"] is None
-    assert data["status"] == "complete"
+    assert "status" not in data  # the run record is the only status (#158)
     assert data["n_tracks"] == 1
     # 3 frames x (anchor + 1 secondary) = 6 assigned rows; none unassigned
     assert data["n_detections_assigned"] == 6

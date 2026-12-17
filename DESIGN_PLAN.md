@@ -1768,7 +1768,7 @@ Storage and compute pairings:
 
 `stream_progress()` returns an `Iterator[ProgressEvent]` in all cases. Scripts iterate it directly. The GUI consumes a run handle's `progress()` on a `QThread` (`gui/workers.py`: `RunProgressWorker` for a processing run, `FitProgressWorker` for analysis, training and distill runs) and forwards each event as a Qt signal — the executor itself has no Qt dependency.
 
-Every `ProgressEvent` carries an optional `message: str | None = None` — ephemeral phase text (e.g. `"loading model"`, `"loading detections"`) shown above the CLI bar; `None` on ordinary frame ticks. Runners emit progress per frame (throttled to ~0.5s, since each emit writes `job.json`), not only at part boundaries, so a single-part run still shows a live bar. **This cadence is enforced, not just intended.** Synchronous in-loop runners (the trackers, dataset export, labeling, and the §16 analysis modules) wrap `progress_cb` in the shared `core/progress.py::ThrottledProgress` — one initial (forced) event, throttled in-loop emits at `PROGRESS_INTERVAL_S`, a forced final event — so emitting only at a part/unit boundary (the recurring "no live bar on a single part" bug) is impossible by construction. The multiprocess coordinators (detection, embedding) instead emit by **polling** their worker progress files at the same `PROGRESS_INTERVAL_S` (a `worker.join(timeout)` loop is already incremental). The one exception is **training**, which reports per epoch — its natural unit. A `TRACKERS`-parametrized cadence test (`tests/trackers/test_tracker_progress.py`) plus per-stage cadence tests assert an intermediate `frames_done < frames_total` event on a single-part fixture, so a runner that regresses to coarse-boundary emission fails the suite. Every stage — embedding included — reports a real `frames_done` / `frames_total`, so the CLI keys the bar on frames for a true %/ETA. For embedding `frames_total` is the run-wide count of **unique frames** the selected tracks occupy (detections that share a frame, e.g. `anchor_tracker` secondaries, are OR-merged into one image, so one frame = one model input); it is pre-counted from the assignment + detection zarrs before the model loads so the denominator is stable from the first event. `EmbeddingProgressEvent` additionally carries `units_done` / `units_total` — the run-level (track, part) unit count — which the CLI shows (with the current `track_id`) in the bar postfix.
+Every `ProgressEvent` carries an optional `message: str | None = None` — ephemeral phase text (e.g. `"loading model"`, `"loading detections"`) shown above the CLI bar; `None` on ordinary frame ticks. Runners emit progress per frame (throttled to ~0.5s, since each emit writes `job.json`), not only at part boundaries, so a single-part run still shows a live bar. **This cadence is enforced, not just intended.** Synchronous in-loop runners (the trackers, dataset export, labeling, and the §16 analysis modules) wrap `progress_cb` in the shared `core/progress.py::ThrottledProgress` — one initial (forced) event, throttled in-loop emits at `PROGRESS_INTERVAL_S`, a forced final event — so emitting only at a part/unit boundary (the recurring "no live bar on a single part" bug) is impossible by construction. The multiprocess coordinators (detection, embedding) instead emit by **polling** their worker progress files at the same `PROGRESS_INTERVAL_S` (a `worker.join(timeout)` loop is already incremental). The one exception is **training**, which reports per epoch — its natural unit. A `TRACKERS`-parametrized cadence test (`tests/trackers/test_tracker_progress.py`) plus per-stage cadence tests assert an intermediate `frames_done < frames_total` event on a single-part fixture, so a runner that regresses to coarse-boundary emission fails the suite. A frame counts toward `frames_done` once it is looked at, whatever the runner decides about it, so a finished run ends at `frames_total`; the tracker test includes a frame with no subject chosen (#158). Every stage — embedding included — reports a real `frames_done` / `frames_total`, so the CLI keys the bar on frames for a true %/ETA. For embedding `frames_total` is the run-wide count of **unique frames** the selected tracks occupy (detections that share a frame, e.g. `anchor_tracker` secondaries, are OR-merged into one image, so one frame = one model input); it is pre-counted from the assignment + detection zarrs before the model loads so the denominator is stable from the first event. `EmbeddingProgressEvent` additionally carries `units_done` / `units_total` — the run-level (track, part) unit count — which the CLI shows (with the current `track_id`) in the bar postfix.
 
 **Report measured work, not counted steps, and report it from wherever the work actually is.** Two rules, both learned from §20's search on a real recording, where the bar barely moved and the ETA was far off. First, **a fraction built by counting structural steps claims they cost the same, and they do not**: a one-row continuous span beside a long one was reported as half the search, and two exemplars of very different length were reported 50/50. Weigh each step by the work it will do (for a path matcher, `span_rows x usable exemplar rows`), and let a step that does no work count for nothing. Second, **the finest thing to report against is often inside the algorithm rather than at its structural boundaries**: with one exemplar over one continuous stretch every layer above the matcher has exactly one call to make, so the search reported only its terminal `1.0`. `retrieval.subsequence_dtw` therefore reports from its own DP row loop, whose per-iteration cost is uniform, which makes a linear read of it honest rather than nominal. The query runner (`pipeline/query.py`) dropped the nominal `LOAD_SHARE = 0.2` that used to stand in for the missing movement: the trajectory load is a negligible share of a unit, so it claims no share of the fraction and reports through its phase message instead. The last other copy, `_LOAD_SHARE` in `analysis/clip_query.query_tracks`, left with `query_eval`, a module since removed.
 
@@ -3746,7 +3746,7 @@ recordings/recording_001/
 │       └── part_002.zarr
 └── tracking/
     └── track_01/
-        ├── track.yaml           ← params, status, subject_labels
+        ├── track.yaml           ← params, subject_labels
         ├── part_handoff.json    ← active track state serialized after each part
         ├── tracks.zarr/         ← one row per track, summary metadata
         └── assignments/
@@ -3758,7 +3758,7 @@ The three data artifacts and their purpose:
 
 | Artifact | Indexed by | Purpose |
 |----------|-----------|---------|
-| `track.yaml` | — | Params, status, subject labels |
+| `track.yaml` | — | Params, subject labels. No status: the run record (`job.json`, `recording.yaml`) holds it |
 | `tracks.zarr` | track ID — T rows | What tracks exist: time span, frame count, mean confidence. Used by preview UI and downstream config |
 | `assignments/part_00N.zarr` | detection row — N rows | For detection row `i`, what track does it belong to. Fast O(1) lookup for embedding |
 
@@ -3808,8 +3808,10 @@ arena_ids: []
 subject_labels: null    # null until identity is assigned (every tracker writes null today)
                         # when populated: {0: "M001", 1: "M002"}
 
-status: "complete"      # written once, when the tracker returns: "complete", or "partial" when
-                        # it was stopped; a run that raises writes no track.yaml
+                        # No `status`: the run record (`job.json`, `recording.yaml`) is the only
+                        # one. A tracker sees only that it was stopped, not whether the worker
+                        # records that `cancelled` or `complete` (#158). A run that raises
+                        # writes no track.yaml.
 n_tracks: 1             # 0 or 1: both registered trackers follow one subject
 n_detections_assigned: 87210
 n_detections_unassigned: 1222

@@ -327,6 +327,6 @@ def test_track_yaml_contents(tmp_path):
     data = yaml.safe_load(text)
     assert data["id"] == "track_01"
     assert data["tracker_id"] == "iou_single_tracker"
-    assert data["status"] == "complete"
+    assert "status" not in data  # the run record is the only status (#158)
     assert data["n_tracks"] == 1
     assert data["hyperparams"]["max_missed"] == 30
