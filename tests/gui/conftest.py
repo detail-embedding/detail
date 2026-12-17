@@ -473,6 +473,15 @@ def qapp(tmp_path_factory):
     """A headless QApplication for widget tests (skips if PyQt6 is absent)."""
     pytest.importorskip("PyQt6")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    # On Windows the offscreen platform reads fonts only from QT_QPA_FONTDIR or a `fonts`
+    # folder beside Qt, which PyQt6's wheel does not ship. With neither it has no fonts at
+    # all: text measures 0 px, nothing is painted, and every test that sizes a widget by its
+    # text or looks for a painted label failed. The system's own fonts are what a user sees.
+    if sys.platform == "win32":
+        os.environ.setdefault(
+            "QT_QPA_FONTDIR",
+            os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
+        )
     from PyQt6.QtCore import QCoreApplication, QSettings, QStandardPaths
     from PyQt6.QtWidgets import QApplication
 
@@ -502,6 +511,15 @@ def qapp(tmp_path_factory):
     from detail.gui.style import apply_style
 
     apply_style(app)
+    if sys.platform == "win32":
+        # With QT_QPA_FONTDIR set, offscreen Qt's default family is the first font it lists
+        # ("Agency FB", a condensed face), so text-width tests measured a font narrower than
+        # anything a user sees. Arial shares the metrics of the Helvetica and Liberation Sans
+        # the macOS and Linux runs measure, which the width fixtures were written against.
+        # (Segoe UI, the windows platform's own font, broke three of those fixtures.)
+        font = app.font()
+        font.setFamily("Arial")
+        app.setFont(font)
     # The app collects garbage on the UI thread only (`detail.gui.ui_thread_gc`); a test process
     # left on Python's automatic collector segfaulted in GUI teardown when a background thread
     # collected a widget the UI thread was still destroying.
