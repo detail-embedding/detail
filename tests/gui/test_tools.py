@@ -13,6 +13,17 @@ openable, and the CLI exports one, but the run page gave only ``complete`` its r
 stopped run was a bare "Status: stopped" with no playback and no export.
 `api.tools.OPENABLE_STATUSES` is the one list, and the tests open real stopped runs of each
 shape, export one through the page's own button, and open one stopped before its first frame.
+
+A third: **a number that describes a picture, changed before the picture is** (#144). The
+sampled grid's caption and column totals moved with the confidence slider while its overlays
+were redrawn off the UI thread, and nothing marked the old pictures in between, so for seconds
+(minutes at a threshold of 0) the count on screen disagreed with what was drawn. A superseded
+draw also ran to its end, contending with the one the user was waiting for. The grid now redraws
+through `busy.run_progress`: covered with a bar until its pictures match the slider, its own
+totals set with them, and a newer threshold stopping the older draw. The tests hold the draw on
+an event, so the in-between state is held open rather than raced. The two scrubbed players have
+the same gap closed by `requirements.a_scrubbed_picture_says_it_is_being_redrawn`, and the draw's
+cost by `tests/core/test_visualize.py`'s encoded-drawer tests.
 """
 
 import numpy as np
@@ -537,36 +548,149 @@ def test_the_comparison_caption_counts_every_prompt_at_the_threshold(
     assert widget._confidence._caption.text() == "showing 6 of 12"
 
 
-def test_the_grid_headers_follow_the_slider_not_the_run(qapp, varied_sampled_run):
-    """The run's own per-prompt totals were counted over every proposal. A header that
-    kept them would overstate every column at any threshold above zero.
+def _drawn_grid(qapp, record, min_conf: float):
+    """The sampled grid, built on its own and waited on until its first draw has landed.
 
-    Builds the grid on its own rather than through the comparison widget: the sibling
-    frame view keeps a decoder thread open, and waiting on the grid's gather while that
-    one decodes the same clip aborts the interpreter natively.
+    On its own rather than through the comparison widget: the sibling frame view keeps a
+    decoder thread open, and waiting on the grid's gather while that one decodes the same clip
+    aborts the interpreter natively.
     """
     from detail.gui.tools.quick_segment import _SampledMatrix
     from detail.storage import tool_runs
     from detail.tools import quick_segment as engine
 
-    _root, record = varied_sampled_run
     run_dir = tool_runs.tool_run_dir("quick_segment", record["id"])
     sources = record.get("source_videos") or [record["source_video"]]
-    matrix = _SampledMatrix(run_dir, engine.read_sampled(run_dir), sources, 0.0)
-
+    matrix = _SampledMatrix(run_dir, engine.read_sampled(run_dir), sources, min_conf)
     waits.finished(matrix._gather_worker, "the matrix's gather", 10_000)
-    for _ in range(50):
-        qapp.processEvents()
-        if matrix._gathered is not None:
-            break
-    assert matrix._gathered is not None, "the gather never landed"
+    waits.until(qapp, lambda: matrix.drawn_min_conf == min_conf, "the first draw")
+    return matrix
 
-    matrix.set_min_conf(0.0)
+
+def _held_draws(monkeypatch, held_at: float):
+    """Make every grid draw at ``held_at`` wait on the returned event; record each draw's
+    threshold in the returned list. Patched where the grid calls it."""
+    import threading
+
+    from detail.gui.tools import quick_segment as gui
+
+    gate, seen = threading.Event(), []
+    real = gui.engine.draw_overlays
+
+    def draw(frame_rgb, per_label, frame_idx, colors, min_conf=0.0):
+        seen.append(min_conf)
+        if min_conf == held_at:
+            assert gate.wait(30), "the test never released the held draw"
+        return real(frame_rgb, per_label, frame_idx, colors, min_conf)
+
+    monkeypatch.setattr(gui.engine, "draw_overlays", draw)
+    return gate, seen
+
+
+def _covers(matrix) -> list:
+    from detail.gui.busy import BusyOverlay
+
+    return [o for o in matrix.findChildren(BusyOverlay) if o.isVisible()]
+
+
+def test_the_grid_headers_follow_the_slider_not_the_run(qapp, varied_sampled_run):
+    """The run's own per-prompt totals were counted over every proposal. A header that
+    kept them would overstate every column at any threshold above zero.
+
+    At exactly 0.9 the stored float32 0.9 is kept, as the draw keeps it; a header that widened
+    it to 0.89999998 first read "0 total" over three drawn detections."""
+    _root, record = varied_sampled_run
+    matrix = _drawn_grid(qapp, record, 0.0)
     assert "6 total" in matrix._headers["prompt_0"].text()  # 3 frames x 2 proposals
+    for value, total in ((0.5, "3 total"), (0.9, "3 total"), (0.95, "0 total")):
+        matrix.set_min_conf(value)
+        waits.until(qapp, lambda v=value: matrix.drawn_min_conf == v, "the redraw")
+        assert total in matrix._headers["prompt_0"].text()
+
+
+def test_the_grid_says_it_is_redrawing_until_its_pictures_match_the_slider(
+    qapp, varied_sampled_run, monkeypatch
+):
+    """#144: the caption beside the slider changes at once, and the pictures when their draw
+    lands. In between, the grid showed the previous threshold's overlays under the new count,
+    with nothing to say so — seconds, or minutes at a threshold of 0. Now it is covered with a
+    bar that says it is drawing, and its own column totals change with its pictures, never
+    before them.
+
+    The draw is held on an event, so "in between" is a state the test holds open rather than a
+    race it hopes to land inside.
+    """
+    _root, record = varied_sampled_run
+    matrix = _drawn_grid(qapp, record, 0.0)
+    matrix.resize(700, 500)
+    matrix.show()
+    before = matrix._headers["prompt_0"].text()
+    gate, _seen = _held_draws(monkeypatch, held_at=0.5)
+
     matrix.set_min_conf(0.5)
+    waits.until(
+        qapp,
+        lambda: any(o._label.isVisible() for o in _covers(matrix)),
+        "the grid to say it is redrawing",
+    )
+    (cover,) = _covers(matrix)
+    assert cover._label.text().startswith("Drawing the overlays"), cover._label.text()
+    assert matrix.drawn_min_conf == 0.0, "nothing new has been drawn yet"
+    assert (
+        matrix._headers["prompt_0"].text() == before
+    ), "the column total moved ahead of the pictures under it"
+
+    gate.set()
+    waits.until(qapp, lambda: matrix.drawn_min_conf == 0.5, "the held draw to land")
+    assert _covers(matrix) == [], "the cover outlived the draw it was for"
     assert "3 total" in matrix._headers["prompt_0"].text()
+
+
+def test_a_newer_threshold_stops_the_draw_it_supersedes(
+    qapp, varied_sampled_run, monkeypatch
+):
+    """A drag can start a draw at a low threshold and move on. That draw used to run to its end
+    regardless, only kept from painting — at a threshold of 0, minutes of work contending with
+    the draw the user was waiting for. It now stops at its next frame."""
+    _root, record = varied_sampled_run
+    matrix = _drawn_grid(qapp, record, 0.5)
+    gate, seen = _held_draws(monkeypatch, held_at=0.0)
+
+    matrix.set_min_conf(0.0)  # held inside its first frame
+    waits.until(qapp, lambda: 0.0 in seen, "the low-threshold draw to start")
+    superseded = matrix._draw_worker
     matrix.set_min_conf(0.95)
+    gate.set()
+    waits.until(qapp, lambda: matrix.drawn_min_conf == 0.95, "the newer draw to land")
+    waits.finished(superseded, "the superseded draw")
+    assert (
+        seen.count(0.0) == 1
+    ), f"the superseded draw went on to draw {seen.count(0.0)} of 3 frames"
     assert "0 total" in matrix._headers["prompt_0"].text()
+
+
+def test_a_draw_that_fails_says_so_in_every_cell(qapp, varied_sampled_run, monkeypatch):
+    """A failed draw is the in-between state for good. Left alone, every cell would keep a
+    picture drawn at the previous threshold under a slider that has moved on; each now says
+    its picture could not be drawn, and offers no full-size frame at a threshold it never
+    drew."""
+    from detail.gui.tools import quick_segment as gui
+
+    _root, record = varied_sampled_run
+    matrix = _drawn_grid(qapp, record, 0.0)
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("RLE runs cover 6 pixels of a 2x4 mask, not 8")
+
+    monkeypatch.setattr(gui.engine, "draw_overlays", broken)
+    matrix.set_min_conf(0.5)
+    waits.until(qapp, lambda: matrix.drawn_min_conf is None, "the failure to land")
+    assert {pane.text() for pane in matrix._panes.values()} == {
+        "could not draw:\nRLE runs cover 6 pixels of a 2x4 mask, not 8"
+    }
+    assert all(pane.pixmap().isNull() for pane in matrix._panes.values())
+    assert all(pane._render is None for pane in matrix._panes.values())
+    assert _covers(matrix) == [], "the cover outlived the draw it was for"
 
 
 def test_a_grid_cell_opens_its_frame_at_the_current_threshold(qapp, varied_sampled_run):
@@ -576,31 +700,10 @@ def test_a_grid_cell_opens_its_frame_at_the_current_threshold(qapp, varied_sampl
     is on then. Caching the drawn overlay instead would pin the enlarged frame to the moment
     the cell was filled — and would hold decoded masks for the whole grid, which is what the
     gather/draw split exists to avoid.
-
-    Built directly rather than through the comparison widget, for the reason the sibling test
-    above gives: its frame view keeps a decoder thread open on the same clip.
     """
-    from detail.gui.tools.quick_segment import _SampledMatrix
-    from detail.storage import tool_runs
-    from detail.tools import quick_segment as engine
-
     _root, record = varied_sampled_run
-    run_dir = tool_runs.tool_run_dir("quick_segment", record["id"])
-    sources = record.get("source_videos") or [record["source_video"]]
-    matrix = _SampledMatrix(run_dir, engine.read_sampled(run_dir), sources, 0.0)
-
-    waits.finished(matrix._gather_worker, "the matrix's gather", 10_000)
-    for _ in range(50):
-        qapp.processEvents()
-        if matrix._gathered is not None:
-            break
-    assert matrix._gathered is not None, "the gather never landed"
-
-    matrix.set_min_conf(0.0)
+    matrix = _drawn_grid(qapp, record, 0.0)
     pane = matrix._panes[(0, "prompt_0")]
-    # The draw is off-thread too, so the cell is wired when that lands, not when set_min_conf
-    # returns — a bare `processEvents` spin is green on an idle box and flaky in a loaded run.
-    waits.until(qapp, lambda: bool(pane.toolTip()), "the grid draw")
     assert "full size" in pane.toolTip(), "the cell offers no way to see the frame"
 
     at_zero = pane._render()

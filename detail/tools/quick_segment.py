@@ -37,17 +37,18 @@ import numpy as np
 from detail.api._runner_modules import PIPELINE_RUNNERS
 from detail.configs.display import KEEP_ALL_PROPOSALS
 from detail.configs.quick_segment import QuickSegmentConfig
-from detail.core.dataclasses import Detection, ToolResult
+from detail.core.dataclasses import ToolResult
 from detail.core.errors import UserInputError
 from detail.core.progress import ThrottledProgress
 from detail.core.protocols import ModelNotReadyError, Tool
 from detail.core.registries import register_tool
-from detail.core.utils import decode_mask, new_dir, resolve_device
+from detail.core.utils import new_dir, resolve_device
 from detail.core.visualize import (
+    ENCODED_COLUMNS,
     assign_colors,
     bgr_to_rgb,
-    draw_detections,
-    draw_detections_by_class,
+    draw_encoded_detections,
+    draw_encoded_detections_by_class,
     rgb_to_bgr,
 )
 from detail.executor.runners import import_runner_modules
@@ -372,30 +373,16 @@ def _kept(confidences, min_conf: float):
     return np.asarray(confidences, dtype=np.float32) >= np.float32(min_conf)
 
 
-def _frame_detections(
-    columns: dict, frame_idx: int, size: tuple[int, int], min_conf: float = 0.0
-) -> list:
-    """Build ``Detection`` objects for one frame from the loaded zarr columns.
+def _frame_rows(columns: dict, frame_idx: int, min_conf: float = 0.0) -> dict:
+    """One frame's detections at or above ``min_conf``: the columns a drawer reads, cut
+    to those rows.
 
-    ``min_conf`` filters on the confidence column **before** decoding masks. A run stores
-    every proposal the model found, so at a display threshold most rows are never drawn and
-    ``decode_mask`` is the expensive part — filtering after decoding would pay for all of
-    them.
+    Filters on the confidence column alone, before any mask is read. A run stores every
+    proposal the model found, so at a display threshold most rows are never drawn, and a
+    filtered row must cost nothing.
     """
-    dets = []
-    keep = _kept(columns["confidence"], min_conf)
-    for row in np.nonzero((columns["frame_idx"] == frame_idx) & keep)[0]:
-        confidence = float(columns["confidence"][row])
-        dets.append(
-            Detection(
-                mask=decode_mask(str(columns["mask_rle"][row]), size),
-                bbox=tuple(float(x) for x in columns["bbox"][row]),
-                class_name=str(columns["class_name"][row]),
-                confidence=confidence,
-                object_id=None,
-            )
-        )
-    return dets
+    keep = (columns["frame_idx"] == frame_idx) & _kept(columns["confidence"], min_conf)
+    return {name: columns[name][keep] for name in ENCODED_COLUMNS}
 
 
 def frame_detection_count(columns: dict, min_conf: float = 0.0) -> int:
@@ -431,10 +418,8 @@ def overlay_frame(
     if decoded is None:
         return None
     actual, frame_bgr = decoded
-    frame_rgb = bgr_to_rgb(frame_bgr)
-    size = (frame_rgb.shape[0], frame_rgb.shape[1])  # (h, w) for mask decode
-    dets = _frame_detections(columns, actual, size, min_conf)
-    return draw_detections_by_class(frame_rgb, dets, colors)
+    rows = _frame_rows(columns, actual, min_conf)
+    return draw_encoded_detections_by_class(bgr_to_rgb(frame_bgr), rows, colors)
 
 
 def _save_sampled(
@@ -574,14 +559,18 @@ def draw_overlays(
     """The **cheap** half: draw each prompt's detections on a copy of one decoded frame.
 
     Pure and re-runnable — this is what a display-threshold change repeats, so it must not
-    decode video or re-read the store. An N-prompt grid costs N frame copies.
+    decode video or re-read the store. An N-prompt grid costs N frame copies, and the
+    masks are drawn from their runs (``draw_encoded_detections``), so a threshold that
+    lets every proposal through costs about what one that keeps a few does.
     """
-    size = (frame_rgb.shape[0], frame_rgb.shape[1])  # (h, w) for mask decode
     out: dict[str, np.ndarray] = {}
     for label, columns in per_label_columns.items():
-        dets = _frame_detections(columns, frame_idx, size, min_conf)
+        rows = _frame_rows(columns, frame_idx, min_conf)
         color = colors.get(label, (255, 255, 255))
-        out[label] = draw_detections(frame_rgb, dets, color) if dets else frame_rgb
+        drawn = len(rows["mask_rle"]) > 0
+        out[label] = (
+            draw_encoded_detections(frame_rgb, rows, color) if drawn else frame_rgb
+        )
     return out
 
 
