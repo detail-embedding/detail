@@ -107,6 +107,7 @@ from detail.gui.arena import SPATIAL_KINDS
 from detail.storage import locations
 from detail.storage import metadata as metadata_store
 from detail.storage import read_cache
+from detail.storage import recording as recording_store
 from detail.storage import spatial as spatial_store
 from detail.api import checks as api_checks
 from detail.api import exporters
@@ -212,7 +213,6 @@ def _part_location(recording_dir, part: dict) -> str:
     absolute path. If the referenced root isn't registered on this machine, show the
     ``root/rel`` reference and say so — the user needs to register/relink it.
     """
-    from detail.storage import recording as recording_store
     from detail.storage import video_roots
 
     source = part.get("source")
@@ -468,7 +468,10 @@ def _recording_rows(experiment):
     with read_cache.pinned():
         listing = experiment.recording_listing()  # off-thread
         recordings = listing.items
-        active = any(s.import_status in ("queued", "importing") for s in recordings)
+        active = any(
+            s.import_status in recording_store.ACTIVE_IMPORT_STATUSES
+            for s in recordings
+        )
         rows = [
             (
                 s.name,
