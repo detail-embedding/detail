@@ -108,6 +108,7 @@ def test_the_listing_keeps_the_rest_and_names_the_file_it_could_not_read(broken)
     assert entry.detail.startswith(entry.path), entry.detail
     assert len(entry.detail) > len(entry.path) + 3, entry.detail
     assert "\n" not in entry.detail
+    assert str(broken.dir) not in entry.detail, entry.detail
 
 
 def test_a_listing_is_not_iterable_so_a_screen_decides_what_to_show(broken):
@@ -182,14 +183,21 @@ def test_one_unreadable_config_costs_its_own_experiment(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-def _denied(_item_id):
-    raise PermissionError(13, "Permission denied", "/x/recordings/r/recording.yaml")
+def _denied(_item_id, filename="/x/recordings/r/recording.yaml"):
+    raise PermissionError(13, "Permission denied", filename)
 
 
-def test_a_reporting_listing_counts_a_permission_error_as_unreadable():
+@pytest.mark.parametrize(
+    "absolute",
+    ["/x/recordings/r/recording.yaml", r"C:\x\recordings\r\recording.yaml"],
+    ids=["posix", "windows"],
+)
+def test_a_reporting_listing_counts_a_permission_error_as_unreadable(absolute):
+    # The message names the file the way its OS spells it; the row names it relative and
+    # POSIX on either (#200: on Windows the row carried the whole absolute path).
     listing = dirscan.list_each(
         ["r"],
-        _denied,
+        lambda item_id: _denied(item_id, absolute),
         kind="recording",
         path_of=lambda r: "recordings/r/recording.yaml",
     )

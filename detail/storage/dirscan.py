@@ -94,13 +94,18 @@ def _entry(kind: str, item_id: str, path: str, exc: BaseException) -> Unreadable
 def _detail(reason: str, path: str) -> str:
     """The reason's first line, naming the file by ``path`` rather than by the absolute path
     the message carries: a row has room for ``recordings/rec_a/recording.yaml is not valid
-    YAML (line 2, column 1): ...``, not for the folder it lives in."""
+    YAML (line 2, column 1): ...``, not for the folder it lives in.
+
+    The message spells the path the way the OS does, so on Windows with backslashes: it is
+    looked for in either spelling, and the row names it in ``path``'s POSIX one.
+    """
     first = reason.splitlines()[0]
     if not path:
         return first
-    at = first.find(path)
-    if at >= 0:
-        return first[at:]
+    for spelled in dict.fromkeys((path, path.replace("/", "\\"))):
+        at = first.find(spelled)
+        if at >= 0:
+            return path + first[at + len(spelled) :]
     return f"{path}: {first}"
 
 
