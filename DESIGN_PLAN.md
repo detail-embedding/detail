@@ -4388,7 +4388,9 @@ When `compute.backend == "cuda"` and `len(device_indices) > 1`, the coordinator 
 
 **Topology: one `ProcessPoolExecutor(max_workers=1)` per GPU.** Each pool's `initializer` pins `CUDA_VISIBLE_DEVICES=<idx>` *before* importing torch, then loads the model + builds the `MaskRenderer` once and stashes them in worker-local state. Tasks dispatched to the same pool reuse that state, so model load is amortized across all units that GPU handles. Units are dispatched round-robin: `units[i]` goes to `pools[i % K]`. We need one initializer per GPU but `ProcessPoolExecutor`'s initializer is shared across all workers — so we create `K` separate single-worker pools rather than one `K`-worker pool. Same shape as multi-GPU detection (§7).
 
-**Stop = fail** (not partial). The coordinator touches `<run_dir>/stop.flag`; workers poll it between batches and exit early with `status="failed"`. Embedding has no resume support, so a partial run would be misleading — surfacing as `failed` is honest. Mirrors detection's stop contract.
+**Stop = fail** (not partial). The coordinator touches `<run_dir>/stop.flag`; workers poll it between batches and exit early with `status="failed"`. Embedding has no resume support, so a partial run would be misleading — surfacing as `failed` is honest. Mirrors detection's stop contract. `embedding.yaml` records the run as its run record will: `cancelled` after a stop, `failed` when any unit failed, otherwise `complete` (#150; it used to say `partial` after a stop and `complete` after a failed unit).
+
+**One worker, two hosts.** Both paths are handed the job and each unit whole and make the same two calls: `_embedding_worker.load_worker(job, device=…)` builds the model and renderer, and `run_unit(state, unit)` embeds one unit. Inline, the coordinator holds that state itself; on several GPUs each pool's initializer takes `(gpu_idx, job, runner modules, share)` and keeps it in worker-local state, and each task is the unit dict. No job field is copied into a pool's arguments by hand. Such a copy dropped the temporal stack on multi-GPU, and later the heading, so oriented runs on two or more GPUs failed (`rotate`) or were not mirrored (`mirror`) (#150). Detection has the same shape (`_detection_worker.load_worker` / `run_unit`, one unit per part from `detection._part_units`). Guard: `tests/pipeline/test_pool_args_parity.py`.
 
 **Cross-process channel is file-based.** Per-unit progress JSONs land at `<run_dir>/parts/track_<tid>_<part_id>.json`, written atomically (tmp + `core.atomic.replace`) so readers never see torn writes. Progress events are emitted whenever a unit's future completes — scoped to that unit's `track_id`, with `parts_done` climbing as units for that track complete (out-of-submission-order is fine since each track's parts are independent).
 
@@ -4527,7 +4529,7 @@ max_gap_s: 0.5
 mirror_hold_s: 1.0
 facing_camera_ratio: 0.5
 heading_coverage: {}
-status: "complete"          # "pending" | "running" | "complete" | "failed" | "partial"
+status: "complete"          # "complete" | "failed" | "cancelled": what the run record says (§14 Stop = fail)
 ```
 
 ---

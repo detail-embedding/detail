@@ -39,7 +39,7 @@ from detail.core.dataclasses import (
 from detail.core.errors import UserInputError
 from detail.core.progress import PROGRESS_INTERVAL_S, remaining_seconds
 from detail.core.protocols import ModelNotReadyError
-from detail.core.utils import check_cuda_indices, resolve_device, utc_timestamp
+from detail.core.utils import check_cuda_indices, utc_timestamp
 from detail.executor import rundir
 from detail.executor.runners import (
     ProcessingModule,
@@ -187,60 +187,25 @@ def _run_inline(
             )
         )
 
-    model = resolve_detection_model(
-        Path(recording_dir).parents[1],
-        job.model_id,
-        job.weights_source,
-        job.model_variant,
+    # The same state a pool worker loads (``_detection_worker.load_worker``), held here.
+    state = _detection_worker.load_worker(
+        job, Path(recording_dir).parents[1], device=None, gpu_idx=None
     )
-    model.load(resolve_device(job.compute, model.supported_backends))
-    model.set_conf_threshold(job.conf_threshold)
 
     parts_status: list[dict] = []
-    for part_index, part in enumerate(files):
+    for unit in _part_units(
+        run_dir, recording_dir, data, files, progress_dir, stop_flag
+    ):
         if stop_event is not None and stop_event.is_set():
             stop_flag.touch()
-        out_zarr = run_dir / (recording_store.part_stem(part) + ".zarr")
-        progress_json = progress_dir / (recording_store.part_stem(part) + ".json")
         # Run the part in a thread so the coordinator can poll the worker's
         # per-frame JSON snapshots and stream live progress (the multi-GPU path
         # gets this from the process pool; inline would otherwise emit only once
         # per completed part — invisible for a single-part recording).
         result_holder: dict[str, dict] = {}
 
-        def _work(
-            part=part, part_index=part_index, out_zarr=out_zarr, pj=progress_json
-        ):
-            try:
-                result_holder["result"] = _detection_worker.run_part(
-                    part=part,
-                    part_index=part_index,
-                    parts_total=len(files),
-                    recording_dir=recording_dir,
-                    recording_data=data,
-                    every_n_frames=job.every_n_frames,
-                    out_zarr_path=out_zarr,
-                    progress_json_path=pj,
-                    stop_flag_path=stop_flag,
-                    model=model,
-                    prompt=job.prompt,
-                    conf_threshold=job.conf_threshold,
-                    gpu_idx=None,
-                    batch_size=job.batch_size,
-                )
-            except Exception as exc:  # isolation boundary: a worker crash (e.g. a batch
-                # OOM) becomes a failed part, not a KeyError that crashes the coordinator.
-                result_holder["result"] = {
-                    "id": recording_store.part_stem(part),
-                    "file": part.get("file") or recording_store.part_stem(part),
-                    "gpu": None,
-                    "status": "failed",
-                    "frames_done": 0,
-                    "frames_total": 0,
-                    "mask_resolution": None,
-                    "dropped_frames": [],
-                    "error": f"{type(exc).__name__}: {exc}",
-                }
+        def _work(unit=unit):
+            result_holder["result"] = _detection_worker.run_unit(state, unit)
 
         worker = threading.Thread(target=_work)
         worker.start()
@@ -275,6 +240,26 @@ def _run_inline(
 # --------------------------------------------------------------------------- #
 # Multi-GPU pool path
 # --------------------------------------------------------------------------- #
+def _part_units(run_dir, recording_dir, data, files, progress_dir, stop_flag) -> list:
+    """One unit per video part, in play order: what ``_detection_worker.run_unit`` takes
+    on either path. Every value pickles (the multi-GPU path sends each to a pool)."""
+    return [
+        {
+            "part": part,
+            "part_index": part_index,
+            "parts_total": len(files),
+            "recording_dir": Path(recording_dir),
+            "recording_data": data,
+            "out_zarr_path": Path(run_dir)
+            / (recording_store.part_stem(part) + ".zarr"),
+            "progress_json_path": Path(progress_dir)
+            / (recording_store.part_stem(part) + ".json"),
+            "stop_flag_path": Path(stop_flag),
+        }
+        for part_index, part in enumerate(files)
+    ]
+
+
 def _run_multi_gpu(
     *,
     job,
@@ -316,37 +301,18 @@ def _run_multi_gpu(
                 max_workers=1,
                 mp_context=mp_ctx,
                 initializer=_detection_worker.pool_initializer,
-                initargs=(
-                    int(gpu_idx),
-                    str(experiment_root),
-                    job.model_id,
-                    job.weights_source,
-                    job.model_variant,
-                    job.prompt.to_dict(),
-                    job.conf_threshold,
-                    job.batch_size,
-                    PIPELINE_RUNNERS,
-                ),
+                # The job itself, never fields copied out of it (#150).
+                initargs=(int(gpu_idx), str(experiment_root), job, PIPELINE_RUNNERS),
             )
             pools.append(pool)
 
         futures = {}
-        for part_index, part in enumerate(files):
+        units = _part_units(
+            run_dir, recording_dir, data, files, progress_dir, stop_flag
+        )
+        for part_index, unit in enumerate(units):
             assigned_gpu_pool = part_index % n_workers
-            out_zarr = run_dir / (recording_store.part_stem(part) + ".zarr")
-            progress_json = progress_dir / (recording_store.part_stem(part) + ".json")
-            args = {
-                "part": part,
-                "part_index": part_index,
-                "parts_total": len(files),
-                "recording_dir": str(recording_dir),
-                "recording_data": data,
-                "every_n_frames": job.every_n_frames,
-                "out_zarr_path": str(out_zarr),
-                "progress_json_path": str(progress_json),
-                "stop_flag_path": str(stop_flag),
-            }
-            fut = pools[assigned_gpu_pool].submit(_detection_worker.pool_run_part, args)
+            fut = pools[assigned_gpu_pool].submit(_detection_worker.pool_run_part, unit)
             futures[fut] = part_index
 
         pending = set(futures)

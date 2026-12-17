@@ -1111,25 +1111,11 @@ class _SyncPool:
         self.initializer = initializer
         self.initargs = initargs
         if initializer is not None:
-            (
-                gpu_idx,
-                model_id,
-                model_variant,
-                renderer_spec,
-                _runners,
-                readout,
-                input_size,
-                share,
-            ) = initargs
-            model_cls = EMBEDDING_MODELS[model_id]
-            model = construct_embedding_model(
-                model_cls, model_variant, readout=readout, input_size=input_size
+            gpu_idx, job, _runners, share = initargs
+            # what pool_initializer does after pinning the GPU, on the CPU
+            _ew._WORKER_STATE.update(
+                _ew.load_worker(job, device="cpu", gpu_idx=gpu_idx)
             )
-            model.load("cpu")
-            _ew._WORKER_STATE["model"] = model
-            _ew._WORKER_STATE["renderer"] = MaskRenderer.from_spec(renderer_spec)
-            _ew._WORKER_STATE["output_dim"] = int(model.output_dim)
-            _ew._WORKER_STATE["gpu_idx"] = gpu_idx
             _ew._WORKER_STATE["share"] = share
 
     def submit(self, fn, *args, **kwargs):
@@ -1408,6 +1394,11 @@ def test_multi_gpu_unknown_model_raises(tmp_path, monkeypatch):
         embedding.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
 
 
+def _embedding_status(run_dir) -> str:
+    meta = yaml.safe_load((run_dir / "embedding.yaml").read_text(encoding="utf-8-sig"))
+    return meta["status"]
+
+
 def test_multi_gpu_worker_failure_raises_run_failed(tmp_path, monkeypatch):
     """A failed unit makes the coordinator raise after aggregation."""
     recording_dir = _setup_multi_part(tmp_path, [[0, 0], [0, 0]])
@@ -1437,6 +1428,8 @@ def test_multi_gpu_worker_failure_raises_run_failed(tmp_path, monkeypatch):
                 progress_cb=lambda e: None,
                 stop_event=None,
             )
+    # the run record will say failed, so embedding.yaml does too (#150: it said complete)
+    assert _embedding_status(run_dir) == "failed"
 
 
 def test_multi_gpu_stop_event_marks_run_failed(tmp_path, monkeypatch):
@@ -1475,6 +1468,8 @@ def test_multi_gpu_stop_event_marks_run_failed(tmp_path, monkeypatch):
                 stop_event=_StopEvent(),
             )
     assert (run_dir / _ew.STOP_FLAG_NAME).exists()
+    # a processing module's cancel is recorded cancelled; partial would promise a resume
+    assert _embedding_status(run_dir) == "cancelled"
 
 
 def test_multi_gpu_unit_per_track_part(tmp_path, monkeypatch):
@@ -1871,6 +1866,38 @@ def test_mirror_flips_a_subject_facing_left(aligned_recording):
     assert emb["heading_deg"].tolist() == pytest.approx([180.0, 180.0, 180.0])
 
 
+@pytest.mark.parametrize("align", ["rotate", "mirror"])
+def test_an_aligned_run_on_two_gpus_is_the_run_on_one(
+    aligned_recording, monkeypatch, align
+):
+    """The pool workers get the heading the inline path gets (#150): on two GPUs a rotate
+    run failed every unit and a mirror run embedded every frame unflipped."""
+    import dataclasses
+
+    recording_dir = aligned_recording
+    _keypoint_runs(recording_dir, FACING_LEFT)
+    columns = {}
+    with _registered_embedder():
+        module, config = _validate(recording_dir, _aligned_config(align=align))
+        for run_id, devices in (("emb_one", None), ("emb_two", [0, 1])):
+            job = module.build_job("recording_001", run_id, config)
+            if devices is not None:
+                _patch_pool(monkeypatch)
+                job = dataclasses.replace(
+                    job, compute=ComputeTarget("cuda", devices, None, None)
+                )
+            run_dir = recording_dir / "embeddings" / run_id
+            run_dir.mkdir(parents=True)
+            embedding.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
+            emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+            columns[run_id] = {
+                key: emb[key].tolist()
+                for key in ("frame_idx", "heading_deg", "align_mirrored")
+            }
+    assert columns["emb_two"] == columns["emb_one"]
+    assert columns["emb_one"]["align_mirrored"] == [align == "mirror"] * 3
+
+
 @pytest.mark.parametrize(
     "overrides, fragment",
     [
@@ -2181,3 +2208,5 @@ def test_a_stop_mid_unit_reaches_the_inline_loop(tmp_path, monkeypatch):
         EMBEDDING_MODELS.pop("fake_embedder", None)
     assert stop_flag.exists(), "the stop never reached the unit being embedded"
     assert calls["n"] < 8, "the unit ran to its end after the stop"
+    # the stop landed inside a unit, not between two, and is still a cancel (#150)
+    assert _embedding_status(run_dir) == "cancelled"
