@@ -7,13 +7,17 @@ a mid-session ``pip install`` is reflected on the next re-check **without restar
 app** — a C-extension like torch can't be swapped in a running process.
 
 Backend imports stay inside ``run`` (Tenet 13): importing this module registers the checks
-but pulls in no torch/sam3. ``find_spec`` locates a package without importing it.
+but pulls in no torch/sam3. ``find_spec`` locates a package without importing it, which is
+how most of these answer "installed". The SAM 3 check imports the package for real:
+installed is not the same as importable, since a torch that SAM 3's own import path cannot
+run on leaves it installed and broken (#211). ``model check sam3`` reads the same check.
 """
 
 import os
 
 from detail.core.dataclasses import CheckResult, CheckStatus
 from detail.core.installed import is_importable
+from detail.core.installed import torch_reinstall_command
 from detail.core.protocols import Check
 from detail.core.registries import register_check
 from detail.help import HelpTopic
@@ -93,13 +97,38 @@ class Sam3Backend(Check):
     fix = HelpTopic("user-guides/configure", "5-install-the-sam-3-backend")
 
     def run(self, target=None) -> CheckResult:
-        if _has("sam3"):
-            return CheckResult(self.check_id, CheckStatus.OK, "importable")
-        return CheckResult(
-            self.check_id,
-            CheckStatus.FAIL,
-            "the sam3 package isn't installed (git clone + pip install)",
-        )
+        if not _has("sam3"):
+            return CheckResult(
+                self.check_id,
+                CheckStatus.FAIL,
+                "the sam3 package isn't installed (git clone + pip install)",
+            )
+        error = _sam3_import_error()
+        if error is not None:
+            return CheckResult(
+                self.check_id,
+                CheckStatus.FAIL,
+                f"the sam3 package is installed but fails to import ({error}). The "
+                "usual cause is a PyTorch version SAM 3 can't run on. Close Detail and "
+                "reinstall PyTorch within detail's bounds: "
+                + torch_reinstall_command("--torch-backend=auto"),
+            )
+        return CheckResult(self.check_id, CheckStatus.OK, "importable")
+
+
+def _sam3_import_error() -> str | None:
+    """Why ``import sam3`` fails, as ``Type: message``, or None when it imports.
+
+    A real import, so call it only inside a check's ``run`` (Tenet 13). Any exception is the
+    answer: torch 2.16 made SAM 3's import raise ``AttributeError``, not ``ImportError``.
+    """
+    try:
+        import sam3  # noqa: F401
+    except (
+        Exception
+    ) as exc:  # isolation boundary: whatever the import raises is reported
+        return f"{type(exc).__name__}: {exc}"
+    return None
 
 
 @register_check("triton")

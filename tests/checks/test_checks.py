@@ -33,6 +33,8 @@ def test_registry_lists_expected_checks():
 def test_env_checks_read_find_spec(monkeypatch):
     present = {"torch", "transformers", "sam3", "psutil"}
     monkeypatch.setattr("detail.checks.environment._has", lambda m: m in present)
+    # sam3_backend also imports what find_spec found (#211); this test is about find_spec.
+    monkeypatch.setattr("detail.checks.environment._sam3_import_error", lambda: None)
     res = _by_id(api_checks.run_checks(in_process=True))
     assert res["torch"].status == CheckStatus.OK
     assert res["sam3_backend"].status == CheckStatus.OK

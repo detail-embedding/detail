@@ -96,7 +96,9 @@ sam3: ready=False reason=missing_dependency
 
 A ready model prints `sam3: ready=True reason=ok`. `reason` is `ok` (installed and runnable),
 `not_installed` (fetch it with `model install`), `missing_dependency` (a Python package the
-model needs is not installed), `missing_weights` (a trained or imported model's weights file
+model needs is not installed), `backend_import_failed` (SAM 3's package is installed but fails
+to import, usually because of a PyTorch version it can't run on; the message gives the error),
+`missing_weights` (a trained or imported model's weights file
 is gone), or one of `no_token` / `no_access` / `bad_token` / `offline`. Each
 tells you which setup step to revisit, with a message and an action URL. Add
 `--variant <name>` to check one size; without it you get the model's default.
@@ -1520,8 +1522,10 @@ because there is no `cu127` (the [PyTorch selector](https://pytorch.org/get-star
 lists them). In the Detail folder, with its environment on, replace `cu126` with your tag:
 
 ```
-uv pip install --reinstall-package torch --reinstall-package torchvision torch torchvision --index-url https://download.pytorch.org/whl/cu126
+uv pip install --reinstall-package torch --reinstall-package torchvision "torch<2.16" torchvision --index-url https://download.pytorch.org/whl/cu126
 ```
+
+Keep `"torch<2.16"`: SAM 3 can't import under PyTorch 2.16 or later.
 
 Then run `detail doctor` again. A running Detail keeps the PyTorch it started with, so restart
 it afterwards.
