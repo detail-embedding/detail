@@ -2071,6 +2071,10 @@ what the model or trainer supports. The GUI forms and the Python API default the
   Lists (in the app and here) leave that run out, so the rest still opens, and print
   `skipping unreadable record <run id>` to the terminal. The run can't be recovered from
   that record: move its folder out of the experiment.
+- **An import whose command was closed by force** (not Ctrl-C) leaves its recordings
+  `queued` or `importing`. The next `detail` command, or the app when it opens the
+  experiment, marks them `cancelled`; an import still going in another terminal is left
+  alone. An import does not resume: delete the recording in the app and import it again.
 - Outputs live beside the inputs in the experiment tree
   (`detections/det_01/`, `tracking/track_01/`, `embeddings/emb_01/`); they are
   zarr stores read by the GUI and the Python API.
