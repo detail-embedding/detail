@@ -369,15 +369,15 @@ def import_pending(
             should_cancel,
         )
     except KeyboardInterrupt:
-        # Ctrl-C in the CLI: nothing after this line runs in this process, and only the GUI
-        # reconciles imports on open — so the recordings not reached would read `queued`
-        # (and the one mid-file `importing`) until someone opened the GUI (issue #28,
-        # finding 14). Mark them the way a Cancel does, on the way out.
+        # Ctrl-C in the CLI: nothing after this line runs in this process, so the recordings
+        # not reached would read `queued` (and the one mid-file `importing`) until the next
+        # open found their owner gone and called them killed (issue #28, finding 14; #54).
+        # Mark them the way a Cancel does, on the way out.
         for spec in deferred:
             with contextlib.suppress(Exception):
                 rdir = experiment.get_recording(spec.id).dir
                 status = recording_store.read_recording(rdir).get("import_status")
-                if status in ("queued", "importing"):
+                if status in recording_store.ACTIVE_IMPORT_STATUSES:
                     recording_store.set_import_status(rdir, "cancelled")
         raise
 

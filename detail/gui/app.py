@@ -1255,7 +1255,7 @@ class MainWindow(QMainWindow):
         recording_store.clear_recording_cache()
         run_spec.clear_legacy_cache()
         self._experiment = experiment
-        experiment.reconcile_imports()  # crashed/closed imports → failed (no resume, §3)
+        experiment.reconcile_imports()  # imports whose process is gone → settled (§3, #54)
         experiment.reconcile_runs()  # orphaned runs → real on-disk status (§15)
         experiment.reconcile_job_runs()  # same backstop for every single-job run kind
         experiment.reconcile_recording_runs()  # one-recording runs nobody waited on

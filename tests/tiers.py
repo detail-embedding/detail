@@ -100,6 +100,8 @@ FILE_TIER = {
     "tests/scripts/test_flaky_report.py": "slow",
     # Runs the sh launcher against fake PATHs shaped like Windows and macOS: a subprocess each.
     "tests/scripts/test_run_python.py": "slow",
+    # A Quick tools run and an import in a fresh interpreter each, killed outright: ~4s.
+    "tests/api/test_killed_owner.py": "slow",
     # --- a real LocalExecutor run: worker subprocess, job.json, poll loop ----------- #
     "tests/api/test_experiment.py": "slow",
     "tests/pipeline/test_tracking.py": "slow",

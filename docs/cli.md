@@ -2072,6 +2072,10 @@ what the model or trainer supports. The GUI forms and the Python API default the
   Lists (in the app and here) leave that run out, so the rest still opens, and print
   `skipping unreadable record <run id>` to the terminal. The run can't be recovered from
   that record: move its folder out of the experiment.
+- **An import whose command was closed by force** (not Ctrl-C) leaves its recordings
+  `queued` or `importing`. The next `detail` command, or the app when it opens the
+  experiment, marks them `cancelled`; an import still going in another terminal is left
+  alone. An import does not resume: delete the recording in the app and import it again.
 - Outputs live beside the inputs in the experiment tree
   (`detections/det_01/`, `tracking/track_01/`, `embeddings/emb_01/`); they are
   zarr stores read by the GUI and the Python API.
@@ -2543,7 +2547,8 @@ detail experiment import-metadata --experiment $PROJ --csv groups.csv
 
 `export-metadata` writes every recording as a row (`recording_id`, `name`, `file`,
 the first video's file name, then each column); fill the blanks offline, then import
-it back.
+it back. If one of your own columns is called `name` or `file`, the sheet carries your
+column under that header in place of the one Detail adds, and the import keeps it.
 
 **Key your sheet on whatever you have.** Each row is matched to a recording by one
 column, picked in this order:

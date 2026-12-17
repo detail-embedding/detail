@@ -20,6 +20,9 @@ from detail.storage import locations
 
 SCHEMA_VERSION = 1
 RUN_FILENAME = "tool.yaml"
+#: The running process's owner file (``storage/owner_file.py``), beside ``tool.yaml`` while the
+#: run says ``running``.
+OWNER_FILENAME = "tool.pid"
 
 
 def tools_root() -> Path:
@@ -83,6 +86,11 @@ def write_tool_run(tool_id: str, run_id: str, record: dict) -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         yaml.dump(ordered, f, sort_keys=False)
     atomic.replace(tmp, path)
+
+
+def owner_path(tool_id: str, run_id: str) -> Path:
+    """The run's owner file: present while the process running it has not finished."""
+    return tool_run_dir(tool_id, run_id) / OWNER_FILENAME
 
 
 def find_run_dir(run_id: str) -> Path | None:
