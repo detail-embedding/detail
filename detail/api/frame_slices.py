@@ -34,6 +34,7 @@ from pathlib import Path
 import numpy as np
 
 from detail.analysis.descriptors import FrameSlice
+from detail.core import subject
 from detail.storage import recording as recording_store
 
 
@@ -72,15 +73,20 @@ def from_tracking(
         reader, assignment = part["reader"], part["assignment"]
         stamps = np.asarray(part["timestamps"], dtype=np.int64)
         if reader is not None and assignment is not None and reader.n_rows:
-            object_id = np.asarray(assignment.column("object_id")[:])
-            rows = np.flatnonzero(object_id == int(track_id))
-            if len(rows):
+            # One row per frame: the track's pieces on a frame are one subject, its box their
+            # union (core/subject.py). A row per piece repeated the frame (#154).
+            groups = subject.track_frames(
+                part["frame_idx"], assignment.column("object_id")[:], track_id
+            )
+            if len(groups):
                 # Part-local frame indices are made global, so a multi-part recording is one
                 # timeline: a step between the last row of one part and the first of the next
                 # is otherwise a jump backwards, and reads as an enormous speed.
-                local = np.asarray(part["frame_idx"])[rows]
+                local = groups.frames
                 frames.append(local + starts.get(part["stem"], 0))
-                boxes.append(np.asarray(reader.column("bbox")[:])[rows])
+                boxes.append(
+                    subject.union_boxes(np.asarray(reader.column("bbox")[:]), groups)
+                )
                 # The part's own PTS map — the authoritative frame -> t_ns (Tenet 8). It
                 # already holds recording-wide time, so nothing is added to it.
                 times.append(stamps[np.clip(local, 0, len(stamps) - 1)])
