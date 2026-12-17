@@ -506,9 +506,10 @@ def test_the_decoding_stream_asks_for_more_than_one_thread(tmp_path):
 
     with av.open(str(p)) as container:
         stream = video._decoding_stream(container)
+        thread_type = stream.codec_context.thread_type
         assert "AUTO" in str(
-            stream.thread_type
-        ), f"the decoding stream is left at {stream.thread_type!r}, so FFmpeg uses one core"
+            thread_type
+        ), f"the decoding stream is left at {thread_type!r}, so FFmpeg uses one core"
 
 
 def test_a_decoding_read_does_not_open_its_stream_by_hand(tmp_path):
