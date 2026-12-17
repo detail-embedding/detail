@@ -36,10 +36,10 @@ SEQUENTIAL_DECODE_FRAME_CAP = 2000
 def _decoding_stream(container, threads: int | None = None):
     """The video stream of ``container``, configured to decode on more than one thread.
 
-    **FFmpeg decodes single-threaded unless asked.** PyAV leaves ``thread_type`` at its default,
-    so every decode in this package has been using one core. Reading a span on a 1080p
-    part, it about halves the time a frame takes, for one setting. It is free in the
-    sense that matters: no new API, no call-site changes, and nothing
+    **FFmpeg decodes single-threaded unless asked.** PyAV leaves the codec context's
+    ``thread_type`` at its default, so every decode in this package has been using one core.
+    Reading a span on a 1080p part, it about halves the time a frame takes, for one setting.
+    It is free in the sense that matters: no new API, no call-site changes, and nothing
     about the frames that come back differs.
 
     ``"AUTO"`` rather than ``"FRAME"`` or a thread count. Frame-threading has a latency cost — the
@@ -58,7 +58,9 @@ def _decoding_stream(container, threads: int | None = None):
     (:class:`FrameCursor`'s ``threads``). ``None`` leaves FFmpeg's choice.
     """
     stream = container.streams.video[0]
-    stream.thread_type = "AUTO"
+    # On the codec context, as ``thread_count`` below: PyAV 19.1 deprecates the stream-level
+    # ``thread_type`` alias, and with ``filterwarnings = error`` every decoding test failed.
+    stream.codec_context.thread_type = "AUTO"
     if threads is not None:
         stream.codec_context.thread_count = int(threads)
     return stream
