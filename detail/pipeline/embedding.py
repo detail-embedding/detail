@@ -50,7 +50,6 @@ from detail.core.utils import (
     check_cuda_indices,
     decode_mask,
     mask_boxes,
-    resolve_device,
     resolve_downstream_every_n,
     utc_timestamp,
 )
@@ -963,39 +962,6 @@ def _build_units(
 
 
 # --------------------------------------------------------------------------- #
-# The per-unit call both paths make
-# --------------------------------------------------------------------------- #
-# ``embed_one``'s parameters that each process supplies for itself: the inline path from
-# the model it loaded, a pool worker from its initializer. Every other parameter comes
-# from the unit, through ``_unit_call_args``.
-PER_PROCESS_ARGS = frozenset({"model", "renderer", "output_dim", "gpu_idx"})
-
-
-def _unit_call_args(job: EmbeddingJob, unit: dict) -> dict:
-    """The per-unit keyword arguments of ``embed_one``, built once for both paths.
-
-    The multi-GPU path sends these to a pool worker, which calls ``embed_one`` with them
-    unchanged, so a field cannot reach one path and not the other (#150: the heading was
-    passed inline and dropped on two or more GPUs). Every value pickles.
-    """
-    return {
-        "track_id": unit["track_id"],
-        "part_index": unit["part_index"],
-        "part_id": unit["part_id"],
-        "video_path": Path(unit["video_path"]),
-        "det_zarr_path": Path(unit["det_zarr_path"]),
-        "assignment_zarr_path": Path(unit["assignment_zarr_path"]),
-        "mask_size": tuple(unit["mask_size"]),
-        "out_zarr_path": Path(unit["out_zarr_path"]),
-        "progress_json_path": Path(unit["progress_json_path"]),
-        "stop_flag_path": Path(unit["stop_flag_path"]),
-        "batch_size": int(job.batch_size),
-        "every_n_frames": int(getattr(job, "every_n_frames", 1) or 1),
-        "heading": unit.get("heading"),
-    }
-
-
-# --------------------------------------------------------------------------- #
 # Inline (single-device) path
 # --------------------------------------------------------------------------- #
 def _run_inline(
@@ -1029,13 +995,8 @@ def _run_inline(
     if units:  # bar at 0% with "loading model" during the (slow) weight load
         _emit(units[0]["track_id"], [], message="loading model")
 
-    model_cls = EMBEDDING_MODELS[job.model_id]
-    model = construct_embedding_model(
-        model_cls, job.model_variant, readout=job.readout, input_size=job.input_size
-    )
-    model.load(resolve_device(job.compute, model.supported_backends))
-    renderer = MaskRenderer.from_spec(job.renderer_spec)
-    output_dim = int(model.output_dim)
+    # The same state a pool worker loads (``_embedding_worker.load_worker``), held here.
+    state = _embedding_worker.load_worker(job, device=None, gpu_idx=None)
 
     results: list[dict] = []
     interrupted = False
@@ -1049,13 +1010,7 @@ def _run_inline(
         result_holder: dict[str, dict] = {}
 
         def _work(unit=unit):
-            result_holder["result"] = _embedding_worker.embed_one(
-                **_unit_call_args(job, unit),
-                model=model,
-                renderer=renderer,
-                output_dim=output_dim,
-                gpu_idx=None,
-            )
+            result_holder["result"] = _embedding_worker.run_unit(state, unit)
 
         worker = threading.Thread(target=_work)
         worker.start()
@@ -1114,14 +1069,11 @@ def _run_multi_gpu(
                 max_workers=1,
                 mp_context=mp_ctx,
                 initializer=_embedding_worker.pool_initializer,
+                # The job itself, never fields copied out of it (#150).
                 initargs=(
                     int(gpu_idx),
-                    job.model_id,
-                    job.model_variant,
-                    list(job.renderer_spec),
+                    job,
                     PIPELINE_RUNNERS,
-                    job.readout,
-                    job.input_size,
                     n_workers,  # the render pools share this machine's cores
                 ),
             )
@@ -1130,8 +1082,7 @@ def _run_multi_gpu(
         futures = {}
         for unit_index, unit in enumerate(units):
             assigned = unit_index % n_workers
-            args = _unit_call_args(job, unit)
-            fut = pools[assigned].submit(_embedding_worker.pool_run_one, args)
+            fut = pools[assigned].submit(_embedding_worker.pool_run_one, unit)
             futures[fut] = unit_index
 
         pending = set(futures)

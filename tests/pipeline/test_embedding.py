@@ -1111,25 +1111,11 @@ class _SyncPool:
         self.initializer = initializer
         self.initargs = initargs
         if initializer is not None:
-            (
-                gpu_idx,
-                model_id,
-                model_variant,
-                renderer_spec,
-                _runners,
-                readout,
-                input_size,
-                share,
-            ) = initargs
-            model_cls = EMBEDDING_MODELS[model_id]
-            model = construct_embedding_model(
-                model_cls, model_variant, readout=readout, input_size=input_size
+            gpu_idx, job, _runners, share = initargs
+            # what pool_initializer does after pinning the GPU, on the CPU
+            _ew._WORKER_STATE.update(
+                _ew.load_worker(job, device="cpu", gpu_idx=gpu_idx)
             )
-            model.load("cpu")
-            _ew._WORKER_STATE["model"] = model
-            _ew._WORKER_STATE["renderer"] = MaskRenderer.from_spec(renderer_spec)
-            _ew._WORKER_STATE["output_dim"] = int(model.output_dim)
-            _ew._WORKER_STATE["gpu_idx"] = gpu_idx
             _ew._WORKER_STATE["share"] = share
 
     def submit(self, fn, *args, **kwargs):
