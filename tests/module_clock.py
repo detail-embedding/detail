@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import time
 import types
+from collections.abc import Callable
 
 import pytest
 
 
 def patch_module_time(
-    monkeypatch: pytest.MonkeyPatch, module: types.ModuleType, **fakes
+    monkeypatch: pytest.MonkeyPatch,
+    module: types.ModuleType,
+    **fakes: Callable[..., object],
 ) -> None:
     """Give ``module`` its own ``time``, with each named function in ``fakes`` replaced.
 
