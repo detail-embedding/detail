@@ -22,6 +22,7 @@ import math
 from datetime import datetime, timezone
 from pathlib import Path
 
+from detail.core import atomic
 from detail.core import utils
 from detail.core.errors import UserInputError
 
@@ -64,6 +65,23 @@ class CsvRow(dict):
 _OTHER_SEPARATORS = {";": "semicolon", "\t": "tab"}
 
 
+def _read_cells(path: Path | str) -> tuple[list[str], list[tuple[int, list[str]]]]:
+    """The header and each non-blank row with the file line it ends on.
+
+    Run through ``atomic.retry_on_lock``: ``metadata.csv`` is replaced by a file move on
+    every edit (#149), and on Windows an ``open`` during that move can fail.
+    """
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.reader(f)
+        header = next(reader, [])
+        records = [
+            (reader.line_num, cells)
+            for cells in reader
+            if any(cell.strip() for cell in cells)
+        ]
+    return header, records
+
+
 def read_user_csv(path: Path | str) -> tuple[list[str], list[CsvRow]]:
     """Read a CSV a user handed in into ``(fieldnames, rows)``, BOM-tolerantly.
 
@@ -85,14 +103,7 @@ def read_user_csv(path: Path | str) -> tuple[list[str], list[CsvRow]]:
     """
     source = str(path)
     try:
-        with open(path, newline="", encoding="utf-8-sig") as f:
-            reader = csv.reader(f)
-            header = next(reader, [])
-            records = [
-                (reader.line_num, cells)
-                for cells in reader
-                if any(cell.strip() for cell in cells)
-            ]
+        header, records = atomic.retry_on_lock(lambda: _read_cells(path))
     except UnicodeDecodeError:
         raise UserInputError(
             f"{source} is not UTF-8 text. If it is a spreadsheet, save it from Excel with "
