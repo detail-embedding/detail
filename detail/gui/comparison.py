@@ -430,7 +430,7 @@ class ComparisonLaunchDialog(Dialog):
         form.addRow(
             label_with(
                 f"{field_meta(WindowSpec, 'anchor')['label']}:",
-                help_button("comparison-windows"),
+                help_button("comparison-windows-start"),
             ),
             self._anchor,
             advanced="Windows",
