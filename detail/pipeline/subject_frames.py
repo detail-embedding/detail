@@ -727,8 +727,11 @@ def shape_row(mask: np.ndarray | None, bbox) -> np.ndarray:
 
     Posture (how stretched, how compact, how much of its box it fills) and the direction of its
     long axis ``a``. The angle is doubled because a mask cannot tell head from tail, and weighted
-    by the elongation ``e`` because a round blob has no direction worth comparing. Without a mask
-    (a box-only detector), the box stands in.
+    by the elongation ``e`` because a round blob has no direction worth comparing. With no
+    pixels to measure, the box stands in: a run that kept no masks (``None``), or an empty mask
+    (the detector found no pixels). The two differ (#160), but a shape needs pixels either way,
+    and an empty mask's row is in the box's units, so ``_fit_for_pick`` finds its area far below
+    the recording's median and never offers the frame.
     """
     x0, y0, x1, y1 = bbox
     if mask is None or not mask.any():

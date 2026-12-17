@@ -24,7 +24,10 @@ masks) as no constraint and an empty mask as no cell.
 
 Not changed: a box-only run already on disk reads as empty masks everywhere. It could only
 come from a ``detect`` checkpoint imported before this change; detection with that model is
-now refused, and re-running detection with a segmentation model is the fix.
+now refused, and re-running detection with a segmentation model is the fix. The example-set
+sampler's ``subject_frames.shape_row`` still lets the box stand in for an empty mask, because a
+shape needs pixels; it used to say the box was there for a box-only detector, and such a frame
+is never offered (``tests/pipeline/test_subject_frames.py``).
 """
 
 import numpy as np
