@@ -57,6 +57,18 @@ class MissingKeyColumnError(ValueError):
         )
 
 
+def derived_columns(user_columns: list[str]) -> tuple[str, ...]:
+    """The columns an export adds for legibility and an import drops: ``name`` and
+    ``file``, less any the table already holds as a column of its own.
+
+    A user may name a column ``name`` or ``file``; only ``recording_id`` is reserved. The
+    export then writes the user's column and not the derived one (one header, one
+    column), and the import keeps the user's column as data. Both read this one function,
+    so a round trip gives the table back whatever its columns are called (#153).
+    """
+    return tuple(key for key in (NAME_KEY, FILE_KEY) if key not in user_columns)
+
+
 def _normalized_header(header: str) -> str:
     return header.strip().lower().replace(" ", "_").replace("-", "_")
 
@@ -185,14 +197,18 @@ def export_metadata(
     per recording). An undergrad fills the blanks offline, then ``import_metadata_csv``
     merges it back, keyed on any of the three.
 
+    A derived column the table already has a column of that name for is left out:
+    :func:`derived_columns` says which, and the import reads the same answer.
+
     ``names`` and ``files`` are passed in rather than read here: a recording's name and
     video live in its own ``recording.yaml``, and this module owns ``metadata.csv`` only.
     """
     cols, rows = _read_raw(experiment_dir)
+    derivable = derived_columns(cols)
     derived = [
         (key, column)
         for key, column in ((NAME_KEY, names), (FILE_KEY, files))
-        if column is not None
+        if column is not None and key in derivable
     ]
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -420,7 +436,10 @@ def read_import_header(path: Path | str) -> list[str]:
 
 
 def load_import_csv(
-    path: Path | str, key_column: str | None = None
+    path: Path | str,
+    key_column: str | None = None,
+    *,
+    user_columns: list[str],
 ) -> tuple[str, list[str], list[tuple[str, dict[str, str]]]]:
     """Parse an external metadata CSV into ``(key_kind, data_columns, rows)`` where
     each row is ``(key_value, {column: value})`` in file order (duplicates preserved for
@@ -436,6 +455,9 @@ def load_import_csv(
     The key column is dropped from the data, and so are the derived columns an export
     writes (``name``, ``file``) whichever column keys the import: they are never values to
     store. A ``name`` cell cannot rename a recording — that is ``Recording.set_name``.
+    ``user_columns`` are the experiment's own columns: one of them called ``name`` or
+    ``file`` is the user's, not derived, and is imported like any other
+    (:func:`derived_columns`). It is required so no caller can forget it and drop one.
 
     Raises:
         FileNotFoundError: If the file is absent.
@@ -453,7 +475,7 @@ def load_import_csv(
             f"CSV has no column {key_column!r} — its columns are: {', '.join(header)}"
         )
     key_idx = header.index(key_column)
-    derived = {key_column, RECORDING_KEY, NAME_KEY, FILE_KEY}
+    derived = {key_column, RECORDING_KEY, *derived_columns(user_columns)}
     columns = [h for h in header if h not in derived]
     rows: list[tuple[str, dict[str, str]]] = []
     for raw in records:  # blank lines and all-blank rows are skipped by the opener

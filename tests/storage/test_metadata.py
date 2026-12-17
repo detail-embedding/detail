@@ -86,7 +86,7 @@ def test_load_import_csv_parses(tmp_path):
         ["recording_id", "animal_id", "treatment"],
         [["s1", "M001", "drug_A"], ["s2", "M002", ""]],
     )
-    key, cols, rows = md.load_import_csv(p)
+    key, cols, rows = md.load_import_csv(p, user_columns=[])
     assert key == "recording_id"
     assert cols == ["animal_id", "treatment"]
     assert rows == [
@@ -101,7 +101,7 @@ def test_load_import_csv_with_no_key_column_names_its_columns(tmp_path):
     p = tmp_path / "m.csv"
     _write_csv(p, ["animal_id", "Session Clip"], [["M001", "m27.mp4"]])
     with pytest.raises(md.MissingKeyColumnError, match="Session Clip") as caught:
-        md.load_import_csv(p)
+        md.load_import_csv(p, user_columns=[])
     assert caught.value.header == ["animal_id", "Session Clip"]
     assert "recording_id" in str(caught.value) and "video" in str(caught.value)
 
@@ -143,7 +143,7 @@ def test_load_import_csv_keys_on_a_named_column_and_drops_the_derived_ones(tmp_p
         ["Session Clip", "name", "file", "dose"],
         [["m27.mp4", "m27", "m27.mp4", "0.5"]],
     )
-    kind, cols, rows = md.load_import_csv(p, key_column="Session Clip")
+    kind, cols, rows = md.load_import_csv(p, key_column="Session Clip", user_columns=[])
     assert (kind, cols) == ("file", ["dose"])
     assert rows == [("m27.mp4", {"dose": "0.5"})]
 
@@ -152,7 +152,7 @@ def test_load_import_csv_refuses_a_key_column_it_does_not_have(tmp_path):
     p = tmp_path / "m.csv"
     _write_csv(p, ["video", "dose"], [["m27.mp4", "0.5"]])
     with pytest.raises(ValueError, match="no column 'clip'.*video, dose"):
-        md.load_import_csv(p, key_column="clip")
+        md.load_import_csv(p, key_column="clip", user_columns=[])
 
 
 def test_load_import_csv_rejects_duplicate_headers(tmp_path):
@@ -161,7 +161,7 @@ def test_load_import_csv_rejects_duplicate_headers(tmp_path):
     p = tmp_path / "m.csv"
     _write_csv(p, ["recording_id", "x", "x"], [["s1", "a", "b"]])
     with pytest.raises(ValueError, match="duplicate column"):
-        md.load_import_csv(p)
+        md.load_import_csv(p, user_columns=[])
 
 
 def test_validate_import_unknown_recording_is_error():
@@ -209,7 +209,7 @@ def test_export_metadata_writes_template(tmp_path):
         "recording_id,animal_id,treatment\ns1,M001,drug_A\ns2,M002,\n"
     )
     # round-trips back through the importer
-    key, cols, rows = md.load_import_csv(out)
+    key, cols, rows = md.load_import_csv(out, user_columns=md.columns(proj))
     assert (key, cols) == ("recording_id", ["animal_id", "treatment"])
     assert rows[0] == ("s1", {"animal_id": "M001", "treatment": "drug_A"})
 
