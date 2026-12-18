@@ -34,6 +34,8 @@ from pathlib import Path
 
 import numpy as np
 
+from detail.configs.method_params import resolve_method_params
+from detail.configs.tracker_params import IoUSingleTrackerConfig
 from detail.core.dataclasses import TrackingJob, TrackingProgressEvent
 from detail.core.progress import ThrottledProgress, remaining_seconds
 from detail.core.protocols import Tracker
@@ -87,23 +89,10 @@ class IoUSingleTracker(Tracker):
     tracker_id = "iou_single_tracker"
     supported_backends = ["cpu"]
 
-    HYPERPARAMS_SCHEMA = {
-        "conf_threshold": (float, 0.05),  # min conf to be a subject candidate
-        "secondary_conf": (float, 0.05),  # min conf to be an attachable fragment
-        "merge_iou": (float, 0.1),  # bbox-overlap pre-filter for fragment merging
-        "merge_mask_iou": (float, 0.5),  # mask-overlap floor: rejects glass reflections
-        "max_merge": (int, 0),  # fragments merged per frame (0 = cleanest silhouette)
-        "iou_weight": (float, 1.0),  # weight of the continuity bonus in the score
-        "max_missed": (int, 30),  # frames the subject may be absent before re-acquire
-        # Off by default: IoU continuity already identifies the subject, so the
-        # contiguity gate only hurts — on busy detect runs it rejects the subject's
-        # *split* mask and lets selection fall through to a contiguous distractor
-        # (subject teleports). Default False also skips the per-frame mask decode.
-        "require_contiguous": (bool, False),
-    }
+    config_model = IoUSingleTrackerConfig
 
-    def validate_hyperparams(self, hyperparams: dict) -> dict:
-        return _common.validate_hyperparams(self.HYPERPARAMS_SCHEMA, hyperparams)
+    def validate_hyperparams(self, hyperparams: dict | None) -> dict:
+        return resolve_method_params(self, hyperparams, owner_id=self.tracker_id)
 
     def track(
         self,

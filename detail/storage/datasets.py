@@ -13,6 +13,7 @@ from pathlib import Path
 
 import yaml
 
+from detail.configs.labeling import check_class_numbering
 from detail.core import atomic
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
@@ -104,7 +105,12 @@ def write_data_yaml(
     the index each point swaps with under a left-right flip (from the skeleton's pairs; a
     midline point maps to itself), so Ultralytics' flip augmentation does not teach
     left/right swaps. ``flip_idx`` without ``kpt_shape`` is refused: it describes points.
+
+    ``names`` must number its classes 0 to n-1 with each name once
+    (``configs.labeling.check_class_numbering``): every dataset source writes through here,
+    so one that numbers its classes another way fails here, not at training.
     """
+    check_class_numbering(list(names.items()))
     if flip_idx is not None and kpt_shape is None:
         raise ValueError("flip_idx describes keypoints; give kpt_shape with it")
     data = {

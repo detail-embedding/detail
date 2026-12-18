@@ -68,8 +68,8 @@ def test_analysis_module_config_widget_builds(qapp, module_id):
 
 
 def test_tracking_form_rebuilds_for_iou_single_tracker(qapp):
-    # The tracking form is schema-driven; selecting a tracker rebuilds its
-    # hyperparam widgets from HYPERPARAMS_SCHEMA. Exercise the new tracker's schema
+    # The tracking form is model-driven; selecting a tracker rebuilds its
+    # hyperparam widgets from its config_model. Exercise the second tracker's model
     # (its own float/int/bool knobs) so a change that breaks the rebuild is caught.
     widget = GUI_MODULES["tracking"].config_widget()
     widget._tracker.setCurrentText("iou_single_tracker")
@@ -1186,10 +1186,12 @@ def test_home_drops_a_delivery_computed_for_cards_that_are_gone(
     stale = page._preview_gen
     page._refresh()  # deletes the cards the stale generation was computed for
 
-    page._apply_facts(stale, [{"n_recordings": 99, "counts": {}, "modified_at": 0}])
+    page._apply_facts(stale, 0, {"n_recordings": 99, "counts": {}, "modified_at": 0})
     assert page._cards[0]._summary.text() == "…", "a stale result was applied anyway"
-    page._apply_previews(stale, [None])
+    page._apply_preview(stale, 0, None)
     assert page._cards[0]._thumb.text() == "…"
+    page._apply_facts(stale, 0, OSError("gone"))  # nor a stale failure
+    assert page._cards[0]._summary.text() == "…"
 
 
 def test_experiment_cards_are_all_the_same_height(qapp, tmp_path, monkeypatch):

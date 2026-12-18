@@ -92,7 +92,8 @@ def _read_teachers(experiment, tracking: UpstreamSpecPicker) -> tuple:
     """Off the UI thread: the finished detect runs, the tracking-run groups over every
     recording (what the patch teacher can be given), and each group's own run per recording
     (a run id is a per-recording counter, §6.5), so launching reads nothing."""
-    recordings = list(experiment.recordings)  # off-thread
+    # Readable recordings only: one that cannot be read has no runs to offer (#152).
+    recordings = list(experiment.recording_listing().items)  # off-thread
     groups = tracking.resolve(recordings)
     runs = spec_runs(recordings, "tracking", groups)
     return finished_detect_runs(experiment), groups, len(recordings), runs
@@ -110,7 +111,7 @@ def finished_detect_runs(experiment) -> list[dict]:
     names = experiment.recording_names()
     rows: list[dict] = []
     with read_cache.pinned():
-        for recording in experiment.recordings:  # off-thread
+        for recording in experiment.recording_listing().items:  # off-thread
             data = recording_store.read_recording(recording.dir)
             for run in data.get("keypoint_detect_runs", []):
                 if str(run.get("status", "complete")) != "complete":

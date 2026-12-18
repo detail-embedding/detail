@@ -28,6 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from detail.api.run_preview import _global_to_part, _square_crop
+from detail.core import subject
 
 _FALLBACK_FPS = 30.0
 
@@ -37,6 +38,13 @@ RAW = "raw"
 OVERLAY = "overlay"
 MASK = "mask"
 RENDERS = (RAW, OVERLAY, MASK)
+
+#: A clip's longest side in pixels: the default, and the range every surface offers and
+#: ``exporters.check_request`` holds an export to before it starts. Below the floor a crop is
+#: a few pixels (0 fails inside the resize); above the ceiling a cropped frame costs size² of
+#: memory for every bout open at once. The source's aspect is kept either way.
+CLIP_SIZE_PX = 640
+CLIP_SIZE_RANGE = (64, 4096)
 
 
 def resolve_renders(renders: Sequence[str]) -> tuple[str, ...]:
@@ -79,25 +87,27 @@ def box_map(part: dict, track_id: int) -> dict[int, np.ndarray]:
     return {f: box for f, (box, _rle) in track_rows(part, track_id).items()}
 
 
-def track_rows(part: dict, track_id: int) -> dict[int, tuple[np.ndarray, str]]:
-    """``{local frame -> (bbox, mask_rle)}`` for one track in one part, read once.
+def track_rows(
+    part: dict, track_id: int
+) -> dict[int, tuple[np.ndarray, tuple[str, ...]]]:
+    """``{local frame -> (bbox, mask pieces)}`` for one track in one part, read once.
 
-    Both columns come off the same filtered rows, so a renderer that draws the mask and one
-    that crops to the box pay a single pass over the zarr rather than one each.
+    One entry per frame however many detections the track has on it: the box is the union of
+    the pieces' boxes and the masks are every piece's RLE, OR-ed when drawn
+    (``core/subject.py``, #154). Both columns come off the same filtered rows, so a renderer
+    that draws the mask and one that crops to the box pay a single pass over the zarr.
     """
     reader, assignment = part.get("reader"), part.get("assignment")
     if reader is None or assignment is None or not reader.n_rows:
         return {}
-    frames = np.asarray(reader.column("frame_idx")[:])
-    boxes = reader.column("bbox")[:]
-    rle = reader.column("mask_rle")[:]
-    object_id = np.asarray(assignment.column("object_id")[:], dtype=np.int64)
-    keep = object_id == int(track_id)
+    groups = subject.track_frames(
+        reader.column("frame_idx")[:], assignment.column("object_id")[:], track_id
+    )
+    boxes = subject.union_boxes(np.asarray(reader.column("bbox")[:]), groups)
+    rle = np.asarray(reader.column("mask_rle")[:])
     return {
-        int(f): (box, str(counts))
-        for f, box, counts in zip(
-            frames[keep], np.asarray(boxes)[keep], np.asarray(rle)[keep]
-        )
+        int(frame): (boxes[i], tuple(str(c) for c in rle[groups.rows_of(i)]))
+        for i, frame in enumerate(groups.frames)
     }
 
 
@@ -357,7 +367,7 @@ def render_part(
 def _payload(
     render: str,
     bgr: np.ndarray,
-    row: tuple[np.ndarray, str],
+    row: tuple[np.ndarray, tuple[str, ...]],
     size: int,
     out_size: tuple[int, int],
     sample: tuple[np.ndarray, np.ndarray] | None,
@@ -391,7 +401,9 @@ def _payload(
 
 
 def _mask_image(
-    src: tuple[int, int], mask_rle: str, encoded: tuple[int, int] | None = None
+    src: tuple[int, int],
+    mask_rle: tuple[str, ...],
+    encoded: tuple[int, int] | None = None,
 ) -> np.ndarray:
     """The subject's mask as a black-and-white BGR frame at the source resolution.
 
@@ -399,17 +411,15 @@ def _mask_image(
     is what makes this loadable as a binary mask on the other side rather than as a grey image
     somebody has to threshold and guess at.
     """
-    from detail.core.utils import decode_mask
-
-    if not mask_rle:
+    if not any(mask_rle):
         return np.zeros((*src, 3), np.uint8)
-    mask = decode_mask(mask_rle, encoded or src, out=src)
+    mask = subject.union_mask(mask_rle, encoded or src, out=src)
     return np.repeat((mask.astype(np.uint8) * 255)[:, :, None], 3, axis=2)
 
 
 def _blend_cropped(
     cropped: np.ndarray,
-    mask_rle: str,
+    mask_rle: tuple[str, ...],
     src: tuple[int, int],
     box: np.ndarray,
     size: int,
@@ -423,12 +433,11 @@ def _blend_cropped(
     the copy was the largest cost in building a node cache
     and, because it holds the GIL, what serialised the parts decoded in parallel.
     """
-    from detail.core.utils import decode_mask
     from detail.core.visualize import MASK_TINT, bgr_to_rgb, draw_mask, rgb_to_bgr
 
-    if not mask_rle:
+    if not any(mask_rle):
         return cropped
-    ones = decode_mask(mask_rle, encoded or src, out=src).view(np.uint8)
+    ones = subject.union_mask(mask_rle, encoded or src, out=src).view(np.uint8)
     window = _square_crop(np.broadcast_to(ones[:, :, None], (*src, 3)), box, size)
     return rgb_to_bgr(draw_mask(bgr_to_rgb(cropped), window[:, :, 0] > 0, MASK_TINT))
 
@@ -450,7 +459,7 @@ def _sample_index(
 
 def _overlay(
     bgr: np.ndarray,
-    mask_rle: str,
+    mask_rle: tuple[str, ...],
     out_size: tuple[int, int],
     sample: tuple[np.ndarray, np.ndarray],
     encoded: tuple[int, int] | None = None,
@@ -467,14 +476,15 @@ def _overlay(
     """
     import cv2
 
-    from detail.core.utils import decode_mask
     from detail.core.visualize import MASK_TINT, bgr_to_rgb, draw_mask, rgb_to_bgr
 
     out = cv2.resize(bgr, out_size, interpolation=cv2.INTER_AREA)
-    if not mask_rle:
+    if not any(mask_rle):
         return out
     src = bgr.shape[:2]
-    mask = decode_mask(mask_rle, encoded or src, out=src)[sample[0]][:, sample[1]]
+    mask = subject.union_mask(mask_rle, encoded or src, out=src)[sample[0]][
+        :, sample[1]
+    ]
     return rgb_to_bgr(draw_mask(bgr_to_rgb(out), mask, MASK_TINT))
 
 

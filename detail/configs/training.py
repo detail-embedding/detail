@@ -1,8 +1,7 @@
 """Training config model (§12) — the single source for a trainer's hyperparameters: each
-parameter's type, bounds, default, help, and label. Unlike the tracking model (which types the run
-envelope and leaves tracker hyperparameters to ``HYPERPARAMS_SCHEMA``), the trainer's knobs are
-modelled here directly: the trainer sets ``config_model``, and the GUI form, CLI ``--help``, and
-``validate_hyperparams`` all read this one source.
+parameter's type, bounds, default, help, and label. The trainer sets ``config_model``, and the GUI
+form, CLI ``--help``, and ``validate_hyperparams`` all read this one source, as a tracker's
+settings do (``configs/tracker_params.py``).
 
 Per-trainer: each trainer declares its own model (there is one trainer today). ``extra="forbid"``
 so an unknown hyperparameter is a hard error, matching the old dict schema's rejection.

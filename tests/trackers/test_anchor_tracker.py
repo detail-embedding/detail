@@ -104,12 +104,14 @@ def test_validate_hyperparams_defaults_and_override():
 
 def test_validate_hyperparams_rejects_unknown_wrong_type_and_multi_subject():
     t = AnchorTracker()
-    with pytest.raises(ValueError, match="unknown hyperparams"):
+    with pytest.raises(
+        ValueError, match=r"anchor_tracker has no parameter\(s\) \['nope'\]"
+    ):
         t.validate_hyperparams({"nope": 1})
-    with pytest.raises(ValueError, match="must be float"):
+    with pytest.raises(ValueError, match="conf_threshold"):
         t.validate_hyperparams({"conf_threshold": "x"})
-    with pytest.raises(ValueError, match="must be bool"):
-        t.validate_hyperparams({"require_contiguous": 1})
+    with pytest.raises(ValueError, match="require_contiguous"):
+        t.validate_hyperparams({"require_contiguous": "maybe"})
     with pytest.raises(ValueError, match="num_subjects=1 only"):
         t.validate_hyperparams({"num_subjects": 2})
 

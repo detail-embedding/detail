@@ -53,9 +53,11 @@ from PyQt6.QtWidgets import (
 
 from detail.analysis import clip_query
 from detail.api.run_preview import DEFAULT_PREVIEW_FPS, ClipQueryPreview
+from detail.configs.query import QueryConfig
 from detail.core.chart_theme import LIGHT, rgb
+from detail.gui._pydantic_form import field_widget
 from detail.gui.dialog import Dialog
-from detail.gui.spin import SECONDS, FloatSpin, IntSpin
+from detail.gui.spin import SECONDS, FloatSpin
 from detail.gui import example_spread
 from detail.gui import frame_source
 from detail.gui.busy import decode_overlay
@@ -1181,8 +1183,8 @@ class ClipExampleDialog(Dialog):
             self._recording.addItem(recording.name, recording.id)
         top.addWidget(self._recording)
         top.addWidget(QLabel("Track:"))
-        self._track = IntSpin()
-        self._track.setRange(0, 9999)
+        # The query's own subject field: its range is the one the run is checked against.
+        self._track = field_widget(QueryConfig, "track_id")
         top.addWidget(self._track)
         top.addStretch()
         layout.addLayout(top)
