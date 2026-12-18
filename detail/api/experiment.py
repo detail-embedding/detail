@@ -1604,9 +1604,7 @@ class Experiment:
         experiment_dir: Path | str,
         *,
         take_over: bool = False,
-        force: bool = False,
         read_only: bool = False,
-        progress: Callable[[float, str], None] | None = None,
     ) -> "Experiment":
         """Open an existing experiment (validates config.yaml) and take it for this computer.
 
@@ -1615,42 +1613,62 @@ class Experiment:
 
         Args:
             experiment_dir: The experiment's folder.
-            take_over: Also take an experiment another computer left open.
-            force: With ``take_over``, also take one another computer is still using. The
-                call then waits (about 40 s) before returning, so that computer has stopped.
+            take_over: Also take an experiment another computer left open. One it is still
+                using is refused; :meth:`force_take_over` takes that.
             read_only: Read ``config.yaml`` and take and write nothing. Every read works;
                 reconcile writes nothing; a launch still takes the experiment or is refused.
-            progress: ``progress(fraction, message)``, driven during the forced wait.
 
         Raises:
             ExperimentInUseError: Another computer holds the experiment.
             ExperimentLeftOpenError: Another computer left it open and ``take_over`` is false.
             ComputerIdError: This computer has no readable machine id.
-            ValueError: ``read_only`` with ``take_over``, or ``force`` without ``take_over``.
+            ValueError: ``read_only`` with ``take_over``.
         """
         if read_only and take_over:
             raise ValueError("read_only=True takes nothing, so it cannot take over")
         experiment_store.read_config(experiment_dir)
         experiment = cls(experiment_dir)
         if not read_only:
-            experiment.hold(take_over=take_over, force=force, progress=progress)
+            experiment.hold(take_over=take_over)
         return experiment
 
-    def hold(
-        self,
-        *,
-        take_over: bool = False,
-        force: bool = False,
+    @classmethod
+    def force_take_over(
+        cls,
+        experiment_dir: Path | str,
         progress: Callable[[float, str], None] | None = None,
-    ) -> None:
+    ) -> "Experiment":
+        """Open an experiment another computer is still using, taking it from that computer.
+
+        For when nobody can close Detail there. The runs in progress there
+        (:meth:`runs_in_progress`) are stopped. The experiment is this computer's at once, and
+        this call then waits about 40 s before it returns, so the other computer has seen the
+        take-over and stopped writing: two computers never write at once. A surface asks
+        first, and drives ``progress`` while it waits.
+
+        Args:
+            experiment_dir: The experiment's folder.
+            progress: ``progress(fraction, message)``, called about once a second during
+                the wait.
+
+        Raises:
+            ExperimentInUseError: The experiment is being opened elsewhere at this moment.
+            ComputerIdError: This computer has no readable machine id.
+        """
+        experiment_store.read_config(experiment_dir)
+        experiment = cls(experiment_dir)
+        experiment_lock.hold(
+            experiment.dir, take_over=True, force=True, progress=progress
+        )
+        return experiment
+
+    def hold(self, *, take_over: bool = False) -> None:
         """Take this experiment for this computer, for an object already built.
 
         A hold is per process and is not counted: holding twice does nothing more, and one
         :meth:`close` lets go. Arguments and errors are :meth:`open`'s.
         """
-        experiment_lock.hold(
-            self.dir, take_over=take_over, force=force, progress=progress
-        )
+        experiment_lock.hold(self.dir, take_over=take_over)
 
     def close(self) -> None:
         """Let go of the experiment, so another computer can open it. Safe to call twice;

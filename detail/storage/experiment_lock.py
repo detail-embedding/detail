@@ -785,6 +785,20 @@ def hold(
         raise ValueError("force=True needs take_over=True")
     experiment_dir = _key(experiment_dir)
     cid = computer_id()
+    try:
+        _hold(experiment_dir, cid, take_over, force, progress)
+    except PermissionError as exc:
+        # The lock folder is not a name the user knows; the experiment's folder is.
+        raise PermissionError(exc.errno, exc.strerror, str(experiment_dir)) from exc
+
+
+def _hold(
+    experiment_dir: Path,
+    cid: str,
+    take_over: bool,
+    force: bool,
+    progress: Callable[[float, str], None] | None,
+) -> None:
     with _state_lock:
         existing = _holds.get(experiment_dir)
     if existing is not None and not existing.lost:

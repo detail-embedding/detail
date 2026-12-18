@@ -149,13 +149,14 @@ def test_a_forced_open_takes_an_experiment_in_use_and_reports_the_wait(
     other.forget_holds()
     other.other_takes_over(experiment.dir, age=5)
     monkeypatch.setattr(el, "LOCK_FORCE_WAIT_S", 0.2)
+    with pytest.raises(el.ExperimentInUseError, match="in use on other-pc"):
+        Experiment.open(experiment.dir, take_over=True)  # take_over alone never forces
     seen = []
-    Experiment.open(
+    forced = Experiment.force_take_over(
         experiment.dir,
-        take_over=True,
-        force=True,
         progress=lambda fraction, message: seen.append((fraction, message)),
     )
+    assert forced.name == "study"
     assert _held_by(experiment.dir) == _mine()
     assert seen[-1][0] == 1.0 and "Waiting for other-pc" in seen[-1][1]
 
