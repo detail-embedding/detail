@@ -27,6 +27,7 @@ exclude_docs: |
   input-images-intro.md
   embedding-models-intro.md
   measures-intro.md
+  stored-files-intro.md
   modules/_intros/*
 
 # Broken links/anchors fail the build (docs/docs_design.md §9, Tenet 6).
@@ -114,6 +115,7 @@ plugins:
         - scripts/gen_docs_measures.py
         - scripts/gen_docs_manifest.py
         - scripts/gen_docs_requirements.py
+        - scripts/gen_docs_formats.py
         # A page that moved keeps its old address: the old .html forwards to the new page.
         - scripts/gen_docs_moved_pages.py
   - mkdocstrings:
@@ -203,4 +205,6 @@ nav:
       - Python API: reference/api.md
       - Manifest: reference/manifest.md
       - GUI requirements: reference/gui-requirements.md
+      - Stored files: reference/stored-files.md
+      - Troubleshooting: troubleshooting.md
       - Release notes: changelog.md

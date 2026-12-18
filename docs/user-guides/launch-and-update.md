@@ -183,6 +183,7 @@ Use this when a new release misbehaves and you want the one before it.
 earlier release would misread, the earlier release will not open it and says *This experiment
 was made by a newer Detail. Update Detail to open it.* Nothing in the experiment is changed or
 lost: [update Detail](#update-detail) and it opens again. Experiments that never used such a
-feature open in both releases.
+feature open in both releases. [Troubleshooting](../troubleshooting.md#newer-detail) says how to
+list the files the earlier release cannot read.
 
 To return to the newest release: `git checkout main`, then [update Detail](#update-detail).
