@@ -183,6 +183,10 @@ HAND_SET: dict[str, str] = {
         "`LabelingConfig.n_frames` is required — the model has no default to seed — so the "
         "dialog supplies its own starting count"
     ),
+    "fit.py:_every_n": (
+        "`DatasetExportConfig.every_n` defaults to None, which is the dialog's 'All frames' "
+        "choice — the model has no number to seed — so the N box opens on its own suggestion"
+    ),
 }
 
 
