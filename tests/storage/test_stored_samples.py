@@ -48,6 +48,7 @@ import yaml
 from detail.core import format_members
 from detail.core import formats
 from detail.storage import format_shapes
+from detail.storage import records
 from scripts import build_stored_samples as build
 from tests.stored_samples import place
 from tests.stored_samples import shapes
@@ -398,7 +399,48 @@ def test_every_closed_member_appears_in_a_stored_sample(placed):
     excused = format_members.NOT_IN_A_SAMPLE
     assert closed_members_never_stored(formats.FORMATS, held, excused) == []
     assert excused_members_a_sample_holds(held, excused) == []
-    assert sum(len(m) for by in excused.values() for m in by.values()) <= 62
+    # 62 until the file check, run on real experiments, found the eight members of a
+    # patch-matching distill teacher that no sample holds. From here it only comes down.
+    assert sum(len(m) for by in excused.values() for m in by.values()) <= 70
+
+
+def test_a_patch_matching_teacher_reads(placed):
+    """A distill run whose teacher is a patch-matching method stores members the samples'
+    run (a keypoint detect teacher) does not. Real experiments hold them, and a closed
+    part that did not list them refused each such run and its model as made by a newer
+    Detail. The members are the ones ``keypoint_distill._resolve_patch_teacher`` and
+    ``resolve_method`` write."""
+    patch_teacher = {
+        "kind": "model",
+        "model_id": "dinov3_match",
+        "model_variant": "vit_large",
+        "settings": {"crop_px": 448, "decode": "skeleton", "side_rule": "off"},
+        "example_set": {"id": "ex_01", "digest": "b70427597a649c67"},
+        "skeleton": {"names": ["head", "tail"], "edges": [[0, 1]]},
+        "skeleton_ref": None,
+        "tracking_runs": {"recording_000": "track_01"},
+        "match": {"mask_grow": 0.05, "min_inside": 0.5},
+        "compute": {"backend": "cuda", "device_indices": [0]},
+    }
+    run = sorted(placed.rglob("distill/*/distill.yaml"))[0]
+    body = records.parse_record(run, "distill_run")
+    body["config"]["teacher"] = patch_teacher
+    records.check_body(body, "distill_run", run)
+    model = next(
+        path
+        for path in sorted(placed.rglob("models/*/model.yaml"))
+        if "teacher" in records.parse_record(path, "model_record")
+    )
+    body = records.parse_record(model, "model_record")
+    body["teacher"] = {
+        "kind": "model",
+        "distill_run_id": "distill_002",
+        "dataset_id": "dataset_002",
+        "model_id": "dinov3_match",
+        "example_set": {"id": "ex_01", "digest": "b70427597a649c67"},
+        "tracking_runs": {"recording_000": "track_01"},
+    }
+    records.check_body(body, "model_record", model)
 
 
 def test_a_closed_member_no_sample_holds_is_reported(placed):
