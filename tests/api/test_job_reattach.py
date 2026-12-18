@@ -13,6 +13,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
@@ -128,6 +130,53 @@ def test_attached_run_reconciles_a_killed_worker(tmp_path, kind):
     _, _write, read_record = _WRITERS[kind]
     assert handle.status == "failed"
     assert read_record(run_dir)["status"] == "failed"
+
+
+@pytest.mark.parametrize("kind", sorted(_WRITERS))
+def test_attached_run_settles_nothing_in_an_experiment_another_computer_holds(
+    tmp_path, monkeypatch, kind
+):
+    """The killed-worker backstop writes only where the experiment is held (§6, *Reconcile
+    writes only where the experiment is held*), like the processing and distill handles'.
+
+    A pid read on this computer says nothing about a worker on the computer that holds the
+    experiment, so a handle here (Active processes, a reader of a shared folder) keeps
+    following and writes nothing, and folds nothing when the run ends there.
+    """
+    from detail.api import experiment as experiment_module
+    from detail.executor import rundir
+    from tests import lock_stand_in as other
+
+    proj = Experiment.create("p", tmp_path)
+    run_dir = _running(proj, kind, pid=_dead_pid())
+    proj.close()
+    other.forget_holds()
+    other.other_takes_over(proj.dir, age=5)
+    before = other.tree_bytes(proj.dir)
+    reads = []
+
+    def dead_here(pid):
+        reads.append(pid)
+        return False
+
+    monkeypatch.setattr(experiment_module, "pid_alive", dead_here)
+    handle = Experiment(proj.dir).attach_job_run(kind, "x_01")
+    handle._poll = 0.005
+    follower = threading.Thread(target=handle.wait, daemon=True)
+    follower.start()
+    deadline = time.monotonic() + 30
+    # Two rounds of two strikes: the backstop was asked twice.
+    while len(reads) < 4 and follower.is_alive():
+        assert time.monotonic() < deadline, "the handle stopped reading the pid"
+        time.sleep(0.005)
+    assert follower.is_alive(), "it gave up on a run that is alive on another computer"
+    assert other.tree_bytes(proj.dir) == before
+
+    rundir.set_status(run_dir, rundir.JobStatus.COMPLETE)  # the run ends over there
+    follower.join(timeout=30)
+    assert not follower.is_alive()
+    _, _write, read_record = _WRITERS[kind]
+    assert read_record(run_dir)["status"] == "running", "folded into another's record"
 
 
 @pytest.mark.parametrize("kind", sorted(_WRITERS))

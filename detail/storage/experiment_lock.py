@@ -785,6 +785,20 @@ def hold(
         raise ValueError("force=True needs take_over=True")
     experiment_dir = _key(experiment_dir)
     cid = computer_id()
+    try:
+        _hold(experiment_dir, cid, take_over, force, progress)
+    except PermissionError as exc:
+        # The lock folder is not a name the user knows; the experiment's folder is.
+        raise PermissionError(exc.errno, exc.strerror, str(experiment_dir)) from exc
+
+
+def _hold(
+    experiment_dir: Path,
+    cid: str,
+    take_over: bool,
+    force: bool,
+    progress: Callable[[float, str], None] | None,
+) -> None:
     with _state_lock:
         existing = _holds.get(experiment_dir)
     if existing is not None and not existing.lost:
@@ -956,6 +970,41 @@ def require_experiment_lock(experiment_dir: Path | str) -> None:
         if hold_.lost:
             raise ExperimentInUseError(taken_over_text(hold_.taken_by), None)
     hold(experiment_dir)
+
+
+def lost_hold_text(experiment_dir: Path | str) -> str:
+    """The *Taken over* text for this process's lost hold of the experiment, naming the
+    computer that took it as the hold saw it. What a stopped run's record says (§6)."""
+    with _state_lock:
+        hold_ = _holds.get(_key(experiment_dir))
+    return taken_over_text(hold_.taken_by if hold_ is not None else "another computer")
+
+
+def refuse_if_held_elsewhere(experiment_dir: Path | str) -> None:
+    """Refuse an experiment another computer holds, as ``hold`` would; take and write nothing.
+
+    For a step that deletes the experiment rather than writing in it: an import that replaces
+    it (§15). An experiment that is free, or this computer's, passes. One read of
+    ``lock.yaml``.
+
+    Raises:
+        ExperimentInUseError: Another computer is using it, closing it, or opening it.
+        ExperimentLeftOpenError: Another computer left it open.
+        ComputerIdError: This computer has no readable machine id.
+    """
+    experiment_dir = _key(experiment_dir)
+    try:
+        record = _read_lock_file(_lock_path(experiment_dir))
+    except _Unreadable:
+        raise ExperimentInUseError(
+            being_opened_text(), read_holder(experiment_dir)
+        ) from None
+    if record is None:
+        return
+    age_s = time.time() - _reference_mtime(experiment_dir, record)
+    state = _state(record, computer_id(), age_s, LOCK_CLOCK_MARGIN_S)
+    if state not in ("here", "free"):
+        _refuse(experiment_dir, record, state, age_s)
 
 
 class LockKeeper(threading.Thread):

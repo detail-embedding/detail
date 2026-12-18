@@ -392,6 +392,20 @@ def test_a_clean_stop_rides_out_a_reader_holding_its_holder_file(exp):
     assert _lock(exp)["released"] is True
 
 
+#: ``threading.TIMEOUT_MAX`` on Windows, the smallest of the platforms the suite runs on.
+_WINDOWS_TIMEOUT_MAX = 4294967.0
+
+
+def test_the_suites_keeper_interval_is_a_wait_every_platform_accepts():
+    """The suite keeps the keeper from waking by itself with a long interval (conftest), and
+    the keeper waits it out with ``Event.wait``, which refuses a timeout past
+    ``threading.TIMEOUT_MAX``. That is about 49.7 days on Windows and 292 years on Linux:
+    ``10**9`` killed every keeper thread on Windows with ``OverflowError``, failing each test
+    that held an experiment, while Linux CI stayed green. So the interval is held to the
+    Windows limit on every platform, where CI can see it."""
+    assert 3600 <= el.LOCK_REFRESH_S <= _WINDOWS_TIMEOUT_MAX
+
+
 def test_the_keeper_refreshes_prunes_and_clears_a_release(exp):
     el.hold(exp)
     own = el._holder_path(exp, HERE, os.getpid())

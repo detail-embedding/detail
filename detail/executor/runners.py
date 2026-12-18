@@ -20,6 +20,8 @@ from detail.core.dataclasses import (
 from detail.core.utils import utc_timestamp
 
 RUNNER_MODULES_ENV = "DETAIL_RUNNER_MODULES"
+#: Tells every detached Detail process its experiment (`local.start_detached`, §6).
+EXPERIMENT_DIR_ENV = "DETAIL_EXPERIMENT_DIR"
 
 
 @dataclass(frozen=True)

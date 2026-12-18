@@ -15,8 +15,10 @@ from detail.core import resource_peaks
 from detail.core.dataclasses import JobStatus
 from detail.executor import rundir
 from detail.storage import activity
+from detail.storage import experiment_lock
 from detail.storage import run_facts
 from detail.executor.runners import (
+    EXPERIMENT_DIR_ENV,
     JOB_RUNNERS,
     RUNNER_MODULES_ENV,
     import_runner_modules,
@@ -39,8 +41,46 @@ def _start_cancel_watcher(run_dir, stop_event: threading.Event) -> None:
     threading.Thread(target=watch, daemon=True).start()
 
 
-def run_job(run_dir) -> JobStatus:
-    """Run the job described by ``run_dir/job.json`` and return its terminal status."""
+#: Set when this worker's hold of its experiment is lost (another computer took it over).
+_HOLD_LOST = threading.Event()
+#: Set when the job's runner has returned or raised.
+_JOB_ENDED = threading.Event()
+#: How long a job may keep running after its lost-hold cancel before the worker exits without
+#: writing more (§6): a blocking backend ignores the cancel flag.
+LOST_HOLD_EXIT_S = 5.0
+
+
+def _hold_experiment(run_dir, experiment_dir: str) -> bool:
+    """Hold the worker's experiment before its job runs; ``False`` when it is refused.
+
+    A refused worker writes nothing in the experiment, not even to its log: the experiment is
+    another computer's, and that computer's reconcile settles this run's record.
+    """
+
+    def on_lost(_experiment_dir) -> None:
+        _HOLD_LOST.set()
+        rundir.request_cancel(run_dir)
+
+        def give_up() -> None:
+            if not _JOB_ENDED.wait(LOST_HOLD_EXIT_S):
+                os._exit(1)  # the job ignored the cancel: stop without writing more
+
+        threading.Thread(target=give_up, daemon=True).start()
+
+    experiment_lock.on_hold_lost(on_lost)
+    try:
+        experiment_lock.hold(experiment_dir)
+    except (experiment_lock.ExperimentInUseError, experiment_lock.ComputerIdError):
+        return False
+    return True
+
+
+def run_job(run_dir, experiment_dir: str | None = None) -> JobStatus:
+    """Run the job described by ``run_dir/job.json`` and return its terminal status.
+
+    ``experiment_dir`` is the experiment this worker holds, when it holds one: a run whose
+    hold was lost ends ``cancelled`` with the "taken over" text, whatever its runner did.
+    """
     job_type = rundir.read_envelope(run_dir)["job"]["type"]
     spec = JOB_RUNNERS.get(job_type)
     if spec is None:
@@ -89,6 +129,13 @@ def run_job(run_dir) -> JobStatus:
         # part that says *where* it failed — is discarded at the one moment it is wanted.
         # It goes to stderr, which `LocalExecutor.submit` points at run_dir/worker.log.
         traceback.print_exc()
+        if _HOLD_LOST.is_set():
+            rundir.set_status(
+                run_dir,
+                JobStatus.CANCELLED,
+                error=experiment_lock.lost_hold_text(experiment_dir),
+            )
+            return JobStatus.CANCELLED
         # A runner without resume that raised because the stop reached it (detection fails a
         # stopped part) was cancelled, not broken; the reason stays in `error`.
         status = (
@@ -100,6 +147,7 @@ def run_job(run_dir) -> JobStatus:
         rundir.set_status(run_dir, status, error=f"{type(exc).__name__}: {exc}")
         return status
     finally:
+        _JOB_ENDED.set()
         stop_event.set()
         run_facts.record(run_dir, peaks)
         # Whatever the outcome, the log ends when the job did, not at the last row its
@@ -109,6 +157,14 @@ def run_job(run_dir) -> JobStatus:
     # A stop-and-keep alone is a finish the user chose, so it lands COMPLETE; only a cancel is
     # an interruption. (A cancel wins if both were asked.) An interruption is `partial`
     # (resumable) only for a runner that can resume (`RunnerSpec.cancel_status`).
+    if _HOLD_LOST.is_set():
+        # Not `partial`: a resume here would write to another computer's experiment.
+        rundir.set_status(
+            run_dir,
+            JobStatus.CANCELLED,
+            error=experiment_lock.lost_hold_text(experiment_dir),
+        )
+        return JobStatus.CANCELLED
     status = (
         (spec.cancel_status or JobStatus.PARTIAL)
         if rundir.cancel_requested(run_dir)
@@ -124,7 +180,13 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("usage: python -m detail.executor.worker <run_dir>")
     modules = [m for m in os.environ.get(RUNNER_MODULES_ENV, "").split(",") if m]
     import_runner_modules(modules)
-    status = run_job(argv[0])
+    # A worker outlives the app that launched it, so it keeps its experiment held itself
+    # (§6). One started by hand, without the variable, holds nothing.
+    experiment_lock.set_process_kind("worker")
+    experiment_dir = os.environ.get(EXPERIMENT_DIR_ENV) or None
+    if experiment_dir and not _hold_experiment(argv[0], experiment_dir):
+        return 1
+    status = run_job(argv[0], experiment_dir)
     return 0 if status == JobStatus.COMPLETE else 1
 
 
