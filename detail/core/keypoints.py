@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from detail.core import records
 from detail.core.dataclasses import ComputeTarget
 
 
@@ -126,6 +127,7 @@ class KeypointDetectJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "KeypointDetectJob":
+        records.check_keys(d, cls)
         d = dict(d)
         if "detection_run_id" not in d:
             raise ValueError(
@@ -193,6 +195,7 @@ class KeypointTrackJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "KeypointTrackJob":
+        records.check_keys(d, cls)
         if "tracking_run_id" not in d:
             raise ValueError(
                 f"keypoint track job {d.get('job_id')!r} was made from a per-track detect run "
@@ -267,8 +270,12 @@ class KeypointDatasetJob:
             "created_at": self.created_at,
         }
 
+    #: Keys only older shapes had (the track-run teacher before `teacher`); accepted, never written.
+    RETIRED_KEYS = frozenset({"track_runs"})
+
     @classmethod
     def from_dict(cls, d: dict) -> "KeypointDatasetJob":
+        records.check_keys(d, cls)
         teacher = dict(d.get("teacher") or {})
         if not teacher:  # a job written before the teacher field: the track-run teacher
             teacher = {

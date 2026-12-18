@@ -499,3 +499,83 @@ def test_settings_and_entries_are_checked_when_they_are_used(tmp_path, planted):
         )
     assert refused.value.detail == "run.yaml: unknown setting 'config.stride'"
     records.check_entry({"id": "a"}, "processing_run", "recordings[]", path)
+
+
+# --------------------------------------------------------------------------- #
+# every closed part of every record format, and every open one
+# --------------------------------------------------------------------------- #
+# Data-driven over the table (``core/format_members.py``), so a part is covered the day
+# it is listed. A body is built along the part's path: ``a.b`` nests a block, ``a[]`` a
+# one-entry list, ``a.*`` one value under a made-up id.
+LATER = "zz_later"
+
+
+def _nest(part: str, leaf: dict) -> dict:
+    """The smallest body that holds ``leaf`` at the part path ``part``."""
+    if not part:
+        return leaf
+    body = leaf
+    for segment in reversed(part.split(".")):
+        each = segment.endswith("[]")
+        key = segment.removesuffix("[]")
+        key = "an_id" if key == "*" else key
+        body = {key: [body] if each else body}
+    return body
+
+
+def _under(part: str, others) -> bool:
+    return any(part == o or part.startswith((o + ".", o + "[")) for o in others)
+
+
+def _file_scope(row: formats.Format) -> list[str]:
+    """The closed parts the record doorway checks on a read: not a module's settings
+    and not a per-entry list, which are checked when they are used."""
+    skipped = [*row.config_parts, *row.entry_scope]
+    return sorted(part for part in row.closed if not _under(part, skipped))
+
+
+CLOSED_PARTS = [
+    (name, part) for name in RECORD_FORMATS for part in _file_scope(formats.get(name))
+]
+OPEN_PARTS = [
+    (name, part) for name in RECORD_FORMATS for part in sorted(formats.get(name).open)
+]
+
+
+@pytest.mark.parametrize("format, part", CLOSED_PARTS)
+def test_an_unknown_member_in_a_closed_part_is_refused_naming_it(
+    tmp_path, format, part
+):
+    row = formats.get(format)
+    path = _path(tmp_path, format)
+    path.write_text(_text(path, _nest(part, {})), encoding="utf-8")
+    records.read_record(path, format)  # the part itself is known
+    path.write_text(_text(path, _nest(part, {LATER: 1})), encoding="utf-8")
+    with pytest.raises(NewerFormatError) as refused:
+        records.read_record(path, format)
+    named = f"{part}.{LATER}".replace(".*.", ".*.") if part else LATER
+    assert str(refused.value) == records.newer_sentence(row.noun)
+    assert refused.value.detail == f"{path.name}: unknown setting '{named}'"
+    with pytest.raises(ValueError, match=f"has no member '{LATER}'|{LATER}"):
+        records.write_record(path, format, _nest(part, {LATER: 1}))
+
+
+@pytest.mark.parametrize("format, part", OPEN_PARTS)
+def test_an_unknown_member_in_an_open_part_is_read(tmp_path, format, part):
+    path = _path(tmp_path, format)
+    body = _nest(part, {LATER: 1})
+    path.write_text(_text(path, body), encoding="utf-8")
+    assert records.read_record(path, format) == body
+
+
+def test_the_per_part_cases_cover_the_table():
+    """The sweeps above are not empty, and a planted closed part joins them."""
+    assert len(CLOSED_PARTS) > 100 and len(OPEN_PARTS) > 60
+    assert _nest("a.b[].*.c", {LATER: 1}) == {
+        "a": {"b": [{"an_id": {"c": {LATER: 1}}}]}
+    }
+    row = dataclasses.replace(
+        formats.get("processing_run"),
+        closed={"": frozenset({"id"}), "notes": frozenset()},
+    )
+    assert _file_scope(row) == ["", "notes"]

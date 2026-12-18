@@ -19,10 +19,12 @@ library.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import secrets
 from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from pathlib import Path
@@ -468,6 +470,45 @@ def check_config(
     for name in config:
         if name not in members:
             raise _newer(path, row, member=f"{part}.{name}" if part else str(name))
+
+
+def check_keys(
+    data: Mapping,
+    owner: type,
+    *,
+    known: Iterable[str] | None = None,
+    noun: str = "run",
+) -> None:
+    """Refuse a key of a stored mapping that its typed reader does not know.
+
+    A typed reader that picks fields by name drops a key it does not know, and one that
+    builds its class with ``cls(**data)`` stops on it with a ``TypeError``. Both mean a
+    newer Detail wrote the mapping, and this says so, naming the key.
+
+    Args:
+        data: The stored mapping, as parsed.
+        owner: The class that reads it. Its dataclass fields are the keys it knows,
+            unless ``known`` names them; ``owner.RETIRED_KEYS`` names keys only older
+            shapes had, which are accepted.
+        known: The keys, where they are not the class's fields (a prompt's targets).
+        noun: What the mapping belongs to, for the sentence.
+
+    Raises:
+        NewerFormatError: ``data`` holds a key the reader does not know.
+    """
+    names = (
+        frozenset(known)
+        if known is not None
+        else frozenset(field.name for field in dataclasses.fields(owner))
+    )
+    retired = getattr(owner, "RETIRED_KEYS", frozenset())
+    for key in data:
+        # "type" is the tag `job_to_dict` and `progress_event_to_dict` add beside the fields.
+        if key not in names and key not in retired and key != "type":
+            raise NewerFormatError(
+                newer_sentence(noun),
+                detail=f"{owner.__name__}: unknown setting '{key}'",
+            )
 
 
 def check_entry(entry: Mapping, format: str, list_path: str, path: Path | str) -> None:

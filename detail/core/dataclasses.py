@@ -18,6 +18,8 @@ from enum import Enum
 
 import numpy as np
 
+from detail.core import records
+
 
 # --------------------------------------------------------------------------- #
 # Job status
@@ -119,6 +121,10 @@ class PromptTarget:
     cue: Cue
 
 
+#: The keys a stored prompt target holds: the cue is stored as its type and its payload.
+PROMPT_TARGET_KEYS = frozenset({"class_name", "cue_type", "cue"})
+
+
 def _cue_to_serialized(cue: Cue) -> tuple[str, object]:
     """Return the ``(cue_type, payload)`` pair for a cue.
 
@@ -178,6 +184,9 @@ class Prompt:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Prompt":
+        records.check_keys(d, cls)
+        for target in d["targets"]:
+            records.check_keys(target, PromptTarget, known=PROMPT_TARGET_KEYS)
         targets = [
             PromptTarget(
                 class_name=t["class_name"],
@@ -336,6 +345,7 @@ class ComputeTarget:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ComputeTarget":
+        records.check_keys(d, cls)
         return cls(**d)
 
 
@@ -421,6 +431,7 @@ class DetectionJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "DetectionJob":
+        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             recording_id=d["recording_id"],
@@ -447,6 +458,7 @@ class LabelingClass:
 
     @classmethod
     def from_dict(cls, d: dict) -> "LabelingClass":
+        records.check_keys(d, cls)
         return cls(**d)
 
 
@@ -499,6 +511,7 @@ class LabelingJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "LabelingJob":
+        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             dataset_id=d["dataset_id"],
@@ -544,6 +557,7 @@ class TrainingJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "TrainingJob":
+        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             model_id=d["model_id"],
@@ -625,6 +639,7 @@ class ExportJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ExportJob":
+        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             subject_kind=d["subject_kind"],
@@ -665,6 +680,7 @@ class DatasetExportJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "DatasetExportJob":
+        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             dataset_id=d["dataset_id"],
@@ -706,6 +722,7 @@ class TrackingJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "TrackingJob":
+        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             recording_id=d["recording_id"],
@@ -794,6 +811,7 @@ class EmbeddingJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "EmbeddingJob":
+        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             recording_id=d["recording_id"],
@@ -1019,6 +1037,7 @@ def progress_event_from_dict(d: dict) -> ProgressEvent:
     cls = _PROGRESS_EVENT_TYPES.get(tag)
     if cls is None:
         raise ValueError(f"unknown progress event type: {tag!r}")
+    records.check_keys(d, cls)
     return cls(**d)
 
 

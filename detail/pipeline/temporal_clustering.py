@@ -33,6 +33,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from detail.core import records
 from detail.core import run_selection
 from detail.core.installed import is_importable
 from detail.core.progress import PhaseClock, ThrottledProgress
@@ -109,6 +110,7 @@ class TemporalClusteringJob:
 
     @classmethod
     def from_dict(cls, data: dict) -> "TemporalClusteringJob":
+        records.check_keys(data, cls)
         return cls(
             job_id=str(data["job_id"]),
             source_recording_ids=list(data.get("source_recording_ids") or []),

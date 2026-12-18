@@ -504,6 +504,7 @@ class DetectionModule(ProcessingModule):
     """Detection stage (§7) as a processing module (§6.5)."""
 
     module_id = "detection"
+    config_keys_outside_model = frozenset({"compute", "prompt", "weights_source"})
     config_model = DetectionConfig
     id_prefix = "det"
     runs_key = "detection_runs"
