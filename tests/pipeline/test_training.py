@@ -8,6 +8,7 @@ import pytest
 from detail.api.experiment import Experiment
 from detail.core.dataclasses import ComputeTarget, TrainingJob
 from detail.core.protocols import Trainer
+from detail.core.registries import TRAINED_LOADERS
 from detail.core.registries import TRAINERS, register_trainer
 from detail.executor import rundir
 from detail.pipeline import training
@@ -182,7 +183,7 @@ def _stub_trained_yolo(monkeypatch, detections=()):
                 frame_idx=0, t_ns=0, detections=list(detections)
             )
 
-    monkeypatch.setattr("detail.pipeline.training.TrainedYOLO", _StubModel)
+    monkeypatch.setitem(TRAINED_LOADERS, "yolo", _StubModel)
 
 
 def _write_val_frame(dataset_dir):
@@ -208,6 +209,7 @@ def test_capture_preview_writes_overlay(tmp_path, monkeypatch):
         "cpu",
         None,
         negative_class_ids=[],
+        model_family="yolo",
     )
     assert rel == "preview.png"
     assert (run_dir / "preview.png").is_file()
@@ -221,7 +223,14 @@ def test_capture_preview_no_val_frames_returns_none(tmp_path, monkeypatch):
     _stub_trained_yolo(monkeypatch)
     assert (
         training._capture_preview(
-            ddir, tmp_path / "b.pt", [], run_dir, "cpu", None, negative_class_ids=[]
+            ddir,
+            tmp_path / "b.pt",
+            [],
+            run_dir,
+            "cpu",
+            None,
+            negative_class_ids=[],
+            model_family="yolo",
         )
         is None
     )
@@ -244,10 +253,17 @@ def test_capture_preview_swallows_inference_error(tmp_path, monkeypatch):
         def predict(self, frame_bgr, prompt):
             raise AssertionError("unreachable")
 
-    monkeypatch.setattr("detail.pipeline.training.TrainedYOLO", _Boom)
+    monkeypatch.setitem(TRAINED_LOADERS, "yolo", _Boom)
     assert (
         training._capture_preview(
-            ddir, tmp_path / "b.pt", [], run_dir, "cpu", None, negative_class_ids=[]
+            ddir,
+            tmp_path / "b.pt",
+            [],
+            run_dir,
+            "cpu",
+            None,
+            negative_class_ids=[],
+            model_family="yolo",
         )
         is None
     )
@@ -309,7 +325,7 @@ def test_the_preview_skips_a_frame_labelled_only_with_the_negative_class(
             seen.append(int(frame_bgr.mean()))
             return FrameResult.from_detections(frame_idx=0, t_ns=0, detections=[])
 
-    monkeypatch.setattr("detail.pipeline.training.TrainedYOLO", _Model)
+    monkeypatch.setitem(TRAINED_LOADERS, "yolo", _Model)
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     training._capture_preview(
@@ -320,6 +336,7 @@ def test_the_preview_skips_a_frame_labelled_only_with_the_negative_class(
         "cpu",
         None,
         negative_class_ids=negative_ids,
+        model_family="yolo",
     )
     assert seen == [previewed]
 
@@ -860,7 +877,7 @@ def test_the_model_carries_the_datasets_negative_classes(
         def predict(self, frame_bgr, prompt):
             return FrameResult.from_detections(frame_idx=0, t_ns=0, detections=[])
 
-    monkeypatch.setattr("detail.pipeline.training.TrainedYOLO", _Recording)
+    monkeypatch.setitem(TRAINED_LOADERS, "yolo", _Recording)
     mdir = models_store.model_dir(proj, "model_001")
     mdir.mkdir(parents=True)
     models_store.write_model_yaml(

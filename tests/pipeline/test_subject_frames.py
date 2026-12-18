@@ -542,7 +542,7 @@ def test_embed_subjects_frees_its_backbone_before_it_returns(monkeypatch):
     import gc
     import weakref
 
-    from detail.models import dinov3
+    from detail.core.registries import EMBEDDING_MODELS
 
     loaded = []
 
@@ -559,7 +559,7 @@ def test_embed_subjects_frees_its_backbone_before_it_returns(monkeypatch):
         def embed_batch(self, crops):
             return [np.ones(4) for _ in crops]
 
-    monkeypatch.setattr(dinov3, "DINOv3ViT", _Backbone)
+    monkeypatch.setitem(EMBEDDING_MODELS, "dinov3_vit", _Backbone)
     image = np.zeros((40, 40, 3), np.uint8)
     was_enabled = gc.isenabled()
     gc.enable()  # as in a script; a GUI test earlier in this worker turned it off
