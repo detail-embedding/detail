@@ -481,7 +481,8 @@ def inspect_checkpoint(weights_path: Path | str) -> dict:
         FileNotFoundError: ``weights_path`` does not exist.
         UserInputError: The file is not a YOLO ``.pt`` checkpoint
             (``models/_ultralytics.read_checkpoint``, the one reader both use).
-        ValueError: A checkpoint with no class names, or a pose one with no ``kpt_shape``.
+        ValueError: A checkpoint with no class names, a pose one with no ``kpt_shape``, or a
+            detection one that predicts no masks (``imported.refuse_maskless``).
     """
     from detail.core.registries import TRAINED_LOADERS
     from detail.models.yolo_pose import TrainedYoloPose
@@ -492,6 +493,8 @@ def inspect_checkpoint(weights_path: Path | str) -> dict:
     out = {"task": task, "classes": list(classes), "k": None, "flip_idx": None}
     if task == imported_store.POSE_TASK:
         out["k"], out["flip_idx"] = TrainedYoloPose.introspect(path)
+    else:
+        imported_store.refuse_maskless(path.name, task)
     return out
 
 

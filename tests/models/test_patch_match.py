@@ -413,7 +413,10 @@ def test_allowed_cells_cover_the_mask_dilated_by_one_patch():
     assert allowed.shape == (20, 20)
     assert allowed[9:11, 9:11].all()
     assert not allowed[0, 0] and not allowed[19, 19]
-    assert vw.allowed_cells(np.zeros_like(mask), view, frame_wh) is None
+    # Absent and empty differ (#160): no mask constrains nothing, an empty one allows nothing.
+    assert vw.allowed_cells(None, view, frame_wh) is None
+    nothing = vw.allowed_cells(np.zeros_like(mask), view, frame_wh)
+    assert nothing.shape == (20, 20) and not nothing.any()
 
 
 def test_a_full_frame_click_lands_on_the_same_pixel_in_the_matching_crop():
@@ -599,7 +602,9 @@ def test_end_to_end_matches_marked_dots_on_a_new_frame(monkeypatch):
     assert result.points.shape == (2, 3, 2)
     got = result.points[0] * np.array([640, 480])
     assert np.abs(got - np.array(new_pts)).max() < 16  # within one patch of each dot
-    assert np.isfinite(result.point_scores).all()
+    assert np.isfinite(result.point_scores[0]).all()
+    # #160: the detection whose mask is empty places no point, rather than points anywhere
+    assert np.isnan(result.points[1]).all() and np.isnan(result.point_scores[1]).all()
     assert result.candidates.shape == (2, 3, 5, 2)
     assert result.candidate_scores.shape == (2, 3, 5)
     assert result.extras["ref_index"].shape == (2, 3, 5)
@@ -609,7 +614,8 @@ def test_end_to_end_matches_marked_dots_on_a_new_frame(monkeypatch):
         row = int(result.extras["ref_index"][0, j, 0])
         assert model._bank.sources[row] == (0, name)
     assert result.extras["mirrored"].shape == (2, 3)
-    assert np.isfinite(result.extras["mirrored"]).all()
+    assert np.isfinite(result.extras["mirrored"][0]).all()
+    assert np.isnan(result.extras["mirrored"][1]).all()
     # a frame with no detection: zero rows, every column still shaped
     assert none.n == 0 and none.points.shape == (0, 3, 2)
     assert none.candidates.shape == (0, 3, 5, 2) and none.detection_row.shape == (0,)
@@ -704,7 +710,7 @@ def test_one_example_frame_has_nothing_to_hold_out(monkeypatch):
 def _split_frames():
     """Frames whose detections differ in place, box and mask, so a mispairing moves a number:
     two detections with different masks, one with no mask, one with a mask that is all zero
-    (no constraint), a frame with no detection, and the animal moved."""
+    (no cell allowed), a frame with no detection, and the animal moved."""
     a_pts = [(230, 250), (330, 230), (420, 236)]
     b_pts = [(210, 236), (318, 244), (430, 240)]
     frame_a, body_a = _frame(a_pts)
@@ -782,7 +788,9 @@ def test_each_detection_is_scored_on_its_own_crop_and_mask(monkeypatch):
                 want = [score for _xy, score, _cell in pool.get(name, [])[:5]]
                 got = result.candidate_scores[i, j, : len(want)]
                 np.testing.assert_array_equal(got, np.float32(want), err_msg=name)
-                assert result.extras["mirrored"][i, j] == np.float32(mirrored[name])
+                np.testing.assert_array_equal(  # NaN for the empty mask: equal here
+                    result.extras["mirrored"][i, j], np.float32(mirrored[name])
+                )
             checked += 1
     assert checked == 4
 
