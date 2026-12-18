@@ -136,6 +136,9 @@ _FIRST = (ShapeChange(1, 1, "The shape at the first release.", sample_set=_SET),
 _PARTIAL_STATUS = (
     "`partial`, written on a stopped run before the fix, reads as not complete"
 )
+#: The commit Detail ran from, or null where it does not run from a git checkout (an
+#: installed copy): the computer's, so a line with a provenance block states its type.
+_PROVENANCE_TYPES = {"provenance.code_sha": "null|str"}
 
 
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
@@ -357,6 +360,11 @@ _ROWS: tuple[Format, ...] = (
         spec="6",
         rewritten=True,
         in_run_folder=True,
+        column_types={
+            # The computer's: the GPU a pool worker ran a part on, where the run had
+            # more than one; null where it ran in one process.
+            "parts[].gpu": "int|null",
+        },
         shapes=_FIRST,
     ),
     Format(
@@ -386,6 +394,8 @@ _ROWS: tuple[Format, ...] = (
             # did not ("not loaded by this run", "shared", "unknown").
             "gpu_memory_gb": "float|str",
             "ram_gb": "float|str",
+            # A count, or "unknown" where the computer will not say.
+            "cpu_cores": "int|str",
         },
         shapes=_FIRST,
     ),
@@ -399,6 +409,15 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.run_facts:read_resources",),
         spec="6",
         in_run_folder=True,
+        column_types={
+            # The computer's: "cuda" and two byte counts where the run used CUDA, "mps"
+            # and one count on an Apple GPU, null where it used neither; no RAM figure
+            # where the memory probe is missing.
+            "gpu_backend": "null|str",
+            "peak_gpu_reserved_bytes": "int|null",
+            "peak_gpu_allocated_bytes": "int|null",
+            "peak_ram_bytes": "int|null",
+        },
         shapes=_FIRST,
     ),
     Format(
@@ -665,6 +684,7 @@ _ROWS: tuple[Format, ...] = (
         spec="16",
         rewritten=True,
         in_run_folder=True,
+        column_types=_PROVENANCE_TYPES,
         shapes=_FIRST,
     ),
     Format(
@@ -703,6 +723,7 @@ _ROWS: tuple[Format, ...] = (
         spec="19",
         rewritten=True,
         in_run_folder=True,
+        column_types=_PROVENANCE_TYPES,
         shapes=_FIRST,
     ),
     Format(
@@ -828,7 +849,7 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.query_runs:read_background",),
         spec="20",
         in_run_folder=True,
-        dims={"embeddings": ("D",)},
+        dims={"vectors": ("D",)},
         shapes=_FIRST,
     ),
     Format(
@@ -864,6 +885,9 @@ _ROWS: tuple[Format, ...] = (
         numbered_by="temporal_state",
         spec="22",
         in_run_folder=True,
+        # The embedding's width; a bout method's distances, one row and one column per
+        # bout; a codebook's levels, one label per sampled row.
+        dims={"sample": ("D",), "dist": ("N",), "levels": ("S",)},
         shapes=_FIRST,
     ),
     Format(
@@ -891,6 +915,7 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.snapshots:read_snapshot",),
         spec="21",
         in_run_folder=True,
+        column_types={"code_sha": "null|str"},
         shapes=_FIRST,
     ),
     # ---- comparisons, datasets, models, distill, exports --------------------------- #
@@ -903,6 +928,7 @@ _ROWS: tuple[Format, ...] = (
         writer="detail.storage.comparisons:write_comparison_yaml",
         readers=("detail.storage.comparisons:read_comparison_yaml",),
         spec="24",
+        column_types=_PROVENANCE_TYPES,
         shapes=(
             ShapeChange(
                 1,
@@ -1163,6 +1189,7 @@ _ROWS: tuple[Format, ...] = (
         numbered=False,
         writer="detail.analysis.comparison_report:_write_manifest",
         spec="24",
+        column_types=_PROVENANCE_TYPES,
         shapes=_FIRST,
     ),
     Format(

@@ -6,7 +6,17 @@ exist, a path two lines both claim, or a number with no shape recorded for it is
 silently, because nothing fails where the line is written. Each test below has a planted
 line as its negative case, so the check is known to be able to fail.
 
-No test here builds samples or reads a sample set.
+**A setting on a line that its saved shape does not show** is the same class. ``open``,
+``dims`` and ``column_types`` keep out of a shape what differs from one experiment or
+computer to the next: a user's columns, an embedding's width, the trainer's version where
+it is installed. A key that names nothing does nothing, and the value it was meant to hide
+is saved as if it were fixed. ``query_background``'s ``dims`` named an array
+``embeddings`` where the file holds ``vectors``, so its saved shape recorded the stand-in
+model's width, 384, as part of the format, and the test of the npz reader had been written
+against the same wrong name. So every such key must show in the saved shape: an open part
+as open, a named axis by its name, a stated type as that type.
+
+No test here builds samples or reads a sample set; the saved shapes are read as files.
 """
 
 from __future__ import annotations
@@ -17,6 +27,7 @@ import importlib
 import pytest
 
 from detail.core import formats
+from tests.stored_samples import shapes
 
 KINDS = formats.SHAPED_KINDS + formats.UNSHAPED_KINDS
 
@@ -204,3 +215,173 @@ def test_an_entry_that_describes_a_start_is_marked():
     at_start = [e for e in formats.MAY_WRITE_IN_RUN if e.how.startswith("at start")]
     assert [entry.pattern for entry in at_start] == ["run.yaml"]
     assert all(entry.why for entry in formats.MAY_WRITE_IN_RUN)
+
+
+# --------------------------------------------------------------------------- #
+# Every open part, named axis and stated type shows in the line's saved shape.
+# --------------------------------------------------------------------------- #
+
+
+def _steps(dotted: str) -> list[str]:
+    """A part path as steps: ``"streams[].metadata"`` is ``streams``, ``[]``, ``metadata``."""
+    out: list[str] = []
+    for segment in dotted.split(".") if dotted else []:
+        name = segment.replace("[]", "")
+        if name:
+            out.append(name)
+        out += ["[]"] * segment.count("[]")
+    return out
+
+
+def _alternatives(value: object) -> list:
+    if isinstance(value, dict) and "any_of" in value:
+        return list(value["any_of"])
+    return [value]
+
+
+def _at(value: object, dotted: str) -> list:
+    """Every value a saved record shape holds at ``dotted`` (``""`` is the top level)."""
+    found = [value]
+    for step in _steps(dotted):
+        inner = []
+        for alternative in (a for v in found for a in _alternatives(v)):
+            if not isinstance(alternative, dict):
+                continue
+            if step == "[]" and "list" in alternative:
+                inner.append(alternative["list"])
+            elif step == "*" and "map" in alternative:
+                inner.append(alternative["map"])
+            elif step in alternative.get("members", {}):
+                inner.append(alternative["members"][step])
+        found = inner
+    return found
+
+
+def _records(unit: dict) -> list:
+    """The record shapes in one saved unit: itself, a folder's records, a JSONL line."""
+    if "files" in unit:
+        return list(unit["files"].values())
+    if "line" in unit:
+        return [unit["line"]]
+    return [unit]
+
+
+def _arrays(unit: dict) -> dict:
+    """Every named array of an npz or a zarr group, its subgroups' included."""
+    out = dict(unit.get("arrays") or {})
+    for child in (unit.get("groups") or {}).values():
+        if isinstance(child, dict):
+            out.update(_arrays(child))
+    return out
+
+
+def _is_open(unit: dict, part: str) -> bool:
+    if "order" in unit:
+        return part == "columns"
+    if "groups" in unit:
+        # "arrays", "groups/<name>", "groups/<name>/arrays", ... (format_shapes._group)
+        steps = part.split("/")
+        group = unit
+        for name in steps[1:-1:2]:
+            group = group["groups"].get(name, {})
+        if steps[-1] == "arrays":
+            return group.get("open_arrays") is not None
+        return group.get("groups", {}).get(steps[-1]) == "open"
+    return any(
+        isinstance(alternative, dict) and "map" in alternative
+        for record in _records(unit)
+        for value in _at(record, part)
+        for alternative in _alternatives(value)
+    )
+
+
+def _stated(kinds: str) -> object:
+    names = sorted(kinds.split("|"))
+    return names[0] if len(names) == 1 else {"any_of": names}
+
+
+def _has_type(unit: dict, member: str, expected: object) -> bool:
+    if "order" in unit:
+        return unit["columns"]["members"].get(member) == expected
+    if "groups" in unit:
+        name = member.removeprefix("attrs.")
+        return member != name and expected in _at(unit["attrs"], name)
+    return any(expected in _at(record, member) for record in _records(unit))
+
+
+def unshown_settings(row: formats.Format, saved: dict[str, dict]) -> list[str]:
+    """The ``open``, ``dims`` and ``column_types`` keys of ``row`` its saved shape does
+    not show: a part that is not open, an array not sized by the names given, a member
+    or column whose type is not the one stated."""
+    units = list(saved.values())
+    out = []
+    for part in row.open:
+        if not any(_is_open(unit, part) for unit in units):
+            out.append(f"{row.name}: open part {part!r} is not open in the saved shape")
+    for array, names in row.dims.items():
+        named = [name for name in names if not name.isdigit()]
+        sized = [_arrays(unit).get(array) for unit in units]
+        if not any(a and all(name in a["shape"] for name in named) for a in sized):
+            out.append(
+                f"{row.name}: dims {array!r} is not an array sized by {named} in the "
+                "saved shape"
+            )
+    for member, kinds in row.column_types.items():
+        if not any(_has_type(unit, member, _stated(kinds)) for unit in units):
+            out.append(
+                f"{row.name}: column_types {member!r} is not {kinds} in the saved shape"
+            )
+    return out
+
+
+def _saved(row: formats.Format) -> dict[str, dict]:
+    return shapes.load(row.name, shapes.newest(row))
+
+
+def test_every_setting_on_a_line_shows_in_its_saved_shape():
+    found = [
+        problem
+        for row in formats.FORMATS.values()
+        if row.shapes and (row.open or row.dims or row.column_types)
+        for problem in unshown_settings(row, _saved(row))
+    ]
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    ("name", "changes", "fragment"),
+    [
+        # The name query_background's line had: the file's array is "vectors".
+        (
+            "query_background",
+            {"dims": {"embeddings": ("D",)}},
+            "dims 'embeddings' is not an array",
+        ),
+        (
+            "model_record",
+            {"column_types": {"trained_with.versoin": "null|str"}},
+            "column_types 'trained_with.versoin'",
+        ),
+        (
+            "run_machine",
+            {"column_types": {"cpu_cores": "int"}},
+            "column_types 'cpu_cores' is not int",
+        ),
+        ("track_record", {"open": {"hyperparam": "typo"}}, "open part 'hyperparam'"),
+        (
+            "keypoint_detect_part",
+            {"open": {"groups/extra": "typo"}},
+            "open part 'groups/extra'",
+        ),
+        (
+            "recordings_table",
+            {"column_types": {"recording": "str"}},
+            "column_types 'recording'",
+        ),
+    ],
+)
+def test_a_setting_the_saved_shape_does_not_show_is_reported(name, changes, fragment):
+    row = formats.get(name)
+    assert unshown_settings(row, _saved(row)) == []
+    found = unshown_settings(dataclasses.replace(row, **changes), _saved(row))
+    assert any(fragment in line for line in found), found

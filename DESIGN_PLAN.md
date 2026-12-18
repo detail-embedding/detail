@@ -678,12 +678,20 @@ def shape_matches(derived: dict, saved: dict) -> list[str]: ...
 mapping of members. A member seen with two types has both, sorted and joined (`int|null`). A list's
 `T` is merged over its elements. A CSV cell is `int`, `float`, `str` or `empty`, inferred from
 every row of the file; `column_types` states the type of a column, or of a record member by its
-dotted path, where a sample could mislead: an id column whose sample values all look like
-integers, or a value that depends on the computer (`model.yaml`'s `trained_with.version` is the
-trainer backend's version, or null where it is not installed, so its line states `null|str`).
+dotted path (a JSONL line is a record; a zarr attribute is `attrs.<name>`), where a sample could
+mislead: an id column whose sample values all look like integers, or a value that depends on the
+computer (`model.yaml`'s `trained_with.version` is the trainer backend's version, or null where
+it is not installed, so its line states `null|str`; a run's `resources.yaml` holds GPU peaks only
+where the run used a GPU; a provenance block's `code_sha` is null where Detail does not run from
+a git checkout).
 
 **Open parts and named dimensions.** `derive_shape` replaces the members of an open part by
-`map[str, T]`, so what a user or a method put there is not part of the shape.
+`map[str, T]`, so what a user or a method put there is not part of the shape. An axis whose
+length is the experiment's or the model's (an embedding's width, a count of bouts) is named in
+the line's `dims`; an axis left as its integer has that length in every file of the format.
+Every key of a line's `open`, `dims` and `column_types` shows in its saved shape, as an open
+part, a named axis or the stated type (`tests/storage/test_formats.py`): a key that names
+nothing would leave its value saved as if it were fixed.
 
 **Optional members.** `merge_shapes` combines the shapes of several files of one format: a member,
 column, array or attribute present in some and not in others is marked optional, and a value seen

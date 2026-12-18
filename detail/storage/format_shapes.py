@@ -182,7 +182,9 @@ def _record(path: Path, format: Format) -> Shape:
 
 def _jsonl(path: Path, format: Format) -> Shape:
     lines = [line for line in atomic.read_text(path).splitlines() if line]
-    shapes = [_value(json.loads(line), "", format.open) for line in lines]
+    shapes = [
+        _value(json.loads(line), "", format.open, format.column_types) for line in lines
+    ]
     return {"line": _merge_all(shapes) if shapes else "empty"}
 
 
@@ -289,7 +291,9 @@ def _group(group: Any, format: Format, prefix: str) -> Shape:
             groups[name] = "open"
         else:
             groups[name] = _group(child, format, inside + "/")
-    attrs = _value(dict(group.attrs), f"{prefix}attrs", format.open)
+    attrs = _value(
+        dict(group.attrs), f"{prefix}attrs", format.open, format.column_types
+    )
     return {
         "attrs": attrs,
         "arrays": arrays,
@@ -329,8 +333,6 @@ def _merge_array(a: Shape, b: Shape) -> Shape:
     if a["dtype"] != b["dtype"]:
         kinds = set(a["dtype"].split("|")) | set(b["dtype"].split("|"))
         merged["dtype"] = "|".join(sorted(kinds))
-    if a.get("sometimes") or b.get("sometimes"):
-        merged["sometimes"] = True
     return merged
 
 
@@ -406,11 +408,17 @@ def _merge_shape(a: Shape, b: Shape) -> Shape:
 
 
 def _merge_named(a: Mapping, b: Mapping, merge: Any) -> dict:
-    """Two name-keyed mappings as one; a name only one holds is marked optional."""
+    """Two name-keyed mappings as one; a name only one holds is marked optional.
+
+    The mark is kept through every later merge, whatever ``merge`` returns, so the result
+    does not depend on the order the files were seen in.
+    """
     out = {}
     for name in sorted(set(a) | set(b)):
         if name in a and name in b:
             out[name] = merge(a[name], b[name])
+            if a[name].get("sometimes") or b[name].get("sometimes"):
+                out[name] = {**out[name], "sometimes": True}
         else:
             out[name] = {**a.get(name, b.get(name)), "sometimes": True}
     return out
