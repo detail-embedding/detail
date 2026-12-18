@@ -40,6 +40,9 @@ from detail.storage import skeleton_library
 
 WEIGHTS_RELPATH = "weights/best.pt"
 POSE_TASK = "pose"
+#: The one detection task Detail runs: every stage after detection reads each detection's
+#: mask (§9, §17 *Import requires masks*), so a box-only (``detect``) checkpoint is refused.
+SEGMENT_TASK = "segment"
 POSE_FAMILY = "yolo_pose"
 KEYPOINTS_ROLE = "keypoints"
 # The loader that reads a checkpoint's task when no family is given: every importable
@@ -80,6 +83,25 @@ def list_records() -> list[dict]:
 def is_pose_record(record: dict) -> bool:
     """Whether a catalog record is a keypoint (YOLO-pose) model rather than a detector."""
     return record.get("task") == POSE_TASK
+
+
+def refuse_maskless(name: str, task: str) -> None:
+    """Refuse a detection checkpoint that predicts no masks (#160).
+
+    Every stage after detection reads each detection's mask: tracking's contiguity gate,
+    embedding's silhouette, keypoint matching's allowed cells. A box-only model's
+    detections were stored with no mask, which reads back as an empty one, so keypoints
+    were placed by a rule meant for an absent mask, and nothing said so.
+
+    Raises:
+        ValueError: ``task`` is not ``segment``.
+    """
+    if task != SEGMENT_TASK:
+        raise ValueError(
+            f"{name} is a {task!r} checkpoint, which predicts no masks; Detail needs a "
+            "mask for every detection, so import a segmentation checkpoint (a -seg "
+            "model, e.g. yolo11s-seg.pt)"
+        )
 
 
 def unfinished() -> list[str]:
@@ -187,6 +209,7 @@ def import_model(
                 f"{weights_path.name} is a {task} (detection) checkpoint; a skeleton applies "
                 "only to a pose (keypoint) checkpoint"
             )
+        refuse_maskless(weights_path.name, task)
         family = probe
 
     model_id = _slugify(name or weights_path.stem)
