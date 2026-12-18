@@ -19,7 +19,9 @@ _REPO = Path(__file__).resolve().parent.parent
 _lookup = functools.lru_cache(maxsize=None)(formats_docs.first_release)
 _intro = (_REPO / "docs" / "stored-files-intro.md").read_text(encoding="utf-8-sig")
 
-with mkdocs_gen_files.open("reference/stored-files.md", "w", encoding="utf-8") as f:
+with mkdocs_gen_files.open(
+    "reference/stored-files.md", mode="w", encoding="utf-8"
+) as f:
     f.write(
         formats_docs.page(
             _intro,
