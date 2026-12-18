@@ -10,12 +10,15 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
+from detail.core import atomic
+from detail.core import formats
 from detail.core.errors import UserInputError
 from detail.storage import dirscan
 from detail.storage import read_cache
 from detail.storage import records
 
 CONFIG_FILENAME = "config.yaml"
+CONFIG_LOCK_FILENAME = "config.yaml.lock"
 SUBDIRS = ("recordings", "analysis", "models", "datasets", "runs")
 
 
@@ -104,9 +107,64 @@ def write_config(experiment_dir: Path | str, config: dict) -> None:
     """
     if not config.get("name"):
         raise ValueError("config must have a non-empty 'name'")
-    records.save_record(
-        Path(experiment_dir) / CONFIG_FILENAME, "experiment_config", config
-    )
+    path = Path(experiment_dir) / CONFIG_FILENAME
+    if path.is_file():
+        records.save_record(path, "experiment_config", config)  # keeps its number
+    else:
+        # A new experiment is at 1, whatever the highest number this Detail reads: it
+        # holds no feature that raises it (`require_number`).
+        records.write_record(path, "experiment_config", config, number=1)
+
+
+def _config_lock(experiment_dir: Path | str):
+    """The lock every read-modify-write of ``config.yaml`` holds: without it two of them
+    (a recording added from the CLI beside a rename in the app, or either beside
+    ``require_number``) each write back what they read and one change is lost."""
+    return atomic.file_lock(Path(experiment_dir) / CONFIG_LOCK_FILENAME)
+
+
+def require_number(experiment_dir: Path | str, number: int, feature: str) -> None:
+    """Raise ``config.yaml``'s number to at least ``number``, because ``feature`` is
+    about to be written (``DESIGN_PLAN.md`` §3 *The experiment's number*).
+
+    A copy of Detail older than the one that added ``feature`` would read a file holding
+    it and do the wrong thing without an error. Raising the experiment's number first
+    makes every such copy refuse the experiment whole, with the newer-Detail sentence.
+
+    **Where a launch calls this:** in the launch path every launch goes through, after
+    the launch's full check has passed (a refused launch raises nothing) and before the
+    first run record, job or ``recording.yaml`` entry is written, on every path that
+    writes a run record: a new run, a one-recording run, a retry, "Start from", a
+    labeling or distill launch, the keypoint launches. No launch calls it yet; the first
+    feature in ``formats.EXPERIMENT_FEATURES`` adds the call with its row.
+
+    This is the one write that changes ``config.yaml``'s number. It is a no-op when the
+    number is already there, and the number never goes back, even if the run that needed
+    it is cancelled or deleted. Nothing records which feature raised it: the file check
+    finds the features by reading the files.
+
+    Args:
+        experiment_dir: The experiment.
+        number: The number the feature needs.
+        feature: The feature's id in ``formats.EXPERIMENT_FEATURES``.
+
+    Raises:
+        KeyError: ``feature`` is not in ``EXPERIMENT_FEATURES`` (a code bug).
+        NewerFormatError: ``config.yaml`` is already above what this Detail reads.
+        ValueError: ``number`` is above what this Detail reads (a code bug).
+    """
+    if feature not in formats.EXPERIMENT_FEATURES:
+        raise KeyError(
+            f"{feature!r} is not an experiment feature; add its row to "
+            "core/formats.py::EXPERIMENT_FEATURES"
+        )
+    path = Path(experiment_dir) / CONFIG_FILENAME
+    with _config_lock(experiment_dir):
+        if records.record_number(path, "experiment_config") >= number:
+            return
+        records.update_record(
+            path, "experiment_config", lambda _held: None, number=number
+        )
 
 
 RECORDING_ID_PREFIX = "recording_"
@@ -127,19 +185,22 @@ def next_recording_id(experiment_dir: Path | str) -> str:
     order.
     """
     exp_dir = Path(experiment_dir)
-    config = read_config(exp_dir)
-    index = int(config.get("next_recording_index", 0))
-    existing = set(discover_recordings(exp_dir))
-    while True:
-        recording_id = f"{RECORDING_ID_PREFIX}{index:0{_RECORDING_ID_DIGITS}d}"
-        index += 1
-        if recording_id not in existing:
-            break
-    records.update_record(
-        exp_dir / CONFIG_FILENAME,
-        "experiment_config",
-        lambda held: held.update(next_recording_index=index),
-    )
+    with _config_lock(exp_dir):
+        # Read under the lock, and from the file: a counter read before another writer's
+        # bump would hand the same id out twice.
+        config = records.read_record(exp_dir / CONFIG_FILENAME, "experiment_config")
+        index = int(config.get("next_recording_index", 0))
+        existing = set(discover_recordings(exp_dir))
+        while True:
+            recording_id = f"{RECORDING_ID_PREFIX}{index:0{_RECORDING_ID_DIGITS}d}"
+            index += 1
+            if recording_id not in existing:
+                break
+        records.update_record(
+            exp_dir / CONFIG_FILENAME,
+            "experiment_config",
+            lambda held: held.update(next_recording_index=index),
+        )
     return recording_id
 
 
@@ -165,9 +226,10 @@ def set_metadata(
         if description is not None:
             config["description"] = description
 
-    records.update_record(
-        Path(experiment_dir) / CONFIG_FILENAME, "experiment_config", change
-    )
+    with _config_lock(experiment_dir):
+        records.update_record(
+            Path(experiment_dir) / CONFIG_FILENAME, "experiment_config", change
+        )
 
 
 def discover_recordings(experiment_dir: Path | str) -> list[str]:

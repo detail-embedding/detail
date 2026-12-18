@@ -111,6 +111,32 @@ class Format:
 
 
 @dataclass(frozen=True)
+class ExperimentFeature:
+    """One feature that raises the experiment's number (``DESIGN_PLAN.md`` §3 *Old data*).
+
+    A copy of Detail older than ``v1.1.0`` reads a file holding the feature and does the
+    wrong thing with it, without an error. So the experiment's ``config.yaml`` goes to 2
+    before the first such file is written, and every copy that reads only 1 refuses the
+    experiment whole.
+    """
+
+    id: str  # "compound_prompt"
+    label: str  # what a user would call it
+    stored: str  # where it is stored
+    why: str  # what a copy older than v1.1.0 does with it, with file:line
+    owner: str  # the feature that adds it
+    raised_by: str  # the call that raises the number before the first file holding it
+    detector: str  # "module:function": does a stored body hold it? (for the file check)
+
+
+#: The features that raise the experiment's number. No row as of ``v1.1.0``: each feature
+#: that stores something an older copy would misread adds its row, its case in
+#: ``core/stored_features.job_features``, and its call to
+#: ``storage/experiment.require_number``, in the change that adds the feature.
+EXPERIMENT_FEATURES: dict[str, ExperimentFeature] = {}
+
+
+@dataclass(frozen=True)
 class MayWrite:
     """One kind of file the app may write in a run folder after the run's own outputs.
 
@@ -161,8 +187,19 @@ _ROWS: tuple[Format, ...] = (
         writer="detail.storage.experiment:write_config",
         readers=("detail.storage.experiment:read_config",),
         spec="1",
+        current=2,
         rewritten=True,
-        shapes=_FIRST,
+        shapes=(
+            *_FIRST,
+            ShapeChange(
+                2,
+                1,
+                "The experiment holds a feature a copy older than v1.1.0 would misread "
+                "(EXPERIMENT_FEATURES). The file's own shape is the same as at 1.",
+                raises=True,
+                old_meaning="1: no such feature is stored anywhere in the experiment",
+            ),
+        ),
     ),
     Format(
         "recordings_table",

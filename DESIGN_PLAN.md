@@ -1822,7 +1822,8 @@ experiment's:
   `storage/experiment.py::require_number(experiment_dir, number, feature)` raises it.
 - **`require_number`** raises the number to at least `number` because `feature`, an id in
   `EXPERIMENT_FEATURES`, is about to be written. It is a no-op when the number is already there.
-  It is a read-modify-write under `config.yaml.lock`, through `update_record`; the other writers
+  It is a read-modify-write under `config.yaml.lock`, through `update_record(..., number=)`, a
+  keyword accepted for `experiment_config` only and only upward; the other writers
   of `config.yaml` (`next_recording_id`, `set_metadata`) take the same lock. An unknown `feature`
   is a `KeyError` (a code bug); a `config.yaml` already above what this Detail reads is
   `NewerFormatError` with the experiment's sentence.

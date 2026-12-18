@@ -47,7 +47,8 @@ def derived(placed):
 def test_the_saved_shapes_are_the_newest_sets(derived):
     for name, by_key in derived.items():
         change = shapes.newest(formats.get(name))
-        assert change.sample_set == NEWEST, name
+        if (name, change.number, change.revision) not in shapes.NO_SAMPLE_YET:
+            assert change.sample_set == NEWEST, name
         assert shapes.load(name, change) == by_key, (
             f"{name}: the saved shape is not the shape of {NEWEST}'s files. Saved shapes "
             "are generated (scripts/build_stored_samples.py --save-shapes), never edited"

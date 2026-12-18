@@ -81,11 +81,14 @@ def update_record(
     change: Callable[[dict], Any],
     *,
     empty_ok: bool = False,
+    number: int | None = None,
 ) -> dict:
     """Read, change and write back the record at ``path``, keeping what this Detail does
     not know (``core.records.update_record``). The caller holds the file's lock."""
     path = Path(path)
-    written = _core.update_record(path, format, change, empty_ok=empty_ok)
+    written = _core.update_record(
+        path, format, change, empty_ok=empty_ok, number=number
+    )
     read_cache.forget_document(path)
     return written
 
