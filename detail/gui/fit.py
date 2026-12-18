@@ -38,6 +38,8 @@ from detail.configs.labeling import with_negative_prompt
 from detail.core.dataclasses import LabelingClass
 from detail.gui.compute_target import ComputeTargetRow
 from detail.gui.dialog import Dialog
+from detail.gui.refusals import LAUNCH_REFUSALS
+from detail.gui.refusals import show_refusal
 from detail.gui.sizing import set_available
 from detail.gui.status_color import ERROR, MUTED, READY, set_label_color
 from detail.gui.forms import ConfigForm
@@ -205,8 +207,8 @@ class GenerateDatasetDialog(Dialog):
                 val_split=self._val_split.value(),
                 min_contour_area=self._min_area.value(),
             )
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Generate dataset", str(exc))
+        except LAUNCH_REFUSALS as exc:
+            show_refusal(self, "Generate dataset", exc)
             return
         self.accept()
 
@@ -413,8 +415,8 @@ class GenerateLabelingDialog(Dialog):
                 model_id=self._model.currentText(),
                 model_variant=self._variant.currentData(),
             )
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Label dataset", str(exc))
+        except LAUNCH_REFUSALS as exc:
+            show_refusal(self, "Label dataset", exc)
             return
         self.accept()
 
@@ -547,8 +549,8 @@ class TrainModelDialog(Dialog):
                 hyperparams=hyperparams,
                 compute=compute,
             )
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Train model", str(exc))
+        except LAUNCH_REFUSALS as exc:
+            show_refusal(self, "Train model", exc)
             return
         self.accept()
 
@@ -876,8 +878,8 @@ class DistillDialog(Dialog):
         if self.model_type() == "keypoints":
             try:
                 self.run_handle = self._keypoints.launch(name)
-            except ValueError as exc:
-                QMessageBox.warning(self, "Distill", str(exc))
+            except LAUNCH_REFUSALS as exc:
+                show_refusal(self, "Distill", exc)
                 return
             self.run_experiment = self._experiment
             self.accept()
@@ -917,8 +919,8 @@ class DistillDialog(Dialog):
                 hyperparams=hyperparams,
                 train_compute=self._train_compute.compute_target(),
             )
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Distill", str(exc))
+        except LAUNCH_REFUSALS as exc:
+            show_refusal(self, "Distill", exc)
             return
         self.run_experiment = self._experiment
         self.accept()

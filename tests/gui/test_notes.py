@@ -9,7 +9,6 @@ rail leaf whose kind has no notes.
 
 import ast
 import inspect
-import re
 from pathlib import Path
 
 import pytest
@@ -75,11 +74,11 @@ def test_every_entry_page_places_its_notes(kind):
 
 
 def test_every_rail_entry_kind_has_notes():
-    """A rail leaf that opens one entry — `experiment, <id> = payload` in `_navigate` — is an
-    entry the user can be on, so it is a notes kind."""
-    source = inspect.getsource(gui_app.MainWindow._navigate)
-    leaves = set(re.findall(r'kind == "(\w+)":\n\s+experiment, \w+ = payload', source))
-    assert leaves, "the dispatcher's shape changed; this scan no longer reads it"
+    """A rail leaf that opens one entry — a kind whose payload is ``(experiment, <id>)``,
+    `app._EXPERIMENT_ITEM_KINDS` — is an entry the user can be on, so it is a notes kind.
+    `test_experiment_lock_gui.py` holds that set to `_navigate`'s branches."""
+    leaves = gui_app._EXPERIMENT_ITEM_KINDS
+    assert leaves, "the dispatcher declares no entry kinds; this check reads nothing"
     assert leaves | {"experiment"} <= set(notes_store.KINDS)
 
 

@@ -1388,3 +1388,56 @@ def test_the_field_of_view_selection_survives_start_from_a_previous_run(qapp):
     fresh.on_recordings_changed([_R()])
     fresh.load_config(record)
     assert fresh.config()["arena_name"] == "rig A camera"
+
+
+# --- one refusal function for every window that starts a run (#192) ----------------- #
+def _launch_failing_with(qapp, tmp_path, monkeypatch, error):
+    """Launch a run whose API call raises ``error``; return the message boxes shown."""
+    from PyQt6.QtWidgets import QMessageBox
+
+    from detail.gui import launch
+    from detail.gui.launch import LaunchRunDialog
+
+    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch, "StageProgressWorker", _SyncStageProgressWorker)
+    dialog = LaunchRunDialog(_experiment_with_mixed_recordings(tmp_path))
+    dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
+    dialog._select_all.click()
+    dialog._config.validation_error = lambda: None
+    dialog._config.config = lambda: {}
+    dialog._config.covered_recording_ids = lambda: None
+
+    def _refuse(self, mid, recordings, config, progress=None):
+        raise error
+
+    monkeypatch.setattr(type(dialog._experiment), "run_processing", _refuse)
+    shown = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: shown.append(a[1:]))
+    accepted = []
+    monkeypatch.setattr(dialog, "accept", lambda: accepted.append(True))
+    dialog._run()
+    assert accepted == [] and dialog._ok_button.isEnabled()
+    return shown
+
+
+def test_a_lock_refusal_shows_its_text_alone(qapp, tmp_path, monkeypatch):
+    from detail.storage import experiment_lock as el
+
+    text = el.taken_over_text("lab-ws-3")
+    shown = _launch_failing_with(
+        qapp, tmp_path, monkeypatch, el.ExperimentInUseError(text, None)
+    )
+    assert [message for _title, message in shown] == [text]
+
+
+def test_no_machine_id_shows_its_text_alone(qapp, tmp_path, monkeypatch):
+    from detail.storage import experiment_lock as el
+
+    error = el.ComputerIdError(el.no_machine_id_text())
+    shown = _launch_failing_with(qapp, tmp_path, monkeypatch, error)
+    assert [message for _title, message in shown] == [str(error)]
+
+
+def test_a_bug_keeps_its_type_in_the_message(qapp, tmp_path, monkeypatch):
+    shown = _launch_failing_with(qapp, tmp_path, monkeypatch, KeyError("frames"))
+    assert [message for _title, message in shown] == ["KeyError: 'frames'"]

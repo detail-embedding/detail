@@ -68,6 +68,11 @@ ONE_ANSWER = {
 
 #: ``file::Class.function`` → why the screen is complete when that read fails.
 DROPS_ITS_FAILURE = {
+    "app.py::MainWindow._check_status": (
+        "the 10-second status check; `_status_facts` catches each fact's own failure and "
+        "leaves it None, no part of the screen waits on the answer, and it is asked again "
+        "ten seconds later"
+    ),
     "arena.py::SceneGeometryDialog.__init__": (
         "the time beside the frame number; the row shows no time rather than a guessed one, "
         "and nothing in the dialog waits on it"

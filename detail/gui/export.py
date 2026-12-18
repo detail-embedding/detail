@@ -48,6 +48,7 @@ from detail.api.exporters import ExportScope, ExportSubject
 from detail.api.experiment import Experiment
 from detail.gui import unreadable as unreadable_ui
 from detail.gui.dialog import Dialog
+from detail.gui.refusals import show_refusal
 from detail.gui.workers import BackgroundCall
 from detail.gui.spin import FloatSpin, IntSpin
 from detail.gui.sizing import mono_font, set_available
@@ -987,7 +988,7 @@ class ExportDialog(Dialog):
         """
         self.let_go()
         self._set_busy(False)
-        QMessageBox.critical(self, "Export", str(exc))
+        show_refusal(self, "Export", exc)
 
 
 def _mono():

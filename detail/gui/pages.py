@@ -74,6 +74,8 @@ from detail import docs_access
 from detail import surfaces
 from detail.gui import sizing
 from detail.gui.dialog import Dialog
+from detail.gui.refusals import LAUNCH_REFUSALS
+from detail.gui.refusals import show_refusal
 from detail.gui.full_frame import EnlargeableThumb
 from detail.gui.collapse import CollapsibleBand
 from detail.gui.lifetime import alive, discard
@@ -105,6 +107,7 @@ from detail.api import skeletons as api_skeletons
 from detail.api.spatial_categories import CATEGORIES_BY_KEY, SPATIAL_CATEGORIES
 from detail.gui.arena import SPATIAL_KINDS
 from detail.storage import locations
+from detail.storage.experiment_lock import ComputerIdError
 from detail.storage import metadata as metadata_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
@@ -2358,7 +2361,8 @@ class HomePage(QWidget):
         name, description = dialog.values()
         try:
             experiment = Experiment.create(name)
-        except (FileExistsError, ValueError) as e:
+        # `create` takes the new experiment for this computer, which needs its machine id.
+        except (FileExistsError, ValueError, ComputerIdError) as e:
             QMessageBox.critical(self, "New experiment", str(e))
             return
         if description:
@@ -6475,12 +6479,7 @@ class RunDetailPage(QWidget):
             self._retry_btn.setEnabled(True)
             self._status.setVisible(False)
             self._status.setText("")
-            message = (
-                str(exc)
-                if isinstance(exc, (ValueError, FileNotFoundError))
-                else f"{type(exc).__name__}: {exc}"
-            )
-            QMessageBox.critical(self, "Retry run", message)
+            show_refusal(self, "Retry run", exc)
 
         worker.failed.connect(_failed)
         self._retry_worker = worker  # keep a ref so the thread isn't collected
@@ -7458,8 +7457,8 @@ class ModelDetailPage(_FitDetailPage):
     def _resume(self) -> None:
         try:
             run = self._experiment.resume_training(self._model_id)
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Resume training", str(exc))
+        except LAUNCH_REFUSALS as exc:
+            show_refusal(self, "Resume training", exc)
             return
         self._start_live(run)  # stream the resumed run on this page
 
@@ -7708,8 +7707,8 @@ class DistillRunDetail(_FitDetailPage):
     def _resume(self) -> None:
         try:
             run = self._experiment.resume_distill(self._run_id)
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Resume distill", str(exc))
+        except LAUNCH_REFUSALS as exc:
+            show_refusal(self, "Resume distill", exc)
             return
         self._start_live(run)  # stream the resumed run on this page
 
