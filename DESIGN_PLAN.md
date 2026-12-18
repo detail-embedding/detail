@@ -783,11 +783,13 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
 
 No code in `detail/` outside `core/records.py` and `storage/user_yaml.py` calls a YAML or JSON
 parser or dumper on a file, except for files Detail does not own (Ultralytics' `args.yaml` and
-`data.yaml`, a COCO export, a probe's output, the baselines in `configs/baselines/`) and three
-that are not records (one line of an append log, an owner file's process id, zarr's own
-`zarr.json` read for a cache entry's number), each in the allowlist of
+`data.yaml`, a COCO export, a probe's output, the baselines in `configs/baselines/`), files that
+are not records (a line of an append log, an owner file's process id, zarr's own `zarr.json` read
+for a cache entry's number) and two that nothing reads back (the `test.json` and `preview.json` a
+prompt test and a render preview leave beside their images for a person), each in the allowlist of
 `tests/storage/test_record_doorway.py` with its count and why. `json.dumps` to a string is not a
-file.
+file, unless the string is written straight into one (`write_text`, `write`, `append_line`): that
+is a dump.
 
 #### The zarr doorway (`storage/zarr_store.open_group`)
 

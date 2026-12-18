@@ -305,9 +305,8 @@ def test_a_stated_type_applies_to_a_jsonl_line_and_a_zarr_attribute(tmp_path):
         formats.get("preview_frames"), column_types={"attrs.codec": "null|str"}
     )
     store = tmp_path / "frames.zarr"
-    zarr_store.open_group(store, mode="w").attrs.update(
-        {"schema_version": 1, "codec": "avc1"}
-    )
+    root = zarr_store.open_group(store, mode="w", format="preview_frames")
+    root.attrs["codec"] = "avc1"
     attrs = format_shapes.derive_shape(store, frames)["attrs"]
     assert attrs["members"]["codec"] == {"any_of": ["null", "str"]}
 

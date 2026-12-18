@@ -7,6 +7,12 @@ Nothing is wrong at the line where either is written.
 
 - The scan: every call to a YAML or JSON parser or dumper in ``detail/`` outside the
   doorway is in ``ALLOWED`` with its exact count and why. A planted call is found.
+  **A ``json.dumps`` string written straight into a file is a dump** (``write_text``,
+  ``write``, ``append_line``). The first scan did not count ``json.dumps``, and four
+  writers hid behind that: the detection and embedding workers' ``parts/<part>.json``,
+  Quick segment's ``test.json`` and a comparison report's ``manifest.json`` were each
+  read through the doorway and written beside it, so a number given to their formats
+  would have been checked on the read and never written.
 - For every record format: a file one number above current is refused with its noun's
   sentence and the detail line; a missing number reads as 1; an empty, a zero-filled, a
   non-UTF-8 and a non-mapping file are each refused in words; the number is written first
@@ -45,6 +51,9 @@ _YAML_CALLS = frozenset(
 )
 _JSON_CALLS = frozenset({"load", "loads", "dump"})
 
+#: Calls that put a string into a file: ``json.dumps`` handed to one is a dump.
+_WRITES = frozenset({"write_text", "write", "append_line"})
+
 RECORD_FORMATS = sorted(
     name
     for name, row in formats.FORMATS.items()
@@ -55,12 +64,16 @@ RECORD_FORMATS = sorted(
 def parser_calls(source: str) -> int:
     """How many calls ``source`` makes to a YAML or JSON parser or dumper on a file.
 
-    ``json.dumps`` builds a string and is not counted. A name imported from ``yaml`` or
-    ``json`` (``from yaml import safe_load``) counts under whatever it is called here.
+    ``json.dumps`` builds a string and is not counted, unless the string goes straight into
+    a file: an argument to ``write_text``, ``write`` or ``append_line``, alone or as the
+    left side of a ``+`` (``path.write_text(json.dumps(body))`` writes a record as surely as
+    ``json.dump`` does). A name imported from ``yaml`` or ``json`` (``from yaml import
+    safe_load``) counts under whatever it is called here.
     """
     tree = ast.parse(source)
     modules: dict[str, str] = {}
     direct: set[str] = set()
+    direct_dumps: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -69,6 +82,19 @@ def parser_calls(source: str) -> int:
         elif isinstance(node, ast.ImportFrom) and node.module in ("yaml", "json"):
             calls = _YAML_CALLS if node.module == "yaml" else _JSON_CALLS
             direct |= {a.asname or a.name for a in node.names if a.name in calls}
+            if node.module == "json":
+                direct_dumps |= {
+                    a.asname or a.name for a in node.names if a.name == "dumps"
+                }
+
+    def is_json_dumps(node: ast.AST) -> bool:
+        if not isinstance(node, ast.Call):
+            return False
+        func = node.func
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            return modules.get(func.value.id) == "json" and func.attr == "dumps"
+        return isinstance(func, ast.Name) and func.id in direct_dumps
+
     count = 0
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -80,6 +106,10 @@ def parser_calls(source: str) -> int:
             count += bool(module) and func.attr in calls
         elif isinstance(func, ast.Name):
             count += func.id in direct
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if name in _WRITES:
+            for arg in node.args:
+                count += is_json_dumps(arg.left if isinstance(arg, ast.BinOp) else arg)
     return count
 
 
@@ -113,9 +143,29 @@ ALLOWED: dict[str, tuple[int, str]] = {
         "and a record itself is parsed by the doorway",
     ),
     "storage/owner_file.py": (
-        1,
+        2,
         "an owner file (tool.pid, import.pid): live process state with no number, "
         "gone when the work ends",
+    ),
+    "pipeline/query.py": (
+        1,
+        "a line appended to history.jsonl, an append log of operations; the log takes "
+        "its record's number, and a record itself is written by the doorway",
+    ),
+    "pipeline/temporal_clustering.py": (
+        1,
+        "a line appended to history.jsonl, an append log of operations; the log takes "
+        "its record's number, and a record itself is written by the doorway",
+    ),
+    "pipeline/prompt_test.py": (
+        1,
+        "test.json in a prompt test's folder: written once beside the overlay images "
+        "for a person to inspect; nothing in detail/ reads it back",
+    ),
+    "pipeline/render_preview.py": (
+        1,
+        "preview.json in a render preview's folder: written once beside the rendered "
+        "frames for a person to inspect; nothing in detail/ reads it back",
     ),
     "storage/previews.py": (
         1,
@@ -165,9 +215,17 @@ def test_the_scan_would_catch_a_planted_call():
             y.dump(body, handle)
             safe_dump(body, handle)
             return yaml.full_load(handle), yaml.unsafe_load(handle), json.loads("{}")
+
+        def d(path, handle, body):
+            path.write_text(json.dumps(body), encoding="utf-8")
+            handle.write(json.dumps(body) + "\\n")
+            append_line(path, json.dumps(body))
+            return json.dumps(body)
         ''')
-    assert parser_calls(source) == 8
+    assert parser_calls(source) == 11
     assert parser_calls("def a(body):\n    return json.dumps(body)\n") == 0
+    no_import = "def a(p, b):\n    p.write_text(json.dumps(b))\n"
+    assert parser_calls(no_import) == 0  # `json` here is not the module
     assert parser_calls("def a(p):\n    return records.read_record(p, 'x')\n") == 0
 
 

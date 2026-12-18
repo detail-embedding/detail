@@ -19,7 +19,6 @@ worker failing doesn't crash the pool.
 """
 
 import functools
-import json
 import os
 import time
 from pathlib import Path
@@ -28,7 +27,6 @@ import cv2
 import numpy as np
 from pycocotools import mask as mask_utils
 
-from detail.core import atomic
 from detail.core import lookahead
 from detail.core import progress as core_progress
 from detail.core.dataclasses import Prompt
@@ -442,15 +440,11 @@ def _write_progress_json(
     that produced #289 one level up: the fragility was understood at the read and not at the
     write.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(
-        json.dumps(
-            {"frames_done": frames_done, "frames_total": frames_total, "status": status}
-        ),
-        encoding="utf-8",
+    records.write_record(
+        path,
+        "part_progress",
+        {"frames_done": frames_done, "frames_total": frames_total, "status": status},
     )
-    atomic.replace(tmp, path)
 
 
 def read_progress_json(path: Path) -> dict | None:

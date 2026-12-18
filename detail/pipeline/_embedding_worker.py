@@ -20,7 +20,6 @@ dict — exception capture happens at the caller in the multi-GPU path so one
 worker failing doesn't crash the pool.
 """
 
-import json
 import os
 import time
 from pathlib import Path
@@ -28,7 +27,6 @@ from pathlib import Path
 import numpy as np
 
 from detail.analysis import geometry
-from detail.core import atomic
 from detail.core import cpu
 from detail.core import lookahead
 from detail.core import progress as core_progress
@@ -512,22 +510,18 @@ def _write_progress_json(
     **Cannot raise** — the embedding twin of the detection worker's writer, and found by
     sweeping for progress writers rather than by reading the module #289 was reported against.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(
-        json.dumps(
-            {
-                "track_id": int(track_id),
-                "part_id": part_id,
-                "frames_done": int(frames_done),
-                "frames_total": int(frames_total),
-                "status": status,
-                "ts": time.time(),
-            }
-        ),
-        encoding="utf-8",
+    records.write_record(
+        path,
+        "part_progress",
+        {
+            "track_id": int(track_id),
+            "part_id": part_id,
+            "frames_done": int(frames_done),
+            "frames_total": int(frames_total),
+            "status": status,
+            "ts": time.time(),
+        },
     )
-    atomic.replace(tmp, path)
 
 
 def read_progress_json(path: Path) -> dict | None:
