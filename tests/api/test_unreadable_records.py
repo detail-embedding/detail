@@ -207,6 +207,51 @@ def test_a_reporting_listing_counts_a_permission_error_as_unreadable(absolute):
     )
 
 
+@pytest.mark.parametrize(
+    "absolute",
+    [
+        "/data/old_recordings/e/recordings",
+        "/data/recordings/e/recordings",
+        r"D:\recordings\e\recordings",
+    ],
+    ids=["inside-a-folder-name", "a-parent-of-the-same-name", "the-same-on-windows"],
+)
+def test_a_file_is_named_from_its_own_folder_not_a_parent_of_the_same_name(absolute):
+    # Found looking for `recordings` anywhere in the message, the row was cut mid-word under
+    # `old_recordings/`, and named the parent under a workspace folder `recordings/` (#157).
+    exc = PermissionError(13, "Permission denied", absolute)
+    entry = dirscan.unreadable_entry("experiment", "e", "recordings", exc)
+    assert entry.detail == "recordings cannot be read: Permission denied"
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        FileNotFoundError(
+            2, "No such file or directory", "/x/recordings/r/recording.yaml"
+        ),
+        FileNotFoundError(
+            2, "No such file or directory", r"C:\x\recordings\r\recording.yaml"
+        ),
+        OSError(
+            64,
+            "The specified network name is no longer available",
+            r"C:\x\recordings\r\recording.yaml",
+        ),
+    ],
+    ids=["missing-posix", "missing-windows", "share-gone-windows"],
+)
+def test_an_os_error_names_the_file_and_keeps_why(exc):
+    # `str(OSError)` ends with the path, quoted; cut at the path, the row said only
+    # "recordings/r/recording.yaml'" and lost the reason (#157).
+    entry = dirscan.unreadable_entry(
+        "recording", "r", "recordings/r/recording.yaml", exc
+    )
+    assert entry.detail == (
+        f"recordings/r/recording.yaml cannot be read: {exc.strerror}"
+    )
+
+
 def test_a_silent_listing_still_raises_on_a_permission_error():
     # `read_each` with no `skipped` list drops what it cannot read with only a log line, so
     # it must not drop a file the user may simply lack the right to read.

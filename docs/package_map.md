@@ -392,7 +392,8 @@ detail/
     │                     # views — a card each on its landing page, each full window (§16)
     ├── busy.py           # run_busy / run_progress / BusyOverlay / decode_overlay
     ├── menus.py          # open_once: a menu built per opening is deleted when it closes
-    ├── workers.py        # GuiWorker (every thread names its receiver=) + BackgroundCall
+    ├── workers.py        # GuiWorker (every thread names its receiver=) + BackgroundCall,
+    │                     # and BackgroundEach for a view of many things (one failure, one item)
     ├── lifetime.py       # whether a Qt object is still there to be talked to
     ├── ui_thread_gc.py   # the cyclic collector runs on the UI thread only (app + qapp fixture);
     │                     # frees a model a preview dropped (models/session.py) at its next tick

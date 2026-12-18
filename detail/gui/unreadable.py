@@ -12,17 +12,57 @@ mean reading the error's text, and the stored-format checks (#178) give every re
 of its own; the per-cause wording belongs with them and with the troubleshooting page (#183).
 """
 
+import contextlib
+import os
+from dataclasses import replace
 from pathlib import Path
 
 from PyQt6.QtWidgets import QDialogButtonBox, QLabel
 
 from detail.gui.dialog import Dialog
+from detail.storage import dirscan
 from detail.storage.dirscan import UnreadableEntry
 
 #: What a row or card says in place of the name it could not read.
 CANNOT_BE_READ = "cannot be read"
 
 _KIND_TITLES = {"experiment": "Experiment", "recording": "Recording"}
+
+
+def failure(kind: str, item_id: str, root: Path, exc: BaseException) -> UnreadableEntry:
+    """An item a background read failed on, worded as a listing words one it skipped (#157).
+
+    ``root`` is the folder the item lives in: a file the error names is shown relative to it,
+    as a listing's row shows it, and the full message is ``reason``, for a tooltip.
+    """
+    root = Path(root)
+    filename = getattr(exc, "filename", None)
+    path = ""
+    if filename:
+        with contextlib.suppress(ValueError):
+            path = Path(filename).relative_to(root).as_posix()
+    entry = dirscan.unreadable_entry(kind, item_id, path, exc)
+    return replace(entry, detail=entry.detail.replace(f"{root}{os.sep}", ""))
+
+
+def failure_line(entry: UnreadableEntry) -> str:
+    """``cannot be read: <why>`` — the line a card shows in place of what it lost.
+
+    A refused permission is already worded ``<file> cannot be read: Permission denied``
+    (`dirscan.unreadable_entry`), and says it once.
+    """
+    if CANNOT_BE_READ in entry.detail:
+        return entry.detail
+    return f"{CANNOT_BE_READ}: {entry.detail}"
+
+
+def table_notice(what: str, entry: UnreadableEntry) -> str:
+    """What an index table says when its rows could not be read, in place of "reading…".
+
+    Before, the failure was dropped and the table said "(reading analysis runs…)" for as
+    long as the page was open (#157).
+    """
+    return f"({what} could not be read: {entry.detail})"
 
 
 def row_label(entry: UnreadableEntry) -> str:
