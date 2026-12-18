@@ -1095,7 +1095,10 @@ def experiment_take_over(experiment_dir: Path, force: bool, yes: bool) -> None:
             click.echo(message, err=True)
 
     try:
-        Experiment.open(experiment_dir, take_over=True, force=force, progress=countdown)
+        if fresh:
+            Experiment.force_take_over(experiment_dir, progress=countdown)
+        else:
+            Experiment.open(experiment_dir, take_over=True)
     except ExperimentInUseError as e:
         hint = "" if force else f"\n{_FORCE_HINT}"
         raise click.ClickException(f"{e}{hint}")

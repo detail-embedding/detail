@@ -330,3 +330,29 @@ def test_take_over_of_a_free_experiment_just_says_so(tmp_path):
     result = _invoke("experiment take-over", experiment.dir)
     assert result.exit_code == 0, result.output
     assert "Nothing to take over" in result.output
+
+
+def test_a_command_whose_hold_is_lost_says_so_and_exits_1(
+    tmp_path, monkeypatch, capsys
+):
+    experiment = Experiment.create("study", tmp_path)
+    result = _invoke("experiment status", experiment.dir)
+    assert result.exit_code == 0, result.output
+    assert (
+        el._lost_handler is cli._exit_taken_over
+    ), "the root group registered no handler"
+
+    exits = []
+
+    def stop(code):
+        exits.append(code)
+        raise SystemExit(code)
+
+    monkeypatch.setattr(cli.os, "_exit", stop)
+    other.other_takes_over(experiment.dir)
+    with pytest.raises(SystemExit):
+        el.LockKeeper.refresh_all()  # the keeper sees the take-over and calls the handler
+    assert exits == [1]
+    error = capsys.readouterr().err
+    assert error.startswith("Error: This experiment was taken over by other-pc.")
+    assert "stopped writing to it" in error
