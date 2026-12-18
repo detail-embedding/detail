@@ -162,8 +162,8 @@ def set_progress(run_dir: Path | str, event: ProgressEvent) -> None:
     """Publish a worker's latest progress into its envelope.
 
     **Cannot raise**, unlike its neighbours: ``set_status`` / ``set_pid`` / ``update_payload``
-    share ``_atomic_write`` but are sources of truth, and a caller that cannot record a terminal
-    status must hear about it. Progress is the one field here that is only ever read by a bar,
+    rewrite the envelope the same way but are sources of truth, and a caller that cannot record
+    a terminal status must hear about it. Progress is the one field here that is only ever read by a bar,
     so a lost write costs a frame of animation — where a raised one reaches a runner's isolation
     boundary and is recorded as the *work* failing (#289).
     """

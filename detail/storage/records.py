@@ -15,11 +15,11 @@ from typing import Any
 from detail.core import records as _core
 from detail.core.errors import UnreadableFileError
 from detail.core.records import check_body
-from detail.core.records import parse_record
 from detail.core.records import check_config
 from detail.core.records import check_entry
 from detail.core.records import display_path
 from detail.core.records import newer_sentence
+from detail.core.records import parse_record
 from detail.core.records import record_number
 from detail.core.records import record_text
 from detail.storage import read_cache

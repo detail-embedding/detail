@@ -741,8 +741,8 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
 - **`read_record`** parses the file (YAML with the unique-key loader, or JSON, by the line's
   `kind`), then runs `check_body`, and returns the mapping. A file that is missing raises
   `FileNotFoundError`; one that is empty, zero-filled, not UTF-8, not parseable or not a mapping
-  raises `UnreadableFileError` with the reason in words. `empty_ok=True` reads an empty file as an
-  empty mapping, for the files a person may create empty and fill in later (`storage.yaml`,
+  raises `UnreadableFileError` with the reason in words. `empty_ok=True` reads an empty file, or one
+  holding only comments, as an empty mapping, for the files a person may create empty and fill in later (`storage.yaml`,
   `credentials.yaml`, the experiment's preset and heading stores, a cache index).
 - **`check_body`** is the number and closed-part check on a mapping already parsed (a file a
   person handed in, read by `storage/user_yaml.py`; an archive's manifest). An import reads the
@@ -769,7 +769,8 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
 - **`update_record`** is the one read-modify-write: it reads with the parse and number checks only
   (a higher number is still refused), calls `change` on the mapping, and writes it back with the
   closed-part check covering only the members `change` added. It never changes a file's number (a
-  missing one stays missing), and returns what it wrote. The caller holds the file's lock.
+  missing one stays missing; a file that held nothing at all, read with `empty_ok`, is no record any
+  copy of Detail started and is written as a new one), and returns what it wrote. The caller holds the file's lock.
 - **`record_number`** returns the number a file carries (1 when missing) without the closed-part
   check.
 - **`parse_record`** returns the mapping a file holds, parsed and not checked, for code that
@@ -806,7 +807,9 @@ def open_group(path: Path, *, mode: str, format: str) -> zarr.Group: ...
 | `"a"` | a group that holds arrays is checked as `"r"` does, and one whose number is below current is refused with `OlderFormatAppendError` (a store is only grown by the Detail that started it); a new or empty group gets the current number first |
 
 The check: nothing at `path` at all stays a `FileNotFoundError`, as a missing record does; a
-folder that holds no zarr group, an array, or damaged metadata is `UnreadableFileError`; a missing
+folder that holds no zarr group, an array, or damaged metadata is `UnreadableFileError` (the first
+is also a `FileNotFoundError`, as zarr's own error is, so a cache reader that rebuilds what is
+missing rebuilds it); a missing
 number is 1; a higher number
 is `NewerFormatError`; a pre-release marker that holds is `PreReleaseFormatError`; an array or
 attribute a closed part does not list is `NewerFormatError` naming it. The number and attributes

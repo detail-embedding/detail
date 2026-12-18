@@ -399,6 +399,31 @@ def test_a_rewrite_keeps_the_number_the_file_carries(tmp_path, monkeypatch):
     assert records.record_number(fresh, "processing_run") == 2
 
 
+@pytest.mark.parametrize("text", ["# hf_token: (to fill in)\n", "---\n", "null\n"])
+def test_a_settings_file_holding_only_comments_reads_as_empty(tmp_path, text):
+    """A person may create ``storage.yaml`` or ``credentials.yaml`` with a comment and
+    nothing else; every path lookup reads the first, so refusing it stops the app."""
+    path = tmp_path / "storage.yaml"
+    path.write_text(text, encoding="utf-8")
+    assert records.read_record(path, "machine_storage", empty_ok=True) == {}
+    with pytest.raises(UnreadableFileError, match="the top level is not a mapping"):
+        records.read_record(path, "machine_storage")
+
+
+def test_a_file_that_held_nothing_is_rewritten_with_the_number(tmp_path):
+    """An empty settings file is no record an older Detail started, so its first
+    rewrite numbers it as a new file is numbered; a file with content keeps its own."""
+    row = formats.get("heading_definitions")
+    path = tmp_path / "heading_definitions.yaml"
+    path.write_text("# none yet\n", encoding="utf-8")
+    records.update_record(
+        path, "heading_definitions", lambda b: b.update(definitions=[]), empty_ok=True
+    )
+    assert path.read_text(encoding="utf-8-sig").startswith(
+        f"schema_version: {row.current}\n"
+    )
+
+
 def test_the_cached_read_sees_a_write_at_once(tmp_path):
     path = tmp_path / "run.yaml"
     storage_records.write_record(path, "processing_run", {"status": "running"})

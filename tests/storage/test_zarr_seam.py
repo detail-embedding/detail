@@ -294,6 +294,9 @@ def test_a_folder_with_no_group_is_refused_in_words(tmp_path, damage):
         f"{path.name} cannot be read: it is not a zarr group Detail wrote."
     )
     assert refused.value.format == "detection_part"
+    # A folder with no group is also missing to a cache reader, which rebuilds on
+    # FileNotFoundError; damaged metadata or an array is not something to rebuild over.
+    assert isinstance(refused.value, FileNotFoundError) == (damage == "empty folder")
 
 
 def test_a_missing_store_is_still_a_missing_file(tmp_path):
