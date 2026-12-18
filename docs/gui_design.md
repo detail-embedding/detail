@@ -1185,6 +1185,46 @@ list at the end of this section).
   checklist lives there too.
 - **States:** empty (no experiments → no cards; the two buttons below the list are the way in).
 
+### 4.1a One computer per experiment *(the experiment lock, `DESIGN_PLAN.md` §6 and §15)*
+
+`MainWindow._activate_experiment(experiment) -> bool` is the one place the app takes an
+experiment (`Experiment.hold`), first, before the read caches are dropped and before reconcile.
+`False` means it was not taken: every caller (`_ensure_active`, `_open_experiment`,
+`_navigate`, `_open_active_run`, `_on_distill_launched`) stops and shows nothing new.
+`_navigate` takes the node's experiment before it shows any page; the kinds it does this for
+are `_EXPERIMENT_NODE_KINDS` and `_EXPERIMENT_ITEM_KINDS`.
+
+| what the lock says | what the app does |
+|---|---|
+| in use, closing | *Experiment in use* (§6's text) with **OK** and **Take over anyway…** |
+| left open | *Experiment left open on {computer}*: **Open here** (destructive) / **Cancel** (default) |
+| being opened | *Experiment in use*, **OK** only |
+| no machine id | *Cannot open the experiment*, critical |
+| taken | the experiment it leaves is closed, unless an import into it is still running here |
+
+**Take over anyway…** asks again with §6's forced question and the runs in progress there
+(`Experiment.runs_in_progress`), **Take over** (destructive) / **Cancel** (default), then calls
+`Experiment.force_take_over` off the UI thread through `busy.run_progress`, showing the wait.
+
+**The status check.** One `QTimer` every `STATUS_CHECK_S` (10 s), and once at start. Each tick
+runs `_status_facts` in a `BackgroundCall`, unless the last is still running. `StatusFacts` is
+Qt-free and has one fact today, `held`; later facts join that class and that timer, never a
+second timer. `held is False` for the experiment still active calls `_on_lock_lost`, which
+checks with `Experiment.lock_holder` that another computer really has it, says *Experiment
+taken over*, cancels the import queue, stops the preview queue, closes the experiment (which
+writes nothing after a lost hold) and shows the experiments list **without** asking about
+unsaved edits, whose save would be refused.
+
+**Quit** closes the active experiment on both quitting paths. Home, Active processes and the
+export window read through a bare `Experiment(dir)` and take nothing.
+
+**Launch refusals.** `gui/refusals.py::show_refusal(parent, title, exc)` is the one function a
+window that starts a run shows a refusal through: the exception's text alone for
+`LAUNCH_REFUSALS` (`ValueError`, `FileNotFoundError`, `ModelNotReadyError`,
+`ExperimentInUseError`, `ComputerIdError`), `"{type}: {text}"` for anything else. A window
+catches `LAUNCH_REFUSALS`, never `(ValueError, FileNotFoundError)` alone
+(`tests/gui/test_launch.py` scans for it).
+
 ### 4.2 New-experiment dialog *(modal)*
 - **Purpose:** create an experiment.
 - **→ API:** name (required) + optional description → `Experiment.create(name)` then `set_metadata(description=…)`; created in the managed workspace (no folder picker, no video). On success, the new experiment opens on its Overview (4.3); recordings are added from its Recordings section (F2).

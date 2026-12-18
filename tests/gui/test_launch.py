@@ -1482,6 +1482,14 @@ def _handlers_that_miss_the_refusals(source: str) -> list[str]:
         if not launched:
             continue
         for handler in node.handlers:
+            # A handler that re-raises is translating an error for the window above it to
+            # show (the keypoint panel's `launch`), not showing one itself.
+            if any(
+                isinstance(n, ast.Raise)
+                for stmt in handler.body
+                for n in ast.walk(stmt)
+            ):
+                continue
             caught = ast.unparse(handler.type) if handler.type is not None else ""
             shows = any(
                 isinstance(call, ast.Call)
@@ -1499,6 +1507,7 @@ def test_every_window_that_starts_a_run_shows_its_refusals_through_show_refusal(
     """No window catches only ``(ValueError, FileNotFoundError)`` around a launch any more: the
     experiment lock's refusals are ``RuntimeError``s, and escaped the Qt slot as a traceback.
     """
+    import ast
     import pathlib
 
     gui = pathlib.Path(__file__).resolve().parents[2] / "detail" / "gui"
@@ -1520,10 +1529,12 @@ def test_every_window_that_starts_a_run_shows_its_refusals_through_show_refusal(
         ("export.py", "_on_submit_failed"),
     ):
         source = (gui / name).read_text(encoding="utf-8-sig")
-        body = source[source.index(f"def {function}(") :]
-        body = body[
-            : body.index("\n    def ", 1) if "\n    def " in body[1:] else len(body)
+        [node] = [
+            n
+            for n in ast.walk(ast.parse(source))
+            if isinstance(n, ast.FunctionDef) and n.name == function
         ]
+        body = ast.get_source_segment(source, node)
         assert "show_refusal(" in body, f"{name}::{function} does not use show_refusal"
 
 

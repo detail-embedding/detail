@@ -335,3 +335,13 @@ def test_home_and_active_processes_take_nothing(window, theirs, tmp_path):
     window._switch_mode("runs")
     assert other.tree_bytes(theirs.dir) == before
     assert not el.held_here(theirs.dir)
+
+
+def test_the_app_names_its_process_before_the_window_is_built():
+    import inspect
+
+    from detail.gui import __main__ as entry
+
+    source = inspect.getsource(entry.main)
+    assert 'experiment_lock.set_process_kind("app")' in source
+    assert source.index("set_process_kind") < source.index("MainWindow()")
