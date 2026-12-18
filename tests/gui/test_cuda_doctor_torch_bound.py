@@ -23,7 +23,7 @@ message use it. Any other install hint names a project extra (``uv pip install -
   checkout's ``pyproject.toml`` is read instead, and the metadata only where there is no
   checkout.
 - The cap sat on the ``sam3`` extra, so ``uv pip install -e '.[torch]'`` (the page's own
-  no-torch fix, and four error messages) still resolved torch 2.16. It is on the ``torch``
+  no-torch fix, and three error messages) still resolved torch 2.16. It is on the ``torch``
   extra now.
 - With torch on the ``sam3`` extra, the Windows SAM 3 setup step (``uv pip install -r
   pyproject.toml --extra sam3``, run while Detail is open) replaced an installed
