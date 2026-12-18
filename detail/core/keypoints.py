@@ -127,13 +127,15 @@ class KeypointDetectJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "KeypointDetectJob":
-        records.check_keys(d, cls)
         d = dict(d)
         if "detection_run_id" not in d:
             raise ValueError(
                 f"keypoint detect job {d.get('job_id')!r} ran on a tracking run (the per-track "
                 "layout before 2026-10-21); re-run keypoint detection"
             )
+        # After the pre-release refusal above: an old job's keys are unknown too, and
+        # "re-run" is the answer for it, not "update Detail".
+        records.check_keys(d, cls)
         d["compute"] = ComputeTarget.from_dict(d["compute"])
         return cls(**d)
 
@@ -195,12 +197,14 @@ class KeypointTrackJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "KeypointTrackJob":
-        records.check_keys(d, cls)
         if "tracking_run_id" not in d:
             raise ValueError(
                 f"keypoint track job {d.get('job_id')!r} was made from a per-track detect run "
                 "(before 2026-10-21); re-run keypoint detection, then keypoint track"
             )
+        # After the pre-release refusal above: an old job's keys are unknown too, and
+        # "re-run" is the answer for it, not "update Detail".
+        records.check_keys(d, cls)
         return cls(**d)
 
 
