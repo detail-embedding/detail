@@ -11602,9 +11602,10 @@ a CPU-only machine with no network.
 
 **An isolated machine.** Everything the build writes is under `--out`. Before it imports `detail`,
 the script points `DETAIL_CONFIG_DIR`, `DETAIL_MODEL_DIR` and `DETAIL_PREVIEW_DIR` at folders under
-`--out` and writes a `storage.yaml` whose default root is under `--out`. These are read when
-`detail` is imported, so the order matters. The builder's own config folder, model cache, preview
-cache and workspace are never read or written.
+`--out` and writes a `storage.yaml` whose default root is under `--out`. `DETAIL_CONFIG_DIR` is
+read once, when `detail` is imported, so the order matters; the other two are read each time a
+cache folder is asked for. The builder's own config folder, model cache, preview cache and
+workspace are never read or written.
 
 **What it builds.** One experiment named `samples`, with its machine files, one tool run and its
 exports. The build follows `SAMPLE_PLAN`, a list of steps declared at the top of the script. Each
