@@ -1878,19 +1878,18 @@ def start_detached(
     experiment_dir: Path,             # the experiment the process works in
     runner_modules: Sequence[str],    # what it must import to find its runner
     log_path: Path,                   # stdout + stderr are appended here
-    kind: str,                        # "coordinator" | "worker"
     env: Mapping[str, str] | None = None,
-) -> int:                             # the child's pid
+) -> subprocess.Popen:                # the started child
 ```
 
-- **The command** is `child_python.module_command(module, *args)`, started in its own process group (`new_process_group_kwargs()`), with stdout and stderr appended to `log_path` (`rundir.open_log`).
+- **The command** is `child_python.module_command(module, *args)`, started in its own process group (`new_process_group_kwargs()`), with stdout and stderr appended to `log_path` (`rundir.open_log`). The `Popen` is registered with `_own_child`, as both spawns do today, so `_alive` asks the handle and never mistakes this process's own unreaped child for a live one (issue #28).
 - **The environment is built in this order**, a later step winning over an earlier one:
   1. a copy of `os.environ`;
   2. `env`, the caller's additions;
   3. `child_python.module_env(...)`, which sets `PYTHONPATH`;
-  4. `DETAIL_EXPERIMENT_DIR=<experiment_dir>`, always, and `DETAIL_RUNNER_MODULES=<",".join(runner_modules)>` when `runner_modules` is not empty.
-- **The `Popen` is kept module-side** (the list `_SPAWNED_COORDINATORS` keeps today, for both kinds), so a running child is never garbage-collected with a warning. `LocalExecutor.submit` takes its `_procs` handle from there by the returned pid.
-- `kind` names what is started. It is not passed to the child: a worker and a coordinator each call `set_process_kind` themselves (*The experiment lock*).
+  4. `DETAIL_EXPERIMENT_DIR=<experiment_dir>` and `DETAIL_RUNNER_MODULES=<",".join(runner_modules)>`, both always. An empty `runner_modules` sets the second empty, as today, so a value the launcher inherited never reaches the child.
+- **It returns the `Popen`, and each caller keeps it where it does today**: `spawn_coordinator` in `_SPAWNED_COORDINATORS`, so a running coordinator is never garbage-collected with a warning, and returns its pid; `LocalExecutor.submit` in `_procs`.
+- It is not told what kind of process it starts: a worker and a coordinator each call `set_process_kind` themselves (*The experiment lock*).
 
 `spawn_coordinator` passes the run's experiment folder (`run_dir.parents[1]`, a distill's included) and the runner modules it is given. `LocalExecutor.submit` passes its `experiment_root` and its runner modules. Nothing else in `detail/` starts a detached Detail process.
 
@@ -1907,7 +1906,7 @@ Four rules hold everywhere below:
 1. **The lock stands on its own and works with today's run paths.** `require_experiment_lock` is the first call on every launch path (§15); every detached process is told its experiment by `local.start_detached`; a worker holds its experiment; a read-only open takes nothing; reconcile writes only where the experiment is held.
 2. **Reading never creates or writes anything in the lock folder, and clocks are never trusted to agree.** A reader's own clock, widened by a margin, only decides which message is shown. A take-over measures on the file system's clock.
 3. **The computer id is a keyed hash of the operating system's machine id.** Never `uuid.getnode()`, and no random fallback.
-4. **Two computers never write to one experiment at once.** A lock that is still being refreshed is taken only by force, and a forced take-over waits, before it writes anything, until the other computer has seen it and stopped.
+4. **Two computers never write to one experiment at once** through the app, a command, a launch or a script that opened the experiment with `Experiment.open`. A lock that is still being refreshed is taken only by force, and a forced take-over waits, before it writes anything, until the other computer has seen it and stopped. A script that edits through a bare `Experiment(dir)` (metadata, notes, a saved preview) takes nothing and is not checked, except when it launches (§15): a script that writes opens the experiment with `Experiment.open`.
 
 `storage/experiment_lock.py` is the one module that reads or writes the lock folder.
 
@@ -2051,7 +2050,7 @@ class ComputerIdError(RuntimeError)
 
 - **`hold`** takes the experiment for this process as the table says, and hands it to the keeper. A second `hold` of an experiment the process already holds does nothing. **A hold is per process and per experiment, and is not counted**: one `release` lets go, whoever in the process took it.
 - **`release`** is the clean stop for one experiment (below). Releasing what is not held does nothing.
-- **`require_experiment_lock`** is the call every launch makes first (§15). It returns at once when this process holds the experiment and the hold is not lost. Otherwise it takes it as `hold` does (free, or this computer's), never taking over. Every call reads `lock.yaml` once (`computer_id` and `token`), so a take-over is seen before the keeper's next refresh. It raises `ExperimentInUseError` with the text of the state found, or the *Taken over* text after a lost hold.
+- **`require_experiment_lock`** is the call every launch makes first (§15). It returns at once when this process holds the experiment and the hold is not lost. Otherwise it takes it as `hold` does when the experiment is free or this computer's (a lock another computer released more than `LOCK_RELEASE_GRACE_S` ago is free, and is taken over as the table says). It never passes `take_over`, so it refuses an experiment in use, closing or left open. Every call reads `lock.yaml` once (`computer_id` and `token`), so a take-over is seen before the keeper's next refresh. It raises `ExperimentInUseError` with the text of the state found, or the *Taken over* text after a lost hold.
 - **`held_here`** answers from the process's own hold and at most one read of `lock.yaml`. It takes nothing and writes nothing.
 - **`read_holder`** reads who holds an experiment. `None` when there is no `lock.yaml`.
 - **`on_hold_lost(handler)`** registers what this process does when a hold is lost. One handler per process; a later call replaces it. The keeper calls `handler(experiment_dir)` once per lost hold, on the keeper's thread, after it has marked the hold lost. With none registered, the hold is only marked lost, and the next `require_experiment_lock` refuses. Each kind of process registers one:
@@ -2134,11 +2133,11 @@ Listings (`Experiment.list_all`, `api/active.list_active`), `read_holder`, `Expe
 |---|---|
 | each row of *What a process finds*; both ways of judging age; the probe is gone afterwards | `tests/storage/test_experiment_lock.py` |
 | `computer_id()` is stable, 12 hex, unaffected by the name; no machine id raises and writes nothing | `tests/storage/test_experiment_lock.py` |
-| two computers taking, or taking over, at once: exactly one holds | `tests/storage/test_experiment_lock.py` (slow tier: real processes) |
+| two computers taking, or taking over, at once: exactly one holds | `tests/storage/test_experiment_lock_processes.py` (slow tier: real processes) |
 | adopt; clean stop releases; a killed holder leaves it left open; a reused pid is pruned | `tests/storage/test_experiment_lock.py` |
 | a lost hold: the handler is called, `held_here` is false, `release` writes nothing | `tests/storage/test_experiment_lock.py` |
 | a forced take-over takes a fresh lock, drives `progress`, and returns only after `LOCK_FORCE_WAIT_S` (the constant patched small); without `force` a fresh lock is refused | `tests/storage/test_experiment_lock.py` |
-| a real holder process whose experiment is taken by force stops writing before the taker's `hold` returns | `tests/storage/test_experiment_lock.py` (slow tier) |
+| a real holder process whose experiment is taken by force stops writing before the taker's `hold` returns | `tests/storage/test_experiment_lock_processes.py` (slow tier) |
 | unknown keys are read and kept by a rewrite | `tests/storage/test_experiment_lock.py` |
 | the export packs no `.detail_lock/`; an import places none | `tests/storage/test_experiment_lock.py` |
 | open, create, import and `hold` take; `read_only=True` and the bare constructor take nothing | `tests/api/test_experiment_open_lock.py` |
@@ -2148,6 +2147,8 @@ Listings (`Experiment.list_all`, `api/active.list_active`), `read_holder`, `Expe
 | reading and reconcile write nothing where the experiment is not held | `tests/api/test_experiment_open_lock.py` |
 | every command opens through `_open_experiment` or `_read_experiment`; `READ_ONLY_COMMANDS` is exactly the readers | the CLI guard (§15), in `GUARD_FILES` |
 | the app's refusal, confirmation, lost hold and launch refusals | `tests/gui/test_experiment_lock_gui.py`, `tests/gui/test_launch.py` |
+
+A test's tier is its file's (`tests/tiers.py`), so a check that starts real processes is in a file of its own in the `slow` tier, as `tests/storage/test_experiment_lock_processes.py` is, or under `tests/executor/`, and never beside unit checks.
 
 
 ---
@@ -5487,7 +5488,7 @@ Pure functions, no class hierarchy: there is no state to share between calls. Ca
 
 | on | launch methods |
 |---|---|
-| `Experiment` | `run_processing`, `retry_run`, `distill`, `resume_distill`, `distill_keypoints`, `keypoint_dataset`, `generate_dataset`, `label_dataset`, `train_model`, `resume_training`, `run_export`, `run_analysis` |
+| `Experiment` | `run_processing`, `retry_run`, `distill`, `resume_distill`, `distill_keypoints`, `keypoint_dataset`, `generate_dataset`, `label_dataset`, `train_model`, `resume_training`, `run_export`, `run_analysis`, `run_comparison` (which runs in the calling process and saves a comparison) |
 | `Recording` | `run`, which `run_detection`, `run_tracking`, `run_embedding`, `run_keypoint_detect` and `run_keypoint_track` call |
 
 A new launch method calls it first; `tests/api/test_experiment_open_lock.py` is data-driven over this table.
@@ -5547,7 +5548,7 @@ except ExperimentLeftOpenError as exc:       # the other computer stopped withou
 - **A command that writes or launches opens through `_open_experiment`**: `Experiment.open`, then the reconciles as today. It turns `ExperimentInUseError` and `ComputerIdError` into one `Error:` line.
 - **A read-only command opens through `_read_experiment`**: `Experiment.open(dir, read_only=True)`, no reconcile. It works while another computer holds the experiment. These are listed in `READ_ONLY_COMMANDS`, exactly:
 
-  `experiment status`, `experiment list-stream-presets`, `experiment list-headings`, `recording status`, `process list`, `process status`, `dataset list`, `dataset status`, `train list`, `train status`, `distill list`, `distill status`, `analysis list`, `analysis status`, `comparison list`, `export list`, `notes show`.
+  `experiment status`, `experiment list-stream-presets`, `experiment list-headings`, `recording status`, `recording verify`, `process list`, `process status`, `dataset list`, `dataset status`, `train list`, `train status`, `distill list`, `distill status`, `analysis list`, `analysis status`, `analysis audit`, `analysis snapshots`, `comparison list`, `export list`, `notes show`, `keypoints examples list`, `keypoints examples show`.
 
   Every other command that opens an experiment holds it, the `attach` commands included (their backstops write). `model check` and `model install` take `--experiment`, ignore it and open nothing. `detail experiment check` joins the list when the Doorway feature brings it.
 - A guard sweeps the click tree: every command that takes `--experiment` opens through one of the two, and `_read_experiment` is used by exactly the commands of `READ_ONLY_COMMANDS`.
