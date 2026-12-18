@@ -95,7 +95,8 @@ def test_a_job_writes_only_keys_its_reader_knows(stored_jobs, tag):
     would make every job this Detail writes unreadable by this Detail."""
     cls = core._JOB_TYPES[tag]
     written = core.job_to_dict(core.job_from_dict(stored_jobs[tag]))
-    records.check_keys(written, cls)
+    # "type" is the union's tag beside the fields; `job_from_dict` takes it off first.
+    records.check_keys({k: v for k, v in written.items() if k != "type"}, cls)
 
 
 def test_a_retired_key_is_accepted():
@@ -112,6 +113,62 @@ def test_a_retired_key_is_accepted():
             "later",
             cls.__name__,
         )
+
+
+def _class_built_readers(stored_jobs) -> list[tuple[type, object, dict]]:
+    """``(class, read, a stored mapping)`` for every reader that builds its class with
+    ``cls(**d)``, where an accepted key would still stop the constructor."""
+    compute = stored_jobs["detection"]["compute"]
+    out = [
+        (core.ComputeTarget, core.ComputeTarget.from_dict, compute),
+        (
+            core.LabelingClass,
+            core.LabelingClass.from_dict,
+            stored_jobs["labeling"]["classes"][0],
+        ),
+    ]
+    for tag in ("keypoint_detect", "keypoint_track"):
+        cls = core._JOB_TYPES[tag]
+        untagged = {k: v for k, v in stored_jobs[tag].items() if k != "type"}
+        out.append((cls, cls.from_dict, untagged))
+    for tag, cls in sorted(core._PROGRESS_EVENT_TYPES.items()):
+        stored = {"type": tag, **{f.name: None for f in dataclasses.fields(cls)}}
+        out.append((cls, core.progress_event_from_dict, stored))
+    return out
+
+
+def test_a_retired_key_never_reaches_a_constructor(stored_jobs, monkeypatch):
+    """A key a class retires is accepted by ``check_keys`` and must then be left out of
+    ``cls(**d)``: a reader that checked and built from the stored mapping as it was would
+    stop on the key it had just accepted, with the raw ``TypeError``."""
+    for cls, read, stored in _class_built_readers(stored_jobs):
+        monkeypatch.setattr(cls, "RETIRED_KEYS", frozenset({"gone"}), raising=False)
+        assert isinstance(read({**stored, "gone": 1}), cls), cls.__name__
+
+
+def test_an_older_detection_run_reads(stored_jobs, placed):
+    """A detection run made before the public repository, as a real experiment holds it: its
+    job has a per-class threshold override and an end time, its compute target names a
+    remote machine, and its settings hold the override and a teacher window. Each is an
+    older Detail's key, and was refused as a newer one's until its class retired it."""
+    stored = stored_jobs["detection"]
+    older = {
+        **stored,
+        "class_conf_thresholds": {"Mouse": 0.5},
+        "t_end_ns": None,
+        "compute": {**stored["compute"], "remote_target": None},
+    }
+    assert isinstance(core.job_from_dict(older), core.DetectionJob)
+    for path, format, record in _stored_runs(placed):
+        if record["module_id"] == "detection":
+            config = {
+                **record["config"],
+                "class_conf_thresholds": {"Mouse": 0.5},
+                "teacher_window_s": None,
+            }
+            runners.check_stored_settings({**record, "config": config}, format, path)
+            return
+    pytest.fail("no stored sample holds a detection run")
 
 
 def test_the_parts_of_a_job_refuse_an_unknown_key(stored_jobs):

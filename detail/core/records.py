@@ -483,12 +483,15 @@ def check_keys(
     *,
     known: Iterable[str] | None = None,
     noun: str = "run",
-) -> None:
-    """Refuse a key of a stored mapping that its typed reader does not know.
+) -> dict:
+    """Refuse a key of a stored mapping that its typed reader does not know, and return
+    the mapping without the keys only older shapes had.
 
     A typed reader that picks fields by name drops a key it does not know, and one that
     builds its class with ``cls(**data)`` stops on it with a ``TypeError``. Both mean a
-    newer Detail wrote the mapping, and this says so, naming the key.
+    newer Detail wrote the mapping, and this says so, naming the key. A reader that builds
+    with ``cls(**data)`` builds from the mapping returned, so a retired key it accepts never
+    reaches the constructor.
 
     Args:
         data: The stored mapping, as parsed.
@@ -497,6 +500,9 @@ def check_keys(
             shapes had, which are accepted.
         known: The keys, where they are not the class's fields (a prompt's targets).
         noun: What the mapping belongs to, for the sentence.
+
+    Returns:
+        A copy of ``data`` without the keys ``owner.RETIRED_KEYS`` names.
 
     Raises:
         NewerFormatError: ``data`` holds a key the reader does not know.
@@ -508,12 +514,12 @@ def check_keys(
     )
     retired = getattr(owner, "RETIRED_KEYS", frozenset())
     for key in data:
-        # "type" is the tag `job_to_dict` and `progress_event_to_dict` add beside the fields.
-        if key not in names and key not in retired and key != "type":
+        if key not in names and key not in retired:
             raise NewerFormatError(
                 newer_sentence(noun),
                 detail=f"{owner.__name__}: unknown setting '{key}'",
             )
+    return {key: value for key, value in data.items() if key not in retired}
 
 
 def check_entry(entry: Mapping, format: str, list_path: str, path: Path | str) -> None:

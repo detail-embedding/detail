@@ -271,11 +271,7 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.example_sets:read_set",),
         spec="26",
         rewritten=True,
-        open={
-            "": "carried as read: the reader keeps what it does not know",
-            "frames[]": "carried as read: the reader keeps what it does not know",
-            "frames[].marks[]": "carried as read: the reader keeps what it does not know",
-        },
+        open={"": "carried as read: the reader keeps what it does not know"},
         shapes=_FIRST,
     ),
     Format(

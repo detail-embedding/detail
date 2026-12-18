@@ -840,6 +840,13 @@ The member lists live in `core/format_members.py`, which `core/formats.py` joins
   failed run's `error`, an import's status, a setting only one kind of export has). They are
   closed members like the rest. The next sample set must hold them; the list only comes down
   (`tests/storage/test_stored_samples.py`).
+- `RETIRED`: members only a Detail older than the samples wrote (a run's `compute` and
+  `duration_s`, a job's `started_at`, the thin-part settings, the clustering size floor, an old
+  node cache's thumbnails). Today's code writes none of them, so no sample may hold one; a file
+  that holds one was made by an older Detail and reads, and its reader decides what the member
+  means. They were found by reading experiments those builds made through the doorways, and a
+  member found the same way is added here. A typed reader's counterpart is its class's
+  `RETIRED_KEYS`.
 - `UNCHECKED`: a part that is neither closed nor open, with its reason. Today one: the top level
   of `analysis.yaml`, where a module puts its own result members beside the record's, and where a
   run of a module since removed must still open.
