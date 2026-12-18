@@ -198,6 +198,10 @@ _TEST_COMPUTER = {
 }
 
 
+#: How often the keeper wakes in the suite's own processes: longer than any run of it.
+_SUITE_KEEPER_INTERVAL_S = 24 * 3600
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _one_test_computer():
     """Also: the lock's keeper thread never wakes by itself in the suite's own processes.
@@ -206,12 +210,15 @@ def _one_test_computer():
     outlives the test that opened the experiment. A later test that patches ``os.replace`` to
     count calls then counted the keeper's (a failure seen once in a full run). A test of the
     keeper calls ``LockKeeper.refresh_all()`` itself; a child process keeps the real interval.
+
+    A day, not "forever": ``Event.wait`` refuses a timeout past ``threading.TIMEOUT_MAX``,
+    which is about 49.7 days on Windows (``tests/storage/test_experiment_lock.py``).
     """
     from detail.storage import experiment_lock
 
     previous = {name: os.environ.get(name) for name in _TEST_COMPUTER}
     os.environ.update(_TEST_COMPUTER)
-    experiment_lock.LOCK_REFRESH_S = 10**9
+    experiment_lock.LOCK_REFRESH_S = _SUITE_KEEPER_INTERVAL_S
     yield
     for name, value in previous.items():
         if value is None:

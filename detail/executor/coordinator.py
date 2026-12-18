@@ -38,15 +38,14 @@ def _mark_terminal(experiment_root, run_id: str, status: str, error: str) -> Non
             runs_store.write_run(experiment_root, run_id, record)
 
 
-def _record_taken_over(experiment_root, run_id: str) -> None:
-    """Say on the run's record why it was cancelled: another computer took the experiment."""
-    holder = experiment_lock.read_holder(experiment_root)
-    text = experiment_lock.taken_over_text(
-        holder.computer if holder is not None else "another computer"
-    )
+def _end_taken_over(experiment_root, run_id: str) -> None:
+    """End the run ``cancelled``, saying another computer took the experiment (§6), whatever
+    the orchestrator wrote as its stopped pieces ended, or if it raised. The one write a lost
+    hold allows; best effort, like ``_mark_terminal``."""
     with contextlib.suppress(Exception):
         record = runs_store.read_run(experiment_root, run_id)
-        record["error"] = text
+        record["status"] = "cancelled"
+        record["error"] = experiment_lock.lost_hold_text(experiment_root)
         runs_store.write_run(experiment_root, run_id, record)
 
 
@@ -100,19 +99,20 @@ def main(argv: list[str] | None = None) -> int:
             # fresh run, where every recording is pending.
             per_recording=record.get("per_recording") or {},
         ).run()
-        if lost.is_set():
-            _record_taken_over(experiment_root, run_id)
-            return 1
     except KeyboardInterrupt:
         _mark_terminal(experiment_root, run_id, "cancelled", "interrupted (SIGINT)")
         return 1
     except Exception as exc:  # noqa: BLE001 — backstop; never leave the run "running"
-        _mark_terminal(
-            experiment_root,
-            run_id,
-            "failed",
-            f"coordinator error: {type(exc).__name__}: {exc}",
-        )
+        if not lost.is_set():
+            _mark_terminal(
+                experiment_root,
+                run_id,
+                "failed",
+                f"coordinator error: {type(exc).__name__}: {exc}",
+            )
+            return 1
+    if lost.is_set():
+        _end_taken_over(experiment_root, run_id)
         return 1
     return 0
 

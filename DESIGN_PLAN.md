@@ -2029,6 +2029,8 @@ def release(experiment_dir) -> None
 def require_experiment_lock(experiment_dir) -> None
 def held_here(experiment_dir) -> bool
 def read_holder(experiment_dir) -> LockHolder | None
+def refuse_if_held_elsewhere(experiment_dir) -> None   # an import that replaces it
+def lost_hold_text(experiment_dir) -> str              # the Taken over text for this process's lost hold
 def computer_id() -> str
 def computer_name() -> str
 def on_hold_lost(handler: Callable[[Path], None]) -> None
@@ -2053,11 +2055,13 @@ class ComputerIdError(RuntimeError)
 - **`require_experiment_lock`** is the call every launch makes first (§15). It returns at once when this process holds the experiment and the hold is not lost. Otherwise it takes it as `hold` does when the experiment is free or this computer's (a lock another computer released more than `LOCK_RELEASE_GRACE_S` ago is free, and is taken over as the table says). It never passes `take_over`, so it refuses an experiment in use, closing or left open. Every call reads `lock.yaml` once (`computer_id` and `token`), so a take-over is seen before the keeper's next refresh. It raises `ExperimentInUseError` with the text of the state found, or the *Taken over* text after a lost hold.
 - **`held_here`** answers from the process's own hold and at most one read of `lock.yaml`. It takes nothing and writes nothing.
 - **`read_holder`** reads who holds an experiment. `None` when there is no `lock.yaml`.
+- **`refuse_if_held_elsewhere`** raises as `hold` would when another computer holds the experiment (in use, closing, being opened or left open), and otherwise returns, taking and writing nothing. It is for a step that deletes the experiment rather than writing in it: an import that replaces it (§15).
+- **`lost_hold_text`** is the *Taken over* text for this process's lost hold, naming the computer the hold saw take it. It is what a run stopped by a lost hold says in its record.
 - **`on_hold_lost(handler)`** registers what this process does when a hold is lost. One handler per process; a later call replaces it. The keeper calls `handler(experiment_dir)` once per lost hold, on the keeper's thread, after it has marked the hold lost. With none registered, the hold is only marked lost, and the next `require_experiment_lock` refuses. Each kind of process registers one:
 
   | process | its handler |
   |---|---|
-  | coordinator | writes the run's cancel marker (`request_cancel`), so the orchestrator cancels its live pieces; the run's error is the *Taken over* text |
+  | coordinator | writes the run's cancel marker (`request_cancel`), so the orchestrator cancels its live pieces; then ends the run's record `cancelled`, with the *Taken over* text as its error, whatever the orchestrator made of its stopped pieces (a distill's stage cancelled under it reads as a failure to it, and a stage launched after the loss is refused) |
   | worker | writes its own cancel marker (`rundir.request_cancel`) and sets the run's status itself: `cancelled`, with the *Taken over* text as its error |
   | command | prints `Error:` and the *Taken over* text, and exits with status 1 |
   | app | only logs. The app's notice comes from its status check, which reads `held_here` on the UI's schedule (`docs/gui_design.md`), because the keeper's thread must not touch a widget |
@@ -2101,7 +2105,7 @@ A hold is lost when another computer took the experiment over: after this comput
 
 Listings (`Experiment.list_all`, `api/active.list_active`), `read_holder`, `Experiment.lock_holder`, `held_here`, the read-only open, the check command and the read-only commands (§15) create and write nothing in `.detail_lock/`.
 
-**Reconcile writes only where the experiment is held.** `reconcile_imports`, `_reconcile_run`, `_reconcile_one_recording`, `_reconcile_job_run` and `_reconcile_distill_run` return without writing when `held_here(experiment_dir)` is false. So reading another computer's experiment (Home, Active processes, a read-only command) never settles a run that is in fact alive there. A script on a bare `Experiment(dir)` that wants reconcile opens with `Experiment.open`.
+**Reconcile writes only where the experiment is held.** `reconcile_imports`, `_reconcile_run`, `_reconcile_one_recording`, `_reconcile_job_run` and `_reconcile_distill_run` return without writing when `held_here(experiment_dir)` is false. So do the two backstops that settle a run without them: `AttachedJobRun.progress` (an analysis, dataset, model or export run whose worker's pid reads dead) keeps following and writes nothing, and `LocalExecutor.stream_progress` does not fail a run whose worker exited without a terminal status, which a worker refused at start or one that gave up after a lost hold does on purpose. So reading another computer's experiment (Home, Active processes, a read-only command) never settles a run that is in fact alive there: a pid read on this computer says nothing about a process on that one. A script on a bare `Experiment(dir)` that wants reconcile opens with `Experiment.open`.
 
 #### The messages
 
@@ -2142,9 +2146,12 @@ Listings (`Experiment.list_all`, `api/active.list_active`), `read_holder`, `Expe
 | the export packs no `.detail_lock/`; an import places none | `tests/storage/test_experiment_lock.py` |
 | open, create, import and `hold` take; `read_only=True` and the bare constructor take nothing | `tests/api/test_experiment_open_lock.py` |
 | every launch path calls `require_experiment_lock` first, and a refused launch writes nothing | `tests/api/test_experiment_open_lock.py` (data-driven over the paths) |
-| a detached job has `DETAIL_EXPERIMENT_DIR` and its own holder file, and keeps the lock after the launcher stops | `tests/api/test_experiment_open_lock.py`, `tests/executor/test_local.py` |
-| a worker and a coordinator that lose their hold, or are refused at start | `tests/api/test_experiment_open_lock.py` |
-| reading and reconcile write nothing where the experiment is not held | `tests/api/test_experiment_open_lock.py` |
+| every function in `detail/` that starts a detached process asks for the lock (a scan, so a new launch is found) | `tests/api/test_experiment_open_lock.py` |
+| a detached job has `DETAIL_EXPERIMENT_DIR` and its own holder file, and keeps the lock after the launcher stops | `tests/executor/test_local.py` (slow tier: a real worker) |
+| a worker and a coordinator that lose their hold, or are refused at start; a coordinator's run ends `cancelled` whatever its orchestrator wrote or raised | `tests/api/test_experiment_open_lock.py` |
+| a real worker whose job ignores its lost-hold cancel exits within `LOST_HOLD_EXIT_S` and writes nothing more; its launcher does not fail a worker refused at start | `tests/executor/test_local.py` (slow tier) |
+| reading and reconcile write nothing where the experiment is not held, the single-job attach handle's backstop included | `tests/api/test_experiment_open_lock.py`, `tests/api/test_job_reattach.py` |
+| an import that replaces an experiment another computer holds is refused, before the extract and again before the delete | `tests/api/test_experiment_open_lock.py` |
 | every command opens through `_open_experiment` or `_read_experiment`; `READ_ONLY_COMMANDS` is exactly the readers | the CLI guard (§15), in `GUARD_FILES` |
 | the app's refusal, confirmation, lost hold and launch refusals | `tests/gui/test_experiment_lock_gui.py`, `tests/gui/test_launch.py` |
 
@@ -5523,7 +5530,7 @@ class Experiment:
         """The runs a forced take-over would stop. Reads only."""
 ```
 
-- `create` and `import_archive` take the lock, as `open` does.
+- `create` and `import_archive` take the lock, as `open` does. **An import that replaces an experiment** (`replace=True`) is refused with the text of the state found while another computer holds the experiment it would delete: checked before the archive is extracted and again just before the delete (`refuse_if_held_elsewhere`), and nothing is deleted. An experiment this computer holds is replaced as before; its holders take the new one (§6, *What a process finds, and what it does*).
 - **The bare constructor `Experiment(dir)` takes nothing.** It is what listings and the app's read paths build.
 - `open(read_only=True)` is the read-only open: every read works, `reconcile_*` writes nothing (§6, *Reading never touches the lock folder*), and a launch from it still goes through `require_experiment_lock`, so it takes the lock if the experiment is free and is refused if it is not.
 - **`runs_in_progress`** is what the forced take-over's warning lists. It returns the experiment's active runs as the Active processes page reads them (`api/active.py`, `ActiveRun`: `label`, `created_at`), and only when the lock shows a live run process on the holding computer (a `coordinator` or `worker` among `LockHolder.kinds`). Otherwise it returns nothing: a run whose process died there still reads `running` in its record, since only the holding computer settles records.
