@@ -200,8 +200,18 @@ _TEST_COMPUTER = {
 
 @pytest.fixture(autouse=True, scope="session")
 def _one_test_computer():
+    """Also: the lock's keeper thread never wakes by itself in the suite's own processes.
+
+    It rewrites holder files every 30 s through ``core.atomic.replace``, from a thread that
+    outlives the test that opened the experiment. A later test that patches ``os.replace`` to
+    count calls then counted the keeper's (a failure seen once in a full run). A test of the
+    keeper calls ``LockKeeper.refresh_all()`` itself; a child process keeps the real interval.
+    """
+    from detail.storage import experiment_lock
+
     previous = {name: os.environ.get(name) for name in _TEST_COMPUTER}
     os.environ.update(_TEST_COMPUTER)
+    experiment_lock.LOCK_REFRESH_S = 10**9
     yield
     for name, value in previous.items():
         if value is None:
@@ -1159,7 +1169,9 @@ def fitted_temporal(experiment_dir, recording_dir, _temporal_fit_template):
 
     template, run_id = _temporal_fit_template
     shutil.copytree(template, experiment_dir, dirs_exist_ok=True)
-    return Experiment(experiment_dir), run_id
+    # Opened, not bare: the app holds an experiment before it builds any page, and a page
+    # that settles a run's record on opening (reconcile) only does so where it is held (§6).
+    return Experiment.open(experiment_dir), run_id
 
 
 _SESSION_LENGTHS_MODULE = "detail_test_session_lengths"
