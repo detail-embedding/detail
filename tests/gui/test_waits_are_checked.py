@@ -40,6 +40,7 @@ import pytest
 
 pytest.importorskip("PyQt6")
 
+from tests import waits  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
 from tests.gui.conftest import pump_for  # noqa: E402
 
@@ -216,3 +217,44 @@ def test_pump_for_runs_the_loop_and_waits_on_nothing(qapp):
     QTimer.singleShot(0, lambda: fired.append(1))
     pump_for(qapp, 30)
     assert fired == [1]
+
+
+def test_a_worker_that_finished_and_deleted_itself_counts_as_finished(qapp):
+    """`busy.run_busy` and `run_progress` connect a worker's `finished` to its `deleteLater`. A
+    test that pumps the loop before joining the worker may hold a deleted wrapper; `finished`
+    takes that as done instead of raising `RuntimeError` from `wait`."""
+    from PyQt6 import sip
+    from PyQt6.QtCore import QThread
+
+    class Brief(QThread):
+        def run(self):
+            return
+
+    worker = Brief()
+    worker.finished.connect(worker.deleteLater)
+    worker.start()
+    waits.until(qapp, lambda: sip.isdeleted(worker), "the worker to delete itself")
+    waits.finished(worker, "the worker that already ended")
+
+
+def test_a_thread_still_running_is_still_reported(qapp):
+    """The deleted-worker case is not a way past the check: a live thread that does not end
+    still fails, naming what it was doing."""
+    import threading
+
+    from PyQt6.QtCore import QThread
+
+    gate = threading.Event()
+
+    class Held(QThread):
+        def run(self):
+            gate.wait(30)
+
+    worker = Held()
+    worker.start()
+    try:
+        with pytest.raises(AssertionError, match="the held worker did not finish"):
+            waits.finished(worker, "the held worker", timeout_ms=50)
+    finally:
+        gate.set()
+        assert worker.wait(30_000)
