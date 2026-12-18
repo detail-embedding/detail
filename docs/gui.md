@@ -248,11 +248,13 @@ stops playing when you close it. It draws from the masks and keypoints already s
 clip and never reads the video, and so do its exports; the one exception is a recording whose
 record carries no frame size, where it decodes the footage to size the pane and says so at the
 top. **Export video…** writes the pane as an mp4, every frame at full size. **Export GIF…** first
-asks for the GIF's width (640 px unless you change it) and frame rate (12 fps), then where to
-save it; the GIF keeps real time at any rate, so a lower rate skips frames rather than playing
-slower. A GIF times its frames in hundredths of a second, so at a rate that does not divide 100
-(12 fps, say) the frames take turns at 80 and 90 ms, and the whole GIF lasts as long as
-the stretch it shows, to within a hundredth of a second. Both cover the frames on the window's
+asks for the GIF's width (640 px unless you change it, from 64 to 3840) and frame rate (12 fps,
+from 1 to 50), then where to save it; the GIF keeps real time at any rate, so a lower rate skips
+frames rather than playing slower. A GIF times its frames in hundredths of a second, so at a
+rate that does not divide 100 (12 fps, say) the frames take turns at 80 and 90 ms, and the whole
+GIF lasts as long as the stretch it shows, to within a hundredth of a second. The rate stops at
+50 because a faster GIF would hold some frames for a single hundredth, and browsers show those
+for ten, so it would play slower than real time. Both cover the frames on the window's
 bar: the clip itself, or the clip with its context when **Context** is on, and the GIF dialog says which. A bar shows the export's progress, with
 **Cancel**; the window then says where the file went.
 
