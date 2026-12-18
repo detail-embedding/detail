@@ -48,6 +48,7 @@ from detail.models.session import ModelSession
 from detail.pipeline import prompt_test as _prompt_test_pipeline
 from detail.pipeline import render_preview as _render_preview_pipeline
 from detail.storage import clocks as clock_store
+from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
 from detail.storage import integrity
@@ -55,6 +56,7 @@ from detail.storage import read_cache
 from detail.storage import recording as recording_store
 from detail.storage import spatial as spatial_store
 from detail.storage import stream_presets
+from detail.storage import unreadable_items
 from detail.storage import streams as streams_store
 from detail.storage import video as video_store
 from detail.storage import video_integrity
@@ -2357,6 +2359,21 @@ class Recording:
             )
         _actual, frame_bgr = decoded
         return bgr_to_rgb(frame_bgr)  # cv2 returns BGR; API surface is RGB
+
+    def unreadable_runs(self) -> list[dirscan.UnreadableEntry]:
+        """This recording's runs that cannot be read, with the reason for each.
+
+        A run whose entry in ``recording.yaml`` holds a member this Detail does not know,
+        or whose record or envelope is damaged or was made by a newer Detail, is left out
+        of ``detection_runs`` and its siblings and returned here (kind ``recording_run``).
+        Reads each run's record and envelope; writes nothing.
+        """
+        found = unreadable_items.recording_run_entries(
+            self._experiment_dir,
+            self.dir,
+            recording_store.read_recording(self.dir),
+        )
+        return [entry for entry in found if entry.kind == "recording_run"]
 
     @property
     def detection_runs(self) -> list[dict]:

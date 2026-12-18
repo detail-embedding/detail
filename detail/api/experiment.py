@@ -106,6 +106,7 @@ from detail.storage import runs as runs_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
 from detail.storage import stream_presets
+from detail.storage import unreadable_items
 from detail.trainers import import_trainers
 
 if TYPE_CHECKING:
@@ -1867,6 +1868,36 @@ class Experiment:
             .relative_to(self._dir)
             .as_posix(),
         )
+
+    def unreadable_entries(
+        self,
+        progress: Callable[[str, float, str], None] | None = None,
+        *,
+        kinds: Iterable[str] | None = None,
+    ) -> "list[dirscan.UnreadableEntry]":
+        """Every item of the experiment that cannot be read, with its reason.
+
+        Only ``config.yaml`` can stop an experiment from opening. Any other file that is
+        damaged, or was made by a newer Detail, costs exactly its item: the listings leave
+        it out, and this returns it (``DESIGN_PLAN.md`` §3 *One unreadable item stays
+        small*). It reads what the listings read and nothing more (each item's record, a
+        run's envelope and run files), writes nothing and starts no reconcile.
+
+        Args:
+            progress: Called ``("Reading records", fraction, item id)`` per item read.
+            kinds: Limit the answer to these kinds and the reading to the listings that
+                hold them: ``recording``, ``recording_run``, ``stream``, ``run``,
+                ``analysis_run``, ``dataset``, ``model``, ``distill``, ``export_run``,
+                ``comparison``, ``example_set``, ``experiment_store``, ``run_file``.
+                ``None`` is every kind.
+
+        Returns:
+            One :class:`~detail.storage.dirscan.UnreadableEntry` per item, by kind.
+
+        Raises:
+            ValueError: An unknown kind.
+        """
+        return unreadable_items.unreadable_entries(self._dir, progress, kinds=kinds)
 
     def create_recording(
         self, recording_id: str, metadata: dict[str, str] | None = None
