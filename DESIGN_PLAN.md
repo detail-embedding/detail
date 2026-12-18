@@ -11729,8 +11729,10 @@ set's root, and reads every such file fully through the functions Detail itself 
 with. The test checks that every file of a set is covered by exactly one probe, and that each probe
 reads its files; a file no probe covers fails the test, naming it. It then reads the set as a user
 reaches it: `Experiment.open`, every recording's properties, every run listed, each run's outputs
-through the loaders the run pages use, and each run's stored settings validated with its module's
-config model. A kind Detail writes but a set cannot hold (Qt's settings, the model weights, the
+through the loaders the run pages use, and each run's stored settings checked against its module's
+config model the way "Start from" takes them: summarized against the model, then each stored
+setting validated against its own field. (A stored config names what a run resolved, a
+`detection_spec` where the form asks for a `detection_run_id`, so the whole model refuses it.) A kind Detail writes but a set cannot hold (Qt's settings, the model weights, the
 files a person hands in) has no probe.
 
 **Using the app rewrites no result** (`tests/storage/test_old_results_unchanged.py` and
@@ -11745,7 +11747,7 @@ removed file must match an entry of the list of files the app may write into a r
 |---|---|---|
 | `notes.md` | create, replace, delete | the user's note |
 | `job.json` | keys `status`, `error`, `progress`, `pid` only | status adopted by reconcile, a stop or a cancel |
-| `run.yaml` | keys `status`, `per_recording` only | status adopted by reconcile or a cancel |
+| `run.yaml` | keys `status`, and each `per_recording` entry's `status` and `error` (an entry holding only those may be added) only | status adopted by reconcile or a cancel |
 | `analysis.yaml`, `model.yaml`, `dataset.yaml`, `export_run.yaml` | keys `status`, `error` only | status adopted by reconcile |
 | `distill.yaml` | keys `status`, `error`, and each stage's `status` and `error` only | status adopted by reconcile |
 | `node_cache.zarr/**`, `frames/**` | replace | caches |
@@ -11754,7 +11756,8 @@ removed file must match an entry of the list of files the app may write into a r
 | `query.yaml`, `temporal_clustering.yaml`, and the behavior output an authored run reprojects | replace, only on an edit | authored state |
 | `worker.log`, `coordinator.log`, `*.lock`, `.ids.yaml`, `.ids.lock`, `cancel`, `stop`, `coordinator.pid`, `progress.json`, `parts/*.json` | any | logs, locks and live progress |
 
-The list is declared once, beside the samples (`MayWrite(pattern, how, why)`). Edits, new runs and
+The list is declared once, beside the samples (`tests/stored_samples/may_write.py`,
+`MayWrite(pattern, how, why)`), with the function that compares two snapshots against it. Edits, new runs and
 deletes are not part of this test; each feature's own tests cover them. A rewrite this test finds
 in Detail's code is a bug.
 
@@ -11764,4 +11767,6 @@ stream importer, keypoint track method, query method, temporal clustering method
 input image, export target and kind of note entry, and every id it names exists. A new registry
 member therefore fails this test until the plan runs it. The same file checks that every set's zip
 matches the `sha256` in its manifest and is within the size limits, and that no text file in a set
-holds an absolute path outside the placeholder or a credential other than the fake one.
+holds an absolute path outside the placeholder or a credential other than the fake one. The one
+exception is the copy Detail keeps of a file a person handed in (`streams/<name>/raw/`): its bytes
+are that person's, and the committed MedPC sample's first line is the path MedPC saved it to.

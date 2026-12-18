@@ -554,7 +554,9 @@ tests/
 ├── scripts/              # scripts/*.py
 ├── stored_samples/       # the stored sample sets (DESIGN_PLAN §28): <set>.zip + <set>.yaml, frozen;
 │                         # place.py (place_set: unzip a set for a test), probes.py (one reader
-│                         # per kind of file, through Detail's own readers)
+│                         # per kind of file, through Detail's own readers), reading.py (read
+│                         # or use a placed set through the API, editing nothing), may_write.py
+│                         # (what the app may write into a run folder, and the comparison)
 ├── gui/                  # gui/*.py — the largest directory here, and where most guards live
 └── api/                  # api/*.py
 ```
