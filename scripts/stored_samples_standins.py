@@ -12,7 +12,9 @@ the ``ultralytics_yolo`` trainer. A second registration under an id replaces the
 this module is imported last (it is named in ``DETAIL_EXTRA_RUNNER_MODULES``, which
 ``detail/api/_runner_modules.py`` appends to ``PIPELINE_RUNNERS``), so every process of a
 build uses the stand-ins. The distilled keypoint student is built by the resolver, not
-looked up in a registry, so its class is replaced on its module.
+looked up in a registry, so its class is replaced on its module. A stand-in reaches only a
+call that looks its model up that way; ``tests/models/test_models_reached_by_registry.py``
+keeps ``detail/`` from building a model by naming its class.
 
 Each stand-in subclasses the real class and overrides only what touches a backend or a
 weights file. What a model declares (its id, variants, output sizes, what it records in a

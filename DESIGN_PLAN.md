@@ -11709,6 +11709,12 @@ student. They live in `scripts/stored_samples_standins.py`, and no code in `deta
   stand-ins last, and a second registration under an id replaces the first. With the variable
   unset, `PIPELINE_RUNNERS` is exactly the base modules and nothing in Detail changes. This is the
   only change the samples make inside `detail/`.
+- **A stand-in reaches only a registry lookup.** A call that built a model by naming its class
+  would run the real model on a stand-in's weights, and where a best-effort handler swallowed the
+  failure the set would lack a file a real run writes (the training preview did). Code in
+  `detail/` therefore looks a model or trainer up in its registry, and imports the keypoint
+  student, which has none, inside the function that builds it; the stand-ins replace the student
+  on its module (`tests/models/test_models_reached_by_registry.py`).
 
 ### Placing a set
 

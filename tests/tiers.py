@@ -264,6 +264,9 @@ GUARD_FILES = frozenset(
         # job: the cost model is invisible to every behavioural test.
         "tests/storage/test_dirscan.py",
         "tests/models/test_no_implicit_network.py",
+        # A model built by naming its class, which a replacement registered under its id
+        # (the stored samples' stand-ins) never reaches.
+        "tests/models/test_models_reached_by_registry.py",
         # A detector distilled with a negative prompt never reports that class, on every
         # path that builds one; a site that forgot the ids would put the cable back silently.
         "tests/models/test_negative_classes.py",
