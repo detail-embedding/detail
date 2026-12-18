@@ -17,6 +17,15 @@ user's old experiment.
   registry a step names that nothing compares is a gap.
 - A set is frozen: its zip matches the hash in its manifest, and is within the size limits.
 - No text file in a set holds a path on any computer, or a credential other than the fake.
+  **A text inside a file read as binary escapes a text scan**: an exported experiment is a
+  ``.tar`` or ``.tar.gz``, its ``export.yaml`` records the exporting machine's video roots,
+  and the first set carried its builder's folder in three of them, past the build's scan
+  and this one. Both now read an archive member by member (``place.texts``), and so do the
+  build's placeholder pass and ``place_set`` (``place.rewrite_texts``). Deliberately not
+  read inside: zarr chunks, HDF5 (``.h5``, ``.nwb``), ``.npz``, PDF, PNG and MP4. Swept by
+  hand for the first set (every zarr string array, every HDF5 string and attribute, every
+  ``.npz`` member, every PDF stream): no path in any, and each holds numbers, masks or
+  pictures, not records a machine path goes into.
 
 No test here builds samples or starts an executor run.
 """

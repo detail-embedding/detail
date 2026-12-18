@@ -11682,10 +11682,17 @@ computer. Before it zips a set, the script:
 2. replaces the build folder (`--out`, resolved, in its native and its POSIX spelling, and the
    native one as JSON writes it, with each backslash doubled) with the fixed text `<samples>` in
    every text file. Some files hold such a path on purpose
-   (`storage.yaml`'s roots, a tool run's `source_video`);
+   (`storage.yaml`'s roots, a tool run's `source_video`, an exported archive's `video_roots`);
 3. scans every text file, and refuses to write the set if one still holds the resolved build
    folder, the user's home folder, `sys.executable` or the computer's host name, naming each file
    and line.
+
+A text member of an archive the set holds (an exported experiment, `.tar` or `.tar.gz`) is a text
+file for all of this, and for placing a set and the set's own scan
+(`tests/stored_samples/place.py::texts`, `rewrite_texts`): read as bytes an archive is binary, and
+the first set carried its builder's folder in three archives' `export.yaml`. An archive is written
+again only when one of its members changed; its payload hash covers its `experiment/` members,
+never `export.yaml`.
 
 ### The stand-ins
 
