@@ -23,7 +23,8 @@ until the record says it is going, reads it while the child lives (left alone), 
 outright, and reads again (settled). Without the owner file the killed record stays going and
 the second assertion fails.
 
-**Who reads, and when.** A `detail` command settles imports when it opens the experiment, as the
+**Who reads, and when.** A `detail` command that writes settles imports when it opens the
+experiment (a read-only one takes and settles nothing, the experiment lock, §15), as the
 app does, so a command-line import killed outright is not left `importing` until someone opens
 the app; a `recording.yaml` it cannot read costs only that recording (#152). And an importer
 writes how its import ended *before* it removes its owner file, so a reader that finds no owner
@@ -181,7 +182,7 @@ def test_a_killed_import_is_cancelled_by_reconcile_and_a_live_one_is_not(
     assert not recording_store.import_owner_path(recording.dir).exists()
 
 
-def test_every_cli_command_settles_a_killed_import_and_survives_an_unreadable_recording(
+def test_a_writing_cli_command_settles_a_killed_import_and_survives_an_unreadable_recording(
     tmp_path,
 ):
     experiment = Experiment.create("p", tmp_path)
@@ -196,8 +197,17 @@ def test_every_cli_command_settles_a_killed_import_and_survives_an_unreadable_re
     )
     (damaged / recording_store.RECORDING_FILENAME).write_text("{not", encoding="utf-8")
 
+    # A read-only command takes nothing and settles nothing (the experiment lock, §15): it
+    # works while another computer holds the experiment, whose imports are not ours to judge.
     result = CliRunner().invoke(
         main, ["experiment", "status", "--experiment", str(experiment.dir)]
+    )
+    assert result.exit_code == 0, result.output
+    assert recording_store.read_recording(killed)["import_status"] == "importing"
+
+    # A command that writes opens the experiment for this computer, and settles as it opens.
+    result = CliRunner().invoke(
+        main, ["experiment", "add-column", "--experiment", str(experiment.dir), "dose"]
     )
 
     assert result.exit_code == 0, result.output
