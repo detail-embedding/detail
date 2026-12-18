@@ -347,6 +347,9 @@ never `slow`. If a run ends in a stack dump from the per-test hang watchdog
   Tenet 16); never define equivalent setup inline. Use real directories via `tmp_path` and
   **never mock a storage primitive** (`zarr.open`, `yaml.dump`, `Path.mkdir`). The only legitimate
   mock is an external model inference call.
+  A test that needs a stored file builds it through its writer or copies it from a stored sample
+  set (`tests/stored_samples/`, `DESIGN_PLAN.md` §28), never by hand; a file whose wrong shape is
+  the point of the test (damaged, or from a newer Detail) is the exception.
 - Tests live in `tests/{package}/test_{module}.py`, import by full package path (no `sys.path`
   changes), and are named `test_{what_it_does}`.
 - Every zarr output test asserts column names, dtypes and chunk sizes explicitly (Tenet 16).
