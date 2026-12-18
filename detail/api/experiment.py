@@ -109,6 +109,7 @@ from detail.trainers import import_trainers
 
 if TYPE_CHECKING:
     from detail.api import previews
+    from detail.api.active import ActiveRun
     from detail.api.location_plots import LocationPlots
 
 
@@ -855,7 +856,9 @@ class AttachedJobRun(RunHandle):
     It is also the SIGKILL backstop for these runs. When the worker is gone and the record
     still reads ``running``, ``progress`` reconciles it to a terminal status instead of
     streaming forever — without which a killed run reads ``running`` for good *and cannot
-    be deleted*, since the delete methods refuse an active run.
+    be deleted*, since the delete methods refuse an active run. Like every reconcile, it
+    writes only where this process holds the experiment (§6): elsewhere a pid read here says
+    nothing about a worker on the computer that holds it, so the handle keeps following.
     """
 
     def __init__(
@@ -864,9 +867,12 @@ class AttachedJobRun(RunHandle):
         run_id: str,
         finalize: Callable[[Path, str], None] | None = None,
         poll_interval: float = 0.25,
+        *,
+        experiment_dir: Path | str,
     ):
         self.id = run_id
         self._run_dir = Path(run_dir)
+        self._experiment_dir = Path(experiment_dir)
         self._finalize_record = finalize
         self._poll = poll_interval
 
@@ -905,13 +911,15 @@ class AttachedJobRun(RunHandle):
             if pid is not None and not pid_alive(pid):
                 dead_strikes += 1
                 if dead_strikes >= 2:
-                    rundir.set_status(
-                        self._run_dir,
-                        JobStatus.FAILED,
-                        error="worker exited without completing",
-                    )
-                    self._finalize(JobStatus.FAILED.value)
-                    return
+                    if experiment_lock.held_here(self._experiment_dir):
+                        rundir.set_status(
+                            self._run_dir,
+                            JobStatus.FAILED,
+                            error="worker exited without completing",
+                        )
+                        self._finalize(JobStatus.FAILED.value)
+                        return
+                    dead_strikes = 0  # another computer's, or only being read (§6)
             else:
                 dead_strikes = 0
             time.sleep(self._poll)
@@ -923,8 +931,11 @@ class AttachedJobRun(RunHandle):
         finalized needs this — a crash or kill leaves the initial ``running`` behind. The
         caller supplies that guarded write, because each run kind keeps its own record
         (``analysis.yaml`` / ``dataset.yaml`` / ``model.yaml`` / ``export_run.yaml``).
+        Only where the experiment is held, as :meth:`Experiment._reconcile_job_run`.
         """
-        if self._finalize_record is None:
+        if self._finalize_record is None or not experiment_lock.held_here(
+            self._experiment_dir
+        ):
             return
         with contextlib.suppress(FileNotFoundError):
             self._finalize_record(self._run_dir, status)
@@ -1681,7 +1692,7 @@ class Experiment:
         return experiment_lock.read_holder(experiment_dir)
 
     @staticmethod
-    def runs_in_progress(experiment_dir: Path | str) -> list:
+    def runs_in_progress(experiment_dir: Path | str) -> list["ActiveRun"]:
         """The runs a forced take-over of this experiment would stop. Reads only.
 
         The experiment's active runs (:class:`~detail.api.active.ActiveRun`), and only when
@@ -1742,6 +1753,8 @@ class Experiment:
         Raises:
             ValueError: Malformed/corrupt archive or unsupported schema_version.
             FileExistsError: Target id exists and ``replace`` is False.
+            ExperimentInUseError: ``replace``, and another computer holds the experiment it
+                would replace; nothing is deleted.
         """
         dest = export_store.import_experiment(
             archive,
@@ -1751,6 +1764,10 @@ class Experiment:
             progress=progress,
         )
         experiment = cls(dest)
+        # A replace took the lock folder with the experiment. A hold this process had on it
+        # is let go first (nothing to write: its lock.yaml is gone), or taking the new one
+        # would wait for that lock.yaml to come back (`UNREADABLE_WAIT_S`).
+        experiment_lock.release(dest)
         experiment.hold()
         return experiment
 
@@ -3983,7 +4000,6 @@ class Experiment:
         detection run) or the patch method (``example_set=``, ``tracking=``, ``model_id=``,
         ``label_compute=``); the other options are ``KeypointDatasetConfig``'s. Returns a
         ``DatasetRun``."""
-        experiment_lock.require_experiment_lock(self.dir)
         from detail.api import keypoint_distill as _kd
 
         return _kd.keypoint_dataset(self, name, detect_runs, n_frames, **options)
@@ -4006,7 +4022,6 @@ class Experiment:
         ``KeypointDatasetConfig``'s fields plus ``base_model`` (a ``-pose`` checkpoint),
         ``trainer_id``, ``hyperparams``, ``train_compute`` and ``label_compute``. Returns an
         :class:`AttachedDistillRun`."""
-        experiment_lock.require_experiment_lock(self.dir)
         from detail.api import keypoint_distill as _kd
 
         return _kd.distill_keypoints(self, name, detect_runs, n_frames, **options)
@@ -4605,7 +4620,7 @@ class Experiment:
             if adopted is not None:
                 set_status(rdir, adopted, rundir.read_envelope(rdir).get("error"))
 
-        return AttachedJobRun(run_dir, run_id, finalize)
+        return AttachedJobRun(run_dir, run_id, finalize, experiment_dir=self._dir)
 
     def attach_active_job_run(self, kind: str, run_id: str) -> AttachedJobRun | None:
         """An :class:`AttachedJobRun` when that run is still active, else ``None`` — so the

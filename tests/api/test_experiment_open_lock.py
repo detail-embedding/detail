@@ -11,8 +11,8 @@ A second computer is `tests/lock_stand_in.py`. The launch table below is §15's 
 launch method is added to both.
 """
 
+import ast
 import inspect
-import os
 import textwrap
 import threading
 import time
@@ -33,12 +33,12 @@ from detail.executor import coordinator
 from detail.executor import distill_coordinator
 from detail.executor import rundir
 from detail.executor import worker
-from detail.executor.local import LocalExecutor
 from detail.executor.runners import EXPERIMENT_DIR_ENV
 from detail.executor.runners import JOB_RUNNERS
 from detail.executor.runners import register_runner
 from detail.storage import distill_runs as distill_store
 from detail.storage import experiment_lock as el
+from detail.storage import export as export_store
 from detail.storage import locations
 from detail.storage import runs as runs_store
 from tests import lock_stand_in as other
@@ -57,6 +57,7 @@ EXPERIMENT_LAUNCHES = (
     "resume_training",
     "run_export",
     "run_analysis",
+    "run_comparison",
 )
 LAUNCHES = [("Experiment", name) for name in EXPERIMENT_LAUNCHES] + [
     ("Recording", "run")
@@ -173,6 +174,72 @@ def test_import_archive_takes_the_imported_experiment(
     assert el.held_here(imported.dir)
 
 
+def _imported_copy(experiment, tmp_path, monkeypatch):
+    """An archive of ``experiment`` and its copy in a workspace, held by nothing."""
+    archive = experiment.export(tmp_path / "study.tar")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(locations, "experiments_root", lambda: workspace)
+    copy = Experiment.import_archive(archive)
+    copy.close()
+    other.forget_holds()
+    return archive, copy.dir
+
+
+@pytest.mark.parametrize(
+    "age,error,text",
+    [
+        (5, el.ExperimentInUseError, "in use on other-pc"),
+        (3600, el.ExperimentLeftOpenError, "left open on other-pc"),
+    ],
+    ids=["in use", "left open"],
+)
+def test_an_import_does_not_replace_an_experiment_another_computer_holds(
+    experiment, tmp_path, monkeypatch, age, error, text
+):
+    archive, there = _imported_copy(experiment, tmp_path, monkeypatch)
+    other.other_takes_over(there, age=age)
+    before = other.tree_bytes(there)
+    stages = []
+    with pytest.raises(error, match=text):
+        Experiment.import_archive(
+            archive, replace=True, progress=lambda stage, *_: stages.append(stage)
+        )
+    assert other.tree_bytes(there) == before
+    assert export_store.STAGE_EXTRACTING not in stages, "refused only after the extract"
+
+
+def test_an_import_asks_again_just_before_it_deletes_what_it_replaces(
+    experiment, tmp_path, monkeypatch
+):
+    archive, there = _imported_copy(experiment, tmp_path, monkeypatch)
+    before = {}
+
+    def taken_meanwhile(stage, *_):
+        if stage == export_store.STAGE_EXTRACTING and not before:
+            other.other_takes_over(there, age=5)
+            before.update(other.tree_bytes(there))
+
+    with pytest.raises(el.ExperimentInUseError, match="in use on other-pc"):
+        Experiment.import_archive(archive, replace=True, progress=taken_meanwhile)
+    assert before, "the import never reported extracting"
+    assert other.tree_bytes(there) == before
+
+
+def test_an_import_replaces_an_experiment_this_process_holds_without_waiting(
+    experiment, tmp_path, monkeypatch
+):
+    archive, there = _imported_copy(experiment, tmp_path, monkeypatch)
+    Experiment.open(there)
+    # Waiting for the replaced experiment's lock.yaml would wait this long; see it does not.
+    monkeypatch.setattr(el, "UNREADABLE_WAIT_S", 60.0)
+    start = time.monotonic()
+    replaced = Experiment.import_archive(archive, replace=True)
+    assert time.monotonic() - start < 30
+    assert replaced.dir == there
+    assert _held_by(there) == _mine()
+
+
 def test_the_api_package_re_exports_the_lock_types():
     import detail.api as api
 
@@ -285,83 +352,86 @@ def detection_runner():
         JOB_RUNNERS.pop("detection", None)
 
 
-def _runner_module(tmp_path, monkeypatch, name: str, body: str) -> None:
-    """A stand-in runner module the worker subprocess can import."""
-    folder = tmp_path / "pkg"
-    folder.mkdir(exist_ok=True)
-    (folder / f"{name}.py").write_text(
-        textwrap.dedent("""
-            import os, time
-            from pathlib import Path
-            from detail.executor.runners import register_runner
-
-            def _run_dir_for(experiment_root, job):
-                return Path(experiment_root) / "runs" / job.job_id
-
-            @register_runner("detection", run_dir_for=_run_dir_for)
-            def run(job, run_dir, progress_cb, stop_event):
-            """) + textwrap.indent(textwrap.dedent(body), "    "),
-        encoding="utf-8",
-    )
-    monkeypatch.syspath_prepend(str(folder))
-    monkeypatch.setenv(
-        "PYTHONPATH", str(folder) + os.pathsep + os.environ.get("PYTHONPATH", "")
-    )
+#: What starts a detached process. Their own module (`executor/local.py`) is the mechanism,
+#: not a launch, and is not scanned.
+_STARTS = {"LocalExecutor", "spawn_coordinator", "start_detached"}
+_REPO = Path(__file__).resolve().parents[2]
 
 
-def _wait(condition, what: str, timeout: float = 60.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = condition()
-        if value:
-            return value
-        time.sleep(0.02)
-    raise AssertionError(f"timed out waiting for {what}")
+def _launches(source: str, where: str) -> dict[str, bool]:
+    """Each function in ``source`` that starts a detached process, and whether it asks for
+    the experiment lock. A method is named ``Class.method``; a nested function counts as the
+    function it is in."""
+    found = {}
+
+    def visit(body, prefix: str) -> None:
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                visit(node.body, f"{prefix}{node.name}.")
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                called = {
+                    (
+                        call.func.attr
+                        if isinstance(call.func, ast.Attribute)
+                        else getattr(call.func, "id", None)
+                    )
+                    for call in ast.walk(node)
+                    if isinstance(call, ast.Call)
+                }
+                if called & _STARTS:
+                    asks = "require_experiment_lock" in called
+                    found[f"{where}::{prefix}{node.name}"] = asks
+
+    visit(ast.parse(source).body, "")
+    return found
 
 
-def test_a_detached_job_is_told_its_experiment_and_holds_it_until_it_ends(
-    experiment, tmp_path, monkeypatch, detection_runner
-):
-    seen = tmp_path / "seen.txt"
-    go = tmp_path / "go"
-    _runner_module(
-        tmp_path,
-        monkeypatch,
-        "lock_wait",
-        f"""
-        Path({str(seen)!r}).write_text(os.environ.get("{EXPERIMENT_DIR_ENV}", ""), encoding="utf-8")
-        while not Path({str(go)!r}).exists():
-            time.sleep(0.02)
-        """,
-    )
-    executor = LocalExecutor(
-        experiment.dir, runner_modules=("lock_wait",), poll_interval=0.02
-    )
-    job_id = executor.submit(_detection_job())
-    _wait(seen.exists, "the job to start")
-    assert seen.read_text(encoding="utf-8-sig") == str(experiment.dir)
+def test_every_function_that_starts_a_detached_process_asks_for_the_lock():
+    """The table above names today's launches; this finds tomorrow's. A function that starts
+    a worker or a coordinator is a launch, and asks for the lock itself (§15)."""
+    launches = {}
+    for path in sorted((_REPO / "detail").rglob("*.py")):
+        rel = path.relative_to(_REPO).as_posix()
+        if rel != "detail/executor/local.py":
+            launches.update(_launches(path.read_text(encoding="utf-8-sig"), rel))
+    assert {
+        "detail/api/experiment.py::Experiment.run_analysis",
+        "detail/api/keypoint_distill.py::distill_keypoints",
+        "detail/api/recording.py::Recording.run",
+    } <= set(launches), f"the scan stopped finding launches: {sorted(launches)}"
+    assert not [name for name, asks in launches.items() if not asks]
 
-    pid = rundir.read_envelope(experiment.dir / "runs" / job_id)["pid"]
-    assert el._holder_path(experiment.dir, _mine(), pid).is_file()
-    assert "worker" in Experiment.lock_holder(experiment.dir).kinds
 
-    # The launcher stops cleanly: the job still writes, so the experiment stays held.
-    experiment.close()
-    record = el._read_lock_file(el._lock_path(experiment.dir))
-    assert record["released"] is False
+def test_the_launch_scan_would_catch_one_that_does_not_ask():
+    planted = textwrap.dedent("""
+        class Experiment:
+            def run_new_thing(self, job):
+                executor = LocalExecutor(self._dir)
+                return executor.submit(job)
 
-    go.touch()
-    _wait(lambda: executor.status(job_id) == JobStatus.COMPLETE, "the job to complete")
-    _wait(
-        lambda: el._read_lock_file(el._lock_path(experiment.dir))["released"],
-        "the job's own clean stop to release the experiment",
-    )
+            def run_asked(self, job):
+                experiment_lock.require_experiment_lock(self.dir)
+                return spawn_coordinator(self._dir, ())
+
+        def helper(experiment):
+            def start():
+                return local.start_detached("m", [], experiment_dir=experiment.dir)
+            return start()
+        """)
+    assert _launches(planted, "x.py") == {
+        "x.py::Experiment.run_new_thing": False,
+        "x.py::Experiment.run_asked": True,
+        "x.py::helper": False,
+    }
 
 
 # --- a hold that is lost, or refused at start ---------------------------------- #
 def test_a_worker_that_loses_its_hold_ends_its_run_cancelled(
     experiment, monkeypatch, detection_runner
 ):
+    # In-process, the worker's give-up would end the test runner itself: the job here stops
+    # on its cancel, and the give-up is tested in a real worker (tests/executor/test_local.py).
+    monkeypatch.setattr(worker, "LOST_HOLD_EXIT_S", 600.0)
     experiment.close()
     other.forget_holds()
     run_dir = experiment.dir / "runs" / "det_01"
@@ -481,9 +551,17 @@ def test_a_coordinator_refused_at_start_writes_nothing_and_exits_1(
     )
 
 
+#: How a real orchestrator ends once its run is cancelled under it: a processing run records
+#: itself cancelled; a distill whose stage was cancelled under it records a failure
+#: (`_StageFailed`); one that launches its next stage after the loss is refused, and the
+#: refusal reaches the coordinator's backstop.
+ENDINGS = ("cancelled", "failed", "refused")
+
+
+@pytest.mark.parametrize("ending", ENDINGS)
 @pytest.mark.parametrize("module,make_run,store", COORDINATORS)
 def test_a_coordinator_that_loses_its_hold_cancels_its_run_and_says_why(
-    experiment, monkeypatch, module, make_run, store
+    experiment, monkeypatch, module, make_run, store, ending
 ):
     run_dir = make_run(experiment)
     run_id = run_dir.name
@@ -494,8 +572,8 @@ def test_a_coordinator_that_loses_its_hold_cancels_its_run_and_says_why(
     class _Orchestrator:
         """Stands in for the real orchestrator: runs until its run is cancelled."""
 
-        def __init__(self, *args, **kwargs):
-            pass
+        def __init__(self, held, *args, **kwargs):
+            self._experiment = held
 
         def run(self):
             running.set()
@@ -503,8 +581,12 @@ def test_a_coordinator_that_loses_its_hold_cancels_its_run_and_says_why(
             while not store.cancel_requested(experiment.dir, run_id):
                 assert time.monotonic() < deadline, "the run was never cancelled"
                 time.sleep(0.02)
+            if ending == "refused":
+                _launch(self._experiment, "Experiment", "train_model")
             record = store.read_run(experiment.dir, run_id)
-            record["status"] = "cancelled"
+            record["status"] = ending
+            if ending == "failed":
+                record["error"] = "labeling cancelled: stopped"
             store.write_run(experiment.dir, run_id, record)
 
     name = "RunOrchestrator" if module is coordinator else "DistillOrchestrator"

@@ -50,13 +50,6 @@ _JOB_ENDED = threading.Event()
 LOST_HOLD_EXIT_S = 5.0
 
 
-def _taken_over_text(experiment_dir) -> str:
-    holder = experiment_lock.read_holder(experiment_dir)
-    return experiment_lock.taken_over_text(
-        holder.computer if holder is not None else "another computer"
-    )
-
-
 def _hold_experiment(run_dir, experiment_dir: str) -> bool:
     """Hold the worker's experiment before its job runs; ``False`` when it is refused.
 
@@ -136,13 +129,15 @@ def run_job(run_dir, experiment_dir: str | None = None) -> JobStatus:
         # part that says *where* it failed — is discarded at the one moment it is wanted.
         # It goes to stderr, which `LocalExecutor.submit` points at run_dir/worker.log.
         traceback.print_exc()
-        # A runner without resume that raised because the stop reached it (detection fails a
-        # stopped part) was cancelled, not broken; the reason stays in `error`.
         if _HOLD_LOST.is_set():
             rundir.set_status(
-                run_dir, JobStatus.CANCELLED, error=_taken_over_text(experiment_dir)
+                run_dir,
+                JobStatus.CANCELLED,
+                error=experiment_lock.lost_hold_text(experiment_dir),
             )
             return JobStatus.CANCELLED
+        # A runner without resume that raised because the stop reached it (detection fails a
+        # stopped part) was cancelled, not broken; the reason stays in `error`.
         status = (
             JobStatus.CANCELLED
             if spec.cancel_status == JobStatus.CANCELLED
@@ -165,7 +160,9 @@ def run_job(run_dir, experiment_dir: str | None = None) -> JobStatus:
     if _HOLD_LOST.is_set():
         # Not `partial`: a resume here would write to another computer's experiment.
         rundir.set_status(
-            run_dir, JobStatus.CANCELLED, error=_taken_over_text(experiment_dir)
+            run_dir,
+            JobStatus.CANCELLED,
+            error=experiment_lock.lost_hold_text(experiment_dir),
         )
         return JobStatus.CANCELLED
     status = (

@@ -102,11 +102,9 @@ FILE_TIER = {
     "tests/scripts/test_run_python.py": "slow",
     # A Quick tools run and an import in a fresh interpreter each, killed outright: ~4s.
     "tests/api/test_killed_owner.py": "slow",
-    # Real second processes: computers racing for one experiment, a killed holder, a holder
-    # taken by force (#189).
+    # Real second processes: computers racing for one experiment, a killed holder, and a
+    # holder taken by force (#189): ~40s.
     "tests/storage/test_experiment_lock_processes.py": "slow",
-    # A real detached worker that holds its experiment after the launcher let go (#190).
-    "tests/api/test_experiment_open_lock.py": "slow",
     # --- a real LocalExecutor run: worker subprocess, job.json, poll loop ----------- #
     "tests/api/test_experiment.py": "slow",
     "tests/pipeline/test_tracking.py": "slow",
@@ -301,6 +299,9 @@ GUARD_FILES = frozenset(
         # The scan over the scans: a source guard with no negative case cannot be told
         # from one whose pattern stopped matching (#373).
         "tests/test_guard_negative_cases.py",
+        # A dict literal that writes a key twice keeps the last in silence: a hand-kept
+        # table's first entry is dead (#189's FILE_TIER).
+        "tests/test_dict_literal_keys.py",
         # A ratchet on real executor runs per module: the defect is "done again", not "slow",
         # and neither test count nor wall clock can see it (#534, R10).
         "tests/test_real_run_budget.py",
