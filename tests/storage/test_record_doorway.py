@@ -350,13 +350,16 @@ def test_the_number_is_written_first_and_replaces_one_in_the_body(tmp_path, form
     )
     text = path.read_text(encoding="utf-8-sig")
     parsed = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    # A new experiment is at 1 whatever this Detail reads: only `require_number` raises
+    # it (DESIGN_PLAN.md §3 *The experiment's number*).
+    new = 1 if format == "experiment_config" else row.current
     if row.numbered:
         assert list(parsed) == ["schema_version", *body]
-        assert parsed["schema_version"] == row.current
+        assert parsed["schema_version"] == new
     else:  # "none yet" in the table: written with no number, read as 1
         assert list(parsed) == list(body)
     assert records.read_record(path, format) == parsed
-    assert records.record_number(path, format) == (row.current if row.numbered else 1)
+    assert records.record_number(path, format) == (new if row.numbered else 1)
     assert sorted(p.name for p in tmp_path.iterdir()) == [path.name]
 
 
