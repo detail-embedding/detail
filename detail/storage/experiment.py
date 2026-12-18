@@ -6,20 +6,15 @@ machine-specific config, and no credentials (Tenet 6, Tenet 14). Recordings are
 discovered by scanning `recordings/`, never listed in config.
 """
 
-import os
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-import yaml
 
-from detail.core import atomic
 from detail.core.errors import UserInputError
 from detail.storage import dirscan
 from detail.storage import read_cache
-from detail.storage.user_yaml import read_user_yaml
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 CONFIG_FILENAME = "config.yaml"
 SUBDIRS = ("recordings", "analysis", "models", "datasets", "runs")
 
@@ -50,7 +45,7 @@ def create_experiment(
 #: What every surface says for an experiment whose ``config.yaml`` number is above the one
 #: this Detail reads: a later release raised it when the experiment first used a feature an
 #: older copy would misread.
-NEWER_DETAIL = "This experiment was made by a newer Detail. Update Detail to open it."
+NEWER_DETAIL = records.newer_sentence("experiment")
 
 
 def _refuse_legacy_layout(exp_dir: Path) -> None:
@@ -64,24 +59,7 @@ def _refuse_legacy_layout(exp_dir: Path) -> None:
 
 def _parse_config(exp_dir: Path, path: Path) -> dict:
     _refuse_legacy_layout(exp_dir)
-    config = read_user_yaml(path)
-    if not isinstance(config, dict):
-        raise UserInputError(f"{path} is not a mapping")
-    found = config.get("schema_version")
-    if (
-        isinstance(found, int)
-        and not isinstance(found, bool)
-        and found > SCHEMA_VERSION
-    ):
-        # Two lines: a surface with room for one (a card, a table row) shows the first.
-        raise UserInputError(
-            f"{NEWER_DETAIL}\n"
-            f"{CONFIG_FILENAME}: number {found}; this Detail reads up to {SCHEMA_VERSION}"
-        )
-    if found != SCHEMA_VERSION:
-        raise UserInputError(
-            f"{path} schema_version is {found!r}, expected {SCHEMA_VERSION}"
-        )
+    config = records.read_record(path, "experiment_config")
     if not config.get("name"):
         raise UserInputError(f"{path} has no 'name'")
     return config
@@ -126,20 +104,9 @@ def write_config(experiment_dir: Path | str, config: dict) -> None:
     """
     if not config.get("name"):
         raise ValueError("config must have a non-empty 'name'")
-    ordered = {"schema_version": SCHEMA_VERSION}
-    for key, value in config.items():
-        if key != "schema_version":
-            ordered[key] = value
-    path = Path(experiment_dir) / CONFIG_FILENAME
-    tmp = path.parent / f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            yaml.dump(ordered, f, sort_keys=False)
-        atomic.replace(tmp, path)
-    finally:
-        tmp.unlink(
-            missing_ok=True
-        )  # a failed write must not leave litter in the experiment
+    records.save_record(
+        Path(experiment_dir) / CONFIG_FILENAME, "experiment_config", config
+    )
 
 
 RECORDING_ID_PREFIX = "recording_"
@@ -168,8 +135,11 @@ def next_recording_id(experiment_dir: Path | str) -> str:
         index += 1
         if recording_id not in existing:
             break
-    config["next_recording_index"] = index
-    write_config(exp_dir, config)
+    records.update_record(
+        exp_dir / CONFIG_FILENAME,
+        "experiment_config",
+        lambda held: held.update(next_recording_index=index),
+    )
     return recording_id
 
 
@@ -186,14 +156,18 @@ def set_metadata(
     Raises:
         ValueError: If ``name`` is given but empty.
     """
-    config = read_config(experiment_dir)
-    if name is not None:
-        if not name:
-            raise ValueError("experiment name must be non-empty")
-        config["name"] = name
-    if description is not None:
-        config["description"] = description
-    write_config(experiment_dir, config)
+    if name is not None and not name:
+        raise ValueError("experiment name must be non-empty")
+
+    def change(config: dict) -> None:
+        if name is not None:
+            config["name"] = name
+        if description is not None:
+            config["description"] = description
+
+    records.update_record(
+        Path(experiment_dir) / CONFIG_FILENAME, "experiment_config", change
+    )
 
 
 def discover_recordings(experiment_dir: Path | str) -> list[str]:

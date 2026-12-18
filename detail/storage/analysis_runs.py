@@ -18,15 +18,12 @@ datasets/models stores predate the rule and are borderline, not a template here)
 import shutil
 from pathlib import Path
 
-import yaml
 
-from detail.core import atomic
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
-from detail.storage import read_cache
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 ANALYSIS_FILENAME = "analysis.yaml"
 
 
@@ -74,15 +71,7 @@ def write_analysis_yaml(run_dir: Path | str, record: dict) -> None:
     """
     rdir = Path(run_dir)
     rdir.mkdir(parents=True, exist_ok=True)
-    ordered = {"schema_version": SCHEMA_VERSION}
-    for key, value in record.items():
-        if key != "schema_version":
-            ordered[key] = value
-    path = rdir / ANALYSIS_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(ordered, f, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(rdir / ANALYSIS_FILENAME, "analysis_run", record)
 
 
 def read_analysis_yaml(run_dir: Path | str) -> dict:
@@ -93,9 +82,7 @@ def read_analysis_yaml(run_dir: Path | str) -> dict:
     """
     path = Path(run_dir) / ANALYSIS_FILENAME
     try:
-        return read_cache.cached_document(
-            path, lambda: yaml.safe_load(atomic.read_text(path))
-        )
+        return records.read_record(path, "analysis_run", cached=True)
     except FileNotFoundError:
         raise FileNotFoundError(f"no {ANALYSIS_FILENAME} in {run_dir}") from None
 
@@ -108,11 +95,13 @@ def set_analysis_status(
     ``error`` (a failure message) is recorded so the GUI detail page can show why
     a run failed.
     """
-    record = read_analysis_yaml(run_dir)
-    record["status"] = status
-    if error is not None:
-        record["error"] = error
-    write_analysis_yaml(run_dir, record)
+
+    def change(record: dict) -> None:
+        record["status"] = status
+        if error is not None:
+            record["error"] = error
+
+    records.update_record(Path(run_dir) / ANALYSIS_FILENAME, "analysis_run", change)
 
 
 #: Set on an authored run whose §19 artifact is not known to match its authored state.

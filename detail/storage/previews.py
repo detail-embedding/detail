@@ -47,11 +47,14 @@ from pathlib import Path
 import numpy as np
 
 from detail.core import atomic
+from detail.core import formats
+from detail.core.errors import StoredFormatError
 from detail.storage import integrity
 from detail.storage import locations
+from detail.storage import read_cache
+from detail.storage import records
 from detail.storage import zarr_store
 
-SCHEMA_VERSION = 1
 PROXY_FILE = "proxy.mp4"
 FRAMES_STORE = "frames.zarr"
 MASKS_DIR = "masks"
@@ -87,15 +90,41 @@ def proxy_complete(folder: Path) -> bool:
     a mask build that recreated ``proxies/<key>/masks/`` after a clear — so existence is never
     the test.
     """
-    return (folder / PROXY_FILE).is_file() and (
-        folder / FRAMES_STORE / "zarr.json"
-    ).is_file()
+    return (folder / PROXY_FILE).is_file() and _store_readable(
+        folder / FRAMES_STORE, "preview_frames"
+    )
 
 
 def masks_complete(path: Path) -> bool:
     """Whether a mask store is whole (its group metadata is written last of its files to go
     and is what ``zarr_store.open_group`` needs)."""
-    return (path / "zarr.json").is_file()
+    return _store_readable(path, "preview_masks")
+
+
+def _stored_number(meta: Path) -> int:
+    """The number a zarr group's ``zarr.json`` carries; 1 when it carries none, and when it
+    cannot be parsed (the open that follows then says what is wrong with it)."""
+    try:
+        found = json.loads(atomic.read_text(meta))["attributes"]["schema_version"]
+    except (ValueError, KeyError, TypeError):
+        return 1
+    return found if isinstance(found, int) and not isinstance(found, bool) else 1
+
+
+def _store_readable(store: Path, format: str) -> bool:
+    """Whether the cache's zarr store at ``store`` is there and is one this Detail reads.
+
+    An entry a newer Detail made (a number above this format's current one) is treated as
+    missing, never as an error: a cache is rebuilt, and a rebuild replaces it
+    (``DESIGN_PLAN.md`` §3 *Expensive derived data*). One ``stat`` on a hit, as the bare
+    existence test was: the parse is remembered against the file's time and size.
+    """
+    meta = store / "zarr.json"
+    try:
+        number = read_cache.cached_document(meta, lambda: _stored_number(meta))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return number <= formats.get(format).current
 
 
 def proxy_present(key: str) -> bool:
@@ -133,19 +162,18 @@ def _index_path() -> Path:
 
 def _read_index() -> dict:
     try:
-        return json.loads(atomic.read_text(_index_path())) or {}
+        return records.read_record(_index_path(), "preview_index", empty_ok=True)
     except FileNotFoundError:
         return {}  # never written, or a clear removed it between our check and our read
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return {}  # a cache index is disposable; a torn one is rebuilt by re-hashing
+    except StoredFormatError:
+        # A cache index is disposable: a torn one, or one a newer Detail wrote, is rebuilt
+        # by re-hashing.
+        return {}
 
 
 def _write_index(index: dict) -> None:
     path = _index_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{INDEX_FILE}.{uuid.uuid4().hex}.tmp")
-    tmp.write_text(json.dumps(index, indent=0, sort_keys=True), encoding="utf-8")
-    atomic.replace(tmp, path)
+    records.write_record(path, "preview_index", dict(sorted(index.items())))
 
 
 def key_for_video(video_path: Path | str, *, compute: bool = True) -> str | None:
@@ -285,8 +313,9 @@ def discard(tmp: Path) -> None:
 # --------------------------------------------------------------------------- #
 def write_frames(folder: Path, src_frame: np.ndarray, attrs: dict) -> None:
     """Write ``frames.zarr`` into a staging ``folder``: ``src_frame`` and the proxy's facts."""
-    root = zarr_store.open_group(folder / FRAMES_STORE, mode="w")
-    root.attrs["schema_version"] = SCHEMA_VERSION
+    root = zarr_store.open_group(
+        folder / FRAMES_STORE, mode="w", format="preview_frames"
+    )
     root.attrs.update(attrs)
     values = np.asarray(src_frame, dtype=np.int64)
     arr = root.create_array(
@@ -321,7 +350,9 @@ def read_frames(key: str) -> ProxyFrames:
     """
     if not proxy_present(key):
         raise FileNotFoundError(f"no preview built for {key} in {cache_dir()}")
-    root = zarr_store.open_group(proxy_dir(key) / FRAMES_STORE, mode="r")
+    root = zarr_store.open_group(
+        proxy_dir(key) / FRAMES_STORE, mode="r", format="preview_frames"
+    )
     attrs = dict(root.attrs)
     return ProxyFrames(
         key=key,
@@ -346,8 +377,7 @@ class MaskWriter:
     """
 
     def __init__(self, path: Path, attrs: dict) -> None:
-        self._root = zarr_store.open_group(path, mode="w")
-        self._root.attrs["schema_version"] = SCHEMA_VERSION
+        self._root = zarr_store.open_group(path, mode="w", format="preview_masks")
         self._root.attrs.update(attrs)
         create = self._root.create_array
         self._cols = {
@@ -420,7 +450,7 @@ def read_masks(path: Path) -> MaskRows:
     """
     if not masks_complete(path):
         raise FileNotFoundError(f"no preview masks at {path}")
-    root = zarr_store.open_group(path, mode="r")
+    root = zarr_store.open_group(path, mode="r", format="preview_masks")
     attrs = dict(root.attrs)
     return MaskRows(
         proxy_frame=np.asarray(root["proxy_frame"][:], dtype=np.int64),

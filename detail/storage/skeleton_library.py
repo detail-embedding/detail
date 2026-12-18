@@ -26,17 +26,15 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-import yaml
 
-from detail.core import atomic
 from detail.core.skeleton import PRESETS
 from detail.core.skeleton import Skeleton
 from detail.core.utils import utc_timestamp
 from detail.models.hf_access import model_cache_dir
 from detail.storage import dirscan
 from detail.storage import id_allocator
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 FILENAME = "skeleton.yaml"
 ID_PREFIX = "sk"
 
@@ -64,7 +62,7 @@ def read(skeleton_id: str) -> dict:
         raise FileNotFoundError(
             f"no skeleton {skeleton_id!r} in the library; it has {discover() or 'none'}"
         )
-    return yaml.safe_load(atomic.read_text(path))
+    return records.read_record(path, "skeleton_entry")
 
 
 def list_records() -> list[dict]:
@@ -74,14 +72,7 @@ def list_records() -> list[dict]:
 
 def write(record: dict) -> None:
     """Write ``record`` (``schema_version`` first, Tenet 7), atomically."""
-    out = {"schema_version": SCHEMA_VERSION}
-    out.update({k: v for k, v in record.items() if k != "schema_version"})
-    path = skeleton_dir(record["id"]) / FILENAME
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        yaml.dump(out, handle, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(skeleton_dir(record["id"]) / FILENAME, "skeleton_entry", record)
 
 
 def _reserve_id() -> str:

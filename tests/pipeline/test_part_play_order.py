@@ -253,5 +253,5 @@ def test_a_tracker_walks_the_parts_as_they_play(moved, tracker_id, hyperparams):
         created_at="2026-01-01T00:00:00Z",
     )
     tracking.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
-    tracks = PartZarrReader(run_dir / "tracks.zarr").read()
+    tracks = PartZarrReader(run_dir / "tracks.zarr", "track_summary").read()
     assert int(np.min(tracks["first_frame"])) == 0

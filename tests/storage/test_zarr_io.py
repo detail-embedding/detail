@@ -259,8 +259,8 @@ def test_assignment_resume_is_identical(tmp_path):
         resumed.add_object_id(oid)
     resumed.close()
 
-    assert PartZarrReader(part).read()["object_id"].tolist() == ids
-    assert PartZarrReader(ref).read()["object_id"].tolist() == ids
+    assert PartZarrReader(part, "track_assignment").read()["object_id"].tolist() == ids
+    assert PartZarrReader(ref, "track_assignment").read()["object_id"].tolist() == ids
 
 
 # --- embedding zarr (Section 14) -------------------------------------------- #
@@ -356,7 +356,7 @@ def test_append_retries_transient_share_permission_error(tmp_path, monkeypatch):
         w.add_row(1, 10, 0, np.array([4, 5, 6], np.float32))
 
     assert remaining["n"] == 0  # the retries actually consumed the transient locks
-    data = PartZarrReader(path).read()
+    data = PartZarrReader(path, "embedding_part").read()
     assert data["frame_idx"].tolist() == [0, 1]
     assert data["embedding"].shape == (2, 3)
     assert data["embedding"][1].tolist() == [4.0, 5.0, 6.0]

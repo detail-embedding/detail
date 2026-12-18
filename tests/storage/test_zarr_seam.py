@@ -34,9 +34,20 @@ transient and shows a frame-view write rides it out.
 """
 
 import ast
+import dataclasses
+import json
 from pathlib import Path
 
+import pytest
+
 import detail
+from detail.core import formats
+from detail.core.errors import NewerFormatError
+from detail.core.errors import OlderFormatAppendError
+from detail.core.errors import UnreadableFileError
+from detail.storage import zarr_store
+from detail.storage.zarr_io import PartZarrReader
+from detail.storage.zarr_io import TracksSummaryWriter
 
 _PKG = Path(detail.__file__).parent
 
@@ -123,3 +134,186 @@ def test_the_scans_would_catch_one():
     assert not _is_path_replace(next(_calls('name.replace("-", "_")')))
     assert not _is_path_replace(next(_calls("atomic.replace(tmp, path)")))
     assert not _is_path_replace(next(_calls("dataclasses.replace(row, id=1)")))
+
+
+# --------------------------------------------------------------------------- #
+# The zarr doorway: every group is opened as a format (DESIGN_PLAN.md §2)
+# --------------------------------------------------------------------------- #
+# The class: **a zarr group opened, or numbered, beside the doorway**. `open_group` checks a
+# group's number against the table of formats and writes it on a new one; a caller that
+# does not say which format it opens gets neither, and a caller that writes the number
+# itself can write one the table does not hold. Three scans, each with a planted case.
+
+
+def _opens_without_a_format(node: ast.Call) -> bool:
+    """``<x>.open_group(...)`` or ``open_group(...)`` with no ``format=``."""
+    func = node.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+    return name == "open_group" and not any(k.arg == "format" for k in node.keywords)
+
+
+def _part_class_without_a_format(node: ast.Call) -> bool:
+    """A bare ``PartZarrReader(path)`` or ``PartZarrWriter(path, columns)``: the base
+    classes read and write any part store, so they are told which one."""
+    func = node.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+    needed = {"PartZarrReader": 2, "PartZarrWriter": 3}.get(name)
+    if needed is None:
+        return False
+    return len(node.args) < needed and not any(k.arg == "format" for k in node.keywords)
+
+
+def _writes_the_number(source: str) -> list[int]:
+    """Lines that assign ``<x>.attrs["schema_version"]``."""
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        targets = node.targets if isinstance(node, ast.Assign) else []
+        for target in targets:
+            if (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Attribute)
+                and target.value.attr == "attrs"
+                and isinstance(target.slice, ast.Constant)
+                and target.slice.value == "schema_version"
+            ):
+                lines.append(node.lineno)
+    return lines
+
+
+def test_every_group_is_opened_as_a_format():
+    offenders = _offenders(_opens_without_a_format, _ZARR_SEAM)
+    assert not offenders, (
+        "name the format: zarr_store.open_group(path, mode=..., format=...) checks the "
+        "group's number against core/formats.py and writes it on a new one:\n"
+        + "\n".join(offenders)
+    )
+
+
+def test_every_part_reader_and_writer_names_its_format():
+    offenders = _offenders(_part_class_without_a_format, "storage/zarr_io.py")
+    assert not offenders, (
+        "PartZarrReader(path, format) / PartZarrWriter(path, columns, format): the base "
+        "classes are told which store they open, or use a typed subclass:\n"
+        + "\n".join(offenders)
+    )
+
+
+def test_only_the_doorway_writes_a_groups_number():
+    offenders = []
+    for py in sorted(_PKG.rglob("*.py")):
+        rel = py.relative_to(_PKG).as_posix()
+        if rel == _ZARR_SEAM:
+            continue
+        for line in _writes_the_number(py.read_text(encoding="utf-8-sig")):
+            offenders.append(f"detail/{rel}:{line}")
+    assert not offenders, (
+        'zarr_store.open_group writes attrs["schema_version"], the table\'s number, '
+        "first; a caller never does:\n" + "\n".join(offenders)
+    )
+
+
+def test_the_format_scans_would_catch_one():
+    assert _opens_without_a_format(next(_calls('zarr_store.open_group(p, mode="r")')))
+    assert not _opens_without_a_format(
+        next(_calls('zarr_store.open_group(p, mode="r", format="node_cache")'))
+    )
+    assert _part_class_without_a_format(next(_calls("PartZarrReader(path)")))
+    assert _part_class_without_a_format(next(_calls("zarr_io.PartZarrReader(path)")))
+    assert not _part_class_without_a_format(
+        next(_calls('PartZarrReader(path, "track_summary")'))
+    )
+    assert _part_class_without_a_format(next(_calls("PartZarrWriter(path, columns)")))
+    assert not _part_class_without_a_format(
+        next(_calls('PartZarrWriter(path, columns, "track_summary", 5)'))
+    )
+    assert not _part_class_without_a_format(next(_calls("DetectionPartReader(path)")))
+    assert _writes_the_number('root.attrs["schema_version"] = 1\n') == [1]
+    assert _writes_the_number('self._root.attrs["schema_version"] = N\n') == [1]
+    assert _writes_the_number('root.attrs["built_from"] = digest\n') == []
+
+
+def _raise_the_number(store: Path, to: int) -> None:
+    """Make the group at ``store`` carry number ``to``, as a newer Detail would write it."""
+    meta = store / "zarr.json"
+    document = json.loads(meta.read_text(encoding="utf-8-sig"))
+    document["attributes"]["schema_version"] = to
+    meta.write_text(json.dumps(document), encoding="utf-8")
+
+
+def _a_store(tmp_path: Path) -> Path:
+    path = tmp_path / "tracks.zarr"
+    with TracksSummaryWriter(path) as writer:
+        writer.add_track(0, "mouse", 0, 9, 10, 0, 0.9)
+    return path
+
+
+def test_a_new_group_gets_its_formats_number_first(tmp_path):
+    root = zarr_store.open_group(tmp_path / "g.zarr", mode="w", format="node_cache")
+    assert list(dict(root.attrs)) == ["schema_version"]
+    assert root.attrs["schema_version"] == formats.get("node_cache").current
+
+
+def test_a_group_one_number_above_current_is_refused(tmp_path):
+    path = _a_store(tmp_path)
+    current = formats.get("track_summary").current
+    _raise_the_number(path, current + 1)
+    for mode in ("r", "a"):
+        with pytest.raises(NewerFormatError) as refused:
+            zarr_store.open_group(path, mode=mode, format="track_summary")
+        assert str(refused.value) == (
+            "This run was made by a newer Detail. Update Detail to open it."
+        )
+        assert refused.value.detail == (
+            f"tracks.zarr: number {current + 1}; this Detail reads up to {current}"
+        )
+        assert (refused.value.found, refused.value.supported) == (current + 1, current)
+
+
+def test_a_group_without_the_number_reads_as_1(tmp_path):
+    path = _a_store(tmp_path)
+    meta = path / "zarr.json"
+    document = json.loads(meta.read_text(encoding="utf-8-sig"))
+    del document["attributes"]["schema_version"]
+    meta.write_text(json.dumps(document), encoding="utf-8")
+    assert PartZarrReader(path, "track_summary").schema_version == 1
+    assert PartZarrReader(path, "track_summary").n_rows == 1
+
+
+@pytest.mark.parametrize("damage", ["empty folder", "torn metadata", "an array"])
+def test_a_folder_with_no_group_is_refused_in_words(tmp_path, damage):
+    path = tmp_path / "part_001.zarr"
+    path.mkdir()
+    if damage == "torn metadata":
+        (path / "zarr.json").write_text('{"zarr_format": 3, "node_ty', encoding="utf-8")
+    elif damage == "an array":
+        path.rmdir()
+        path = _a_store(tmp_path) / "track_id"
+    with pytest.raises(UnreadableFileError) as refused:
+        zarr_store.open_group(path, mode="r", format="detection_part")
+    assert str(refused.value) == (
+        f"{path.name} cannot be read: it is not a zarr group Detail wrote."
+    )
+    assert refused.value.format == "detection_part"
+
+
+def test_a_missing_store_is_still_a_missing_file(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        zarr_store.open_group(tmp_path / "none.zarr", mode="r", format="node_cache")
+
+
+def test_a_store_an_older_detail_started_is_not_grown(tmp_path, monkeypatch):
+    """A table whose current number is 2 stands in for the next Detail: the store on disk
+    carries 1, and appending to it would mix two numbers' rows in one array."""
+    path = _a_store(tmp_path)
+    newer = dataclasses.replace(formats.get("track_summary"), current=2)
+    monkeypatch.setitem(formats.FORMATS, "track_summary", newer)
+
+    assert PartZarrReader(path, "track_summary").n_rows == 1  # still read
+    with pytest.raises(OlderFormatAppendError) as refused:
+        TracksSummaryWriter(path)
+    assert str(refused.value) == zarr_store.OLDER_APPEND
+    assert refused.value.detail == "tracks.zarr: number 1; this Detail writes 2"
+    assert (refused.value.found, refused.value.supported) == (1, 2)
+    # an empty group at the path is a new store: it gets the current number
+    fresh = zarr_store.open_group(tmp_path / "b.zarr", mode="a", format="track_summary")
+    assert fresh.attrs["schema_version"] == 2

@@ -31,6 +31,7 @@ from typing import Generic, TypeVar
 
 import yaml
 
+from detail.core.errors import StoredFormatError
 from detail.core.ids import sorted_by_id
 
 _log = logging.getLogger(__name__)
@@ -89,6 +90,8 @@ def unreadable_entry(
     """
     if isinstance(exc, OSError) and exc.filename:
         reason = f"{exc.filename} cannot be read: {exc.strerror or type(exc).__name__}"
+    elif isinstance(exc, StoredFormatError):
+        reason = exc.text  # the sentence, then which file and which number or member
     else:
         reason = str(exc) or type(exc).__name__
     return UnreadableEntry(

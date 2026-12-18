@@ -41,6 +41,8 @@ import numpy as np
 import pytest
 
 from detail.api import previews as api
+from detail.core import formats
+from detail.core.errors import NewerFormatError
 from detail.storage import integrity
 from detail.storage import locations
 from detail.storage import node_cache
@@ -242,6 +244,7 @@ PINNED_LAYOUT = {
     "mask store": "proxies/1000-3c11c677638f16e61937/masks/trk_01-0f825c6d9a12.zarr",
     "index": "index.json",
     "schema_version": 1,
+    "mask schema_version": 1,
 }
 
 
@@ -264,7 +267,8 @@ def _layout(cache: pathlib.Path) -> dict:
             store.masks_path(key, "trk_01", PINNED_DIGESTS["full entries"])
         ),
         "index": rel(cache / store.INDEX_FILE),
-        "schema_version": store.SCHEMA_VERSION,
+        "schema_version": formats.get("preview_frames").current,
+        "mask schema_version": formats.get("preview_masks").current,
     }
 
 
@@ -332,7 +336,9 @@ def test_the_frame_map_store_is_unchanged(tmp_path):
             "n_source_frames": 20,
         },
     )
-    root = zarr_store.open_group(tmp_path / store.FRAMES_STORE, mode="r")
+    root = zarr_store.open_group(
+        tmp_path / store.FRAMES_STORE, mode="r", format="preview_frames"
+    )
     attrs = list(dict(root.attrs))
     found = {
         "first attr": attrs[0],
@@ -347,7 +353,7 @@ def test_the_mask_store_is_unchanged(tmp_path):
     writer = store.MaskWriter(path, {"tracking_run_id": "trk_01"})
     writer.add(0, 1, (0.1, 0.2, 0.3, 0.4), "abc")
     writer.close()
-    root = zarr_store.open_group(path, mode="r")
+    root = zarr_store.open_group(path, mode="r", format="preview_masks")
     found = {"first attr": list(dict(root.attrs))[0]}
     for name in ("proxy_frame", "object_id", "bbox", "mask_rle"):
         found[name] = _column(root, name)
@@ -388,7 +394,7 @@ PINNED_NODE_CACHE = {
 
 def _node_cache() -> dict:
     return {
-        "schema_version": node_cache.SCHEMA_VERSION,
+        "schema_version": formats.get("node_cache").current,
         "rules": node_cache.RULES,
         "rules key": node_cache.RULES_KEY,
         "built_from attr": node_cache.BUILT_FROM_ATTR,
@@ -404,3 +410,77 @@ def test_the_node_cache_check_would_catch_a_rules_bump(monkeypatch):
     monkeypatch.setattr(node_cache, "RULES", 3)
     with pytest.raises(AssertionError, match="Rebuild clips"):
         _assert_pinned(_node_cache(), PINNED_NODE_CACHE, NODE_CACHE_REBUILD)
+
+
+# an entry a newer Detail made: rebuilt, never refused
+# --------------------------------------------------------------------------- #
+# A cache is the one kind of stored file a refusal may not stop work on (DESIGN_PLAN.md §3
+# *Expensive derived data*): an entry whose number is above the one this Detail reads is
+# treated as not there, and the rebuild that follows replaces it.
+def _made_by_a_newer_detail(store_dir: pathlib.Path, format: str) -> None:
+    """Raise the number of the zarr group at ``store_dir`` one above ``format``'s."""
+    meta = store_dir / "zarr.json"
+    document = json.loads(meta.read_text(encoding="utf-8-sig"))
+    document["attributes"]["schema_version"] = formats.get(format).current + 1
+    meta.write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_a_newer_proxy_reads_as_missing(tmp_path):
+    store.write_frames(
+        tmp_path, np.arange(5, dtype=np.int64), {"width": 4, "height": 2}
+    )
+    (tmp_path / store.PROXY_FILE).write_bytes(b"video")
+    assert store.proxy_complete(tmp_path)
+    _made_by_a_newer_detail(tmp_path / store.FRAMES_STORE, "preview_frames")
+    assert not store.proxy_complete(tmp_path)
+
+
+def test_newer_masks_read_as_missing(tmp_path):
+    path = tmp_path / "trk_01-0f825c6d9a12.zarr"
+    writer = store.MaskWriter(
+        path, {"tracking_run_id": "trk_01", "width": 4, "height": 2}
+    )
+    writer.add(0, 1, (0.1, 0.2, 0.3, 0.4), "abc")
+    writer.close()
+    assert store.masks_complete(path)
+    assert store.read_masks(path).object_id.tolist() == [1]
+    _made_by_a_newer_detail(path, "preview_masks")
+    assert not store.masks_complete(path)
+    with pytest.raises(FileNotFoundError, match="no preview masks"):
+        store.read_masks(path)
+
+
+def test_a_newer_node_cache_is_stale_with_its_reason(tmp_path):
+    path = node_cache.cache_path(tmp_path)
+    zarr_store.open_group(path, mode="w", format="node_cache")
+    assert node_cache.has_node_cache(tmp_path)
+    _made_by_a_newer_detail(path, "node_cache")
+    with pytest.raises(FileNotFoundError, match="Made by a newer Detail. Rebuild"):
+        node_cache.read_node_cache(tmp_path)
+
+
+def test_a_newer_frame_view_is_pending(tmp_path):
+    from detail.storage import frame_view
+
+    path = frame_view.unit_path(tmp_path, "recording_001", 0)
+    root = zarr_store.open_group(path, mode="w", format="frame_view")
+    root.attrs[frame_view.BUILT_FROM_ATTR] = "abc"
+    assert frame_view.stored_built_from(tmp_path, "recording_001", 0) == "abc"
+    _made_by_a_newer_detail(path, "frame_view")
+    assert frame_view.stored_built_from(tmp_path, "recording_001", 0) is None
+    with pytest.raises(frame_view.FrameViewsPendingError, match="newer Detail"):
+        frame_view.read_frame_view(tmp_path, "recording_001", 0)
+
+
+def test_the_newer_entry_check_would_catch_a_cache_that_refuses(tmp_path):
+    """The negative case: without the check, a newer entry is a whole proxy and the open
+    that follows refuses it, which is what these tests exist to prevent."""
+    store.write_frames(
+        tmp_path, np.arange(5, dtype=np.int64), {"width": 4, "height": 2}
+    )
+    _made_by_a_newer_detail(tmp_path / store.FRAMES_STORE, "preview_frames")
+    assert (tmp_path / store.FRAMES_STORE / "zarr.json").is_file()  # the old test: True
+    with pytest.raises(NewerFormatError):
+        zarr_store.open_group(
+            tmp_path / store.FRAMES_STORE, mode="r", format="preview_frames"
+        )

@@ -33,6 +33,8 @@ from detail.core import cpu
 from detail.core import lookahead
 from detail.core import progress as core_progress
 from detail.core import subject
+from detail.core.errors import UnreadableFileError
+from detail.storage import records
 from detail.storage.zarr_io import (
     DetectionPartReader,
     EmbeddingPartWriter,
@@ -173,7 +175,9 @@ def embed_one(
     from detail.pipeline.embedding import DetectionMaskDataset
 
     det = DetectionPartReader(Path(det_zarr_path)).read()
-    object_id = PartZarrReader(Path(assignment_zarr_path)).read()["object_id"]
+    object_id = PartZarrReader(Path(assignment_zarr_path), "track_assignment").read()[
+        "object_id"
+    ]
     # Group the track's detections by frame: a frame may hold more than one
     # detection (e.g. anchor_tracker secondaries), merged into one subject
     # (``core/subject.py``): one embedding row per frame. The representative row
@@ -531,6 +535,6 @@ def read_progress_json(path: Path) -> dict | None:
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8-sig"))
-    except (FileNotFoundError, json.JSONDecodeError, PermissionError):
+        return records.read_record(path, "part_progress")
+    except (FileNotFoundError, UnreadableFileError, PermissionError):
         return None

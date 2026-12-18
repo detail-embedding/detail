@@ -207,6 +207,11 @@ GUARD_FILES = frozenset(
         # Every line of the table of formats is well formed: its writer and readers
         # exist, no path is claimed twice, every number has its shape.
         "tests/storage/test_formats.py",
+        # Every record is parsed and dumped by the record doorway, which checks and
+        # writes the format's number; every record format's refusals, in words.
+        "tests/storage/test_record_doorway.py",
+        # No module holds its own copy of a format's number.
+        "tests/storage/test_format_numbers.py",
         # --- source scans over detail/ ------------------------------------------- #
         "tests/storage/test_path_serialization.py",
         # No design-plan section note ("§16") in text a user reads.

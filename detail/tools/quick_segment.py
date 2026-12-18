@@ -502,10 +502,10 @@ def _save_sampled(
 
 def read_sampled(run_dir: Path | str) -> dict:
     """A sampled run's ``test.json`` index (prompts, sampled frames, per-frame counts)."""
-    import json
+    from detail.storage import records
 
-    return json.loads(
-        (Path(run_dir) / PROMPT_TEST_FILENAME).read_text(encoding="utf-8-sig")
+    return records.read_record(
+        Path(run_dir) / PROMPT_TEST_FILENAME, "quick_segment_test"
     )
 
 

@@ -57,44 +57,12 @@ _RECORD = "a record DETAIL writes and reads back for itself"
 
 #: ``{path under detail/: (calls, why)}`` for ``yaml.safe_load``.
 YAML_ALLOWED: dict[str, tuple[int, str]] = {
-    "analysis/locations.py": (1, f"track.yaml, {_RECORD}"),
-    "api/exporters.py": (1, f"an export's manifest.yaml, {_RECORD}"),
-    "api/run_preview.py": (3, f"run records, {_RECORD}"),
-    "api/skeletons.py": (2, "a best-effort scan that already skips a damaged file"),
-    "configs/baselines.py": (1, "baselines shipped inside the package"),
-    "gui/comparison.py": (1, "a best-effort read that already skips a damaged file"),
-    "pipeline/dataset_export.py": (1, f"track.yaml, {_RECORD}"),
-    "pipeline/embedding.py": (5, f"track.yaml, {_RECORD}"),
-    "pipeline/keypoint_dataset.py": (1, f"track.yaml, {_RECORD}"),
-    "pipeline/kinematics_backfill.py": (2, f"run records, {_RECORD}"),
-    "pipeline/pose_match.py": (1, f"track.yaml, {_RECORD}"),
-    "pipeline/render_preview.py": (1, f"track.yaml, {_RECORD}"),
-    "pipeline/subject_frames.py": (2, f"track.yaml, {_RECORD}"),
-    "storage/analysis_runs.py": (1, f"analysis.yaml, {_RECORD}"),
-    "storage/behavior_output.py": (1, f"a run manifest, {_RECORD}"),
-    "storage/comparisons.py": (1, f"comparison.yaml, {_RECORD}"),
-    "storage/credentials.py": (1, "machine credentials DETAIL writes"),
-    "storage/datasets.py": (1, f"dataset.yaml, {_RECORD}"),
-    "storage/distill_runs.py": (1, f"distill.yaml, {_RECORD}"),
-    "storage/example_sets.py": (3, f"an experiment's example sets, {_RECORD}"),
-    "storage/export_runs.py": (1, f"export.yaml, {_RECORD}"),
-    "storage/format_shapes.py": (
+    "core/records.py": (
         1,
-        "the shape of a stored record, derived by parsing it; the record doorway "
-        "takes this read over when it arrives (#178)",
+        "the record doorway: every record DETAIL writes and reads back is parsed here, "
+        "with the number check (tests/storage/test_record_doorway.py holds that scan)",
     ),
-    "storage/id_allocator.py": (1, f"the id high-water marks, {_RECORD}"),
-    "storage/heading_definitions.py": (1, f"the experiment's own store, {_RECORD}"),
-    "storage/keypoint_runs.py": (2, f"run records, {_RECORD}"),
-    "storage/location_export.py": (1, f"locations.yaml, {_RECORD}"),
-    "storage/locations.py": (1, "the machine's storage.yaml, which DETAIL writes"),
-    "storage/models.py": (1, f"model.yaml, {_RECORD}"),
-    "storage/runs.py": (1, f"run records, {_RECORD}"),
-    "storage/skeleton_library.py": (1, f"the machine's skeleton library, {_RECORD}"),
-    "storage/snapshots.py": (1, f"snapshot records, {_RECORD}"),
-    "storage/state_yaml.py": (1, f"authored-run state, {_RECORD}"),
-    "storage/stream_presets.py": (1, f"the experiment's own store, {_RECORD}"),
-    "storage/tool_runs.py": (2, f"tool run records, {_RECORD}"),
+    "configs/baselines.py": (1, "baselines shipped inside the package"),
     "trainers/ultralytics_yolo.py": (3, "files the trainer and Ultralytics write"),
 }
 

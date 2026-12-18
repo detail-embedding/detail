@@ -82,7 +82,8 @@ def test_run_tracking_end_to_end(tmp_path):
     assert run.status == "complete"
 
     assign = PartZarrReader(
-        recording.dir / "tracking" / run.id / "assignments" / "part_001.zarr"
+        recording.dir / "tracking" / run.id / "assignments" / "part_001.zarr",
+        "track_assignment",
     ).read()["object_id"]
     assert assign.tolist() == [0, 0, 0, 0]
 
@@ -1018,7 +1019,7 @@ def test_run_detection_end_to_end(tmp_path, monkeypatch):
     assert run.status == "complete"
 
     data = PartZarrReader(
-        recording.dir / "detections" / run.id / "part_001.zarr"
+        recording.dir / "detections" / run.id / "part_001.zarr", "detection_part"
     ).read()
     assert data["frame_idx"].shape[0] == n
     assert [str(x) for x in data["class_name"]] == ["mouse"] * n
@@ -1332,9 +1333,9 @@ def test_track_ids_caches_repeated_reads(tmp_path, monkeypatch):
     real = recording_api.PartZarrReader
     calls = {"n": 0}
 
-    def counting(path):
+    def counting(path, format):
         calls["n"] += 1
-        return real(path)
+        return real(path, format)
 
     monkeypatch.setattr(recording_api, "PartZarrReader", counting)
     assert recording.track_ids("track_01") == [0]
@@ -1752,7 +1753,8 @@ def test_full_pipeline_end_to_end(tmp_path, monkeypatch):
     assert emb.status == "complete"
 
     embz = PartZarrReader(
-        recording.dir / "embeddings" / emb.id / "track_0" / "part_001.zarr"
+        recording.dir / "embeddings" / emb.id / "track_0" / "part_001.zarr",
+        "embedding_part",
     ).read()
     assert embz["embedding"].shape == (n, 8)  # one detection/frame, all track 0
     assert recording.embedding_runs[0]["status"] == "complete"

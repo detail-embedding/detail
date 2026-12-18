@@ -39,13 +39,12 @@ from a standalone file, for another experiment or a labmate.
 import contextlib
 from pathlib import Path
 
-import yaml
 
 from detail.core import atomic
+from detail.storage import records
 from detail.storage.user_yaml import read_user_yaml
 from detail.storage.user_yaml import refuse_unknown_keys
 
-SCHEMA_VERSION = 1
 #: What a standalone preset file (``export_preset``) holds.
 _FILE_KEYS = ("schema_version", "name", "importer", "config", "offset_ns")
 PRESETS_FILENAME = "stream_presets.yaml"
@@ -80,7 +79,7 @@ def list_presets(experiment_dir: Path | str) -> list[dict]:
     path = _path(experiment_dir)
     if not path.is_file():
         return []
-    data = yaml.safe_load(atomic.read_text(path)) or {}
+    data = records.read_record(path, "stream_presets", empty_ok=True)
     return list(data.get("presets", []))
 
 
@@ -96,14 +95,15 @@ def get_preset(experiment_dir: Path | str, name: str) -> dict:
 
 def _write(experiment_dir: Path | str, presets: list[dict]) -> None:
     path = _path(experiment_dir)
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        yaml.dump(
-            {"schema_version": SCHEMA_VERSION, "presets": presets},
-            handle,
-            sort_keys=False,
+    if path.is_file():
+        records.update_record(
+            path,
+            "stream_presets",
+            lambda held: held.update(presets=presets),
+            empty_ok=True,
         )
-    atomic.replace(tmp, path)
+    else:
+        records.write_record(path, "stream_presets", {"presets": presets})
 
 
 def check_new_name(experiment_dir: Path | str, name: str) -> None:
@@ -183,10 +183,7 @@ def export_preset(experiment_dir: Path | str, name: str, out_path: Path | str) -
     preset = get_preset(experiment_dir, name)
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(
-        yaml.dump({"schema_version": SCHEMA_VERSION, **preset}, sort_keys=False),
-        encoding="utf-8",
-    )
+    records.write_record(out, "stream_preset_file", preset)
 
 
 def import_preset(
@@ -210,11 +207,7 @@ def import_preset(
     data = read_user_yaml(path)
     if not isinstance(data, dict):
         raise ValueError(f"{path} is not a mapping")
-    if data.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(
-            f"{path} schema_version is {data.get('schema_version')!r}, "
-            f"expected {SCHEMA_VERSION}"
-        )
+    records.check_body(data, "stream_preset_file", path)
     refuse_unknown_keys(data, _FILE_KEYS, path, "a stream preset file")
     resolved = name or data.get("name")
     if not resolved:

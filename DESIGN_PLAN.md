@@ -714,10 +714,13 @@ mtime and size through `storage/read_cache.cached_document`; an error is never c
 the file's cache entry after every write.
 
 ```python
-def read_record(path: Path, format: str) -> dict: ...
-def write_record(path: Path, format: str, body: Mapping, *, number: int | None = None) -> None: ...
-def update_record(path: Path, format: str, change: Callable[[dict], None]) -> dict: ...
+def read_record(path: Path, format: str, *, empty_ok: bool = False) -> dict: ...
+def write_record(path: Path, format: str, body: Mapping, *, number: int | None = None, permissions: int | None = None) -> None: ...
+def update_record(path: Path, format: str, change: Callable[[dict], None], *, empty_ok: bool = False) -> dict: ...
+def save_record(path: Path, format: str, body: Mapping) -> None: ...   # storage/records.py
 def record_number(path: Path, format: str) -> int: ...
+def parse_record(path: Path, format: str) -> dict: ...
+def record_text(format: str, body: Mapping) -> str: ...
 def check_body(body: Mapping, format: str, path: Path) -> int: ...
 def check_config(config: Mapping, members: frozenset[str], format: str, path: Path, *, part: str = "config") -> None: ...
 def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None: ...
@@ -726,10 +729,14 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
 - **`read_record`** parses the file (YAML with the unique-key loader, or JSON, by the line's
   `kind`), then runs `check_body`, and returns the mapping. A file that is missing raises
   `FileNotFoundError`; one that is empty, zero-filled, not UTF-8, not parseable or not a mapping
-  raises `UnreadableFileError` with the reason in words.
+  raises `UnreadableFileError` with the reason in words. `empty_ok=True` reads an empty file as an
+  empty mapping, for the files a person may create empty and fill in later (`storage.yaml`,
+  `credentials.yaml`, the experiment's preset and heading stores, a cache index).
 - **`check_body`** is the number and closed-part check on a mapping already parsed (a file a
-  person handed in, read by `storage/user_yaml.py`; an archive's `config.yaml` before anything is
-  extracted). A missing `schema_version` is 1. One that is not an integer is
+  person handed in, read by `storage/user_yaml.py`; an archive's manifest). An import reads the
+  archived experiment's `config.yaml` with `read_record` as soon as that member is extracted to
+  the staging folder, before the rest is extracted and before anything is placed; an export packs
+  `config.yaml` first, so for an archive made from now on that is at once. A missing `schema_version` is 1. One that is not an integer is
   `UnreadableFileError`. One above the format's current is `NewerFormatError`. A line's pre-release
   markers of scope "file" are applied to files of the marker's number. A member a file-scope
   closed part does not list is `NewerFormatError` naming it. It returns the number.
@@ -739,13 +746,24 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
   `ValueError`. A member a file-scope closed part does not list is a `ValueError` (a writer bug).
   The write is atomic: a sibling temp file named `<name>.<pid>.<8 hex>.tmp` (a shared `<name>.tmp`
   lets one writer's replace take another's file), moved with `core.atomic.replace` and removed if
-  the write fails. YAML is `yaml.dump(..., sort_keys=False)`, JSON `json.dump`.
+  the write fails. YAML is `yaml.dump(..., sort_keys=False)`, JSON `json.dump`. `permissions=`
+  sets the file's mode bits on the temp file, so `credentials.yaml` is never in place with wider
+  ones than `0o600`.
+- **`save_record`** (`storage/records.py`) is what a store's `write_<record>(folder, record)`
+  calls, since such a function both creates a record and writes back one that was read and
+  changed: a file that does not exist is written as `write_record` does; one that exists is
+  rewritten through `update_record`, so it keeps the number it carries and is refused when a
+  newer Detail made it. A record that cannot be parsed at all is replaced.
 - **`update_record`** is the one read-modify-write: it reads with the parse and number checks only
   (a higher number is still refused), calls `change` on the mapping, and writes it back with the
   closed-part check covering only the members `change` added. It never changes a file's number (a
   missing one stays missing), and returns what it wrote. The caller holds the file's lock.
 - **`record_number`** returns the number a file carries (1 when missing) without the closed-part
   check.
+- **`parse_record`** returns the mapping a file holds, parsed and not checked, for code that
+  describes a file instead of using it (`storage/format_shapes.py`, the file check).
+- **`record_text`** returns the YAML text `write_record` would write, for a record that is not
+  a file of its own: the manifest packed into an experiment archive.
 - **`check_config`** checks a part that holds a module's settings against `members`, when the
   settings are used. An unknown setting is `NewerFormatError` naming it.
 - **`check_entry`** checks one entry of a list named in the line's `entry_scope`, and applies
@@ -753,8 +771,10 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
 
 No code in `detail/` outside `core/records.py` and `storage/user_yaml.py` calls a YAML or JSON
 parser or dumper on a file, except for files Detail does not own (Ultralytics' `args.yaml` and
-`data.yaml`, a Hugging Face `config.json`, a probe's output, the baselines in `configs/baselines/`),
-each in the allowlist of `tests/storage/test_record_doorway.py`. `json.dumps` to a string is not a
+`data.yaml`, a COCO export, a probe's output, the baselines in `configs/baselines/`) and three
+that are not records (one line of an append log, an owner file's process id, zarr's own
+`zarr.json` read for a cache entry's number), each in the allowlist of
+`tests/storage/test_record_doorway.py` with its count and why. `json.dumps` to a string is not a
 file.
 
 #### The zarr doorway (`storage/zarr_store.open_group`)
@@ -771,7 +791,9 @@ def open_group(path: Path, *, mode: str, format: str) -> zarr.Group: ...
 | `"r"` | opens read-only and checks the group |
 | `"a"` | a group that holds arrays is checked as `"r"` does, and one whose number is below current is refused with `OlderFormatAppendError` (a store is only grown by the Detail that started it); a new or empty group gets the current number first |
 
-The check: no zarr group at `path` is `UnreadableFileError`; a missing number is 1; a higher number
+The check: nothing at `path` at all stays a `FileNotFoundError`, as a missing record does; a
+folder that holds no zarr group, an array, or damaged metadata is `UnreadableFileError`; a missing
+number is 1; a higher number
 is `NewerFormatError`; a pre-release marker that holds is `PreReleaseFormatError`; an array or
 attribute a closed part does not list is `NewerFormatError` naming it. The number and attributes
 come from the group's `zarr.json`, which the open already loads. The closed-arrays check lists the
@@ -1307,8 +1329,11 @@ The same rule for everything a user has already paid to compute. A *cache* may b
 deliberately, with a version and a message; a *run output* never is.
 
 **A cache entry made by a newer Detail** (a format number above the one this Detail reads) is the
-one refusal that may be answered by a rebuild: a preview entry reads as missing, a node cache as
-stale with the reason "Made by a newer Detail." (`NodeView.stale_reason`), a frame view as pending.
+one refusal that may be answered by a rebuild: a preview entry reads as missing
+(`previews.proxy_complete` and `masks_complete`, at the cost of the one `stat` they already made);
+a node cache reads as missing with the reason "Made by a newer Detail." in the message, so the
+surface offers the rebuild it offers a run with no cache (a view cannot be built from a store that
+cannot be read, so there is no `NodeView` to mark stale); a frame view as pending.
 A run output with a higher number is never rebuilt or replaced: it is refused and listed with its
 reason (*Old data*, below).
 

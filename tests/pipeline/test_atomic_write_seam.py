@@ -98,14 +98,6 @@ _WRITE_ONCE_ARTIFACT = (
     "detail/ reads it back or rewrites it, so there is no concurrent reader to tear"
 )
 _PACKAGED = "reads YAML shipped inside the package; nothing rewrites it at run time"
-_READ_BACK_LATER = (
-    "reads back an artifact this code wrote in an earlier, finished call; its writer is not "
-    "running when it is read, so there is no replace for the read to race"
-)
-_BEST_EFFORT_POLL = (
-    "a best-effort poll that answers None on a transient PermissionError and is asked again "
-    "next tick; a retry would stall the poll loop for the update it saves"
-)
 ALLOWED = {
     "api/behavior_clips.py::_write_csv": _WRITE_ONCE_ARTIFACT,
     "api/clip_export.py::export_clip": _WRITE_ONCE_ARTIFACT,
@@ -117,19 +109,15 @@ ALLOWED = {
     "api/keypoint_export.py::write_csv": _WRITE_ONCE_ARTIFACT,
     "api/keypoint_export.py::write_dlc": _WRITE_ONCE_ARTIFACT,
     "api/measures.py::_write_frames": _WRITE_ONCE_ARTIFACT,
-    "api/measures.py::export": _WRITE_ONCE_ARTIFACT,
     "analysis/comparison_report.py::_write_manifest": _WRITE_ONCE_ARTIFACT,
     "pipeline/prompt_test.py::save_prompt_test_results": _WRITE_ONCE_ARTIFACT,
     "pipeline/render_preview.py::_save_results": _WRITE_ONCE_ARTIFACT,
     "storage/location_export.py::_write_csv": _WRITE_ONCE_ARTIFACT,
-    "storage/location_export.py::write_location_tables": _WRITE_ONCE_ARTIFACT,
     "storage/metadata.py::export_metadata": (
         "writes a fill-in template to a path the user picks, outside the experiment; the "
         "experiment's own metadata.csv is written by user_tables.write_table"
     ),
     "storage/spatial.py::export_spatial": _WRITE_ONCE_ARTIFACT,
-    "storage/stream_presets.py::export_preset": _WRITE_ONCE_ARTIFACT,
-    "storage/heading_definitions.py::export_definition": _WRITE_ONCE_ARTIFACT,
     "tools/quick_segment.py::_save_sampled": _WRITE_ONCE_ARTIFACT,
     "storage/datasets.py::write_data_yaml": (
         "written once while the dataset is built; its one reader is a trainer, and "
@@ -140,14 +128,6 @@ ALLOWED = {
         "and reads the dataset's data.yaml, whose entry above says why that is not raced"
     ),
     "configs/baselines.py::load_baselines": _PACKAGED,
-    "report/exporter.py::previous_artifacts": _READ_BACK_LATER,
-    "tools/quick_segment.py::read_sampled": _READ_BACK_LATER,
-    "trackers/_common.py::read_handoff": (
-        "read once, at start, by the worker resuming the run — the worker that wrote it has "
-        "exited, so there is no replace for the read to race"
-    ),
-    "pipeline/_detection_worker.py::read_progress_json": _BEST_EFFORT_POLL,
-    "pipeline/_embedding_worker.py::read_progress_json": _BEST_EFFORT_POLL,
 }
 
 #: A call that writes a record into an open handle: a YAML/JSON dump, or a CSV writer bound to it.

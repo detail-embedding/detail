@@ -24,10 +24,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import yaml
 
-from detail.core import atomic
 from detail.core.skeleton import Skeleton
+from detail.storage import records
 from detail.storage.keypoint_zarr import (
     KeypointAssignmentPartReader,
     KeypointDetectPartReader,
@@ -38,7 +37,6 @@ from detail.storage.keypoint_zarr import (
 
 __all__ = ["LegacyKeypointLayoutError"]
 
-SCHEMA_VERSION = 1
 DETECT_DIRNAME = "keypoint_detect"
 DETECT_YAML = "detect.yaml"
 
@@ -67,22 +65,9 @@ def assignment_path(run_dir: Path | str, part_id: str) -> Path:
     return Path(run_dir) / "assignments" / f"{part_id}.zarr"
 
 
-def write_yaml(path: Path | str, data: dict) -> None:
-    """``data`` as YAML, ``schema_version`` first (Tenet 7), tmp + atomic replace."""
-    if next(iter(data)) != "schema_version":
-        raise ValueError("schema_version must be the first key of a run yaml")
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.safe_dump(data, f, sort_keys=False)
-    atomic.replace(tmp, path)
-
-
 def detect_record(job, skeleton_digest: str) -> dict:
     """The ``detect.yaml`` body a run writes at start (§26), in the order the spec shows."""
     return {
-        "schema_version": SCHEMA_VERSION,
         "id": job.detect_run_id,
         "created_at": job.created_at,
         "detection_run_id": job.detection_run_id,
@@ -116,22 +101,23 @@ def detect_record(job, skeleton_digest: str) -> dict:
 
 
 def write_detect_yaml(run_dir: Path | str, data: dict) -> None:
-    write_yaml(Path(run_dir) / DETECT_YAML, data)
+    records.save_record(Path(run_dir) / DETECT_YAML, "keypoint_detect_record", data)
 
 
 def read_detect_yaml(run_dir: Path | str) -> dict:
     path = Path(run_dir) / DETECT_YAML
     if not path.is_file():
         raise FileNotFoundError(f"no {DETECT_YAML} in {run_dir}")
-    return yaml.safe_load(atomic.read_text(path))
+    return records.read_record(path, "keypoint_detect_record")
 
 
 def update_detect_yaml(run_dir: Path | str, **fields) -> dict:
     """Read, set ``fields``, write back atomically; returns the new record."""
-    data = read_detect_yaml(run_dir)
-    data.update(fields)
-    write_detect_yaml(run_dir, data)
-    return data
+    return records.update_record(
+        Path(run_dir) / DETECT_YAML,
+        "keypoint_detect_record",
+        lambda data: data.update(fields),
+    )
 
 
 def _instance_columns(k: int, n_candidates: int) -> dict[str, np.ndarray]:
@@ -242,7 +228,6 @@ def track_run_dir(recording_dir: Path | str, run_id: str) -> Path:
 def track_record(job, skeleton_digest: str) -> dict:
     """The ``track.yaml`` body written at run start (§26), ``schema_version`` first."""
     return {
-        "schema_version": SCHEMA_VERSION,
         "id": job.track_run_id,
         "created_at": job.created_at,
         "detect_run_id": job.detect_run_id,
@@ -261,21 +246,22 @@ def track_record(job, skeleton_digest: str) -> dict:
 
 
 def write_track_yaml(run_dir: Path | str, data: dict) -> None:
-    write_yaml(Path(run_dir) / TRACK_YAML, data)
+    records.save_record(Path(run_dir) / TRACK_YAML, "keypoint_track_record", data)
 
 
 def read_track_yaml(run_dir: Path | str) -> dict:
     path = Path(run_dir) / TRACK_YAML
     if not path.is_file():
         raise FileNotFoundError(f"no {TRACK_YAML} in {run_dir}")
-    return yaml.safe_load(atomic.read_text(path))
+    return records.read_record(path, "keypoint_track_record")
 
 
 def update_track_yaml(run_dir: Path | str, **fields) -> dict:
-    data = read_track_yaml(run_dir)
-    data.update(fields)
-    write_track_yaml(run_dir, data)
-    return data
+    return records.update_record(
+        Path(run_dir) / TRACK_YAML,
+        "keypoint_track_record",
+        lambda data: data.update(fields),
+    )
 
 
 class KeypointTrackRun:

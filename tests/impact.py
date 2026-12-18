@@ -122,6 +122,25 @@ COUPLED: dict[str, tuple[str, ...]] = {
         "tests/storage/test_stored_samples.py",
         "tests/storage/test_old_data_reads.py",
     ),
+    # The two doorways are what every stored file is read and written through, so the
+    # tests that read the committed sample sets are theirs too.
+    "detail/core/records.py": (
+        "tests/storage/test_record_doorway.py",
+        "tests/storage/test_rewrite_keeps_unknown.py",
+        "tests/storage/test_old_data_reads.py",
+        "tests/storage/test_old_results_unchanged.py",
+    ),
+    "detail/storage/records.py": (
+        "tests/storage/test_record_doorway.py",
+        "tests/storage/test_rewrite_keeps_unknown.py",
+        "tests/storage/test_old_data_reads.py",
+        "tests/storage/test_old_results_unchanged.py",
+    ),
+    "detail/storage/zarr_store.py": (
+        "tests/storage/test_cache_compat.py",
+        "tests/storage/test_old_data_reads.py",
+        "tests/storage/test_old_results_unchanged.py",
+    ),
     # The shared frame widget is embedded by surfaces that are edited at different times,
     # and CLAUDE.md's "a widget shared by two pages" class is exactly the failure where a
     # change reaches one embedder and not the other. The mirror finds test_scrubber.py.

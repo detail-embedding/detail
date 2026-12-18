@@ -33,24 +33,28 @@ def record(run_dir: Path | str, sampler: "resource_peaks.PeakSampler") -> None:
     """
     resources = sampler.stop()
     machine = hostinfo.collect(load_torch=False)
-    state_yaml.write_state_yaml(Path(run_dir) / MACHINE_FILENAME, machine)
-    state_yaml.write_state_yaml(Path(run_dir) / RESOURCES_FILENAME, resources)
+    state_yaml.write_state_yaml(
+        Path(run_dir) / MACHINE_FILENAME, machine, "run_machine"
+    )
+    state_yaml.write_state_yaml(
+        Path(run_dir) / RESOURCES_FILENAME, resources, "run_resources"
+    )
 
 
-def _read(path: Path) -> dict | None:
+def _read(path: Path, format: str) -> dict | None:
     if not path.is_file():
         return None
     try:
-        return state_yaml.read_state_yaml(path)
+        return state_yaml.read_state_yaml(path, format)
     except Exception:  # noqa: BLE001 — a torn or foreign file reads as "not recorded"
         return None
 
 
 def read_machine(run_dir: Path | str) -> dict | None:
     """The machine the job ran on, or ``None`` if it did not record one."""
-    return _read(Path(run_dir) / MACHINE_FILENAME)
+    return _read(Path(run_dir) / MACHINE_FILENAME, "run_machine")
 
 
 def read_resources(run_dir: Path | str) -> dict | None:
     """The job's peak memory, or ``None`` if it did not record any."""
-    return _read(Path(run_dir) / RESOURCES_FILENAME)
+    return _read(Path(run_dir) / RESOURCES_FILENAME, "run_resources")

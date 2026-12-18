@@ -158,7 +158,7 @@ def test_embed_one_happy_path(tmp_path):
     assert result["output_dim"] == D
     assert result["error"] is None
 
-    emb = PartZarrReader(out_zarr).read()
+    emb = PartZarrReader(out_zarr, "embedding_part").read()
     assert emb["embedding"].shape == (3, D)
     assert emb["det_row"].tolist() == [0, 1, 2]
     assert emb["frame_idx"].tolist() == [0, 1, 2]
@@ -242,7 +242,7 @@ def test_embed_one_mask_only_renders_off_thread(tmp_path):
     )
     assert result["status"] == "complete"
     assert result["frames_done"] == 4
-    emb = PartZarrReader(out_zarr).read()
+    emb = PartZarrReader(out_zarr, "embedding_part").read()
     assert emb["frame_idx"].tolist() == [0, 1, 2, 3]  # order preserved
     # rendered on worker threads, not the calling thread
     assert threads and all(t != main for t in threads)
@@ -256,7 +256,7 @@ def test_embed_one_filters_to_track_id(tmp_path):
 
     assert result["status"] == "complete"
     assert result["frames_done"] == 3
-    emb = PartZarrReader(out_zarr).read()
+    emb = PartZarrReader(out_zarr, "embedding_part").read()
     assert emb["det_row"].tolist() == [0, 2, 4]
     assert emb["frame_idx"].tolist() == [0, 2, 4]
 
@@ -271,7 +271,7 @@ def test_embed_one_empty_track_writes_empty_zarr(tmp_path):
     assert result["frames_done"] == 0
     assert result["frames_total"] == 0
     assert model.batch_calls == []
-    emb = PartZarrReader(out_zarr).read()
+    emb = PartZarrReader(out_zarr, "embedding_part").read()
     assert emb["embedding"].shape == (0, D)
 
 
@@ -299,7 +299,7 @@ def test_embed_one_stop_flag_mid_run(tmp_path):
     assert "stop.flag" in (result["error"] or "")
     # First batch (2 rows) made it to disk before the stop check on iteration 2.
     assert result["frames_done"] == 2
-    emb = PartZarrReader(out_zarr).read()
+    emb = PartZarrReader(out_zarr, "embedding_part").read()
     assert emb["embedding"].shape == (2, D)
     assert model.batch_calls == [2]
 
@@ -315,7 +315,7 @@ def test_embed_one_captures_model_exception(tmp_path):
     assert "RuntimeError" in result["error"]
     assert "simulated embed_batch OOM" in result["error"]
     # Writer was opened (zarr exists) but nothing got written before the raise.
-    emb = PartZarrReader(out_zarr).read()
+    emb = PartZarrReader(out_zarr, "embedding_part").read()
     assert emb["embedding"].shape == (0, D)
 
 
@@ -497,7 +497,7 @@ def test_embed_one_stride_embeds_only_its_own_cadence(tmp_path):
 
     assert result["status"] == "complete"
     assert result["frames_done"] == result["frames_total"] == 2  # frames 0 and 4
-    rows = PartZarrReader(out_zarr).read()
+    rows = PartZarrReader(out_zarr, "embedding_part").read()
     assert [int(f) for f in rows["frame_idx"]] == [0, 4]
     assert [int(t) for t in rows["t_ns"]] == [0, 4000]  # each frame's own time
 
@@ -507,7 +507,7 @@ def test_embed_one_default_stride_embeds_every_tracked_frame(tmp_path):
     result, _, _, out_zarr = _embed_one(
         tmp_path, model=_FakeEmbedder(), fixtures=fixtures
     )
-    rows = PartZarrReader(out_zarr).read()
+    rows = PartZarrReader(out_zarr, "embedding_part").read()
     assert [int(f) for f in rows["frame_idx"]] == [0, 1, 2, 3, 4]
     assert result["frames_total"] == 5
 
@@ -835,7 +835,7 @@ def test_rows_are_what_a_serial_embed_batch_writes_and_each_stage_has_its_thread
         ]
     ).astype(np.float32)
 
-    emb = PartZarrReader(out_zarr).read()
+    emb = PartZarrReader(out_zarr, "embedding_part").read()
     assert emb["frame_idx"].tolist() == kept
     np.testing.assert_array_equal(np.asarray(emb["embedding"]), want)
     assert result["frames_done"] == len(kept)
@@ -873,7 +873,12 @@ def test_a_write_error_fails_the_unit_after_the_batches_before_it(
     assert result["status"] == "failed"
     assert "OSError: disk full" in result["error"]
     assert result["frames_done"] == 4
-    assert PartZarrReader(out_zarr).read()["frame_idx"].tolist() == [0, 1, 2, 3]
+    assert PartZarrReader(out_zarr, "embedding_part").read()["frame_idx"].tolist() == [
+        0,
+        1,
+        2,
+        3,
+    ]
     assert _wait_for_threads(before) == before
 
 

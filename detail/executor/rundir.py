@@ -9,13 +9,9 @@ polling reader from ever seeing a torn file — no locking needed.
 """
 
 import datetime
-import json
-import os
-import tempfile
 from pathlib import Path
 from typing import BinaryIO
 
-from detail.core import atomic
 from detail.core import progress as core_progress
 from detail.core.dataclasses import (
     Job,
@@ -26,8 +22,8 @@ from detail.core.dataclasses import (
     progress_event_from_dict,
     progress_event_to_dict,
 )
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 JOB_FILENAME = "job.json"
 CANCEL_FILENAME = "cancel"
 #: Stop-and-keep's marker — its own file, because the worker has to know *which* was asked.
@@ -42,34 +38,16 @@ def _job_path(run_dir: Path | str) -> Path:
     return Path(run_dir) / JOB_FILENAME
 
 
-def _atomic_write(path: Path, envelope: dict) -> None:
-    # Unique temp name per write: two processes legitimately write the envelope
-    # during a run's startup — the executor records the worker pid right after
-    # spawn (LocalExecutor.submit) while the worker writes status=running. A shared
-    # "<name>.tmp" lets one writer's os.replace consume the other's temp, crashing
-    # it with FileNotFoundError. With a unique temp each writer renames its own; the
-    # last os.replace wins atomically and a reader never sees a torn file.
-    fd, tmp = tempfile.mkstemp(
-        dir=str(path.parent), prefix=path.name + ".", suffix=".tmp"
-    )
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(envelope, f)
-        atomic.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
 def init_run_dir(run_dir: Path | str, job: Job) -> None:
     """Write the initial job.json envelope with status ``pending``."""
-    _atomic_write(
+    # Every later write is a rewrite through the record doorway, under a temp name of the
+    # writer's own: two processes legitimately write the envelope during a run's startup
+    # (the executor records the worker pid right after spawn while the worker writes
+    # status=running), and a shared "<name>.tmp" lets one writer's replace take the other's.
+    records.write_record(
         _job_path(run_dir),
+        "job_envelope",
         {
-            "schema_version": SCHEMA_VERSION,
             "status": JobStatus.PENDING.value,
             "job": job_to_dict(job),
             "progress": None,
@@ -110,7 +88,7 @@ def open_log(run_dir: Path | str, filename: str = LOG_FILENAME) -> BinaryIO:
 
 
 def read_envelope(run_dir: Path | str) -> dict:
-    return json.loads(atomic.read_text(_job_path(run_dir)))
+    return records.read_record(_job_path(run_dir), "job_envelope")
 
 
 def mask_resolution(
@@ -157,19 +135,22 @@ def read_progress(run_dir: Path | str) -> ProgressEvent | None:
 def set_status(
     run_dir: Path | str, status: JobStatus, error: str | None = None
 ) -> None:
-    envelope = read_envelope(run_dir)
-    envelope["status"] = status.value
-    if error is not None:
-        envelope["error"] = error
-    _atomic_write(_job_path(run_dir), envelope)
+    def change(envelope: dict) -> None:
+        envelope["status"] = status.value
+        if error is not None:
+            envelope["error"] = error
+
+    records.update_record(_job_path(run_dir), "job_envelope", change)
 
 
 def set_pid(run_dir: Path | str, pid: int) -> None:
     """Record the worker's process id in the envelope so a later cancel — even
     from a fresh process after the GUI restarted — can find and kill it."""
-    envelope = read_envelope(run_dir)
-    envelope["pid"] = int(pid)
-    _atomic_write(_job_path(run_dir), envelope)
+    records.update_record(
+        _job_path(run_dir),
+        "job_envelope",
+        lambda envelope: envelope.update(pid=int(pid)),
+    )
 
 
 def read_pid(run_dir: Path | str) -> int | None:
@@ -186,9 +167,12 @@ def set_progress(run_dir: Path | str, event: ProgressEvent) -> None:
     so a lost write costs a frame of animation — where a raised one reaches a runner's isolation
     boundary and is recorded as the *work* failing (#289).
     """
-    envelope = read_envelope(run_dir)
-    envelope["progress"] = progress_event_to_dict(event)
-    _atomic_write(_job_path(run_dir), envelope)
+    progress = progress_event_to_dict(event)
+    records.update_record(
+        _job_path(run_dir),
+        "job_envelope",
+        lambda envelope: envelope.update(progress=progress),
+    )
 
 
 def update_payload(run_dir: Path | str, **fields) -> None:
@@ -196,9 +180,9 @@ def update_payload(run_dir: Path | str, **fields) -> None:
 
     The executor envelope (status/job/progress/error) is untouched; these keys are
     opaque to the executor and managed by the stage's runner (Section 6/7)."""
-    envelope = read_envelope(run_dir)
-    envelope.update(fields)
-    _atomic_write(_job_path(run_dir), envelope)
+    records.update_record(
+        _job_path(run_dir), "job_envelope", lambda envelope: envelope.update(fields)
+    )
 
 
 def request_cancel(run_dir: Path | str) -> None:

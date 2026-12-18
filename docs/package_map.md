@@ -43,6 +43,9 @@ detail/
 │   │                     # removed), TEMPORAL_CLUSTER_METHODS, TOOLS, CHECKS, STREAM_CONSUMERS;
 │   │                     # MODEL_REGISTRIES makes the three model dicts one model-id namespace
 │   ├── errors.py         # UserInputError: an ordinary input mistake, shown by the CLI root
+│   ├── records.py        # the record doorway (DESIGN_PLAN §2): read_record / write_record /
+│   │                     # update_record for every YAML and JSON file Detail owns; checks and
+│   │                     # writes the format's number. Reached as storage/records.py
 │   ├── formats.py        # the table of formats (DESIGN_PLAN §2 Stored formats): one line per kind
 │   │                     # of stored file (where, number, writer, readers, open parts, every
 │   │                     # shape it has had), match(), and MAY_WRITE_IN_RUN; imports nothing
@@ -120,11 +123,14 @@ detail/
 │   │                     # storage.yaml — one parse per change on disk, a stat per lookup
 │   ├── roots.py          # the alias maps in storage.yaml; register_root is its only writer
 │   ├── dirscan.py        # one enumeration per listing, instead of a stat per field
+│   ├── records.py        # the record doorway's storage face: core/records.py plus the cached
+│   │                     # read and save_record (create, or rewrite keeping the file's number)
 │   ├── user_yaml.py      # THE reader for YAML a user hands in or edits: a mistake is a
 │   │                     # UserInputError naming the file and line (#33)
 │   ├── id_allocator.py   # §3: every never-reused `<stem>_<n>` id (a high-water mark beside each family)
 │   ├── video_roots.py    # storage.yaml's `video_roots:` alias map (reference-in-place video)
-│   ├── zarr_store.py     # the retrying LocalStore every zarr group is opened through
+│   ├── zarr_store.py     # the zarr doorway: open_group(path, mode=, format=) on the retrying
+│   │                     # LocalStore; checks a group's number and writes it on a new one
 │   ├── zarr_io.py        # detection/tracking/embedding/kinematics zarr writers and readers
 │   ├── keypoint_zarr.py  # §26: the detect part (one row per pose instance, no subject: points, scores,
 │   │                     # candidates, detection_row, extras/), the track's assignment part

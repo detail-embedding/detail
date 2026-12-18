@@ -3,6 +3,7 @@
 import pytest
 import yaml
 
+from detail.core.errors import NewerFormatError
 from detail.storage import heading_definitions as hd
 
 
@@ -70,7 +71,7 @@ def test_export_import_round_trip_and_rename(tmp_path):
         hd.import_definition(other, tmp_path / "missing.yaml")
     bad = tmp_path / "bad.yaml"
     bad.write_text("schema_version: 2\nname: x\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="schema_version"):
+    with pytest.raises(NewerFormatError, match="made by a newer Detail"):
         hd.import_definition(other, bad)
 
 

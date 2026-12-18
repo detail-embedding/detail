@@ -394,7 +394,7 @@ def test_import_refuses_a_missing_image_stale_marks_and_the_wrong_schema(tmp_pat
 
     body["schema_version"] = 2
     path.write_text(yaml.dump(body), encoding="utf-8")
-    with pytest.raises(ValueError, match="schema_version"):
+    with pytest.raises(ValueError, match="made by a newer Detail"):
         proj.import_example_set(path)
     with pytest.raises(FileNotFoundError):
         proj.import_example_set(tmp_path / "nope.yaml")

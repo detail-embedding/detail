@@ -543,7 +543,7 @@ def read_bins(run_dir: Path | str) -> dict[str, np.ndarray]:
     path = Path(run_dir) / bo.AUDIT_BINS_FILENAME
     if not path.is_file():
         return {}
-    record = state_yaml.read_state_yaml(path)
+    record = state_yaml.read_state_yaml(path, "audit_bins")
     return {
         str(label): np.asarray(entry["edges"], dtype=np.float64)
         for label, entry in (record.get("bins") or {}).items()
@@ -555,7 +555,7 @@ def bins_fixed_at(run_dir: Path | str) -> dict[str, str]:
     path = Path(run_dir) / bo.AUDIT_BINS_FILENAME
     if not path.is_file():
         return {}
-    record = state_yaml.read_state_yaml(path)
+    record = state_yaml.read_state_yaml(path, "audit_bins")
     return {
         str(label): str(entry.get("fixed_at") or "")
         for label, entry in (record.get("bins") or {}).items()

@@ -14,10 +14,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 
 from detail.analysis import clip_query
-from detail.core import atomic
 from detail.core import subject
 from detail.core.dataclasses import Detection, RenderContext
 from detail.core.lru import CountLRU
@@ -25,6 +23,7 @@ from detail.core.utils import decode_mask
 from detail.core.visualize import bgr_to_rgb
 from detail.storage import experiment as experiment_store
 from detail.storage import recording as recording_store
+from detail.storage import records
 from detail.storage import streams as streams_store
 from detail.storage.video import read_frame_at, read_frames_range
 from detail.storage.zarr_io import (
@@ -146,7 +145,7 @@ def _embedding_meta(recording_dir: Path, embed_run_id: str) -> dict:
         raise ValueError(
             f"embedding run {embed_run_id!r} not found in recording {Path(recording_dir).name!r}"
         )
-    return yaml.safe_load(atomic.read_text(path))
+    return records.read_record(path, "embedding_record")
 
 
 def iter_track_kinematics(
@@ -169,7 +168,7 @@ def iter_track_kinematics(
         sidecar = kinematics_part_path(part)
         if not sidecar.exists():
             continue
-        reader = PartZarrReader(sidecar)
+        reader = PartZarrReader(sidecar, "kinematics_part")
         if reader.n_rows == 0:
             continue
         parts.append(
@@ -277,7 +276,7 @@ def _embedded_parts(
     readers = [
         (part.stem, reader)
         for part in sorted(run_dir.glob("part_*.zarr"))
-        if (reader := PartZarrReader(part)).n_rows
+        if (reader := PartZarrReader(part, "embedding_part")).n_rows
     ]
     starts = recording_store.part_start_frames(recording_dir)
     if starts is None:
@@ -529,7 +528,7 @@ def _build_part(
     if assignment_dir is not None:
         assignment_path = assignment_dir / f"{stem}.zarr"
         if assignment_path.exists():
-            assignment = PartZarrReader(assignment_path)
+            assignment = PartZarrReader(assignment_path, "track_assignment")
     if timestamps is None:
         # Kept, not just measured: it is the authoritative frame_idx -> t_ns map, so
         # read_frame_at seeks by t_ns instead of scanning the whole file's packets.
@@ -1063,10 +1062,9 @@ class InputImagePreview(TrackingPreview):
         """``(height, width)`` of the detection masks, from the detection run's envelope."""
         from detail.executor import rundir
 
-        track_meta = yaml.safe_load(
-            atomic.read_text(
-                self._dir / "tracking" / self._tracking_run_id / "track.yaml"
-            )
+        track_meta = records.read_record(
+            self._dir / "tracking" / self._tracking_run_id / "track.yaml",
+            "track_record",
         )
         detection_dir = self._dir / "detections" / track_meta["detection_run_id"]
         frame_h, frame_w = rundir.read_envelope(detection_dir)["mask_resolution"]
@@ -1142,7 +1140,7 @@ class EmbeddingPreview:
         meta_path = self._run_dir / "embedding.yaml"
         if not meta_path.exists():
             raise ValueError(f"embedding run {run_id!r} not found in recording")
-        self._meta = yaml.safe_load(atomic.read_text(meta_path))
+        self._meta = records.read_record(meta_path, "embedding_record")
         self._input: InputImagePreview | None = None  # lazily built for frame_view
 
     def metadata(self) -> dict:
@@ -1179,7 +1177,8 @@ class EmbeddingPreview:
                 if part_index is None:
                     continue
                 frames = np.asarray(
-                    PartZarrReader(part_path).column("frame_idx")[:], dtype=np.int64
+                    PartZarrReader(part_path, "embedding_part").column("frame_idx")[:],
+                    dtype=np.int64,
                 )
                 frames = frames + int(offsets[part_index])
                 embedded[frames[frames < total]] = True
@@ -1197,7 +1196,7 @@ class EmbeddingPreview:
         for track_id in self.track_ids():
             n_frames, n_parts = 0, 0
             for part in self._track_parts(track_id):
-                count = PartZarrReader(part).n_rows
+                count = PartZarrReader(part, "embedding_part").n_rows
                 n_frames += count
                 n_parts += 1 if count else 0
             rows.append(
@@ -1221,7 +1220,7 @@ class EmbeddingPreview:
         locators: list[tuple[int, str, int, int]] = []
         for track_id in ids:
             for part in self._track_parts(track_id):
-                reader = PartZarrReader(part)
+                reader = PartZarrReader(part, "embedding_part")
                 if reader.n_rows == 0:
                     continue
                 mats.append(reader.column("embedding")[:])

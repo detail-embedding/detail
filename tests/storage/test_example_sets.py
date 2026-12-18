@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import yaml
 
+from detail.core.errors import UnreadableFileError
 from detail.core.examples import ExampleFrame, ExampleMark
 from detail.core.skeleton import Skeleton
 from detail.storage import example_sets as store
@@ -196,7 +197,9 @@ def test_a_torn_file_costs_only_its_row(tmp_path):
     )
 
     assert [s.id for s in store.list_sets(tmp_path)] == [good.id]
-    with pytest.raises(yaml.YAMLError):
+    with pytest.raises(
+        UnreadableFileError, match=r"examples\.yaml cannot be read: line"
+    ):
         store.read_set(tmp_path, torn.id)
 
 

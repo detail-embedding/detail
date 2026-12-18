@@ -359,11 +359,11 @@ def test_finding_3_a_damaged_recording_yaml(experiment_dir, recording_dir):
     assert status.exit_code == 0, status.output
     assert "recordings: 1" in status.output
     assert "recording_001  (cannot be read: " in status.output
-    assert "recording.yaml is not valid YAML (line 4" in status.output
+    assert "recording.yaml cannot be read: line 4" in status.output
     create = _invoke(
         "recording", "create", "--experiment", experiment_dir, "--name", "m2"
     )
-    _clean_error(create, f"{path} is not valid YAML (line 4")
+    _clean_error(create, "recording.yaml cannot be read: line 4")
 
 
 def test_finding_3_a_damaged_config_yaml(experiment_dir):
@@ -372,7 +372,7 @@ def test_finding_3_a_damaged_config_yaml(experiment_dir):
         config.read_text(encoding="utf-8-sig") + "notes: [x\n", encoding="utf-8"
     )
     result = _invoke("experiment", "status", "--experiment", experiment_dir)
-    _clean_error(result, "config.yaml is not valid YAML (line")
+    _clean_error(result, "config.yaml cannot be read: line")
 
 
 @pytest.mark.parametrize(

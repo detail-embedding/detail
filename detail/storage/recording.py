@@ -7,6 +7,7 @@ detection_runs, ...) are added by their stages. All paths in recording.yaml are
 relative to the recording directory.
 """
 
+from collections.abc import Callable
 import contextlib
 import copy
 import csv
@@ -16,19 +17,18 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import numpy as np
-import yaml
 
 from detail.core import atomic
 from detail.core.errors import UserInputError
 from detail.storage import experiment
 from detail.storage import owner_file
 from detail.storage import read_cache
+from detail.storage import records
 from detail.storage import video
-from detail.storage.user_yaml import read_user_yaml
 
-SCHEMA_VERSION = 1
 RECORDING_FILENAME = "recording.yaml"
 #: The importing process's owner file (``storage/owner_file.py``), beside ``recording.yaml``
 #: while its ``import_status`` says the import is going (:data:`ACTIVE_IMPORT_STATUSES`).
@@ -151,14 +151,7 @@ def read_recording(recording_dir: Path | str) -> dict:
 
 def _parse_recording(path: Path) -> dict:
     """``recording.yaml`` at ``path``, read and validated: the parse the cache guards."""
-    recording = read_user_yaml(path)
-    if not isinstance(recording, dict):
-        raise UserInputError(f"{path} is not a mapping")
-    if recording.get("schema_version") != SCHEMA_VERSION:
-        raise UserInputError(
-            f"{path} schema_version is {recording.get('schema_version')!r}, "
-            f"expected {SCHEMA_VERSION}"
-        )
+    recording = records.read_record(path, "recording_record")
     if not recording.get("id"):
         raise UserInputError(f"{path} has no 'id'")
     return recording
@@ -175,19 +168,38 @@ def write_recording(recording_dir: Path | str, recording: dict) -> None:
     open handle the way POSIX ``rename`` is."""
     if not recording.get("id"):
         raise ValueError("recording must have a non-empty 'id'")
-    ordered = {"schema_version": SCHEMA_VERSION}
-    for key, value in recording.items():
-        if key != "schema_version":
-            ordered[key] = value
-    path = Path(recording_dir) / RECORDING_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(ordered, f, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(
+        Path(recording_dir) / RECORDING_FILENAME, "recording_record", recording
+    )
     # Drop the cache entry so a read right after this write (before the mtime clock
     # necessarily advances) re-reads the just-written file rather than a stale parse.
     with _RECORDING_CACHE_LOCK:
         _RECORDING_CACHE.pop(_cache_key(recording_dir), None)
+
+
+def update_recording(recording_dir: Path | str, change: Callable[[dict], Any]) -> dict:
+    """Read ``recording.yaml``, let ``change`` edit it, and write it back.
+
+    The read-modify-write of the record (``records.update_record``): it keeps the file's
+    number and everything the file holds that this Detail does not know, and it does not
+    refuse a record for what a *use* of it would refuse. A caller that races another
+    writer holds :func:`recording_lock`.
+
+    Returns:
+        The mapping written.
+
+    Raises:
+        FileNotFoundError: If ``recording.yaml`` is absent.
+        StoredFormatError: If it is damaged, or was made by a newer Detail.
+    """
+    path = Path(recording_dir) / RECORDING_FILENAME
+    try:
+        written = records.update_record(path, "recording_record", change)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"no {RECORDING_FILENAME} in {recording_dir}") from None
+    with _RECORDING_CACHE_LOCK:
+        _RECORDING_CACHE.pop(_cache_key(recording_dir), None)
+    return written
 
 
 @contextlib.contextmanager
@@ -214,9 +226,7 @@ def set_name(recording_dir: Path | str, name: str) -> None:
     """
     if not name:
         raise ValueError("recording name must be non-empty")
-    recording = read_recording(recording_dir)
-    recording["name"] = name
-    write_recording(recording_dir, recording)
+    update_recording(recording_dir, lambda recording: recording.update(name=name))
 
 
 def import_owner_path(recording_dir: Path | str) -> Path:
@@ -242,13 +252,15 @@ def set_import_status(
     owner = import_owner_path(recording_dir)
     if status in ACTIVE_IMPORT_STATUSES:
         owner_file.claim(owner)
-    recording = read_recording(recording_dir)
-    recording["import_status"] = status
-    if reason is None:
-        recording.pop("import_error", None)
-    else:
-        recording["import_error"] = reason
-    write_recording(recording_dir, recording)
+
+    def change(recording: dict) -> None:
+        recording["import_status"] = status
+        if reason is None:
+            recording.pop("import_error", None)
+        else:
+            recording["import_error"] = reason
+
+    update_recording(recording_dir, change)
     if status not in ACTIVE_IMPORT_STATUSES:
         owner_file.release(owner)
 
@@ -256,13 +268,16 @@ def set_import_status(
 def remove_run_entry(recording_dir: Path | str, runs_key: str, run_id: str) -> bool:
     """Drop the ``run_id`` entry from ``recording.yaml[runs_key]``. Returns whether
     an entry was removed."""
-    recording = read_recording(recording_dir)
-    runs = recording.get(runs_key, [])
-    kept = [r for r in runs if r.get("id") != run_id]
-    if len(kept) == len(runs):
+    runs = read_recording(recording_dir).get(runs_key, [])
+    if all(r.get("id") != run_id for r in runs):
         return False
-    recording[runs_key] = kept
-    write_recording(recording_dir, recording)
+
+    def change(recording: dict) -> None:
+        recording[runs_key] = [
+            r for r in recording.get(runs_key, []) if r.get("id") != run_id
+        ]
+
+    update_recording(recording_dir, change)
     return True
 
 
@@ -301,15 +316,17 @@ def set_run_status(
 ) -> bool:
     """Set the ``run_id`` entry's ``status`` in ``recording.yaml[runs_key]``. Returns
     whether an entry was updated."""
-    recording = read_recording(recording_dir)
-    updated = False
-    for entry in recording.get(runs_key, []):
-        if entry.get("id") == run_id:
-            entry["status"] = status
-            updated = True
-    if updated:
-        write_recording(recording_dir, recording)
-    return updated
+    runs = read_recording(recording_dir).get(runs_key, [])
+    if all(entry.get("id") != run_id for entry in runs):
+        return False
+
+    def change(recording: dict) -> None:
+        for entry in recording.get(runs_key, []):
+            if entry.get("id") == run_id:
+                entry["status"] = status
+
+    update_recording(recording_dir, change)
+    return True
 
 
 def reorder_video_parts(recording_dir: Path | str, new_order: list[int]) -> None:
@@ -357,8 +374,7 @@ def reorder_video_parts(recording_dir: Path | str, new_order: list[int]) -> None
         offset_ns += durations_ns[old_idx]
         new_files.append(entry)
 
-    data["video"]["files"] = new_files
-    write_recording(recording_dir, data)
+    update_recording(recording_dir, lambda held: held["video"].update(files=new_files))
 
 
 class TimestampMap:

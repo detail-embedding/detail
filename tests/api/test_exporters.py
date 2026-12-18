@@ -1028,7 +1028,8 @@ def test_a_detection_run_exports_its_masks_without_re_encoding_them(
     )
 
     stored = PartZarrReader(
-        processed_recording.recording.dir / "detections" / "det_01" / "part_001.zarr"
+        processed_recording.recording.dir / "detections" / "det_01" / "part_001.zarr",
+        "detection_part",
     ).read()
     assert [a["segmentation"]["counts"] for a in document["annotations"]] == [
         str(v) for v in stored["mask_rle"]

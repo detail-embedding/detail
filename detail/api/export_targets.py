@@ -1254,7 +1254,7 @@ def _run_vectors(subject, dest, scope, progress, **options):
         return []
     blocks, index_rows = [], []
     for step, (recording_id, track_id, path) in enumerate(parts):
-        reader = PartZarrReader(path)
+        reader = PartZarrReader(path, "embedding_part")
         if not reader.n_rows:
             continue
         vectors = np.asarray(reader.column("embedding")[:])
@@ -1460,13 +1460,15 @@ def _coco_for_recording(
     # Play order with each part's play index, which is what the offsets are indexed by: after
     # a part move the sorted folder listing is not the order the parts play in.
     parts = recording_store.parts_in_play_order(recording_dir, run_dir)
-    rows_total = sum(PartZarrReader(part).n_rows for _index, part in parts)
+    rows_total = sum(
+        PartZarrReader(part, "detection_part").n_rows for _index, part in parts
+    )
     rows_done = 0
     images: dict[int, dict] = {}
     annotations: list[dict] = []
     categories: dict[str, int] = {}
     for part_index, part in parts:
-        columns = PartZarrReader(part).read()
+        columns = PartZarrReader(part, "detection_part").read()
         offset = offsets[part_index] if part_index < len(offsets) else offsets[-1]
         for row in range(len(columns["frame_idx"])):
             rows_done += 1
@@ -2223,7 +2225,7 @@ def _run_performance(subject, dest, scope=None, progress=None, **options) -> lis
     frames = sum(int(u["frames"] or 0) for u in per_unit)
 
     machine_yaml = Path(dest) / "machine.yaml"
-    state_yaml.write_state_yaml(machine_yaml, {"schema_version": 1, **facts})
+    state_yaml.write_state_yaml(machine_yaml, facts, "run_machine")
 
     timing_columns = [
         "unit",

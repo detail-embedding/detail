@@ -13,15 +13,14 @@ from __future__ import annotations
 import contextlib
 from pathlib import Path
 
-import yaml
 
 from detail.analysis.body_axis import validate_definition
 from detail.core import atomic
 from detail.storage import experiment as experiment_store
+from detail.storage import records
 from detail.storage.user_yaml import read_user_yaml
 from detail.storage.user_yaml import refuse_unknown_keys
 
-SCHEMA_VERSION = 1
 #: What a standalone definition file (``export_definition``) holds.
 _FILE_KEYS = ("schema_version", "name", "front", "back")
 
@@ -54,7 +53,7 @@ def list_definitions(experiment_dir: Path | str) -> list[dict]:
     path = _path(experiment_dir)
     if not path.is_file():
         return []
-    data = yaml.safe_load(atomic.read_text(path)) or {}
+    data = records.read_record(path, "heading_definitions", empty_ok=True)
     return [dict(d) for d in data.get("definitions", [])]
 
 
@@ -70,14 +69,15 @@ def get_definition(experiment_dir: Path | str, name: str) -> dict:
 
 def _write(experiment_dir: Path | str, definitions: list[dict]) -> None:
     path = _path(experiment_dir)
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        yaml.dump(
-            {"schema_version": SCHEMA_VERSION, "definitions": definitions},
-            handle,
-            sort_keys=False,
+    if path.is_file():
+        records.update_record(
+            path,
+            "heading_definitions",
+            lambda held: held.update(definitions=definitions),
+            empty_ok=True,
         )
-    atomic.replace(tmp, path)
+    else:
+        records.write_record(path, "heading_definitions", {"definitions": definitions})
 
 
 def save_definition(
@@ -130,10 +130,7 @@ def export_definition(
     definition = get_definition(experiment_dir, name)
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(
-        yaml.dump({"schema_version": SCHEMA_VERSION, **definition}, sort_keys=False),
-        encoding="utf-8",
-    )
+    records.write_record(out, "heading_definition_file", definition)
 
 
 def import_definition(
@@ -157,11 +154,7 @@ def import_definition(
     data = read_user_yaml(path) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{path} is not a heading definition file")
-    if data.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(
-            f"{path} has schema_version {data.get('schema_version')!r}; expected "
-            f"{SCHEMA_VERSION}"
-        )
+    records.check_body(data, "heading_definition_file", path)
     refuse_unknown_keys(data, _FILE_KEYS, path, "a heading definition file")
     final = name or data.get("name")
     if not final:

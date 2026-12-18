@@ -22,6 +22,7 @@ import pytest
 import yaml
 
 from detail.core import atomic
+from detail.core.errors import NewerFormatError
 from detail.storage import experiment, recording
 from tests.module_clock import patch_module_time
 
@@ -101,8 +102,9 @@ def test_read_recording_validates(tmp_path):
     (tmp_path / "recording.yaml").write_text(
         yaml.dump({"schema_version": 2, "id": "s"}), encoding="utf-8"
     )
-    with pytest.raises(ValueError, match="schema_version"):
+    with pytest.raises(NewerFormatError, match="made by a newer Detail") as newer:
         recording.read_recording(tmp_path)
+    assert (newer.value.found, newer.value.supported) == (2, 1)
     (tmp_path / "recording.yaml").write_text(
         yaml.dump({"schema_version": 1}), encoding="utf-8"
     )

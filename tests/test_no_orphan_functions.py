@@ -47,7 +47,16 @@ _SHAPES = (
     "build; the doorways and the file check call it next (#178, #182)"
 )
 
+_DOORWAY = (
+    "part of the record doorway (DESIGN_PLAN.md §2), tested in "
+    "tests/storage/test_record_doorway.py; its callers are the use-time checks (#179), "
+    "the experiment's number (#180) and the file check (#182)"
+)
+
 _ORPHANS_WITH_REASONS = {
+    "record_number": _DOORWAY,
+    "check_config": _DOORWAY,
+    "check_entry": _DOORWAY,
     "derive_shape": _SHAPES,
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,

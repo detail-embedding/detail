@@ -93,7 +93,7 @@ def detect_columns(
 
 def is_legacy_store(path: Path | str) -> bool:
     """A finished store written before the ``layout`` attr: skeleton recorded, no layout."""
-    attrs = PartZarrReader(path)._root.attrs
+    attrs = PartZarrReader(path, "keypoint_detect_part")._root.attrs
     return "skeleton_names" in attrs and attrs.get("layout") != INSTANCES_LAYOUT
 
 
@@ -125,6 +125,7 @@ class KeypointDetectPartWriter(PartZarrWriter):
         super().__init__(
             path,
             detect_columns(len(self.skeleton_names), self.n_candidates, self.extras),
+            "keypoint_detect_part",
             buffer_size,
         )
         attrs = self._root.attrs
@@ -170,6 +171,8 @@ class KeypointDetectPartWriter(PartZarrWriter):
 class KeypointDetectPartReader(PartZarrReader):
     """Reader for a detect part: the skeleton the rows follow, and every column including
     the method's ``extras/``. Refuses a store in the per-track layout."""
+
+    FORMAT = "keypoint_detect_part"
 
     def __init__(self, path: Path | str) -> None:
         super().__init__(path)
@@ -221,13 +224,17 @@ class KeypointAssignmentPartWriter(PartZarrWriter):
     unassigned)."""
 
     def __init__(self, path: Path | str, buffer_size: int = ROW_CHUNK) -> None:
-        super().__init__(path, ASSIGNMENT_COLUMNS, buffer_size)
+        super().__init__(
+            path, ASSIGNMENT_COLUMNS, "keypoint_track_assignment", buffer_size
+        )
 
     def add(self, subject_id: int, inside: float) -> None:
         self._add_row({"subject_id": int(subject_id), "inside": np.float32(inside)})
 
 
 class KeypointAssignmentPartReader(PartZarrReader):
+    FORMAT = "keypoint_track_assignment"
+
     def read_all(self) -> dict[str, np.ndarray]:
         return self.read()
 
@@ -258,7 +265,12 @@ class KeypointTrackPartWriter(PartZarrWriter):
         buffer_size: int = ROW_CHUNK,
     ) -> None:
         self.skeleton_names = tuple(str(n) for n in skeleton_names)
-        super().__init__(path, track_columns(len(self.skeleton_names)), buffer_size)
+        super().__init__(
+            path,
+            track_columns(len(self.skeleton_names)),
+            "keypoint_track_part",
+            buffer_size,
+        )
         attrs = self._root.attrs
         if "skeleton_names" not in attrs:
             attrs["skeleton_names"] = list(self.skeleton_names)
@@ -292,6 +304,8 @@ class KeypointTrackPartWriter(PartZarrWriter):
 
 
 class KeypointTrackPartReader(PartZarrReader):
+    FORMAT = "keypoint_track_part"
+
     @property
     def skeleton_names(self) -> tuple[str, ...]:
         return tuple(self._root.attrs["skeleton_names"])

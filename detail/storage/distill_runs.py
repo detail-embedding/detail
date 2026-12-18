@@ -10,20 +10,16 @@ model keep their own ``datasets/<id>/`` / ``models/<id>/`` records; this only in
 sequences the run.
 """
 
-import contextlib
-import json
-import os
 import shutil
-import tempfile
 from pathlib import Path
 
-import yaml
 
 from detail.core import atomic
 from detail.storage import dirscan
 from detail.storage import id_allocator
+from detail.core.errors import StoredFormatError
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 DISTILL_FILENAME = "distill.yaml"
 CANCEL_FILENAME = "cancel"
 PROGRESS_FILENAME = "progress.json"
@@ -51,15 +47,7 @@ def write_run(experiment_dir: Path | str, run_id: str, record: dict) -> None:
     write this record; a reader never sees a torn file."""
     rdir = run_dir(experiment_dir, run_id)
     rdir.mkdir(parents=True, exist_ok=True)
-    ordered = {"schema_version": SCHEMA_VERSION}
-    for key, value in record.items():
-        if key != "schema_version":
-            ordered[key] = value
-    path = rdir / DISTILL_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(ordered, f, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(rdir / DISTILL_FILENAME, "distill_run", record)
 
 
 def read_run(experiment_dir: Path | str, run_id: str) -> dict:
@@ -73,7 +61,7 @@ def read_run(experiment_dir: Path | str, run_id: str) -> dict:
         raise FileNotFoundError(
             f"no {DISTILL_FILENAME} for distill run {run_id!r} in {experiment_dir}"
         )
-    return yaml.safe_load(atomic.read_text(path))
+    return records.read_record(path, "distill_run")
 
 
 def delete_run(experiment_dir: Path | str, run_id: str) -> None:
@@ -140,15 +128,7 @@ def write_progress(experiment_dir: Path | str, run_id: str, data: dict) -> None:
     rdir = run_dir(experiment_dir, run_id)
     rdir.mkdir(parents=True, exist_ok=True)
     path = rdir / PROGRESS_FILENAME
-    fd, tmp = tempfile.mkstemp(dir=rdir, prefix=".progress.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f)
-        atomic.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    records.write_record(path, "run_progress", data)
 
 
 def read_progress(experiment_dir: Path | str, run_id: str) -> dict | None:
@@ -157,8 +137,8 @@ def read_progress(experiment_dir: Path | str, run_id: str) -> dict | None:
     if not path.is_file():
         return None
     try:
-        return json.loads(atomic.read_text(path))
-    except (FileNotFoundError, json.JSONDecodeError):
+        return records.read_record(path, "run_progress")
+    except (FileNotFoundError, StoredFormatError):
         return None
 
 
