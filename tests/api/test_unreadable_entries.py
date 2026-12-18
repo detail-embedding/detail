@@ -152,7 +152,7 @@ def test_a_run_entry_with_an_unknown_member_costs_that_run_only(experiment_dir):
     assert entry.reason == (
         "This run was made by a newer Detail. Update Detail to open it."
     )
-    assert "detection_runs.from_the_future" in entry.detail
+    assert "detection_runs[].from_the_future" in entry.detail
     recording = experiment.get_recording("recording_000")
     assert [r["id"] for r in recording.detection_runs] == ["det_01", "det_03"]
     assert recording.tracking_runs and recording.embedding_runs

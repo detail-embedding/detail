@@ -315,8 +315,10 @@ _RECORDING_ENTRIES_RETIRED: dict[str, tuple[str, ...]] = {
 
 
 def _recording_entries() -> dict[str, frozenset[str]]:
+    """``entry_scope``: each list's entry by its part path (``detection_runs[]``)."""
     return {
-        name: frozenset(members) | frozenset(_RECORDING_ENTRIES_RETIRED.get(name, ()))
+        f"{name}[]": frozenset(members)
+        | frozenset(_RECORDING_ENTRIES_RETIRED.get(name, ()))
         for name, members in _RECORDING_ENTRIES.items()
     }
 

@@ -177,23 +177,11 @@ def differences(root: Path) -> dict[str, list[str]]:
     return out
 
 
-#: ``recording.yaml``'s run lists and streams are checked one entry at a time (#181 names
-#: them in ``entry_scope``), so no file-scope closed part covers them.
-PER_ENTRY_LISTS = (
-    "detection_runs",
-    "tracking_runs",
-    "embedding_runs",
-    "keypoint_detect_runs",
-    "keypoint_track_runs",
-    "streams",
-)
-
-
 def _checked_elsewhere(part: str, row: formats.Format) -> bool:
-    """Whether ``part`` is a module's settings (``config_parts``) or a per-entry list."""
-    owners = list(row.config_parts)
-    if row.name == "recording_record":
-        owners += PER_ENTRY_LISTS
+    """Whether ``part`` is a module's settings (``config_parts``) or an entry of a list
+    checked one entry at a time (``entry_scope``), which no file-scope closed part covers.
+    """
+    owners = [*row.config_parts, *row.entry_scope]
     return any(part == p or part.startswith((p + ".", p + "[")) for p in owners)
 
 

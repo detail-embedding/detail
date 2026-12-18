@@ -219,7 +219,7 @@ def test_a_recordings_run_history_lists_a_run_it_cannot_read(qapp, experiment_di
     assert "det_02" not in rows[:-1] and "det_01" in rows
     last = model.rowCount() - 1
     assert model.item(last, 1).toolTip().splitlines()[0] == NEWER_RUN
-    assert "detection_runs.from_the_future" in model.item(last, 1).toolTip()
+    assert "detection_runs[].from_the_future" in model.item(last, 1).toolTip()
     _shot(page._runs_table, "run_history_row")
     page._open_run_row(model.index(last, 1))
     opened = window._content.currentWidget()

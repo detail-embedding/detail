@@ -4,7 +4,9 @@ The class this guards: **a line of the table that cannot be acted on**. Every do
 check and docs page reads ``core/formats.py``; a line that names a writer that does not
 exist, a path two lines both claim, or a number with no shape recorded for it is wrong
 silently, because nothing fails where the line is written. Each test below has a planted
-line as its negative case, so the check is known to be able to fail.
+line as its negative case, so the check is known to be able to fail. An ``entry_scope``
+key is a part path, ``runs[]``: ``records.check_entry`` looks an entry's members up by
+it, so a key spelled ``runs`` checks no entry at all and refuses nothing.
 
 **A setting on a line that its saved shape does not show** is the same class. ``open``,
 ``dims`` and ``column_types`` keep out of a shape what differs from one experiment or
@@ -54,6 +56,9 @@ def problems(table: dict[str, formats.Format]) -> list[str]:
             other = table.get(row.numbered_by)
             if other is None or other.kind not in formats.RECORD_KINDS:
                 out.append(f"{name}: numbered_by {row.numbered_by!r} is not a record")
+        for part in row.entry_scope:
+            if not part.endswith("[]"):
+                out.append(f"{name}: entry_scope {part!r} is not each entry of a list")
         out += shape_problems(row)
     return out
 
@@ -112,6 +117,7 @@ def test_every_line_is_well_formed():
         ({"current": 0}, "current is 0"),
         ({"current": 2}, "but current is 2"),
         ({"numbered_by": "detection_part"}, "is not a record"),
+        ({"entry_scope": {"runs": frozenset()}}, "is not each entry of a list"),
         ({"places": (("laptop", "x.yaml"),)}, "unknown root"),
         ({"shapes": ()}, "no shape recorded"),
         (
