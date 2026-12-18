@@ -491,7 +491,7 @@ def _prune_own_computer(experiment_dir: Path, cid: str) -> list[Path]:
     for path in _holder_files(experiment_dir, cid):
         if _holder_gone(path):
             with contextlib.suppress(OSError):
-                path.unlink()
+                atomic.unlink(path)
         else:
             live.append(path)
     return live
@@ -523,7 +523,7 @@ def _probe_now(experiment_dir: Path, cid: str) -> float:
         return probe.stat().st_mtime
     finally:
         with contextlib.suppress(OSError):
-            probe.unlink()
+            atomic.unlink(probe)
 
 
 def _state(record: dict, cid: str, age_s: float, margin_s: float) -> str:
@@ -722,23 +722,23 @@ def _take_over(experiment_dir: Path, judged: dict, cid: str) -> str | None:
                 with contextlib.suppress(OSError):
                     os.rename(old, path)
         with contextlib.suppress(OSError):
-            old.unlink()
+            atomic.unlink(old)
         return None
     try:
         token = _create_lock(experiment_dir, cid, computer_name())
     except FileExistsError:
         with contextlib.suppress(OSError):
-            old.unlink()
+            atomic.unlink(old)
         return None
     # Only once the lock is this computer's: a loser of the race above must not delete the
     # winner's holder file.
     for holder in _holder_files(experiment_dir):
         if not holder.name.startswith(f"holder_{cid}_"):
             with contextlib.suppress(OSError):
-                holder.unlink()
+                atomic.unlink(holder)
     _write_holder(experiment_dir, cid, _kind)
     with contextlib.suppress(OSError):
-        old.unlink()
+        atomic.unlink(old)
     return token
 
 
@@ -818,7 +818,7 @@ def hold(
                     first_seen = moved_seen.setdefault(moved_lock.name, now)
                     if now - first_seen >= UNREADABLE_WAIT_S:
                         with contextlib.suppress(OSError):
-                            moved_lock.unlink()
+                            atomic.unlink(moved_lock)
                 time.sleep(_RETRY_S)
                 continue
             try:
@@ -874,8 +874,9 @@ def _clean_stop(experiment_dir: Path, hold_: _Hold, cid: str) -> None:
         or record.get("token") != hold_.token
     ):
         return  # not ours any more: write nothing
-    with contextlib.suppress(FileNotFoundError):
-        _holder_path(experiment_dir, cid, os.getpid()).unlink()
+    # Another process may be reading this file this instant (`read_holder`'s kinds, a
+    # sibling's prune); Windows refuses the delete while it does, so it is retried.
+    atomic.unlink(_holder_path(experiment_dir, cid, os.getpid()))
     if not _prune_own_computer(experiment_dir, cid):
         _set_released(experiment_dir, hold_.token, True)
 
@@ -929,8 +930,10 @@ def require_experiment_lock(experiment_dir: Path | str) -> None:
     """The call every launch makes first, before anything is written (§15).
 
     Returns at once when this process holds the experiment. Otherwise takes it as ``hold``
-    does (free, or this computer's), never taking over. Reads ``lock.yaml`` on every call, so
-    a take-over is seen before the keeper's next refresh.
+    does when it is free or this computer's (a lock another computer released more than
+    ``LOCK_RELEASE_GRACE_S`` ago is free, and is taken over). It never passes ``take_over``,
+    so it refuses an experiment in use, closing or left open. Reads ``lock.yaml`` on every
+    call, so a take-over is seen before the keeper's next refresh.
 
     Raises:
         ExperimentInUseError: With the text of the state found, or the "taken over" text
