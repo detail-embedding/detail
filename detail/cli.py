@@ -4759,11 +4759,15 @@ def model() -> None:
 def model_check(
     model_id: str, variant: str | None, experiment_dir: Path | None
 ) -> None:
-    """Print readiness reason + action URL for a model."""
+    """Print readiness reason + action URL for a model.
+
+    For SAM 3 it also imports the backend in a fresh Python, so an installed package that
+    fails to import reports reason=backend_import_failed rather than ready.
+    """
     from detail.api import models as api_models
 
     try:
-        r = api_models.model_readiness(model_id, variant)
+        r = api_models.model_check(model_id, variant)
     except ValueError as e:
         raise click.ClickException(str(e))
     label = f"{model_id}/{variant}" if variant else model_id

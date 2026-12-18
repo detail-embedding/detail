@@ -364,7 +364,9 @@ class ModelReadiness:
     """
 
     ready: bool
-    reason: str  # "ok" | "not_installed" | "no_token" | "no_access" | "offline" | "bad_token"
+    # "ok" | "not_installed" | "no_token" | "no_access" | "offline" | "bad_token"
+    # | "missing_dependency" | "missing_weights" | "backend_import_failed" (DESIGN_PLAN §5)
+    reason: str
     message: str  # human, actionable
     action_url: str | None  # token settings, or the exact gate page
     repo_id: str | None

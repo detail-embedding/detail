@@ -48,6 +48,7 @@ class SAM3(HFHubModel, DetectionModel):
     hf_files = ["config.json", "sam3.pt"]
     supported_cue_types = [TextCue]
     supported_backends = ["cuda"]  # SAM3 needs an NVIDIA GPU; no CPU/MPS path
+    backend_check = "sam3_backend"  # imports sam3 for real (checks/environment.py)
 
     def __init__(self, variant: str | None = None) -> None:
         super().__init__(

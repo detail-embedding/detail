@@ -159,6 +159,7 @@ FILE_TIER = {
     "tests/gui/test_ui_thread_blocking.py": "unit",
     "tests/gui/test_advanced_rebuild.py": "unit",
     "tests/gui/test_cuda_doctor.py": "unit",
+    "tests/gui/test_cuda_doctor_torch_bound.py": "unit",
     "tests/gui/test_readiness_guide.py": "unit",
     "tests/gui/test_import_cycles.py": "unit",
     "tests/gui/test_table_width.py": "unit",
@@ -435,6 +436,10 @@ GUARD_FILES = frozenset(
         "tests/analysis/test_measures_docs.py",
         "tests/transforms/test_constructor_docs.py",
         "tests/checks/test_commands.py",
+        # An installed backend that fails to import must not read as ready (#211).
+        "tests/checks/test_backend_import.py",
+        # A PyTorch reinstall the app offers keeps the torch bounds pyproject declares.
+        "tests/gui/test_cuda_doctor_torch_bound.py",
         # --- progress / ETA truth -------------------------------------------------- #
         "tests/pipeline/test_progress_truth.py",
         # --- this table's own guard ------------------------------------------------- #

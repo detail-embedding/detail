@@ -10,6 +10,7 @@ doctor`` reads too, in one of three states. A driver that would not answer is ne
 from dataclasses import dataclass
 
 from detail.core import hostinfo
+from detail.core.installed import torch_reinstall_command
 from detail.core.utils import cuda_available, cuda_device_names, mps_available
 
 # PyTorch's CUDA wheel tags, newest first. The suggestion is the newest tag at or below the
@@ -113,18 +114,14 @@ def _wheel_reason(driver_cuda: str | None, wheel: str | None) -> str | None:
 
 
 def _reinstall_command(wheel: str) -> str:
-    return (
-        "uv pip install --reinstall-package torch --reinstall-package torchvision "
-        f"torch torchvision --index-url https://download.pytorch.org/whl/{wheel}"
+    return torch_reinstall_command(
+        f"--index-url https://download.pytorch.org/whl/{wheel}"
     )
 
 
 def _auto_reinstall_command() -> str:
     """The CUDA build for a driver Detail could not read: uv reads the driver itself."""
-    return (
-        "uv pip install --reinstall-package torch --reinstall-package torchvision "
-        "torch torchvision --torch-backend=auto"
-    )
+    return torch_reinstall_command("--torch-backend=auto")
 
 
 #: Why the auto command, when the driver's CUDA could not be read to pick a build.
