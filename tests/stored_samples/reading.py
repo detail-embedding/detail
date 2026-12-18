@@ -12,7 +12,6 @@ Nothing here imports ``detail.gui``.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -38,36 +37,19 @@ def machine_at(root: Path) -> Iterator[None]:
     """Point Detail's machine folders at a placed set's ``machine/`` for the block.
 
     The model cache and the preview cache are read from the environment at each call. The
-    config folder is read once, at import, into module attributes of ``locations`` and
-    ``credentials``, so those are set too, the way the test isolation fixture
-    (``tests/conftest.py::_point_machine_storage_at``) sets them.
+    config folder is read once, at import, into module attributes, so it is pointed by the
+    test isolation's own helper (``tests/conftest.py::_point_machine_storage_at``), which
+    sets each of them: a second copy of that list here would miss the next one added.
     """
-    from detail.storage import credentials
-    from detail.storage import locations
+    import pytest
 
-    config_dir = root / MACHINE_FOLDERS["DETAIL_CONFIG_DIR"]
-    attributes = (
-        (locations, "CONFIG_DIR", config_dir),
-        (locations, "STORAGE_PATH", config_dir / "storage.yaml"),
-        (credentials, "CONFIG_DIR", config_dir),
-        (credentials, "CREDENTIALS_PATH", config_dir / "credentials.yaml"),
-    )
-    environment = {name: os.environ.get(name) for name in MACHINE_FOLDERS}
-    held = [(module, name, getattr(module, name)) for module, name, _ in attributes]
-    for name, relative in MACHINE_FOLDERS.items():
-        os.environ[name] = str(root / relative)
-    for module, name, value in attributes:
-        setattr(module, name, value)
-    try:
+    from tests.conftest import _point_machine_storage_at
+
+    with pytest.MonkeyPatch.context() as patch:
+        _point_machine_storage_at(patch, root / MACHINE_FOLDERS["DETAIL_CONFIG_DIR"])
+        for name in ("DETAIL_MODEL_DIR", "DETAIL_PREVIEW_DIR"):
+            patch.setenv(name, str(root / MACHINE_FOLDERS[name]))
         yield
-    finally:
-        for module, name, value in held:
-            setattr(module, name, value)
-        for name, value in environment.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
 
 
 def open_experiment(root: Path):
@@ -351,31 +333,36 @@ def export_subjects(experiment) -> list:
     return subjects
 
 
-def export_everything(experiment, parent: Path) -> dict[str, list[str]]:
+def export_everything(experiment, parent: Path) -> dict:
     """Export every subject with every target that applies, in process, into ``parent``.
 
     ``api/exporters.py::write_export`` is the body of the export runner, so no executor run
-    starts. A target that refuses a subject (it needs an option, or the subject is an older
-    shape it names as too old) is a refusal and not an export; the refusals are returned as
-    ``{"<kind> <id>": [target ids]}`` beside the exports under ``"exported"``.
+    starts. A target that ``requires`` a scope (a time range, a cluster) is not asked: this
+    gives none, and its refusal says nothing about the set. Any other refusal is returned
+    under ``"refused"`` as ``{"<kind> <id> <target>": message}``, beside the exports under
+    ``"exported"``: an older shape a target used to export and now refuses is a reader
+    that today's files survive and an older file does not.
     """
     from detail.api import exporters
     from detail.core.errors import UserInputError
 
-    done: dict[str, list[str]] = {"exported": []}
+    done: dict = {"exported": [], "refused": {}}
     for subject in export_subjects(experiment):
+        name = f"{subject.kind} {subject.id}"
         try:
             targets = exporters.available_targets(subject)
-        except UserInputError:
-            done.setdefault(f"{subject.kind} {subject.id}", []).append("*")
+        except UserInputError as error:
+            done["refused"][f"{name} *"] = str(error)
             continue
         for target in targets:
+            if target.requires:
+                continue
             try:
                 exporters.write_export(subject, target, parent)
-            except UserInputError:
-                done.setdefault(f"{subject.kind} {subject.id}", []).append(target.id)
+            except UserInputError as error:
+                done["refused"][f"{name} {target.id}"] = str(error)
             else:
-                done["exported"].append(f"{subject.kind} {subject.id} {target.id}")
+                done["exported"].append(f"{name} {target.id}")
     return done
 
 

@@ -58,3 +58,10 @@ Use the shared fixtures in `tests/conftest.py`, documented with their code in `D
 Tenet 16 — `experiment_dir`, `recording_dir`, `sample_detection_zarr`, `sample_assignment_zarr`.
 Never define equivalent setup inline, and never mock a storage primitive: integration tests use real
 temporary directories via `tmp_path`.
+
+A test that needs a stored file builds it through that file's writer or copies it from a stored
+sample set (`tests/stored_samples/`, `DESIGN_PLAN.md` §28), never by hand: a hand-written copy
+drifts from what the writer writes, and the test then passes on a file no user can have. The
+exception is a file whose wrong shape is the point of the test (damaged, or from a newer Detail).
+`sample_detection_zarr` and `sample_assignment_zarr` predate this rule and are still written by
+hand; they move to their writers when next touched.
