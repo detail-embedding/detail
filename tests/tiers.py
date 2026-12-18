@@ -163,6 +163,7 @@ FILE_TIER = {
     "tests/gui/test_ui_thread_blocking.py": "unit",
     "tests/gui/test_advanced_rebuild.py": "unit",
     "tests/gui/test_cuda_doctor.py": "unit",
+    "tests/gui/test_cuda_doctor_torch_bound.py": "unit",
     "tests/gui/test_readiness_guide.py": "unit",
     "tests/gui/test_import_cycles.py": "unit",
     "tests/gui/test_table_width.py": "unit",
@@ -274,6 +275,9 @@ GUARD_FILES = frozenset(
         # job: the cost model is invisible to every behavioural test.
         "tests/storage/test_dirscan.py",
         "tests/models/test_no_implicit_network.py",
+        # A model built by naming its class, which a replacement registered under its id
+        # (the stored samples' stand-ins) never reaches.
+        "tests/models/test_models_reached_by_registry.py",
         # A detector distilled with a negative prompt never reports that class, on every
         # path that builds one; a site that forgot the ids would put the cable back silently.
         "tests/models/test_negative_classes.py",
@@ -445,6 +449,10 @@ GUARD_FILES = frozenset(
         "tests/analysis/test_measures_docs.py",
         "tests/transforms/test_constructor_docs.py",
         "tests/checks/test_commands.py",
+        # An installed backend that fails to import must not read as ready (#211).
+        "tests/checks/test_backend_import.py",
+        # A PyTorch reinstall the app offers keeps the torch bounds pyproject declares.
+        "tests/gui/test_cuda_doctor_torch_bound.py",
         # --- progress / ETA truth -------------------------------------------------- #
         "tests/pipeline/test_progress_truth.py",
         # --- this table's own guard ------------------------------------------------- #

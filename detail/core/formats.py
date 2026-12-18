@@ -967,6 +967,17 @@ _ROWS: tuple[Format, ...] = (
         shapes=_FIRST,
     ),
     Format(
+        "model_preview",
+        "a trained model's preview picture",
+        "picture",
+        "media",
+        _x("models/{model}/preview.png")
+        + _at("model_cache", "imported/{model}/preview.png"),
+        writer="detail.pipeline.training:_capture_preview",
+        readers=("detail.models.distilled:_copy_preview",),
+        spec="12",
+    ),
+    Format(
         "trainer_output",
         "a trainer's own output and weights",
         "model",

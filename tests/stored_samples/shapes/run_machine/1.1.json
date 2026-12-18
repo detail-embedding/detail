@@ -11,12 +11,7 @@
         "detail": "str",
         "driver": "str",
         "gpu": "str",
-        "gpu_memory_gb": {
-          "any_of": [
-            "float",
-            "str"
-          ]
-        },
+        "gpu_memory_gb": "str",
         "machine": "str",
         "os": "str",
         "ram_gb": "float",

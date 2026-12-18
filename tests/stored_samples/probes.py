@@ -888,6 +888,14 @@ PROBES: tuple[Probe, ...] = (
         _read_model,
     ),
     Probe(
+        "model_preview",
+        (
+            EXPERIMENT + "/models/{model}/preview.png",
+            "machine/models/imported/{model}/preview.png",
+        ),
+        _read_by_format,
+    ),
+    Probe(
         "trainer_output",
         (
             EXPERIMENT + "/models/{model}/run",

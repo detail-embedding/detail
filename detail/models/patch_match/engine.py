@@ -223,7 +223,10 @@ class PatchMatch(KeypointModel):
         if self.examples is None:
             raise ValueError(f"{self.model_id} needs an example set to load")
         if not is_importable("torch"):
-            raise RuntimeError(f"{self.model_id} needs PyTorch: pip install torch")
+            raise RuntimeError(
+                f"{self.model_id} needs PyTorch: install it with "
+                "`uv pip install -e '.[torch]'`."
+            )
         self.examples.check_runnable()
         backbone = self._make_backbone()
         backbone.load(device)  # local files only, never the network (§5)

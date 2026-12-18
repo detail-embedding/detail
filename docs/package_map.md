@@ -59,7 +59,9 @@ detail/
 │   ├── hostinfo.py       # this machine: the performance report's machine block, machine.yaml,
 │   │                     # `detail doctor`'s System section; the one NVIDIA driver reader (NVML)
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
-│   │                     # miss so an editable install made with the app open is seen
+│   │                     # miss so an editable install made with the app open is seen;
+│   │                     # torch_reinstall_command: the one PyTorch reinstall, with the
+│   │                     # torch bounds the checkout's pyproject.toml declares
 │   ├── child_python.py   # module_command / module_env: the one way a child Python that imports
 │   │                     # detail is started, so it imports this install's package wherever
 │   │                     # Detail was started from

@@ -618,6 +618,7 @@ that test finds a file this table does not place, the line is added here in the 
 | `dataset_record` | `datasets/{dataset}/dataset.yaml` | yaml | 1 |
 | `yolo_dataset` | `datasets/{dataset}/data.yaml`, `images/**`, `labels/**`, `teacher.npz` | external | — |
 | `model_record` | `models/{model}/model.yaml`; `model_cache`: `imported/{model}/model.yaml` | yaml | 1 |
+| `model_preview` | `models/{model}/preview.png`, and `imported/{model}/preview.png` in the model cache | media | none: a picture |
 | `trainer_output` | `models/{model}/run`; `model_cache`: `imported/{model}/weights` | external | — |
 | `distill_run` | `distill/{run}/distill.yaml` | yaml | 1 |
 | `export_run` | `exports/{run}/export_run.yaml` | yaml | 1 |
@@ -2026,6 +2027,9 @@ class Model(VariantedModel, ABC):
     supported_backends: list[str]   # e.g. ["cuda", "cpu"] — resolves the device (Section 12)
     license: ModelLicense | None = None      # shown before install when the weights' terms restrict use
     shares_weights_with: str | None = None   # another model_id whose download this one reuses (§26 dinov3_match)
+    backend_check: str | None = None   # a CHECKS id that imports the backend for real; `model check`
+                                       # and the Model manager's Check access run it in a fresh
+                                       # interpreter after readiness() (#211)
     VARIANTS: dict[str, str] = {}   # variant name -> weight id; empty = single model
     DEFAULT_VARIANT: str | None = None
 
@@ -2205,7 +2209,9 @@ class ModelReadiness:
     reason: str                 # "ok" | "not_installed" | "no_token" | "no_access" | "offline" | "bad_token"
                                 # | "missing_dependency" (a backend package is not installed: SAM3, DINOv3,
                                 #   trained YOLO, YOLO-pose) | "missing_weights" (a trained or YOLO-pose
-                                #   model's weights file is gone)
+                                #   model's weights file is gone) | "backend_import_failed" (the backend
+                                #   is installed but fails to import; only `model check` and the Model
+                                #   manager's Check access report it, from the model's `backend_check`)
     message: str                # human, actionable
     action_url: str | None      # token settings, or the exact gate page
     repo_id: str | None
@@ -12276,9 +12282,10 @@ a CPU-only machine with no network.
 
 **An isolated machine.** Everything the build writes is under `--out`. Before it imports `detail`,
 the script points `DETAIL_CONFIG_DIR`, `DETAIL_MODEL_DIR` and `DETAIL_PREVIEW_DIR` at folders under
-`--out` and writes a `storage.yaml` whose default root is under `--out`. These are read when
-`detail` is imported, so the order matters. The builder's own config folder, model cache, preview
-cache and workspace are never read or written.
+`--out` and writes a `storage.yaml` whose default root is under `--out`. `DETAIL_CONFIG_DIR` is
+read once, when `detail` is imported, so the order matters; the other two are read each time a
+cache folder is asked for. The builder's own config folder, model cache, preview cache and
+workspace are never read or written.
 
 **What it builds.** One experiment named `samples`, with its machine files, one tool run and its
 exports. The build follows `SAMPLE_PLAN`, a list of steps declared at the top of the script. Each
@@ -12355,10 +12362,17 @@ computer. Before it zips a set, the script:
 2. replaces the build folder (`--out`, resolved, in its native and its POSIX spelling, and the
    native one as JSON writes it, with each backslash doubled) with the fixed text `<samples>` in
    every text file. Some files hold such a path on purpose
-   (`storage.yaml`'s roots, a tool run's `source_video`);
+   (`storage.yaml`'s roots, a tool run's `source_video`, an exported archive's `video_roots`);
 3. scans every text file, and refuses to write the set if one still holds the resolved build
    folder, the user's home folder, `sys.executable` or the computer's host name, naming each file
    and line.
+
+A text member of an archive the set holds (an exported experiment, `.tar` or `.tar.gz`) is a text
+file for all of this, and for placing a set and the set's own scan
+(`tests/stored_samples/place.py::texts`, `rewrite_texts`): read as bytes an archive is binary, and
+the first set carried its builder's folder in three archives' `export.yaml`. An archive is written
+again only when one of its members changed; its payload hash covers its `experiment/` members,
+never `export.yaml`.
 
 ### The stand-ins
 
@@ -12382,6 +12396,12 @@ student. They live in `scripts/stored_samples_standins.py`, and no code in `deta
   stand-ins last, and a second registration under an id replaces the first. With the variable
   unset, `PIPELINE_RUNNERS` is exactly the base modules and nothing in Detail changes. This is the
   only change the samples make inside `detail/`.
+- **A stand-in reaches only a registry lookup.** A call that built a model by naming its class
+  would run the real model on a stand-in's weights, and where a best-effort handler swallowed the
+  failure the set would lack a file a real run writes (the training preview did). Code in
+  `detail/` therefore looks a model or trainer up in its registry, and imports the keypoint
+  student, which has none, inside the function that builds it; the stand-ins replace the student
+  on its module (`tests/models/test_models_reached_by_registry.py`).
 
 ### Placing a set
 
@@ -12436,12 +12456,18 @@ deletes are not part of this test; each feature's own tests cover them. A rewrit
 in Detail's code is a bug.
 
 **The plan covers every registry** (`tests/storage/test_stored_samples.py::test_the_plan_covers_every_registry`).
-The ids `SAMPLE_PLAN` names include every registered processing and analysis module, tracker,
-stream importer, keypoint track method, query method, temporal clustering method, tool, trainer,
-input image, export target and kind of note entry, and every id it names exists. A new registry
-member therefore fails this test until the plan runs it. The same file checks that every set's zip
-matches the `sha256` in its manifest and is within the size limits, and that no text file in a set
-holds an absolute path outside the placeholder or a credential other than the fake one. The one
+The ids `SAMPLE_PLAN` names include every registered processing and analysis module, job type
+with a runner that is not a module (a dataset, a distill stage, a training run, an export), input
+image, export target and kind of note entry, and every member of every registry in
+`core/registries.py`: model (`MODELS`, `EMBEDDING_MODELS`, `KEYPOINT_MODELS`), trained-model
+loader (`TRAINED_LOADERS`), tracker, stream importer, keypoint track method, query method, pose and
+temporal clustering method, tool and trainer. Every id it names exists. A new registry member
+therefore fails this test until the plan runs it, and so does a new registry in
+`core/registries.py`, unless the test's `NOT_COMPARED` says why its members write no file of their
+own (`TRANSFORMS`, `CHECKS`, `STREAM_CONSUMERS`); a registry a step names that the test does not
+compare fails too. The same file checks that every
+set's zip matches the `sha256` in its manifest and is within the size limits, and that no text file
+in a set holds an absolute path outside the placeholder or a credential other than the fake one. The one
 exception is the copy Detail keeps of a file a person handed in (`streams/<name>/raw/`): its bytes
 are that person's, and the committed MedPC sample's first line is the path MedPC saved it to.
 

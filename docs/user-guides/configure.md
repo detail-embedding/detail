@@ -251,6 +251,10 @@ harmless: some terminals read the `#` lines as commands, and the real commands s
     - **A command fails on Windows with "Access is denied", or "The process cannot access
       the file because it is being used by another process":** close Detail, run the
       commands again, then launch Detail and click **Check readiness**.
+    - **It says the package is installed but fails to import, and mentions `torch.jit`:**
+      your PyTorch is a version SAM 3 can't run on (2.16 or later). The message ends with a
+      command that reinstalls a PyTorch SAM 3 can run. Close Detail, run that command in the
+      Detail folder, then launch Detail and click **Check readiness**.
     - **The commands finished without errors:** close Detail and launch it again.
 
 ??? info "About this step: what the commands do"
