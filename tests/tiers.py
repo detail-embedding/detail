@@ -205,6 +205,9 @@ GUARD_FILES = frozenset(
         # The stored samples' build plan names every registered module, tracker, importer,
         # method, tool, trainer, input image, export target and kind of note.
         "tests/storage/test_stored_samples.py",
+        # Every line of the table of formats is well formed: its writer and readers
+        # exist, no path is claimed twice, every number has its shape.
+        "tests/storage/test_formats.py",
         # --- source scans over detail/ ------------------------------------------- #
         "tests/storage/test_path_serialization.py",
         # No design-plan section note ("§16") in text a user reads.

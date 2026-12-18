@@ -42,7 +42,15 @@ _EXTRA_CALLER_ROOTS = ()
 
 # Each entry is a claim about why this function is uncalled. Three honest categories; none of
 # them is "we don't know", which is what the guard exists to stop accumulating.
+_SHAPES = (
+    "called by tests/stored_samples/shapes.py for the samples check and the sample "
+    "build; the doorways and the file check call it next (#178, #182)"
+)
+
 _ORPHANS_WITH_REASONS = {
+    "derive_shape": _SHAPES,
+    "merge_shapes": _SHAPES,
+    "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",
     "smooth_min_run": "called by evaluation drivers kept outside this repository",
     "compute_metrics": "called by evaluation drivers kept outside this repository",

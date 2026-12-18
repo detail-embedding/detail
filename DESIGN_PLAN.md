@@ -619,6 +619,7 @@ that test finds a file this table does not place, the line is added here in the 
 | `dataset_record` | `datasets/{dataset}/dataset.yaml` | yaml | 1 |
 | `yolo_dataset` | `datasets/{dataset}/data.yaml`, `images/**`, `labels/**`, `teacher.npz` | external | — |
 | `model_record` | `models/{model}/model.yaml`; `model_cache`: `imported/{model}/model.yaml` | yaml | 1 |
+| `model_preview` | `models/{model}/preview.png`; `model_cache`: `imported/{model}/preview.png` | media | — |
 | `trainer_output` | `models/{model}/run`; `model_cache`: `imported/{model}/weights` | external | — |
 | `distill_run` | `distill/{run}/distill.yaml` | yaml | 1 |
 | `export_run` | `exports/{run}/export_run.yaml` | yaml | 1 |
@@ -666,35 +667,54 @@ def shape_matches(derived: dict, saved: dict) -> list[str]: ...
 
 | Kind | Its shape |
 |---|---|
-| zarr group | `attrs`: each attribute's name and value type. `arrays`: each array's name, dtype, shape and chunk shape. `groups`: each subgroup's shape. Axis 0 of every array is the row count and is written `"N"`; an axis named in the line's `dims` is written by its name (`embedding`'s axis 1 is `"D"`; a keypoint array's are `"K"` and `"C"`), in the shape and in the chunks; every other axis is its integer |
+| zarr group | `attrs`: each attribute's name and value type. `arrays`: each array's name, dtype, shape and chunk shape. `groups`: each subgroup's shape. Axis 0 of every array is the row count and is written `"N"`; an axis named in the line's `dims` is written by its name (`embedding`'s axis 1 is `"D"`; a keypoint array's are `"K"` and `"C"`), in the shape and in the chunks; every other axis is its integer. A chunk as long as its array on axis 0 (the node cache writes each array as one chunk) is written `"N"` too |
 | record (yaml, json) | each member's name and value type, nested; member order is not part of it |
 | CSV | the header's column names, in order, each with its value type |
 | JSONL | the shape of one line as a record, merged over the file's lines |
-| npz | each array's name, dtype and shape, with `dims` applied |
+| npz | each array's name, dtype and shape, with `dims` applied, read from the array headers (no array is loaded) |
 | media, text, marker, folder, external | none; a folder kind's shape is its record's |
 
 **Value types** are `null`, `bool`, `int`, `float`, `str`, `list[T]`, `map[str, T]` and a nested
 mapping of members. A member seen with two types has both, sorted and joined (`int|null`). A list's
 `T` is merged over its elements. A CSV cell is `int`, `float`, `str` or `empty`, inferred from
-every row of the file; `column_types` fixes a column or member where a sample could mislead (an id
-column whose sample values all look like integers).
+every row of the file; `column_types` states the type of a column, or of a record member by its
+dotted path (a JSONL line is a record; a zarr attribute is `attrs.<name>`), where a sample could
+mislead: an id column whose sample values all look like integers, or a value that depends on the
+computer (`model.yaml`'s `trained_with.version` is the trainer backend's version, or null where
+it is not installed, so its line states `null|str`; a run's `resources.yaml` holds GPU peaks only
+where the run used a GPU; a provenance block's `code_sha` is null where Detail does not run from
+a git checkout).
 
 **Open parts and named dimensions.** `derive_shape` replaces the members of an open part by
-`map[str, T]`, so what a user or a method put there is not part of the shape.
+`map[str, T]`, so what a user or a method put there is not part of the shape. An axis whose
+length is the experiment's or the model's (an embedding's width, a count of bouts) is named in
+the line's `dims`; an axis left as its integer has that length in every file of the format.
+Every key of a line's `open`, `dims` and `column_types` shows in its saved shape, as an open
+part, a named axis or the stated type (`tests/storage/test_formats.py`): a key that names
+nothing would leave its value saved as if it were fixed.
 
 **Optional members.** `merge_shapes` combines the shapes of several files of one format: a member,
-column, array or attribute present in some and not in others is marked optional. A format whose
-places name files of different shapes (`location_tables`) has one shape per file name.
+column, array or attribute present in some and not in others is marked optional, and a value seen
+with two types holds both. An axis whose length differs between files is `"*"`.
 
-`shape_matches` returns every difference, worded for a person: `array 'embedding': chunks
-[1000, 768] where the saved shape has [1000, 'D']`. An empty list is a match; an optional member
-may be absent from the derived shape.
+`shape_matches` returns every difference between one file's derived shape and a saved shape,
+worded for a person: `array 'embedding': chunks [500, 'D'] where the saved shape has
+[1000, 'D']`, `member 'smoothing' is not in the saved shape`. An empty list is a match. Because
+a saved shape is the merged shape of a whole set, a file matches when it holds nothing the saved
+shape lacks and lacks nothing the saved shape requires: an optional member may be absent, and a
+value may have any one of its saved types.
 
 **Saved shapes.** Each `ShapeChange` has a saved shape at
 `tests/stored_samples/shapes/<format>/<number>.<revision>.json`: the merged shape of every file of
-that shape in its sample set. Shape files are generated
-(`python scripts/build_stored_samples.py --out <dir> --set <label> --save-shapes`) and never
-written by hand.
+that format in its sample set, older-shape variants included (their extra members are optional
+ones). The file holds `{"format", "number", "revision", "shapes": {key: shape}}`. A format has one
+shape per key: the file's name (`tracks.csv`, `roi_relations.csv`), or, where the name is an id,
+the last segment of the pattern that placed it (`{part}.zarr`). Shape files are generated
+(`python scripts/build_stored_samples.py --out <dir> --save-shapes`, with `--set <label>` when the
+change also adds a set), never written by hand, and never rewritten: a saved shape that differs
+from the build's is refused, and the change adds a `ShapeChange` instead.
+`tests/stored_samples/shapes.py` holds the code that derives a set's shapes, saves them and
+compares a build with them.
 
 #### The record doorway (`core/records.py`, reached as `storage/records.py`)
 
@@ -12270,7 +12290,8 @@ a CPU-only machine with no network.
 | `--out` | required | an empty folder to build in; refused if not empty |
 | `--models` | `stand-in` | `stand-in`: the stand-ins below; no GPU, no downloaded weights, no network. `real`: the real models (a GPU and installed weights); otherwise the same build |
 | `--set NAME` | none | also zip the result as `tests/stored_samples/<NAME>.zip` and write its manifest `tests/stored_samples/<NAME>.yaml` |
-| `--older-variants` | on with `--set` | also add the hand-made older shapes (*Older shapes* below) |
+| `--older-variants` | on with `--set` or `--save-shapes` | also add the hand-made older shapes (*Older shapes* below) |
+| `--save-shapes` | off | also write the saved shape of each format's newest `ShapeChange` under `tests/stored_samples/shapes/` (§2 *Stored formats*); refused where a saved shape exists and differs |
 
 **An isolated machine.** Everything the build writes is under `--out`. Before it imports `detail`,
 the script points `DETAIL_CONFIG_DIR`, `DETAIL_MODEL_DIR` and `DETAIL_PREVIEW_DIR` at folders under

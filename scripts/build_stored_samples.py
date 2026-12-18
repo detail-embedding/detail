@@ -1861,7 +1861,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--older-variants",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="also add the hand-made older shapes (on with --set)",
+        help="also add the hand-made older shapes (on with --set or --save-shapes)",
+    )
+    parser.add_argument(
+        "--save-shapes",
+        action="store_true",
+        help="also write the saved shape of each format's newest ShapeChange under "
+        "tests/stored_samples/shapes/ (DESIGN_PLAN.md section 2)",
     )
     return parser.parse_args(argv)
 
@@ -1884,7 +1890,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     older = args.older_variants
     if older is None:
-        older = args.set_name is not None
+        older = args.set_name is not None or args.save_shapes
     if older:
         for variant in OLDER_VARIANTS:
             print(f"[older: {variant.id}] {variant.stands_for}", flush=True)
@@ -1903,6 +1909,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {error}", file=sys.stderr)
             return 1
         print(f"wrote {zip_path} ({zip_path.stat().st_size} bytes)", flush=True)
+    if args.save_shapes:
+        from tests.stored_samples import shapes
+
+        try:
+            written = shapes.save_shapes(out)
+        except FileExistsError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
+        print(
+            f"wrote {len(written)} saved shapes under {shapes.SHAPES_DIR}", flush=True
+        )
     return 0
 
 

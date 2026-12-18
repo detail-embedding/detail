@@ -1,0 +1,163 @@
+{
+  "format": "distill_run",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "distill.yaml": {
+      "members": {
+        "config": {
+          "members": {
+            "base_model": "str",
+            "classes": {
+              "list": {
+                "members": {
+                  "class_id": "int",
+                  "name": "str",
+                  "prompt": "str"
+                },
+                "optional": []
+              }
+            },
+            "keypoint_dataset": {
+              "members": {
+                "every_n_frames": "int",
+                "exclude_audit_s": "float",
+                "n_frames": "int",
+                "score_cutoff": "float",
+                "val_split": "float"
+              },
+              "optional": []
+            },
+            "label_compute": {
+              "members": {
+                "backend": "str",
+                "cloud_instance": "null",
+                "cloud_provider": "null",
+                "device_indices": "null"
+              },
+              "optional": []
+            },
+            "labeling": {
+              "members": {
+                "background_share": "float",
+                "logit_threshold": "float",
+                "min_contour_area": "int",
+                "model_id": "str",
+                "model_variant": "null",
+                "n_frames": "int",
+                "negative_prompt": "str",
+                "sampling": "str",
+                "val_split": "float"
+              },
+              "optional": [
+                "negative_prompt"
+              ]
+            },
+            "name": "str",
+            "source_recording_ids": {
+              "list": "str"
+            },
+            "teacher": {
+              "members": {
+                "detect_runs": {
+                  "members": {
+                    "recording_000": "str"
+                  },
+                  "optional": []
+                },
+                "kind": "str",
+                "match": {
+                  "members": {
+                    "mask_grow": "float",
+                    "min_inside": "float"
+                  },
+                  "optional": []
+                },
+                "skeleton_ref": {
+                  "members": {
+                    "digest": "str",
+                    "id": "str",
+                    "name": "str"
+                  },
+                  "optional": []
+                },
+                "tracking_runs": {
+                  "members": {
+                    "recording_000": "str"
+                  },
+                  "optional": []
+                }
+              },
+              "optional": []
+            },
+            "train_compute": {
+              "members": {
+                "backend": "str",
+                "cloud_instance": "null",
+                "cloud_provider": "null",
+                "device_indices": "null"
+              },
+              "optional": []
+            },
+            "trainer_id": "str",
+            "training": {
+              "members": {
+                "batch_size": "int",
+                "epochs": "int",
+                "imgsz": "int",
+                "patience": "int"
+              },
+              "optional": []
+            }
+          },
+          "optional": [
+            "classes",
+            "keypoint_dataset",
+            "label_compute",
+            "labeling",
+            "source_recording_ids",
+            "teacher"
+          ]
+        },
+        "created_at": "str",
+        "id": "str",
+        "kind": "str",
+        "name": "str",
+        "resume": "bool",
+        "schema_version": "int",
+        "stages": {
+          "members": {
+            "label": {
+              "members": {
+                "dataset_id": "str",
+                "status": "str"
+              },
+              "optional": []
+            },
+            "register": {
+              "members": {
+                "model_id": "str",
+                "status": "str"
+              },
+              "optional": []
+            },
+            "train": {
+              "members": {
+                "model_id": "str",
+                "status": "str"
+              },
+              "optional": []
+            }
+          },
+          "optional": [
+            "register"
+          ]
+        },
+        "status": "str"
+      },
+      "optional": [
+        "kind"
+      ]
+    }
+  }
+}

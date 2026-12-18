@@ -78,6 +78,11 @@ YAML_ALLOWED: dict[str, tuple[int, str]] = {
     "storage/distill_runs.py": (1, f"distill.yaml, {_RECORD}"),
     "storage/example_sets.py": (3, f"an experiment's example sets, {_RECORD}"),
     "storage/export_runs.py": (1, f"export.yaml, {_RECORD}"),
+    "storage/format_shapes.py": (
+        1,
+        "the shape of a stored record, derived by parsing it; the record doorway "
+        "takes this read over when it arrives (#178)",
+    ),
     "storage/id_allocator.py": (1, f"the id high-water marks, {_RECORD}"),
     "storage/heading_definitions.py": (1, f"the experiment's own store, {_RECORD}"),
     "storage/keypoint_runs.py": (2, f"run records, {_RECORD}"),
@@ -103,6 +108,11 @@ CSV_ALLOWED: dict[str, tuple[int, str]] = {
         "shape; its offset cell goes through core.utils.seconds_to_t_ns",
     ),
     "gui/comparison.py": (1, f"a comparison's tables, {_RECORD}"),
+    "storage/format_shapes.py": (
+        1,
+        "the shape of a stored table: its header and each column's type, of any CSV "
+        "DETAIL writes",
+    ),
     "importers/behavior.py": (
         1,
         "can_import's one-row header sniff, which answers False on any problem; the "

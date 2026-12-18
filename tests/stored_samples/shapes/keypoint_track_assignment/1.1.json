@@ -1,0 +1,37 @@
+{
+  "format": "keypoint_track_assignment",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{part}.zarr": {
+      "arrays": {
+        "inside": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "subject_id": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        }
+      },
+      "attrs": {
+        "members": {
+          "schema_version": "int"
+        },
+        "optional": []
+      },
+      "groups": {},
+      "open_arrays": null
+    }
+  }
+}

@@ -1,0 +1,352 @@
+{
+  "format": "location_tables",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "keypoints.csv": {
+      "columns": {
+        "members": {
+          "frame_idx": "int",
+          "keypoint": "str",
+          "object_id": "int",
+          "score": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "t_ns": "int",
+          "visible": "int",
+          "x_mm": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "x_norm": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "x_px": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "y_mm": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "y_norm": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "y_px": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          }
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "frame_idx",
+        "t_ns",
+        "object_id",
+        "keypoint",
+        "x_norm",
+        "y_norm",
+        "x_px",
+        "y_px",
+        "x_mm",
+        "y_mm",
+        "score",
+        "visible"
+      ]
+    },
+    "point_relations.csv": {
+      "columns": {
+        "members": {
+          "centroid_dist_mm": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "centroid_dist_norm": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "centroid_dist_px": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "frame_idx": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "mask_centroid_dist_mm": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "mask_centroid_dist_norm": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "mask_centroid_dist_px": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "object_id": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "point_id": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "point_in_bbox": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "point_in_mask": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "point_name": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "t_ns": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          }
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "frame_idx",
+        "t_ns",
+        "object_id",
+        "point_id",
+        "point_name",
+        "centroid_dist_norm",
+        "centroid_dist_px",
+        "mask_centroid_dist_norm",
+        "mask_centroid_dist_px",
+        "point_in_bbox",
+        "point_in_mask",
+        "centroid_dist_mm",
+        "mask_centroid_dist_mm"
+      ]
+    },
+    "roi_relations.csv": {
+      "columns": {
+        "members": {
+          "bbox_frac_in_roi": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "bbox_fully_in_roi": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "centroid_in_roi": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "frame_idx": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "mask_centroid_in_roi": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "mask_frac_in_roi": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "mask_fully_in_roi": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "object_id": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "roi_id": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "roi_name": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "signed_dist_mm": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "signed_dist_norm": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "signed_dist_px": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "t_ns": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          }
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "frame_idx",
+        "t_ns",
+        "object_id",
+        "roi_id",
+        "roi_name",
+        "centroid_in_roi",
+        "mask_centroid_in_roi",
+        "bbox_frac_in_roi",
+        "mask_frac_in_roi",
+        "bbox_fully_in_roi",
+        "mask_fully_in_roi",
+        "signed_dist_norm",
+        "signed_dist_px",
+        "signed_dist_mm"
+      ]
+    },
+    "tracks.csv": {
+      "columns": {
+        "members": {
+          "bbox_area_mm2": "float",
+          "bbox_area_norm": "float",
+          "bbox_area_px": "float",
+          "bbox_cx_mm": "float",
+          "bbox_cx_norm": "float",
+          "bbox_cx_px": "float",
+          "bbox_cy_mm": "float",
+          "bbox_cy_norm": "float",
+          "bbox_cy_px": "float",
+          "bbox_x1_norm": "float",
+          "bbox_x1_px": "float",
+          "bbox_x2_norm": "float",
+          "bbox_x2_px": "float",
+          "bbox_y1_norm": "float",
+          "bbox_y1_px": "float",
+          "bbox_y2_norm": "float",
+          "bbox_y2_px": "float",
+          "body_angle_deg": "float",
+          "body_area_mm2": "float",
+          "body_area_norm": "float",
+          "body_area_px": "float",
+          "body_cx_mm": "float",
+          "body_cx_norm": "float",
+          "body_cx_px": "float",
+          "body_cy_mm": "float",
+          "body_cy_norm": "float",
+          "body_cy_px": "float",
+          "body_length_mm": "float",
+          "body_length_px": "float",
+          "body_width_mm": "float",
+          "body_width_px": "float",
+          "frame_idx": "int",
+          "mask_area_mm2": "float",
+          "mask_area_norm": "float",
+          "mask_area_px": "float",
+          "mask_cx_mm": "float",
+          "mask_cx_norm": "float",
+          "mask_cx_px": "float",
+          "mask_cy_mm": "float",
+          "mask_cy_norm": "float",
+          "mask_cy_px": "float",
+          "object_id": "int",
+          "t_ns": "int"
+        },
+        "optional": [
+          "body_angle_deg",
+          "body_area_mm2",
+          "body_area_norm",
+          "body_area_px",
+          "body_cx_mm",
+          "body_cx_norm",
+          "body_cx_px",
+          "body_cy_mm",
+          "body_cy_norm",
+          "body_cy_px",
+          "body_length_mm",
+          "body_length_px",
+          "body_width_mm",
+          "body_width_px"
+        ]
+      },
+      "open_columns": null,
+      "order": null
+    }
+  }
+}

@@ -1,0 +1,232 @@
+{
+  "format": "dataset_record",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "dataset.yaml": {
+      "members": {
+        "background_share": "float",
+        "classes": {
+          "list": {
+            "members": {
+              "id": "int",
+              "name": "str"
+            },
+            "optional": []
+          }
+        },
+        "created_at": "str",
+        "excluded": {
+          "members": {
+            "audit": "int",
+            "no_instance": "int",
+            "unassigned": "int",
+            "undecodable": "int"
+          },
+          "optional": []
+        },
+        "frames": {
+          "list": {
+            "members": {
+              "frame_idx": "int",
+              "part_id": "str",
+              "recording_id": "str",
+              "source": "str",
+              "split": "str",
+              "t_ns": "int",
+              "track_ids": {
+                "list": "int"
+              }
+            },
+            "optional": []
+          }
+        },
+        "id": "str",
+        "keypoint_dataset": {
+          "members": {
+            "every_n_frames": "int",
+            "exclude_audit_s": "float",
+            "n_frames": "int",
+            "score_cutoff": "float",
+            "val_split": "float"
+          },
+          "optional": []
+        },
+        "n_background": "int",
+        "n_from_teacher": "int",
+        "n_requested": "int",
+        "n_train": "int",
+        "n_val": "int",
+        "name": "str",
+        "negative_classes": {
+          "list": {
+            "members": {
+              "id": "int",
+              "name": "str"
+            },
+            "optional": []
+          }
+        },
+        "per_class": {
+          "members": {
+            "0": "int",
+            "1": "int"
+          },
+          "optional": [
+            "1"
+          ]
+        },
+        "schema_version": "int",
+        "skeleton": {
+          "members": {
+            "edges": {
+              "list": {
+                "list": "str"
+              }
+            },
+            "layout": {
+              "list": {
+                "list": "float"
+              }
+            },
+            "names": {
+              "list": "str"
+            },
+            "pairs": {
+              "list": "empty"
+            }
+          },
+          "optional": []
+        },
+        "skeleton_digest": "str",
+        "skeleton_ref": {
+          "members": {
+            "digest": "str",
+            "id": "str",
+            "name": "str"
+          },
+          "optional": []
+        },
+        "skipped": {
+          "members": {
+            "below_min_area": "int",
+            "undecodable": "int"
+          },
+          "optional": []
+        },
+        "source": {
+          "members": {
+            "classes": {
+              "list": {
+                "members": {
+                  "class_id": "int",
+                  "name": "str",
+                  "prompt": "str"
+                },
+                "optional": []
+              }
+            },
+            "detect_runs": {
+              "members": {
+                "recording_000": "str"
+              },
+              "optional": []
+            },
+            "example_sets": {
+              "members": {
+                "recording_000": {
+                  "members": {
+                    "digest": "str",
+                    "id": "str"
+                  },
+                  "optional": []
+                }
+              },
+              "optional": []
+            },
+            "frame_selection": {
+              "members": {
+                "mode": "str",
+                "n": "int"
+              },
+              "optional": []
+            },
+            "kind": "str",
+            "logit_threshold": "float",
+            "match": {
+              "members": {
+                "mask_grow": "float",
+                "min_inside": "float"
+              },
+              "optional": []
+            },
+            "min_contour_area": "int",
+            "model": "str",
+            "model_variant": "null",
+            "module": "str",
+            "n_frames": "int",
+            "negative_classes": {
+              "list": {
+                "members": {
+                  "class_id": "int",
+                  "name": "str",
+                  "prompt": "str"
+                },
+                "optional": []
+              }
+            },
+            "recording_ids": {
+              "list": "str"
+            },
+            "run_id": "str",
+            "sampling": "str",
+            "tracking_runs": {
+              "members": {
+                "recording_000": "str"
+              },
+              "optional": []
+            }
+          },
+          "optional": [
+            "classes",
+            "detect_runs",
+            "example_sets",
+            "frame_selection",
+            "logit_threshold",
+            "match",
+            "min_contour_area",
+            "model",
+            "model_variant",
+            "module",
+            "n_frames",
+            "negative_classes",
+            "recording_ids",
+            "run_id",
+            "sampling",
+            "tracking_runs"
+          ]
+        },
+        "status": "str",
+        "task": "str",
+        "val_split": "float"
+      },
+      "optional": [
+        "background_share",
+        "excluded",
+        "frames",
+        "keypoint_dataset",
+        "n_background",
+        "n_from_teacher",
+        "n_requested",
+        "negative_classes",
+        "per_class",
+        "skeleton",
+        "skeleton_digest",
+        "skeleton_ref",
+        "skipped",
+        "task",
+        "val_split"
+      ]
+    }
+  }
+}

@@ -105,6 +105,16 @@ jobs:
       - uses: ./.github/actions/setup
       - run: pytest -m guard -q
 
+  # Builds a fresh sample of every kind of file Detail writes and fails when a writer now
+  # writes a shape the table of formats does not record (DESIGN_PLAN.md section 28). It
+  # runs every module on stand-in models, so it is a job of its own and never a test.
+  stored-samples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - run: python scripts/check_stored_samples.py
+
   unit:
     runs-on: ubuntu-latest
     steps:

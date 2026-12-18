@@ -1,0 +1,257 @@
+{
+  "format": "comparison",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "comparison.yaml": {
+      "members": {
+        "aggregate_to": {
+          "list": "str"
+        },
+        "candidate_floor_s": "float",
+        "created_at": "str",
+        "design": "str",
+        "design_column": "str",
+        "design_reason": "str",
+        "draws": "int",
+        "group_by": {
+          "list": "str"
+        },
+        "groups": {
+          "list": "str"
+        },
+        "id": "str",
+        "left_out": {
+          "list": "empty"
+        },
+        "levels": {
+          "any_of": [
+            {
+              "list": "str"
+            },
+            "null"
+          ]
+        },
+        "location_export": {
+          "members": {
+            "sample_fps": "null"
+          },
+          "optional": []
+        },
+        "location_jump_speed": "float",
+        "location_moving_threshold": "float",
+        "location_sample_fps": "float",
+        "location_smooth_s": "float",
+        "measures": {
+          "any_of": [
+            {
+              "list": "str"
+            },
+            "null"
+          ]
+        },
+        "min_units": "int",
+        "min_units_fraction": "float",
+        "n_observations": "int",
+        "n_units": "int",
+        "presence_s": "float",
+        "provenance": {
+          "members": {
+            "code_sha": {
+              "any_of": [
+                "null",
+                "str"
+              ]
+            },
+            "environment": {
+              "members": {
+                "detail": "str",
+                "numpy": "str",
+                "platform": "str",
+                "python": "str"
+              },
+              "optional": []
+            },
+            "recordings": {
+              "members": {
+                "recording_000": {
+                  "members": {
+                    "labels_hash": "str",
+                    "members": {
+                      "members": {},
+                      "optional": []
+                    },
+                    "videos": {
+                      "members": {
+                        "video/part_001.mp4": {
+                          "members": {
+                            "mtime_ns": "int",
+                            "sha256_ends": "str",
+                            "size": "int"
+                          },
+                          "optional": []
+                        },
+                        "video/part_002.mp4": {
+                          "members": {
+                            "mtime_ns": "int",
+                            "sha256_ends": "str",
+                            "size": "int"
+                          },
+                          "optional": []
+                        }
+                      },
+                      "optional": []
+                    }
+                  },
+                  "optional": []
+                },
+                "recording_001": {
+                  "members": {
+                    "labels_hash": "str",
+                    "members": {
+                      "members": {},
+                      "optional": []
+                    },
+                    "videos": {
+                      "members": {
+                        "part_001": {
+                          "members": {
+                            "mtime_ns": "int",
+                            "sha256_ends": "str",
+                            "size": "int"
+                          },
+                          "optional": []
+                        }
+                      },
+                      "optional": []
+                    }
+                  },
+                  "optional": []
+                },
+                "recording_002": {
+                  "members": {
+                    "labels_hash": "str",
+                    "members": {
+                      "members": {},
+                      "optional": []
+                    },
+                    "videos": {
+                      "members": {
+                        "part_001": {
+                          "members": {
+                            "mtime_ns": "int",
+                            "sha256_ends": "str",
+                            "size": "int"
+                          },
+                          "optional": []
+                        }
+                      },
+                      "optional": []
+                    }
+                  },
+                  "optional": []
+                },
+                "recording_003": {
+                  "members": {
+                    "labels_hash": "str",
+                    "members": {
+                      "members": {},
+                      "optional": []
+                    },
+                    "videos": {
+                      "members": {
+                        "part_001": {
+                          "members": {
+                            "mtime_ns": "int",
+                            "sha256_ends": "str",
+                            "size": "int"
+                          },
+                          "optional": []
+                        }
+                      },
+                      "optional": []
+                    }
+                  },
+                  "optional": []
+                }
+              },
+              "optional": []
+            },
+            "source": {
+              "members": {
+                "content_hash": "str",
+                "run_id": "str",
+                "snapshot_id": {
+                  "any_of": [
+                    "null",
+                    "str"
+                  ]
+                }
+              },
+              "optional": []
+            }
+          },
+          "optional": []
+        },
+        "pseudo_count_s": "float",
+        "ranking_measure": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
+        "ranking_statistic": "str",
+        "recordings": "null",
+        "remainder_labels": {
+          "list": "empty"
+        },
+        "schema_version": "int",
+        "screened_labels": {
+          "members": {},
+          "optional": []
+        },
+        "seed": "int",
+        "source": "str",
+        "source_run_id": "str",
+        "source_snapshot": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
+        "statistic": "str",
+        "status": "str",
+        "suppress_nesting": "bool",
+        "verdict": "str",
+        "windows": {
+          "members": {
+            "anchor": "str",
+            "every_s": "float",
+            "kind": "str",
+            "length_s": "float",
+            "parts": "int",
+            "step_s": "float"
+          },
+          "optional": [
+            "anchor"
+          ]
+        }
+      },
+      "optional": [
+        "design",
+        "design_column",
+        "design_reason",
+        "location_export",
+        "min_units",
+        "min_units_fraction",
+        "n_units",
+        "ranking_measure",
+        "ranking_statistic",
+        "remainder_labels",
+        "screened_labels",
+        "statistic",
+        "verdict"
+      ]
+    }
+  }
+}

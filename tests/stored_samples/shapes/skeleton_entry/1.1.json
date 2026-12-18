@@ -1,0 +1,38 @@
+{
+  "format": "skeleton_entry",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "skeleton.yaml": {
+      "members": {
+        "created_at": "str",
+        "digest": "str",
+        "id": "str",
+        "name": "str",
+        "schema_version": "int",
+        "skeleton": {
+          "members": {
+            "edges": {
+              "list": {
+                "list": "str"
+              }
+            },
+            "layout": {
+              "list": {
+                "list": "float"
+              }
+            },
+            "names": {
+              "list": "str"
+            },
+            "pairs": {
+              "list": "empty"
+            }
+          },
+          "optional": []
+        }
+      },
+      "optional": []
+    }
+  }
+}

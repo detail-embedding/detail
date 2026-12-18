@@ -43,6 +43,10 @@ detail/
 │   │                     # removed), TEMPORAL_CLUSTER_METHODS, TOOLS, CHECKS, STREAM_CONSUMERS;
 │   │                     # MODEL_REGISTRIES makes the three model dicts one model-id namespace
 │   ├── errors.py         # UserInputError: an ordinary input mistake, shown by the CLI root
+│   ├── formats.py        # the table of formats (DESIGN_PLAN §2 Stored formats): one line per kind
+│   │                     # of stored file (where, number, writer, readers, open parts, every
+│   │                     # shape it has had), match(), and MAY_WRITE_IN_RUN; imports nothing
+│   │                     # from detail
 │   │                     # as one `Error:` line (cli.USER_ERRORS) and by GUI dialogs
 │   ├── atomic.py         # replace / retry_on_lock / file_lock — the seam every
 │   │                     # concurrently-read experiment file is written through
@@ -139,6 +143,7 @@ detail/
 │   ├── state_yaml.py     # the shared authored-run state writer (§21, §20)
 │   ├── activity.py       # runs/<id>/activity.csv — the durable per-run activity log
 │   ├── behavior_output.py# the §19 shared artifact: instances.csv + coverage.csv + behavior_output.yaml
+│   ├── format_shapes.py  # the shape of a stored file (§2): derive_shape, merge_shapes, shape_matches
 │   ├── frame_view.py     # §19's per-frame expansion (frames/<recording>__<subject>.zarr); §23's denominator
 │   ├── node_cache.py     # §22's node cache (<run>/node_cache.zarr): the ONE writer and reader,
 │   │                     # staged + swapped; leaf tables and per-run sums (no floor, no thumbnails;
@@ -529,7 +534,9 @@ The stored samples are built outside the package, by two scripts (`DESIGN_PLAN.m
 `scripts/build_stored_samples.py` runs every module through the public API in an isolated
 machine folder and zips the result as a set, and `scripts/stored_samples_standins.py` holds the
 deterministic stand-in models a build registers in place of the real ones. Nothing in `detail/`
-names either.
+names either. `scripts/check_stored_samples.py` builds a fresh sample and fails when a file's
+shape is not the one saved for its format in `core/formats.py`; it is the CI job
+`stored-samples`, and never runs inside the test run.
 
 Tests mirror this layout under `tests/`:
 ```
@@ -558,7 +565,9 @@ tests/
 │                         # place.py (place_set: unzip a set for a test), probes.py (one reader
 │                         # per kind of file, through Detail's own readers), reading.py (read
 │                         # or use a placed set through the API, editing nothing), may_write.py
-│                         # (what the app may write into a run folder, and the comparison)
+│                         # (comparing two snapshots against core/formats.py::MAY_WRITE_IN_RUN),
+│                         # roots.py (which root each file of a set is under), shapes.py and
+│                         # shapes/<format>/<number>.<revision>.json (the saved shapes, generated)
 ├── gui/                  # gui/*.py — the largest directory here, and where most guards live
 └── api/                  # api/*.py
 ```

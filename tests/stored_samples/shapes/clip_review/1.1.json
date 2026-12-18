@@ -1,0 +1,38 @@
+{
+  "format": "clip_review",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "clip_review.csv": {
+      "columns": {
+        "members": {
+          "answer": "str",
+          "drawn_at": "str",
+          "end_t_ns": "int",
+          "label_path": "str",
+          "node": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "recording_id": "str",
+          "subject": "int",
+          "t_ns": "int"
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "recording_id",
+        "subject",
+        "t_ns",
+        "end_t_ns",
+        "node",
+        "label_path",
+        "drawn_at",
+        "answer"
+      ]
+    }
+  }
+}

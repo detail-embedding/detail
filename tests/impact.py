@@ -108,6 +108,20 @@ DOCS_ONLY = frozenset(
 #: excusing nothing. Keep this short — it is the hand-maintained part, and every line in it
 #: is a line that can go stale.
 COUPLED: dict[str, tuple[str, ...]] = {
+    # The table of formats and the shape code are read by the tests over the stored
+    # samples, which sit under tests/storage/ and tests/gui/, not under tests/core/.
+    "detail/core/formats.py": (
+        "tests/storage/test_formats.py",
+        "tests/storage/test_format_shapes.py",
+        "tests/storage/test_stored_samples.py",
+        "tests/storage/test_old_data_reads.py",
+        "tests/storage/test_old_results_unchanged.py",
+        "tests/gui/test_old_results_unchanged_gui.py",
+    ),
+    "detail/storage/format_shapes.py": (
+        "tests/storage/test_stored_samples.py",
+        "tests/storage/test_old_data_reads.py",
+    ),
     # The shared frame widget is embedded by surfaces that are edited at different times,
     # and CLAUDE.md's "a widget shared by two pages" class is exactly the failure where a
     # change reaches one embedder and not the other. The mirror finds test_scrubber.py.
@@ -133,6 +147,8 @@ _STORED_SAMPLE_TESTS = (
     "tests/storage/test_old_data_reads.py",
     "tests/storage/test_old_results_unchanged.py",
     "tests/gui/test_old_results_unchanged_gui.py",
+    "tests/storage/test_formats.py",
+    "tests/storage/test_format_shapes.py",
 )
 
 #: Path (or folder prefix) outside ``detail/`` -> the tests that read it. Without an entry
@@ -143,6 +159,7 @@ OUTSIDE: dict[str, tuple[str, ...]] = {
     "tests/stored_samples/": _STORED_SAMPLE_TESTS,
     "scripts/build_stored_samples.py": _STORED_SAMPLE_TESTS,
     "scripts/stored_samples_standins.py": _STORED_SAMPLE_TESTS,
+    "scripts/check_stored_samples.py": _STORED_SAMPLE_TESTS,
 }
 
 

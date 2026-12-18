@@ -1,0 +1,523 @@
+{
+  "format": "comparison_tables",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "nodes.csv": {
+      "columns": {
+        "members": {
+          "ancestors": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "depth": "int",
+          "label": "str",
+          "node": "int",
+          "parent": "int",
+          "share": "float",
+          "time_s": "float"
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "label",
+        "node",
+        "parent",
+        "depth",
+        "ancestors",
+        "time_s",
+        "share"
+      ]
+    },
+    "ranking.csv": {
+      "columns": {
+        "members": {
+          "a_mean": "float",
+          "b_mean": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "clears": "str",
+          "consistency": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "effect": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "family_p": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "floor": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "kept": "str",
+          "label": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "label_display": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "label_is_remainder": "str",
+          "label_to": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "loo_sign_stable": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "magnitude": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "measure": "str",
+          "n_present": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "n_units": "int",
+          "own_p": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "pair_a": "str",
+          "pair_b": "str",
+          "present_a": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "present_b": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "q": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "rank": "int",
+          "statistic": "empty",
+          "suggestion": "str",
+          "window_id": "str"
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "rank",
+        "measure",
+        "label",
+        "label_to",
+        "label_display",
+        "label_is_remainder",
+        "window_id",
+        "effect",
+        "magnitude",
+        "statistic",
+        "floor",
+        "clears",
+        "kept",
+        "family_p",
+        "own_p",
+        "q",
+        "n_units",
+        "n_present",
+        "consistency",
+        "loo_sign_stable",
+        "present_a",
+        "present_b",
+        "a_mean",
+        "b_mean",
+        "pair_a",
+        "pair_b",
+        "suggestion"
+      ]
+    },
+    "significant.csv": {
+      "columns": {
+        "members": {
+          "a_mean": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "a_n": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "a_sem": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "b_mean": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "b_n": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "b_sem": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "change": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "contrast": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "effect": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "family_p": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "in_direction": "empty",
+          "label": "empty",
+          "label_to": "empty",
+          "measure": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "measurement": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "n_units": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "own_p": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "p": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "p_kind": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "pair_a": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "pair_b": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "q": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "rank": {
+            "any_of": [
+              "empty",
+              "int"
+            ]
+          },
+          "statistic": "empty",
+          "unit": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "window_id": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          }
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "rank",
+        "measure",
+        "label",
+        "label_to",
+        "window_id",
+        "measurement",
+        "contrast",
+        "pair_a",
+        "pair_b",
+        "a_mean",
+        "a_sem",
+        "a_n",
+        "b_mean",
+        "b_sem",
+        "b_n",
+        "unit",
+        "effect",
+        "change",
+        "statistic",
+        "p",
+        "p_kind",
+        "family_p",
+        "own_p",
+        "q",
+        "n_units",
+        "in_direction"
+      ]
+    },
+    "stats.csv": {
+      "columns": {
+        "members": {
+          "aggregate_to": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "denominator_ns": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "group": {
+            "any_of": [
+              "int",
+              "str"
+            ]
+          },
+          "label": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "label_display": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "label_is_remainder": "str",
+          "label_to": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "measure": "str",
+          "n_underlying": "int",
+          "observation": "str",
+          "value": "float",
+          "window_id": "str"
+        },
+        "optional": [
+          "denominator_ns"
+        ]
+      },
+      "open_columns": null,
+      "order": null
+    },
+    "unit_effects.csv": {
+      "columns": {
+        "members": {
+          "effect": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "effect_is": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "label": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "label_to": "empty",
+          "measure": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "measurement": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "observation": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "pair_a": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "pair_b": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "window_id": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          }
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "measure",
+        "label",
+        "label_to",
+        "window_id",
+        "measurement",
+        "observation",
+        "effect",
+        "effect_is",
+        "pair_a",
+        "pair_b"
+      ]
+    },
+    "units.csv": {
+      "columns": {
+        "members": {
+          "0": "float",
+          "drug_A": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "label": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "label_to": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "measure": "str",
+          "measurement": "str",
+          "observation": "str",
+          "saline": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "unit": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "window_id": "str"
+        },
+        "optional": [
+          "0",
+          "drug_A",
+          "saline"
+        ]
+      },
+      "open_columns": null,
+      "order": null
+    }
+  }
+}

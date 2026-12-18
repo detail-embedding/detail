@@ -1,0 +1,190 @@
+{
+  "format": "snapshot",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "snapshot.yaml": {
+      "members": {
+        "code_sha": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
+        "content_hash": "str",
+        "parent": "null",
+        "reason": "str",
+        "schema_version": "int",
+        "snapshot_id": "str",
+        "state": {
+          "members": {
+            "behaviors": {
+              "list": {
+                "members": {
+                  "cutoff": "float",
+                  "examples": {
+                    "list": {
+                      "members": {
+                        "end_t_ns": "int",
+                        "n_rows": "int",
+                        "recording_id": "str",
+                        "start_t_ns": "int",
+                        "track_id": "int"
+                      },
+                      "optional": []
+                    }
+                  },
+                  "id": "str",
+                  "name": "str",
+                  "negatives": {
+                    "list": {
+                      "members": {
+                        "end_t_ns": "int",
+                        "n_rows": "int",
+                        "recording_id": "str",
+                        "start_t_ns": "int",
+                        "track_id": "int"
+                      },
+                      "optional": []
+                    }
+                  },
+                  "removed": {
+                    "list": {
+                      "members": {
+                        "at": "str",
+                        "end_t_ns": "int",
+                        "recording_id": "str",
+                        "subject": "int",
+                        "t_ns": "int"
+                      },
+                      "optional": []
+                    }
+                  }
+                },
+                "optional": []
+              }
+            },
+            "clip_edits": {
+              "list": {
+                "members": {
+                  "at": "str",
+                  "end_t_ns": "int",
+                  "from_label": "str",
+                  "recording_id": "str",
+                  "subject": "int",
+                  "t_ns": "int",
+                  "to_label": "null"
+                },
+                "optional": []
+              }
+            },
+            "embed_run_id": "str",
+            "embed_run_ids": {
+              "members": {
+                "recording_000": "str",
+                "recording_001": "str",
+                "recording_002": "str",
+                "recording_003": "str"
+              },
+              "optional": []
+            },
+            "granularity": "null",
+            "label_origins": {
+              "members": {},
+              "optional": []
+            },
+            "labels": {
+              "members": {
+                "L1": "str",
+                "L2": "str"
+              },
+              "optional": []
+            },
+            "membership_changed_at": {
+              "members": {},
+              "optional": []
+            },
+            "method": "str",
+            "method_params": {
+              "members": {
+                "codewords": "int",
+                "duration_max_mult": "float",
+                "extent_fraction": "float",
+                "fit_share": "float",
+                "k": "int",
+                "max_gap_s": "null",
+                "min_run_s": "float",
+                "seed": "int",
+                "smoothing_mult": "float",
+                "tau": "float",
+                "window_s": "float"
+              },
+              "optional": [
+                "codewords",
+                "duration_max_mult",
+                "extent_fraction",
+                "fit_share",
+                "k",
+                "max_gap_s",
+                "min_run_s",
+                "seed",
+                "smoothing_mult",
+                "tau",
+                "window_s"
+              ]
+            },
+            "names_by_granularity": {
+              "members": {},
+              "optional": []
+            },
+            "node_labels": {
+              "members": {
+                "11": "str",
+                "2": "str"
+              },
+              "optional": []
+            },
+            "resolved_names": {
+              "members": {
+                "L1": "str",
+                "L2": "str"
+              },
+              "optional": []
+            },
+            "resolved_paths": {
+              "members": {
+                "L1": "str",
+                "L2": "str"
+              },
+              "optional": []
+            },
+            "search_recording_ids": {
+              "list": "str"
+            },
+            "source_recording_ids": {
+              "list": "str"
+            },
+            "track_id": "int"
+          },
+          "optional": [
+            "behaviors",
+            "clip_edits",
+            "embed_run_ids",
+            "granularity",
+            "label_origins",
+            "labels",
+            "membership_changed_at",
+            "names_by_granularity",
+            "node_labels",
+            "resolved_names",
+            "resolved_paths",
+            "search_recording_ids",
+            "source_recording_ids"
+          ]
+        },
+        "taken_at": "str"
+      },
+      "optional": []
+    }
+  }
+}
