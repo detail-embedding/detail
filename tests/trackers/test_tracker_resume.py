@@ -1,17 +1,28 @@
 """Resume net (Tenet 12 / Section 7): every tracker resumes at part boundaries.
 
-Data-driven over ``TRACKERS`` so a new tracker is covered automatically. Two
+Data-driven over ``TRACKERS`` so a new tracker is covered automatically. Three
 guarantees: (1) a run interrupted after a completed part, then re-invoked on the
 same run dir, produces output **identical** to an uninterrupted run — via the
 ``part_handoff.json`` snapshot; (2) re-invoking a *complete* run is idempotent and
 never doubles rows (the assignment/summary writers open ``mode="a"``, so a naive
-re-run would append).
+re-run would append); (3) ``track.yaml`` carries no status of its own.
+
+**A runner's own copy of its run's terminal status** (#158). Both trackers wrote
+``status: "partial" if interrupted else "complete"`` into ``track.yaml``, while the
+worker records a stopped tracking run ``cancelled`` (``TrackingModule.resumes`` is
+False, #28). A runner sees only that its stop event was set — not whether that was a
+cancel or a stop-and-keep, nor whether its module can resume — so whatever it writes is
+a guess the worker's mapping can contradict, and did, from the day that mapping changed.
+Nothing read the field. The rule: the run record (``job.json``, ``recording.yaml``) is the
+only status, as ``storage/keypoint_runs.py`` already says of keypoint tracking's
+``track.yaml``.
 """
 
 import json
 
 import numpy as np
 import pytest
+import yaml
 from pycocotools import mask as mask_utils
 
 import detail.pipeline.tracking  # noqa: F401 — imports + registers all TRACKERS
@@ -123,6 +134,27 @@ def test_resume_matches_uninterrupted_run(tmp_path, tracker_id):
     )  # resume
 
     assert _snapshot(out) == _snapshot(baseline_out)
+
+
+@pytest.mark.parametrize("tracker_id", sorted(TRACKERS))
+def test_track_yaml_carries_no_status_stopped_or_finished(tmp_path, tracker_id):
+    tracker = TRACKERS[tracker_id]
+    params = tracker().validate_hyperparams({})
+    runs = {"stopped": _StopAfter(1), "finished": None}
+    for name, stop_event in runs.items():
+        out = tmp_path / name / "track_01"
+        tracker().track(
+            _job(tracker_id, params),
+            _multi_part_run(tmp_path / name),
+            out,
+            part_frame_offsets=OFFSETS,
+            stop_event=stop_event,
+        )
+        meta = yaml.safe_load((out / "track.yaml").read_text(encoding="utf-8-sig"))
+        assert "status" not in meta, (
+            f"{tracker_id}'s {name} run wrote status {meta['status']!r} into track.yaml; "
+            "the run record is the only status (#158)"
+        )
 
 
 @pytest.mark.parametrize("tracker_id", sorted(TRACKERS))

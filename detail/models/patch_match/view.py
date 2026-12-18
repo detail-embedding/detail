@@ -101,8 +101,11 @@ def allowed_cells(
     """Grid cells touching the subject mask dilated by one patch; ``None`` = no constraint.
 
     The mask never changes what the backbone sees — it only forbids cells in the score maps.
+    Only an absent mask (``None``: the method reads no masks) leaves every cell allowed. An
+    empty mask allows none, so no point is placed and the frame says so with NaN, rather
+    than points put anywhere in the crop (#160, §26 step 3).
     """
-    if mask is None or not mask.any():
+    if mask is None:
         return None
     w, h = frame_wh
     if mask.shape != (h, w):

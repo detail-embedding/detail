@@ -1,0 +1,59 @@
+name: Close a part's issues
+
+# Closes the issues a part of a large feature names with `Closes #N` when the part merges into the
+# feature's branch (CONTRIBUTING.md, "Issues"). GitHub closes the issues a pull request names only
+# when it merges into the default branch, so without this a part's issue would stay open until the
+# whole feature reached main, and the next part's "Start after" check would wait for ever.
+# scripts/closing_refs.py reads the numbers the way GitHub does.
+#
+# Runs on `pull_request`, not `pull_request_target`, and only for a merged pull request into a
+# branch other than the default one whose head branch is in this repository: a fork's pull request
+# gets a read-only token, and parts are branches of this repository. The body reaches the shell
+# only through the BODY environment variable, never through an expression inside `run:`, so text
+# in a pull request cannot become a command.
+#
+# A feature branch runs the copy of this file it carries, so it works for a feature branch made
+# from main after this file was added.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  close:
+    if: >-
+      github.event.pull_request.merged &&
+      github.event.pull_request.base.ref != github.event.repository.default_branch &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          sparse-checkout: |
+            scripts/closing_refs.py
+          sparse-checkout-cone-mode: false
+      - name: Close the issues the part names
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          BODY: ${{ github.event.pull_request.body }}
+        shell: bash
+        run: |
+          printf '%s' "$BODY" > "$RUNNER_TEMP/body.md"
+          python3 -I scripts/closing_refs.py "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/numbers"
+          while read -r issue; do
+            # An issue, not a pull request, and still open: anything else is left as it is.
+            state=$(gh api "repos/$REPO/issues/$issue" --jq 'if .pull_request then "pull request" else .state end' || echo "not found")
+            if [ "$state" = "open" ]; then
+              gh issue close "$issue" --repo "$REPO" --reason completed --comment "Closed by #$NUMBER, merged into $BASE."
+            else
+              echo "#$issue left as it is: $state"
+            fi
+          done < "$RUNNER_TEMP/numbers"

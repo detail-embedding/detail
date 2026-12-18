@@ -1470,8 +1470,10 @@ model** catalog (shared across every experiment on the machine):
   [--made-by] [--description] [--notes] [--preview <image>]`: register an Ultralytics
   checkpoint into the machine-global catalog with optional metadata + a preview image. The
   checkpoint's task decides what it becomes, so leave `--family` out (when given, it must
-  agree). A detection checkpoint becomes a detector, its class names read from the checkpoint;
-  use it as `detection run --model <id>`. A pose checkpoint becomes a keypoint model and needs
+  agree). A detection checkpoint must be a segmentation one (a `-seg` model, which outlines
+  as well as boxes): it becomes a detector, its class names read from the checkpoint; use it as
+  `detection run --model <id>`. A box-only checkpoint is refused, since every later stage
+  reads each detection's outline. A pose checkpoint becomes a keypoint model and needs
   `--skeleton`: a preset, a library skeleton or a skeleton YAML (see `skeleton`). It must have
   the model's number of points, and left/right pairs that match the ones the model swaps when
   it flips an image; a checkpoint that records no swap accepts only a skeleton without pairs.
