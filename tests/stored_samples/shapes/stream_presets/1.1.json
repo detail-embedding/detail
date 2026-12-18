@@ -9,8 +9,7 @@
           "list": {
             "members": {
               "config": {
-                "members": {},
-                "optional": []
+                "map": "empty"
               },
               "importer": "str",
               "name": "str",

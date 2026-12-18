@@ -361,9 +361,7 @@ def derive_shape(path: Path | str, format: Format) -> dict:
     if not has_shape(path, format):
         raise ValueError(f"{path.name} has no shape as a {format.name} ({format.kind})")
     if format.kind == "zarr":
-        return _group(
-            zarr_store.open_group(path, mode="r", format=format.name), format, ""
-        )
+        return _group(zarr_store.open_unchecked(path), format, "")
     if format.kind == "folder":
         return _folder(path, format)
     if format.kind == "csv":

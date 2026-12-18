@@ -56,14 +56,12 @@
         "embed_run_id": "str",
         "method": "str",
         "method_params": {
-          "members": {
-            "duration_max_mult": "float",
-            "extent_fraction": "float",
-            "k": "int",
-            "smoothing_mult": "float",
-            "tau": "float"
-          },
-          "optional": []
+          "map": {
+            "any_of": [
+              "float",
+              "int"
+            ]
+          }
         },
         "schema_version": "int",
         "search_recording_ids": {

@@ -17,8 +17,7 @@
           }
         },
         "behaviors_failed": {
-          "members": {},
-          "optional": []
+          "map": "empty"
         },
         "behaviors_searched": {
           "list": "str"
@@ -199,294 +198,78 @@
           ]
         },
         "per_recording": {
-          "members": {
-            "recording_000": {
-              "members": {
-                "status": "str"
-              },
-              "optional": []
+          "map": {
+            "members": {
+              "status": "str"
             },
-            "recording_001": {
-              "members": {
-                "status": "str"
-              },
-              "optional": []
-            },
-            "recording_002": {
-              "members": {
-                "status": "str"
-              },
-              "optional": []
-            },
-            "recording_003": {
-              "members": {
-                "status": "str"
-              },
-              "optional": []
-            }
-          },
-          "optional": []
+            "optional": []
+          }
         },
         "provenance": {
           "members": {
             "code_sha": "str",
             "environment": {
-              "members": {
-                "detail": "str",
-                "numpy": "str",
-                "platform": "str",
-                "python": "str"
-              },
-              "optional": []
+              "map": "str"
             },
             "recordings": {
-              "members": {
-                "recording_000": {
+              "map": {
+                "members": {
+                  "labels_hash": "str",
                   "members": {
-                    "labels_hash": "str",
-                    "members": {
+                    "map": {
                       "members": {
-                        "soft_knn": {
+                        "detection": {
                           "members": {
-                            "detection": {
-                              "members": {
-                                "id": "str",
-                                "model_id": "str",
-                                "weights_source": "str"
-                              },
-                              "optional": []
-                            },
-                            "embedding": {
-                              "members": {
-                                "constructor": "str",
-                                "id": "str",
-                                "input_size": "null",
-                                "model_id": "str",
-                                "model_variant": "str",
-                                "readout": "null"
-                              },
-                              "optional": []
-                            },
-                            "tracking": {
-                              "members": {
-                                "detection_run_id": "str",
-                                "id": "str",
-                                "tracker_id": "str"
-                              },
-                              "optional": []
-                            },
-                            "video": {
-                              "list": "str"
-                            }
-                          },
-                          "optional": []
-                        }
-                      },
-                      "optional": []
-                    },
-                    "videos": {
-                      "members": {
-                        "video/part_001.mp4": {
-                          "members": {
-                            "mtime_ns": "int",
-                            "sha256_ends": "str",
-                            "size": "int"
+                            "id": "str",
+                            "model_id": "str",
+                            "weights_source": "str"
                           },
                           "optional": []
                         },
-                        "video/part_002.mp4": {
+                        "embedding": {
                           "members": {
-                            "mtime_ns": "int",
-                            "sha256_ends": "str",
-                            "size": "int"
+                            "constructor": "str",
+                            "id": "str",
+                            "input_size": "null",
+                            "model_id": "str",
+                            "model_variant": "str",
+                            "readout": "null"
                           },
                           "optional": []
+                        },
+                        "tracking": {
+                          "members": {
+                            "detection_run_id": "str",
+                            "id": "str",
+                            "tracker_id": "str"
+                          },
+                          "optional": []
+                        },
+                        "video": {
+                          "list": {
+                            "any_of": [
+                              "null",
+                              "str"
+                            ]
+                          }
                         }
                       },
                       "optional": []
                     }
                   },
-                  "optional": []
+                  "videos": {
+                    "map": {
+                      "members": {
+                        "mtime_ns": "int",
+                        "sha256_ends": "str",
+                        "size": "int"
+                      },
+                      "optional": []
+                    }
+                  }
                 },
-                "recording_001": {
-                  "members": {
-                    "labels_hash": "str",
-                    "members": {
-                      "members": {
-                        "soft_knn": {
-                          "members": {
-                            "detection": {
-                              "members": {
-                                "id": "str",
-                                "model_id": "str",
-                                "weights_source": "str"
-                              },
-                              "optional": []
-                            },
-                            "embedding": {
-                              "members": {
-                                "constructor": "str",
-                                "id": "str",
-                                "input_size": "null",
-                                "model_id": "str",
-                                "model_variant": "str",
-                                "readout": "null"
-                              },
-                              "optional": []
-                            },
-                            "tracking": {
-                              "members": {
-                                "detection_run_id": "str",
-                                "id": "str",
-                                "tracker_id": "str"
-                              },
-                              "optional": []
-                            },
-                            "video": {
-                              "list": "null"
-                            }
-                          },
-                          "optional": []
-                        }
-                      },
-                      "optional": []
-                    },
-                    "videos": {
-                      "members": {
-                        "part_001": {
-                          "members": {
-                            "mtime_ns": "int",
-                            "sha256_ends": "str",
-                            "size": "int"
-                          },
-                          "optional": []
-                        }
-                      },
-                      "optional": []
-                    }
-                  },
-                  "optional": []
-                },
-                "recording_002": {
-                  "members": {
-                    "labels_hash": "str",
-                    "members": {
-                      "members": {
-                        "soft_knn": {
-                          "members": {
-                            "detection": {
-                              "members": {
-                                "id": "str",
-                                "model_id": "str",
-                                "weights_source": "str"
-                              },
-                              "optional": []
-                            },
-                            "embedding": {
-                              "members": {
-                                "constructor": "str",
-                                "id": "str",
-                                "input_size": "null",
-                                "model_id": "str",
-                                "model_variant": "str",
-                                "readout": "null"
-                              },
-                              "optional": []
-                            },
-                            "tracking": {
-                              "members": {
-                                "detection_run_id": "str",
-                                "id": "str",
-                                "tracker_id": "str"
-                              },
-                              "optional": []
-                            },
-                            "video": {
-                              "list": "null"
-                            }
-                          },
-                          "optional": []
-                        }
-                      },
-                      "optional": []
-                    },
-                    "videos": {
-                      "members": {
-                        "part_001": {
-                          "members": {
-                            "mtime_ns": "int",
-                            "sha256_ends": "str",
-                            "size": "int"
-                          },
-                          "optional": []
-                        }
-                      },
-                      "optional": []
-                    }
-                  },
-                  "optional": []
-                },
-                "recording_003": {
-                  "members": {
-                    "labels_hash": "str",
-                    "members": {
-                      "members": {
-                        "soft_knn": {
-                          "members": {
-                            "detection": {
-                              "members": {
-                                "id": "str",
-                                "model_id": "str",
-                                "weights_source": "str"
-                              },
-                              "optional": []
-                            },
-                            "embedding": {
-                              "members": {
-                                "constructor": "str",
-                                "id": "str",
-                                "input_size": "null",
-                                "model_id": "str",
-                                "model_variant": "str",
-                                "readout": "null"
-                              },
-                              "optional": []
-                            },
-                            "tracking": {
-                              "members": {
-                                "detection_run_id": "str",
-                                "id": "str",
-                                "tracker_id": "str"
-                              },
-                              "optional": []
-                            },
-                            "video": {
-                              "list": "null"
-                            }
-                          },
-                          "optional": []
-                        }
-                      },
-                      "optional": []
-                    },
-                    "videos": {
-                      "members": {
-                        "part_001": {
-                          "members": {
-                            "mtime_ns": "int",
-                            "sha256_ends": "str",
-                            "size": "int"
-                          },
-                          "optional": []
-                        }
-                      },
-                      "optional": []
-                    }
-                  },
-                  "optional": []
-                }
-              },
-              "optional": []
+                "optional": []
+              }
             }
           },
           "optional": []
@@ -498,13 +281,7 @@
         "status": "str",
         "track_id": "int",
         "tracking_run_ids": {
-          "members": {
-            "recording_000": "str",
-            "recording_001": "str",
-            "recording_002": "str",
-            "recording_003": "str"
-          },
-          "optional": []
+          "map": "str"
         }
       },
       "optional": [

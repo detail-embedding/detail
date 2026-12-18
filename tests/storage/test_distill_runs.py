@@ -54,10 +54,12 @@ def test_delete_run_prunes_only_the_index(tmp_path):
 def test_progress_round_trip_and_absent_is_none(tmp_path):
     proj = experiment_store.create_experiment(tmp_path, "proj")
     assert distill_store.read_progress(proj, "distill_001") is None
-    distill_store.write_progress(proj, "distill_001", {"phase": "training", "x": 1})
+    distill_store.write_progress(
+        proj, "distill_001", {"phase": "training", "stage_index": 1}
+    )
     assert distill_store.read_progress(proj, "distill_001") == {
         "phase": "training",
-        "x": 1,
+        "stage_index": 1,
     }
 
 

@@ -200,7 +200,21 @@ def _at(body: Any, part: str) -> Iterator[Any]:
 
 
 def _unknown_members(body: Mapping, row: formats.Format) -> Iterator[str]:
-    """Members of ``body``'s file-scope closed parts that their lists do not name."""
+    """Members of ``body``'s file-scope closed parts that their lists do not name.
+
+    For a zarr group ``body`` is its attributes, and ``attrs`` is the one part checked
+    here (the zarr doorway lists the arrays). A CSV's columns and an npz's arrays are
+    named in the table for the file check, and no record holds them.
+    """
+    if row.kind == "zarr":
+        allowed = row.closed.get("attrs")
+        if allowed is not None and "attrs" not in row.open:
+            for name in body:
+                if name not in allowed and name != NUMBER_KEY:
+                    yield f"attrs.{name}"
+        return
+    if row.kind not in ("yaml", "json", "jsonl"):
+        return
     for part, members in row.closed.items():
         if part in row.entry_scope or part in row.config_parts:
             continue

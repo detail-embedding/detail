@@ -60,10 +60,7 @@
             "teacher": {
               "members": {
                 "detect_runs": {
-                  "members": {
-                    "recording_000": "str"
-                  },
-                  "optional": []
+                  "map": "str"
                 },
                 "kind": "str",
                 "match": {
@@ -82,10 +79,7 @@
                   "optional": []
                 },
                 "tracking_runs": {
-                  "members": {
-                    "recording_000": "str"
-                  },
-                  "optional": []
+                  "map": "str"
                 }
               },
               "optional": []

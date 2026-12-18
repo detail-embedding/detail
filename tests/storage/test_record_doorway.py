@@ -184,12 +184,23 @@ def _text(path: pathlib.Path, body: dict) -> str:
     return json.dumps(body) if path.suffix == ".json" else yaml.safe_dump(body)
 
 
+def _body(format: str, count: int = 2) -> dict:
+    """A body of up to ``count`` members the format's top level may hold: a closed top
+    level refuses any other, and this file's tests are about the number, not the members.
+    """
+    row = formats.get(format)
+    listed = sorted(row.closed.get("", frozenset()) - {"schema_version"})
+    names = listed if listed and "" not in row.open else ["id", "name"]
+    return {name: "x" for name in names[:count]}
+
+
 @pytest.mark.parametrize("format", RECORD_FORMATS)
 def test_a_file_one_number_above_current_is_refused(tmp_path, format):
     row = formats.get(format)
     path = _path(tmp_path, format)
     newer = row.current + 1
-    path.write_text(_text(path, {"schema_version": newer, "id": "x"}), encoding="utf-8")
+    body = _body(format, 1)
+    path.write_text(_text(path, {"schema_version": newer, **body}), encoding="utf-8")
 
     for read in (records.read_record, records.record_number):
         with pytest.raises(NewerFormatError) as refused:
@@ -203,7 +214,9 @@ def test_a_file_one_number_above_current_is_refused(tmp_path, format):
         assert (refused.value.found, refused.value.supported) == (newer, row.current)
         assert (refused.value.format, refused.value.path) == (format, path.name)
     with pytest.raises(NewerFormatError):  # and it is never rewritten by an older copy
-        records.update_record(path, format, lambda body: body.update(id="y"))
+        records.update_record(
+            path, format, lambda held: held.update(dict.fromkeys(body, "y"))
+        )
     assert '"y"' not in path.read_text(encoding="utf-8-sig") and ": y" not in (
         path.read_text(encoding="utf-8-sig")
     )
@@ -212,8 +225,9 @@ def test_a_file_one_number_above_current_is_refused(tmp_path, format):
 @pytest.mark.parametrize("format", RECORD_FORMATS)
 def test_a_missing_number_reads_as_1(tmp_path, format):
     path = _path(tmp_path, format)
-    path.write_text(_text(path, {"id": "x"}), encoding="utf-8")
-    assert records.read_record(path, format) == {"id": "x"}
+    body = _body(format, 1)
+    path.write_text(_text(path, body), encoding="utf-8")
+    assert records.read_record(path, format) == body
     assert records.record_number(path, format) == 1
 
 
@@ -271,14 +285,18 @@ def test_a_number_that_is_not_a_whole_number_is_refused(tmp_path, found):
 def test_the_number_is_written_first_and_replaces_one_in_the_body(tmp_path, format):
     row = formats.get(format)
     path = _path(tmp_path, format)
-    records.write_record(path, format, {"id": "x", "schema_version": 99, "name": "n"})
+    body = _body(format)
+    first, *rest = body
+    records.write_record(
+        path, format, {first: "x", "schema_version": 99, **dict.fromkeys(rest, "x")}
+    )
     text = path.read_text(encoding="utf-8-sig")
     parsed = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
     if row.numbered:
-        assert list(parsed) == ["schema_version", "id", "name"]
+        assert list(parsed) == ["schema_version", *body]
         assert parsed["schema_version"] == row.current
     else:  # "none yet" in the table: written with no number, read as 1
-        assert list(parsed) == ["id", "name"]
+        assert list(parsed) == list(body)
     assert records.read_record(path, format) == parsed
     assert records.record_number(path, format) == (row.current if row.numbered else 1)
     assert sorted(p.name for p in tmp_path.iterdir()) == [path.name]

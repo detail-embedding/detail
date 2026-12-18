@@ -30,6 +30,7 @@ import zipfile
 import pytest
 import yaml
 
+from detail.core import format_members
 from detail.core import formats
 from detail.storage import format_shapes
 from scripts import build_stored_samples as build
@@ -268,46 +269,86 @@ def test_every_shape_change_has_a_file_in_its_set(placed):
 
 
 def closed_members_never_stored(
-    table: dict[str, formats.Format], held: dict[str, dict[str, dict]]
+    table: dict[str, formats.Format],
+    held: dict[str, dict[str, dict]],
+    excused: dict[str, dict[str, frozenset[str]]],
 ) -> list[str]:
-    """Members a closed part lists that no stored sample holds."""
+    """Members a closed part lists that no stored sample holds, apart from ``excused``."""
     out = []
     for name, row in table.items():
+        stored = shapes.stored_parts(row, held.get(name, {}))
         for part, members in row.closed.items():
-            seen = stored_members(held.get(name, {}), part)
-            out += [
-                f"{name} {part or 'top level'}: {member}"
-                for member in sorted(members - seen)
-            ]
+            missing = members - stored.get(part, set())
+            missing -= excused.get(name, {}).get(part, frozenset())
+            out += [f"{name} {part or 'top level'}: {m}" for m in sorted(missing)]
     return out
 
 
-def stored_members(by_key: dict[str, dict], part: str) -> set[str]:
-    """The names a format's stored shapes hold in ``part``."""
-    seen: set[str] = set()
-    for shape in by_key.values():
-        if part == "columns":
-            seen |= set(shape["columns"]["members"])
-        elif part == "arrays":
-            seen |= set(shape["arrays"])
-        elif part == "attrs":
-            seen |= set(shape["attrs"]["members"])
-        elif part == "" and "members" in shape:
-            seen |= set(shape["members"])
-    return seen
+def excused_members_a_sample_holds(
+    held: dict[str, dict[str, dict]],
+    excused: dict[str, dict[str, frozenset[str]]],
+) -> list[str]:
+    """Members listed as in no sample that a sample does hold: a stale excuse."""
+    out = []
+    for name, by_part in excused.items():
+        stored = shapes.stored_parts(formats.get(name), held.get(name, {}))
+        for part, members in by_part.items():
+            found = members & stored.get(part, set())
+            out += [f"{name} {part or 'top level'}: {m}" for m in sorted(found)]
+    return out
 
 
 def test_every_closed_member_appears_in_a_stored_sample(placed):
-    assert closed_members_never_stored(formats.FORMATS, shapes.derive_set(placed)) == []
+    """...or is listed in ``format_members.NOT_IN_A_SAMPLE``, which only comes down."""
+    held = shapes.derive_set(placed)
+    excused = format_members.NOT_IN_A_SAMPLE
+    assert closed_members_never_stored(formats.FORMATS, held, excused) == []
+    assert excused_members_a_sample_holds(held, excused) == []
+    assert sum(len(m) for by in excused.values() for m in by.values()) <= 62
 
 
 def test_a_closed_member_no_sample_holds_is_reported(placed):
     row = formats.get("frame_view")
     closed = {"arrays": row.closed["arrays"] | {"confidence"}}
     planted = {**formats.FORMATS, row.name: dataclasses.replace(row, closed=closed)}
-    assert closed_members_never_stored(planted, shapes.derive_set(placed)) == [
+    held = shapes.derive_set(placed)
+    excused = format_members.NOT_IN_A_SAMPLE
+    assert closed_members_never_stored(planted, held, excused) == [
         "frame_view arrays: confidence"
     ]
+    nested = formats.get("recording_record")
+    closed = {**nested.closed, "video": nested.closed["video"] | {"rotation"}}
+    planted = {
+        **formats.FORMATS,
+        nested.name: dataclasses.replace(nested, closed=closed),
+    }
+    assert closed_members_never_stored(planted, held, excused) == [
+        "recording_record video: rotation"
+    ]
+    assert excused_members_a_sample_holds(
+        held, {"recording_record": {"video": frozenset({"files"})}}
+    ) == ["recording_record video: files"]
+
+
+def test_every_part_a_sample_holds_is_named_closed_or_open(placed):
+    """No part is left unchecked by accident: each block of each stored file is in its
+    line's ``closed`` (with every member the samples hold there) or below a part the line
+    names open, is a module's settings (``config_parts``), or is one of
+    ``recording.yaml``'s per-entry lists."""
+    unnamed = []
+    for name, by_key in shapes.derive_set(placed).items():
+        row = formats.get(name)
+        for part, members in shapes.stored_parts(row, by_key).items():
+            listed = row.closed.get(part)
+            if listed is None and part in row.open:
+                continue  # open, with no members of Detail's own
+            if part in format_members.UNCHECKED.get(name, {}):
+                continue  # left unchecked on purpose, with its reason
+            if listed is None:
+                unnamed.append(f"{name} {part or 'top level'}: not named")
+            elif members - listed:
+                unnamed.append(f"{name} {part}: {sorted(members - listed)} not listed")
+    assert unnamed == []
 
 
 def test_a_shaped_file_is_one_the_shape_code_reads(placed):

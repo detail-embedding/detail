@@ -23,36 +23,18 @@
         "created_at": "str",
         "facing_camera_ratio": "float",
         "heading_coverage": {
-          "members": {
-            "track_0": {
+          "map": {
+            "map": {
               "members": {
-                "part_001": {
-                  "members": {
-                    "dropped": "int",
-                    "frames": "int",
-                    "interpolated": "int",
-                    "longest_gap_s": "float",
-                    "own": "int"
-                  },
-                  "optional": []
-                },
-                "part_002": {
-                  "members": {
-                    "dropped": "int",
-                    "frames": "int",
-                    "interpolated": "int",
-                    "longest_gap_s": "float",
-                    "own": "int"
-                  },
-                  "optional": []
-                }
+                "dropped": "int",
+                "frames": "int",
+                "interpolated": "int",
+                "longest_gap_s": "float",
+                "own": "int"
               },
               "optional": []
             }
-          },
-          "optional": [
-            "track_0"
-          ]
+          }
         },
         "heading_cutoff": "null",
         "heading_definition": {
@@ -87,26 +69,15 @@
         "readout": "null",
         "renderer_spec": {
           "list": {
-            "members": {
-              "background": {
-                "any_of": [
-                  "int",
-                  {
-                    "list": "int"
-                  }
-                ]
-              },
-              "fill": {
-                "list": "int"
-              },
-              "size": "int",
-              "type": "str"
-            },
-            "optional": [
-              "background",
-              "fill",
-              "size"
-            ]
+            "map": {
+              "any_of": [
+                "int",
+                {
+                  "list": "int"
+                },
+                "str"
+              ]
+            }
           }
         },
         "schema_version": "int",

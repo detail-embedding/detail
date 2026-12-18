@@ -4,76 +4,76 @@
   "revision": 1,
   "shapes": {
     "examples.yaml": {
-      "members": {
-        "created_at": "str",
-        "digest": "str",
-        "frames": {
-          "list": {
-            "members": {
-              "bbox": {
-                "list": "float"
+      "map": {
+        "any_of": [
+          "int",
+          {
+            "list": {
+              "members": {
+                "bbox": {
+                  "list": "float"
+                },
+                "frame_idx": "int",
+                "image": "str",
+                "marks": {
+                  "list": {
+                    "members": {
+                      "kind": "str",
+                      "target": "str",
+                      "visible": "bool",
+                      "x": "float",
+                      "y": "float"
+                    },
+                    "optional": []
+                  }
+                },
+                "part_id": "str",
+                "recording_id": "str",
+                "sampled_by": "str",
+                "t_ns": "int",
+                "track_id": "int",
+                "tracking_run_id": "str"
               },
-              "frame_idx": "int",
-              "image": "str",
-              "marks": {
-                "list": {
-                  "members": {
-                    "kind": "str",
-                    "target": "str",
-                    "visible": "bool",
-                    "x": "float",
-                    "y": "float"
-                  },
-                  "optional": []
-                }
-              },
-              "part_id": "str",
-              "recording_id": "str",
-              "sampled_by": "str",
-              "t_ns": "int",
-              "track_id": "int",
-              "tracking_run_id": "str"
-            },
-            "optional": [
-              "sampled_by"
-            ]
-          }
-        },
-        "id": "str",
-        "name": "str",
-        "purpose": "str",
-        "schema_version": "int",
-        "skeleton": {
-          "members": {
-            "edges": {
-              "list": {
-                "list": "str"
-              }
-            },
-            "layout": {
-              "list": {
-                "list": "float"
-              }
-            },
-            "names": {
-              "list": "str"
-            },
-            "pairs": {
-              "list": "empty"
+              "optional": [
+                "sampled_by"
+              ]
             }
           },
-          "optional": []
-        },
-        "skeleton_ref": {
-          "members": {
-            "digest": "str",
-            "id": "str",
-            "name": "str"
+          {
+            "members": {
+              "digest": "str",
+              "edges": {
+                "list": {
+                  "list": "str"
+                }
+              },
+              "id": "str",
+              "layout": {
+                "list": {
+                  "list": "float"
+                }
+              },
+              "name": "str",
+              "names": {
+                "list": "str"
+              },
+              "pairs": {
+                "list": "empty"
+              }
+            },
+            "optional": [
+              "digest",
+              "edges",
+              "id",
+              "layout",
+              "name",
+              "names",
+              "pairs"
+            ]
           },
-          "optional": []
-        }
-      },
-      "optional": []
+          "str"
+        ]
+      }
     }
   }
 }

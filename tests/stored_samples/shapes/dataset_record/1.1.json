@@ -68,13 +68,7 @@
           }
         },
         "per_class": {
-          "members": {
-            "0": "int",
-            "1": "int"
-          },
-          "optional": [
-            "1"
-          ]
+          "map": "int"
         },
         "schema_version": "int",
         "skeleton": {
@@ -127,22 +121,16 @@
               }
             },
             "detect_runs": {
-              "members": {
-                "recording_000": "str"
-              },
-              "optional": []
+              "map": "str"
             },
             "example_sets": {
-              "members": {
-                "recording_000": {
-                  "members": {
-                    "digest": "str",
-                    "id": "str"
-                  },
-                  "optional": []
-                }
-              },
-              "optional": []
+              "map": {
+                "members": {
+                  "digest": "str",
+                  "id": "str"
+                },
+                "optional": []
+              }
             },
             "frame_selection": {
               "members": {
@@ -181,10 +169,7 @@
             "run_id": "str",
             "sampling": "str",
             "tracking_runs": {
-              "members": {
-                "recording_000": "str"
-              },
-              "optional": []
+              "map": "str"
             }
           },
           "optional": [
