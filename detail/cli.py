@@ -33,6 +33,8 @@ from detail import console
 from detail import docs_access
 from detail import surfaces
 from detail.api import clip_montage as _clip_montage
+from detail.api.clip_render import CLIP_SIZE_PX
+from detail.api.clip_render import CLIP_SIZE_RANGE
 from detail.api.experiment import Experiment
 from detail.api.location_plots import FORMATS as LOCATION_PLOT_FORMATS
 from detail.api import tools as api_tools
@@ -43,6 +45,8 @@ from detail.cli_compute import backend_options
 from detail.cli_compute import compute_target
 from detail.cli_paths import UserPath
 from detail.configs.stream_select import BorisSelectionConfig, MedpcSessionConfig
+from detail.configs.dataset_export import DatasetExportConfig
+from detail.configs.dataset_export import frame_selection as dataset_frame_selection
 from detail.configs.detection import DetectionConfig
 from detail.configs.display import ConfidenceView
 from detail.configs.embedding import EmbeddingConfig
@@ -100,6 +104,7 @@ _BORIS = BorisSelectionConfig.model_fields
 _DET_DOC = {p["name"]: p for p in describe_config(DetectionConfig)}
 _EMB_DOC = {p["name"]: p for p in describe_config(EmbeddingConfig)}
 _QRY_DOC = {p["name"]: p for p in describe_config(QueryConfig)}
+_DSX_DOC = {p["name"]: p for p in describe_config(DatasetExportConfig)}
 _QSEG_DOC = {p["name"]: p for p in describe_config(QuickSegmentConfig)}
 _VIEW_DOC = {p["name"]: p for p in describe_config(ConfidenceView)}
 
@@ -2944,30 +2949,37 @@ def detection_prompt_test(
 # --------------------------------------------------------------------------- #
 # tracking
 # --------------------------------------------------------------------------- #
-def _coerce_hyperparam(schema: dict, key: str, raw: str):
-    """Coerce a CLI ``--hyperparam KEY=VALUE`` string to the type the selected
-    tracker declares in ``HYPERPARAMS_SCHEMA`` — so the generic flag works for any
-    tracker, present or future, the same way the GUI's schema-driven form does."""
-    if key not in schema:
-        raise click.ClickException(
-            f"unknown hyperparam {key!r}; allowed: {sorted(schema)}"
-        )
-    typ = schema[key][0]
-    if typ is bool:
-        low = raw.strip().lower()
-        if low in ("true", "1", "yes"):
-            return True
-        if low in ("false", "0", "no"):
-            return False
-        raise click.ClickException(
-            f"--hyperparam {key}: cannot read {raw!r} as bool (use true/false)"
-        )
-    try:
-        return typ(raw)
-    except (ValueError, TypeError):
-        raise click.ClickException(
-            f"--hyperparam {key}: cannot read {raw!r} as {typ.__name__}"
-        )
+def _hyperparam_pairs(
+    pairs: tuple[str, ...], taken: dict, owner: type | None
+) -> dict[str, str]:
+    """``--hyperparam KEY=VALUE`` pairs as ``{key: value}``, the values left as **strings**.
+
+    As with ``--method-param``, the owner's ``config_model`` (the chosen tracker's or trainer's)
+    types and range-checks them: it is the single source (§6.5) and the only thing that knows
+    what the chosen owner takes, so typing them here would be a second copy of every setting's
+    type. ``taken`` holds what the dedicated flags already set, and naming one of those again is
+    refused rather than silently resolved. With the owner's class given, the merged settings go
+    through its own ``validate_hyperparams`` here, so a mistyped name or a value out of range is
+    refused before the command looks anything else up; an unknown owner is left to the API,
+    which names it.
+    """
+    out: dict[str, str] = {}
+    for item in pairs:
+        key, sep, raw = item.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise click.ClickException(f"--hyperparam must be KEY=VALUE, got {item!r}")
+        if key in taken or key in out:
+            raise click.ClickException(
+                f"hyperparam {key!r} set twice (a dedicated flag and --hyperparam)"
+            )
+        out[key] = raw.strip()
+    if owner is not None:
+        try:
+            owner().validate_hyperparams({**taken, **out})
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    return out
 
 
 def _tracking_opts(f):
@@ -2999,8 +3011,9 @@ def _tracking_opts(f):
             multiple=True,
             metavar="KEY=VALUE",
             help="Set any hyperparam of the selected tracker (repeatable), e.g. "
-            "--hyperparam max_secondary=3. Coerced to the type the tracker declares; "
-            "see the tracker's schema. For knobs without a dedicated flag above.",
+            "--hyperparam max_secondary=3. Checked against the tracker's own settings "
+            "and their ranges, listed on the tracker's page in the docs. For knobs "
+            "without a dedicated flag above.",
         ),
         click.option(
             "--require-contiguous/--no-require-contiguous",
@@ -3120,7 +3133,9 @@ def _spec_selection(proj, module_id: str, refs: tuple[str, ...]) -> dict:
 #: ends". One flag, because it is one idea: a tracker may call it `max_missed_frames` or
 #: `max_missed` (the single-subject trackers), and a flag hardcoded to either spelling is a
 #: flag that fails on the other — offered on a command whose `--tracker` reaches both.
-_MISSED_KEYS = ("max_missed_frames", "max_missed")
+#: `max_missed` comes first: a tracker with neither is refused naming the first, and that
+#: should be the flag's own spelling, not one no offered tracker uses.
+_MISSED_KEYS = ("max_missed", "max_missed_frames")
 
 
 def _surfaced_trackers() -> list[str]:
@@ -3147,8 +3162,9 @@ def _missed_key(tracker_id: str) -> str:
 
     from detail.core.registries import TRACKERS
 
-    schema = getattr(TRACKERS.get(tracker_id), "HYPERPARAMS_SCHEMA", {})
-    return next((key for key in _MISSED_KEYS if key in schema), _MISSED_KEYS[0])
+    model = getattr(TRACKERS.get(tracker_id), "config_model", None)
+    fields = model.model_fields if model is not None else {}
+    return next((key for key in _MISSED_KEYS if key in fields), _MISSED_KEYS[0])
 
 
 def _build_tracking_hyperparams(
@@ -3162,8 +3178,9 @@ def _build_tracking_hyperparams(
     require_contiguous: bool | None,
     raw_hyperparams: tuple[str, ...],
 ) -> dict:
-    """Collect dedicated flags + ``--hyperparam KEY=VALUE`` into the tracker's
-    hyperparam dict, coerced against its schema (shared by recording + process runs)."""
+    """Collect dedicated flags + ``--hyperparam KEY=VALUE`` into the tracker's hyperparam
+    dict (shared by recording + process runs); the tracker's ``config_model`` checks it.
+    """
     hyperparams: dict = {}
     if iou_threshold is not None:
         hyperparams["iou_threshold"] = iou_threshold
@@ -3179,29 +3196,13 @@ def _build_tracking_hyperparams(
         hyperparams["max_secondary"] = max_secondary
     if require_contiguous is not None:
         hyperparams["require_contiguous"] = require_contiguous
-    if raw_hyperparams:
-        import detail.pipeline.tracking  # noqa: F401 — registers TRACKERS
+    import detail.pipeline.tracking  # noqa: F401 — registers TRACKERS
 
-        from detail.core.registries import TRACKERS
+    from detail.core.registries import TRACKERS
 
-        tracker_cls = TRACKERS.get(tracker_id)
-        if tracker_cls is None:
-            raise click.ClickException(
-                f"unknown tracker {tracker_id!r}; available: {_surfaced_trackers()}"
-            )
-        schema = dict(getattr(tracker_cls, "HYPERPARAMS_SCHEMA", {}))
-        for item in raw_hyperparams:
-            if "=" not in item:
-                raise click.ClickException(
-                    f"--hyperparam must be KEY=VALUE, got {item!r}"
-                )
-            key, raw = item.split("=", 1)
-            key = key.strip()
-            if key in hyperparams:
-                raise click.ClickException(
-                    f"hyperparam {key!r} set twice (a dedicated flag and --hyperparam)"
-                )
-            hyperparams[key] = _coerce_hyperparam(schema, key, raw)
+    hyperparams.update(
+        _hyperparam_pairs(raw_hyperparams, hyperparams, TRACKERS.get(tracker_id))
+    )
     return hyperparams
 
 
@@ -3877,25 +3878,25 @@ def dataset() -> None:
 @click.option(
     "--every-n",
     "every_n",
-    type=click.IntRange(min=1),
-    default=None,
-    help="Keep every Nth frame (default: all frames).",
+    type=_int_range(_DSX_DOC["every_n"]),
+    default=_DSX_DOC["every_n"]["default"],
+    help=_DSX_DOC["every_n"]["help"],
 )
 @click.option(
     "--val-split",
     "val_split",
-    type=FINITE_FLOAT,
-    default=0.15,
+    type=_float_range(_DSX_DOC["val_split"]),
+    default=_DSX_DOC["val_split"]["default"],
     show_default=True,
-    help="Fraction of frames held out for validation.",
+    help=_DSX_DOC["val_split"]["help"],
 )
 @click.option(
     "--min-contour-area",
     "min_contour_area",
-    type=int,
-    default=100,
+    type=_int_range(_DSX_DOC["min_contour_area"]),
+    default=_DSX_DOC["min_contour_area"]["default"],
     show_default=True,
-    help="Drop polygons smaller than this area (px).",
+    help=_DSX_DOC["min_contour_area"]["help"],
 )
 def dataset_create(
     experiment_dir: Path,
@@ -3907,12 +3908,11 @@ def dataset_create(
 ) -> None:
     """Export a YOLO dataset from a processing run; blocks until complete."""
     proj = _open_experiment(experiment_dir)
-    frame_selection = {"mode": "every_n", "n": every_n} if every_n else {"mode": "all"}
     try:
         run = proj.generate_dataset(
             name=name,
             source_run_id=source_run_id,
-            frame_selection=frame_selection,
+            frame_selection=dataset_frame_selection(every_n),
             val_split=val_split,
             min_contour_area=min_contour_area,
         )
@@ -4176,7 +4176,8 @@ def train() -> None:
     "raw_hyperparams",
     multiple=True,
     metavar="KEY=VALUE",
-    help="Set any trainer hyperparam (repeatable); coerced to its declared type.",
+    help="Set any trainer hyperparam (repeatable); checked against the trainer's own "
+    "settings and their ranges.",
 )
 @_BACKEND_OPTS
 def train_run(
@@ -4204,37 +4205,13 @@ def train_run(
         hyperparams["imgsz"] = imgsz
     if patience is not None:
         hyperparams["patience"] = patience
-    if raw_hyperparams:
-        import detail.trainers.ultralytics_yolo  # noqa: F401 — registers TRAINERS
+    import detail.trainers.ultralytics_yolo  # noqa: F401 — registers TRAINERS
 
-        from detail.core.registries import TRAINERS
+    from detail.core.registries import TRAINERS
 
-        trainer_cls = TRAINERS.get(trainer_id)
-        if trainer_cls is None:
-            raise click.ClickException(
-                f"unknown trainer {trainer_id!r}; available: {sorted(TRAINERS)}"
-            )
-        model_cls = getattr(trainer_cls, "config_model", None)
-        schema = (
-            {
-                name: (field.annotation, field.default)
-                for name, field in model_cls.model_fields.items()
-            }
-            if model_cls is not None
-            else {}
-        )
-        for item in raw_hyperparams:
-            if "=" not in item:
-                raise click.ClickException(
-                    f"--hyperparam must be KEY=VALUE, got {item!r}"
-                )
-            key, raw = item.split("=", 1)
-            key = key.strip()
-            if key in hyperparams:
-                raise click.ClickException(
-                    f"hyperparam {key!r} set twice (a dedicated flag and --hyperparam)"
-                )
-            hyperparams[key] = _coerce_hyperparam(schema, key, raw)
+    hyperparams.update(
+        _hyperparam_pairs(raw_hyperparams, hyperparams, TRAINERS.get(trainer_id))
+    )
     try:
         run = proj.train_model(
             name=name,
@@ -8482,8 +8459,8 @@ def _frame_range(text: str | None) -> tuple[int, int] | None:
     help="Cut a square around the subject rather than keeping the whole field of view.",
 )  # fmt: skip
 @click.option(
-    "--size", "size", type=int, default=None,
-    help="Longest side of an exported clip, in pixels (default 640).",
+    "--size", "size", type=click.IntRange(*CLIP_SIZE_RANGE), default=None,
+    help=f"Longest side of an exported clip, in pixels (default {CLIP_SIZE_PX}).",
 )  # fmt: skip
 @click.option(
     "--for-recording", "for_recordings", multiple=True,

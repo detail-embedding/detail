@@ -13,6 +13,36 @@ from pydantic import BaseModel, Field, field_validator
 from detail.core.dataclasses import LabelingClass
 
 
+def min_contour_area_field():
+    """``min_contour_area`` as every YOLO dataset source declares it (``LabelingConfig``,
+    ``configs/dataset_export.DatasetExportConfig``): one definition, so its bound, default and
+    help cannot drift between the two."""
+    return Field(
+        100,
+        ge=0,
+        description="Drop mask contours smaller than this many pixels.",
+        json_schema_extra={"advanced": True, "label": "Min contour area", "unit": "px"},
+    )
+
+
+def val_split_field():
+    """``val_split`` as every YOLO dataset source declares it; see
+    :func:`min_contour_area_field`."""
+    return Field(
+        0.15,
+        ge=0.0,
+        lt=1.0,
+        description="Fraction of labeled frames held out for validation (stratified per recording).",
+        # The GUI's box stops at 0.9, a practical cap: past it there is hardly a training set.
+        # Declared here so every dataset dialog agrees; the validator keeps `lt=1.0`.
+        json_schema_extra={
+            "advanced": True,
+            "label": "Validation split",
+            "ui_max": 0.9,
+        },
+    )
+
+
 class LabelingConfig(BaseModel):
     """Sample ``n_frames`` across the selected recordings (proportional to recording length) and label
     them with a prompt-capable model into a YOLO-seg dataset. ``sampling`` picks how frames are
@@ -47,25 +77,8 @@ class LabelingConfig(BaseModel):
         description="Confidence threshold for keeping a detection.",
         json_schema_extra={"advanced": True, "label": "Confidence threshold"},
     )
-    min_contour_area: int = Field(
-        100,
-        ge=0,
-        description="Drop mask contours smaller than this many pixels.",
-        json_schema_extra={"advanced": True, "label": "Min contour area", "unit": "px"},
-    )
-    val_split: float = Field(
-        0.15,
-        ge=0.0,
-        lt=1.0,
-        description="Fraction of labeled frames held out for validation (stratified per recording).",
-        # The GUI's box stops at 0.9, a practical cap: past it there is hardly a training set.
-        # Declared here so all three labeling dialogs agree; the validator keeps `lt=1.0`.
-        json_schema_extra={
-            "advanced": True,
-            "label": "Validation split",
-            "ui_max": 0.9,
-        },
-    )
+    min_contour_area: int = min_contour_area_field()
+    val_split: float = val_split_field()
     background_share: float = Field(
         0.1,
         ge=0.0,

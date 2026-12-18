@@ -638,7 +638,7 @@ def _run_clip(subject, dest, scope, progress, **options):
         track_id=int(options.get("track_id") or 0),
         renders=options.get("renders") or (clip_render.OVERLAY,),
         crop=bool(options.get("crop", False)),
-        size=int(options.get("size", 640)),
+        size=int(options.get("size") or clip_render.CLIP_SIZE_PX),
         progress=progress,
     )
 
@@ -1050,7 +1050,7 @@ def _run_clips(subject, dest, scope, progress, **options):
         ),
         renders=options.get("renders") or (clip_render.OVERLAY,),
         crop=bool(options.get("crop", False)),
-        size=int(options.get("size", 640)),
+        size=int(options.get("size") or clip_render.CLIP_SIZE_PX),
         max_per_cluster=options.get("max_per_cluster"),
         progress=progress,
     )

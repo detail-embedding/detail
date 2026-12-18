@@ -192,6 +192,8 @@ nav:
           - Query method - soft k-NN: modules/soft_knn.md
           - Temporal cluster method - DTW+FINCH: modules/dtw_finch.md
           - Temporal cluster method - codebook: modules/codebook_viterbi.md
+          - Tracker - Anchor: modules/anchor_tracker.md
+          - Tracker - IoU single: modules/iou_single_tracker.md
           - Trainer - YOLO: modules/ultralytics_yolo.md
           - Stream importer - CSV: modules/timeseries_csv.md
           - Stream importer - MED-PC: modules/medpc.md

@@ -129,7 +129,7 @@ def test_run_tracking_with_no_tracker_records_the_one_it_resolved(tmp_path):
     assert record["tracker_id"] == DEFAULT_TRACKER
     # And the hyperparams it ran with, not an empty dict: the same rule one field over.
     assert set(record["hyperparams"]) == set(
-        TRACKERS[DEFAULT_TRACKER].HYPERPARAMS_SCHEMA
+        TRACKERS[DEFAULT_TRACKER].config_model.model_fields
     )
 
 
@@ -156,7 +156,9 @@ def test_run_tracking_unknown_tracker(tmp_path):
 
 def test_run_tracking_bad_hyperparams(tmp_path):
     recording = _setup(tmp_path)
-    with pytest.raises(ValueError, match="unknown hyperparams"):
+    with pytest.raises(
+        ValueError, match=r"anchor_tracker has no parameter\(s\) \['bogus'\]"
+    ):
         recording.run_tracking("det_01", "anchor_tracker", {"bogus": 1})
 
 

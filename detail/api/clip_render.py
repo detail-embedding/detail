@@ -39,6 +39,13 @@ OVERLAY = "overlay"
 MASK = "mask"
 RENDERS = (RAW, OVERLAY, MASK)
 
+#: A clip's longest side in pixels: the default, and the range every surface offers and
+#: ``exporters.check_request`` holds an export to before it starts. Below the floor a crop is
+#: a few pixels (0 fails inside the resize); above the ceiling a cropped frame costs size² of
+#: memory for every bout open at once. The source's aspect is kept either way.
+CLIP_SIZE_PX = 640
+CLIP_SIZE_RANGE = (64, 4096)
+
 
 def resolve_renders(renders: Sequence[str]) -> tuple[str, ...]:
     """Validate and de-duplicate a render request, keeping ``RENDERS`` order.
