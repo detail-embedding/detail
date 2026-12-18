@@ -135,6 +135,53 @@ def recording_run_entries(
     return found
 
 
+def run_file_entries(
+    experiment_dir: Path | str, kind: str, item_id: str, record: dict | None = None
+) -> list[dirscan.UnreadableEntry]:
+    """The ``run_file`` entries of one run, for its page: the files beside its outputs
+    that cannot be read.
+
+    ``kind`` is an experiment-level kind (``run``, ``analysis_run``, ``dataset``, ...).
+    A processing run keeps its run files in each recording's own run folder, so with its
+    ``record`` those folders are read too, found through the run's ``per_recording``.
+    """
+    experiment_dir = Path(experiment_dir)
+    _discover, folder_of = _ITEM_KINDS[kind]
+    found = folder_entries(
+        experiment_dir, folder_of(experiment_dir, item_id), kind, item_id
+    )
+    per_recording = (record or {}).get("per_recording")
+    for recording_id, stage in (
+        per_recording.items() if isinstance(per_recording, dict) else ()
+    ):
+        stage_id = stage.get("run_id") if isinstance(stage, dict) else None
+        if not stage_id:
+            continue
+        found += recording_run_file_entries(experiment_dir, recording_id, stage_id)
+    return [entry for entry in found if entry.kind == "run_file"]
+
+
+def recording_run_file_entries(
+    experiment_dir: Path | str, recording_id: str, run_id: str
+) -> list[dirscan.UnreadableEntry]:
+    """The ``run_file`` entries of one recording's run ``run_id`` (any stage)."""
+    experiment_dir = Path(experiment_dir)
+    recording_dir = experiment_store.recording_path(experiment_dir, recording_id)
+    try:
+        recording = recording_store.read_recording(recording_dir)
+    except dirscan.REPORTED_RECORD_ERRORS:
+        return []  # the recording itself is the unreadable item, listed as one
+    found = []
+    for runs_key in recording_store.RUN_LISTS:
+        for entry in recording_store.run_entries(recording, runs_key):
+            output = entry.get("output")
+            if entry.get("id") == run_id and isinstance(output, str) and output:
+                found += folder_entries(
+                    experiment_dir, recording_dir / output, "recording_run", run_id
+                )
+    return [entry for entry in found if entry.kind == "run_file"]
+
+
 def _recording_entries(
     experiment_dir: Path, recording_id: str, descend: bool
 ) -> list[dirscan.UnreadableEntry]:

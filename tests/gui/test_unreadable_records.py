@@ -59,9 +59,11 @@ def test_the_experiment_opens_and_the_recordings_page_says_which(qapp, broken):
     assert drain_until(qapp, lambda: not page._reading), "the table never filled"
     rows = _rows(page._table.view)
     assert rows == ["Tank A", unreadable_ui.row_label(page._unreadable[BROKEN_ID])]
-    # The rail lists what it can open: the unreadable recording has no page to go to.
-    assert drain_until(qapp, lambda: node.childCount() == 1), "the rail never filled"
+    # The rail lists the readable recording, then the unreadable one, muted, with why.
+    assert drain_until(qapp, lambda: node.childCount() == 2), "the rail never filled"
     assert node.child(0).text(0) == "Tank A"
+    assert node.child(1).text(0) == f"{BROKEN_ID} — cannot be read"
+    assert "recording.yaml" in node.child(1).toolTip(0)
 
 
 def test_an_unreadable_row_carries_why_and_a_double_click_explains_it(

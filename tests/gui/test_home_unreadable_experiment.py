@@ -74,10 +74,8 @@ def test_a_newer_experiment_has_a_card_that_says_to_update(qapp, workspace, tmp_
     texts = _texts(card)
     assert "from_the_future" in texts
     assert experiment_store.NEWER_DETAIL in texts
-    assert card._entry.reason.splitlines() == [
-        experiment_store.NEWER_DETAIL,
-        "config.yaml: number 3; this Detail reads up to 2",
-    ]
+    assert card._entry.reason == experiment_store.NEWER_DETAIL
+    assert card._entry.detail == "config.yaml: number 3; this Detail reads up to 2"
     assert card._root == newer.dir
     assert card.height() == page._cards[0].height()
     # The healthy card still fills in: one recording, read on its own (#157).
