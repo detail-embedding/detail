@@ -103,7 +103,7 @@ def test_import_can_rename(tmp_path):
     "payload, match",
     [
         ("just a string\n", "not a mapping"),
-        ("schema_version: 2\nname: x\nimporter: y\n", "schema_version"),
+        ("schema_version: 2\nname: x\nimporter: y\n", "made by a newer Detail"),
         ("schema_version: 1\nimporter: y\n", "no 'name'"),
         ("schema_version: 1\nname: x\n", "no 'importer'"),
         (

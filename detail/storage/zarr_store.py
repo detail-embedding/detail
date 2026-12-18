@@ -32,6 +32,11 @@ import zarr
 import zarr.storage
 
 from detail.core import atomic
+from detail.core import formats
+from detail.core import records
+from detail.core.errors import NewerFormatError
+from detail.core.errors import OlderFormatAppendError
+from detail.core.errors import UnreadableFileError
 
 
 class RetryingLocalStore(zarr.storage.LocalStore):
@@ -60,17 +65,122 @@ class RetryingLocalStore(zarr.storage.LocalStore):
         atomic.retry_on_lock(lambda: parent.set_sync(key, value))
 
 
-def open_group(path: Path | str, *, mode: str):
-    """Open the zarr group at ``path`` on a retrying store.
+class NoGroupError(UnreadableFileError, FileNotFoundError):
+    """A folder that holds no zarr group: damaged to a reader that needs the group, and
+    missing to one that builds what is missing.
 
-    ``mode`` is zarr's (``"r"`` / ``"a"`` / ``"w"``). The outer retry covers the open
-    itself: ``mode="w"`` empties an existing store first, and that delete is exposed to
-    the same sharing violation as the writes that follow it.
+    Every cache reader rebuilds on ``FileNotFoundError``, and a folder whose
+    ``zarr.json`` is not there yet (a rebuild between emptying and writing it, a clear
+    cut short) reached them as one: zarr's own ``GroupNotFoundError`` is both a
+    ``ValueError`` and a ``FileNotFoundError``. This keeps it both.
     """
+
+
+OLDER_APPEND = (
+    "This run was started by an earlier Detail and cannot be continued by this one; "
+    "start it again."
+)
+
+
+def _members(folder: Path) -> list[str]:
+    """Names of the group's members, from one listing of its folder: no member's
+    ``zarr.json`` is opened, and a name starting with ``.`` is not a member."""
+    return sorted(
+        entry.name
+        for entry in folder.iterdir()
+        if entry.name != "zarr.json" and not entry.name.startswith(".")
+    )
+
+
+def _check(root, row: formats.Format, path: Path) -> int:
+    """Check an existing group against its format and return its number.
+
+    The number and the attributes come from the group's ``zarr.json``, which the open
+    already loaded. Member names are listed only for a format with a closed list of
+    arrays that is not also open.
+    """
+    number = records.check_body(dict(root.attrs), row.name, path)
+    closed = row.closed.get("arrays")
+    if closed is not None and "arrays" not in row.open:
+        for name in _members(path):
+            if name not in closed:
+                shown = records.display_path(path)
+                raise NewerFormatError(
+                    records.newer_sentence(row.noun),
+                    path=shown,
+                    format=row.name,
+                    detail=f"{shown}: unknown array '{name}'",
+                )
+    return number
+
+
+def open_group(path: Path | str, *, mode: str, format: str):
+    """Open the zarr group at ``path`` as ``format``, on a retrying store: the zarr doorway.
+
+    ``format`` names the group's line in the table of formats (``core/formats.py``), which
+    says which number it carries (``DESIGN_PLAN.md`` §2 *Stored formats*):
+
+    - ``"w"`` empties and opens, then writes ``schema_version``, the format's current
+      number, as the first attribute, before the caller creates anything;
+    - ``"r"`` opens read-only and checks the group: a missing number reads as 1, a higher
+      one is refused;
+    - ``"a"`` checks a group that holds arrays as ``"r"`` does and refuses one whose number
+      is below the current one (a store is only grown by the Detail that started it); a
+      new or empty group gets the current number first.
+
+    The outer retry covers the open itself: ``mode="w"`` empties an existing store first,
+    and that delete is exposed to the same sharing violation as the writes that follow it.
+
+    Raises:
+        FileNotFoundError: mode ``"r"`` and nothing at ``path``.
+        NoGroupError: a folder at ``path`` holds no zarr group. It is an
+            ``UnreadableFileError`` and a ``FileNotFoundError``.
+        UnreadableFileError: an array is at ``path``, or the group's metadata is damaged.
+        NewerFormatError: a newer Detail made it.
+        PreReleaseFormatError: it has a pre-release form.
+        OlderFormatAppendError: mode ``"a"`` on a store an older Detail started.
+    """
+    if mode not in ("r", "a", "w"):
+        raise ValueError(f"mode must be 'r', 'a' or 'w', not {mode!r}")
+    row = formats.get(format)
+    path = Path(path)
     read_only = mode == "r"
 
     def _open():
-        store = RetryingLocalStore(Path(path), read_only=read_only)
+        store = RetryingLocalStore(path, read_only=read_only)
         return zarr.open_group(store=store, mode=mode)
 
-    return atomic.retry_on_lock(_open)
+    try:
+        root = atomic.retry_on_lock(_open)
+    except ValueError as exc:
+        # zarr's "no group here", "an array is here" and a damaged `zarr.json` are all
+        # ValueErrors; none of them is a message for a person. Nothing at `path` at all
+        # is a plain FileNotFoundError, and stays one; "no group here" stays one too.
+        shown = records.display_path(path)
+        refusal = (
+            NoGroupError if isinstance(exc, FileNotFoundError) else UnreadableFileError
+        )
+        raise refusal(
+            f"{shown} cannot be read: it is not a zarr group Detail wrote.",
+            path=shown,
+            format=row.name,
+        ) from exc
+    if mode == "r":
+        _check(root, row, path)
+        return root
+    if mode == "a" and any(True for _ in root.array_keys()):
+        number = _check(root, row, path)
+        if number < row.current:
+            shown = records.display_path(path)
+            raise OlderFormatAppendError(
+                OLDER_APPEND,
+                path=shown,
+                format=row.name,
+                found=number,
+                supported=row.current,
+                detail=f"{shown}: number {number}; this Detail writes {row.current}",
+            )
+        return root
+    if row.numbered and "schema_version" not in root.attrs:
+        root.attrs["schema_version"] = row.current
+    return root

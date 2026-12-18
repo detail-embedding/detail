@@ -42,6 +42,7 @@ import pytest
 from detail.api.authored_run import AuthoredRun
 from detail.api.experiment import Experiment
 from detail.core import atomic
+from detail.core.errors import UnreadableFileError
 from detail.models import imported
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import datasets as datasets_store
@@ -218,7 +219,7 @@ def test_a_lookup_by_id_still_raises_on_an_unreadable_record(experiment_dir):
     path = _distill_run(experiment_dir, "distill_001")
     path.write_bytes(b"\0" * path.stat().st_size)
 
-    with pytest.raises(Exception, match="special characters are not allowed"):
+    with pytest.raises(UnreadableFileError, match="cannot be read: the file is empty"):
         distill_store.read_run(experiment_dir, "distill_001")
 
 

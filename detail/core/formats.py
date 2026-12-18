@@ -1229,6 +1229,7 @@ _ROWS: tuple[Format, ...] = (
             ("skeleton_file", "an exported skeleton", "file", "26"),
             ("example_set_file", "an exported example set", "file", "26"),
             ("archive_manifest", "an experiment archive's manifest", "archive", "15"),
+            ("measures_manifest", "a measures export's record", "export", "23"),
         )
     ),
 )

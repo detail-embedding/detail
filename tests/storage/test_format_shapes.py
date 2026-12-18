@@ -28,6 +28,7 @@ import copy
 import dataclasses
 import itertools
 import json
+import re
 
 import numpy as np
 import pytest
@@ -90,9 +91,11 @@ def _unit(placed, name: str):
 def test_an_extra_array_is_reported(placed, tmp_path):
     path, row, saved = _unit(placed, "detection_part")
     copied = tmp_path / path.name
-    zarr_store.open_group(copied, mode="w").attrs["schema_version"] = 1
-    source = zarr_store.open_group(path, mode="r")
-    target = zarr_store.open_group(copied, mode="a")
+    zarr_store.open_group(copied, mode="w", format="detection_part").attrs[
+        "schema_version"
+    ] = 1
+    source = zarr_store.open_group(path, mode="r", format="detection_part")
+    target = zarr_store.open_group(copied, mode="a", format="detection_part")
     for name, array in source.arrays():
         target.create_array(
             name, shape=array.shape, chunks=array.chunks, dtype=array.dtype
@@ -154,7 +157,11 @@ def test_a_changed_type_is_reported_in_words(placed, tmp_path):
     path, row, saved = _unit(placed, "experiment_config")
     text = path.read_text(encoding="utf-8-sig")
     copied = tmp_path / "config.yaml"
-    copied.write_text(text + "next_recording_index: [4]\n", encoding="utf-8")
+    changed = re.sub(
+        r"(?m)^next_recording_index: .*$", "next_recording_index: [4]", text
+    )
+    assert changed != text
+    copied.write_text(changed, encoding="utf-8")
     body = format_shapes.derive_shape(copied, row)
     assert format_shapes.shape_matches(body, saved) == [
         "next_recording_index: a list of int where the saved shape has int"
@@ -298,9 +305,8 @@ def test_a_stated_type_applies_to_a_jsonl_line_and_a_zarr_attribute(tmp_path):
         formats.get("preview_frames"), column_types={"attrs.codec": "null|str"}
     )
     store = tmp_path / "frames.zarr"
-    zarr_store.open_group(store, mode="w").attrs.update(
-        {"schema_version": 1, "codec": "avc1"}
-    )
+    root = zarr_store.open_group(store, mode="w", format="preview_frames")
+    root.attrs["codec"] = "avc1"
     attrs = format_shapes.derive_shape(store, frames)["attrs"]
     assert attrs["members"]["codec"] == {"any_of": ["null", "str"]}
 

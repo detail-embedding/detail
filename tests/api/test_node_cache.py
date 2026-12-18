@@ -15,6 +15,7 @@ import zarr
 
 from detail.analysis import node_cache as tables_lib
 from detail.api import cluster_filter
+from detail.core import formats
 from detail.pipeline import temporal_clustering as temporal_pipeline
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import node_cache as store
@@ -49,7 +50,7 @@ def test_a_fit_writes_its_node_cache_with_the_declared_schema(cached_frames):
     run_dir, state, method, fit, cache = cached_frames
     root = zarr.open_group(store.cache_path(run_dir), mode="r")
     assert list(root.attrs)[0] == "schema_version"
-    assert root.attrs["schema_version"] == store.SCHEMA_VERSION
+    assert root.attrs["schema_version"] == formats.current("node_cache")
     assert (
         root.attrs[store.BUILT_FROM_ATTR]["fit"]
         == temporal_runs.fit_path(run_dir, method.shard_suffix).name

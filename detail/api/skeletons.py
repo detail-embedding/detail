@@ -23,12 +23,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import yaml
-
-from detail.core import atomic
 from detail.core.errors import UserInputError
 from detail.core.skeleton import PRESETS, Skeleton
 from detail.storage import locations
+from detail.storage import records
 from detail.storage import skeleton_library as library
 from detail.storage.user_yaml import read_user_yaml
 from detail.storage.user_yaml import refuse_unknown_keys
@@ -40,11 +38,19 @@ _BARE_FILE_KEYS = ("schema_version", "name", *_SKELETON_KEYS)
 #: Where a dependent's record sits under an experiment, and what to call it. Each record that
 #: copies a skeleton carries ``skeleton_ref``; the search reads only that field.
 _DEPENDENT_GLOBS = (
-    ("examples/*/examples.yaml", "example set"),
-    ("recordings/*/keypoint_detect/*/detect.yaml", "keypoint detect run"),
-    ("recordings/*/keypoint_track/*/track.yaml", "keypoint track run"),
-    ("datasets/*/dataset.yaml", "keypoint dataset"),
-    ("models/*/model.yaml", "trained model"),
+    ("examples/*/examples.yaml", "example set", "example_set"),
+    (
+        "recordings/*/keypoint_detect/*/detect.yaml",
+        "keypoint detect run",
+        "keypoint_detect_record",
+    ),
+    (
+        "recordings/*/keypoint_track/*/track.yaml",
+        "keypoint track run",
+        "keypoint_track_record",
+    ),
+    ("datasets/*/dataset.yaml", "keypoint dataset", "dataset_record"),
+    ("models/*/model.yaml", "trained model", "model_record"),
 )
 
 
@@ -220,16 +226,19 @@ def dependents_by_skeleton() -> dict[str, list[dict]]:
         exp_name = exp_dir.name
         config = exp_dir / "config.yaml"
         try:
-            exp_name = (yaml.safe_load(atomic.read_text(config)) or {}).get(
+            exp_name = records.read_record(config, "experiment_config").get(
                 "name", exp_name
             )
-        except (OSError, yaml.YAMLError):
+        except (OSError, ValueError):
             pass
-        for pattern, kind in _DEPENDENT_GLOBS:
+        for pattern, kind, record_format in _DEPENDENT_GLOBS:
             for path in sorted(exp_dir.glob(pattern)):
                 try:
-                    data = yaml.safe_load(atomic.read_text(path)) or {}
-                except (OSError, yaml.YAMLError):
+                    # Parsed, not checked: a record a newer Detail made still uses the
+                    # skeleton, and refusing it here would let the skeleton be changed
+                    # or deleted under it.
+                    data = records.parse_record(path, record_format)
+                except (OSError, ValueError):
                     continue
                 found = data.get("skeleton_ref") or {}
                 if not isinstance(found, dict):
@@ -333,15 +342,11 @@ def export_skeleton(
     if out.exists() and not overwrite:
         raise FileExistsError(f"{out} already exists")
     out.parent.mkdir(parents=True, exist_ok=True)
-    body = {
-        "schema_version": library.SCHEMA_VERSION,
-        "name": entry["name"],
-        "skeleton": entry["skeleton"].to_dict(),
-    }
-    tmp = out.parent / (out.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        yaml.dump(body, handle, sort_keys=False)
-    atomic.replace(tmp, out)
+    records.write_record(
+        out,
+        "skeleton_file",
+        {"name": entry["name"], "skeleton": entry["skeleton"].to_dict()},
+    )
     return out
 
 

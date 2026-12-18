@@ -91,10 +91,10 @@ def _snapshot(out) -> dict:
     """Everything a downstream stage reads: per-part assignments + the summary +
     the run yaml — for an exact identical-output comparison."""
     assigns = {
-        p.name: PartZarrReader(p).read()["object_id"].tolist()
+        p.name: PartZarrReader(p, "track_assignment").read()["object_id"].tolist()
         for p in sorted((out / "assignments").glob("part_*.zarr"))
     }
-    tracks = PartZarrReader(out / "tracks.zarr").read()
+    tracks = PartZarrReader(out / "tracks.zarr", "track_summary").read()
     return {
         "assignments": assigns,
         "tracks": {k: np.asarray(v).tolist() for k, v in tracks.items()},

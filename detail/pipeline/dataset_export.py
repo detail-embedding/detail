@@ -13,9 +13,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-import yaml
 
-from detail.core import atomic
 from detail.core.dataclasses import DatasetExportJob, LabelingProgressEvent
 from detail.core.progress import ThrottledProgress, remaining_seconds
 from detail.core.utils import decode_mask, mask_to_polygon
@@ -24,6 +22,7 @@ from detail.executor.runners import register_runner
 from detail.pipeline._dataset_common import StagedExamples, sequential_frames
 from detail.storage import datasets as datasets_store
 from detail.storage import experiment as experiment_store
+from detail.storage import records
 from detail.storage import runs as runs_store
 from detail.storage import recording as recording_store
 from detail.storage.zarr_io import DetectionPartReader, PartZarrReader
@@ -160,7 +159,9 @@ def _gather_parts(experiment_root, record: dict, module_id: str) -> list[dict]:
         data = recording_store.read_recording(recording_dir)
         if module_id == "tracking":
             tracking_dir = recording_dir / "tracking" / run_id
-            track_meta = yaml.safe_load(atomic.read_text(tracking_dir / "track.yaml"))
+            track_meta = records.read_record(
+                tracking_dir / "track.yaml", "track_record"
+            )
             detection_run = track_meta["detection_run_id"]
             assignment_dir = tracking_dir / "assignments"
         else:
@@ -204,7 +205,10 @@ def _kept_mask(part: dict) -> np.ndarray | None:
     (``object_id < 0``) rows for a tracking source; keep all for detection."""
     if part["assignment"] is None:
         return None
-    return PartZarrReader(part["assignment"]).column("object_id")[:] >= 0
+    return (
+        PartZarrReader(part["assignment"], "track_assignment").column("object_id")[:]
+        >= 0
+    )
 
 
 def _candidate_frames(part: dict, job: DatasetExportJob) -> list[int]:

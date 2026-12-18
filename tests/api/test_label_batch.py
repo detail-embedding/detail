@@ -117,9 +117,13 @@ def test_batch_missing_file_rejected(experiment_dir, tmp_path):
 
 def test_batch_bad_schema_version(experiment_dir, tmp_path):
     manifest = tmp_path / "labels.yaml"
-    manifest.write_text(yaml.dump({"labels": {}}, sort_keys=False), encoding="utf-8")
-    with pytest.raises(ValueError, match="schema_version"):
+    manifest.write_text(
+        yaml.dump({"schema_version": 2, "labels": {}}, sort_keys=False),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="made by a newer Detail") as refused:
         Experiment(experiment_dir).import_behavior_labels(manifest)
+    assert refused.value.detail == "labels.yaml: number 2; this Detail reads up to 1"
 
 
 def test_batch_manifest_dict_form_declares_covered(experiment_dir, tmp_path):

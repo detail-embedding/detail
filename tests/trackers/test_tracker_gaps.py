@@ -71,7 +71,7 @@ def _track(tmp_path, tracker_id, parts, every_n_frames, offsets=None):
     )
     out = tmp_path / "out"
     tracker.track(job, _run(tmp_path, parts), out, part_frame_offsets=offsets)
-    return PartZarrReader(out / "tracks.zarr").read()
+    return PartZarrReader(out / "tracks.zarr", "track_summary").read()
 
 
 @pytest.mark.parametrize("tracker_id", sorted(TRACKERS))

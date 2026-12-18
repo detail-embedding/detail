@@ -278,10 +278,6 @@ def _read_envelope(unit: Path, root: Path) -> None:
     rundir.read_status(unit.parent)
 
 
-def _read_json(unit: Path, root: Path) -> None:
-    _json(unit)
-
-
 def _read_machine(unit: Path, root: Path) -> None:
     from detail.storage import run_facts
 
@@ -308,19 +304,32 @@ def _read_detection_part(unit: Path, root: Path) -> None:
     DetectionPartReader(unit).read()
 
 
-def _read_part_zarr(unit: Path, root: Path) -> None:
-    from detail.storage.zarr_io import PartZarrReader
+def _part_zarr(format: str):
+    """A probe that reads a part store of ``format`` whole, through the part reader."""
 
-    PartZarrReader(unit).read()
+    def probe(unit: Path, root: Path) -> None:
+        from detail.storage.zarr_io import PartZarrReader
+
+        PartZarrReader(unit, format).read()
+
+    return probe
+
+
+def _record(format: str):
+    """A probe that reads a record of ``format`` through the record doorway, for a record
+    Detail reads there without a typed reader of its own."""
+
+    def probe(unit: Path, root: Path) -> None:
+        from detail.storage import records
+
+        records.read_record(unit, format)
+
+    return probe
 
 
 def _read_prompt_test(unit: Path, root: Path) -> None:
     _json(unit / "test.json")
     _each_file(unit / "frames", _image)
-
-
-def _read_state_yaml(unit: Path, root: Path) -> None:
-    _yaml(unit)
 
 
 def _read_render_preview(unit: Path, root: Path) -> None:
@@ -623,7 +632,7 @@ PROBES: tuple[Probe, ...] = (
         _read_headings,
     ),
     Probe("notes", (EXPERIMENT + "/**/notes.md",), _read_notes),
-    Probe("id_marks", ("**/.ids.yaml",), _read_state_yaml),
+    Probe("id_marks", ("**/.ids.yaml",), _record("id_marks")),
     Probe(
         "markers",
         (
@@ -675,7 +684,11 @@ PROBES: tuple[Probe, ...] = (
     ),
     # ---- what every run folder holds --------------------------------------- #
     Probe("job_envelope", (EXPERIMENT + "/**/job.json",), _read_envelope),
-    Probe("part_progress", (EXPERIMENT + "/**/parts/{part}.json",), _read_json),
+    Probe(
+        "part_progress",
+        (EXPERIMENT + "/**/parts/{part}.json",),
+        _record("part_progress"),
+    ),
     Probe("run_machine", (EXPERIMENT + "/**/machine.yaml",), _read_machine),
     Probe("run_resources", (EXPERIMENT + "/**/resources.yaml",), _read_resources),
     Probe("activity_log", (EXPERIMENT + "/**/activity.csv",), _read_activity),
@@ -694,33 +707,39 @@ PROBES: tuple[Probe, ...] = (
         _read_prompt_test,
     ),
     Probe(
-        "track_record", (RECORDING + "/tracking/{run}/track.yaml",), _read_state_yaml
+        "track_record",
+        (RECORDING + "/tracking/{run}/track.yaml",),
+        _record("track_record"),
     ),
     Probe(
-        "track_handoff", (RECORDING + "/tracking/{run}/part_handoff.json",), _read_json
+        "track_handoff",
+        (RECORDING + "/tracking/{run}/part_handoff.json",),
+        _record("track_handoff"),
     ),
     Probe(
-        "track_summary", (RECORDING + "/tracking/{run}/tracks.zarr",), _read_part_zarr
+        "track_summary",
+        (RECORDING + "/tracking/{run}/tracks.zarr",),
+        _part_zarr("track_summary"),
     ),
     Probe(
         "track_assignment",
         (RECORDING + "/tracking/{run}/assignments/{part}.zarr",),
-        _read_part_zarr,
+        _part_zarr("track_assignment"),
     ),
     Probe(
         "embedding_record",
         (RECORDING + "/embeddings/{run}/embedding.yaml",),
-        _read_state_yaml,
+        _record("embedding_record"),
     ),
     Probe(
         "embedding_part",
         (RECORDING + "/embeddings/{run}/track_*/{part}.zarr",),
-        _read_part_zarr,
+        _part_zarr("embedding_part"),
     ),
     Probe(
         "kinematics_part",
         (RECORDING + "/embeddings/{run}/track_*/kinematics/{part}.zarr",),
-        _read_part_zarr,
+        _part_zarr("kinematics_part"),
     ),
     Probe(
         "render_preview",
@@ -924,7 +943,7 @@ PROBES: tuple[Probe, ...] = (
         (TOOL_RUN + "/test.json", TOOL_RUN + "/timestamps/{part}.npy"),
         _read_by_format,
     ),
-    Probe("preview_index", (PREVIEWS + "/index.json",), _read_json),
+    Probe("preview_index", (PREVIEWS + "/index.json",), _record("preview_index")),
     Probe(
         "preview_frames",
         (PREVIEWS + "/proxies/{key}/frames.zarr",),
@@ -942,8 +961,12 @@ PROBES: tuple[Probe, ...] = (
         ("exports/archives/{archive}", EXPORT + "/*.tar", EXPORT + "/*.tar.gz"),
         _read_archive,
     ),
-    Probe("export_manifest", (EXPORT + "/export.yaml",), _read_state_yaml),
-    Probe("comparison_report_manifest", (EXPORT + "/manifest.json",), _read_json),
+    Probe("export_manifest", (EXPORT + "/export.yaml",), _record("export_manifest")),
+    Probe(
+        "comparison_report_manifest",
+        (EXPORT + "/manifest.json",),
+        _record("comparison_report_manifest"),
+    ),
     Probe("exchange_file", ("exports/setups/**",), _read_by_format),
 )
 

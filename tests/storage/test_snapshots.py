@@ -12,6 +12,7 @@ import yaml
 
 import pytest
 
+from detail.core.errors import NewerFormatError
 from detail.storage import behavior_output as bo
 from detail.storage import snapshots
 
@@ -215,8 +216,9 @@ def test_a_record_from_another_schema_is_refused(tmp_path):
     record = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     record["schema_version"] = 99
     path.write_text(yaml.dump(record, sort_keys=False), encoding="utf-8")
-    with pytest.raises(ValueError, match="schema_version"):
+    with pytest.raises(NewerFormatError, match="made by a newer Detail") as newer:
         snapshots.read_snapshot(tmp_path, sid)
+    assert newer.value.found == 99
 
 
 def test_artifact_hash_is_none_without_an_artifact(tmp_path):

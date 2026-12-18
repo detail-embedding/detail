@@ -229,7 +229,7 @@ def _job_facts(job_dir, *, ram_gb, gpu_gb):
     from detail.storage import state_yaml
 
     job_dir.mkdir(parents=True, exist_ok=True)
-    state_yaml.write_state_yaml(job_dir / "machine.yaml", _JOB_MACHINE)
+    state_yaml.write_state_yaml(job_dir / "machine.yaml", _JOB_MACHINE, "run_machine")
     state_yaml.write_state_yaml(
         job_dir / "resources.yaml",
         {
@@ -237,6 +237,7 @@ def _job_facts(job_dir, *, ram_gb, gpu_gb):
             "gpu_backend": "cuda" if gpu_gb else None,
             "peak_gpu_reserved_bytes": int(gpu_gb * 2**30) if gpu_gb else None,
         },
+        "run_resources",
     )
 
 

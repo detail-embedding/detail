@@ -105,7 +105,9 @@ def test_proxy_frame_map_matches_the_timestamp_map(vfr_recording, write_vfr_vide
     _experiment, recording = vfr_recording
     assert recording.build_preview().built == 1
     key = _key(recording)
-    root = zarr_store.open_group(store.proxy_dir(key) / store.FRAMES_STORE, mode="r")
+    root = zarr_store.open_group(
+        store.proxy_dir(key) / store.FRAMES_STORE, mode="r", format="preview_frames"
+    )
     assert next(iter(root.attrs)) == "schema_version"
     assert root.attrs["schema_version"] == 1
     assert list(root.array_keys()) == ["src_frame"]
@@ -252,7 +254,7 @@ def test_masks_schema_and_rows(processed_recording, write_vfr_video):
     entry = data["tracking_runs"][0]
     detection = data["detection_runs"][0]
     path = store.masks_path(key, "track_01", store.masks_digest(entry, detection))
-    root = zarr_store.open_group(path, mode="r")
+    root = zarr_store.open_group(path, mode="r", format="preview_masks")
     assert next(iter(root.attrs)) == "schema_version"
     assert root.attrs["tracking_run_id"] == "track_01"
     assert root.attrs["built_from"] == store.masks_digest(entry, detection)

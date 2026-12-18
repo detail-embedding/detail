@@ -145,7 +145,8 @@ experiment root or recording directory. A string containing `/Users/`, `/home/` 
 written and read through a doorway: `core/records.py` (reached as `storage/records.py`) and
 `storage/zarr_store.py`. The doorway writes the format's number from `core/formats.py`, never a
 literal or a module constant, and refuses a higher one on every read (`DESIGN_PLAN.md` §2 *Stored
-formats*). Guard: `tests/storage/test_zarr_seam.py`; the record doorway's guard arrives with it (#178).
+formats*). Guards: `tests/storage/test_record_doorway.py`, `tests/storage/test_zarr_seam.py`,
+`tests/storage/test_format_numbers.py`.
 
 **Atomic writes for concurrently-read experiment files.** A YAML/JSON that a background worker
 rewrites while something else may read it is written to a sibling `*.tmp`, then moved into place

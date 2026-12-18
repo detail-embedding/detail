@@ -261,7 +261,9 @@ def test_bad_schema_version_rejected(tmp_path):
     _, (errors, _) = _validate(
         tmp_path, {"schema_version": 2, "recordings": [{"id": "s1"}]}
     )
-    assert any("schema_version" in e for e in errors)
+    assert any(
+        "made by a newer Detail" in e and "schema_version 2" in e for e in errors
+    )
 
 
 def test_offset_ns_must_be_int(tmp_path):

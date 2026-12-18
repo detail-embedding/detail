@@ -163,7 +163,7 @@ def test_a_reopened_store_is_cut_to_the_common_length_and_appends(tmp_path):
         _write(writer, _result(0))
         _write(writer, _result(1))
     # a flush torn across columns: frame_idx grew, the rest did not
-    root = zarr_store.open_group(path, mode="a")
+    root = zarr_store.open_group(path, mode="a", format="keypoint_detect_part")
     root["frame_idx"].resize((6,))
     root["frame_idx"][4:] = [2, 2]
     with KeypointDetectPartWriter(path, NAMES, C, spec) as writer:
@@ -181,7 +181,7 @@ def test_a_store_in_the_per_track_layout_is_refused(tmp_path):
     """A store written before 2026-10-21 has a skeleton and no ``layout``: never read, never
     appended to, and the message says what to do."""
     path = tmp_path / "track_0" / "part_001.zarr"
-    root = zarr_store.open_group(path, mode="a")
+    root = zarr_store.open_group(path, mode="a", format="keypoint_track_part")
     root.attrs["schema_version"] = 1
     root.create_array("frame_idx", shape=(0,), chunks=(10000,), dtype="int32")
     root.attrs["skeleton_names"] = list(NAMES)

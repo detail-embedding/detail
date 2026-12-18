@@ -2602,7 +2602,10 @@ class Recording:
                 ("track_ids", str(tracks_path)),
                 tracks_path,
                 lambda: sorted(
-                    int(t) for t in PartZarrReader(tracks_path).read()["track_id"]
+                    int(t)
+                    for t in PartZarrReader(tracks_path, "track_summary").read()[
+                        "track_id"
+                    ]
                 ),
             )
         )
@@ -2980,7 +2983,10 @@ class Recording:
                 f"tracking run {tracking_run_id!r} is {run.get('status')!r}, not complete"
             )
         tracks_path = self.dir / "tracking" / tracking_run_id / "tracks.zarr"
-        existing = {int(t) for t in PartZarrReader(tracks_path).read()["track_id"]}
+        existing = {
+            int(t)
+            for t in PartZarrReader(tracks_path, "track_summary").read()["track_id"]
+        }
         missing = [t for t in track_ids if int(t) not in existing]
         if missing:
             raise ValueError(

@@ -36,10 +36,10 @@ from types import MappingProxyType
 from typing import Any
 
 import numpy as np
-import yaml
 
 from detail.core import atomic
 from detail.core.formats import Format
+from detail.storage import records
 from detail.storage import zarr_store
 
 Shape = Any
@@ -173,10 +173,7 @@ def _merge_all(shapes: Iterable[Shape]) -> Shape:
 
 
 def _record(path: Path, format: Format) -> Shape:
-    text = atomic.read_text(path)
-    body = (
-        yaml.safe_load(text) if path.suffix in _SUFFIXES["yaml"] else json.loads(text)
-    )
+    body = records.parse_record(path, format.name)
     return _value(body, "", format.open, format.column_types)
 
 
@@ -366,7 +363,9 @@ def derive_shape(path: Path | str, format: Format) -> dict:
     if not has_shape(path, format):
         raise ValueError(f"{path.name} has no shape as a {format.name} ({format.kind})")
     if format.kind == "zarr":
-        return _group(zarr_store.open_group(path, mode="r"), format, "")
+        return _group(
+            zarr_store.open_group(path, mode="r", format=format.name), format, ""
+        )
     if format.kind == "folder":
         return _folder(path, format)
     if format.kind == "csv":

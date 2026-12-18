@@ -70,6 +70,23 @@ def test_a_skeleton_nothing_uses_is_edited_and_deleted_in_place(root):
         library.skeleton(made["id"])
 
 
+def test_a_record_a_newer_detail_made_still_holds_its_skeleton(root):
+    """The scan reads only ``skeleton_ref``: a record it cannot use is still a record that
+    uses the skeleton, so the points stay frozen."""
+    made = library.create_skeleton("rats", SK)
+    lab = Experiment.create("lab a", root)
+    example_set = lab.create_example_set("overhead", made["id"])
+    path = lab.dir / "examples" / example_set.id / "examples.yaml"
+    text = path.read_text(encoding="utf-8-sig")
+    assert text.startswith("schema_version: 1\n")
+    newer = text.replace("schema_version: 1", "schema_version: 2", 1)
+    path.write_text(newer, encoding="utf-8")
+
+    assert [d["kind"] for d in library.dependents(made["id"])] == ["example set"]
+    with pytest.raises(ValueError, match="used by example set .*delete those first"):
+        library.delete_skeleton(made["id"])
+
+
 def test_dependents_freeze_the_points_until_they_are_deleted(root):
     made = library.create_skeleton("rats", SK)
     a = Experiment.create("lab a", root)

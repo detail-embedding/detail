@@ -156,8 +156,12 @@ def _assert_same_as_a_full_write(experiment_dir, run_dir, instances, **kw):
     for name in ("instances.csv", "coverage.csv", "instance_features.csv"):
         assert filecmp.cmp(run_dir / name, full / name, shallow=False), name
     for unit in UNITS:
-        kept = zarr_store.open_group(frame_view.unit_path(run_dir, *unit), mode="r")
-        fresh = zarr_store.open_group(frame_view.unit_path(full, *unit), mode="r")
+        kept = zarr_store.open_group(
+            frame_view.unit_path(run_dir, *unit), mode="r", format="frame_view"
+        )
+        fresh = zarr_store.open_group(
+            frame_view.unit_path(full, *unit), mode="r", format="frame_view"
+        )
         assert sorted(kept.array_keys()) == sorted(fresh.array_keys()), unit
         for key in fresh.array_keys():
             assert np.array_equal(kept[key][:], fresh[key][:]), (unit, key)
@@ -259,7 +263,9 @@ def test_a_view_that_does_not_say_what_it_was_built_from_is_not_trusted(cohort):
     run_dir = cohort / "analysis" / "an_01"
     _write(cohort, run_dir, _bouts(), reuse=False)
     for unit in UNITS:
-        group = zarr_store.open_group(frame_view.unit_path(run_dir, *unit), mode="r+")
+        group = zarr_store.open_group(
+            frame_view.unit_path(run_dir, *unit), mode="a", format="frame_view"
+        )
         del group.attrs[frame_view.BUILT_FROM_ATTR]
 
     _write(cohort, run_dir, _bouts(), names={"3": ["rearing"]}, reuse=True)

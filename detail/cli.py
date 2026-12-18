@@ -71,6 +71,7 @@ from detail.core.dataclasses import (
     PromptTarget,
     TextCue,
 )
+from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
 from detail.core.ids import sorted_by_id
 from detail.core.protocols import ModelNotReadyError
@@ -154,8 +155,9 @@ def _open_experiment(experiment_dir: Path) -> Experiment:
     try:
         experiment = Experiment.open(experiment_dir)
     except (FileNotFoundError, ValueError) as e:
+        said = e.text if isinstance(e, StoredFormatError) else e
         raise click.ClickException(
-            f"could not open experiment at {experiment_dir}: {e}"
+            f"could not open experiment at {experiment_dir}: {said}"
         )
     # A one-recording run interrupted by Ctrl-C, a closed terminal or a script that never
     # waited leaves `recording.yaml` behind its `job.json`; every command adopts the real
@@ -920,7 +922,8 @@ class _ConsoleSafeGroup(click.Group):
         try:
             return super().invoke(ctx)
         except USER_ERRORS as exc:
-            raise click.ClickException(str(exc)) from exc
+            said = exc.text if isinstance(exc, StoredFormatError) else str(exc)
+            raise click.ClickException(said) from exc
         except OSError as exc:
             message = user_os_error_message(exc)
             if message is None:

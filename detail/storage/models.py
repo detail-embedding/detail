@@ -12,14 +12,12 @@ list (the same pattern as recordings, runs, datasets, and analysis §16).
 import shutil
 from pathlib import Path
 
-import yaml
 
-from detail.core import atomic
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 MODEL_FILENAME = "model.yaml"
 
 
@@ -47,20 +45,14 @@ def write_model_yaml(model_dir: Path | str, record: dict) -> None:
     Atomic (tmp + Windows-safe ``core.atomic.replace``): the training worker subprocess rewrites
     the authoritative status here while the GUI reads it, so a plain truncating write would let a
     reader parse an empty file — the atomic-write hard rule."""
-    out = {"schema_version": SCHEMA_VERSION}
-    out.update({k: v for k, v in record.items() if k != "schema_version"})
-    path = Path(model_dir) / MODEL_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(out, f, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(Path(model_dir) / MODEL_FILENAME, "model_record", record)
 
 
 def read_model_yaml(model_dir: Path | str) -> dict:
     path = Path(model_dir) / MODEL_FILENAME
     if not path.is_file():
         raise FileNotFoundError(f"no {MODEL_FILENAME} in {model_dir}")
-    return yaml.safe_load(atomic.read_text(path))
+    return records.read_record(path, "model_record")
 
 
 def set_model_status(
@@ -71,11 +63,13 @@ def set_model_status(
     ``error`` (a failure message) is recorded into the record so readers — the
     GUI detail page in particular — can show why a run failed.
     """
-    record = read_model_yaml(model_dir)
-    record["status"] = status
-    if error is not None:
-        record["error"] = error
-    write_model_yaml(model_dir, record)
+
+    def change(record: dict) -> None:
+        record["status"] = status
+        if error is not None:
+            record["error"] = error
+
+    records.update_record(Path(model_dir) / MODEL_FILENAME, "model_record", change)
 
 
 def delete_model(experiment_dir: Path | str, model_id: str) -> None:

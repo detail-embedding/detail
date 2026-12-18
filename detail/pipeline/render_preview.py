@@ -24,9 +24,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 
-from detail.core import atomic
 from detail.core import subject
 from detail.core.dataclasses import (
     RenderContext,
@@ -37,6 +35,7 @@ from detail.core.registries import TRANSFORMS
 from detail.core.visualize import assign_colors, bgr_to_rgb, draw_mask, rgb_to_bgr
 from detail.executor import rundir
 from detail.storage import recording as recording_store
+from detail.storage import records
 from detail.storage.video import read_frame_at
 from detail.storage.zarr_io import DetectionPartReader, PartZarrReader
 from detail.transforms import basic as _basic  # noqa: F401 — registers transforms
@@ -77,7 +76,7 @@ def run_render_preview(
 
     data = recording_store.read_recording(recording_dir)
     tracking_dir = recording_dir / "tracking" / job.tracking_run_id
-    track_meta = yaml.safe_load(atomic.read_text(tracking_dir / "track.yaml"))
+    track_meta = records.read_record(tracking_dir / "track.yaml", "track_record")
     detection_dir = recording_dir / "detections" / track_meta["detection_run_id"]
     det_envelope = rundir.read_envelope(detection_dir)
     frame_h, frame_w = det_envelope["mask_resolution"]
@@ -218,7 +217,7 @@ def _collect_candidates(
     ):
         det = DetectionPartReader(part_path).read()
         object_id = PartZarrReader(
-            tracking_dir / "assignments" / part_path.name
+            tracking_dir / "assignments" / part_path.name, "track_assignment"
         ).read()["object_id"]
         part: list[tuple[int, _Candidate]] = []
         for tid in sorted(requested):

@@ -6,20 +6,15 @@ machine-specific config, and no credentials (Tenet 6, Tenet 14). Recordings are
 discovered by scanning `recordings/`, never listed in config.
 """
 
-import os
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-import yaml
 
-from detail.core import atomic
 from detail.core.errors import UserInputError
 from detail.storage import dirscan
 from detail.storage import read_cache
-from detail.storage.user_yaml import read_user_yaml
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 CONFIG_FILENAME = "config.yaml"
 SUBDIRS = ("recordings", "analysis", "models", "datasets", "runs")
 
@@ -50,7 +45,7 @@ def create_experiment(
 #: What every surface says for an experiment whose ``config.yaml`` number is above the one
 #: this Detail reads: a later release raised it when the experiment first used a feature an
 #: older copy would misread.
-NEWER_DETAIL = "This experiment was made by a newer Detail. Update Detail to open it."
+NEWER_DETAIL = records.newer_sentence("experiment")
 
 
 def _refuse_legacy_layout(exp_dir: Path) -> None:
@@ -64,24 +59,7 @@ def _refuse_legacy_layout(exp_dir: Path) -> None:
 
 def _parse_config(exp_dir: Path, path: Path) -> dict:
     _refuse_legacy_layout(exp_dir)
-    config = read_user_yaml(path)
-    if not isinstance(config, dict):
-        raise UserInputError(f"{path} is not a mapping")
-    found = config.get("schema_version")
-    if (
-        isinstance(found, int)
-        and not isinstance(found, bool)
-        and found > SCHEMA_VERSION
-    ):
-        # Two lines: a surface with room for one (a card, a table row) shows the first.
-        raise UserInputError(
-            f"{NEWER_DETAIL}\n"
-            f"{CONFIG_FILENAME}: number {found}; this Detail reads up to {SCHEMA_VERSION}"
-        )
-    if found != SCHEMA_VERSION:
-        raise UserInputError(
-            f"{path} schema_version is {found!r}, expected {SCHEMA_VERSION}"
-        )
+    config = records.read_record(path, "experiment_config")
     if not config.get("name"):
         raise UserInputError(f"{path} has no 'name'")
     return config
@@ -99,10 +77,10 @@ def read_config(experiment_dir: Path | str) -> dict:
 
     Raises:
         FileNotFoundError: If ``config.yaml`` is absent.
-        ValueError: If it is malformed, has the wrong ``schema_version``, or has
-            no ``name``. A ``schema_version`` above the one this Detail reads raises a
-            ``UserInputError`` whose first line is :data:`NEWER_DETAIL` and whose second
-            names the number found and the number read.
+        ValueError: If it is malformed or has no ``name``. A damaged file is an
+            ``UnreadableFileError``; a ``schema_version`` above the one this Detail reads
+            is a ``NewerFormatError`` whose message is :data:`NEWER_DETAIL` and whose
+            ``detail`` names the number found and the number read.
     """
     exp_dir = Path(experiment_dir)
     path = exp_dir / CONFIG_FILENAME
@@ -116,30 +94,19 @@ def read_config(experiment_dir: Path | str) -> dict:
 
 
 def write_config(experiment_dir: Path | str, config: dict) -> None:
-    """Write ``config.yaml`` with ``schema_version`` forced to the literal first key (Tenet 7).
+    """Write ``config.yaml`` through the record doorway: a new file with the format's
+    number first, an existing one keeping the number it carries (``records.save_record``).
 
     Atomic, because it is rewritten while it is read — Home reads it for every experiment
-    card — and with a temp name **unique to this writer**, because it has more than one:
-    ``set_metadata`` from the GUI and ``next_recording_id`` from any process that adds a
-    recording (a CLI import beside the GUI). On a shared ``config.yaml.tmp`` the second
-    ``os.replace`` finds the first already moved it; ``roots._write`` is the same case.
+    card — and with a temp name unique to the writer (the doorway's), because it has more
+    than one: ``set_metadata`` from the GUI and ``next_recording_id`` from any process that
+    adds a recording (a CLI import beside the GUI).
     """
     if not config.get("name"):
         raise ValueError("config must have a non-empty 'name'")
-    ordered = {"schema_version": SCHEMA_VERSION}
-    for key, value in config.items():
-        if key != "schema_version":
-            ordered[key] = value
-    path = Path(experiment_dir) / CONFIG_FILENAME
-    tmp = path.parent / f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            yaml.dump(ordered, f, sort_keys=False)
-        atomic.replace(tmp, path)
-    finally:
-        tmp.unlink(
-            missing_ok=True
-        )  # a failed write must not leave litter in the experiment
+    records.save_record(
+        Path(experiment_dir) / CONFIG_FILENAME, "experiment_config", config
+    )
 
 
 RECORDING_ID_PREFIX = "recording_"
@@ -168,8 +135,11 @@ def next_recording_id(experiment_dir: Path | str) -> str:
         index += 1
         if recording_id not in existing:
             break
-    config["next_recording_index"] = index
-    write_config(exp_dir, config)
+    records.update_record(
+        exp_dir / CONFIG_FILENAME,
+        "experiment_config",
+        lambda held: held.update(next_recording_index=index),
+    )
     return recording_id
 
 
@@ -186,14 +156,18 @@ def set_metadata(
     Raises:
         ValueError: If ``name`` is given but empty.
     """
-    config = read_config(experiment_dir)
-    if name is not None:
-        if not name:
-            raise ValueError("experiment name must be non-empty")
-        config["name"] = name
-    if description is not None:
-        config["description"] = description
-    write_config(experiment_dir, config)
+    if name is not None and not name:
+        raise ValueError("experiment name must be non-empty")
+
+    def change(config: dict) -> None:
+        if name is not None:
+            config["name"] = name
+        if description is not None:
+            config["description"] = description
+
+    records.update_record(
+        Path(experiment_dir) / CONFIG_FILENAME, "experiment_config", change
+    )
 
 
 def discover_recordings(experiment_dir: Path | str) -> list[str]:

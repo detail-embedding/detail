@@ -259,7 +259,9 @@ class TemporalClusteringState:
 
 def write_temporal_state(run_dir: Path | str, state: TemporalClusteringState) -> Path:
     """Rewrite the authored state atomically."""
-    return state_yaml.write_state_yaml(temporal_yaml_path(run_dir), state.to_dict())
+    return state_yaml.write_state_yaml(
+        temporal_yaml_path(run_dir), state.to_dict(), "temporal_state"
+    )
 
 
 def read_temporal_state(run_dir: Path | str) -> TemporalClusteringState:
@@ -274,7 +276,7 @@ def read_temporal_state(run_dir: Path | str) -> TemporalClusteringState:
 
 def read_state_dict(run_dir: Path | str) -> dict:
     """The raw record, for a reader that wants a field without the dataclass."""
-    return state_yaml.read_state_yaml(temporal_yaml_path(run_dir))
+    return state_yaml.read_state_yaml(temporal_yaml_path(run_dir), "temporal_state")
 
 
 def has_temporal_state(run_dir: Path | str) -> bool:

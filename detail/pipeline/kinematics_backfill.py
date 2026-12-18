@@ -17,14 +17,13 @@ CPU-only: no model, no torch, no video decode. The masks are re-decoded, which i
 from pathlib import Path
 
 import numpy as np
-import yaml
 
 from detail.analysis import geometry
-from detail.core import atomic
 from detail.core import cpu
 from detail.core import lookahead
 from detail.core import subject
 from detail.executor import rundir
+from detail.storage import records
 from detail.storage.zarr_io import (
     DetectionPartReader,
     KinematicsPartWriter,
@@ -34,7 +33,7 @@ from detail.storage.zarr_io import (
 
 
 def _embedding_meta(run_dir: Path) -> dict:
-    return yaml.safe_load(atomic.read_text(run_dir / "embedding.yaml"))
+    return records.read_record(run_dir / "embedding.yaml", "embedding_record")
 
 
 def missing_parts(recording_dir: Path | str, embed_run_id: str) -> list[Path]:
@@ -71,7 +70,7 @@ def backfill_run(
         )
     meta = _embedding_meta(run_dir)
     tracking_dir = recording_dir / "tracking" / meta["tracking_run_id"]
-    track_meta = yaml.safe_load(atomic.read_text(tracking_dir / "track.yaml"))
+    track_meta = records.read_record(tracking_dir / "track.yaml", "track_record")
     detection_dir = recording_dir / "detections" / track_meta["detection_run_id"]
     frame_hw = rundir.read_envelope(detection_dir)["mask_resolution"]
 
@@ -130,9 +129,9 @@ def _backfill_part(
     """One part. Reads only this part's detection rows, so no cross-part index is ever formed."""
     det = DetectionPartReader(detection_dir / embedding_part.name).read()
     object_id = np.asarray(
-        PartZarrReader(tracking_dir / "assignments" / embedding_part.name).read()[
-            "object_id"
-        ]
+        PartZarrReader(
+            tracking_dir / "assignments" / embedding_part.name, "track_assignment"
+        ).read()["object_id"]
     )
     bbox_col = np.asarray(det["bbox"])
     # A track's detections on a frame are one subject (core/subject.py).
@@ -142,7 +141,7 @@ def _backfill_part(
         for i, frame in enumerate(groups.frames.tolist())
     }
 
-    embedded = PartZarrReader(embedding_part).read()
+    embedded = PartZarrReader(embedding_part, "embedding_part").read()
     out = kinematics_part_path(embedding_part)
     if out.exists():
         # A partial store from an interrupted run would otherwise be appended to, doubling

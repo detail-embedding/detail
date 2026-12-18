@@ -20,7 +20,6 @@ one is not.
 """
 
 import dataclasses
-import json
 import math
 import statistics
 from collections import defaultdict
@@ -34,6 +33,7 @@ from detail.core.utils import safe_stem
 from detail.report import exporter as exporter_lib
 from detail.report import tables as tablib
 from detail.report.style import DEFAULT_STYLE, FigureStyle
+from detail.storage import records
 
 STATS_FILENAME = "stats.csv"
 NODES_FILENAME = "nodes.csv"
@@ -2119,7 +2119,7 @@ def _write_manifest(
             if p.is_file()
         },
     }
-    path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+    records.write_record(path, "comparison_report_manifest", manifest)
     return manifest
 
 

@@ -29,11 +29,9 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 from detail.analysis import geometry
 from detail.core.visualize import bgr_to_rgb
 from detail.configs.embedding import EmbeddingConfig
-from detail.core import atomic
 from detail.core import subject
 from detail.core.dataclasses import (
     EmbeddingJob,
@@ -57,6 +55,7 @@ from detail.executor import rundir
 from detail.executor.runners import ProcessingModule, register_processing_module
 from detail.pipeline import _embedding_worker
 from detail.storage import experiment, read_cache, recording as recording_store
+from detail.storage import records
 from detail.storage import video_integrity
 from detail.storage.zarr_io import PartZarrReader, kinematics_part_path  # noqa: F401
 from detail.transforms import basic as _basic  # noqa: F401 — registers transforms
@@ -68,7 +67,6 @@ from detail.transforms.constructors import (
 )
 from detail.transforms.renderer import MaskRenderer
 
-SCHEMA_VERSION = 1
 # Embedding runs a multiprocess pool and emits by *polling* the worker progress
 # files at the shared live-bar cadence (§6) — it doesn't use the in-loop
 # ThrottledProgress helper (a worker.join(timeout) loop is already incremental).
@@ -126,17 +124,17 @@ def _largest_mask_px(
     recording_dir: Path, tracking_run_id: str, track_ids: list[int]
 ) -> int:
     tracking_dir = recording_dir / "tracking" / tracking_run_id
-    track_meta = yaml.safe_load(atomic.read_text(tracking_dir / "track.yaml"))
+    track_meta = records.read_record(tracking_dir / "track.yaml", "track_record")
     detection_dir = recording_dir / "detections" / track_meta["detection_run_id"]
     frame_h, frame_w = rundir.read_envelope(detection_dir)["mask_resolution"]
     wanted = np.asarray(sorted({int(t) for t in track_ids}), dtype=np.int64)
     largest = 0.0
     for part_path in sorted(detection_dir.glob("part_*.zarr")):
-        reader = PartZarrReader(part_path)
+        reader = PartZarrReader(part_path, "detection_part")
         bbox = reader.column("bbox")[:]
         frame_idx = reader.column("frame_idx")[:]
         object_id = PartZarrReader(
-            tracking_dir / "assignments" / part_path.name
+            tracking_dir / "assignments" / part_path.name, "track_assignment"
         ).column("object_id")[:]
         # A track's detections on a frame are one subject (``core/subject.py``), so the
         # canvas is sized to their union box, not to each detection alone.
@@ -185,8 +183,10 @@ def track_frames_at_cadence(
     """``(frame_idx, t_ns)`` of the frames one track occupies in a part at the run's
     cadence — the same rule `embed_one` selects rows by, so the heading computed here is
     for exactly the frames the worker embeds."""
-    reader = PartZarrReader(det_part_path)
-    object_id = np.asarray(PartZarrReader(assignment_path).column("object_id")[:])
+    reader = PartZarrReader(det_part_path, "detection_part")
+    object_id = np.asarray(
+        PartZarrReader(assignment_path, "track_assignment").column("object_id")[:]
+    )
     frame_idx = np.asarray(reader.column("frame_idx")[:]).astype(np.int64)
     t_ns = np.asarray(reader.column("t_ns")[:]).astype(np.int64)
     groups = subject.track_frames(frame_idx, object_id, track_id)
@@ -210,7 +210,7 @@ def headings_for_run(
 
     recording_dir = Path(recording_dir)
     tracking_dir = recording_dir / "tracking" / tracking_run_id
-    track_meta = yaml.safe_load(atomic.read_text(tracking_dir / "track.yaml"))
+    track_meta = records.read_record(tracking_dir / "track.yaml", "track_record")
     detection_dir = recording_dir / "detections" / track_meta["detection_run_id"]
     run = KeypointTrackRun(recording_dir, settings["keypoint_run_id"])
     frame_wh = (int(mask_size[1]), int(mask_size[0]))
@@ -304,7 +304,7 @@ def _largest_turned_mask_px(
     from detail.transforms.basic import turned_mask_extent
 
     tracking_dir = recording_dir / "tracking" / tracking_run_id
-    track_meta = yaml.safe_load(atomic.read_text(tracking_dir / "track.yaml"))
+    track_meta = records.read_record(tracking_dir / "track.yaml", "track_record")
     detection_dir = recording_dir / "detections" / track_meta["detection_run_id"]
     frame_h, frame_w = rundir.read_envelope(detection_dir)["mask_resolution"]
     # Every frame that could ever receive a heading, whatever gap a run fills: measured
@@ -316,7 +316,7 @@ def _largest_turned_mask_px(
     )
     largest = 0
     for det_part in sorted(detection_dir.glob("part_*.zarr")):
-        reader = PartZarrReader(det_part)
+        reader = PartZarrReader(det_part, "detection_part")
         rles = np.asarray(reader.column("mask_rle")[:])
         candidates = _turned_box_bounds(
             headings,
@@ -324,9 +324,9 @@ def _largest_turned_mask_px(
             track_ids,
             np.asarray(reader.column("frame_idx")[:]).astype(np.int64),
             np.asarray(
-                PartZarrReader(tracking_dir / "assignments" / det_part.name).column(
-                    "object_id"
-                )[:]
+                PartZarrReader(
+                    tracking_dir / "assignments" / det_part.name, "track_assignment"
+                ).column("object_id")[:]
             ).astype(np.int64),
             rles,
             (frame_h, frame_w),
@@ -482,7 +482,7 @@ def _mean_mask_color_rgb(
 
     data = recording_store.read_recording(recording_dir)
     tracking_dir = recording_dir / "tracking" / tracking_run_id
-    track_meta = yaml.safe_load(atomic.read_text(tracking_dir / "track.yaml"))
+    track_meta = records.read_record(tracking_dir / "track.yaml", "track_record")
     detection_dir = recording_dir / "detections" / track_meta["detection_run_id"]
     env = rundir.read_envelope(detection_dir)
     frame_h, frame_w = env["mask_resolution"]
@@ -771,7 +771,7 @@ def run(job: EmbeddingJob, run_dir, progress_cb, stop_event) -> None:
     recording_dir = run_dir.parent.parent
     recording_data = recording_store.read_recording(recording_dir)
     tracking_dir = recording_dir / "tracking" / job.tracking_run_id
-    track_meta = yaml.safe_load(atomic.read_text(tracking_dir / "track.yaml"))
+    track_meta = records.read_record(tracking_dir / "track.yaml", "track_record")
     detection_run_id = track_meta["detection_run_id"]
     detection_dir = recording_dir / "detections" / detection_run_id
     frame_h, frame_w = rundir.read_envelope(detection_dir)["mask_resolution"]
@@ -908,8 +908,10 @@ def _build_units(
             # the first event, not a per-unit sentinel.
             n_frames = len(
                 subject.track_frames(
-                    PartZarrReader(part_path).column("frame_idx")[:],
-                    PartZarrReader(assignment_path).column("object_id")[:],
+                    PartZarrReader(part_path, "detection_part").column("frame_idx")[:],
+                    PartZarrReader(assignment_path, "track_assignment").column(
+                        "object_id"
+                    )[:],
                     track_id,
                 )
             )
@@ -1239,7 +1241,6 @@ def _write_embedding_yaml(
     write is still visible to a reader mid-write. tmp + ``atomic.replace``, per the
     atomic-write hard rule (CLAUDE.md)."""
     data = {
-        "schema_version": SCHEMA_VERSION,
         "id": job.embedding_run_id,
         "created_at": job.created_at,
         "tracking_run_id": job.tracking_run_id,
@@ -1268,11 +1269,7 @@ def _write_embedding_yaml(
         "heading_coverage": heading_coverage or {},
         "status": status,
     }
-    path = Path(path)
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(data, f, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.write_record(Path(path), "embedding_record", data)
 
 
 def _shared_inputs(
@@ -1298,7 +1295,10 @@ def _shared_inputs(
     if resolved.get("all_tracks"):
         tracks_path = Path(recording_dir) / "tracking" / tracking_run_id / "tracks.zarr"
         track_ids = sorted(
-            {int(t) for t in PartZarrReader(tracks_path).read()["track_id"]}
+            {
+                int(t)
+                for t in PartZarrReader(tracks_path, "track_summary").read()["track_id"]
+            }
         )
     else:
         track_ids = [int(t) for t in resolved["track_ids"]]
@@ -1605,7 +1605,10 @@ class EmbeddingModule(ProcessingModule):
             )
             / "tracks.zarr"
         )
-        existing = {int(t) for t in PartZarrReader(tracks_path).read()["track_id"]}
+        existing = {
+            int(t)
+            for t in PartZarrReader(tracks_path, "track_summary").read()["track_id"]
+        }
         # "All tracks" is resolved per recording, so each recording embeds its own
         # full set (track ids are assigned independently per recording).
         if config.get("all_tracks"):

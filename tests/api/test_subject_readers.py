@@ -97,7 +97,7 @@ def test_the_sampler_and_embedding_see_one_subject_per_frame(split):
     det_dir = rec.dir / "detections" / "det_01"
     det = subject_frames._part_columns(DetectionPartReader(det_dir / "part_001.zarr"))
     assign = rec.dir / "tracking" / "track_01" / "assignments" / "part_001.zarr"
-    object_id = PartZarrReader(assign).column("object_id")[:]
+    object_id = PartZarrReader(assign, "track_assignment").column("object_id")[:]
     found = subject_frames.subject_frames(det, object_id, 0, 1)
     assert [f["frame_idx"] for f in found] == [0, 1]
     np.testing.assert_allclose(found[0]["bbox"], UNION, atol=1e-6)

@@ -82,7 +82,7 @@ def test_an_unreadable_row_carries_why_and_a_double_click_explains_it(
         unreadable_ui.row_label(page._unreadable[BROKEN_ID])
     )
     tip = model.item(broken_row, 0).toolTip()
-    assert tip.startswith(f"recordings/{BROKEN_ID}/recording.yaml is not valid YAML")
+    assert tip.startswith(f"recordings/{BROKEN_ID}/recording.yaml cannot be read: line")
 
     page._open_row(model.index(broken_row, 0))
     page._open_row(model.index(1 - broken_row, 0))
