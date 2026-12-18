@@ -17,6 +17,11 @@ which ``records.check_config`` checks when the settings are used.
 Each sweep is data-driven over a registry (the job types, the progress events, the
 modules), so a new member is covered the day it is registered, and each has a planted
 case that shows it can fail.
+
+The inverse is the same bug: a key only an older Detail wrote, refused as a newer one's.
+Such keys are retired, by name, on the class that reads them, and a reader that builds
+with ``cls(**d)`` builds from what ``check_keys`` returns, which leaves them out. The
+older keys here are ones real experiments made before the samples hold.
 """
 
 from __future__ import annotations
