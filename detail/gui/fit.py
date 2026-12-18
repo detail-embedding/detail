@@ -31,6 +31,7 @@ from detail.api.experiment import Experiment
 from detail.api.models import prompt_capable_models
 from detail.configs.distill import DEFAULT_N_FRAMES
 from detail.configs.labeling import LabelingConfig
+from detail.configs.labeling import number_classes
 from detail.configs.labeling import with_negative_prompt
 from detail.core.dataclasses import LabelingClass
 from detail.gui.compute_target import ComputeTargetRow
@@ -91,6 +92,16 @@ def _prompt_test_classes(
     except ValueError as exc:
         QMessageBox.information(parent, "Test prompts", str(exc))
         return None
+
+
+def _filled_classes(class_rows: list) -> list[LabelingClass]:
+    """The classes a form's ``(name, prompt, row)`` rows give: the rows with both filled
+    in, numbered over the rows kept (``number_classes``), so a blank row leaves no gap in
+    the class ids (#155)."""
+    texts = (
+        (name.text().strip(), prompt.text().strip()) for name, prompt, _ in class_rows
+    )
+    return number_classes((name, prompt) for name, prompt in texts if name and prompt)
 
 
 def _colored(label: QLabel, ok: bool) -> None:
@@ -220,7 +231,9 @@ class GenerateLabelingDialog(Dialog):
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
         with read_cache.pinned():
-            with_video = fill_sampling_list(self._recordings, experiment.recordings)
+            with_video = fill_sampling_list(
+                self._recordings, experiment.recording_listing()
+            )
         form.addRow(QLabel(sampling_label(with_video)), self._recordings)
         # Model + size/variant, mirroring the detection form: only prompt-capable models can
         # label. A no-variant model (SAM3) shows "(default)" → data None (a non-None variant on a
@@ -338,12 +351,7 @@ class GenerateLabelingDialog(Dialog):
         row.setParent(None)
 
     def _classes(self) -> list[LabelingClass]:
-        classes = []
-        for i, (name, prompt, _) in enumerate(self._class_rows):
-            n, p = name.text().strip(), prompt.text().strip()
-            if n and p:
-                classes.append(LabelingClass(class_id=i, name=n, prompt=p))
-        return classes
+        return _filled_classes(self._class_rows)
 
     def _open_prompt_test(self) -> None:
         dialog = self._build_prompt_test()
@@ -359,8 +367,9 @@ class GenerateLabelingDialog(Dialog):
         if classes is None:
             return None
         selected = selected_recording_ids(self._recordings)
+        # Every readable recording: an unreadable one is a greyed row in the picker (#152).
         recordings = [self._experiment.get_recording(sid) for sid in selected] or list(
-            self._experiment.recordings
+            self._experiment.recording_listing().items
         )
         if not recordings:
             QMessageBox.information(self, "Test prompts", "Add a recording to test on.")
@@ -573,7 +582,9 @@ class DistillDialog(Dialog):
         # replacing any workspace duplicate by dir, so a caller holding it — the app, a test
         # that monkeypatches its ``.distill`` — acts on the *same* object, not a fresh
         # Experiment for the same directory.
-        self._experiments = Experiment.list_all()
+        # The readable ones: an experiment whose config.yaml cannot be read is a card on Home
+        # saying why, and cannot be distilled from (#152).
+        self._experiments = list(Experiment.listing_all().items)
         if experiment is not None:
             self._experiments = [experiment] + [
                 e for e in self._experiments if e.dir != experiment.dir
@@ -771,7 +782,7 @@ class DistillDialog(Dialog):
             return
         with read_cache.pinned():
             with_video = fill_sampling_list(
-                self._recordings, self._experiment.recordings
+                self._recordings, self._experiment.recording_listing()
             )
         self._recordings_label.setText(sampling_label(with_video))
 
@@ -829,20 +840,16 @@ class DistillDialog(Dialog):
         row.setParent(None)
 
     def _classes(self) -> list[LabelingClass]:
-        classes = []
-        for i, (name, prompt, _) in enumerate(self._class_rows):
-            n, p = name.text().strip(), prompt.text().strip()
-            if n and p:
-                classes.append(LabelingClass(class_id=i, name=n, prompt=p))
-        return classes
+        return _filled_classes(self._class_rows)
 
     def _open_prompt_test(self) -> None:
         classes = _prompt_test_classes(self, self._classes(), self._negative.text())
         if classes is None:
             return
         selected = selected_recording_ids(self._recordings)
+        # Every readable recording: an unreadable one is a greyed row in the picker (#152).
         recordings = [self._experiment.get_recording(sid) for sid in selected] or list(
-            self._experiment.recordings
+            self._experiment.recording_listing().items
         )
         if not recordings:
             QMessageBox.information(self, "Test prompts", "Add a recording to test on.")

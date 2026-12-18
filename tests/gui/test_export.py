@@ -411,3 +411,33 @@ def test_export_dialog_says_nothing_when_source_video_has_video_to_pack(
 
     assert answered == [None]
     assert dialog._bundle_video_note.isHidden()
+
+
+def test_export_dialog_says_when_it_could_not_check_the_video(
+    qapp, tmp_path, monkeypatch
+):
+    """No note reads as "the video will be packed"; a check that failed says so (#157)."""
+    from detail.api import exporters
+    from detail.api.exporters import ExportSubject
+    from detail.gui import export as gui_export
+    from tests import waits
+
+    proj = _experiment(tmp_path)
+
+    def unreadable(_experiment):
+        raise PermissionError(13, "Permission denied", str(proj.dir / "recordings"))
+
+    monkeypatch.setattr(Experiment, "video_not_packed", unreadable)
+    subject = ExportSubject("experiment", proj.dir)
+    dialog = gui_export.ExportDialog(
+        subject, exporters.targets_for(subject), None, only=("bundle",)
+    )
+    dialog._bundle_video.setChecked(True)
+    dialog._estimate_timer.stop()
+    dialog._start_estimate()
+    note = dialog._bundle_video_note
+    waits.until(qapp, lambda: not note.isHidden(), "the failed check's note")
+    assert note.text() == (
+        "Could not check which video will be packed: recordings cannot be read: "
+        "Permission denied"
+    )
