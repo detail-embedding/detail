@@ -35,6 +35,7 @@ from detail.gui.dialog import Dialog
 from detail.gui.forms import AdvancedSection
 from detail.gui.modules import registry
 from detail.gui.recording_items import add_unreadable_rows
+from detail.gui.refusals import show_refusal
 from detail.gui.start_from import (
     StartFromRow,
     analysis_runs_for,
@@ -191,12 +192,7 @@ def _launch_in_background(dialog, work, error_title: str) -> None:
             dialog.reject()  # stopped before any run was reserved: nothing started
             return
         _set_form_busy(dialog, False)
-        message = (
-            str(exc)
-            if isinstance(exc, (ValueError, ModelNotReadyError))
-            else f"{type(exc).__name__}: {exc}"
-        )
-        QMessageBox.critical(dialog, error_title, message)
+        show_refusal(dialog, error_title, exc)
 
     call.done.connect(_done)
     call.failed.connect(_failed)

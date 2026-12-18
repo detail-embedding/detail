@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from detail.gui import ui_thread_gc
 from detail.gui.app import MainWindow
 from detail.gui.style import apply_style
+from detail.storage import experiment_lock
 
 APP_NAME = "detail"
 
@@ -88,6 +89,8 @@ def main() -> int:
     install_excepthook()  # before any window exists, so early failures are reported too
     configure_application(app)
     ui_thread_gc.install(app)  # the collector never runs on a worker thread
+    # Before the window is built: the app's holder files say `app` (§6, the experiment lock).
+    experiment_lock.set_process_kind("app")
     window = MainWindow()
     window.show()
     return app.exec()

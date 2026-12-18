@@ -32,9 +32,19 @@ declaration (``_FOLDER``), never from ``childCount()``, which a closed section h
 
 import contextlib
 import html
+import logging
+from dataclasses import dataclass
 from pathlib import Path
 
-from PyQt6.QtCore import QByteArray, QSettings, QSize, Qt, QThreadPool, QTimer
+from PyQt6.QtCore import (
+    QByteArray,
+    QEventLoop,
+    QSettings,
+    QSize,
+    Qt,
+    QThreadPool,
+    QTimer,
+)
 from PyQt6.QtGui import QCursor, QPalette
 from PyQt6.QtWidgets import (
     QApplication,
@@ -64,13 +74,16 @@ from detail.api import tools as api_tools
 from detail.api.experiment import Experiment
 from detail.api.exporters import ExportSubject
 from detail.api.readiness import ReadinessSignals
+from detail.core.progress import OperationCancelled
 from detail.core import buildinfo
 from detail.gui.active_processes import ActiveProcessesPage
+from detail.gui import busy
 from detail.gui import comparison as gui_comparison
 from detail.gui import export as gui_export
 from detail.gui import pages as gui_pages
 from detail.gui import preview_jobs
 from detail.gui import readiness_guide
+from detail.gui.refusals import show_refusal
 from detail.gui import run_writes
 from detail.gui import sections as gui_sections
 from detail.gui import unreadable as unreadable_ui
@@ -85,8 +98,11 @@ from detail.gui.scroll import PageScroll
 from detail.gui.status_color import ERROR, set_label_color
 from detail.gui.version_history import BuildLabel, VersionHistoryPopover
 from detail.gui.workers import BackgroundCall, import_progress_fraction
+from detail.storage import experiment_lock
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
+
+_log = logging.getLogger(__name__)
 
 _ROLE = Qt.ItemDataRole.UserRole
 #: Whether a rail node is a **folder** — a node whose click toggles expansion as well as
@@ -235,6 +251,48 @@ def _quit_message(active: dict[str, list[str]]) -> str:
         f"background if you quit; {ephemeral} import(s) stop and cannot be resumed."
     )
 
+
+#: How often the app checks the facts it cannot be told about (§6, *The experiment lock*).
+STATUS_CHECK_S = 10
+
+
+@dataclass(frozen=True)
+class StatusFacts:
+    """What one status check found. Later facts join this class, never a second timer."""
+
+    #: The active experiment's hold; ``None``: none is active, or it could not be read.
+    held: bool | None
+
+
+def _status_facts(experiment_dir: Path | None) -> StatusFacts:
+    """Each fact through its own API, each in its own ``try``: a fact that cannot be read
+    stays ``None`` and is logged. Qt-free; runs off the UI thread."""
+    held = None
+    if experiment_dir is not None:
+        try:
+            held = experiment_lock.held_here(experiment_dir)
+        except Exception:  # noqa: BLE001 — one unreadable fact must not hide the others
+            _log.exception("could not read the hold of %s", experiment_dir)
+    return StatusFacts(held=held)
+
+
+#: Rail node kinds whose payload is an experiment, and those whose payload starts with one.
+#: `_navigate` takes the experiment before it shows any of their pages.
+_EXPERIMENT_NODE_KINDS = frozenset(
+    {
+        "experiment",
+        "metadata",
+        "recordings",
+        "datasets",
+        "models",
+        "runs",
+        "analysis",
+        "comparisons",
+    }
+)
+_EXPERIMENT_ITEM_KINDS = frozenset(
+    {"recording", "dataset", "model", "run", "analysis_run", "comparison"}
+)
 
 _MODES = ("home", "runs", "config", "models", "keypoints", "tools", "docs")
 _MODE_LABELS = {
@@ -492,6 +550,14 @@ class MainWindow(QMainWindow):
 
         self._refresh_readiness()
         self._restore_layout()  # after the splitter exists, and before anything is shown
+        # One timer for every fact the app has to go and look at; today, whether another
+        # computer took the open experiment over.
+        self._status_call: BackgroundCall | None = None
+        self._status_timer = QTimer(self)
+        self._status_timer.setInterval(STATUS_CHECK_S * 1000)
+        self._status_timer.timeout.connect(self._check_status)
+        self._status_timer.start()
+        QTimer.singleShot(0, self._check_status)
         self._switch_mode("home")  # builds the rail + shows the experiments list
 
     # -- banner mode → full-width page (rail: project + Quick tools) --------- #
@@ -510,7 +576,8 @@ class MainWindow(QMainWindow):
         if not self._may_leave():
             return
         experiment = Experiment(run.experiment_dir)
-        self._open_experiment(experiment)
+        if not self._open_experiment(experiment):
+            return  # another computer has it: nothing of it is shown
         opener = self._active_run_openers().get(run.kind)
         if opener is not None:
             opener(run.run_id)
@@ -910,6 +977,15 @@ class MainWindow(QMainWindow):
         # every route rather than merely unlisted by one.
         if not surfaces.is_surfaced(kind):
             return
+        # Take the node's experiment before anything of it is shown. Refused (another computer
+        # has it): the page on screen, the rail and the active experiment stay as they were.
+        owner = None
+        if kind in _EXPERIMENT_NODE_KINDS:
+            owner = payload
+        elif kind in _EXPERIMENT_ITEM_KINDS:
+            owner = payload[0]
+        if owner is not None and not self._ensure_active(owner):
+            return
         self._set_page_help(kind)
         if kind == "experiment":
             self._ensure_active(payload)
@@ -1260,16 +1336,151 @@ class MainWindow(QMainWindow):
     def _show_experiments_home(self) -> None:
         self._show(gui_pages.HomePage(self._open_experiment), "All experiments")
 
-    def _ensure_active(self, experiment: Experiment) -> None:
+    def _ensure_active(self, experiment: Experiment) -> bool:
         """Make ``experiment`` the active one — the target of Distill, the import
         queue, and run actions — if it isn't already. Clicking inside a not-yet-active
-        experiment's folder switches to it without disturbing the tree's expansion."""
-        if self._experiment is not None and self._experiment.dir == experiment.dir:
-            return
-        self._activate_experiment(experiment)
-        self._refresh_shown()
+        experiment's folder switches to it without disturbing the tree's expansion.
 
-    def _activate_experiment(self, experiment: Experiment) -> None:
+        ``False`` when the experiment could not be taken (another computer has it): the
+        caller stops and shows nothing new."""
+        if self._experiment is not None and self._experiment.dir == experiment.dir:
+            return True
+        if not self._activate_experiment(experiment):
+            return False
+        self._refresh_shown()
+        return True
+
+    def _take_experiment(self, experiment: Experiment) -> bool:
+        """Take ``experiment`` for this computer, asking where the lock says to (§6).
+
+        On the UI thread on purpose: it is one read of ``lock.yaml`` and at most a few small
+        writes, and the caller needs the answer at once. Only the forced take-over waits, and
+        that runs off the thread behind a progress overlay.
+        """
+        try:
+            experiment.hold()
+            return True
+        except experiment_lock.ExperimentLeftOpenError as exc:
+            if not self._confirm_left_open(exc.holder):
+                return False
+            try:
+                experiment.hold(take_over=True)
+                return True
+            except experiment_lock.ExperimentInUseError as again:
+                return self._refused_in_use(experiment, again)
+        except experiment_lock.ExperimentInUseError as exc:
+            return self._refused_in_use(experiment, exc)
+        except experiment_lock.ComputerIdError as exc:
+            QMessageBox.critical(self, "Cannot open the experiment", str(exc))
+            return False
+        except PermissionError:
+            QMessageBox.critical(
+                self,
+                "Cannot open the experiment",
+                f"Detail cannot write to {experiment.dir}, so it cannot open the "
+                "experiment there. Check that you can write to that folder.",
+            )
+            return False
+
+    def _confirm_left_open(self, holder) -> bool:
+        """Ask before taking an experiment a computer that stopped left open."""
+        box = QMessageBox(self)
+        box.setWindowTitle(f"Experiment left open on {holder.computer}")
+        box.setText(experiment_lock.left_open_question(holder))
+        open_here = box.addButton("Open here", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        return box.clickedButton() is open_here
+
+    def _refused_in_use(self, experiment: Experiment, exc) -> bool:
+        """Say who has the experiment. While it is in use or closing there, also offer to
+        take it over anyway, for when nobody can close Detail on that computer."""
+        holder = exc.holder
+        box = QMessageBox(self)
+        box.setWindowTitle("Experiment in use")
+        box.setText(str(exc))
+        ok = box.addButton(QMessageBox.StandardButton.Ok)
+        anyway = None
+        if holder is not None and holder.state in ("in_use", "closing"):
+            anyway = box.addButton(
+                "Take over anyway…", QMessageBox.ButtonRole.ActionRole
+            )
+        box.setDefaultButton(ok)
+        box.setEscapeButton(ok)
+        box.exec()
+        if anyway is None or box.clickedButton() is not anyway:
+            return False
+        if not self._confirm_forced(experiment, holder):
+            return False
+        return self._force_take_over(experiment, holder)
+
+    def _confirm_forced(self, experiment: Experiment, holder) -> bool:
+        """The forced take-over's question: who has it, and the runs that will be stopped."""
+        runs = [
+            api_active.run_line(run)
+            for run in Experiment.runs_in_progress(experiment.dir)
+        ]
+        box = QMessageBox(self)
+        box.setWindowTitle(f"Take over from {holder.computer}?")
+        box.setText(experiment_lock.force_question(holder, runs))
+        take = box.addButton("Take over", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        return box.clickedButton() is take
+
+    def _force_take_over(self, experiment: Experiment, holder) -> bool:
+        """Take the experiment from a computer still using it, then wait until that
+        computer has stopped (about 40 s), off the UI thread, showing the wait."""
+        outcome: dict = {}
+        loop = QEventLoop(self)
+
+        def work(emit) -> None:
+            Experiment.force_take_over(
+                experiment.dir,
+                progress=lambda fraction, message: emit(message, fraction, ""),
+            )
+
+        def done(_result) -> None:
+            outcome["taken"] = True
+            loop.quit()
+
+        def failed(error: BaseException) -> None:
+            outcome["error"] = error
+            loop.quit()
+
+        busy.run_progress(
+            self,
+            work,
+            done,
+            label=f"Taking over from {holder.computer}…",
+            on_error=failed,
+        )
+        loop.exec()
+        error = outcome.get("error")
+        if error is not None and not isinstance(error, OperationCancelled):
+            show_refusal(self, "Experiment in use", error)
+        return bool(outcome.get("taken"))
+
+    def _activate_experiment(self, experiment: Experiment) -> bool:
+        """The one place the app takes an experiment. ``False``: it was not taken, and
+        nothing here changed."""
+        # First: before the read caches are dropped, before it becomes the active experiment
+        # and before reconcile runs, which writes only where the experiment is held.
+        if not self._take_experiment(experiment):
+            return False
+        previous = self._experiment
+        if (
+            previous is not None
+            and previous.dir != experiment.dir
+            and not (self._import_queue is not None and self._import_queue.active)
+        ):
+            # Let go of the experiment being left, so another computer can open it. Not
+            # while an import into it is still running here: that keeps writing.
+            previous.close()
         # Switching experiments drops the per-experiment read caches (the "hard reload" the
         # cache docstrings describe) so a long recording across many experiments doesn't
         # accumulate their entries. Keys are absolute paths, so this bounds growth —
@@ -1301,6 +1512,55 @@ class MainWindow(QMainWindow):
         self._preview_queue.failed.connect(self._on_preview_failed)
         self._preview_failures = []
         self._preview_queue.queue()
+        return True
+
+    # -- the status check: what another computer did to the open experiment -- #
+    def _check_status(self) -> None:
+        """Start one read of the status facts, unless the last one is still running."""
+        if self._status_call is not None and self._status_call.isRunning():
+            return
+        experiment_dir = self._experiment.dir if self._experiment is not None else None
+        call = BackgroundCall(lambda: _status_facts(experiment_dir), receiver=self)
+        call.done.connect(lambda facts: self._on_status_facts(experiment_dir, facts))
+        self._status_call = call
+        call.start()
+
+    def _on_status_facts(self, experiment_dir, facts: StatusFacts) -> None:
+        # An answer about an experiment the user has since left is ignored.
+        if self._experiment is None or self._experiment.dir != experiment_dir:
+            return
+        if facts.held is False:
+            self._on_lock_lost()
+
+    def _on_lock_lost(self) -> None:
+        """Another computer took the open experiment over: say so, stop writing to it, and
+        return to the experiments list."""
+        experiment = self._experiment
+        if experiment is None:
+            return
+        holder = Experiment.lock_holder(experiment.dir)  # only reads
+        if holder is None or holder.state == "here":
+            return  # one read that could not see the lock, not a take-over
+        self._experiment = None  # first: nothing below may be asked about it again
+        QMessageBox.warning(
+            self,
+            "Experiment taken over",
+            experiment_lock.taken_over_text(holder.computer),
+        )
+        if self._import_queue is not None:
+            self._import_queue.cancel()
+        self._stop_previews()
+        experiment.close()  # after a lost hold this writes nothing
+        # Straight to the experiments list, without asking about unsaved edits: a save would
+        # be refused, the experiment being another computer's now.
+        self._discard_content()
+        self._mode = "home"
+        self._banner.set_active("home")
+        self._tree.clear()
+        self._rail = None
+        self._show_rail(False)
+        self._show_experiments_home()
+        self._set_page_help("experiments_group")
 
     def _on_preview_progress(self, permille: int, status: str) -> None:
         if (
@@ -1333,15 +1593,19 @@ class MainWindow(QMainWindow):
         set_label_color(self._preview_label, ERROR)
         self._preview_label.show()
 
-    def _open_experiment(self, experiment: Experiment) -> None:
+    def _open_experiment(self, experiment: Experiment) -> bool:
         """Enter the **project view** — make the experiment active, show the left rail with
         its sections (the only place a rail appears), and show the experiment **overview** (a
         summary of its sections, not the Recordings list, §3.1). Reached from the Experiments list.
         The banner stays on Experiments; the breadcrumb + banner button exit back to the list.
+
+        ``False`` when the user chose to stay on the page they were on, or the experiment
+        could not be taken (another computer has it); nothing on screen changes then.
         """
         if not self._may_leave():
-            return
-        self._ensure_active(experiment)
+            return False
+        if not self._ensure_active(experiment):
+            return False
         self._mode = "home"
         self._banner.set_active("home")
         self._build_project_rail(
@@ -1354,6 +1618,7 @@ class MainWindow(QMainWindow):
         # question, which is worse than one that is missing.
         self._set_page_help("experiment")
         self._open_experiment_overview()
+        return True
 
     def _open_experiment_overview(self) -> None:
         """Show the open experiment's overview — the page the rail's **Overview** node and
@@ -1619,7 +1884,9 @@ class MainWindow(QMainWindow):
             return
         # A distill can be launched for any experiment from the machine-global Distill
         # surface — switch to the run's experiment so its Distill subtree follows it.
-        self._ensure_active(handle.experiment)
+        # The launch already took the experiment in this process, so this adopts the hold.
+        if not self._ensure_active(handle.experiment):
+            return
         self._refresh_training()  # the new run appears on the Models page
         self._show(
             gui_pages.DistillRunDetail(
@@ -1933,6 +2200,7 @@ class MainWindow(QMainWindow):
         active = self._active_runs()
         if not active:
             self._stop_previews()
+            self._let_go_of_experiment()
             super().closeEvent(event)
             return
         choice = self._confirm_quit(active)
@@ -1942,7 +2210,16 @@ class MainWindow(QMainWindow):
         if choice == "cancel_quit":
             self._cancel_all_active(active)
         self._stop_previews()
+        self._let_go_of_experiment()
         event.accept()
+
+    def _let_go_of_experiment(self) -> None:
+        """On quit: release the open experiment. A run left going keeps it held by itself
+        (its coordinator and workers each hold it), so this never frees an experiment that
+        is still being written."""
+        self._status_timer.stop()
+        if self._experiment is not None:
+            self._experiment.close()
 
     def _label_writes_landed(self) -> bool:
         """Ask before quitting over label writes still queued. ``False`` means don't quit yet.

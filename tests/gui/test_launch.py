@@ -1388,3 +1388,160 @@ def test_the_field_of_view_selection_survives_start_from_a_previous_run(qapp):
     fresh.on_recordings_changed([_R()])
     fresh.load_config(record)
     assert fresh.config()["arena_name"] == "rig A camera"
+
+
+# --- one refusal function for every window that starts a run (#192) ----------------- #
+def _launch_failing_with(qapp, tmp_path, monkeypatch, error):
+    """Launch a run whose API call raises ``error``; return the message boxes shown."""
+    from PyQt6.QtWidgets import QMessageBox
+
+    from detail.gui import launch
+    from detail.gui.launch import LaunchRunDialog
+
+    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch, "StageProgressWorker", _SyncStageProgressWorker)
+    dialog = LaunchRunDialog(_experiment_with_mixed_recordings(tmp_path))
+    dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
+    dialog._select_all.click()
+    dialog._config.validation_error = lambda: None
+    dialog._config.config = lambda: {}
+    dialog._config.covered_recording_ids = lambda: None
+
+    def _refuse(self, mid, recordings, config, progress=None):
+        raise error
+
+    monkeypatch.setattr(type(dialog._experiment), "run_processing", _refuse)
+    shown = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: shown.append(a[1:]))
+    accepted = []
+    monkeypatch.setattr(dialog, "accept", lambda: accepted.append(True))
+    dialog._run()
+    assert accepted == [] and dialog._ok_button.isEnabled()
+    return shown
+
+
+def test_a_lock_refusal_shows_its_text_alone(qapp, tmp_path, monkeypatch):
+    from detail.storage import experiment_lock as el
+
+    text = el.taken_over_text("lab-ws-3")
+    shown = _launch_failing_with(
+        qapp, tmp_path, monkeypatch, el.ExperimentInUseError(text, None)
+    )
+    assert [message for _title, message in shown] == [text]
+
+
+def test_no_machine_id_shows_its_text_alone(qapp, tmp_path, monkeypatch):
+    from detail.storage import experiment_lock as el
+
+    error = el.ComputerIdError(el.no_machine_id_text())
+    shown = _launch_failing_with(qapp, tmp_path, monkeypatch, error)
+    assert [message for _title, message in shown] == [str(error)]
+
+
+def test_a_bug_keeps_its_type_in_the_message(qapp, tmp_path, monkeypatch):
+    shown = _launch_failing_with(qapp, tmp_path, monkeypatch, KeyError("frames"))
+    assert [message for _title, message in shown] == ["KeyError: 'frames'"]
+
+
+#: §15's launch methods, as a window calls them, plus the keypoint panel's own ``launch``.
+_LAUNCH_CALLS = frozenset(
+    {
+        "run_processing",
+        "retry_run",
+        "distill",
+        "resume_distill",
+        "distill_keypoints",
+        "keypoint_dataset",
+        "generate_dataset",
+        "label_dataset",
+        "train_model",
+        "resume_training",
+        "run_export",
+        "run_analysis",
+        "launch",
+    }
+)
+
+
+def _handlers_that_miss_the_refusals(source: str) -> list[str]:
+    """``try`` blocks that call a launch method and whose handlers do not catch
+    ``LAUNCH_REFUSALS`` and show them through ``show_refusal``."""
+    import ast
+
+    out = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Try):
+            continue
+        calls = {
+            call.func.attr
+            for stmt in node.body
+            for call in ast.walk(stmt)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        }
+        launched = sorted(calls & _LAUNCH_CALLS)
+        if not launched:
+            continue
+        for handler in node.handlers:
+            caught = ast.unparse(handler.type) if handler.type is not None else ""
+            shows = any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "show_refusal"
+                for stmt in handler.body
+                for call in ast.walk(stmt)
+            )
+            if caught != "LAUNCH_REFUSALS" or not shows:
+                out.append(f"line {node.lineno}: {launched[0]} caught as {caught!r}")
+    return out
+
+
+def test_every_window_that_starts_a_run_shows_its_refusals_through_show_refusal():
+    """No window catches only ``(ValueError, FileNotFoundError)`` around a launch any more: the
+    experiment lock's refusals are ``RuntimeError``s, and escaped the Qt slot as a traceback.
+    """
+    import pathlib
+
+    gui = pathlib.Path(__file__).resolve().parents[2] / "detail" / "gui"
+    problems = {}
+    launching_tries = 0
+    for path in sorted(gui.rglob("*.py")):
+        source = path.read_text(encoding="utf-8-sig")
+        found = _handlers_that_miss_the_refusals(source)
+        if found:
+            problems[path.name] = found
+        launching_tries += source.count("except LAUNCH_REFUSALS as exc:")
+    assert launching_tries >= 7, "the scan found too few launch sites to mean anything"
+    assert not problems, problems
+
+    # The launches that run off the UI thread report through a callback instead of a `try`.
+    for name, function in (
+        ("launch.py", "_launch_in_background"),
+        ("pages.py", "_retry"),
+        ("export.py", "_on_submit_failed"),
+    ):
+        source = (gui / name).read_text(encoding="utf-8-sig")
+        body = source[source.index(f"def {function}(") :]
+        body = body[
+            : body.index("\n    def ", 1) if "\n    def " in body[1:] else len(body)
+        ]
+        assert "show_refusal(" in body, f"{name}::{function} does not use show_refusal"
+
+
+def test_the_scan_catches_a_window_that_catches_only_value_errors():
+    source = """
+def _run(self):
+    try:
+        self.run_handle = self._experiment.train_model(name)
+    except (ValueError, FileNotFoundError) as exc:
+        QMessageBox.critical(self, "Train model", str(exc))
+"""
+    assert _handlers_that_miss_the_refusals(source) == [
+        "line 3: train_model caught as '(ValueError, FileNotFoundError)'"
+    ]
+    fixed = source.replace(
+        "(ValueError, FileNotFoundError)", "LAUNCH_REFUSALS"
+    ).replace(
+        'QMessageBox.critical(self, "Train model", str(exc))',
+        "show_refusal(self, 'Train model', exc)",
+    )
+    assert _handlers_that_miss_the_refusals(fixed) == []
