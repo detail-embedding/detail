@@ -40,7 +40,7 @@ def _make_newer(name: str) -> Experiment:
     config = experiment.dir / "config.yaml"
     config.write_text(
         config.read_text(encoding="utf-8-sig").replace(
-            "schema_version: 1", "schema_version: 2"
+            "schema_version: 1", "schema_version: 3"
         ),
         encoding="utf-8",
     )
@@ -76,7 +76,7 @@ def test_a_newer_experiment_has_a_card_that_says_to_update(qapp, workspace, tmp_
     assert experiment_store.NEWER_DETAIL in texts
     assert card._entry.reason.splitlines() == [
         experiment_store.NEWER_DETAIL,
-        "config.yaml: number 2; this Detail reads up to 1",
+        "config.yaml: number 3; this Detail reads up to 2",
     ]
     assert card._root == newer.dir
     assert card.height() == page._cards[0].height()
@@ -107,7 +107,7 @@ def test_a_double_click_on_the_newer_card_explains_and_opens_nothing(
     assert opened == []
     (texts,) = shown
     assert any(experiment_store.NEWER_DETAIL in text for text in texts)
-    assert any("number 2; this Detail reads up to 1" in text for text in texts)
+    assert any("number 3; this Detail reads up to 2" in text for text in texts)
     assert any("Update Detail on this computer" in text for text in texts)
     assert not any("Fix or replace" in text for text in texts)
 

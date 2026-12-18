@@ -6,6 +6,7 @@ machine-specific config, and no credentials (Tenet 6, Tenet 14). Recordings are
 discovered by scanning `recordings/`, never listed in config.
 """
 
+import contextlib
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -116,11 +117,24 @@ def write_config(experiment_dir: Path | str, config: dict) -> None:
         records.write_record(path, "experiment_config", config, number=1)
 
 
+@contextlib.contextmanager
 def _config_lock(experiment_dir: Path | str):
     """The lock every read-modify-write of ``config.yaml`` holds: without it two of them
     (a recording added from the CLI beside a rename in the app, or either beside
     ``require_number``) each write back what they read and one change is lost."""
-    return atomic.file_lock(Path(experiment_dir) / CONFIG_LOCK_FILENAME)
+    lock = atomic.file_lock(Path(experiment_dir) / CONFIG_LOCK_FILENAME)
+    try:
+        lock.__enter__()
+    except PermissionError as error:
+        # Name the experiment, not the lock file beside its config: the folder is what a
+        # person can do something about (a read-only share, another user's files).
+        raise PermissionError(
+            error.errno, error.strerror, str(Path(experiment_dir))
+        ) from error
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def require_number(experiment_dir: Path | str, number: int, feature: str) -> None:
