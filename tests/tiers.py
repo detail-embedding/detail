@@ -264,6 +264,9 @@ GUARD_FILES = frozenset(
         # The CLI root shows a UserInputError as one line and lets a bug's traceback
         # through; one row per #33 finding with a CLI step.
         "tests/test_cli_user_errors.py",
+        # Every command holds its experiment or is listed read-only, swept over the click
+        # tree (#191).
+        "tests/test_cli_experiment_lock.py",
         "tests/pipeline/test_atomic_write_seam.py",
         # Counts the syscalls a listing makes rather than scanning for a pattern — same
         # job: the cost model is invisible to every behavioural test.

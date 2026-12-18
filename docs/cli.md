@@ -196,7 +196,38 @@ not. Every stage command takes `--experiment` and
 `--recording`. For every run parameter's bounds, default, and description in one
 table, see the [Parameters reference](reference/parameters.md).
 
+### One computer at a time
+
+An experiment on a shared drive is open on one computer at a time. A command that writes or
+starts a run takes the experiment for this computer while it runs. If another computer has it,
+the command stops with one line and changes nothing:
+
+```
+Error: This experiment is in use on lab-ws-3 since 14:02. Close Detail there first.
+```
+
+These commands only read, so they work while another computer has the experiment:
+
+- `experiment status`, `experiment list-stream-presets`, `experiment list-headings`
+- `recording status`
+- `process list`, `process status`
+- `dataset list`, `dataset status`
+- `train list`, `train status`
+- `distill list`, `distill status`
+- `analysis list`, `analysis status`
+- `comparison list`, `export list`, `notes show`
+
+The experiment is free again a few minutes after the last Detail window, command or run on
+that computer ends. If that computer crashed or was turned off, use
+[`experiment take-over`](#experiment).
+
 ### `experiment`
+- `take-over --experiment <dir> [--force] [--yes]`: take over an experiment another computer
+  left open (it crashed, or was turned off). It says who had the experiment and since when,
+  then asks; `--yes` skips the question. An experiment that is still in use is refused. Add
+  `--force` only when nobody can close Detail on the other computer: it lists the runs in
+  progress there, which will be stopped, asks, and then waits about 40 seconds so the other
+  computer has stopped before this one writes.
 - `create <name> --dir <parent>`: create `<parent>/<name>/`. Use
   `--dir ~/Documents/DetailExperiments` to put it in the GUI's managed workspace.
 - `status --experiment <dir>`: identity + recording list + per-recording run counts. A

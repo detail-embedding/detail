@@ -1,0 +1,332 @@
+"""The experiment lock in the CLI: who holds, who only reads, and what a refusal prints (#191).
+
+**The class this guards.** A command that opens an experiment some third way neither holds it
+nor is known to be read-only, so it writes to an experiment another computer has. Every
+command that takes ``--experiment`` opens through ``_open_experiment`` (holds) or
+``_read_experiment`` (takes nothing), and the commands that use the second are exactly
+``READ_ONLY_COMMANDS``. The sweep walks the click tree, so a new command is covered the day it
+is added; ``test_the_sweep_catches_a_command_that_opens_another_way`` plants one that is not.
+"""
+
+import inspect
+from pathlib import Path
+
+import click
+import pytest
+from click.testing import CliRunner
+
+from detail import cli
+from detail import cli_keypoints
+from detail.api.experiment import Experiment
+from detail.cli import main
+from detail.storage import experiment_lock as el
+from tests import lock_stand_in as other
+
+#: How a command's own source opens its experiment. ``cli_keypoints._open`` is
+#: ``_open_experiment`` under another name.
+_HOLDS = ("_open_experiment(", "_open(")
+_READS = "_read_experiment("
+
+
+def _commands(group=main, prefix=""):
+    for name, command in group.commands.items():
+        path = f"{prefix} {name}".strip()
+        if isinstance(command, click.Group):
+            yield from _commands(command, path)
+        else:
+            yield path, command
+
+
+def _takes_experiment(command) -> bool:
+    return any(param.name == "experiment_dir" for param in command.params)
+
+
+def _opens(command) -> set[str]:
+    """``{"hold"}``, ``{"read"}``, both, or neither, from the command's own source."""
+    source = inspect.getsource(command.callback)
+    found = set()
+    if any(marker in source for marker in _HOLDS):
+        found.add("hold")
+    if _READS in source:
+        found.add("read")
+    return found
+
+
+def _problems(commands) -> list[str]:
+    out = []
+    for path, command in commands:
+        opens = _opens(command)
+        if path in cli.OPENS_NOTHING:
+            if opens:
+                out.append(
+                    f"{path}: listed as opening nothing, but opens an experiment"
+                )
+            continue
+        if _takes_experiment(command) and len(opens) != 1:
+            out.append(
+                f"{path}: takes --experiment and opens through {sorted(opens) or 'neither'}; "
+                "use _open_experiment (holds) or _read_experiment (read-only), one of them"
+            )
+        if ("read" in opens) != (path in cli.READ_ONLY_COMMANDS):
+            out.append(
+                f"{path}: uses _read_experiment only if it is in READ_ONLY_COMMANDS, and "
+                "every command listed there must use it"
+            )
+    return out
+
+
+def test_every_command_holds_its_experiment_or_is_listed_as_read_only():
+    commands = list(_commands())
+    paths = {path for path, _command in commands}
+    assert len(commands) > 100, "the click tree was not walked"
+    assert (
+        set(cli.READ_ONLY_COMMANDS) <= paths
+    ), "READ_ONLY_COMMANDS names a missing command"
+    assert set(cli.OPENS_NOTHING) <= paths
+    assert len(set(cli.READ_ONLY_COMMANDS)) == len(cli.READ_ONLY_COMMANDS) == 17
+    assert _problems(commands) == []
+
+
+def test_the_sweep_catches_a_command_that_opens_another_way():
+    """Guard the guard: each way of getting it wrong is reported."""
+
+    @click.command()
+    @click.option("--experiment", "experiment_dir")
+    def bare(experiment_dir):
+        Experiment(experiment_dir).set_metadata(name="x")
+
+    @click.command()
+    @click.option("--experiment", "experiment_dir")
+    def unlisted_reader(experiment_dir):
+        cli._read_experiment(experiment_dir)
+
+    @click.command()
+    @click.option("--experiment", "experiment_dir")
+    def listed_but_holds(experiment_dir):
+        cli._open_experiment(experiment_dir)
+
+    problems = _problems(
+        [
+            ("probe bare", bare),
+            ("probe reader", unlisted_reader),
+            ("experiment status", listed_but_holds),
+        ]
+    )
+    assert len(problems) == 3
+    assert "probe bare: takes --experiment and opens through neither" in problems[0]
+    assert problems[1].startswith("probe reader: uses _read_experiment only if")
+    assert problems[2].startswith("experiment status: uses _read_experiment only if")
+
+
+def test_the_keypoint_commands_open_through_the_holding_open():
+    source = inspect.getsource(cli_keypoints._open)
+    assert "_open_experiment(experiment_dir)" in source
+
+
+# --- behaviour ------------------------------------------------------------------ #
+@pytest.fixture(autouse=True)
+def _no_holds_left_behind():
+    yield
+    other.forget_holds()
+
+
+@pytest.fixture
+def held_elsewhere(tmp_path):
+    """An experiment with one recording, in use on another computer."""
+    experiment = Experiment.create("study", tmp_path)
+    experiment.add_recording("rec")
+    experiment.close()
+    other.forget_holds()
+    other.other_takes_over(experiment.dir, age=5)
+    return experiment.dir
+
+
+#: Each read-only command with the arguments it needs beyond ``--experiment``. An id that
+#: does not exist is fine: the command must fail, if it fails, without writing.
+_READ_ARGS = {
+    "notes show": ["experiment"],
+    "recording status": ["--recording", "rec"],
+    "process status": ["run_001"],
+    "dataset status": ["dataset_001"],
+    "train status": ["model_001"],
+    "distill status": ["distill_001"],
+    "analysis status": ["an_01"],
+}
+
+
+#: The ones above whose id names nothing in the fixture: they read, then report it missing.
+_NAMES_A_MISSING_RUN = {
+    "process status",
+    "dataset status",
+    "train status",
+    "distill status",
+    "analysis status",
+}
+
+
+def _invoke(path: str, experiment_dir: Path, *extra: str):
+    return CliRunner().invoke(
+        main, [*path.split(), "--experiment", str(experiment_dir), *extra]
+    )
+
+
+@pytest.mark.parametrize("path", cli.READ_ONLY_COMMANDS)
+def test_a_read_only_command_works_and_writes_nothing_while_another_computer_holds(
+    held_elsewhere, path
+):
+    before = other.tree_bytes(held_elsewhere)
+    result = _invoke(path, held_elsewhere, *_READ_ARGS.get(path, []))
+    assert result.exit_code != 2, f"the test's own arguments are wrong: {result.output}"
+    assert "in use on" not in result.output, result.output
+    assert not isinstance(result.exception, el.ExperimentInUseError)
+    assert other.tree_bytes(held_elsewhere) == before
+    assert not el.held_here(held_elsewhere)
+
+
+def test_read_only_commands_that_need_no_id_succeed(held_elsewhere):
+    for path in cli.READ_ONLY_COMMANDS:
+        if path in _NAMES_A_MISSING_RUN:
+            continue
+        result = _invoke(path, held_elsewhere, *_READ_ARGS.get(path, []))
+        assert result.exit_code == 0, f"{path}: {result.output}"
+
+
+def test_a_writing_command_is_refused_with_one_error_line(held_elsewhere):
+    before = other.tree_bytes(held_elsewhere)
+    result = _invoke("recording create", held_elsewhere, "--name", "another")
+    assert result.exit_code == 1
+    assert result.output.startswith(
+        "Error: This experiment is in use on other-pc since"
+    )
+    assert "Traceback" not in result.output
+    assert len(result.output.strip().splitlines()) == 1
+    assert other.tree_bytes(held_elsewhere) == before
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        el.ExperimentInUseError(el.taken_over_text("other-pc"), None),
+        el.ComputerIdError(el.no_machine_id_text()),
+    ],
+    ids=["in_use", "no_machine_id"],
+)
+def test_a_refusal_raised_after_the_open_prints_one_error_line(
+    tmp_path, monkeypatch, error
+):
+    experiment = Experiment.create("study", tmp_path)
+
+    def refuse(self, *args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(Experiment, "add_recording", refuse)
+    result = _invoke("recording create", experiment.dir, "--name", "another")
+    assert result.exit_code == 1
+    assert result.output.strip() == f"Error: {error}"
+
+
+def test_the_root_group_names_the_process_a_command(tmp_path):
+    experiment = Experiment.create("study", tmp_path)
+    experiment.close()
+    other.forget_holds()
+    result = _invoke("recording create", experiment.dir, "--name", "rec")
+    assert result.exit_code == 0, result.output
+    assert Experiment.lock_holder(experiment.dir).kinds == ("command",)
+
+
+# --- experiment take-over ------------------------------------------------------- #
+def _left_open(tmp_path) -> Path:
+    experiment = Experiment.create("study", tmp_path)
+    experiment.close()
+    other.forget_holds()
+    other.other_takes_over(experiment.dir, age=3600)
+    return experiment.dir
+
+
+def _holder_id(experiment_dir) -> str:
+    return el._read_lock_file(el._lock_path(Path(experiment_dir)))["computer_id"]
+
+
+def test_take_over_asks_first_and_no_leaves_it_alone(tmp_path):
+    experiment_dir = _left_open(tmp_path)
+    result = CliRunner().invoke(
+        main,
+        ["experiment", "take-over", "--experiment", str(experiment_dir)],
+        input="n\n",
+    )
+    assert result.exit_code == 1
+    assert "Detail on other-pc opened this experiment at" in result.output
+    assert "Take the experiment over?" in result.output
+    assert _holder_id(experiment_dir) == other.OTHER_ID
+
+
+def test_take_over_takes_a_left_open_experiment_when_answered_yes(tmp_path):
+    experiment_dir = _left_open(tmp_path)
+    result = CliRunner().invoke(
+        main,
+        ["experiment", "take-over", "--experiment", str(experiment_dir)],
+        input="y\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert "Taken over" in result.output
+    assert _holder_id(experiment_dir) == el.computer_id()
+
+
+def test_take_over_yes_skips_the_question(tmp_path):
+    experiment_dir = _left_open(tmp_path)
+    result = _invoke("experiment take-over", experiment_dir, "--yes")
+    assert result.exit_code == 0, result.output
+    assert "Take the experiment over?" not in result.output
+    assert _holder_id(experiment_dir) == el.computer_id()
+
+
+def test_take_over_refuses_a_fresh_lock_and_names_force(held_elsewhere):
+    result = _invoke("experiment take-over", held_elsewhere, "--yes")
+    assert result.exit_code == 1
+    assert "Error: This experiment is in use on other-pc since" in result.output
+    assert "detail experiment take-over --force" in result.output
+    assert _holder_id(held_elsewhere) == other.OTHER_ID
+
+
+def test_take_over_force_lists_the_runs_asks_takes_and_shows_the_wait(
+    held_elsewhere, monkeypatch
+):
+    from detail.storage import distill_runs as distill_store
+
+    other.other_takes_over(held_elsewhere, age=5, kind="coordinator")
+    distill_store.write_run(
+        held_elsewhere,
+        "distill_001",
+        {
+            "id": "distill_001",
+            "status": "running",
+            "created_at": "2026-01-01T09:14:00Z",
+        },
+    )
+    monkeypatch.setattr(el, "LOCK_FORCE_WAIT_S", 0.2)
+
+    declined = CliRunner().invoke(
+        main,
+        ["experiment", "take-over", "--force", "--experiment", str(held_elsewhere)],
+        input="n\n",
+    )
+    assert declined.exit_code == 1
+    assert "Detail on other-pc is using this experiment" in declined.output
+    assert "These runs are in progress there and will be stopped:" in declined.output
+    assert ", started " in declined.output
+    assert _holder_id(held_elsewhere) == other.OTHER_ID
+
+    result = _invoke("experiment take-over", held_elsewhere, "--force", "--yes")
+    assert result.exit_code == 0, result.output
+    assert "Waiting for other-pc to stop" in result.output
+    assert "Taken over" in result.output
+    assert _holder_id(held_elsewhere) == el.computer_id()
+
+
+def test_take_over_of_a_free_experiment_just_says_so(tmp_path):
+    experiment = Experiment.create("study", tmp_path)
+    experiment.close()
+    other.forget_holds()
+    result = _invoke("experiment take-over", experiment.dir)
+    assert result.exit_code == 0, result.output
+    assert "Nothing to take over" in result.output

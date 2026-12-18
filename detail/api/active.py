@@ -301,6 +301,21 @@ def runs_of(experiment_dir: Path | str) -> list[ActiveRun]:
     return sorted(going, key=lambda run: run.created_at or "", reverse=True)
 
 
+def run_line(run: ActiveRun) -> str:
+    """One run as a forced take-over's warning lists it: ``{label}, started {since}``."""
+    from datetime import datetime
+
+    from detail.storage import experiment_lock
+
+    try:
+        started = datetime.fromisoformat(run.created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return run.label
+    if started.tzinfo is None:
+        started = started.astimezone()
+    return f"{run.label}, started {experiment_lock.format_since(started)}"
+
+
 def list_active(*, include_failed: bool = True) -> list[ActiveRun]:
     """Every run that is pending or running, newest first, across every experiment.
 
