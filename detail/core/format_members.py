@@ -1412,6 +1412,20 @@ NOT_IN_A_SAMPLE: dict[str, dict[str, frozenset[str]]] = {
     },
     "distill_run": {
         "": frozenset({"error"}),
+        # A teacher that is a patch-matching method (`kind: model`,
+        # `keypoint_distill._resolve_patch_teacher`). The samples' distill run has the
+        # other kind, a keypoint detect run. Found by the file check on real
+        # experiments, which it refused as made by a newer Detail.
+        "config.teacher": frozenset(
+            {
+                "compute",
+                "example_set",
+                "model_id",
+                "model_variant",
+                "settings",
+                "skeleton",
+            }
+        ),
         "stages.label": frozenset({"error"}),
         "stages.register": frozenset({"error"}),
         "stages.train": frozenset({"error"}),
@@ -1438,6 +1452,8 @@ NOT_IN_A_SAMPLE: dict[str, dict[str, frozenset[str]]] = {
     "model_record": {
         "": frozenset({"error", "skeleton_digest", "stopped_at_epoch"}),
         "provenance": frozenset({"teacher"}),
+        # A patch-matching teacher: see `distill_run` above.
+        "teacher": frozenset({"example_set", "model_id"}),
     },
     "node_cache": {
         "arrays": frozenset({"list_node", "thumb_bytes"}),
