@@ -813,7 +813,6 @@ class ComparisonLaunchDialog(Dialog):
         Manifest only — `read_behavior_output` parses both artifact CSVs, which is far too much
         to pay on the UI thread for a picker.
         """
-
         run_id = self.source_run_id()
         if not run_id:
             return None

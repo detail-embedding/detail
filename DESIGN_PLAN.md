@@ -322,7 +322,7 @@ next_recording_index: 3       # added by the first add_recording
 
 It is the one file whose writer does not always write the current number: `create_experiment` writes 1, `next_recording_id` and `set_metadata` keep the number the file carries, and only `storage/experiment.py::require_number` raises it. Every writer of `config.yaml` is a read-modify-write under `config.yaml.lock`.
 
-**A number above the one this Detail reads.** This Detail reads 1 and 2. A higher number is refused by the record doorway with `NewerFormatError`: the sentence "This experiment was made by a newer Detail. Update Detail to open it.", and the detail line `config.yaml: number <found>; this Detail reads up to 2` (§2 *Stored formats*, the messages). A surface with room for one line shows the sentence. The CLI prints it and exits non-zero, `Experiment.open` raises it, and Home lists the experiment on a card with the sentence (`gui/unreadable.py`), whose dialog says to update Detail and not to fix the file. A number that is not an integer is a damaged file (`UnreadableFileError`); a missing one reads as 1.
+**A number above the one this Detail reads.** This Detail reads 1 and 2. A higher number is refused by the record doorway with `NewerFormatError`: the sentence "This experiment was made by a newer Detail. Update Detail to open it.", and the detail line `config.yaml: number <found>; this Detail reads up to 2` (§2 *Stored formats*, the messages). A surface with room for one line shows the sentence. The CLI prints it and exits non-zero, `Experiment.open` raises it, and Home lists the experiment on a card with the sentence (`gui/unreadable.py`), whose dialog says to update Detail and not to fix the file. A number that is not a positive integer (`0`, `-1`, `true`, `"2"`) is a damaged file (`UnreadableFileError`); a missing one reads as 1.
 
 ### What is explicitly excluded from `config.yaml`
 
@@ -538,8 +538,9 @@ storage root, above the experiments), `export_folder` (a folder an export wrote)
 reads it names the format).
 
 **Patterns.** `{name}` matches one path segment, `**` any number of segments, `{a,b}` either
-alternative, `*` part of a segment. A placeholder never matches a segment that starts with `.`; a
-pattern that names such a segment literally (`**/.ids.yaml`) matches it. A zarr store and a folder
+alternative, `*` part of a segment. A `{name}` placeholder never matches a segment that starts
+with `.`; a `*` may (`**/*.lock` matches `.ids.lock`), and a pattern that names such a segment
+literally (`**/.ids.yaml`) matches it. A zarr store and a folder
 kind are matched by the path of the store or folder, and every file under it belongs to that
 line. No path is matched by two lines; the one line of a root with `remainder=True` matches what
 no other line of that root does.
@@ -563,7 +564,7 @@ that test finds a file this table does not place, the line is added here in the 
 | `heading_definitions` | `heading_definitions.yaml` | yaml | 1 |
 | `id_marks` | `**/.ids.yaml` (also under `workspace` and `model_cache`) | yaml | none yet |
 | `notes` | `**/notes.md` | text | — |
-| `markers` | `**/*.lock`, `**/.lock`, `**/cancel`, `**/stop`, `**/coordinator.pid`, `analysis/{run}/frames/PENDING` | marker | — |
+| `markers` | `**/*.lock`, `**/.lock`, `**/cancel`, `**/stop`, `**/coordinator.pid`, `recordings/{recording}/import.pid`, `analysis/{run}/frames/PENDING`; `workspace`: `**/*.lock`, `tools/{tool}/{run}/tool.pid`; `model_cache` and `preview_cache`: `**/*.lock` | marker | — |
 | `run_logs` | `**/worker.log`, `**/coordinator.log` | text | — |
 | `example_set` | `examples/{set}/examples.yaml` | yaml | 1 |
 | `example_frame` | `examples/{set}/frames/{image}` | media | — |
@@ -637,6 +638,8 @@ that test finds a file this table does not place, the line is added here in the 
 | `experiment_archive` | `export_folder`: `*.tar`, `*.tar.gz` (its own `export.yaml` inside: 1) | external | — |
 | `export_files` | `export_folder`: everything else (tables, figures, HDF5, NWB, video for other programs) | external, remainder | — |
 | `bundle_manifest`, `labels_manifest`, `heading_definition_file`, `stream_preset_file`, `skeleton_file`, `example_set_file`, `archive_manifest` | `user_file` | yaml | 1 |
+| `clip_csv` | `user_file`: a montage's clip list, read back as a query's examples (`analysis query --from-csv`; §16 *The clip CSV*) | csv | none yet |
+| `model_archive` | `user_file`: the `.zip` `detail model export` writes and `import_model_archive` reads (its own `<model>/model.yaml` inside: `model_record`, 1) | external | — |
 
 Qt's own settings live in the operating system's store and have no line. A folder kind
 (`prompt_test`, `render_preview`) is one line because its files are written and read together; its
@@ -675,12 +678,20 @@ def shape_matches(derived: dict, saved: dict) -> list[str]: ...
 mapping of members. A member seen with two types has both, sorted and joined (`int|null`). A list's
 `T` is merged over its elements. A CSV cell is `int`, `float`, `str` or `empty`, inferred from
 every row of the file; `column_types` states the type of a column, or of a record member by its
-dotted path, where a sample could mislead: an id column whose sample values all look like
-integers, or a value that depends on the computer (`model.yaml`'s `trained_with.version` is the
-trainer backend's version, or null where it is not installed, so its line states `null|str`).
+dotted path (a JSONL line is a record; a zarr attribute is `attrs.<name>`), where a sample could
+mislead: an id column whose sample values all look like integers, or a value that depends on the
+computer (`model.yaml`'s `trained_with.version` is the trainer backend's version, or null where
+it is not installed, so its line states `null|str`; a run's `resources.yaml` holds GPU peaks only
+where the run used a GPU; a provenance block's `code_sha` is null where Detail does not run from
+a git checkout).
 
 **Open parts and named dimensions.** `derive_shape` replaces the members of an open part by
-`map[str, T]`, so what a user or a method put there is not part of the shape.
+`map[str, T]`, so what a user or a method put there is not part of the shape. An axis whose
+length is the experiment's or the model's (an embedding's width, a count of bouts) is named in
+the line's `dims`; an axis left as its integer has that length in every file of the format.
+Every key of a line's `open`, `dims` and `column_types` shows in its saved shape, as an open
+part, a named axis or the stated type (`tests/storage/test_formats.py`): a key that names
+nothing would leave its value saved as if it were fixed.
 
 **Optional members.** `merge_shapes` combines the shapes of several files of one format: a member,
 column, array or attribute present in some and not in others is marked optional, and a value seen
@@ -730,8 +741,8 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
 - **`read_record`** parses the file (YAML with the unique-key loader, or JSON, by the line's
   `kind`), then runs `check_body`, and returns the mapping. A file that is missing raises
   `FileNotFoundError`; one that is empty, zero-filled, not UTF-8, not parseable or not a mapping
-  raises `UnreadableFileError` with the reason in words. `empty_ok=True` reads an empty file as an
-  empty mapping, for the files a person may create empty and fill in later (`storage.yaml`,
+  raises `UnreadableFileError` with the reason in words. `empty_ok=True` reads an empty file, or one
+  holding only comments, as an empty mapping, for the files a person may create empty and fill in later (`storage.yaml`,
   `credentials.yaml`, the experiment's preset and heading stores, a cache index).
 - **`check_body`** is the number and closed-part check on a mapping already parsed (a file a
   person handed in, read by `storage/user_yaml.py`; an archive's manifest). An import reads the
@@ -742,9 +753,10 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
   markers of scope "file" are applied to files of the marker's number. A member a file-scope
   closed part does not list is `NewerFormatError` naming it. It returns the number.
 - **`write_record`** writes `schema_version` first, the format's current number, replacing any in
-  `body`; a "none yet" format is written with no number. `number=` is accepted for
-  `experiment_config` only (§3 *Old data*); for any other format, or above current, it is a
-  `ValueError`. A member a file-scope closed part does not list is a `ValueError` (a writer bug).
+  `body`; a "none yet" format is written with no number, and `experiment_config` at 1 (§3 *The
+  experiment's number*). `number=` is accepted for `experiment_config` only (§3 *Old data*); for
+  any other format, or above current, it is a `ValueError`. A member a file-scope closed part does
+  not list is a `ValueError` (a writer bug).
   The write is atomic: a sibling temp file named `<name>.<pid>.<8 hex>.tmp` (a shared `<name>.tmp`
   lets one writer's replace take another's file), moved with `core.atomic.replace` and removed if
   the write fails. YAML is `yaml.dump(..., sort_keys=False)`, JSON `json.dump`. `permissions=`
@@ -757,8 +769,11 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
   newer Detail made it. A record that cannot be parsed at all is replaced.
 - **`update_record`** is the one read-modify-write: it reads with the parse and number checks only
   (a higher number is still refused), calls `change` on the mapping, and writes it back with the
-  closed-part check covering only the members `change` added. It never changes a file's number (a
-  missing one stays missing), and returns what it wrote. The caller holds the file's lock.
+  closed-part check covering only the members `change` added. It changes a file's number only
+  through `number=`, which `require_number` alone passes (§3 *The experiment's number*): otherwise a
+  missing one stays missing, and a file that held nothing at all, read with `empty_ok`, is no record
+  any copy of Detail started and is written as a new one. It returns what it wrote. The caller holds
+  the file's lock.
 - **`record_number`** returns the number a file carries (1 when missing) without the closed-part
   check.
 - **`parse_record`** returns the mapping a file holds, parsed and not checked, for code that
@@ -772,11 +787,13 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
 
 No code in `detail/` outside `core/records.py` and `storage/user_yaml.py` calls a YAML or JSON
 parser or dumper on a file, except for files Detail does not own (Ultralytics' `args.yaml` and
-`data.yaml`, a COCO export, a probe's output, the baselines in `configs/baselines/`) and three
-that are not records (one line of an append log, an owner file's process id, zarr's own
-`zarr.json` read for a cache entry's number), each in the allowlist of
+`data.yaml`, a COCO export, a probe's output, the baselines in `configs/baselines/`), files that
+are not records (a line of an append log, an owner file's process id, zarr's own `zarr.json` read
+for a cache entry's number) and two that nothing reads back (the `test.json` and `preview.json` a
+prompt test and a render preview leave beside their images for a person), each in the allowlist of
 `tests/storage/test_record_doorway.py` with its count and why. `json.dumps` to a string is not a
-file.
+file, unless the string is written straight into one (`write_text`, `write`, `append_line`): that
+is a dump.
 
 #### The zarr doorway (`storage/zarr_store.open_group`)
 
@@ -793,7 +810,9 @@ def open_group(path: Path, *, mode: str, format: str) -> zarr.Group: ...
 | `"a"` | a group that holds arrays is checked as `"r"` does, and one whose number is below current is refused with `OlderFormatAppendError` (a store is only grown by the Detail that started it); a new or empty group gets the current number first |
 
 The check: nothing at `path` at all stays a `FileNotFoundError`, as a missing record does; a
-folder that holds no zarr group, an array, or damaged metadata is `UnreadableFileError`; a missing
+folder that holds no zarr group, an array, or damaged metadata is `UnreadableFileError` (the first
+is also a `FileNotFoundError`, as zarr's own error is, so a cache reader that rebuilds what is
+missing rebuilds it); a missing
 number is 1; a higher number
 is `NewerFormatError`; a pre-release marker that holds is `PreReleaseFormatError`; an array or
 attribute a closed part does not list is `NewerFormatError` naming it. The number and attributes
@@ -824,6 +843,13 @@ The member lists live in `core/format_members.py`, which `core/formats.py` joins
   failed run's `error`, an import's status, a setting only one kind of export has). They are
   closed members like the rest. The next sample set must hold them; the list only comes down
   (`tests/storage/test_stored_samples.py`).
+- `RETIRED`: members only a Detail older than the samples wrote (a run's `compute` and
+  `duration_s`, a job's `started_at`, the thin-part settings, the clustering size floor, an old
+  node cache's thumbnails). Today's code writes none of them, so no sample may hold one; a file
+  that holds one was made by an older Detail and reads, and its reader decides what the member
+  means. They were found by reading experiments those builds made through the doorways, and a
+  member found the same way is added here. A typed reader's counterpart is its class's
+  `RETIRED_KEYS`.
 - `UNCHECKED`: a part that is neither closed nor open, with its reason. Today one: the top level
   of `analysis.yaml`, where a module puts its own result members beside the record's, and where a
   run of a module since removed must still open.
@@ -1774,7 +1800,9 @@ that apply these rules and the messages are §2 *Stored formats*; the tests are 
    cache's `RULES`, a digest or a store's name versions a *parameter* (§3 *Compatibility
    contract*).
 2. **A missing number reads as 1.** Files written before a format was numbered ("none yet" in the
-   table) and files of number 1 are read the same way.
+   table) and files of number 1 are read the same way. A number that is not a positive integer
+   (`0`, a negative number, a boolean, a string) is a damaged file, `UnreadableFileError`, in
+   either doorway.
 3. **The number goes up only when an older Detail would misread the file or fail to find it**: a
    member whose meaning changed, a member an older reader needs that is gone, an array whose rows
    mean something else, a file that moved. An addition an older Detail can safely ignore keeps
@@ -1862,10 +1890,10 @@ or the window.** A listing returns the records it read and, for each it could no
 `storage/dirscan.py::UnreadableEntry` (`kind`, `id`, `path` relative POSIX from the experiment
 root, `reason`, `detail`). `reason` is `StoredFormatError.reason` or the message a damaged file
 raised; `detail` is the one-line detail of §2. The entry kinds are those of
-`storage/notes.py:KINDS` (`recording`, `run`, `analysis_run`, `dataset`, `model`, `distill`,
-`export_run`, `comparison`), plus `experiment` (Home), `recording_run` (a recording's detection,
-tracking, embedding, keypoint detect and keypoint track runs), `stream` (a stream whose entry in
-`recording.yaml` is refused), `example_set`, `experiment_store` and `run_file`.
+`storage/notes.py:KINDS` (`experiment`, which Home lists, `recording`, `run`, `analysis_run`,
+`dataset`, `model`, `distill`, `export_run`, `comparison`), plus `recording_run` (a recording's
+detection, tracking, embedding, keypoint detect and keypoint track runs), `stream` (a stream whose
+entry in `recording.yaml` is refused), `example_set`, `experiment_store` and `run_file`.
 `storage/unreadable_items.py` builds the list; it finds each file's format in the table of
 formats, so a new kind of record is covered when its line is added.
 

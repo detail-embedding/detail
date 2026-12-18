@@ -47,6 +47,7 @@ import yaml
 
 from detail.core import format_members
 from detail.core import formats
+from detail.core.errors import NewerFormatError
 from detail.storage import format_shapes
 from detail.storage import records
 from scripts import build_stored_samples as build
@@ -413,15 +414,105 @@ def excused_members_a_sample_holds(
     return out
 
 
+def _excused() -> dict[str, dict[str, frozenset[str]]]:
+    """The closed members no sample holds on purpose: ``NOT_IN_A_SAMPLE`` and ``RETIRED``."""
+    out: dict[str, dict[str, frozenset[str]]] = {}
+    for table in (format_members.NOT_IN_A_SAMPLE, format_members.RETIRED):
+        for name, by_part in table.items():
+            for part, members in by_part.items():
+                into = out.setdefault(name, {})
+                into[part] = into.get(part, frozenset()) | members
+    return out
+
+
 def test_every_closed_member_appears_in_a_stored_sample(placed):
-    """...or is listed in ``format_members.NOT_IN_A_SAMPLE``, which only comes down."""
+    """...or is listed in ``format_members.NOT_IN_A_SAMPLE``, which only comes down, or in
+    ``format_members.RETIRED``, which no sample can hold: today's code writes none of it.
+    """
     held = shapes.derive_set(placed)
-    excused = format_members.NOT_IN_A_SAMPLE
+    not_sampled = format_members.NOT_IN_A_SAMPLE
+    excused = _excused()
     assert closed_members_never_stored(formats.FORMATS, held, excused) == []
     assert excused_members_a_sample_holds(held, excused) == []
     # 62 until the file check, run on real experiments, found the eight members of a
-    # patch-matching distill teacher that no sample holds. From here it only comes down.
-    assert sum(len(m) for by in excused.values() for m in by.values()) <= 70
+    # patch-matching distill teacher that no sample holds; 58 once the eight that only an
+    # older Detail wrote moved to RETIRED and a node cache's centroid sums came in. From
+    # here it only comes down.
+    assert sum(len(m) for by in not_sampled.values() for m in by.values()) <= 58
+
+
+def parts_only_retired(retired: dict[str, dict[str, frozenset[str]]]) -> list[str]:
+    """Parts ``retired`` names that neither the samples nor today's writers close."""
+    return [
+        f"{name} {part or 'top level'}"
+        for name, by_part in retired.items()
+        for part in by_part
+        if part not in format_members.SAMPLED.get(name, {})
+        and part not in format_members.NOT_IN_A_SAMPLE.get(name, {})
+    ]
+
+
+def test_a_retired_member_extends_a_closed_part_and_never_closes_one():
+    """``RETIRED`` adds members to a part the samples or today's writers close; a part
+    named only there would close a part that today's files leave unchecked."""
+    assert parts_only_retired(format_members.RETIRED) == []
+    planted = {**format_members.RETIRED, "frame_view": {"groups": frozenset({"old"})}}
+    assert parts_only_retired(planted) == ["frame_view groups"]
+
+
+def _blocks(body, part: str) -> list[dict]:
+    """The mappings ``part`` (``""``, ``a``, ``a.*``, ``a.b``) names in ``body``."""
+    if not part:
+        return [body] if isinstance(body, dict) else []
+    head, _, rest = part.partition(".")
+    children = list(body.values()) if head == "*" else [body.get(head)]
+    return [block for child in children if child for block in _blocks(child, rest)]
+
+
+#: Members experiments made by a Detail older than the samples hold, by format and part:
+#: found by reading such experiments through the doorway, which refused each one as made by
+#: a newer Detail until ``format_members.RETIRED`` listed it. Written out here, not read
+#: from that table, so dropping one there fails this test.
+OLDER_MEMBERS = {
+    "audit_bins": {"": {"stratified_by"}, "bins.*": {"seed"}},
+    "comparison": {"location_export": {"remove_thin_parts", "thin_part_scale"}},
+    "job_envelope": {"": {"completed_at", "started_at"}},
+    "location_export_manifest": {"": {"thin_part_opening_px", "thin_part_scale"}},
+    "processing_run": {
+        "": {"compute", "duration_s", "parallelism"},
+        "per_recording.*": {"compute", "duration_s"},
+    },
+    "run_progress": {"": {"live"}},
+    "snapshot": {"state": {"cache_floor_s"}},
+    "temporal_state": {"": {"cache_floor_s"}},
+}
+
+
+def test_a_file_an_older_detail_wrote_reads(placed):
+    """Each member an older Detail wrote, planted at its part in a sample file of its
+    format, reads; an unknown one planted beside it is still refused."""
+    found, _ = shapes.units(placed)
+    unplanted = []
+    for name, by_part in sorted(OLDER_MEMBERS.items()):
+        row = formats.get(name)
+        paths = sorted(unit for unit, match in found.items() if match.format is row)
+        for part, members in sorted(by_part.items()):
+            for unit in paths:
+                body = records.parse_record(placed / unit, name)
+                blocks = _blocks(body, part)
+                if not blocks:
+                    continue
+                for block in blocks:
+                    block.update(dict.fromkeys(members, 1))
+                records.check_body(body, name, placed / unit)
+                blocks[0]["not_a_member"] = 1  # the plant reaches the checked part
+                with pytest.raises(NewerFormatError) as refused:
+                    records.check_body(body, name, placed / unit)
+                assert "not_a_member" in refused.value.detail
+                break
+            else:
+                unplanted.append(f"{name} {part or 'top level'}")
+    assert unplanted == [], "no sample file holds these parts to plant into"
 
 
 def test_a_patch_matching_teacher_reads(placed):
@@ -468,7 +559,7 @@ def test_a_closed_member_no_sample_holds_is_reported(placed):
     closed = {"arrays": row.closed["arrays"] | {"confidence"}}
     planted = {**formats.FORMATS, row.name: dataclasses.replace(row, closed=closed)}
     held = shapes.derive_set(placed)
-    excused = format_members.NOT_IN_A_SAMPLE
+    excused = _excused()
     assert closed_members_never_stored(planted, held, excused) == [
         "frame_view arrays: confidence"
     ]

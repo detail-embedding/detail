@@ -171,7 +171,13 @@ Use this when a new release misbehaves and you want the one before it.
     git checkout v1.0.0
     ```
 
-4. Reinstall, so the libraries match that release:
+4. Reinstall, so the libraries match that release. On Windows:
+
+    ```
+    uv pip install -e ".[yolo,torch,gui,analysis,sam3]" --torch-backend=auto
+    ```
+
+    On macOS or Linux, switch the environment on first (`source .venv/bin/activate`), then:
 
     ```
     uv pip install -e ".[yolo,torch,gui,analysis,sam3]"

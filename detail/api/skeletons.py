@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-
 from detail.core.errors import UserInputError
 from detail.core.skeleton import PRESETS, Skeleton
 from detail.storage import locations
@@ -235,7 +234,10 @@ def dependents_by_skeleton() -> dict[str, list[dict]]:
         for pattern, kind, record_format in _DEPENDENT_GLOBS:
             for path in sorted(exp_dir.glob(pattern)):
                 try:
-                    data = records.read_record(path, record_format)
+                    # Parsed, not checked: a record a newer Detail made still uses the
+                    # skeleton, and refusing it here would let the skeleton be changed
+                    # or deleted under it.
+                    data = records.parse_record(path, record_format)
                 except (OSError, ValueError):
                     continue
                 found = data.get("skeleton_ref") or {}

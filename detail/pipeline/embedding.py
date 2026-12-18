@@ -1269,7 +1269,7 @@ def _write_embedding_yaml(
         "heading_coverage": heading_coverage or {},
         "status": status,
     }
-    records.save_record(Path(path), "embedding_record", data)
+    records.write_record(Path(path), "embedding_record", data)
 
 
 def _shared_inputs(

@@ -165,6 +165,8 @@ def _parse(path: Path, row: formats.Format, *, empty_ok: bool = False) -> dict:
         raise _unreadable(path, row, syntax_problem(exc)) from None
     except ValueError:
         raise _unreadable(path, row, "the file is not text Detail wrote") from None
+    if body is None and empty_ok:
+        return {}  # only comments, `---` or `null`: nothing filled in yet
     if not isinstance(body, dict):
         raise _unreadable(path, row, "the top level is not a mapping")
     return body
@@ -289,8 +291,9 @@ def read_record(path: Path | str, format: str, *, empty_ok: bool = False) -> dic
     """Read the record at ``path`` as ``format`` and return its mapping.
 
     Args:
-        empty_ok: Read an empty file as an empty mapping. For the machine's own settings
-            files, which a person may create empty and fill in later.
+        empty_ok: Read an empty file, or one holding only comments, as an empty mapping.
+            For the machine's own settings files, which a person may create empty and
+            fill in later.
 
     Raises:
         FileNotFoundError: no file at ``path``.
@@ -357,6 +360,13 @@ def _dump(
         raise
 
 
+def _new_number(row: formats.Format) -> int:
+    """The number a new file of ``row`` is written at: the format's current one, except an
+    experiment's ``config.yaml``, which starts at 1 whatever this Detail reads and is raised
+    only by ``storage/experiment.require_number`` (``DESIGN_PLAN.md`` §3)."""
+    return 1 if row.name == _NUMBER_MAY_BE_GIVEN else row.current
+
+
 def _numbered(body: Mapping, format: str, number: int | None = None) -> dict:
     """``body`` as a new file of ``format`` holds it: the format's number first."""
     row = formats.get(format)
@@ -372,7 +382,7 @@ def _numbered(body: Mapping, format: str, number: int | None = None) -> dict:
         )
     ordered: dict = {}
     if row.numbered:
-        ordered[NUMBER_KEY] = row.current if number is None else number
+        ordered[NUMBER_KEY] = _new_number(row) if number is None else number
     ordered.update((key, value) for key, value in body.items() if key != NUMBER_KEY)
     return ordered
 
@@ -388,7 +398,7 @@ def write_record(
     """Write ``body`` to ``path`` as ``format``, the format's number first.
 
     Any ``schema_version`` in ``body`` is replaced. A format with no number yet is written
-    with none.
+    with none, and an experiment's ``config.yaml`` at 1 unless ``number`` says otherwise.
 
     Args:
         number: The number to write, for ``experiment_config`` only (an experiment is
@@ -422,8 +432,10 @@ def update_record(
 
     The one read-modify-write. Every entry and key the file held that this Detail does
     not know, and every entry it would refuse for use, is written back unchanged, and
-    none makes the write fail. The file's number is never changed: a missing one stays
-    missing. The caller holds the file's lock.
+    none makes the write fail. The file's number is changed only by ``number``: otherwise a
+    missing one stays missing. A file that held nothing at all (``empty_ok``) is no record
+    any copy of Detail started, so it is written as a new one, with a new file's number.
+    The caller holds the file's lock.
 
     Args:
         change: Called with the mapping; it edits it in place, or returns a new one.
@@ -446,7 +458,9 @@ def update_record(
     body = _parse(path, row, empty_ok=empty_ok)
     found = _number(body, row, path)
     held = set(_unknown_members(body, row))
-    carried = body.get(NUMBER_KEY, None)
+    carried = body.get(
+        NUMBER_KEY, _new_number(row) if not body and row.numbered else None
+    )
     if number is not None:
         if not found <= number <= row.current:
             raise ValueError(
@@ -496,12 +510,15 @@ def check_keys(
     *,
     known: Iterable[str] | None = None,
     noun: str = "run",
-) -> None:
-    """Refuse a key of a stored mapping that its typed reader does not know.
+) -> dict:
+    """Refuse a key of a stored mapping that its typed reader does not know, and return
+    the mapping without the keys only older shapes had.
 
     A typed reader that picks fields by name drops a key it does not know, and one that
     builds its class with ``cls(**data)`` stops on it with a ``TypeError``. Both mean a
-    newer Detail wrote the mapping, and this says so, naming the key.
+    newer Detail wrote the mapping, and this says so, naming the key. A reader that builds
+    with ``cls(**data)`` builds from the mapping returned, so a retired key it accepts never
+    reaches the constructor.
 
     Args:
         data: The stored mapping, as parsed.
@@ -510,6 +527,9 @@ def check_keys(
             shapes had, which are accepted.
         known: The keys, where they are not the class's fields (a prompt's targets).
         noun: What the mapping belongs to, for the sentence.
+
+    Returns:
+        A copy of ``data`` without the keys ``owner.RETIRED_KEYS`` names.
 
     Raises:
         NewerFormatError: ``data`` holds a key the reader does not know.
@@ -521,12 +541,12 @@ def check_keys(
     )
     retired = getattr(owner, "RETIRED_KEYS", frozenset())
     for key in data:
-        # "type" is the tag `job_to_dict` and `progress_event_to_dict` add beside the fields.
-        if key not in names and key not in retired and key != "type":
+        if key not in names and key not in retired:
             raise NewerFormatError(
                 newer_sentence(noun),
                 detail=f"{owner.__name__}: unknown setting '{key}'",
             )
+    return {key: value for key, value in data.items() if key not in retired}
 
 
 def check_entry(

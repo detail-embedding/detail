@@ -224,7 +224,7 @@ def runs_using(experiment_dir: Path | str, set_id: str) -> list[tuple[str, str]]
     out = []
     for recording_dir in dirscan.child_dirs(root):
         for meta in sorted((recording_dir / "keypoint_detect").glob("*/detect.yaml")):
-            data = records.read_record(meta, "example_set")
+            data = records.read_record(meta, "keypoint_detect_record")
             ref = data.get("example_set") or {}
             if ref.get("id") == set_id:
                 out.append((recording_dir.name, meta.parent.name))

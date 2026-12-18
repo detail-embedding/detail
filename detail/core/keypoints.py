@@ -135,7 +135,7 @@ class KeypointDetectJob:
             )
         # After the pre-release refusal above: an old job's keys are unknown too, and
         # "re-run" is the answer for it, not "update Detail".
-        records.check_keys(d, cls)
+        d = records.check_keys(d, cls)
         d["compute"] = ComputeTarget.from_dict(d["compute"])
         return cls(**d)
 
@@ -204,8 +204,7 @@ class KeypointTrackJob:
             )
         # After the pre-release refusal above: an old job's keys are unknown too, and
         # "re-run" is the answer for it, not "update Detail".
-        records.check_keys(d, cls)
-        return cls(**d)
+        return cls(**records.check_keys(d, cls))
 
 
 @dataclass

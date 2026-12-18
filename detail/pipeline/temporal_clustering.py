@@ -33,6 +33,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from detail.configs.clustering_legacy import LEGACY_FLOOR_KEYS
 from detail.core import records
 from detail.core import run_selection
 from detail.core.installed import is_importable
@@ -107,6 +108,10 @@ class TemporalClusteringJob:
             "trajectory_split_gap_ns": self.trajectory_split_gap_ns,
             "created_at": self.created_at,
         }
+
+    #: Keys only older jobs hold (the size floor, `configs/clustering_legacy.py`); accepted,
+    #: never written.
+    RETIRED_KEYS = frozenset(LEGACY_FLOOR_KEYS)
 
     @classmethod
     def from_dict(cls, data: dict) -> "TemporalClusteringJob":

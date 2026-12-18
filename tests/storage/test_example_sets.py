@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import yaml
 
+from detail.core.errors import NewerFormatError
 from detail.core.errors import UnreadableFileError
 from detail.core.examples import ExampleFrame, ExampleMark
 from detail.core.skeleton import Skeleton
@@ -220,6 +221,28 @@ def _list_in_a_run(
         ),
         encoding="utf-8",
     )
+
+
+def test_the_runs_listing_reads_a_detect_record_as_one(tmp_path):
+    """``detect.yaml`` is a keypoint detect run's record, checked as that: it was read
+    as an example set, whose line says nothing about a run."""
+    created = store.create_set(tmp_path, "rats", SK)
+    _list_in_a_run(tmp_path, created.id)
+    meta = (
+        experiment_store.recording_path(tmp_path, "recording_001")
+        / "keypoint_detect"
+        / "kd_01"
+        / "detect.yaml"
+    )
+    meta.write_text(
+        meta.read_text(encoding="utf-8-sig").replace(
+            "schema_version: 1", "schema_version: 2"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(NewerFormatError) as refused:
+        store.runs_using(tmp_path, created.id)
+    assert refused.value.format == "keypoint_detect_record"
 
 
 def test_delete_is_refused_while_a_run_lists_the_set(tmp_path):
