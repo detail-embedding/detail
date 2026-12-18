@@ -6,27 +6,14 @@
     "track.yaml": {
       "members": {
         "assignment": {
-          "members": {
-            "part_001": {
-              "members": {
-                "assigned": "int",
-                "instances": "int",
-                "unassigned": "int"
-              },
-              "optional": []
+          "map": {
+            "members": {
+              "assigned": "int",
+              "instances": "int",
+              "unassigned": "int"
             },
-            "part_002": {
-              "members": {
-                "assigned": "int",
-                "instances": "int",
-                "unassigned": "int"
-              },
-              "optional": []
-            }
-          },
-          "optional": [
-            "part_002"
-          ]
+            "optional": []
+          }
         },
         "config": {
           "members": {
@@ -52,30 +39,15 @@
           ]
         },
         "coverage": {
-          "members": {
-            "track_0": {
+          "map": {
+            "map": {
               "members": {
-                "part_001": {
-                  "members": {
-                    "placed": "int",
-                    "total": "int"
-                  },
-                  "optional": []
-                },
-                "part_002": {
-                  "members": {
-                    "placed": "int",
-                    "total": "int"
-                  },
-                  "optional": []
-                }
+                "placed": "int",
+                "total": "int"
               },
-              "optional": [
-                "part_002"
-              ]
+              "optional": []
             }
-          },
-          "optional": []
+          }
         },
         "created_at": "str",
         "detect_run_id": "str",

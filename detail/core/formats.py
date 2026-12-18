@@ -19,10 +19,13 @@ imported here.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
+
+from detail.core import format_members
 
 #: The roots a place is written from.
 ROOTS = (
@@ -189,6 +192,7 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.stream_presets:list_presets",),
         spec="3",
         rewritten=True,
+        open={"presets[].config": "an importer's own"},
         shapes=_FIRST,
     ),
     Format(
@@ -267,6 +271,7 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.example_sets:read_set",),
         spec="26",
         rewritten=True,
+        open={"": "carried as read: the reader keeps what it does not know"},
         shapes=_FIRST,
     ),
     Format(
@@ -360,6 +365,10 @@ _ROWS: tuple[Format, ...] = (
         spec="6",
         rewritten=True,
         in_run_folder=True,
+        open={
+            "job": "a job's own, closed by its typed reader",
+            "progress.metrics": "keyed by metric name",
+        },
         column_types={
             # The computer's: the GPU a pool worker ran a part on, where the run had
             # more than one; null where it ran in one process.
@@ -525,6 +534,11 @@ _ROWS: tuple[Format, ...] = (
         writer="detail.pipeline.embedding:_write_embedding_yaml",
         spec="14",
         in_run_folder=True,
+        open={
+            "heading_coverage": "keyed by track id",
+            "heading_coverage.*": "keyed by video part",
+            "renderer_spec[]": "a renderer's own",
+        },
         shapes=(
             ShapeChange(
                 1,
@@ -582,7 +596,7 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.keypoint_runs:read_detect_yaml",),
         spec="26",
         in_run_folder=True,
-        open={"resolved": "a method's own"},
+        open={"coverage": "keyed by video part", "resolved": "a method's own"},
         shapes=_FIRST,
     ),
     Format(
@@ -614,6 +628,11 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.keypoint_runs:read_track_yaml",),
         spec="26",
         in_run_folder=True,
+        open={
+            "assignment": "keyed by video part",
+            "coverage": "keyed by track id",
+            "coverage.*": "keyed by video part",
+        },
         shapes=_FIRST,
     ),
     Format(
@@ -653,6 +672,7 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         in_run_folder=True,
         open={"per_recording": "keyed by recording id"},
+        config_parts={"config": "module_id"},
         shapes=_FIRST,
     ),
     Format(
@@ -684,6 +704,16 @@ _ROWS: tuple[Format, ...] = (
         spec="16",
         rewritten=True,
         in_run_folder=True,
+        open={
+            "behaviors_failed": "keyed by behavior id",
+            "per_recording": "keyed by recording id",
+            "provenance.environment": "keyed by package name",
+            "provenance.recordings": "keyed by recording id",
+            "provenance.recordings.*.members": "keyed by member id",
+            "provenance.recordings.*.videos": "keyed by video part",
+            "tracking_run_ids": "keyed by recording id",
+        },
+        config_parts={"params": "module_id"},
         column_types=_PROVENANCE_TYPES,
         shapes=_FIRST,
     ),
@@ -723,6 +753,17 @@ _ROWS: tuple[Format, ...] = (
         spec="19",
         rewritten=True,
         in_run_folder=True,
+        open={
+            "behavior_types": "keyed by behavior name",
+            "label_paths": "keyed by label id",
+            "method.cutoffs": "keyed by label id",
+            "method.params": "a method's own",
+            "names": "keyed by label id",
+            "provenance.environment": "keyed by package name",
+            "provenance.recordings": "keyed by recording id",
+            "provenance.recordings.*.members": "keyed by member id",
+            "provenance.recordings.*.videos": "keyed by video part",
+        },
         column_types=_PROVENANCE_TYPES,
         shapes=_FIRST,
     ),
@@ -836,6 +877,7 @@ _ROWS: tuple[Format, ...] = (
         spec="20",
         rewritten=True,
         in_run_folder=True,
+        open={"method_params": "a method's own"},
         shapes=_FIRST,
     ),
     Format(
@@ -874,6 +916,17 @@ _ROWS: tuple[Format, ...] = (
         spec="22",
         rewritten=True,
         in_run_folder=True,
+        open={
+            "embed_run_ids": "keyed by recording id",
+            "label_origins": "keyed by label id",
+            "labels": "keyed by label id",
+            "membership_changed_at": "keyed by label id",
+            "method_params": "a method's own",
+            "names_by_granularity": "keyed by granularity",
+            "node_labels": "keyed by node id",
+            "resolved_names": "keyed by label id",
+            "resolved_paths": "keyed by label id",
+        },
         shapes=_FIRST,
     ),
     Format(
@@ -915,6 +968,17 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.snapshots:read_snapshot",),
         spec="21",
         in_run_folder=True,
+        open={
+            "state.embed_run_ids": "keyed by recording id",
+            "state.label_origins": "keyed by label id",
+            "state.labels": "keyed by label id",
+            "state.membership_changed_at": "keyed by label id",
+            "state.method_params": "a method's own",
+            "state.names_by_granularity": "keyed by granularity",
+            "state.node_labels": "keyed by node id",
+            "state.resolved_names": "keyed by label id",
+            "state.resolved_paths": "keyed by label id",
+        },
         column_types={"code_sha": "null|str"},
         shapes=_FIRST,
     ),
@@ -928,6 +992,13 @@ _ROWS: tuple[Format, ...] = (
         writer="detail.storage.comparisons:write_comparison_yaml",
         readers=("detail.storage.comparisons:read_comparison_yaml",),
         spec="24",
+        open={
+            "provenance.environment": "keyed by package name",
+            "provenance.recordings": "keyed by recording id",
+            "provenance.recordings.*.members": "keyed by member id",
+            "provenance.recordings.*.videos": "keyed by video part",
+            "screened_labels": "keyed by label id",
+        },
         column_types=_PROVENANCE_TYPES,
         shapes=(
             ShapeChange(
@@ -963,6 +1034,12 @@ _ROWS: tuple[Format, ...] = (
         spec="12",
         rewritten=True,
         in_run_folder=True,
+        open={
+            "per_class": "keyed by class id",
+            "source.detect_runs": "keyed by recording id",
+            "source.example_sets": "keyed by recording id",
+            "source.tracking_runs": "keyed by recording id",
+        },
         shapes=_FIRST,
     ),
     Format(
@@ -996,6 +1073,16 @@ _ROWS: tuple[Format, ...] = (
         spec="12",
         rewritten=True,
         in_run_folder=True,
+        open={
+            "hyperparams": "a trainer's own",
+            "metrics": "a trainer's own",
+            "provenance.hyperparams": "a trainer's own",
+            "provenance.metrics": "a trainer's own",
+            "provenance.trained_with.args": "a trainer's own",
+            "teacher.detect_runs": "keyed by recording id",
+            "teacher.tracking_runs": "keyed by recording id",
+            "trained_with.args": "a trainer's own",
+        },
         shapes=_FIRST,
     ),
     Format(
@@ -1028,6 +1115,10 @@ _ROWS: tuple[Format, ...] = (
         spec="12",
         rewritten=True,
         in_run_folder=True,
+        open={
+            "config.teacher.detect_runs": "keyed by recording id",
+            "config.teacher.tracking_runs": "keyed by recording id",
+        },
         shapes=_FIRST,
     ),
     Format(
@@ -1041,6 +1132,7 @@ _ROWS: tuple[Format, ...] = (
         spec="18",
         rewritten=True,
         in_run_folder=True,
+        open={"params.options": "a target's own"},
         shapes=_FIRST,
     ),
     # ---- the workspace and the machine ----------------------------------------------- #
@@ -1055,6 +1147,7 @@ _ROWS: tuple[Format, ...] = (
         spec="27",
         rewritten=True,
         in_run_folder=True,
+        open={"config": "a tool's own", "result": "a tool's own"},
         shapes=_FIRST,
     ),
     Format(
@@ -1071,6 +1164,10 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.tools.quick_segment:read_sampled",),
         spec="27",
         in_run_folder=True,
+        open={
+            "frame_results[].counts": "keyed by prompt",
+            "prompt_colors": "keyed by prompt",
+        },
         shapes=_FIRST,
     ),
     Format(
@@ -1189,6 +1286,13 @@ _ROWS: tuple[Format, ...] = (
         numbered=False,
         writer="detail.analysis.comparison_report:_write_manifest",
         spec="24",
+        open={
+            "artifacts": "keyed by file path",
+            "provenance.environment": "keyed by package name",
+            "provenance.recordings": "keyed by recording id",
+            "provenance.recordings.*.members": "keyed by member id",
+            "provenance.recordings.*.videos": "keyed by video part",
+        },
         column_types=_PROVENANCE_TYPES,
         shapes=_FIRST,
     ),
@@ -1234,7 +1338,17 @@ _ROWS: tuple[Format, ...] = (
     ),
 )
 
-FORMATS: dict[str, Format] = {row.name: row for row in _ROWS}
+
+def _with_members(row: Format) -> Format:
+    """``row`` with its closed parts' members (``core/format_members.py``); a member list
+    written on the row itself is kept."""
+    listed = format_members.closed(row.name)
+    if not listed:
+        return row
+    return dataclasses.replace(row, closed={**listed, **row.closed})
+
+
+FORMATS: dict[str, Format] = {row.name: _with_members(row) for row in _ROWS}
 
 _STATUS = "status adopted by a reconcile"
 

@@ -320,3 +320,57 @@ def test_a_store_an_older_detail_started_is_not_grown(tmp_path, monkeypatch):
     # an empty group at the path is a new store: it gets the current number
     fresh = zarr_store.open_group(tmp_path / "b.zarr", mode="a", format="track_summary")
     assert fresh.attrs["schema_version"] == 2
+
+
+# --------------------------------------------------------------------------- #
+# every zarr format: an array or attribute this Detail does not know
+# --------------------------------------------------------------------------- #
+ZARR_FORMATS = sorted(
+    name for name, row in formats.FORMATS.items() if row.kind == "zarr"
+)
+
+
+@pytest.mark.parametrize("format", ZARR_FORMATS)
+def test_an_unknown_array_is_refused_unless_the_arrays_are_open(tmp_path, format):
+    row = formats.get(format)
+    path = tmp_path / "store.zarr"
+    root = zarr_store.open_group(path, mode="w", format=format)
+    root.create_array("zz_later", shape=(0,), chunks=(10,), dtype="int32")
+    if "arrays" in row.open:
+        zarr_store.open_group(path, mode="r", format=format)  # someone else's: read
+        return
+    assert "arrays" in row.closed, f"{format} names its arrays neither closed nor open"
+    with pytest.raises(NewerFormatError) as refused:
+        zarr_store.open_group(path, mode="r", format=format)
+    assert refused.value.detail == "store.zarr: unknown array 'zz_later'"
+
+
+@pytest.mark.parametrize("format", ZARR_FORMATS)
+def test_an_unknown_attribute_is_refused_unless_the_attributes_are_open(
+    tmp_path, format
+):
+    row = formats.get(format)
+    path = tmp_path / "store.zarr"
+    root = zarr_store.open_group(path, mode="w", format=format)
+    root.attrs["zz_later"] = 1
+    if "attrs" in row.open:
+        zarr_store.open_group(path, mode="r", format=format)
+        return
+    assert "attrs" in row.closed, f"{format} names its attrs neither closed nor open"
+    with pytest.raises(NewerFormatError) as refused:
+        zarr_store.open_group(path, mode="r", format=format)
+    assert refused.value.detail == "store.zarr: unknown setting 'attrs.zz_later'"
+
+
+def test_a_closed_subgroup_is_listed_and_an_open_one_is_not(tmp_path):
+    """``keypoint_detect_part``: ``extras`` is a method's own, so anything may sit in
+    it; a group the line does not name at all is refused like an unknown array."""
+    path = tmp_path / "store.zarr"
+    root = zarr_store.open_group(path, mode="w", format="keypoint_detect_part")
+    extras = root.create_group("extras")
+    extras.create_array("anything", shape=(0,), chunks=(10,), dtype="int32")
+    zarr_store.open_group(path, mode="r", format="keypoint_detect_part")
+    root.create_group("zz_later")
+    with pytest.raises(NewerFormatError) as refused:
+        zarr_store.open_group(path, mode="r", format="keypoint_detect_part")
+    assert refused.value.detail == "store.zarr: unknown array 'zz_later'"

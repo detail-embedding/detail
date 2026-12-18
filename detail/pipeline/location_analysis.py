@@ -15,6 +15,7 @@ from pathlib import Path
 from detail.configs.location_export import LocationExportConfig
 from detail.configs.location_export import option_names
 from detail.configs.location_export import options_from
+from detail.core import records
 from detail.core.progress import ThrottledProgress, remaining_seconds
 from detail.core.utils import utc_timestamp
 from detail.executor.runners import (
@@ -61,8 +62,14 @@ class LocationAnalysisJob:
             **{name: getattr(self, name) for name in option_names()},
         }
 
+    #: Keys only older shapes had (one shared tracking run; the removed thin-parts option); accepted, never written.
+    RETIRED_KEYS = frozenset(
+        {"thin_part_scale", "tracking_run_id", "remove_thin_parts"}
+    )
+
     @classmethod
     def from_dict(cls, d: dict) -> "LocationAnalysisJob":
+        records.check_keys(d, cls)
         recordings = list(d["source_recording_ids"])
         # Compat: a pre-spec job carried one shared ``tracking_run_id`` — read it as a
         # uniform per-recording map.

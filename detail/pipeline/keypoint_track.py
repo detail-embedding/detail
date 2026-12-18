@@ -501,6 +501,16 @@ def _write_assignment(
 @register_processing_module
 class KeypointTrackModule(ProcessingModule):
     module_id = "keypoint_track"
+    config_keys_outside_model = frozenset(
+        {
+            "config",
+            "match",
+            "skeleton",
+            "skeleton_digest",
+            "skeleton_ref",
+            "tracking_identity",
+        }
+    )
     id_prefix = "kt"
     runs_key = "keypoint_track_runs"
     upstream = "keypoint_detect"

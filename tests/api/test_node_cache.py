@@ -325,6 +325,25 @@ def test_a_rebuild_writes_the_same_cache_again(fitted_codebook):
 
 # --- runs written with a size floor (legacy) -------------------------------------------
 
+#: The arrays a node cache held before every clip was listed: written literally, as that
+#: writer named them, so a closed list that leaves one out refuses this cache as made by a
+#: newer Detail instead of asking for a rebuild.
+OLD_CACHE_ARRAYS = (
+    "list_kind",
+    "list_node",
+    "list_rank",
+    "list_thumb",
+    "thumb_bytes",
+    "thumb_cx",
+    "thumb_cy",
+    "thumb_end_ns",
+    "thumb_frame_ns",
+    "thumb_offsets",
+    "thumb_recording",
+    "thumb_subject",
+    "thumb_t_ns",
+)
+
 
 def test_a_run_saved_with_a_floor_still_opens_and_says_to_rebuild(cached, tmp_path):
     """A cache from before every clip was listed: member lists, thumbnails, a ``min_cluster_s``
@@ -348,8 +367,9 @@ def test_a_run_saved_with_a_floor_still_opens_and_says_to_rebuild(cached, tmp_pa
         **root.attrs[store.BUILT_FROM_ATTR],
         "min_cluster_s": 0.5,
     }
-    root.create_array("list_node", data=np.zeros(3, np.int32), chunks=(65_536,))
-    root.create_array("thumb_bytes", data=np.zeros(10, np.uint8), chunks=(65_536,))
+    # Every array the cache held then: its per-node member lists and their thumbnails.
+    for name in OLD_CACHE_ARRAYS:
+        root.create_array(name, data=np.zeros(3, np.int32), chunks=(65_536,))
     old = store.read_node_cache(copy)
     assert old.leaves.run_rows is None and old.clips == {}
     view = NodeView(old, method.hierarchy_of(fit))
@@ -359,11 +379,35 @@ def test_a_run_saved_with_a_floor_still_opens_and_says_to_rebuild(cached, tmp_pa
     assert len(clips) and np.isnan(clips.typicality).all()
 
 
+def test_a_cache_with_centroid_sums_reads(cached, tmp_path):
+    """A method that scores a clip by its distance to its node's centroid has the writer store
+    per-run and per-leaf vector sums. No registered method does today and no sample holds
+    such a cache, so this is the one test that reads one back through the zarr doorway.
+    """
+    import dataclasses
+
+    run_dir, _state, _method, _fit, _cache = cached
+    before = store.read_node_cache(run_dir)
+    leaves = dataclasses.replace(
+        before.leaves,
+        run_vec_sum=np.ones((len(before.leaves.run_leaf), 4), np.float32),
+        leaf_vec_sum=np.ones((len(before.leaves.leaf_members), 4), np.float64),
+    )
+    copy = tmp_path / "run"
+    store.write_node_cache(copy, dataclasses.replace(before, leaves=leaves))
+    after = store.read_node_cache(copy)
+    assert after.leaves.run_vec_sum.shape == (len(before.leaves.run_leaf), 4)
+    assert after.leaves.leaf_vec_sum.shape == (len(before.leaves.leaf_members), 4)
+
+
 def test_legacy_floor_keys_are_dropped_on_read(fitted_temporal):
     """The one helper: a state with ``cache_floor_s`` reads and writes back without it, and a run
     started from params carrying ``min_cluster_s`` validates to a config without it."""
     from detail.configs.clustering_legacy import drop_legacy_floor
+    from detail.core.dataclasses import job_from_dict
+    from detail.executor import rundir
     from detail.executor.runners import ANALYSIS_MODULES
+    from detail.executor.runners import check_stored_settings
 
     proj, run_id = fitted_temporal
     run_dir = analysis_store.analysis_dir(proj.dir, run_id)
@@ -384,6 +428,13 @@ def test_legacy_floor_keys_are_dropped_on_read(fitted_temporal):
     }
     validated = ANALYSIS_MODULES["temporal_clustering"].validate(proj.dir, seeded)
     assert "min_cluster_s" not in validated
+    # "Start from" and a retry check the stored settings, and a worker reads the job, before
+    # any of that: the floor is an older run's key, not a newer Detail's.
+    record = analysis_store.read_analysis_yaml(run_dir)
+    record["params"] = {**record["params"], "min_cluster_s": 30.0}
+    check_stored_settings(record, "analysis_run", run_dir / "analysis.yaml")
+    job = rundir.read_envelope(run_dir)["job"]
+    assert job_from_dict({**job, "min_cluster_s": 30.0}).job_id == job["job_id"]
     assert drop_legacy_floor({"min_cluster_s": 1, "cache_floor_s": 2, "keep": 3}) == {
         "keep": 3
     }

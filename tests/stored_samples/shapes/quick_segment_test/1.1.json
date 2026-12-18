@@ -18,10 +18,7 @@
           "list": {
             "members": {
               "counts": {
-                "members": {
-                  "prompt_0": "int"
-                },
-                "optional": []
+                "map": "int"
               },
               "frame_idx": "int"
             },
@@ -31,12 +28,9 @@
         "model_id": "str",
         "n_sample_frames": "int",
         "prompt_colors": {
-          "members": {
-            "prompt_0": {
-              "list": "int"
-            }
-          },
-          "optional": []
+          "map": {
+            "list": "int"
+          }
         },
         "prompts": {
           "list": {

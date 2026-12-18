@@ -70,7 +70,7 @@ def test_reserve_run_allocates_distinct_ids_under_concurrency(tmp_path):
     recording = Experiment.create("proj", tmp_path).create_recording("recording_001")
 
     def reserve() -> None:
-        recording._reserve_run("stress", "x", lambda rid: {"id": rid})
+        recording._reserve_run("detection_runs", "x", lambda rid: {"id": rid})
 
     threads = [threading.Thread(target=reserve) for _ in range(10)]
     for t in threads:
@@ -79,6 +79,8 @@ def test_reserve_run_allocates_distinct_ids_under_concurrency(tmp_path):
 
     recording_store.clear_recording_cache()
     sdir = experiment_store.recording_path(recording._experiment_dir, "recording_001")
-    ids = [r["id"] for r in recording_store.read_recording(sdir).get("stress", [])]
+    ids = [
+        r["id"] for r in recording_store.read_recording(sdir).get("detection_runs", [])
+    ]
     assert len(ids) == 10  # every reservation's record survived (no lost update)
     assert len(set(ids)) == 10  # and every id is distinct (no collision)

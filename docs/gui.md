@@ -501,6 +501,10 @@ Picking one fills the form. If what it changed is hidden under **▶ Advanced Se
 section opens itself and says how many changed: nothing that made a run different stays folded
 away.
 
+**A run made by a newer Detail** is listed greyed when it holds a setting this copy does not know,
+with *made by a newer Detail: unknown setting '…'* in its row. Starting from it would drop that
+setting without saying so; update Detail to use it.
+
 **When a setting cannot be restored**, a line under **Start from** says which and what the form
 has instead. A choice this computer does not offer, such as a model that is not registered
 here, stays on the form's default; a number outside what the form allows now is set to the

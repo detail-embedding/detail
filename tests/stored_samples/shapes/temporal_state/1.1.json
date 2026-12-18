@@ -21,120 +21,50 @@
         },
         "embed_run_id": "str",
         "embed_run_ids": {
-          "members": {
-            "recording_000": "str",
-            "recording_001": "str",
-            "recording_002": "str",
-            "recording_003": "str"
-          },
-          "optional": []
+          "map": "str"
         },
         "granularity": "null",
         "label_origins": {
-          "members": {
-            "11": {
-              "members": {
-                "column": "str",
-                "comparison": "str",
-                "kept": "str",
-                "relation": "str",
-                "screen": "str",
-                "text": "str"
-              },
-              "optional": []
-            }
-          },
-          "optional": [
-            "11"
-          ]
+          "map": {
+            "members": {
+              "column": "str",
+              "comparison": "str",
+              "kept": "str",
+              "relation": "str",
+              "screen": "str",
+              "text": "str"
+            },
+            "optional": []
+          }
         },
         "labels": {
-          "members": {
-            "L1": "str",
-            "L2": "str"
-          },
-          "optional": [
-            "L2"
-          ]
+          "map": "str"
         },
         "membership_changed_at": {
-          "members": {},
-          "optional": []
+          "map": "empty"
         },
         "method": "str",
         "method_params": {
-          "members": {
-            "abd_nms_window_s": "float",
-            "abd_smooth_half_s": "float",
-            "band_s": "float",
-            "codewords": "int",
-            "detector": "str",
-            "feat_stride": "int",
-            "fit_share": "float",
-            "max_gap_s": "null",
-            "max_segments": "null",
-            "min_len_s": "float",
-            "min_run_s": "float",
-            "min_size_s": "float",
-            "novelty_half_s": "float",
-            "penalty": "float",
-            "percentile": "float",
-            "pool": "str",
-            "seed": "int",
-            "window_s": "float"
-          },
-          "optional": [
-            "abd_nms_window_s",
-            "abd_smooth_half_s",
-            "band_s",
-            "codewords",
-            "detector",
-            "feat_stride",
-            "fit_share",
-            "max_segments",
-            "min_len_s",
-            "min_run_s",
-            "min_size_s",
-            "novelty_half_s",
-            "penalty",
-            "percentile",
-            "pool",
-            "seed"
-          ]
+          "map": {
+            "any_of": [
+              "float",
+              "int",
+              "null",
+              "str"
+            ]
+          }
         },
         "names_by_granularity": {
-          "members": {},
-          "optional": []
+          "map": "empty"
         },
         "node_labels": {
-          "members": {
-            "11": "str",
-            "2": "str",
-            "22": "str"
-          },
-          "optional": [
-            "11",
-            "2",
-            "22"
-          ]
+          "map": "str"
         },
         "resolved_names": {
-          "members": {
-            "L1": "str",
-            "L2": "str"
-          },
-          "optional": [
-            "L2"
-          ]
+          "map": "str"
         },
         "resolved_paths": {
-          "members": {
-            "L1": "str",
-            "L2": "str"
-          },
-          "optional": [
-            "L2"
-          ]
+          "map": "str"
         },
         "schema_version": "int",
         "source_recording_ids": {

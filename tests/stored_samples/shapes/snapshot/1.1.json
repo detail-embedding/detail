@@ -80,83 +80,39 @@
             },
             "embed_run_id": "str",
             "embed_run_ids": {
-              "members": {
-                "recording_000": "str",
-                "recording_001": "str",
-                "recording_002": "str",
-                "recording_003": "str"
-              },
-              "optional": []
+              "map": "str"
             },
             "granularity": "null",
             "label_origins": {
-              "members": {},
-              "optional": []
+              "map": "empty"
             },
             "labels": {
-              "members": {
-                "L1": "str",
-                "L2": "str"
-              },
-              "optional": []
+              "map": "str"
             },
             "membership_changed_at": {
-              "members": {},
-              "optional": []
+              "map": "empty"
             },
             "method": "str",
             "method_params": {
-              "members": {
-                "codewords": "int",
-                "duration_max_mult": "float",
-                "extent_fraction": "float",
-                "fit_share": "float",
-                "k": "int",
-                "max_gap_s": "null",
-                "min_run_s": "float",
-                "seed": "int",
-                "smoothing_mult": "float",
-                "tau": "float",
-                "window_s": "float"
-              },
-              "optional": [
-                "codewords",
-                "duration_max_mult",
-                "extent_fraction",
-                "fit_share",
-                "k",
-                "max_gap_s",
-                "min_run_s",
-                "seed",
-                "smoothing_mult",
-                "tau",
-                "window_s"
-              ]
+              "map": {
+                "any_of": [
+                  "float",
+                  "int",
+                  "null"
+                ]
+              }
             },
             "names_by_granularity": {
-              "members": {},
-              "optional": []
+              "map": "empty"
             },
             "node_labels": {
-              "members": {
-                "11": "str",
-                "2": "str"
-              },
-              "optional": []
+              "map": "str"
             },
             "resolved_names": {
-              "members": {
-                "L1": "str",
-                "L2": "str"
-              },
-              "optional": []
+              "map": "str"
             },
             "resolved_paths": {
-              "members": {
-                "L1": "str",
-                "L2": "str"
-              },
-              "optional": []
+              "map": "str"
             },
             "search_recording_ids": {
               "list": "str"

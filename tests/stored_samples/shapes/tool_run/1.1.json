@@ -15,12 +15,13 @@
           "optional": []
         },
         "config": {
-          "members": {
-            "mode": "str",
-            "n_frames": "int",
-            "whole_video": "bool"
-          },
-          "optional": []
+          "map": {
+            "any_of": [
+              "bool",
+              "int",
+              "str"
+            ]
+          }
         },
         "created_at": "str",
         "id": "str",
@@ -60,29 +61,27 @@
           }
         },
         "result": {
-          "members": {
-            "class_counts": {
-              "members": {
-                "mouse": "int"
+          "map": {
+            "any_of": [
+              "bool",
+              "float",
+              "int",
+              {
+                "list": "int"
               },
-              "optional": []
-            },
-            "fps": "float",
-            "frames_total": "int",
-            "n_processed": "int",
-            "outputs": {
-              "members": {
-                "prompt_test": "str"
+              {
+                "members": {
+                  "mouse": "int",
+                  "prompt_test": "str"
+                },
+                "optional": [
+                  "mouse",
+                  "prompt_test"
+                ]
               },
-              "optional": []
-            },
-            "resolution": {
-              "list": "int"
-            },
-            "stopped": "bool",
-            "summary": "str"
-          },
-          "optional": []
+              "str"
+            ]
+          }
         },
         "schema_version": "int",
         "source_video": "str",

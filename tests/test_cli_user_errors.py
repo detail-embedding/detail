@@ -971,9 +971,15 @@ def test_finding_28_a_path_detail_reads_is_named_with_its_line(
 ):
     _invoke("recording", "create", "--experiment", experiment_dir, "--name", "m1")
     config = experiment_dir / "config.yaml"
+    # Under a key `config.yaml` does hold: a key it does not is a newer Detail's, and the
+    # experiment would be refused before the export looked at it.
+    kept = [
+        line
+        for line in config.read_text(encoding="utf-8-sig").splitlines()
+        if not line.startswith("name:")
+    ]
     config.write_text(
-        config.read_text(encoding="utf-8-sig") + "leak: D:\\videos\\m1.mp4\n",
-        encoding="utf-8",
+        "\n".join([*kept, "name: D:\\videos\\m1.mp4"]) + "\n", encoding="utf-8"
     )
     archive = tmp_path.parent / f"{tmp_path.name}_a.tar"
     result = _invoke(

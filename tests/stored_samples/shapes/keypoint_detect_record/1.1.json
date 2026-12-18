@@ -28,27 +28,14 @@
           "optional": []
         },
         "coverage": {
-          "members": {
-            "part_001": {
-              "members": {
-                "frames": "int",
-                "frames_with_instance": "int",
-                "instances": "int"
-              },
-              "optional": []
+          "map": {
+            "members": {
+              "frames": "int",
+              "frames_with_instance": "int",
+              "instances": "int"
             },
-            "part_002": {
-              "members": {
-                "frames": "int",
-                "frames_with_instance": "int",
-                "instances": "int"
-              },
-              "optional": []
-            }
-          },
-          "optional": [
-            "part_002"
-          ]
+            "optional": []
+          }
         },
         "created_at": "str",
         "crop_px": {

@@ -19,33 +19,17 @@
         "dataset_id": "str",
         "description": "str",
         "hyperparams": {
-          "members": {
-            "batch_size": "int",
-            "epochs": "int",
-            "imgsz": "int",
-            "patience": "int"
-          },
-          "optional": []
+          "map": "int"
         },
         "id": "str",
         "made_by": "str",
         "metrics": {
-          "members": {
-            "best_box_map50": "float",
-            "best_epoch": "int",
-            "best_mask_map50": "float",
-            "best_pose_map50": "float",
-            "box_map50": "float",
-            "final_epoch": "int",
-            "mask_map50": "float",
-            "pose_map50": "float"
-          },
-          "optional": [
-            "best_mask_map50",
-            "best_pose_map50",
-            "mask_map50",
-            "pose_map50"
-          ]
+          "map": {
+            "any_of": [
+              "float",
+              "int"
+            ]
+          }
         },
         "model_family": "str",
         "name": "str",
@@ -70,24 +54,15 @@
             "base_model": "str",
             "distilled_at": "str",
             "hyperparams": {
-              "members": {
-                "batch_size": "int",
-                "epochs": "int",
-                "imgsz": "int",
-                "patience": "int"
-              },
-              "optional": []
+              "map": "int"
             },
             "metrics": {
-              "members": {
-                "best_box_map50": "float",
-                "best_epoch": "int",
-                "best_mask_map50": "float",
-                "box_map50": "float",
-                "final_epoch": "int",
-                "mask_map50": "float"
-              },
-              "optional": []
+              "map": {
+                "any_of": [
+                  "float",
+                  "int"
+                ]
+              }
             },
             "source_dataset_id": "str",
             "source_experiments": {
@@ -102,19 +77,13 @@
             "trained_with": {
               "members": {
                 "args": {
-                  "members": {
-                    "batch": "int",
-                    "epochs": "int",
-                    "exist_ok": "bool",
-                    "imgsz": "int",
-                    "mode": "str",
-                    "model": "str",
-                    "name": "str",
-                    "patience": "int",
-                    "task": "str",
-                    "verbose": "bool"
-                  },
-                  "optional": []
+                  "map": {
+                    "any_of": [
+                      "bool",
+                      "int",
+                      "str"
+                    ]
+                  }
                 },
                 "backend": "str",
                 "version": {
@@ -168,18 +137,12 @@
           "members": {
             "dataset_id": "str",
             "detect_runs": {
-              "members": {
-                "recording_000": "str"
-              },
-              "optional": []
+              "map": "str"
             },
             "distill_run_id": "str",
             "kind": "str",
             "tracking_runs": {
-              "members": {
-                "recording_000": "str"
-              },
-              "optional": []
+              "map": "str"
             }
           },
           "optional": []
@@ -187,19 +150,13 @@
         "trained_with": {
           "members": {
             "args": {
-              "members": {
-                "batch": "int",
-                "epochs": "int",
-                "exist_ok": "bool",
-                "imgsz": "int",
-                "mode": "str",
-                "model": "str",
-                "name": "str",
-                "patience": "int",
-                "task": "str",
-                "verbose": "bool"
-              },
-              "optional": []
+              "map": {
+                "any_of": [
+                  "bool",
+                  "int",
+                  "str"
+                ]
+              }
             },
             "backend": "str",
             "version": {

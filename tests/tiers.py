@@ -213,6 +213,9 @@ GUARD_FILES = frozenset(
         "tests/storage/test_record_doorway.py",
         # No module holds its own copy of a format's number.
         "tests/storage/test_format_numbers.py",
+        # No typed reader drops or stops on a setting it does not know; every module
+        # names its stored settings.
+        "tests/core/test_unknown_settings.py",
         # --- source scans over detail/ ------------------------------------------- #
         "tests/storage/test_path_serialization.py",
         # No design-plan section note ("§16") in text a user reads.

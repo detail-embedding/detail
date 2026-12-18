@@ -19,10 +19,12 @@ library.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import secrets
 from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from pathlib import Path
@@ -202,7 +204,21 @@ def _at(body: Any, part: str) -> Iterator[Any]:
 
 
 def _unknown_members(body: Mapping, row: formats.Format) -> Iterator[str]:
-    """Members of ``body``'s file-scope closed parts that their lists do not name."""
+    """Members of ``body``'s file-scope closed parts that their lists do not name.
+
+    For a zarr group ``body`` is its attributes, and ``attrs`` is the one part checked
+    here (the zarr doorway lists the arrays). A CSV's columns and an npz's arrays are
+    named in the table for the file check, and no record holds them.
+    """
+    if row.kind == "zarr":
+        allowed = row.closed.get("attrs")
+        if allowed is not None and "attrs" not in row.open:
+            for name in body:
+                if name not in allowed and name != NUMBER_KEY:
+                    yield f"attrs.{name}"
+        return
+    if row.kind not in ("yaml", "json", "jsonl"):
+        return
     for part, members in row.closed.items():
         if part in row.entry_scope or part in row.config_parts:
             continue
@@ -459,6 +475,51 @@ def check_config(
     for name in config:
         if name not in members:
             raise _newer(path, row, member=f"{part}.{name}" if part else str(name))
+
+
+def check_keys(
+    data: Mapping,
+    owner: type,
+    *,
+    known: Iterable[str] | None = None,
+    noun: str = "run",
+) -> dict:
+    """Refuse a key of a stored mapping that its typed reader does not know, and return
+    the mapping without the keys only older shapes had.
+
+    A typed reader that picks fields by name drops a key it does not know, and one that
+    builds its class with ``cls(**data)`` stops on it with a ``TypeError``. Both mean a
+    newer Detail wrote the mapping, and this says so, naming the key. A reader that builds
+    with ``cls(**data)`` builds from the mapping returned, so a retired key it accepts never
+    reaches the constructor.
+
+    Args:
+        data: The stored mapping, as parsed.
+        owner: The class that reads it. Its dataclass fields are the keys it knows,
+            unless ``known`` names them; ``owner.RETIRED_KEYS`` names keys only older
+            shapes had, which are accepted.
+        known: The keys, where they are not the class's fields (a prompt's targets).
+        noun: What the mapping belongs to, for the sentence.
+
+    Returns:
+        A copy of ``data`` without the keys ``owner.RETIRED_KEYS`` names.
+
+    Raises:
+        NewerFormatError: ``data`` holds a key the reader does not know.
+    """
+    names = (
+        frozenset(known)
+        if known is not None
+        else frozenset(field.name for field in dataclasses.fields(owner))
+    )
+    retired = getattr(owner, "RETIRED_KEYS", frozenset())
+    for key in data:
+        if key not in names and key not in retired:
+            raise NewerFormatError(
+                newer_sentence(noun),
+                detail=f"{owner.__name__}: unknown setting '{key}'",
+            )
+    return {key: value for key, value in data.items() if key not in retired}
 
 
 def check_entry(entry: Mapping, format: str, list_path: str, path: Path | str) -> None:

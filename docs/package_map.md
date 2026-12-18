@@ -46,6 +46,8 @@ detail/
 │   ├── records.py        # the record doorway (DESIGN_PLAN §2): read_record / write_record /
 │   │                     # update_record for every YAML and JSON file Detail owns; checks and
 │   │                     # writes the format's number. Reached as storage/records.py
+│   ├── format_members.py # the members each closed part of each stored format may hold; a
+│   │                     # writer that adds a member to a record lists it here first
 │   ├── formats.py        # the table of formats (DESIGN_PLAN §2 Stored formats): one line per kind
 │   │                     # of stored file (where, number, writer, readers, open parts, every
 │   │                     # shape it has had), match(), and MAY_WRITE_IN_RUN; imports nothing

@@ -64,118 +64,28 @@
               ]
             },
             "environment": {
-              "members": {
-                "detail": "str",
-                "numpy": "str",
-                "platform": "str",
-                "python": "str"
-              },
-              "optional": []
+              "map": "str"
             },
             "recordings": {
-              "members": {
-                "recording_000": {
+              "map": {
+                "members": {
+                  "labels_hash": "str",
                   "members": {
-                    "labels_hash": "str",
-                    "members": {
-                      "members": {},
-                      "optional": []
-                    },
-                    "videos": {
+                    "map": "empty"
+                  },
+                  "videos": {
+                    "map": {
                       "members": {
-                        "video/part_001.mp4": {
-                          "members": {
-                            "mtime_ns": "int",
-                            "sha256_ends": "str",
-                            "size": "int"
-                          },
-                          "optional": []
-                        },
-                        "video/part_002.mp4": {
-                          "members": {
-                            "mtime_ns": "int",
-                            "sha256_ends": "str",
-                            "size": "int"
-                          },
-                          "optional": []
-                        }
+                        "mtime_ns": "int",
+                        "sha256_ends": "str",
+                        "size": "int"
                       },
                       "optional": []
                     }
-                  },
-                  "optional": []
+                  }
                 },
-                "recording_001": {
-                  "members": {
-                    "labels_hash": "str",
-                    "members": {
-                      "members": {},
-                      "optional": []
-                    },
-                    "videos": {
-                      "members": {
-                        "part_001": {
-                          "members": {
-                            "mtime_ns": "int",
-                            "sha256_ends": "str",
-                            "size": "int"
-                          },
-                          "optional": []
-                        }
-                      },
-                      "optional": []
-                    }
-                  },
-                  "optional": []
-                },
-                "recording_002": {
-                  "members": {
-                    "labels_hash": "str",
-                    "members": {
-                      "members": {},
-                      "optional": []
-                    },
-                    "videos": {
-                      "members": {
-                        "part_001": {
-                          "members": {
-                            "mtime_ns": "int",
-                            "sha256_ends": "str",
-                            "size": "int"
-                          },
-                          "optional": []
-                        }
-                      },
-                      "optional": []
-                    }
-                  },
-                  "optional": []
-                },
-                "recording_003": {
-                  "members": {
-                    "labels_hash": "str",
-                    "members": {
-                      "members": {},
-                      "optional": []
-                    },
-                    "videos": {
-                      "members": {
-                        "part_001": {
-                          "members": {
-                            "mtime_ns": "int",
-                            "sha256_ends": "str",
-                            "size": "int"
-                          },
-                          "optional": []
-                        }
-                      },
-                      "optional": []
-                    }
-                  },
-                  "optional": []
-                }
-              },
-              "optional": []
+                "optional": []
+              }
             },
             "source": {
               "members": {
@@ -207,8 +117,7 @@
         },
         "schema_version": "int",
         "screened_labels": {
-          "members": {},
-          "optional": []
+          "map": "empty"
         },
         "seed": "int",
         "source": "str",

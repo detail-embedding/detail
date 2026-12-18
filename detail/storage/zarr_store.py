@@ -96,22 +96,47 @@ def _check(root, row: formats.Format, path: Path) -> int:
     """Check an existing group against its format and return its number.
 
     The number and the attributes come from the group's ``zarr.json``, which the open
-    already loaded. Member names are listed only for a format with a closed list of
-    arrays that is not also open.
+    already loaded. Member names come from one listing of the group's folder, and one
+    more for each closed subgroup the line names; a part the line names open is not
+    listed.
     """
     number = records.check_body(dict(root.attrs), row.name, path)
-    closed = row.closed.get("arrays")
-    if closed is not None and "arrays" not in row.open:
-        for name in _members(path):
-            if name not in closed:
-                shown = records.display_path(path)
-                raise NewerFormatError(
-                    records.newer_sentence(row.noun),
-                    path=shown,
-                    format=row.name,
-                    detail=f"{shown}: unknown array '{name}'",
-                )
+    _check_members(path, "", row)
     return number
+
+
+def _check_members(folder: Path, prefix: str, row: formats.Format) -> None:
+    """Refuse an array or subgroup of ``folder`` that the format's closed lists do not
+    name. ``prefix`` is ``""`` for the group itself and ``groups/<name>/`` for a subgroup.
+    """
+    arrays = row.closed.get(prefix + "arrays")
+    if arrays is None or prefix + "arrays" in row.open:
+        return
+    groups = row.closed.get(prefix + "groups", frozenset())
+    for name in _members(folder):
+        if name in groups:
+            inner = f"{prefix}groups/{name}"
+            if inner not in row.open:
+                _check_members(folder / name, inner + "/", row)
+        elif name not in arrays:
+            shown = records.display_path(folder)
+            raise NewerFormatError(
+                records.newer_sentence(row.noun),
+                path=shown,
+                format=row.name,
+                detail=f"{shown}: unknown array '{name}'",
+            )
+
+
+def open_unchecked(path: Path | str):
+    """The zarr group at ``path``, read-only and not checked against any format.
+
+    For code that describes a store instead of using it (``storage/format_shapes.py``, the
+    file check): a store with an array its format does not name is what such code is
+    there to report. Everything else opens through :func:`open_group`.
+    """
+    store = RetryingLocalStore(Path(path), read_only=True)
+    return atomic.retry_on_lock(lambda: zarr.open_group(store=store, mode="r"))
 
 
 def open_group(path: Path | str, *, mode: str, format: str):

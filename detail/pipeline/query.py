@@ -42,6 +42,7 @@ import numpy as np
 from detail.analysis import clip_query as clip_query_analysis
 from detail.configs.query import DEFAULT_METHOD, QueryConfig
 from detail.configs.method_params import resolve_method_params
+from detail.core import records
 from detail.core.progress import (
     ThrottledProgress,
     best_effort,
@@ -117,6 +118,7 @@ class SearchUnit:
 
     @classmethod
     def from_dict(cls, data: dict) -> "SearchUnit":
+        records.check_keys(data, cls)
         return cls(
             behavior_id=str(data["behavior_id"]),
             recording_id=str(data["recording_id"]),
@@ -164,6 +166,7 @@ class QueryJob:
 
     @classmethod
     def from_dict(cls, data: dict) -> "QueryJob":
+        records.check_keys(data, cls)
         return cls(
             job_id=str(data["job_id"]),
             search_recording_ids=list(data.get("search_recording_ids") or []),

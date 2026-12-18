@@ -55,7 +55,6 @@ _DOORWAY = (
 
 _ORPHANS_WITH_REASONS = {
     "record_number": _DOORWAY,
-    "check_config": _DOORWAY,
     "check_entry": _DOORWAY,
     "derive_shape": _SHAPES,
     "merge_shapes": _SHAPES,

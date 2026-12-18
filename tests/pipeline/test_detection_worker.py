@@ -172,7 +172,7 @@ def test_run_part_writes_zarr_and_returns_status(tmp_path):
     assert result["dropped_frames"] == []
 
     # zarr is readable and has n_frames rows (one detection per frame)
-    rows = PartZarrReader(out_zarr, "embedding_part").read()
+    rows = PartZarrReader(out_zarr, "detection_part").read()
     assert rows["frame_idx"].shape[0] == n_frames
     assert rows["t_ns"].tolist() == [i * 1000 for i in range(n_frames)]
 
@@ -310,7 +310,7 @@ def test_run_part_batches_frames(tmp_path):
 
     assert result["status"] == "complete"
     assert result["frames_done"] == n_frames
-    rows = PartZarrReader(out_zarr, "embedding_part").read()
+    rows = PartZarrReader(out_zarr, "detection_part").read()
     assert rows["frame_idx"].shape[0] == n_frames  # one detection per frame, unchanged
     assert rows["t_ns"].tolist() == [i * 1000 for i in range(n_frames)]
     # genuinely batched: every frame accounted for, in multi-frame calls, fewer
@@ -616,7 +616,7 @@ def test_run_part_batch_with_zero_detection_frames(tmp_path):
     out_zarr = run_dir / "part_001.zarr"
     result = _run_part(recording_dir, data, out_zarr, _EvenEmptyModel(), batch_size=3)
     assert result["status"] == "complete" and result["frames_done"] == n_frames
-    rows = PartZarrReader(out_zarr, "embedding_part").read()
+    rows = PartZarrReader(out_zarr, "detection_part").read()
     assert rows["frame_idx"].tolist() == [
         1,
         3,
@@ -636,7 +636,7 @@ def test_run_part_batch_larger_than_video(tmp_path):
     result = _run_part(recording_dir, data, out_zarr, model, batch_size=100)
     assert result["status"] == "complete" and result["frames_done"] == n_frames
     assert (
-        PartZarrReader(out_zarr, "embedding_part").read()["frame_idx"].shape[0]
+        PartZarrReader(out_zarr, "detection_part").read()["frame_idx"].shape[0]
         == n_frames
     )
     assert model.batch_sizes == [
@@ -673,7 +673,7 @@ def test_run_part_stop_mid_batch_frames_done_matches_rows(tmp_path):
         recording_dir, data, out_zarr, _FakeModel(), batch_size=3, stop_flag=stop_flag
     )
     assert result["status"] == "failed"
-    rows = PartZarrReader(out_zarr, "embedding_part").read()
+    rows = PartZarrReader(out_zarr, "detection_part").read()
     assert rows["frame_idx"].shape[0] == result["frames_done"]  # no buffered overcount
 
 

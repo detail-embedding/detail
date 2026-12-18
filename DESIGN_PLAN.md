@@ -831,7 +831,37 @@ method's extras), and an unknown one is read.
 A part is named by a path: `""` is the top level of a record; `a.b` a block; `a[]` each entry of a
 list; `a.*` each value of a mapping; `columns` a CSV's columns; `arrays` and `attrs` a zarr group's;
 `groups/<name>/arrays` a subgroup's. `closed` maps each closed part to every member it may hold,
-including every member an older shape had; the lists are taken from the saved shapes.
+including every member an older shape had.
+
+The member lists live in `core/format_members.py`, which `core/formats.py` joins to each line:
+
+- `SAMPLED`: what a file of the `v1.0.0` samples holds in each part, taken from the saved shapes.
+- `NOT_IN_A_SAMPLE`: members today's code writes on a path the samples' build does not take (a
+  failed run's `error`, an import's status, a setting only one kind of export has). They are
+  closed members like the rest. The next sample set must hold them; the list only comes down
+  (`tests/storage/test_stored_samples.py`).
+- `RETIRED`: members only a Detail older than the samples wrote (a run's `compute` and
+  `duration_s`, a job's `started_at`, the thin-part settings, the clustering size floor, an old
+  node cache's thumbnails). Today's code writes none of them, so no sample may hold one; a file
+  that holds one was made by an older Detail and reads, and its reader decides what the member
+  means. They were found by reading experiments those builds made through the doorways, and a
+  member found the same way is added here. A typed reader's counterpart is its class's
+  `RETIRED_KEYS`.
+- `UNCHECKED`: a part that is neither closed nor open, with its reason. Today one: the top level
+  of `analysis.yaml`, where a module puts its own result members beside the record's, and where a
+  run of a module since removed must still open.
+
+A writer that adds a member to a closed part lists it there in the same change, with a
+`ShapeChange` on the format's line; `write_record` raises `ValueError` on a member that is not
+listed. A part **keyed by an id** (a recording's id, a video part, a label) is open, and each of
+its values is a closed part of its own (`per_recording.*`). Below any other open part nothing is
+checked: its members are someone else's.
+
+`records.read_record` checks every file-scope closed part of a record. `zarr_store.open_group`
+checks a group's `attrs`, its `arrays` and `groups`, and the arrays of each closed subgroup. A CSV's
+`columns` and an npz's `arrays` are listed for the file check (#182) and are not checked on a read.
+`zarr_store.open_unchecked(path)` opens a store read-only with no check, for code that describes a
+store instead of using it (`storage/format_shapes.py`, the file check).
 
 - **Per entry.** `recording_record`'s `detection_runs[]`, `tracking_runs[]`, `embedding_runs[]`,
   `keypoint_detect_runs[]`, `keypoint_track_runs[]` and `streams[]` are named in `entry_scope` and
@@ -846,11 +876,21 @@ including every member an older shape had; the lists are taken from the saved sh
   `lineage_ref` and `aux_refs`, and its `RETIRED_KEYS`. The settings are checked with
   `check_config` when they are used ("Start from", a retry, the file check), never when the file
   is read for a listing or a status: a run a newer Detail made stays listed and readable. A module
-  this Detail has not registered is refused before its settings are read.
+  this Detail has not registered is refused before its settings are read. An analysis module's
+  members are its job's fields apart from `job_id` and `created_at` (`runners.job_params` derives
+  `params` from the job), with the job class's `RETIRED_KEYS`. The one call is
+  `executor/runners.check_stored_settings(record, format, path)`: `Experiment.retry_run` raises
+  what it raises, and "Start from" (`gui/start_from.settings_refusal`) offers such a run greyed,
+  with *made by a newer Detail: unknown setting '<name>'* in its row, so a form is never seeded
+  without the setting. A run whose module has no entry in the run registries (a tool, a
+  comparison) has no settings list and is offered as before.
 - **Typed readers refuse an unknown key.** Every `from_dict` of a stored dataclass and every
   pydantic model that reads a stored record raises `NewerFormatError` naming a key it does not
   know. Keys only older shapes had are listed on the class, `RETIRED_KEYS: frozenset[str]`, and
-  accepted.
+  accepted. The check is `records.check_keys(data, cls)`, which every such `from_dict` calls
+  first; the class's dataclass fields are the keys it knows. A reader that keeps what it does not
+  know and writes it back (`ExampleSet` and its frames and marks, in `extra`) is an open part and
+  does not call it; `tests/core/test_unknown_settings.py` lists each such reader with its reason.
 - **The machine's files are open at every level.** `storage.yaml` and `credentials.yaml` are shared
   by every copy of Detail on the computer, of any version, so a key one copy does not know is
   another's and is kept.
