@@ -1597,6 +1597,42 @@ def test_check_access_still_warns_on_a_real_access_problem(qapp, monkeypatch):
     assert "huggingface.co/facebook/sam3" in seen["text"]
 
 
+def test_check_access_reports_a_backend_that_is_installed_but_fails_to_import(
+    qapp, monkeypatch
+):
+    """Check access is the app's `detail model check`, so it asks ``model_check``: a SAM 3
+    whose package is installed and raises on import read "Ready to use." here while the CLI
+    said ``backend_import_failed`` (#211). The stand-in for ``model_readiness`` says ready,
+    as the real one does for that machine, so a button back on it fails this test."""
+    from detail.gui import pages as gui_pages
+    from detail.gui.pages import GlobalModelsPage
+
+    ready = ModelReadiness(True, "ok", "", None, "facebook/sam3")
+    broken = ModelReadiness(
+        ready=False,
+        reason="backend_import_failed",
+        message="the sam3 package is installed but fails to import",
+        action_url=None,
+        repo_id="facebook/sam3",
+    )
+    monkeypatch.setattr(gui_pages.api_models, "model_readiness", lambda *a: ready)
+    monkeypatch.setattr(gui_pages.api_models, "model_check", lambda *a: broken)
+    seen = {}
+    for kind in ("information", "warning"):
+        monkeypatch.setattr(
+            gui_pages.QMessageBox,
+            kind,
+            lambda *a, _k=kind, **k: seen.update(kind=_k, text=a[2]),
+        )
+    monkeypatch.setattr(GlobalModelsPage, "_scan_installed", lambda self: None)
+    page = GlobalModelsPage(builtin_only=True, embedded=True)
+    page._table.selectRow(0)
+    assert page._selected() is not None
+    page._check_access()
+    drain_until(qapp, lambda: bool(seen))
+    assert seen == {"kind": "warning", "text": broken.message}
+
+
 # --- the carry-over actions, now inside the editor --------------------------- #
 def test_scene_geometry_actions_say_why_they_are_off(qapp, tmp_path):
     """Copy/Import/Export moved off the page and into the editor, beside what they carry.

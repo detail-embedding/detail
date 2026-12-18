@@ -81,7 +81,7 @@ class _DINOv3Base(HFHubModel, EmbeddingModel):
                     reason="missing_dependency",
                     message=(
                         "DINOv3 needs PyTorch and transformers — install them with "
-                        "`pip install torch transformers`."
+                        "`uv pip install -e '.[torch]'`."
                     ),
                     action_url="https://huggingface.co/docs/transformers/installation",
                     repo_id=self.hf_repo,

@@ -14,6 +14,7 @@ import sys
 
 from detail.core import hostinfo
 from detail.core.hostinfo import DriverState, NvidiaDriver
+from detail.core.installed import torch_reinstall_command
 from detail.gui import cuda_doctor
 from detail.gui.cuda_doctor import Diagnosis, ProbeResult, diagnose, probe
 
@@ -92,10 +93,8 @@ def test_an_unreadable_driver_never_says_no_gpu_and_offers_the_cuda_build():
                 "⚠ NVIDIA driver found, but its version couldn't be read."
             )
             assert d.compatible  # the panel stays active
-            assert d.fix_command == (
-                "uv pip install --reinstall-package torch --reinstall-package "
-                "torchvision torch torchvision --torch-backend=auto"
-            )
+            # The packages carry pyproject's torch bound (test_cuda_doctor_torch_bound.py).
+            assert d.fix_command == torch_reinstall_command("--torch-backend=auto")
             assert d.fix_reason == cuda_doctor.AUTO_REASON
             driver_row = next(row for row in d.checks if row[0] == "NVIDIA driver")
             assert driver_row == (

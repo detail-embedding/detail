@@ -104,7 +104,7 @@ class TrainedYOLO(DetectionModel):
                 reason="missing_dependency",
                 message=(
                     "Ultralytics is required to run trained YOLO models — install "
-                    "it with `pip install ultralytics`."
+                    "it with `uv pip install -e '.[yolo]'`."
                 ),
                 action_url="https://docs.ultralytics.com/",
                 repo_id=None,
