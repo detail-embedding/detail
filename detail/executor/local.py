@@ -15,6 +15,8 @@ import threading
 import time
 import weakref
 from collections.abc import Iterator
+from collections.abc import Mapping
+from collections.abc import Sequence
 from pathlib import Path
 
 from detail.core import child_python
@@ -22,6 +24,7 @@ from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
 from detail.executor import rundir
 from detail.executor.base import Executor
 from detail.executor.runners import (
+    EXPERIMENT_DIR_ENV,
     JOB_RUNNERS,
     RUNNER_MODULES_ENV,
     import_runner_modules,
@@ -242,26 +245,53 @@ def _drop_exited_coordinators() -> None:
     _SPAWNED_COORDINATORS[:] = [p for p in _SPAWNED_COORDINATORS if p.poll() is None]
 
 
-def spawn_coordinator(
-    run_dir: Path | str,
-    runner_modules: tuple[str, ...],
-    entrypoint: str = "detail.executor.coordinator",
+def start_detached(
+    module: str,
+    args: Sequence[str],
+    *,
+    experiment_dir: Path | str,
+    runner_modules: Sequence[str],
+    log_path: Path | str,
+    kind: str,
+    env: Mapping[str, str] | None = None,
 ) -> int:
-    """Spawn a detached **coordinator** for a durable run and return its pid. Same
-    own-process-group detach recipe as a worker (``new_process_group_kwargs``), so it
-    survives the launching app exiting; it orchestrates the run's workers and publishes
-    ``<run_dir>/progress.json``. ``entrypoint`` picks which coordinator module runs —
-    the per-recording processing coordinator (default) or the stage-sequencing distill
-    coordinator (``detail.executor.distill_coordinator``); both take the run dir as argv
-    and carry it in their command line so the liveness helpers below can PID-reuse-guard.
-    Fire-and-forget by design — the handle is retained module-side only so a still
-    running coordinator isn't GC-warned; exited ones are reaped/dropped."""
-    run_dir = Path(run_dir)
-    env = {**os.environ, RUNNER_MODULES_ENV: ",".join(runner_modules)}
-    with rundir.open_log(run_dir, rundir.COORDINATOR_LOG_FILENAME) as log:
+    """Start a detached Detail process (one that outlives its launcher) and return its pid.
+
+    The one way a coordinator or a worker starts (§6), so every one of them is told its
+    experiment and can keep the experiment lock fresh by itself.
+
+    Args:
+        module: The module to run, e.g. ``detail.executor.worker``.
+        args: Its arguments.
+        experiment_dir: The experiment the process works in; passed as
+            ``DETAIL_EXPERIMENT_DIR``.
+        runner_modules: What it must import to find its runner; passed as
+            ``DETAIL_RUNNER_MODULES`` when not empty.
+        log_path: Where its stdout and stderr are appended.
+        kind: ``"coordinator"`` or ``"worker"``; what is being started. The child names its
+            own kind to the lock (``set_process_kind``).
+        env: Additions to the child's environment.
+
+    The environment is built in this order, later winning: a copy of ``os.environ``, ``env``,
+    ``child_python.module_env`` (``PYTHONPATH``), then the two variables above. The ``Popen``
+    is kept module-side so a running child is never garbage-collected with a warning; exited
+    ones are dropped at the next start.
+    """
+    if kind not in ("coordinator", "worker"):
+        raise ValueError(f"unknown detached process kind {kind!r}")
+    log_path = Path(log_path)
+    child_env = child_python.module_env({**os.environ, **(env or {})})
+    child_env[EXPERIMENT_DIR_ENV] = str(experiment_dir)
+    if runner_modules:
+        child_env[RUNNER_MODULES_ENV] = ",".join(runner_modules)
+    else:
+        child_env.pop(RUNNER_MODULES_ENV, None)
+    # Own process group so cancel can reap the child and its multiprocessing children;
+    # stdout+stderr to the log so the backend's own output survives the launching console.
+    with rundir.open_log(log_path.parent, log_path.name) as log:
         proc = subprocess.Popen(
-            child_python.module_command(entrypoint, str(run_dir)),
-            env=child_python.module_env(env),
+            child_python.module_command(module, *args),
+            env=child_env,
             stdout=log,
             stderr=subprocess.STDOUT,
             **new_process_group_kwargs(),
@@ -271,6 +301,36 @@ def spawn_coordinator(
         _drop_exited_coordinators()
         _SPAWNED_COORDINATORS.append(proc)
     return proc.pid
+
+
+def _detached(pid: int) -> subprocess.Popen:
+    """The retained handle of a process :func:`start_detached` just started."""
+    with _SPAWNED_LOCK:
+        return next(p for p in reversed(_SPAWNED_COORDINATORS) if p.pid == pid)
+
+
+def spawn_coordinator(
+    run_dir: Path | str,
+    runner_modules: tuple[str, ...],
+    entrypoint: str = "detail.executor.coordinator",
+) -> int:
+    """Spawn a detached **coordinator** for a durable run and return its pid. Started
+    through :func:`start_detached`, in its own process group, so it survives the launching
+    app exiting; it orchestrates the run's workers and publishes
+    ``<run_dir>/progress.json``. ``entrypoint`` picks which coordinator module runs —
+    the per-recording processing coordinator (default) or the stage-sequencing distill
+    coordinator (``detail.executor.distill_coordinator``); both take the run dir as argv
+    and carry it in their command line so the liveness helpers below can PID-reuse-guard.
+    Its experiment is the run's (``<experiment>/<runs|distill>/<run_id>``)."""
+    run_dir = Path(run_dir)
+    return start_detached(
+        entrypoint,
+        [str(run_dir)],
+        experiment_dir=run_dir.parents[1],
+        runner_modules=runner_modules,
+        log_path=rundir.log_path(run_dir, rundir.COORDINATOR_LOG_FILENAME),
+        kind="coordinator",
+    )
 
 
 def reap_coordinator(pid: int | None) -> None:
@@ -448,19 +508,15 @@ class LocalExecutor(Executor):
         run_dir = Path(spec.run_dir_for(self._experiment_root, job))
         run_dir.mkdir(parents=True, exist_ok=True)
         rundir.init_run_dir(run_dir, job)
-        env = {**os.environ, RUNNER_MODULES_ENV: ",".join(self._runner_modules)}
-        # own process group so cancel can reap the worker + its multiprocessing children;
-        # stdout+stderr to run_dir/worker.log so the backend's own output survives the
-        # launching console (rundir.open_log)
-        with rundir.open_log(run_dir) as log:
-            proc = subprocess.Popen(
-                child_python.module_command("detail.executor.worker", str(run_dir)),
-                env=child_python.module_env(env),
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                **new_process_group_kwargs(),
-            )
-        _own_child(proc)
+        pid = start_detached(
+            "detail.executor.worker",
+            [str(run_dir)],
+            experiment_dir=self._experiment_root,
+            runner_modules=self._runner_modules,
+            log_path=rundir.log_path(run_dir),
+            kind="worker",
+        )
+        proc = _detached(pid)
         rundir.set_pid(run_dir, proc.pid)  # so a later/restarted cancel can find it
         self._runs[job.job_id] = run_dir
         self._procs[job.job_id] = proc

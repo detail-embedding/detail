@@ -49,6 +49,7 @@ from detail.pipeline import prompt_test as _prompt_test_pipeline
 from detail.pipeline import render_preview as _render_preview_pipeline
 from detail.storage import clocks as clock_store
 from detail.storage import experiment as experiment_store
+from detail.storage import experiment_lock
 from detail.storage import id_allocator
 from detail.storage import integrity
 from detail.storage import read_cache
@@ -2451,6 +2452,7 @@ class Recording:
             ModelNotReadyError: If a model-backed stage's weights/credentials
                 are not in place.
         """
+        experiment_lock.require_experiment_lock(self._experiment_dir)
         import_runner_modules(_PIPELINE_RUNNERS)
         module = PROCESSING_MODULES.get(module_id)
         if module is None:

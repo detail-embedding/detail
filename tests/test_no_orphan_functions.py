@@ -54,14 +54,8 @@ _ORPHANS_WITH_REASONS = {
     "small_multiples": "called by evaluation drivers kept outside this repository",
     "agreement_panel": "called by evaluation drivers kept outside this repository",
     # --- the experiment lock (#187), built in parts on one feature branch -------------- #
-    # #189 adds the module; each call below gets its caller in a later part, and the
-    # stale-entry test then makes that part delete its line.
-    "require_experiment_lock": "wired into every launch path by #190 (feature #187)",
-    "held_here": "the reconcile gate reads it from #190 (feature #187)",
-    "set_process_kind": "the worker and coordinators call it from #190, the CLI from #191, "
-    "the app from #192 (feature #187)",
-    "on_hold_lost": "the worker and coordinators register one from #190, the CLI from #191 "
-    "(feature #187)",
+    # #189 added the module and #190 wired it in; each call below gets its caller in a later
+    # part, and the stale-entry test then makes that part delete its line.
     "force_question": "the CLI's take-over asks with it from #191, the app from #192 "
     "(feature #187)",
     "left_open_question": "the app's left-open confirmation asks with it from #192 "

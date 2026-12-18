@@ -382,3 +382,120 @@ def test_a_job_reads_its_own_build_when_started_from_a_folder_holding_a_detail_f
         )
         job_id = ex.submit(_detection_job())
         assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
+
+
+# --- start_detached: the one way a detached Detail process starts (§6, #190) ------- #
+def _env_probe(tmp_path):
+    """A module that writes its environment to ``argv[1]`` and prints a line."""
+    folder = tmp_path / "probe_pkg"
+    folder.mkdir()
+    (folder / "env_probe.py").write_text(
+        textwrap.dedent("""
+            import json, os, sys
+            keep = ("DETAIL_EXPERIMENT_DIR", "DETAIL_RUNNER_MODULES", "PROBE_EXTRA")
+            with open(sys.argv[1], "w", encoding="utf-8") as handle:
+                json.dump({k: os.environ.get(k) for k in keep}, handle)
+            print("probe ran")
+            """),
+        encoding="utf-8",
+    )
+    return folder
+
+
+def _probe_result(out):
+    import json
+
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if out.exists() and out.read_text(encoding="utf-8-sig"):
+            return json.loads(out.read_text(encoding="utf-8-sig"))
+        time.sleep(0.02)
+    raise AssertionError("the detached process never ran")
+
+
+def test_start_detached_tells_the_child_its_experiment_and_keeps_its_handle(
+    tmp_path, monkeypatch
+):
+    from detail.executor import local
+
+    folder = _env_probe(tmp_path)
+    out = tmp_path / "env.json"
+    log = tmp_path / "logs" / "probe.log"
+    log.parent.mkdir()
+    experiment_dir = tmp_path / "experiment"
+    pid = local.start_detached(
+        "env_probe",
+        [str(out)],
+        experiment_dir=experiment_dir,
+        runner_modules=("mod_a", "mod_b"),
+        log_path=log,
+        kind="worker",
+        env={"PYTHONPATH": str(folder), "PROBE_EXTRA": "1"},
+    )
+    assert isinstance(pid, int)
+    assert any(
+        proc.pid == pid for proc in local._SPAWNED_COORDINATORS
+    ), "the Popen was not kept, so a running child would be garbage-collected"
+    assert _probe_result(out) == {
+        "DETAIL_EXPERIMENT_DIR": str(experiment_dir),
+        "DETAIL_RUNNER_MODULES": "mod_a,mod_b",
+        "PROBE_EXTRA": "1",
+    }
+    local._detached(pid).wait(timeout=30)
+    assert "probe ran" in log.read_text(encoding="utf-8-sig")
+
+    # No runner modules: the variable is absent, even when the launcher's own has one.
+    monkeypatch.setenv("DETAIL_RUNNER_MODULES", "left_over")
+    out2 = tmp_path / "env2.json"
+    pid = local.start_detached(
+        "env_probe",
+        [str(out2)],
+        experiment_dir=experiment_dir,
+        runner_modules=(),
+        log_path=log,
+        kind="coordinator",
+        env={"PYTHONPATH": str(folder)},
+    )
+    assert _probe_result(out2)["DETAIL_RUNNER_MODULES"] is None
+    local._detached(pid).wait(timeout=30)
+
+    with pytest.raises(ValueError, match="unknown detached process kind"):
+        local.start_detached(
+            "env_probe",
+            [],
+            experiment_dir=experiment_dir,
+            runner_modules=(),
+            log_path=log,
+            kind="helper",
+        )
+
+
+def test_a_coordinator_and_a_worker_both_start_through_start_detached(
+    tmp_path, monkeypatch
+):
+    from detail.executor import local
+
+    real = local.start_detached
+    started = []
+
+    def spy(module, args, **kwargs):
+        started.append((module, kwargs["kind"], Path(kwargs["experiment_dir"])))
+        return real(module, args, **kwargs)
+
+    monkeypatch.setattr(local, "start_detached", spy)
+
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    run_dir.mkdir(parents=True)
+    pid = local.spawn_coordinator(run_dir, ("mod_a",), entrypoint="this")
+    local.reap_coordinator(pid)
+    assert started == [("this", "coordinator", tmp_path / "experiment")]
+
+    started.clear()
+    body = "progress_cb(DetectionProgressEvent(1, 1, 10, 10, 0.1, 0.0))"
+    with _runner_module(tmp_path, monkeypatch, "dummy_detached", body):
+        ex = LocalExecutor(
+            tmp_path, runner_modules=("dummy_detached",), poll_interval=0.02
+        )
+        job_id = ex.submit(_detection_job())
+        assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
+    assert started == [("detail.executor.worker", "worker", tmp_path)]

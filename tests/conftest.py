@@ -189,6 +189,27 @@ def _machine_state_floor(tmp_path_factory):
             os.environ[name] = value
 
 
+#: The suite is one stand-in computer (§6, *The computer id*): every test process and every
+#: child it starts has the same id, whatever machine id the host has or lacks (a container
+#: may have none). A test that needs a second computer sets its own.
+_TEST_COMPUTER = {
+    "DETAIL_COMPUTER_ID": "7e577e577e57",
+    "DETAIL_COMPUTER_NAME": "test-computer",
+}
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _one_test_computer():
+    previous = {name: os.environ.get(name) for name in _TEST_COMPUTER}
+    os.environ.update(_TEST_COMPUTER)
+    yield
+    for name, value in previous.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
 _ISOLATION_DIRS = itertools.count()
 
 
