@@ -304,6 +304,9 @@ detail/
 │   └── renderer.py       # MaskRenderer (pipeline of MaskTransforms)
 ├── api/                  # Tenet 2's boundary: the GUI and CLI are surfaces over this.
 │   ├── experiment.py        # Experiment class (+ run_processing batch; delete / delete_recording / delete_run)
+│   ├── file_check.py        # the file check: reads every file of an experiment through its
+│   │                        # reader, writes nothing, reports (FileCheckReport); report_text is
+│   │                        # the one renderer the CLI prints and the GUI copies
 │   ├── recording.py        # Recording class (+ generic run(module_id, config); typed wrappers;
 │   │                     # run_keypoint_detect / run_keypoint_track)
 │   ├── run_spec.py       # §6.5 run identity: spec-based upstream selection with full lineage
@@ -583,5 +586,6 @@ tests/
 │                         # roots.py (which root each file of a set is under), shapes.py and
 │                         # shapes/<format>/<number>.<revision>.json (the saved shapes, generated)
 ├── gui/                  # gui/*.py — the largest directory here, and where most guards live
+│                         # (gui/file_check.py: the dialog that shows a file check's report)
 └── api/                  # api/*.py
 ```

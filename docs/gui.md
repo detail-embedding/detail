@@ -345,12 +345,20 @@ Only `config.yaml` can stop an experiment from opening. Any other file that is d
 
 - **The rail.** Each section lists, after the items it can read, a grayed row for each it cannot: its id, then *cannot be read*. Hover for why. Click it for its page.
 - **A recording's run history.** A run of that recording that cannot be read has the same row at the end of the table. Double-click it for its page.
-- **The experiment overview.** One line under the folder when anything cannot be read: *3 items cannot be read.* It counts every kind, including export runs, example sets and the experiment's own stores, which have no row elsewhere.
+- **The experiment overview.** One line under the folder when anything cannot be read: *3 items cannot be read.* [Check this experiment's files](#file-check) lists them. It counts every kind, including export runs, example sets and the experiment's own stores, which have no row elsewhere.
 - **A run's page.** A run keeps two small files beside its results, `machine.yaml` and `resources.yaml`. If one cannot be read the run works as usual, and its page names the file and says why it cannot be read.
 
 **The item's page** shows the id, why, the exact file and what in it was refused, and one button, **Show folder**. Nothing on it deletes: a file a newer Detail made is your data, and a damaged one can often be mended by hand.
 
 If the reason is *made by a newer Detail*, update Detail on this computer. Otherwise fix or replace the file. Then open the experiment again.
+
+### Checking an experiment's files {#file-check}
+
+**Check this experiment's files**, on the experiment overview, reads every file of the experiment and lists any that this version of Detail cannot read. Nothing is changed: no file is written, renamed or deleted. A bar shows progress, and **Cancel** stops it.
+
+The window that opens shows how many files were read, then a table of the ones that could not be: the file, what it is, the number it carries, and why. Hover over the reason for the rest of it. **Show all files** lists every file. **Copy report** copies the same text `detail experiment check` prints, to paste into a bug report.
+
+Files you put in the experiment yourself are listed as *not a Detail file* and are never a problem.
 
 ### Recording detail
 

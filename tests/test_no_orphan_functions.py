@@ -56,7 +56,11 @@ _NUMBER = (
 _ORPHANS_WITH_REASONS = {
     "job_features": _NUMBER,
     "require_number": _NUMBER,
-    "derive_shape": _SHAPES,
+    "check_paths": (
+        "the file check on a list of files (DESIGN_PLAN.md §15): run by a maintainer on a "
+        "staged run folder before a change to a writer goes out (skill ship-a-change), "
+        "and by the first feature that checks a run folder before moving it into place"
+    ),
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",

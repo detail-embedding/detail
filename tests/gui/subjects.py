@@ -444,6 +444,33 @@ def an_example_set(experiment) -> str:
     return experiment.create_example_set("examples", "midline_2").id
 
 
+def a_file_check_report():
+    """What the file check returns for an experiment with one file it cannot read."""
+    from detail.api.file_check import FileCheckReport, FileResult
+
+    newer = "This run was made by a newer Detail. Update Detail to open it."
+    return FileCheckReport(
+        experiment="study",
+        experiment_number=1,
+        detail_version="v1.1.0",
+        files=(
+            FileResult("config.yaml", "experiment_config", 1, "ok", "", ""),
+            FileResult(
+                "runs/run_002/run.yaml",
+                "processing_run",
+                2,
+                "newer",
+                newer,
+                "runs/run_002/run.yaml: number 2; this Detail reads up to 1",
+            ),
+            FileResult("my notes.txt", None, None, "not_detail", "", ""),
+        ),
+        features=(),
+        feature_problems=(),
+        elapsed_s=0.1,
+    )
+
+
 def an_unreadable_entry():
     """What a listing returns for a run a newer Detail made: the item page's whole input."""
     from detail.storage.dirscan import UnreadableEntry
@@ -765,6 +792,9 @@ def _providers(experiment, recording) -> dict:
         # of. The populated window, over a real fit, is `test_cluster_window.py`'s and the page
         # walk's (`a_clustering_workspace` opens one).
         "interpret": lambda: _an_interpret_page_with_nothing_loaded(experiment),
+        # A file check's report (`gui/file_check.FileCheckDialog`): one file a newer
+        # Detail made among files that read, so the table has a row and a reason.
+        "report": a_file_check_report,
         "node": lambda: 0,
     }
 
