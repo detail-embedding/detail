@@ -74,7 +74,6 @@ from detail.api import tools as api_tools
 from detail.api.experiment import Experiment
 from detail.api.exporters import ExportSubject
 from detail.api.readiness import ReadinessSignals
-from detail.core.progress import OperationCancelled
 from detail.core import buildinfo
 from detail.gui.active_processes import ActiveProcessesPage
 from detail.gui import busy
@@ -988,37 +987,25 @@ class MainWindow(QMainWindow):
             return
         self._set_page_help(kind)
         if kind == "experiment":
-            self._ensure_active(payload)
             self._open_experiment_overview()
         elif kind == "metadata":
-            self._ensure_active(payload)
             self._show(
                 gui_pages.MetadataPage(self._experiment, on_open=self._open_recording),
                 self._experiment.name,
             )
         elif kind == "recordings":
-            self._ensure_active(payload)
             self._show(self._recordings_page(), self._experiment.name)
         elif kind == "recording":
-            experiment, recording_id = payload
-            self._ensure_active(experiment)
-            self._open_recording(recording_id)
+            self._open_recording(payload[1])
         elif kind == "datasets":
-            self._ensure_active(payload)
             self._open_datasets()
         elif kind == "dataset":
-            experiment, dataset_id = payload
-            self._ensure_active(experiment)
-            self._open_dataset(dataset_id)
+            self._open_dataset(payload[1])
         elif kind == "models":
-            self._ensure_active(payload)
             self._open_models()
         elif kind == "model":
-            experiment, model_id = payload
-            self._ensure_active(experiment)
-            self._open_model(model_id)
+            self._open_model(payload[1])
         elif kind == "runs":
-            self._ensure_active(payload)
             self._show(
                 gui_pages.ExperimentRunsPage(
                     self._experiment, self._open_run, self._on_run_launched
@@ -1026,23 +1013,15 @@ class MainWindow(QMainWindow):
                 self._experiment.name,
             )
         elif kind == "run":
-            experiment, run_id = payload
-            self._ensure_active(experiment)
-            self._open_run(run_id)
+            self._open_run(payload[1])
         elif kind == "analysis":
-            self._ensure_active(payload)
             self._open_analysis()
         elif kind == "analysis_run":
-            experiment, run_id = payload
-            self._ensure_active(experiment)
-            self._open_analysis_run(run_id)
+            self._open_analysis_run(payload[1])
         elif kind == "comparisons":
-            self._ensure_active(payload)
             self._open_comparisons()
         elif kind == "comparison":
-            experiment, comparison_id = payload
-            self._ensure_active(experiment)
-            self._open_comparison(comparison_id)
+            self._open_comparison(payload[1])
         elif kind == "tool":
             self._open_tool(payload)
         elif kind == "tool_run":
@@ -1461,7 +1440,7 @@ class MainWindow(QMainWindow):
         )
         loop.exec()
         error = outcome.get("error")
-        if error is not None and not isinstance(error, OperationCancelled):
+        if error is not None:
             show_refusal(self, "Experiment in use", error)
         return bool(outcome.get("taken"))
 
@@ -1473,14 +1452,8 @@ class MainWindow(QMainWindow):
         if not self._take_experiment(experiment):
             return False
         previous = self._experiment
-        if (
-            previous is not None
-            and previous.dir != experiment.dir
-            and not (self._import_queue is not None and self._import_queue.active)
-        ):
-            # Let go of the experiment being left, so another computer can open it. Not
-            # while an import into it is still running here: that keeps writing.
-            previous.close()
+        if previous is not None and previous.dir != experiment.dir:
+            self._let_go_of_left(previous)
         # Switching experiments drops the per-experiment read caches (the "hard reload" the
         # cache docstrings describe) so a long recording across many experiments doesn't
         # accumulate their entries. Keys are absolute paths, so this bounds growth —
@@ -1513,6 +1486,24 @@ class MainWindow(QMainWindow):
         self._preview_failures = []
         self._preview_queue.queue()
         return True
+
+    def _let_go_of_left(self, previous: Experiment) -> None:
+        """Let go of the experiment being left, so another computer can open it.
+
+        An import into it still running here keeps writing, so that one is let go of when
+        the import ends, unless the user has come back to it by then. Letting go at once
+        left the import writing unheld; never letting go kept it held until quit.
+        """
+        queue = self._import_queue
+        if queue is None or not queue.active:
+            previous.close()
+            return
+
+        def after_import() -> None:
+            if self._experiment is None or self._experiment.dir != previous.dir:
+                previous.close()
+
+        queue.idle.connect(after_import)
 
     # -- the status check: what another computer did to the open experiment -- #
     def _check_status(self) -> None:

@@ -322,6 +322,72 @@ def test_switching_experiments_lets_go_of_the_one_it_leaves(window, mine, tmp_pa
     assert el.held_here(second.dir)
 
 
+def _importing():
+    """A stand-in import queue with an import running, whose end the test decides."""
+    from PyQt6.QtCore import QObject
+    from PyQt6.QtCore import pyqtSignal
+
+    class Importing(QObject):
+        idle = pyqtSignal()
+        active = True
+
+    return Importing()
+
+
+def test_an_experiment_left_mid_import_is_let_go_of_when_the_import_ends(
+    window, mine, tmp_path
+):
+    """The import keeps writing, so the experiment stays held until it ends; then nothing
+    here is using it, and another computer must be able to open it."""
+    importing = _importing()
+    window._import_queue = importing
+    second = Experiment.create("second", tmp_path)
+    second.close()
+    assert window._open_experiment(Experiment(second.dir)) is True
+    assert el.held_here(mine.dir), "let go of while its import was still writing"
+    importing.idle.emit()
+    assert not el.held_here(mine.dir), "still held after its import ended"
+    assert el._read_lock_file(el._lock_path(mine.dir))["released"] is True
+
+
+def test_coming_back_before_the_import_ends_keeps_the_experiment(
+    window, mine, tmp_path
+):
+    importing = _importing()
+    window._import_queue = importing
+    second = Experiment.create("second", tmp_path)
+    second.close()
+    assert window._open_experiment(Experiment(second.dir)) is True
+    assert window._open_experiment(Experiment(mine.dir)) is True
+    importing.idle.emit()
+    assert el.held_here(mine.dir), "the open experiment was let go of"
+
+
+def test_no_machine_id_on_new_experiment_is_said_not_raised(
+    window, tmp_path, boxes, monkeypatch
+):
+    """`Experiment.create` takes the new experiment, which needs the machine id; its refusal
+    escaped Home's slot as a traceback."""
+    from PyQt6.QtWidgets import QDialog
+
+    monkeypatch.delenv(el.COMPUTER_ID_ENV)
+    monkeypatch.setattr(el, "MACHINE_ID_SOURCES", (str(tmp_path / "missing"),))
+    monkeypatch.setattr(el, "_machine_computer_id", None)
+    monkeypatch.setattr(
+        gui_pages.NewExperimentDialog,
+        "exec",
+        lambda self: QDialog.DialogCode.Accepted,
+    )
+    monkeypatch.setattr(gui_pages.NewExperimentDialog, "values", lambda self: ("s", ""))
+    home = window._content.widget(0)
+    assert isinstance(home, gui_pages.HomePage)
+    home._new_experiment()
+    [(kind, title, text)] = boxes.static
+    assert (kind, title) == ("critical", "New experiment")
+    assert "cannot tell which computer this is" in text
+    assert window._experiment is None
+
+
 def test_quitting_releases_the_open_experiment(window, mine, boxes):
     assert el._read_lock_file(el._lock_path(mine.dir))["released"] is False
     window.close()

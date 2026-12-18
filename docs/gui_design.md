@@ -1200,7 +1200,7 @@ are `_EXPERIMENT_NODE_KINDS` and `_EXPERIMENT_ITEM_KINDS`.
 | left open | *Experiment left open on {computer}*: **Open here** (destructive) / **Cancel** (default) |
 | being opened | *Experiment in use*, **OK** only |
 | no machine id | *Cannot open the experiment*, critical |
-| taken | the experiment it leaves is closed, unless an import into it is still running here |
+| taken | the experiment it leaves is closed; while an import into it is still running here, when that import ends (unless it is the active one again by then) |
 
 **Take over anyway…** asks again with §6's forced question and the runs in progress there
 (`Experiment.runs_in_progress`), **Take over** (destructive) / **Cancel** (default), then calls
@@ -1223,7 +1223,8 @@ window that starts a run shows a refusal through: the exception's text alone for
 `LAUNCH_REFUSALS` (`ValueError`, `FileNotFoundError`, `ModelNotReadyError`,
 `ExperimentInUseError`, `ComputerIdError`), `"{type}: {text}"` for anything else. A window
 catches `LAUNCH_REFUSALS`, never `(ValueError, FileNotFoundError)` alone
-(`tests/gui/test_launch.py` scans for it).
+(`tests/gui/test_launch_refusals.py` scans every app call to a launch, the launches read off
+`require_experiment_lock`'s callers).
 
 ### 4.2 New-experiment dialog *(modal)*
 - **Purpose:** create an experiment.

@@ -315,7 +315,8 @@ An experiment whose `config.yaml` cannot be read has a card of its own, after th
 
 When several computers share a drive, an experiment is open on one of them at a time. Opening
 an experiment takes it for this computer; switching to another experiment or quitting lets
-it go. A run you leave going keeps the experiment taken until it ends. Home and Active
+it go. A run you leave going keeps the experiment taken until it ends, and so do recordings
+still being imported when you switch away. Home and Active
 processes still list every experiment, whoever has it.
 
 - **In use on another computer.** Opening it shows who has it and since when: *This experiment

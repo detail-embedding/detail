@@ -2070,7 +2070,7 @@ class ComputerIdError(RuntimeError)
 
 | process | kind | what it holds |
 |---|---|---|
-| the app | `app` | the open experiment, from opening it until it switches or quits |
+| the app | `app` | the open experiment, from opening it until it switches or quits; one it switches away from while an import into it runs there, until that import ends |
 | a command that writes or launches | `command` | its `--experiment`, for the command's life |
 | a script | `script` | what it opens with `Experiment.open`, until `close()` or exit |
 | a run's coordinator | `coordinator` | the run's experiment, through `Experiment.open` |
@@ -2153,7 +2153,7 @@ Listings (`Experiment.list_all`, `api/active.list_active`), `read_holder`, `Expe
 | reading and reconcile write nothing where the experiment is not held, the single-job attach handle's backstop included | `tests/api/test_experiment_open_lock.py`, `tests/api/test_job_reattach.py` |
 | an import that replaces an experiment another computer holds is refused, before the extract and again before the delete | `tests/api/test_experiment_open_lock.py` |
 | every command opens through `_open_experiment` or `_read_experiment`; `READ_ONLY_COMMANDS` is exactly the readers | the CLI guard (§15), in `GUARD_FILES` |
-| the app's refusal, confirmation, lost hold and launch refusals | `tests/gui/test_experiment_lock_gui.py`, `tests/gui/test_launch.py` |
+| the app's refusal, confirmation, lost hold and launch refusals | `tests/gui/test_experiment_lock_gui.py`, `tests/gui/test_launch.py`; every app call to a launch catches `LAUNCH_REFUSALS`, the launches read off `require_experiment_lock`'s callers: `tests/gui/test_launch_refusals.py`, in `GUARD_FILES` |
 
 A test's tier is its file's (`tests/tiers.py`), so a check that starts real processes is in a file of its own in the `slow` tier, as `tests/storage/test_experiment_lock_processes.py` is, or under `tests/executor/`, and never beside unit checks.
 

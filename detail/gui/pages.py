@@ -107,6 +107,7 @@ from detail.api import skeletons as api_skeletons
 from detail.api.spatial_categories import CATEGORIES_BY_KEY, SPATIAL_CATEGORIES
 from detail.gui.arena import SPATIAL_KINDS
 from detail.storage import locations
+from detail.storage.experiment_lock import ComputerIdError
 from detail.storage import metadata as metadata_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
@@ -2360,7 +2361,8 @@ class HomePage(QWidget):
         name, description = dialog.values()
         try:
             experiment = Experiment.create(name)
-        except (FileExistsError, ValueError) as e:
+        # `create` takes the new experiment for this computer, which needs its machine id.
+        except (FileExistsError, ValueError, ComputerIdError) as e:
             QMessageBox.critical(self, "New experiment", str(e))
             return
         if description:

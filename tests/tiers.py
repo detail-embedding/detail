@@ -160,6 +160,7 @@ FILE_TIER = {
     "tests/test_docs_access.py": "slow",
     # --- lives under tests/gui but never builds a widget ---------------------------- #
     "tests/gui/test_ui_thread_blocking.py": "unit",
+    "tests/gui/test_launch_refusals.py": "unit",
     "tests/gui/test_advanced_rebuild.py": "unit",
     "tests/gui/test_cuda_doctor.py": "unit",
     "tests/gui/test_readiness_guide.py": "unit",
@@ -288,6 +289,9 @@ GUARD_FILES = frozenset(
         # Every CLI / GUI call to an API method that takes `progress` passes one; the set is
         # read off the signatures, so a method that gains a callback is covered (#916).
         "tests/test_progress_callers.py",
+        # Every app call to a launch (the set read off `require_experiment_lock`'s callers)
+        # catches `LAUNCH_REFUSALS` and shows them through `show_refusal` (#192).
+        "tests/gui/test_launch_refusals.py",
         "tests/gui/test_ui_thread_blocking.py",
         "tests/gui/test_advanced_rebuild.py",
         "tests/gui/test_frame_panes.py",
