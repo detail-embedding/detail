@@ -47,7 +47,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Custom Model Training | Approved |
 | Tracking | Approved |
 | Embedding Generation | Approved |
-| Python API and CLI | Approved. **Being built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, read_only=)`, `hold`, `close`, `lock_holder`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. |
+| Python API and CLI | Approved. **Being built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, force=, read_only=)`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. |
 | Processing Modules (§6.5) | Approved |
 | Module Families & Analysis Modules (§16) | **Implemented.** Three modules in `ANALYSIS_MODULES`: `location_export`, `query`, `temporal_clustering`. `query` / `temporal_clustering` pool across the cohort. A fourth, `query_eval` (retrieval scored against a behavior stream, §3), has since been removed, and with it the only module that joined a stream. |
 | Annotation Import/Export (§17) | **COCO masks export built** — the `masks` export target on a detection run (`api/export_targets.py`), through the export backbone. Not built: MOTS / MOT for tracked runs, the `with_frames` bundle, and import (Phase 2). |
@@ -1900,13 +1900,14 @@ def start_detached(
 
 *Being built (#187).*
 
-Several people can share one data folder. **An experiment is open on one computer at a time.** Any number of Detail processes on that computer may use it together (the app, a command, a script, a run's coordinator and its workers). A process on another computer is refused until the first computer lets go, or is seen to have stopped.
+Several people can share one data folder. **An experiment is open on one computer at a time.** Any number of Detail processes on that computer may use it together (the app, a command, a script, a run's coordinator and its workers). A process on another computer is refused until the first computer lets go, is seen to have stopped, or has the experiment taken from it by force, after a warning that lists what will be stopped there.
 
-Three rules hold everywhere below:
+Four rules hold everywhere below:
 
 1. **The lock stands on its own and works with today's run paths.** `require_experiment_lock` is the first call on every launch path (§15); every detached process is told its experiment by `local.start_detached`; a worker holds its experiment; a read-only open takes nothing; reconcile writes only where the experiment is held.
 2. **Reading never creates or writes anything in the lock folder, and clocks are never trusted to agree.** A reader's own clock, widened by a margin, only decides which message is shown. A take-over measures on the file system's clock.
 3. **The computer id is a keyed hash of the operating system's machine id.** Never `uuid.getnode()`, and no random fallback.
+4. **Two computers never write to one experiment at once.** A lock that is still being refreshed is taken only by force, and a forced take-over waits, before it writes anything, until the other computer has seen it and stopped.
 
 `storage/experiment_lock.py` is the one module that reads or writes the lock folder.
 
@@ -1975,41 +1976,45 @@ The sources are a module-level tuple, so a test can point it at a missing file w
 | `LOCK_STALE_AFTER_S` | 120 | a lock not refreshed for this long was left open (four missed refreshes) |
 | `LOCK_RELEASE_GRACE_S` | 120 | a released lock stays the releasing computer's for this long, so a detached process just starting there is not locked out |
 | `LOCK_CLOCK_MARGIN_S` | 300 | added to both limits when the judge is a reader's own clock |
+| `LOCK_FORCE_WAIT_S` | 40 | how long a forced take-over waits before it writes: one refresh of the other computer (30), plus 10 for it to stop its work |
 
 #### How old a lock is
 
 The age is measured from **the newest modification time among the holding computer's holder files**. When the lock is released, or has no holder file, it is measured from `lock.yaml`'s modification time. Modification times are set by the file system, so on a shared drive they come from one clock, the server's.
 
 - **A reader uses its own clock**, with `LOCK_CLOCK_MARGIN_S` added to both limits, and creates nothing. Its answer only decides what to say and whether to refuse.
-- **A take-over measures on the file system's clock.** It creates `.detail_lock/probe_{computer_id}_{pid}_{6 hex}`, reads the probe's modification time as "now", and deletes it. It takes only past the plain limit (no margin); otherwise it refuses with the text of the state that age gives.
+- **A take-over measures on the file system's clock.** It creates `.detail_lock/probe_{computer_id}_{pid}_{6 hex}`, reads the probe's modification time as "now", and deletes it. It takes only past the plain limit (no margin); otherwise it refuses with the text of the state that age gives, unless it was asked to force.
 
-So a computer with a wrong clock can change which message a reader shows, but never whether a fresh lock is taken over.
+So a computer with a wrong clock can change which message a reader shows, but never whether a fresh lock is taken over without force.
 
 #### What a process finds, and what it does
 
-| state | what is on disk | `hold` / `require_experiment_lock` | `hold(take_over=True)` |
-|---|---|---|---|
-| free | no folder, or no `lock.yaml` | take | take |
-| free | another computer's `lock.yaml`, `released: true`, older than `LOCK_RELEASE_GRACE_S` | take over (measured with the probe) | the same |
-| own (`here`) | `computer_id` is this computer's | adopt: write the own holder file; clear `released` if set | the same |
-| in use | another computer's, not released, refreshed within `LOCK_STALE_AFTER_S` | refuse: *In use* | refuse: *In use* (a fresh lock is never taken over) |
-| closing | another computer's, `released: true`, within `LOCK_RELEASE_GRACE_S` | refuse: *Closing* | refuse: *Closing* |
-| left open | another computer's, not released, not refreshed for longer than `LOCK_STALE_AFTER_S` | refuse: *Left open* | take over (measured with the probe) |
-| unreadable | `lock.yaml` is empty or cannot be parsed | read again for up to 5 s, then refuse: *Being opened* | the same |
+| state | what is on disk | `hold` / `require_experiment_lock` | `hold(take_over=True)` | `hold(take_over=True, force=True)` |
+|---|---|---|---|---|
+| free | no folder, or no `lock.yaml` | take | take | take |
+| free | another computer's `lock.yaml`, `released: true`, older than `LOCK_RELEASE_GRACE_S` | take over (measured with the probe) | the same | the same |
+| own (`here`) | `computer_id` is this computer's | adopt: write the own holder file; clear `released` if set | the same | the same |
+| in use | another computer's, not released, refreshed within `LOCK_STALE_AFTER_S` | refuse: *In use* | refuse: *In use* | take over, then wait `LOCK_FORCE_WAIT_S` |
+| closing | another computer's, `released: true`, within `LOCK_RELEASE_GRACE_S` | refuse: *Closing* | refuse: *Closing* | take over, then wait `LOCK_FORCE_WAIT_S` (a detached process may be starting there) |
+| left open | another computer's, not released, not refreshed for longer than `LOCK_STALE_AFTER_S` | refuse: *Left open* | take over (measured with the probe) | the same, no wait |
+| unreadable | `lock.yaml` is empty or cannot be parsed | read again for up to 5 s, then refuse: *Being opened* | the same | the same |
 
-`require_experiment_lock` never passes `take_over`. `read_holder` reports the state after one read and never waits.
+`require_experiment_lock` never passes `take_over` or `force`. `force=True` without `take_over=True` is a `ValueError`. `read_holder` reports the state after one read and never waits.
+
+**A forced take-over is the way out when the other computer cannot be reached**: Detail left open and idle on a laptop nobody is at, or a script that hangs. It is never automatic. Every surface asks first, with a warning that names the computer and lists the runs in progress there (§15), because those runs will be stopped.
 
 **Taking** a free experiment: create the folder if missing; create `lock.yaml` with an exclusive create; write the own holder file. On `FileExistsError` another process got there first: read again and decide again from the table.
 
 **Taking over**, step by step. A failed step means read again and decide again:
 
-1. Measure the age with the probe. Not past the plain limit: refuse with the state that age gives.
+1. Measure the age with the probe. Not past the plain limit: refuse with the state that age gives, unless `force=True`.
 2. Read `lock.yaml` once more. A `token` other than the one judged in step 1 means someone else acted: decide again.
 3. Rename `lock.yaml` to `lock.yaml.old-{8 hex}`. A rename is granted to one process; the loser gets `FileNotFoundError` and decides again.
 4. Read the renamed file. If its `token` is not the one judged, a fresh lock was moved by mistake: put it back with a hard link to `lock.yaml` (which fails if one exists), delete the renamed copy, and decide again.
 5. Delete the other computers' holder files.
 6. Create `lock.yaml` with an exclusive create, with this computer and a new `token`.
 7. Write the own holder file, and delete the renamed file.
+8. **Forced only** (the lock was in use or closing): wait `LOCK_FORCE_WAIT_S` before returning, reporting the wait through `progress`. The lock is already this computer's and its keeper is refreshing it, so the other computer's next refresh finds the changed `token`, stops writing and cancels its runs (*A hold that is lost*). `hold` returns, and this process writes in the experiment, only after the wait. A process killed during the wait leaves an ordinary lock of this computer.
 
 A holder that reads `lock.yaml` and finds it missing or unreadable reads again for up to 5 s before it decides its hold is lost, which covers steps 3 and 4.
 
@@ -2017,7 +2022,8 @@ A holder that reads `lock.yaml` and finds it missing or unreadable reads again f
 
 ```python
 def set_process_kind(kind: str) -> None      # app | command | script | coordinator | worker; default script
-def hold(experiment_dir, *, take_over: bool = False) -> None
+def hold(experiment_dir, *, take_over: bool = False, force: bool = False,
+         progress: Callable[[float, str], None] | None = None) -> None   # progress: the forced wait
 def release(experiment_dir) -> None
 def require_experiment_lock(experiment_dir) -> None
 def held_here(experiment_dir) -> bool
@@ -2080,11 +2086,12 @@ A hold whose experiment folder is gone is dropped without an error: the suite an
 
 #### A hold that is lost, and a hold refused at start
 
-A hold is lost only when another computer took the experiment over, which is possible only after this computer stopped refreshing (a long network outage, a suspended laptop). From then on this process **writes nothing in the experiment**:
+A hold is lost when another computer took the experiment over: after this computer stopped refreshing (a long network outage, a suspended laptop), or by force while it was running. From then on this process **writes nothing in the experiment**, beyond ending its own run's record as cancelled:
 
 - every launch is refused by `require_experiment_lock` with the *Taken over* text, at once (the token check), not at the next refresh;
 - reconcile writes nothing, since `held_here` is false;
-- the process's handler stops the work in flight (the table above);
+- the process's handler stops the work in flight (the table above). A coordinator's cancel is graceful-then-force (*Run directory and `job.json`*), so its workers are gone within seconds. A worker whose job has not stopped 5 s after its cancel marker exits without writing more, and the new holder's reconcile settles its record;
+- all of this fits inside `LOCK_FORCE_WAIT_S`, which is why a forced take-over waits that long before it writes;
 - `release` and `Experiment.close()` write nothing in `.detail_lock/`: the lock is the other computer's.
 
 **A hold refused when a detached process starts** (`ExperimentInUseError` or `ComputerIdError` from a worker's `hold` or a coordinator's `Experiment.open`): the process writes nothing in the experiment and exits with status 1. Its record is left as it was. The holding computer's reconcile settles it, as it settles any run whose process is gone.
@@ -2107,6 +2114,8 @@ Listings (`Experiment.list_all`, `api/active.list_active`), `read_holder`, `Expe
 | Left open (the app's question) | `Detail on {computer} opened this experiment at {since} and has not been heard from for {age}. If that computer has crashed or been turned off, you can open the experiment here. If Detail is still running there, close it there instead: two computers writing to one experiment can damage it.` |
 | Being opened | `This experiment is being opened on another computer. Try again in a moment.` |
 | No machine id | `ComputerIdError`'s text (*The computer id*) |
+| Forced take-over (the question) | `Detail on {computer} is using this experiment (since {since}).` then either `These runs are in progress there and will be stopped:` with one line per run (`{label}, started {since}`), or `No run is in progress there.` then `Anything not yet saved there is lost. Take it over only if you cannot close Detail on {computer}.` |
+| Forced take-over (the wait) | `Waiting for {computer} to stop ({seconds} s left)` |
 | Taken over | `This experiment was taken over by {computer}. Detail on this computer has stopped writing to it. Close it here, and open it again only after it is closed there.` |
 
 `ExperimentLeftOpenError` carries the command-line text. The app builds its question from the error's `holder`, through one function of the module.
@@ -2126,6 +2135,8 @@ Listings (`Experiment.list_all`, `api/active.list_active`), `read_holder`, `Expe
 | two computers taking, or taking over, at once: exactly one holds | `tests/storage/test_experiment_lock.py` (slow tier: real processes) |
 | adopt; clean stop releases; a killed holder leaves it left open; a reused pid is pruned | `tests/storage/test_experiment_lock.py` |
 | a lost hold: the handler is called, `held_here` is false, `release` writes nothing | `tests/storage/test_experiment_lock.py` |
+| a forced take-over takes a fresh lock, drives `progress`, and returns only after `LOCK_FORCE_WAIT_S` (the constant patched small); without `force` a fresh lock is refused | `tests/storage/test_experiment_lock.py` |
+| a real holder process whose experiment is taken by force stops writing before the taker's `hold` returns | `tests/storage/test_experiment_lock.py` (slow tier) |
 | unknown keys are read and kept by a rewrite | `tests/storage/test_experiment_lock.py` |
 | the export packs no `.detail_lock/`; an import places none | `tests/storage/test_experiment_lock.py` |
 | open, create, import and `hold` take; `read_only=True` and the bare constructor take nothing | `tests/api/test_experiment_open_lock.py` |
@@ -5050,7 +5061,7 @@ class Experiment:
     @classmethod
     def open(cls, experiment_dir: Path | str) -> "Experiment":
         """Loads an existing experiment. Discovers recordings by scanning recordings/.
-        Gains take_over= and read_only= with the experiment lock (below, being built)."""
+        Gains take_over=, force= and read_only= with the experiment lock (below, being built)."""
 
     @property
     def recordings(self) -> list["Recording"]: ...
@@ -5484,12 +5495,15 @@ A new launch method calls it first; `tests/api/test_experiment_open_lock.py` is 
 ```python
 class Experiment:
     @classmethod
-    def open(cls, experiment_dir, *, take_over: bool = False, read_only: bool = False) -> "Experiment":
+    def open(cls, experiment_dir, *, take_over: bool = False, force: bool = False,
+             read_only: bool = False, progress=None) -> "Experiment":
         """Read config.yaml, then take the experiment for this computer.
         read_only=True reads config.yaml and takes and writes nothing.
-        take_over=True also takes an experiment another computer left open."""
+        take_over=True also takes an experiment another computer left open.
+        force=True (with take_over) also takes one another computer is still using,
+        then waits LOCK_FORCE_WAIT_S, reported through progress, before returning."""
 
-    def hold(self, *, take_over: bool = False) -> None:
+    def hold(self, *, take_over: bool = False, force: bool = False, progress=None) -> None:
         """Take the experiment for an object already built (a bare Experiment(dir))."""
 
     def close(self) -> None:
@@ -5498,11 +5512,17 @@ class Experiment:
     @staticmethod
     def lock_holder(experiment_dir) -> LockHolder | None:
         """Who holds the experiment. Reads only."""
+
+    @staticmethod
+    def runs_in_progress(experiment_dir) -> list[ActiveRun]:
+        """The runs a forced take-over would stop. Reads only."""
 ```
 
 - `create` and `import_archive` take the lock, as `open` does.
 - **The bare constructor `Experiment(dir)` takes nothing.** It is what listings and the app's read paths build.
 - `open(read_only=True)` is the read-only open: every read works, `reconcile_*` writes nothing (§6, *Reading never touches the lock folder*), and a launch from it still goes through `require_experiment_lock`, so it takes the lock if the experiment is free and is refused if it is not.
+- **`runs_in_progress`** is what the forced take-over's warning lists. It returns the experiment's active runs as the Active processes page reads them (`api/active.py`, `ActiveRun`: `label`, `created_at`), and only when the lock shows a live run process on the holding computer (a `coordinator` or `worker` among `LockHolder.kinds`). Otherwise it returns nothing: a run whose process died there still reads `running` in its record, since only the holding computer settles records.
+- **A forced take-over is a long call** (`LOCK_FORCE_WAIT_S`), so it takes `progress` and every caller drives it: the CLI prints the countdown, and the app runs it off the UI thread (`gui/busy.py::run_progress`).
 - Not calling `close()` is safe: the process's exit releases every hold it has (§6, *Clean stop*).
 - `detail.api` re-exports `LockHolder`, `ExperimentInUseError` (a `RuntimeError`, with `holder`), `ExperimentLeftOpenError` (its subclass) and `ComputerIdError`.
 
@@ -5529,7 +5549,9 @@ except ExperimentLeftOpenError as exc:       # the other computer stopped withou
 - A guard sweeps the click tree: every command that takes `--experiment` opens through one of the two, and `_read_experiment` is used by exactly the commands of `READ_ONLY_COMMANDS`.
 - `USER_ERRORS` gains `ExperimentInUseError` and `ComputerIdError` by name, so a refusal raised anywhere in a command prints one `Error:` line and no traceback.
 - A command whose hold is lost prints the *Taken over* text and exits with status 1 (its `on_hold_lost` handler, §6).
-- **`detail experiment take-over --experiment DIR [--yes]`** takes over an experiment another computer left open. It shows the left-open text and asks with `click.confirm` (`--yes` skips the question), then calls `Experiment.open(dir, take_over=True)`. A lock that is fresh again is refused with the *In use* text; an experiment that is free or this computer's is simply opened, and the command says so.
+- **`detail experiment take-over --experiment DIR [--force] [--yes]`** takes over an experiment another computer left open. It shows the left-open text and asks with `click.confirm` (`--yes` skips the question), then calls `Experiment.open(dir, take_over=True)`. A lock that is fresh again is refused with the *In use* text and a line naming `--force`; an experiment that is free or this computer's is simply opened, and the command says so.
+- **With `--force`** it also takes an experiment another computer is still using. It prints the forced take-over question, with the runs in progress there (`Experiment.runs_in_progress`), asks (`--yes` skips the question), calls `Experiment.open(dir, take_over=True, force=True)` and shows the wait as a countdown.
+- **In the app**, the *Experiment in use* box gains a *Take over anyway* button that leads to the same question and the same wait (`docs/gui_design.md`, #192).
 
 ---
 
