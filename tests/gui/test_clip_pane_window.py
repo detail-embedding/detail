@@ -226,14 +226,15 @@ def test_export_gif_writes_the_pane_at_the_size_and_rate_asked(
     monkeypatch.setattr(
         clip_pane_window,
         "ask_gif_settings",
-        lambda parent, note: asked.append(note) or (40, 10.0),
+        # The narrowest the real dialog sends (`animation.GIF_WIDTH_RANGE`).
+        lambda parent, note: asked.append(note) or (64, 10.0),
     )
     monkeypatch.setattr(clip_pane_window, "ask_save_path", lambda *a: out)
     window.export_gif()
     assert drain_until(qapp, lambda: "Wrote masks.gif" in window._status.text(), 20_000)
     assert "The clip itself" in asked[0], "the dialog says which frames it writes"
     with Image.open(out) as gif:
-        assert gif.size[0] == 40 and gif.info["duration"] == 100
+        assert gif.size[0] == 64 and gif.info["duration"] == 100
         assert gif.n_frames == 2  # 0 and 100 ms of a 133 ms clip
     popup.close()
 
