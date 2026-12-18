@@ -12,6 +12,10 @@ site-packages by itself.
 miss, the way startup does, so the app and its workers agree on what is installed. A
 reinstalled *compiled* package (a CPU torch swapped for a CUDA one) is beyond any re-read:
 the running process keeps the extension it already loaded, and only a restart changes it.
+
+``torch_reinstall_command`` is the one PyTorch reinstall the app prints. It carries the
+bound ``pyproject.toml`` puts on torch, read from the checkout so a ``git pull`` that
+changes the bound changes the command with it.
 """
 
 import importlib
@@ -19,6 +23,10 @@ import importlib.metadata
 import importlib.util
 import re
 import site
+import tomllib
+from pathlib import Path
+
+from detail.core import buildinfo
 
 
 def _site_dirs() -> list[str]:
@@ -56,11 +64,11 @@ def is_importable(module: str) -> bool:
 def torch_requirement(requires: list[str]) -> str:
     """The ``torch`` requirement that satisfies every bound in ``requires``.
 
-    ``requires`` is a distribution's ``Requires-Dist`` list
-    (``importlib.metadata.requires``). Every bound on torch counts, whichever extra
-    declares it: a reinstall replaces torch for the whole environment, so a bound from an
-    extra the user may not have installed is still the safe one to keep. Returns ``torch``
-    when nothing bounds it.
+    ``requires`` is a list of requirement lines: ``pyproject.toml``'s, or a distribution's
+    ``Requires-Dist`` (``importlib.metadata.requires``). Every bound on torch counts,
+    whichever extra declares it: a reinstall replaces torch for the whole environment, so a
+    bound from an extra the user may not have installed is still the safe one to keep.
+    Returns ``torch`` when nothing bounds it.
     """
     bounds = []
     for line in requires:
@@ -72,22 +80,52 @@ def torch_requirement(requires: list[str]) -> str:
     return "torch" + ",".join(bounds) if bounds else "torch"
 
 
-def declared_torch_requirement() -> str:
-    """The ``torch`` requirement this install of detail declares (``torch_requirement``)."""
+def checkout_pyproject() -> Path | None:
+    """The ``pyproject.toml`` of the checkout this package runs from, or None.
+
+    None for a non-editable install: site-packages holds no ``pyproject.toml`` beside the
+    package.
+    """
+    path = buildinfo.source_root() / "pyproject.toml"
+    return path if path.is_file() else None
+
+
+def _declared_requirements() -> list[str]:
+    """Every requirement line detail declares, from the checkout when there is one.
+
+    Detail is installed editable and updated with ``git pull`` (``core/buildinfo.py``), so
+    the checkout's ``pyproject.toml`` is what the next install resolves against. The
+    installed metadata is a copy made by the last ``pip install -e``: after a pull that adds
+    a bound it still names the package bare, so a command built from it would hand the user
+    the unbounded install the pull was meant to end (#211). Only a non-editable install,
+    whose metadata cannot fall behind its code, is read from the metadata.
+    """
+    pyproject = checkout_pyproject()
+    if pyproject is not None:
+        project = tomllib.loads(pyproject.read_text(encoding="utf-8-sig"))["project"]
+        extras = project.get("optional-dependencies", {})
+        return [
+            *project.get("dependencies", []),
+            *(line for lines in extras.values() for line in lines),
+        ]
     try:
-        requires = importlib.metadata.requires("detail") or []
+        return importlib.metadata.requires("detail") or []
     except importlib.metadata.PackageNotFoundError:
-        requires = []
-    return torch_requirement(requires)
+        return []
+
+
+def declared_torch_requirement() -> str:
+    """The ``torch`` requirement detail declares (``torch_requirement``)."""
+    return torch_requirement(_declared_requirements())
 
 
 def torch_reinstall_command(source: str) -> str:
     """The ``uv pip`` command that reinstalls torch and torchvision from ``source``.
 
     ``source`` picks the build (``--index-url .../cu132`` or ``--torch-backend=auto``).
-    torch carries detail's declared bounds, quoted so no shell reads ``<`` as a redirect.
-    Named bare, torch resolves the newest release on the index, which can be one a
-    backend cannot import: torch 2.16 and SAM 3 (#211).
+    torch carries the bounds ``pyproject.toml`` declares, quoted so no shell reads ``<``
+    as a redirect. Named bare, torch resolves the newest release on the index, which can
+    be one a backend cannot import: torch 2.16 and SAM 3 (#211).
     """
     requirement = declared_torch_requirement()
     torch = f'"{requirement}"' if requirement != "torch" else requirement

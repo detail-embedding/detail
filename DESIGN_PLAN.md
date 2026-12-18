@@ -1452,7 +1452,8 @@ class Model(VariantedModel, ABC):
     license: ModelLicense | None = None      # shown before install when the weights' terms restrict use
     shares_weights_with: str | None = None   # another model_id whose download this one reuses (§26 dinov3_match)
     backend_check: str | None = None   # a CHECKS id that imports the backend for real; `model check`
-                                       # runs it in a fresh interpreter after readiness() (#211)
+                                       # and the Model manager's Check access run it in a fresh
+                                       # interpreter after readiness() (#211)
     VARIANTS: dict[str, str] = {}   # variant name -> weight id; empty = single model
     DEFAULT_VARIANT: str | None = None
 
@@ -1633,8 +1634,8 @@ class ModelReadiness:
                                 # | "missing_dependency" (a backend package is not installed: SAM3, DINOv3,
                                 #   trained YOLO, YOLO-pose) | "missing_weights" (a trained or YOLO-pose
                                 #   model's weights file is gone) | "backend_import_failed" (the backend
-                                #   is installed but fails to import; only `model check` reports it,
-                                #   from the model's `backend_check`)
+                                #   is installed but fails to import; only `model check` and the Model
+                                #   manager's Check access report it, from the model's `backend_check`)
     message: str                # human, actionable
     action_url: str | None      # token settings, or the exact gate page
     repo_id: str | None

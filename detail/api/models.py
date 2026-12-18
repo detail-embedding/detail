@@ -354,7 +354,9 @@ def model_readiness(model_id: str, variant: str | None = None) -> ModelReadiness
 
 
 def model_check(model_id: str, variant: str | None = None) -> ModelReadiness:
-    """``model_readiness``, then the model's backend imported for real (``model check``).
+    """``model_readiness``, then the model's backend imported for real.
+
+    What ``detail model check`` and the Model manager's **Check access** ask.
 
     ``readiness()`` asks only whether the backend is installed, which is cheap enough for
     every pre-flight. A package can be installed and still fail to import: torch 2.16 left

@@ -124,9 +124,7 @@ def _sam3_import_error() -> str | None:
     """
     try:
         import sam3  # noqa: F401
-    except (
-        Exception
-    ) as exc:  # isolation boundary: whatever the import raises is reported
+    except Exception as exc:  # isolation boundary: any import error is the answer
         return f"{type(exc).__name__}: {exc}"
     return None
 

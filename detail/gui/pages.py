@@ -1363,6 +1363,11 @@ class Sam3BackendPage(QWidget):
         layout.addWidget(self._cant_run)
         header = QHBoxLayout()
         self._status = _status_label()  # the importable verdict: top, bold + larger
+        # A failed import's verdict ends with the reinstall command to run (#211), so the
+        # text can be selected and copied.
+        self._status.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
         self._status.setText("Checking the SAM 3 backend…")
         set_label_color(self._status, MUTED)
         header.addWidget(self._status, 1)
@@ -4286,7 +4291,10 @@ class GlobalModelsPage(QWidget):
             return
         sizing.set_available(self._check_btn, False, "Checking access…")
         worker = BackgroundCall(
-            lambda: api_models.model_readiness(row.id, row.variant), receiver=self
+            # model_check, as `detail model check`: a backend that is installed but
+            # fails to import must not read "Ready to use." here either (#211).
+            lambda: api_models.model_check(row.id, row.variant),
+            receiver=self,
         )
         worker.done.connect(self._on_readiness)
         worker.failed.connect(self._on_check_failed)

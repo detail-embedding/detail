@@ -695,7 +695,6 @@ sam3 = [
     { name = "ftfy" },
     { name = "iopath" },
     { name = "timm" },
-    { name = "torch" },
 ]
 torch = [
     { name = "huggingface-hub" },
@@ -758,8 +757,7 @@ requires-dist = [
     { name = "scipy" },
     { name = "tables", marker = "extra == 'keypoints-export'" },
     { name = "timm", marker = "extra == 'sam3'" },
-    { name = "torch", marker = "extra == 'sam3'", specifier = "<2.16" },
-    { name = "torch", marker = "extra == 'torch'" },
+    { name = "torch", marker = "extra == 'torch'", specifier = "<2.16" },
     { name = "torchvision", marker = "extra == 'torch'" },
     { name = "tqdm" },
     { name = "transformers", marker = "extra == 'torch'", specifier = ">=4.50,<5" },

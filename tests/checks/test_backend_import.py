@@ -20,8 +20,11 @@ reports a failure as ``backend_import_failed``. ``readiness()`` itself stays a `
 it runs on every pre-flight, and a real import costs seconds.
 
 **Where it stops.** These sites were swept (``grep -rn "is_importable(" detail``):
-- Fixed: ``checks/environment.py`` ``Sam3Backend``, and ``model check`` for SAM 3 through
-  ``SAM3.backend_check``.
+- Fixed: ``checks/environment.py`` ``Sam3Backend``, and ``api.models.model_check`` for
+  SAM 3 through ``SAM3.backend_check``. Both surfaces that answer "check this model" ask
+  it: ``detail model check`` and the Model manager's **Check access**, which stayed on
+  ``model_readiness`` in the first fix and still said "Ready to use."
+  (``tests/gui/test_pages.py`` drives the button).
 - Deliberately not:
   - ``Dinov3Backend`` and DINOv3's readiness. ``transformers`` imports lazily, so a top-level
     import proves nothing about ``AutoModel``.
@@ -140,11 +143,14 @@ def test_model_check_keeps_ready_when_sam3_imports(planted, fake_hf_snapshot):
     assert "sam3: ready=True reason=ok" in result.output
 
 
-def test_the_sam3_extra_keeps_torch_below_2_16():
-    # Every documented install includes the sam3 extra, and SAM 3 is installed
-    # `--no-deps`, so this bound is the only thing keeping torch 2.16 out.
+def test_a_documented_install_cannot_resolve_torch_2_16():
+    # Every documented install includes the `torch` extra, and SAM 3 is installed
+    # `--no-deps`, so this bound is the only thing keeping torch 2.16 out. Where the bound
+    # is written, and why not on the `sam3` extra: tests/gui/test_cuda_doctor_torch_bound.py.
     extras = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8-sig"))[
         "project"
     ]["optional-dependencies"]
-    torch_lines = [line for line in extras["sam3"] if line.startswith("torch")]
+    torch_lines = [
+        line for line in extras["torch"] if line.split("<")[0].strip() == "torch"
+    ]
     assert torch_lines == ["torch<2.16"], torch_lines
