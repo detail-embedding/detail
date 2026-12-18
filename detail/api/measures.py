@@ -17,7 +17,6 @@ nothing and can be asked of the same run any number of times.
 from collections.abc import Callable
 from pathlib import Path
 
-
 from detail.analysis import measures as measures_lib
 from detail.configs.windows import WindowSpec
 from detail.storage import analysis_runs as analysis_store

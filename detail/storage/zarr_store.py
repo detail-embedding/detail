@@ -65,6 +65,17 @@ class RetryingLocalStore(zarr.storage.LocalStore):
         atomic.retry_on_lock(lambda: parent.set_sync(key, value))
 
 
+class NoGroupError(UnreadableFileError, FileNotFoundError):
+    """A folder that holds no zarr group: damaged to a reader that needs the group, and
+    missing to one that builds what is missing.
+
+    Every cache reader rebuilds on ``FileNotFoundError``, and a folder whose
+    ``zarr.json`` is not there yet (a rebuild between emptying and writing it, a clear
+    cut short) reached them as one: zarr's own ``GroupNotFoundError`` is both a
+    ``ValueError`` and a ``FileNotFoundError``. This keeps it both.
+    """
+
+
 OLDER_APPEND = (
     "This run was started by an earlier Detail and cannot be continued by this one; "
     "start it again."
@@ -147,7 +158,9 @@ def open_group(path: Path | str, *, mode: str, format: str):
 
     Raises:
         FileNotFoundError: mode ``"r"`` and nothing at ``path``.
-        UnreadableFileError: there is no zarr group at ``path``, or its metadata is damaged.
+        NoGroupError: a folder at ``path`` holds no zarr group. It is an
+            ``UnreadableFileError`` and a ``FileNotFoundError``.
+        UnreadableFileError: an array is at ``path``, or the group's metadata is damaged.
         NewerFormatError: a newer Detail made it.
         PreReleaseFormatError: it has a pre-release form.
         OlderFormatAppendError: mode ``"a"`` on a store an older Detail started.
@@ -167,9 +180,12 @@ def open_group(path: Path | str, *, mode: str, format: str):
     except ValueError as exc:
         # zarr's "no group here", "an array is here" and a damaged `zarr.json` are all
         # ValueErrors; none of them is a message for a person. Nothing at `path` at all
-        # is a plain FileNotFoundError, and stays one.
+        # is a plain FileNotFoundError, and stays one; "no group here" stays one too.
         shown = records.display_path(path)
-        raise UnreadableFileError(
+        refusal = (
+            NoGroupError if isinstance(exc, FileNotFoundError) else UnreadableFileError
+        )
+        raise refusal(
             f"{shown} cannot be read: it is not a zarr group Detail wrote.",
             path=shown,
             format=row.name,

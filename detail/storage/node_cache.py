@@ -159,11 +159,12 @@ def write_node_cache(run_dir: Path | str, cache: NodeCache) -> Path:
 
 
 def _open_cache(run_dir: Path | str):
-    """The cache's root group, read-only, refused when absent or of another schema.
+    """The cache's root group, read-only; a cache a newer Detail built reads as absent.
 
     Raises:
-        FileNotFoundError: the run has no node cache (it predates §22's, or its build failed).
-        ValueError: the store was written under another schema version.
+        FileNotFoundError: the run has no node cache (it predates §22's, or its build
+            failed), or a newer Detail built it (the message says so).
+        UnreadableFileError: the store's metadata is damaged.
     """
     path = cache_path(run_dir)
     if not has_node_cache(run_dir):
@@ -184,7 +185,7 @@ def read_recording_ids(run_dir: Path | str) -> tuple[str, ...]:
 
     Raises:
         FileNotFoundError: the run has no node cache.
-        ValueError: the store was written under another schema version.
+        UnreadableFileError: the store's metadata is damaged.
     """
     root = _open_cache(run_dir)
     return tuple(str(v) for v in np.asarray(root["recording_ids"][:]))
@@ -195,7 +196,7 @@ def read_node_cache(run_dir: Path | str) -> NodeCache:
 
     Raises:
         FileNotFoundError: the run has no node cache (it predates §22's, or its build failed).
-        ValueError: the store was written under another schema version.
+        UnreadableFileError: the store's metadata is damaged.
     """
     root = _open_cache(run_dir)
 
