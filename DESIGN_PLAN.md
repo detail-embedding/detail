@@ -618,7 +618,7 @@ that test finds a file this table does not place, the line is added here in the 
 | `dataset_record` | `datasets/{dataset}/dataset.yaml` | yaml | 1 |
 | `yolo_dataset` | `datasets/{dataset}/data.yaml`, `images/**`, `labels/**`, `teacher.npz` | external | — |
 | `model_record` | `models/{model}/model.yaml`; `model_cache`: `imported/{model}/model.yaml` | yaml | 1 |
-| `model_preview` | `models/{model}/preview.png`, and `imported/{model}/preview.png` in the model cache | media | none: a picture |
+| `model_preview` | `models/{model}/preview.png`; `model_cache`: `imported/{model}/preview.png` | media | — |
 | `trainer_output` | `models/{model}/run`; `model_cache`: `imported/{model}/weights` | external | — |
 | `distill_run` | `distill/{run}/distill.yaml` | yaml | 1 |
 | `export_run` | `exports/{run}/export_run.yaml` | yaml | 1 |
