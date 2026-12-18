@@ -505,6 +505,9 @@ class DetectionModule(ProcessingModule):
 
     module_id = "detection"
     config_keys_outside_model = frozenset({"compute", "prompt", "weights_source"})
+    # Older runs' settings: a per-class confidence override beside `conf_threshold`, and a
+    # distill teacher's time window.
+    RETIRED_KEYS = frozenset({"class_conf_thresholds", "teacher_window_s"})
     config_model = DetectionConfig
     id_prefix = "det"
     runs_key = "detection_runs"

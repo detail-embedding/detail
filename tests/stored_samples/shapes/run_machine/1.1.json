@@ -7,7 +7,12 @@
       "members": {
         "accelerator": "str",
         "cpu": "str",
-        "cpu_cores": "int",
+        "cpu_cores": {
+          "any_of": [
+            "int",
+            "str"
+          ]
+        },
         "detail": "str",
         "driver": "str",
         "gpu": "str",

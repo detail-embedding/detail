@@ -109,7 +109,6 @@ ALLOWED = {
     "api/keypoint_export.py::write_csv": _WRITE_ONCE_ARTIFACT,
     "api/keypoint_export.py::write_dlc": _WRITE_ONCE_ARTIFACT,
     "api/measures.py::_write_frames": _WRITE_ONCE_ARTIFACT,
-    "analysis/comparison_report.py::_write_manifest": _WRITE_ONCE_ARTIFACT,
     "pipeline/prompt_test.py::save_prompt_test_results": _WRITE_ONCE_ARTIFACT,
     "pipeline/render_preview.py::_save_results": _WRITE_ONCE_ARTIFACT,
     "storage/location_export.py::_write_csv": _WRITE_ONCE_ARTIFACT,
@@ -118,7 +117,6 @@ ALLOWED = {
         "experiment's own metadata.csv is written by user_tables.write_table"
     ),
     "storage/spatial.py::export_spatial": _WRITE_ONCE_ARTIFACT,
-    "tools/quick_segment.py::_save_sampled": _WRITE_ONCE_ARTIFACT,
     "storage/datasets.py::write_data_yaml": (
         "written once while the dataset is built; its one reader is a trainer, and "
         "Experiment.train refuses a dataset whose status is not complete"

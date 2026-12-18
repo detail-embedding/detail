@@ -47,8 +47,7 @@ def write_location_tables(out_dir: Path | str, tables) -> Path:
     if keypoints is not None:
         _write_csv(out_dir / KEYPOINTS_FILE, *keypoints)
 
-    manifest = {"schema_version": tables.source.get("schema_version", 1)}
-    manifest.update({k: v for k, v in tables.source.items() if k != "schema_version"})
+    manifest = dict(tables.source)
     manifest["files"] = {
         "tracks": TRACKS_FILE,
         "roi_relations": ROI_FILE,

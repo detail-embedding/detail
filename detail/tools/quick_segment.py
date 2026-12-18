@@ -440,7 +440,7 @@ def _save_sampled(
     kilobytes instead of a folder of JPGs nobody asked for. Export is where images get
     made.
     """
-    import json
+    from detail.storage import records
 
     for part_index, ts in enumerate(timestamps):
         path = out_dir / TIMESTAMPS_DIRNAME / f"part_{part_index:03d}.npy"
@@ -470,33 +470,29 @@ def _save_sampled(
                         _encode_mask(det.mask),
                     )
 
-    (out_dir / PROMPT_TEST_FILENAME).write_text(
-        json.dumps(
-            {
-                **meta,
-                "sampled_frames": [
-                    {"part_index": r.part_index, "frame_idx": r.frame_idx}
-                    for r in results
-                ],
-                "prompts": [
-                    {"label": label, "prompt": prompt.to_dict()}
-                    for label, prompt in zip(labels, prompts)
-                ],
-                "prompt_colors": {label: list(colors[label]) for label in labels},
-                "frame_results": [
-                    {
-                        "frame_idx": r.frame_idx,
-                        "counts": {
-                            label: len(r.results[label].detections())
-                            for label in labels
-                        },
-                    }
-                    for r in results
-                ],
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
+    records.write_record(
+        out_dir / PROMPT_TEST_FILENAME,
+        "quick_segment_test",
+        {
+            **meta,
+            "sampled_frames": [
+                {"part_index": r.part_index, "frame_idx": r.frame_idx} for r in results
+            ],
+            "prompts": [
+                {"label": label, "prompt": prompt.to_dict()}
+                for label, prompt in zip(labels, prompts)
+            ],
+            "prompt_colors": {label: list(colors[label]) for label in labels},
+            "frame_results": [
+                {
+                    "frame_idx": r.frame_idx,
+                    "counts": {
+                        label: len(r.results[label].detections()) for label in labels
+                    },
+                }
+                for r in results
+            ],
+        },
     )
 
 

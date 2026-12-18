@@ -13,11 +13,10 @@ sequences the run.
 import shutil
 from pathlib import Path
 
-
 from detail.core import atomic
+from detail.core.errors import StoredFormatError
 from detail.storage import dirscan
 from detail.storage import id_allocator
-from detail.core.errors import StoredFormatError
 from detail.storage import records
 
 DISTILL_FILENAME = "distill.yaml"
@@ -43,7 +42,7 @@ def next_distill_id(experiment_dir: Path | str) -> str:
 def write_run(experiment_dir: Path | str, run_id: str, record: dict) -> None:
     """Write ``distill/<run_id>/distill.yaml`` with ``schema_version`` as the first key (Tenet 7).
 
-    Atomic (tmp + ``os.replace``) because the coordinator and a concurrent cancel can both
+    Atomic (through the record doorway: a unique temp + ``atomic.replace``) because the coordinator and a concurrent cancel can both
     write this record; a reader never sees a torn file."""
     rdir = run_dir(experiment_dir, run_id)
     rdir.mkdir(parents=True, exist_ok=True)
