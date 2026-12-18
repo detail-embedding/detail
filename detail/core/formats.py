@@ -381,6 +381,12 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.run_facts:read_machine",),
         spec="6",
         in_run_folder=True,
+        column_types={
+            # The computer's: a size where the run loaded torch on a GPU, words where it
+            # did not ("not loaded by this run", "shared", "unknown").
+            "gpu_memory_gb": "float|str",
+            "ram_gb": "float|str",
+        },
         shapes=_FIRST,
     ),
     Format(

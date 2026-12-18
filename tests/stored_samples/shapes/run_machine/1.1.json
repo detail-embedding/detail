@@ -11,10 +11,20 @@
         "detail": "str",
         "driver": "str",
         "gpu": "str",
-        "gpu_memory_gb": "str",
+        "gpu_memory_gb": {
+          "any_of": [
+            "float",
+            "str"
+          ]
+        },
         "machine": "str",
         "os": "str",
-        "ram_gb": "float",
+        "ram_gb": {
+          "any_of": [
+            "float",
+            "str"
+          ]
+        },
         "schema_version": "int",
         "torch": "str"
       },
