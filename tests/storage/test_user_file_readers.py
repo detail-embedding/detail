@@ -77,6 +77,11 @@ YAML_ALLOWED: dict[str, tuple[int, str]] = {
     "storage/datasets.py": (1, f"dataset.yaml, {_RECORD}"),
     "storage/distill_runs.py": (1, f"distill.yaml, {_RECORD}"),
     "storage/example_sets.py": (3, f"an experiment's example sets, {_RECORD}"),
+    "storage/experiment_lock.py": (
+        2,
+        "the lock's two files, which DETAIL writes; one it cannot read is a state of the "
+        "lock (being opened), not a user's mistake",
+    ),
     "storage/export_runs.py": (1, f"export.yaml, {_RECORD}"),
     "storage/id_allocator.py": (1, f"the id high-water marks, {_RECORD}"),
     "storage/heading_definitions.py": (1, f"the experiment's own store, {_RECORD}"),

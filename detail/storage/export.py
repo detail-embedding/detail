@@ -39,6 +39,7 @@ from detail.core import atomic
 from detail.core.errors import UserInputError
 from detail.core.progress import ThrottledProgress
 from detail.storage import experiment as experiment_store
+from detail.storage import experiment_lock
 from detail.storage import integrity
 from detail.storage import video_roots
 from detail.storage.user_yaml import parse_user_yaml
@@ -330,7 +331,11 @@ def _included_sizes(
     word: ``left_out`` collects both, for the export to record in its manifest.
     """
     root = Path(experiment_dir)
-    skipped_dirs = {experiment_store.exports_dir(root)}
+    # The lock folder names one computer at one moment; it is not part of the experiment.
+    skipped_dirs = {
+        experiment_store.exports_dir(root),
+        experiment_lock.lock_dir(root),
+    }
     if not include_datasets:
         skipped_dirs.add(root / "datasets")
     out: list[tuple[str, int]] = []
@@ -1204,6 +1209,10 @@ def import_experiment(
             != expected
         ):
             raise ValueError("archive integrity check failed (payload sha256 mismatch)")
+        # This copy never packs a lock folder (`_included_sizes`), but a copy from before the
+        # lock packs one, and its digest covers it: so verify the archive as it was packed,
+        # then leave the folder out. A lock names one computer at one moment; none is placed.
+        shutil.rmtree(experiment_lock.lock_dir(staged), ignore_errors=True)
         found = _find_referenced_video(staged, manifest.get("video_roots") or {}, bar)
         # The last report, and the last point a raising callback can stop this cleanly:
         # nothing below may emit, or a cancel could land between the delete and the rename.

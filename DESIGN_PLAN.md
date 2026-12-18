@@ -2004,18 +2004,20 @@ So a computer with a wrong clock can change which message a reader shows, but ne
 
 **Taking** a free experiment: create the folder if missing; create `lock.yaml` with an exclusive create; write the own holder file. On `FileExistsError` another process got there first: read again and decide again from the table.
 
+**No `lock.yaml` but a renamed one (`lock.yaml.old-*`) is not a free experiment**: another computer is between the steps of a take-over. A process that finds that waits and reads again. A renamed file still there after 5 s was left by a taker that died; it is deleted, and the experiment is then free. Without this rule a third computer could take the experiment in that instant, and two would hold it.
+
 **Taking over**, step by step. A failed step means read again and decide again:
 
 1. Measure the age with the probe. Not past the plain limit: refuse with the state that age gives, unless `force=True`.
 2. Read `lock.yaml` once more. A `token` other than the one judged in step 1 means someone else acted: decide again.
 3. Rename `lock.yaml` to `lock.yaml.old-{8 hex}`. A rename is granted to one process; the loser gets `FileNotFoundError` and decides again.
 4. Read the renamed file. If its `token` is not the one judged, a fresh lock was moved by mistake: put it back with a hard link to `lock.yaml` (which fails if one exists), delete the renamed copy, and decide again.
-5. Delete the other computers' holder files.
-6. Create `lock.yaml` with an exclusive create, with this computer and a new `token`.
+5. Create `lock.yaml` with an exclusive create, with this computer and a new `token`. `FileExistsError` means another computer got there first: delete the renamed file and decide again.
+6. Delete the other computers' holder files. Only now, when the lock is this computer's: a loser of step 5 must not delete the winner's holder file.
 7. Write the own holder file, and delete the renamed file.
 8. **Forced only** (the lock was in use or closing): wait `LOCK_FORCE_WAIT_S` before returning, reporting the wait through `progress`. The lock is already this computer's and its keeper is refreshing it, so the other computer's next refresh finds the changed `token`, stops writing and cancels its runs (*A hold that is lost*). `hold` returns, and this process writes in the experiment, only after the wait. A process killed during the wait leaves an ordinary lock of this computer.
 
-A holder that reads `lock.yaml` and finds it missing or unreadable reads again for up to 5 s before it decides its hold is lost, which covers steps 3 and 4.
+A holder that reads `lock.yaml` and finds it missing or unreadable reads again for up to 5 s, which covers steps 3 to 5. A file still unreadable after that means the hold is lost. A file still **missing** means the lock folder was removed (an import that replaced the experiment), not a take-over: nothing holds the experiment, and the holder takes it again.
 
 #### The calls of `storage/experiment_lock.py`
 

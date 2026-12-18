@@ -1,7 +1,23 @@
 import pytest
 
 from detail.core import atomic
+from tests.file_handles import delete_refused_for
 from tests.module_clock import patch_module_time
+
+
+def test_unlink_of_a_file_already_gone_is_fine(tmp_path):
+    atomic.unlink(tmp_path / "never-there.yaml")
+
+
+def test_unlink_waits_out_a_delete_refused_for_an_instant(tmp_path):
+    path = tmp_path / "holder.yaml"
+    path.write_text("pid: 1\n", encoding="utf-8")
+    with delete_refused_for(path, seconds=2.0):
+        with pytest.raises(PermissionError):
+            path.unlink()  # the stand-in really refuses a bare delete on this platform
+    with delete_refused_for(path, seconds=0.05):
+        atomic.unlink(path)
+    assert not path.exists()
 
 
 def test_retry_on_lock_succeeds_after_transient_error(monkeypatch):

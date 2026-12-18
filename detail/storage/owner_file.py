@@ -19,7 +19,6 @@ the system gave the same id. A reader that finds the record still going asks
   did before.
 """
 
-import contextlib
 import json
 import os
 from pathlib import Path
@@ -66,9 +65,10 @@ def claim(path: Path | str) -> None:
 
 
 def release(path: Path | str) -> None:
-    """Remove the owner file at ``path``; absent is fine."""
-    with contextlib.suppress(FileNotFoundError):
-        Path(path).unlink()
+    """Remove the owner file at ``path``; absent is fine. A reader in another process may have
+    it open (``owner_alive``), which Windows refuses a delete for an instant: retried.
+    """
+    atomic.unlink(path)
 
 
 def owner_alive(path: Path | str) -> bool | None:
