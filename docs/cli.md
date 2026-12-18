@@ -209,13 +209,18 @@ Error: This experiment is in use on lab-ws-3 since 14:02. Close Detail there fir
 These commands only read, so they work while another computer has the experiment:
 
 - `experiment status`, `experiment list-stream-presets`, `experiment list-headings`
-- `recording status`
+- `recording status`, `recording verify`
 - `process list`, `process status`
 - `dataset list`, `dataset status`
 - `train list`, `train status`
 - `distill list`, `distill status`
-- `analysis list`, `analysis status`
+- `analysis list`, `analysis status`, `analysis audit`, `analysis snapshots`
 - `comparison list`, `export list`, `notes show`
+- `keypoints examples list`, `keypoints examples show`
+
+Because they write nothing, they show each run and import as it was last recorded: a run
+whose process was stopped can still read `running` until the app, or a command that writes,
+opens the experiment.
 
 The experiment is free again a few minutes after the last Detail window, command or run on
 that computer ends. If that computer crashed or was turned off, use

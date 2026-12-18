@@ -9,6 +9,7 @@ is added; ``test_the_sweep_catches_a_command_that_opens_another_way`` plants one
 """
 
 import inspect
+import re
 from pathlib import Path
 
 import click
@@ -22,10 +23,11 @@ from detail.cli import main
 from detail.storage import experiment_lock as el
 from tests import lock_stand_in as other
 
-#: How a command's own source opens its experiment. ``cli_keypoints._open`` is
-#: ``_open_experiment`` under another name.
-_HOLDS = ("_open_experiment(", "_open(")
-_READS = "_read_experiment("
+#: How a command's own source opens its experiment, as whole names: ``cli_keypoints._open``
+#: and ``_read`` are ``_open_experiment`` and ``_read_experiment`` under other names, and a
+#: name that only ends in ``_open`` (``_try_open``) is neither.
+_HOLDS = re.compile(r"(?<!\w)_open(?:_experiment)?\(")
+_READS = re.compile(r"(?<!\w)_read(?:_experiment)?\(")
 
 
 def _commands(group=main, prefix=""):
@@ -45,9 +47,9 @@ def _opens(command) -> set[str]:
     """``{"hold"}``, ``{"read"}``, both, or neither, from the command's own source."""
     source = inspect.getsource(command.callback)
     found = set()
-    if any(marker in source for marker in _HOLDS):
+    if _HOLDS.search(source):
         found.add("hold")
-    if _READS in source:
+    if _READS.search(source):
         found.add("read")
     return found
 
@@ -83,7 +85,7 @@ def test_every_command_holds_its_experiment_or_is_listed_as_read_only():
         set(cli.READ_ONLY_COMMANDS) <= paths
     ), "READ_ONLY_COMMANDS names a missing command"
     assert set(cli.OPENS_NOTHING) <= paths
-    assert len(set(cli.READ_ONLY_COMMANDS)) == len(cli.READ_ONLY_COMMANDS) == 17
+    assert len(set(cli.READ_ONLY_COMMANDS)) == len(cli.READ_ONLY_COMMANDS) == 22
     assert _problems(commands) == []
 
 
@@ -105,22 +107,34 @@ def test_the_sweep_catches_a_command_that_opens_another_way():
     def listed_but_holds(experiment_dir):
         cli._open_experiment(experiment_dir)
 
+    def _try_open(experiment_dir):
+        return experiment_dir
+
+    @click.command()
+    @click.option("--experiment", "experiment_dir")
+    def lookalike(experiment_dir):
+        _try_open(experiment_dir)
+
     problems = _problems(
         [
             ("probe bare", bare),
             ("probe reader", unlisted_reader),
             ("experiment status", listed_but_holds),
+            ("probe lookalike", lookalike),
         ]
     )
-    assert len(problems) == 3
+    assert len(problems) == 4
     assert "probe bare: takes --experiment and opens through neither" in problems[0]
     assert problems[1].startswith("probe reader: uses _read_experiment only if")
     assert problems[2].startswith("experiment status: uses _read_experiment only if")
+    assert (
+        "probe lookalike: takes --experiment and opens through neither" in problems[3]
+    )
 
 
-def test_the_keypoint_commands_open_through_the_holding_open():
-    source = inspect.getsource(cli_keypoints._open)
-    assert "_open_experiment(experiment_dir)" in source
+def test_the_keypoint_commands_open_through_the_cli_opens():
+    assert "_open_experiment(experiment_dir)" in inspect.getsource(cli_keypoints._open)
+    assert "_read_experiment(experiment_dir)" in inspect.getsource(cli_keypoints._read)
 
 
 # --- behaviour ------------------------------------------------------------------ #
@@ -146,11 +160,15 @@ def held_elsewhere(tmp_path):
 _READ_ARGS = {
     "notes show": ["experiment"],
     "recording status": ["--recording", "rec"],
+    "recording verify": ["--recording", "rec"],
     "process status": ["run_001"],
     "dataset status": ["dataset_001"],
     "train status": ["model_001"],
     "distill status": ["distill_001"],
     "analysis status": ["an_01"],
+    "analysis audit": ["--run", "an_01"],
+    "analysis snapshots": ["an_01"],
+    "keypoints examples show": ["ex_01"],
 }
 
 
@@ -161,7 +179,20 @@ _NAMES_A_MISSING_RUN = {
     "train status",
     "distill status",
     "analysis status",
+    "analysis audit",
+    "analysis snapshots",
+    "keypoints examples show",
 }
+
+
+def _lock_stamps(experiment_dir: Path) -> dict[str, int]:
+    """Each file in the lock folder and its modification time. A lock's age is read from
+    these times (§6), so a touch that leaves the bytes alone still makes it look fresh.
+    """
+    return {
+        path.name: path.stat().st_mtime_ns
+        for path in el.lock_dir(experiment_dir).iterdir()
+    }
 
 
 def _invoke(path: str, experiment_dir: Path, *extra: str):
@@ -175,11 +206,13 @@ def test_a_read_only_command_works_and_writes_nothing_while_another_computer_hol
     held_elsewhere, path
 ):
     before = other.tree_bytes(held_elsewhere)
+    stamps = _lock_stamps(held_elsewhere)
     result = _invoke(path, held_elsewhere, *_READ_ARGS.get(path, []))
     assert result.exit_code != 2, f"the test's own arguments are wrong: {result.output}"
     assert "in use on" not in result.output, result.output
     assert not isinstance(result.exception, el.ExperimentInUseError)
     assert other.tree_bytes(held_elsewhere) == before
+    assert _lock_stamps(held_elsewhere) == stamps
     assert not el.held_here(held_elsewhere)
 
 
@@ -286,6 +319,27 @@ def test_take_over_refuses_a_fresh_lock_and_names_force(held_elsewhere):
     assert "Error: This experiment is in use on other-pc since" in result.output
     assert "detail experiment take-over --force" in result.output
     assert _holder_id(held_elsewhere) == other.OTHER_ID
+
+
+def test_take_over_calls_in_use_what_every_other_command_calls_in_use(tmp_path):
+    """Within the clock margin a lock is in use to a reader (§6). take-over judges it as the
+    refusal a writing command just printed does, rather than with a limit of its own: it
+    does not tell the user an experiment refused as in use was left open, and take it.
+    """
+    experiment = Experiment.create("study", tmp_path)
+    experiment.close()
+    other.forget_holds()
+    age = el.LOCK_STALE_AFTER_S + el.LOCK_CLOCK_MARGIN_S / 2
+    other.other_takes_over(experiment.dir, age=age)
+    refused = _invoke("recording create", experiment.dir, "--name", "another")
+    assert "Error: This experiment is in use on other-pc since" in refused.output
+
+    result = _invoke("experiment take-over", experiment.dir, "--yes")
+    assert result.exit_code == 1
+    assert "Error: This experiment is in use on other-pc since" in result.output
+    assert "has not been heard from" not in result.output
+    assert "detail experiment take-over --force" in result.output
+    assert _holder_id(experiment.dir) == other.OTHER_ID
 
 
 def test_take_over_force_lists_the_runs_asks_takes_and_shows_the_wait(
