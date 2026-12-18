@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import QDialogButtonBox, QLabel
 
 from detail.gui.dialog import Dialog
 from detail.storage import dirscan
+from detail.storage import experiment as experiment_store
 from detail.storage.dirscan import UnreadableEntry
 
 #: What a row or card says in place of the name it could not read.
@@ -51,6 +52,10 @@ def failure_line(entry: UnreadableEntry) -> str:
     A refused permission is already worded ``<file> cannot be read: Permission denied``
     (`dirscan.unreadable_entry`), and says it once.
     """
+    if experiment_store.NEWER_DETAIL in entry.reason:
+        # The sentence says what is wrong and what to do; the file and the number it holds
+        # are the reason's second line, which the tooltip and the dialog show.
+        return experiment_store.NEWER_DETAIL
     if CANNOT_BE_READ in entry.detail:
         return entry.detail
     return f"{CANNOT_BE_READ}: {entry.detail}"
@@ -88,8 +93,10 @@ class UnreadableDialog(Dialog):
         font.setBold(True)
         heading.setFont(font)
         body.addWidget(heading)
-        # The short form: the full path is the File line below, not twice.
-        reason = QLabel(unreadable.detail)
+        newer = experiment_store.NEWER_DETAIL in unreadable.reason
+        # The short form: the full path is the File line below, not twice. An experiment
+        # from a newer Detail gets its whole reason: the sentence, then the number found.
+        reason = QLabel(unreadable.reason if newer else unreadable.detail)
         reason.setWordWrap(True)
         body.addWidget(reason)
         body.addWidget(QLabel(f"File: {self._file}"))
@@ -98,9 +105,13 @@ class UnreadableDialog(Dialog):
             if unreadable.kind == "experiment"
             else "The rest of the experiment is not affected."
         )
+        # Nothing is wrong with a newer experiment's file, so "fix or replace" would be
+        # advice to break it.
+        remedy = (
+            "Update Detail on this computer" if newer else "Fix or replace the file"
+        )
         note = QLabel(
-            f"Nothing was deleted. {after} Fix or replace the file, then open the "
-            "experiment again."
+            f"Nothing was deleted. {after} {remedy}, then open the experiment again."
         )
         note.setWordWrap(True)
         body.addWidget(note)

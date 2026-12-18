@@ -47,6 +47,12 @@ def create_experiment(
     return experiment_dir
 
 
+#: What every surface says for an experiment whose ``config.yaml`` number is above the one
+#: this Detail reads: a later release raised it when the experiment first used a feature an
+#: older copy would misread.
+NEWER_DETAIL = "This experiment was made by a newer Detail. Update Detail to open it."
+
+
 def _refuse_legacy_layout(exp_dir: Path) -> None:
     if (exp_dir / "sessions").is_dir() and not (exp_dir / "recordings").is_dir():
         raise ValueError(
@@ -61,10 +67,20 @@ def _parse_config(exp_dir: Path, path: Path) -> dict:
     config = read_user_yaml(path)
     if not isinstance(config, dict):
         raise UserInputError(f"{path} is not a mapping")
-    if config.get("schema_version") != SCHEMA_VERSION:
+    found = config.get("schema_version")
+    if (
+        isinstance(found, int)
+        and not isinstance(found, bool)
+        and found > SCHEMA_VERSION
+    ):
+        # Two lines: a surface with room for one (a card, a table row) shows the first.
         raise UserInputError(
-            f"{path} schema_version is {config.get('schema_version')!r}, "
-            f"expected {SCHEMA_VERSION}"
+            f"{NEWER_DETAIL}\n"
+            f"{CONFIG_FILENAME}: number {found}; this Detail reads up to {SCHEMA_VERSION}"
+        )
+    if found != SCHEMA_VERSION:
+        raise UserInputError(
+            f"{path} schema_version is {found!r}, expected {SCHEMA_VERSION}"
         )
     if not config.get("name"):
         raise UserInputError(f"{path} has no 'name'")
@@ -84,7 +100,9 @@ def read_config(experiment_dir: Path | str) -> dict:
     Raises:
         FileNotFoundError: If ``config.yaml`` is absent.
         ValueError: If it is malformed, has the wrong ``schema_version``, or has
-            no ``name``.
+            no ``name``. A ``schema_version`` above the one this Detail reads raises a
+            ``UserInputError`` whose first line is :data:`NEWER_DETAIL` and whose second
+            names the number found and the number read.
     """
     exp_dir = Path(experiment_dir)
     path = exp_dir / CONFIG_FILENAME
