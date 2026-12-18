@@ -1195,9 +1195,6 @@ def import_experiment(
         staged = staging / _ROOT
         if not (staged / experiment_store.CONFIG_FILENAME).is_file():
             raise ValueError("export is missing experiment/config.yaml")
-        # An archive never carries a lock folder (`_included_sizes`). One that does (packed by
-        # hand, or by another tool) is ignored: left out of the check, and none is placed.
-        shutil.rmtree(experiment_lock.lock_dir(staged), ignore_errors=True)
         relpaths = [
             p.relative_to(staged).as_posix() for p in staged.rglob("*") if p.is_file()
         ]
@@ -1212,6 +1209,10 @@ def import_experiment(
             != expected
         ):
             raise ValueError("archive integrity check failed (payload sha256 mismatch)")
+        # This copy never packs a lock folder (`_included_sizes`), but a copy from before the
+        # lock packs one, and its digest covers it: so verify the archive as it was packed,
+        # then leave the folder out. A lock names one computer at one moment; none is placed.
+        shutil.rmtree(experiment_lock.lock_dir(staged), ignore_errors=True)
         found = _find_referenced_video(staged, manifest.get("video_roots") or {}, bar)
         # The last report, and the last point a raising callback can stop this cleanly:
         # nothing below may emit, or a cancel could land between the delete and the rename.

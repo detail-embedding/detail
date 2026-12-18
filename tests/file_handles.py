@@ -1,4 +1,5 @@
-"""Asking the operating system whether this process holds a file open.
+"""Asking the operating system whether this process holds a file open, and having it refuse a
+delete for an instant the way a reader's open handle does (`delete_refused_for`).
 
 Here rather than private to one module because the question has two askers: the storage guard
 that pins the release (`tests/storage/test_video_handle_release.py`) and the GUI test that moves
@@ -17,9 +18,49 @@ asks the question the user's file manager asks — can it be renamed — and put
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
+import threading
+from collections.abc import Iterator
 from pathlib import Path
+
+import pytest
+
+
+@contextlib.contextmanager
+def delete_refused_for(path: Path | str, seconds: float = 0.05) -> Iterator[None]:
+    """For ``seconds`` after entering, a delete of ``path`` is refused, then allowed again.
+
+    The real refusal each platform has, so a delete without the Windows retry fails on every box
+    the suite runs on. On Windows, an open handle: what a reader in another process holds while
+    it reads, which refuses the delete with ``PermissionError`` (WinError 32). Elsewhere an open
+    file deletes happily, so the file's folder is made read-only instead, which refuses an
+    ``unlink`` with the same ``PermissionError``. Root ignores folder permissions, so there the
+    test is skipped rather than passing without the refusal it claims.
+    """
+    path = Path(path)
+    if sys.platform == "win32":
+        handle = open(path, "rb")
+        allow = handle.close
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("root deletes from a read-only folder: nothing would refuse it")
+        folder = path.parent
+        mode = folder.stat().st_mode
+        folder.chmod(mode & ~0o222)
+
+        def allow() -> None:
+            folder.chmod(mode)
+
+    timer = threading.Timer(seconds, allow)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        timer.join()
+        allow()
 
 
 def file_is_held(path: Path | str) -> bool:

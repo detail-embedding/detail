@@ -7,15 +7,16 @@ process (two computers taking at once, a killed holder, a holder taken by force)
 ``test_experiment_lock_processes.py``, in the slow tier.
 """
 
-import io
 import os
 import shutil
 import tarfile
 import threading
 import time
+import types
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
+from pathlib import Path
 
 import pytest
 import yaml
@@ -23,6 +24,7 @@ import yaml
 from detail.api.experiment import Experiment
 from detail.storage import experiment_lock as el
 from detail.storage import export as export_store
+from tests.file_handles import delete_refused_for
 
 HERE = "aaaaaaaaaaaa"
 OTHER = "bbbbbbbbbbbb"
@@ -376,6 +378,20 @@ def test_a_clean_stop_does_not_release_while_a_sibling_process_lives(exp):
     assert sibling.is_file()
 
 
+def test_a_clean_stop_rides_out_a_reader_holding_its_holder_file(exp):
+    """Another process reads this process's holder file at any moment: ``read_holder``
+    reads every one for its kinds, and a sibling's keeper reads them to prune. Windows
+    refuses a delete while it does. A bare delete made ``release`` raise after the hold was
+    already dropped, so nothing released the experiment: it read in use, then left open,
+    never free."""
+    el.hold(exp)
+    own = el._holder_path(exp, HERE, os.getpid())
+    with delete_refused_for(own):
+        el.release(exp)
+    assert not own.exists()
+    assert _lock(exp)["released"] is True
+
+
 def test_the_keeper_refreshes_prunes_and_clears_a_release(exp):
     el.hold(exp)
     own = el._holder_path(exp, HERE, os.getpid())
@@ -570,7 +586,9 @@ def test_the_forced_question_lists_the_runs_it_will_stop():
 
 
 # --- the experiment export ---------------------------------------------------- #
-def test_the_export_packs_no_lock_folder_and_an_import_places_none(tmp_path):
+def test_the_export_packs_no_lock_folder_and_an_import_places_none(
+    tmp_path, monkeypatch
+):
     experiment = Experiment.create("study", tmp_path / "a")
     el.hold(experiment.dir)
     assert el.lock_dir(experiment.dir).is_dir()
@@ -579,17 +597,20 @@ def test_the_export_packs_no_lock_folder_and_an_import_places_none(tmp_path):
         names = tar.getnames()
     assert names and not [n for n in names if el.LOCK_DIRNAME in n]
 
-    # An archive that does carry one (packed by hand): the import ignores it.
-    carrying = tmp_path / "carrying.tar"
-    with tarfile.open(archive) as tin, tarfile.open(carrying, "w") as tout:
-        for member in tin.getmembers():
-            tout.addfile(member, tin.extractfile(member) if member.isfile() else None)
-        blob = b"schema_version: 1\ncomputer_id: cccccccccccc\ntoken: t\n"
-        info = tarfile.TarInfo(f"experiment/{el.LOCK_DIRNAME}/{el.LOCK_FILENAME}")
-        info.size = len(blob)
-        tout.addfile(info, io.BytesIO(blob))
+    # A copy of Detail from before the lock does pack the folder, and its payload digest
+    # covers it. Deleting the folder before the integrity check refused that archive as
+    # corrupt; the import verifies it as packed, then places no lock.
+    with monkeypatch.context() as before_the_lock:
+        before_the_lock.setattr(
+            export_store,
+            "experiment_lock",
+            types.SimpleNamespace(lock_dir=lambda root: Path(root) / "skips nothing"),
+        )
+        older = experiment.export(tmp_path / "older.tar")
+    with tarfile.open(older) as tar:
+        assert [n for n in tar.getnames() if el.LOCK_DIRNAME in n]
     workspace = tmp_path / "ws"
     workspace.mkdir()
-    dest = export_store.import_experiment(carrying, workspace)
+    dest = export_store.import_experiment(older, workspace)
     assert (dest / "config.yaml").is_file()
     assert not el.lock_dir(dest).exists()
