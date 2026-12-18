@@ -178,6 +178,28 @@ def test_a_users_own_column_is_not_part_of_the_shape(placed, tmp_path):
     )
 
 
+def test_a_stated_type_holds_whatever_the_file_has(tmp_path):
+    """A value that depends on the computer has the type its line states: the trainer
+    backend's version is a string where the backend is installed and null where it is
+    not, and the same writer must not have two shapes (found by the first CI run)."""
+    row = formats.get("model_record")
+    assert row.column_types["trained_with.version"] == "null|str"
+    shapes_seen = []
+    for version in ("8.3.0", "null"):
+        path = tmp_path / f"model_{version}.yaml"
+        path.write_text(
+            f"schema_version: 1\ntrained_with:\n  backend: ultralytics\n"
+            f"  version: {version}\n",
+            encoding="utf-8",
+        )
+        shapes_seen.append(format_shapes.derive_shape(path, row))
+    assert shapes_seen[0] == shapes_seen[1]
+    assert shapes_seen[0]["members"]["trained_with"]["members"] == {
+        "backend": "str",
+        "version": {"any_of": ["null", "str"]},
+    }
+
+
 def test_an_npz_is_described_from_its_headers(tmp_path):
     row = formats.get("query_background")
     path = tmp_path / "background.npz"

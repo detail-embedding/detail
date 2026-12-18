@@ -101,6 +101,7 @@ class Format:
     config_parts: Mapping[str, str] = field(default_factory=dict)
     entry_scope: Mapping[str, frozenset[str]] = field(default_factory=dict)
     dims: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # A column, or a record member by its dotted path, to its type: "str", "null|str".
     column_types: Mapping[str, str] = field(default_factory=dict)
     shapes: tuple[ShapeChange, ...] = ()
     pre_release: tuple[PreReleaseMarker, ...] = ()
@@ -954,6 +955,11 @@ _ROWS: tuple[Format, ...] = (
         _x("models/{model}/model.yaml")
         + _at("model_cache", "imported/{model}/model.yaml"),
         writer="detail.storage.models:write_model_yaml",
+        column_types={
+            # The trainer backend's version, or none where it is not installed.
+            "trained_with.version": "null|str",
+            "provenance.trained_with.version": "null|str",
+        },
         readers=("detail.storage.models:read_model_yaml",),
         spec="12",
         rewritten=True,

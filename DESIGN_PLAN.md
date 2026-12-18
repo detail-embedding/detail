@@ -673,8 +673,10 @@ def shape_matches(derived: dict, saved: dict) -> list[str]: ...
 **Value types** are `null`, `bool`, `int`, `float`, `str`, `list[T]`, `map[str, T]` and a nested
 mapping of members. A member seen with two types has both, sorted and joined (`int|null`). A list's
 `T` is merged over its elements. A CSV cell is `int`, `float`, `str` or `empty`, inferred from
-every row of the file; `column_types` fixes a column or member where a sample could mislead (an id
-column whose sample values all look like integers).
+every row of the file; `column_types` states the type of a column, or of a record member by its
+dotted path, where a sample could mislead: an id column whose sample values all look like
+integers, or a value that depends on the computer (`model.yaml`'s `trained_with.version` is the
+trainer backend's version, or null where it is not installed, so its line states `null|str`).
 
 **Open parts and named dimensions.** `derive_shape` replaces the members of an open part by
 `map[str, T]`, so what a user or a method put there is not part of the shape.

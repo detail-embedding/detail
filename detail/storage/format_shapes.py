@@ -32,6 +32,7 @@ import zipfile
 from collections.abc import Iterable
 from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -71,19 +72,39 @@ def _scalar(value: object) -> str:
     return "str"
 
 
-def _value(value: object, path: str, open_parts: Mapping[str, str]) -> Shape:
-    """The shape of one parsed value at ``path`` (``""`` is the top level)."""
+def _stated(kinds: str) -> Shape:
+    """A type as a line's ``column_types`` states it: ``"str"``, or ``"null|str"``."""
+    names = sorted(kinds.split("|"))
+    return names[0] if len(names) == 1 else {"any_of": names}
+
+
+def _value(
+    value: object,
+    path: str,
+    open_parts: Mapping[str, str],
+    stated: Mapping[str, str] = MappingProxyType({}),
+) -> Shape:
+    """The shape of one parsed value at ``path`` (``""`` is the top level).
+
+    A path in ``stated`` has the type the line gives it, whatever this file holds: a
+    value that depends on the computer (an installed package's version, or none) would
+    otherwise make the same writer's shape differ from one machine to the next.
+    """
+    if path in stated:
+        return _stated(stated[path])
     if isinstance(value, Mapping):
         if path in open_parts:
-            inner = [_value(v, path + ".*", open_parts) for v in value.values()]
+            inner = [_value(v, path + ".*", open_parts, stated) for v in value.values()]
             return {"map": _merge_all(inner) if inner else "empty"}
         members = {
-            str(key): _value(item, f"{path}.{key}" if path else str(key), open_parts)
+            str(key): _value(
+                item, f"{path}.{key}" if path else str(key), open_parts, stated
+            )
             for key, item in value.items()
         }
         return {"members": members, "optional": []}
     if isinstance(value, (list, tuple)):
-        inner = [_value(item, path + "[]", open_parts) for item in value]
+        inner = [_value(item, path + "[]", open_parts, stated) for item in value]
         return {"list": _merge_all(inner) if inner else "empty"}
     return _scalar(value)
 
@@ -156,16 +177,7 @@ def _record(path: Path, format: Format) -> Shape:
     body = (
         yaml.safe_load(text) if path.suffix in _SUFFIXES["yaml"] else json.loads(text)
     )
-    return _typed(_value(body, "", format.open), format)
-
-
-def _typed(shape: Shape, format: Format) -> Shape:
-    """``shape`` with the line's ``column_types`` put on its top-level members."""
-    if isinstance(shape, dict) and "members" in shape:
-        for name, kind in format.column_types.items():
-            if name in shape["members"]:
-                shape["members"][name] = kind
-    return shape
+    return _value(body, "", format.open, format.column_types)
 
 
 def _jsonl(path: Path, format: Format) -> Shape:

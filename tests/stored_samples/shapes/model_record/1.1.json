@@ -112,7 +112,12 @@
                   "optional": []
                 },
                 "backend": "str",
-                "version": "str"
+                "version": {
+                  "any_of": [
+                    "null",
+                    "str"
+                  ]
+                }
               },
               "optional": []
             },
@@ -192,7 +197,12 @@
               "optional": []
             },
             "backend": "str",
-            "version": "str"
+            "version": {
+              "any_of": [
+                "null",
+                "str"
+              ]
+            }
           },
           "optional": []
         },
