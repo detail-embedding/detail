@@ -8581,7 +8581,12 @@ nobody wired advertises nothing.
   size and the recording's rate; a GIF samples real time at the asked rate (`pane_frames`, with
   `SAMPLE_SLACK_NS` so an integer-nanosecond boundary picks the frame at it, not the one before)
   at the asked width, both asked by `GifSettingsDialog` (640 px, 12 fps), with one palette for
-  all its frames. A cancelled or failed export removes its partial file.
+  all its frames. What either format may be asked for is `animation.ASKABLE` (a GIF 64-3840 px
+  and 1-50 fps, 50 being the fastest rate whose delays all stay two hundredths or more; an mp4
+  64-7680 px and 1-60 fps), held by `animation.check_asked` in the dialog's ranges, in
+  `cluster-montage` before the experiment opens, in each API export before a clip is read, and
+  in `write_animation`. An mp4's own footage rate is never held to it. A cancelled or failed
+  export removes its partial file.
 
 ### Clip montage
 

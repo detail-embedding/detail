@@ -32,6 +32,7 @@ import tqdm
 from detail import console
 from detail import docs_access
 from detail import surfaces
+from detail.api import animation as _animation
 from detail.api import clip_montage as _clip_montage
 from detail.api.clip_render import CLIP_SIZE_PX
 from detail.api.clip_render import CLIP_SIZE_RANGE
@@ -95,6 +96,16 @@ _MONTAGE_DEFAULTS = _clip_montage.DEFAULT_LAYERS
 _MONTAGE_CLIPS = _clip_montage.DEFAULT_CLIPS
 _MONTAGE_SORTS = _clip_montage.SORTS
 _MONTAGE_SORT = _clip_montage.DEFAULT_SORT
+# The widest width and rate any picture format may be asked for: what --max-width and --fps
+# take, before the command holds each output to its own format's (`animation.check_asked`).
+_PICTURE_WIDTH = (
+    min(width[0] for width, _ in _animation.ASKABLE.values()),
+    max(width[1] for width, _ in _animation.ASKABLE.values()),
+)
+_PICTURE_FPS = (
+    min(fps[0] for _, fps in _animation.ASKABLE.values()),
+    max(fps[1] for _, fps in _animation.ASKABLE.values()),
+)
 _TEMPORAL = TemporalClusteringConfig.model_fields
 _CODEBOOK = TemporalCodebookConfig.model_fields
 _TRK = TrackingConfig.model_fields
@@ -7065,17 +7076,22 @@ def analysis_export_temporal_clustering(
 )
 @click.option(
     "--max-width",
-    type=click.IntRange(64, 7680),
+    type=click.IntRange(*_PICTURE_WIDTH),
     default=None,
-    help="Width in pixels of --out or each --per-clip-gifs GIF. Default: 640 for a GIF, "
-    "200-pixel tiles for an mp4.",
+    help=f"Width in pixels of --out or each --per-clip-gifs GIF: "
+    f"{_animation.GIF_WIDTH_RANGE[0]}-{_animation.GIF_WIDTH_RANGE[1]} for a GIF, "
+    f"{_animation.MP4_WIDTH_RANGE[0]}-{_animation.MP4_WIDTH_RANGE[1]} for an mp4. "
+    f"Default: {_animation.GIF_DEFAULT_WIDTH} for a GIF, "
+    f"{_clip_montage.EXPORT_TILE_PX}-pixel tiles for an mp4.",
 )
 @click.option(
     "--fps",
-    type=finite_float_range(1.0, 60.0),
+    type=finite_float_range(*_PICTURE_FPS),
     default=None,
-    help="Frames a second of --out or each --per-clip-gifs GIF. Default: 12 for a GIF, the "
-    "montage's own clock for an mp4.",
+    help=f"Frames a second of --out or each --per-clip-gifs GIF: "
+    f"{_animation.GIF_FPS_RANGE[0]:g}-{_animation.GIF_FPS_RANGE[1]:g} for a GIF, "
+    f"{_animation.MP4_FPS_RANGE[0]:g}-{_animation.MP4_FPS_RANGE[1]:g} for an mp4. "
+    f"Default: {_animation.GIF_DEFAULT_FPS:g} for a GIF, the montage's own clock for an mp4.",
 )
 def analysis_cluster_montage(
     experiment_dir: Path,
@@ -7128,6 +7144,15 @@ def analysis_cluster_montage(
         raise click.UsageError(
             "--max-width and --fps shape a picture: give --out or --per-clip-gifs with them"
         )
+    # Each picture held to its own format's limits, before the experiment is opened.
+    try:
+        kinds = ([_animation.format_of(out_path)] if out_path is not None else []) + (
+            [_animation.GIF] if gif_dir is not None else []
+        )
+        for kind in kinds:
+            _animation.check_asked(kind, max_width=max_width, fps=fps)
+    except ValueError as e:
+        raise click.UsageError(str(e)) from None
     proj = _open_experiment(experiment_dir)
     run = proj.authored_run(run_id)
     if run is None or not hasattr(run, "typical_members"):

@@ -297,7 +297,7 @@ def test_a_raw_off_export_decodes_no_video(tmp_path, monkeypatch):
     calls = count_decodes(monkeypatch)
     montage.export(tmp_path / "m.gif", cm.DEFAULT_LAYERS, ["a", "b"], max_width=96)
     montage.export_clip_gifs(
-        tmp_path / "gifs", cm.DEFAULT_LAYERS, ["a", "b"], ["a", "b"], max_width=48
+        tmp_path / "gifs", cm.DEFAULT_LAYERS, ["a", "b"], ["a", "b"], max_width=64
     )
     assert calls == []
     montage.close()
@@ -884,14 +884,14 @@ def test_the_clip_list_is_a_clip_query_csv_with_the_montages_columns_after(tmp_p
 # --- what an export costs ------------------------------------------------------------------ #
 def test_an_export_draws_each_frame_it_holds_once(tmp_path, monkeypatch):
     """Within one loop a clip's frames only go forward, so a frame sampled twice in a row is
-    the tile already drawn: 60 samples a second over 30 fps footage ask for every frame twice, and each
-    is drawn once."""
+    the tile already drawn: 50 samples a second (a GIF's most) over 30 fps footage ask for two
+    frames in three twice, and each is drawn once."""
     montage = _montage(tmp_path, spans=((0, 4),))
     layers = cm.MontageLayers(raw=True)
     drawn = []
     real = montage.tile
     monkeypatch.setattr(montage, "tile", lambda *a: drawn.append(a[:2]) or real(*a))
-    montage.export(tmp_path / "m.gif", layers, ["a"], max_width=70, fps=60)
+    montage.export(tmp_path / "m.gif", layers, ["a"], max_width=70, fps=50)
     assert drawn, "the export drew nothing"
     assert len(set(drawn)) == len(drawn), f"a tile was drawn twice: {drawn}"
     montage.close()

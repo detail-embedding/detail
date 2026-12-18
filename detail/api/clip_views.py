@@ -38,6 +38,7 @@ from detail.api.animation import (
     GIF,
     GIF_DEFAULT_FPS,
     GIF_DEFAULT_WIDTH,
+    check_asked,
     format_of,
     sample_offsets_ns,
     write_animation,
@@ -1200,14 +1201,16 @@ def export_clip_pane(
 
     Raises:
         ValueError: an unknown pane or suffix, or keypoints asked of a run with none.
-        UserInputError: a ``track_id`` the run does not have (:func:`require_track`).
+        UserInputError: a ``track_id`` the run does not have (:func:`require_track`), or a
+            ``max_width`` or ``fps`` the format may not be asked for.
     """
     from detail.api.run_preview import ClipQueryPreview
 
     if pane not in PANES:
         raise ValueError(f"pane must be one of {PANES}, not {pane!r}")
-    require_track(experiment_dir, recording_id, embed_run_id, track_id)
     kind = format_of(path)
+    check_asked(kind, max_width=max_width, fps=fps)
+    require_track(experiment_dir, recording_id, embed_run_id, track_id)
     if kind == GIF:
         fps = GIF_DEFAULT_FPS if fps is None else fps
         max_width = GIF_DEFAULT_WIDTH if max_width is None else max_width
@@ -1305,10 +1308,12 @@ def export_clip_view(
 
     Raises:
         ValueError: an unknown suffix.
+        UserInputError: a ``max_width`` or ``fps`` the format may not be asked for.
     """
     from detail.api.run_preview import ClipQueryPreview
 
     kind = format_of(path)
+    check_asked(kind, max_width=max_width, fps=fps)
     if kind == GIF:
         fps = GIF_DEFAULT_FPS if fps is None else fps
         max_width = GIF_DEFAULT_WIDTH if max_width is None else max_width

@@ -1207,7 +1207,11 @@ selection, written to `analysis/<an_NN>/`.
   cache existed has none listed until it is built: the command says so and names
   `temporal-interpret --rebuild-cache`, which builds it. `--max-width` and `--fps` shape a picture, so they
   are refused with only `--csv`; left out, a GIF is 640 pixels at 12 a second and an mp4 is
-  200-pixel tiles at the montage's own clock (the footage's rate, at most 15 a second).
+  200-pixel tiles at the montage's own clock (the footage's rate, at most 15 a second). A GIF
+  takes 64 to 3840 pixels and 1 to 50 a second, the same as **Export GIF…** in the app, and an
+  mp4 64 to 7680 pixels and 1 to 60 a second. Each picture is checked against its own format
+  before the experiment is opened, so `--out clips.mp4 --per-clip-gifs gifs/ --fps 60` is
+  refused for the GIFs.
 
   ```bash
   detail analysis cluster-montage --experiment $PROJ --run an_07 --node 118 --out rearing.gif
