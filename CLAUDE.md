@@ -76,16 +76,23 @@ git push -u origin HEAD   # immediately, before any commits
 git config branch.<branchname>.merge   # must show refs/heads/<branchname>
 ```
 
-**That `push -u` is not optional.** A branch created off `origin/main` has `origin/main` as its
-upstream, so a later bare `git push` can go to **main directly**. In a worktree, `git fetch` first
-and branch off `origin/main` explicitly. Branch names are short, lowercase, hyphen-separated.
+**A part of a large feature** branches from `origin/<feature-branch>` instead, and its pull request
+goes into that branch (`gh pr create --base <feature-branch>`; `CONTRIBUTING.md`, *Rules in the
+public repository*).
 
-**At session start, before each push, and again immediately before merging:**
-`git fetch origin main && git log --oneline HEAD..origin/main`. If a commit there touches a file
-you are editing, read it before continuing. **Non-empty right before a merge means merge `main` in
-and re-run the suite before merging**: two green branches can make a red `main` with no textual
-conflict. Read the *N passed* line yourself before merging, and never cite a selected run as
-evidence a change is green. Tests, docs and the PR body are the `ship-a-change` skill.
+**That `push -u` is not optional.** A branch created off `origin/main` has `origin/main` as its
+upstream, so a later bare `git push` can go to **main directly**; one created off
+`origin/<feature-branch>` goes into the feature branch the same way. In a worktree, `git fetch`
+first and branch off `origin/main` (a part: `origin/<feature-branch>`) explicitly. Branch names are
+short, lowercase, hyphen-separated.
+
+**At session start, before each push, and again immediately before merging**, check against the
+branch the pull request merges into: `git fetch origin main && git log --oneline HEAD..origin/main`
+(a part: `<feature-branch>` for `main`). If a commit there touches a file you are editing, read it
+before continuing. **Non-empty right before a merge means merge that branch in and re-run the suite
+before merging**: two green branches can make a red `main` with no textual conflict. Read the
+*N passed* line yourself before merging, and never cite a selected run as evidence a change is
+green. Tests, docs and the PR body are the `ship-a-change` skill.
 
 ## Filing a bug report
 
@@ -109,7 +116,9 @@ same as fixed: a bug reported from a machine you cannot reach (another OS, a GPU
 only there, so the issue stays open until someone on such a machine checks it.
 
 **A pull request names the issue it fixes** with `Closes #N` on its own line in its body. When it
-merges into `main`, GitHub closes the issue and the board moves it to Done.
+merges into `main`, GitHub closes the issue and the board moves it to Done. A part of a large
+feature names its own issue; when the part merges into the feature's branch,
+`.github/workflows/close-part-issues.yml` closes it.
 
 **Every pull request, and every issue a maintainer or agent writes, says what it depends on.** It
 opens with a *Depends on* section: **Start after**, what must be merged before the work starts,
@@ -292,7 +301,7 @@ A full run passes `-n auto --dist loadfile`: the suite is single-threaded withou
 pytest -q $(python scripts/select_tests.py)
 # Tighter, while iterating on one file — no guards, so run the line above before you push:
 pytest -q $(python scripts/select_tests.py --no-guards)
-# Before pushing — everything the branch touched since main:
+# Before pushing — everything the branch touched since main (a part: origin/<feature-branch>):
 pytest -q $(python scripts/select_tests.py --against origin/main)
 # The gate, before merging — the whole suite, once:
 pytest -q -n auto --dist loadfile
@@ -303,8 +312,10 @@ pytest -q -n auto --dist loadfile
   falls back to a full run. It is a convenience, not a gate (`tests/impact.py` is its table).
 - **The full local run is the gate.** CI gates too: `main` takes only a squash-merged PR whose
   required checks pass (`format`, `guard`, `unit`, `gui`, `slow`, `build`), but CI runs Linux and
-  CPU only, so it does not replace the local run. There is deliberately no pre-push hook. Re-check `HEAD..origin/main` right before merging; if it is
-  non-empty, merge `main` in and run the gate again. Say in the PR which command you ran.
+  CPU only, so it does not replace the local run. There is deliberately no pre-push hook.
+  Re-check against the branch you merge into (`HEAD..origin/main`, or a part's
+  `HEAD..origin/<feature-branch>`) right before merging; if it is non-empty, merge that branch in
+  and run the gate again. Say in the PR which command you ran.
 - **Run `pre-commit install` once per clone**; `tests/test_pre_commit_config.py` fails without it.
 - Pytest is configured in `pyproject.toml`. Do not pass `--rootdir`, `pythonpath` or `addopts`.
 - **Give the full suite an explicit 10-minute budget**; a run killed by a shorter command timeout
