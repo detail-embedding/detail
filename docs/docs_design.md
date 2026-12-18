@@ -692,6 +692,11 @@ or planned:
 - **Doc ↔ tool map** *(live)* — `tests/test_docs_map.py` and `tests/test_help.py`: the help
   registry (`detail/help.py`) covers every field, module, page and wired `?`, and each target
   resolves to a real anchor, checked against the source and against the built site's HTML.
+- **Release notes** *(live)* — `tests/test_release_notes.py`: the first section of
+  `docs/changelog.md` is Detail's version number, every section is a release with at least one
+  bullet, newest first, and the number's three copies agree. The notes are written when a release
+  is made (`CONTRIBUTING.md`, *Make a release*), so the check is on the number: it cannot move
+  without its section.
 - **CLI examples** *(live)* — `tests/test_docs_cli_examples.py`: every `detail …` example in the
   CLI guide is a command the CLI would accept.
 - **Executed snippets** *(planned)* — `>>>` examples in docstrings and Markdown run under `pytest`

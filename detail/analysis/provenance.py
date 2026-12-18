@@ -16,6 +16,7 @@ import platform
 import sys
 from pathlib import Path
 
+import detail
 from detail.core import buildinfo
 from detail.storage import experiment as experiment_store
 from detail.storage import recording as recording_store
@@ -36,12 +37,9 @@ def environment() -> dict:
         env["numpy"] = numpy.__version__
     except Exception:  # numpy absent is not a provenance failure
         pass
-    try:
-        from importlib.metadata import version
-
-        env["detail"] = version("detail")
-    except Exception:
-        pass
+    # Not `importlib.metadata.version("detail")`: that is what the last `pip install` recorded,
+    # and a `git pull` moves the code without touching it.
+    env["detail"] = detail.__version__
     return env
 
 
