@@ -74,6 +74,7 @@ from detail.api.animation import (
     GIF,
     GIF_DEFAULT_FPS,
     GIF_DEFAULT_WIDTH,
+    check_asked,
     format_of,
     sample_offsets_ns,
     write_animation,
@@ -855,8 +856,14 @@ class ClusterMontage:
         :data:`EXPORT_MAX_WIDTH`) and to :data:`GIF_DEFAULT_WIDTH` for a GIF — the GIF dialog's
         own defaults, so a script and **Export ▾** write the same file. The grid is
         :func:`export_grid`'s, and every frame samples real time at ``fps``.
+
+        Raises:
+            ValueError: a suffix other than ``.mp4`` or ``.gif``.
+            UserInputError: a ``max_width`` or ``fps`` the format may not be asked for
+                (:func:`~detail.api.animation.check_asked`), before a clip is read.
         """
         kind = format_of(path)
+        check_asked(kind, max_width=max_width, fps=fps)
         if max_width is None and kind == GIF:
             max_width = GIF_DEFAULT_WIDTH
         self.prepare(progress)
@@ -922,8 +929,10 @@ class ClusterMontage:
 
         Raises:
             ValueError: ``stems`` and the clips differ in number, or two stems are the same.
-            UserInputError: a GIF of one of these names is already there, and not ``replace``.
+            UserInputError: a GIF of one of these names is already there, and not ``replace``;
+                or a ``max_width`` or ``fps`` a GIF may not be asked for.
         """
+        check_asked(GIF, max_width=max_width, fps=fps)
         if len(stems) != len(self.clips) or len({s.casefold() for s in stems}) != len(
             stems
         ):

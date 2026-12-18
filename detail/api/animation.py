@@ -29,19 +29,30 @@ as they come.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
+from numbers import Integral
+from numbers import Real
 from pathlib import Path
 
 import numpy as np
 
 from detail.core import atomic
+from detail.core.errors import UserInputError
 
 #: What the GIF dialog opens with: the user's answer of 2026-10-22 ("ask each time", 640 / 12).
 GIF_DEFAULT_WIDTH = 640
 GIF_DEFAULT_FPS = 12.0
-#: The bounds the GIF dialog offers, so a typo cannot ask for a 40,000-pixel animation.
+#: What a GIF may be asked to be, from the dialog, the CLI or a script (:func:`check_asked`). The
+#: rate stops at 50 because a GIF stores each frame's delay in whole hundredths of a second and a
+#: browser plays a delay under two hundredths at ten (:func:`gif_delays_ms`); the width stops at
+#: 3840 so a typo cannot ask for a 40,000-pixel animation.
 GIF_WIDTH_RANGE = (64, 3840)
 GIF_FPS_RANGE = (1.0, 50.0)
+#: What an mp4 may be asked to be: typo guards, not limits of the format. An mp4 asked for no
+#: rate keeps its footage's own, whatever that is, so only a rate someone typed is held to this.
+MP4_WIDTH_RANGE = (64, 7680)
+MP4_FPS_RANGE = (1.0, 60.0)
 
 #: The most RGB bytes a GIF holds back to choose its palette from (see the module docstring): a
 #: 640-pixel montage GIF's whole pass is ~53 MB; a pass larger than this takes its palette from
@@ -53,6 +64,12 @@ GIF_PALETTE_PIXELS = 16_000_000
 MP4 = "mp4"
 GIF = "gif"
 FORMATS = (MP4, GIF)
+#: Each format's ``(width range in px, frame-rate range in fps)``.
+ASKABLE = {
+    GIF: (GIF_WIDTH_RANGE, GIF_FPS_RANGE),
+    MP4: (MP4_WIDTH_RANGE, MP4_FPS_RANGE),
+}
+_NAMED = {GIF: "a GIF", MP4: "an mp4"}
 
 Progress = Callable[[str, float, str], None] | None
 
@@ -69,6 +86,47 @@ def format_of(path: Path | str) -> str:
             f"{Path(path).name}: an animation is written as .mp4 or .gif, not {suffix!r}"
         )
     return suffix
+
+
+def check_asked(
+    kind: str, *, max_width: int | None = None, fps: float | None = None
+) -> None:
+    """Refuse a width or frame rate a ``kind`` picture may not be asked for (:data:`ASKABLE`).
+
+    ``None`` asks for the default and is always allowed. Called where an export starts, before
+    a frame is drawn: by the CLI before it opens the experiment, by each API export, and by
+    :func:`write_animation` for anything it is handed. The GIF dialog's boxes read the same
+    ranges, so every surface allows exactly what the dialog does.
+
+    Raises:
+        UserInputError: a width that is not a whole number in range, or a rate that is not a
+            finite number in range.
+    """
+    (low_w, high_w), (low_f, high_f) = ASKABLE[kind]
+    named = _NAMED[kind]
+    if max_width is not None and (
+        isinstance(max_width, bool)
+        or not isinstance(max_width, Integral)
+        or not low_w <= max_width <= high_w
+    ):
+        raise UserInputError(
+            f"{named} is {low_w} to {high_w} pixels wide; {max_width!r} was asked for"
+        )
+    if fps is not None and (
+        isinstance(fps, bool)
+        or not isinstance(fps, Real)
+        or not math.isfinite(fps)
+        or not low_f <= fps <= high_f
+    ):
+        why = (
+            ": a GIF stores each frame's delay in hundredths of a second, and a browser "
+            "plays a delay under two hundredths slower than real time"
+            if kind == GIF
+            else "; leave it unset to keep the footage's own rate"
+        )
+        raise UserInputError(
+            f"{named} is {low_f:g} to {high_f:g} frames a second, not {fps!r}{why}"
+        )
 
 
 def sample_offsets_ns(duration_ns: int, fps: float) -> list[int]:
@@ -97,7 +155,8 @@ def gif_delays_ms(count: int, fps: float) -> list[int]:
     ``round(100 * (i + 1) / fps)`` hundredths: each delay is within half a hundredth of
     ``1 / fps``, and the rounding never adds up, so the whole GIF plays for the span it sampled.
     The sampling rate stays the one asked for. At most :data:`GIF_FPS_RANGE`'s 50 fps every
-    delay is at least two hundredths, the shortest a browser plays as written.
+    delay is at least two hundredths, the shortest a browser plays as written, which is why
+    :func:`check_asked` refuses a faster GIF.
     """
     if fps <= 0:
         raise ValueError(f"fps must be positive, got {fps!r}")
@@ -143,13 +202,18 @@ def write_animation(
     deleting ``path`` on a cancel deleted the earlier good copy the user had agreed to replace
     only with a finished one (#29).
 
+    A GIF's ``fps`` and either format's ``max_width`` are held to :func:`check_asked`; an mp4's
+    ``fps`` may be its footage's own rate, so it need only be positive.
+
     Raises:
         ValueError: an unknown suffix, a non-positive ``fps``, or no frames at all.
+        UserInputError: a width, or a GIF's rate, outside :data:`ASKABLE`.
     """
     path = Path(path)
     kind = format_of(path)
     if fps <= 0:
         raise ValueError(f"fps must be positive, got {fps!r}")
+    check_asked(kind, max_width=max_width, fps=fps if kind == GIF else None)
     path.parent.mkdir(parents=True, exist_ok=True)
 
     def report(done: int, detail: str | None = None) -> None:
