@@ -11769,11 +11769,16 @@ deletes are not part of this test; each feature's own tests cover them. A rewrit
 in Detail's code is a bug.
 
 **The plan covers every registry** (`tests/storage/test_stored_samples.py::test_the_plan_covers_every_registry`).
-The ids `SAMPLE_PLAN` names include every registered processing and analysis module, model
-(`MODELS`, `EMBEDDING_MODELS`, `KEYPOINT_MODELS`), trained-model loader (`TRAINED_LOADERS`),
-tracker, stream importer, keypoint track method, query method, temporal clustering method, tool,
-trainer, input image, export target and kind of note entry, and every id it names exists. A new
-registry member therefore fails this test until the plan runs it. The same file checks that every
+The ids `SAMPLE_PLAN` names include every registered processing and analysis module, job type
+with a runner that is not a module (a dataset, a distill stage, a training run, an export), input
+image, export target and kind of note entry, and every member of every registry in
+`core/registries.py`: model (`MODELS`, `EMBEDDING_MODELS`, `KEYPOINT_MODELS`), trained-model
+loader (`TRAINED_LOADERS`), tracker, stream importer, keypoint track method, query method, pose and
+temporal clustering method, tool and trainer. Every id it names exists. A new registry member
+therefore fails this test until the plan runs it, and so does a new registry in
+`core/registries.py`, unless the test's `NOT_COMPARED` says why its members write no file of their
+own (`TRANSFORMS`, `CHECKS`, `STREAM_CONSUMERS`); a registry a step names that the test does not
+compare fails too. The same file checks that every
 set's zip matches the `sha256` in its manifest and is within the size limits, and that no text file
 in a set holds an absolute path outside the placeholder or a credential other than the fake one. The one
 exception is the copy Detail keeps of a file a person handed in (`streams/<name>/raw/`): its bytes

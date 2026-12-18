@@ -166,7 +166,11 @@ SAMPLE_PLAN: tuple[Step, ...] = (
     ),
     Step(
         "fitting",
-        {"TRAINERS": ("ultralytics_yolo",), "TRAINED_LOADERS": ("yolo",)},
+        {
+            "TRAINERS": ("ultralytics_yolo",),
+            "TRAINED_LOADERS": ("yolo",),
+            "JOB_TYPES": ("dataset_export", "keypoint_dataset", "labeling", "training"),
+        },
         "a dataset from a run, a labeling dataset, a training run, a detector "
         "distill with a negative prompt, a keypoint distill, the runs that read "
         "the trained models, a model imported into the catalog and one promoted",
@@ -194,7 +198,8 @@ SAMPLE_PLAN: tuple[Step, ...] = (
                 "keypoints_nwb",
                 "keypoints_video",
                 "performance",
-            )
+            ),
+            "JOB_TYPES": ("export",),
         },
         "every other export target once",
     ),
