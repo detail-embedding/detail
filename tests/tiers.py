@@ -102,6 +102,12 @@ FILE_TIER = {
     "tests/scripts/test_run_python.py": "slow",
     # A Quick tools run and an import in a fresh interpreter each, killed outright: ~4s.
     "tests/api/test_killed_owner.py": "slow",
+    # Real second processes: computers racing for one experiment, a killed holder, and a
+    # holder taken by force (#189): ~40s.
+    "tests/storage/test_experiment_lock_processes.py": "slow",
+    # Real second processes: computers racing for one experiment, a killed holder, a holder
+    # taken by force (#189).
+    "tests/storage/test_experiment_lock_processes.py": "slow",
     # --- a real LocalExecutor run: worker subprocess, job.json, poll loop ----------- #
     "tests/api/test_experiment.py": "slow",
     "tests/pipeline/test_tracking.py": "slow",
