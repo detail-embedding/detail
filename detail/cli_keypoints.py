@@ -42,6 +42,13 @@ def _open(experiment_dir: Path):
     return _open_experiment(experiment_dir)
 
 
+def _read(experiment_dir: Path):
+    """``cli._read_experiment``: for the commands in ``READ_ONLY_COMMANDS``."""
+    from detail.cli import _read_experiment
+
+    return _read_experiment(experiment_dir)
+
+
 def _fail(exc: BaseException) -> click.ClickException:
     """A clean message: ``str(KeyError("x"))`` is ``"'x'"``, so take its argument."""
     if isinstance(exc, KeyError) and exc.args:
@@ -79,7 +86,7 @@ def examples() -> None:
 )
 def examples_list(experiment_dir: Path, purpose: str) -> None:
     """List the experiment's example sets."""
-    proj = _open(experiment_dir)
+    proj = _read(experiment_dir)
     sets = proj.example_sets(None if purpose == "all" else purpose)
     if not sets:
         click.echo("no example sets")
@@ -240,7 +247,7 @@ def examples_add_frame(
 @click.argument("set_id", type=str)
 def examples_show(experiment_dir: Path, set_id: str) -> None:
     """Show a set's skeleton, frames and marks."""
-    proj = _open(experiment_dir)
+    proj = _read(experiment_dir)
     try:
         es = proj.example_set(set_id)
     except _RECOVERABLE as e:

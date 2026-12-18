@@ -16,6 +16,7 @@ polygon editor — use the GUI) and render-preview (interactive — use the GUI)
 
 import csv
 import errno
+import math
 import os
 import subprocess
 import sys
@@ -164,6 +165,7 @@ READ_ONLY_COMMANDS: tuple[str, ...] = (
     "experiment list-stream-presets",
     "experiment list-headings",
     "recording status",
+    "recording verify",
     "process list",
     "process status",
     "dataset list",
@@ -174,9 +176,13 @@ READ_ONLY_COMMANDS: tuple[str, ...] = (
     "distill status",
     "analysis list",
     "analysis status",
+    "analysis audit",
+    "analysis snapshots",
     "comparison list",
     "export list",
     "notes show",
+    "keypoints examples list",
+    "keypoints examples show",
 )
 
 #: Commands that take ``--experiment``, ignore it and open nothing.
@@ -1008,9 +1014,7 @@ def _exit_taken_over(experiment_dir: Path) -> None:
     """What a command does when another computer takes its experiment over: say so and stop
     at once, writing nothing more. Called on the lock keeper's thread, hence ``os._exit``.
     """
-    holder = experiment_lock.read_holder(experiment_dir)
-    computer = holder.computer if holder is not None else "another computer"
-    click.echo(f"Error: {experiment_lock.taken_over_text(computer)}", err=True)
+    click.echo(f"Error: {experiment_lock.lost_hold_text(experiment_dir)}", err=True)
     os._exit(1)
 
 
@@ -1060,9 +1064,10 @@ def experiment_take_over(experiment_dir: Path, force: bool, yes: bool) -> None:
     state = holder.state if holder is not None else "free"
     if state == "unreadable":
         raise click.ClickException(experiment_lock.being_opened_text())
-    fresh = state == "closing" or (
-        state == "in_use" and holder.age_s <= experiment_lock.LOCK_STALE_AFTER_S
-    )
+    # The reader's own judgement (§6: this clock, with the margin) decides what to ask, as it
+    # decides what every other command says; the take-over itself measures on the file
+    # system's clock and refuses a lock that is fresh again.
+    fresh = state in ("in_use", "closing")
     if state in ("free", "here"):
         _open_experiment(experiment_dir)
         click.echo("Nothing to take over: no other computer has this experiment.")
@@ -1087,9 +1092,9 @@ def experiment_take_over(experiment_dir: Path, force: bool, yes: bool) -> None:
     shown: list[int] = []
 
     def countdown(fraction: float, message: str) -> None:
-        # One line every ten seconds of the wait, not one a second.
+        # One line every ten seconds of the wait (40, 30, ... 0 s left), not one a second.
         left = (1.0 - fraction) * experiment_lock.LOCK_FORCE_WAIT_S
-        bucket = int(left) // 10
+        bucket = math.ceil(left / 10)
         if bucket not in shown:
             shown.append(bucket)
             click.echo(message, err=True)
@@ -1667,7 +1672,7 @@ def recording_verify(experiment_dir: Path, recording_id: str) -> None:
     """
     from detail.storage import recording as recording_store
 
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     rec = _recording(proj, recording_id)
     if not recording_store.video_files(recording_store.read_recording(rec.dir)):
         click.echo(f"{recording_id}: no video yet, so there is nothing to check")
@@ -5504,15 +5509,16 @@ def analysis_run(
 def analysis_list(experiment_dir: Path) -> None:
     """List the experiment's analysis runs (an_NN)."""
     proj = _read_experiment(experiment_dir)
-    # One job.json read per run, so a listing never shows a status the job disagrees with.
-    proj.reconcile_analysis_runs()
     runs = proj.analysis_runs
     if not runs:
         click.echo("(no analysis runs)")
         return
     for r in runs:
+        # One job.json read per run, so a listing never shows a status the job disagrees
+        # with; it reads only, so it shows the settled status and writes nothing (§15).
+        status = proj.analysis_record_as_settled(r.id, {"status": r.status})["status"]
         click.echo(
-            f"  {r.id:8s} module={r.module_id:16s} status={r.status:10s} "
+            f"  {r.id:8s} module={r.module_id:16s} status={status:10s} "
             f"recordings={len(r.recording_ids)}"
         )
 
@@ -5563,12 +5569,13 @@ def analysis_status(run_id: str, experiment_dir: Path) -> None:
 
     proj = _read_experiment(experiment_dir)
     try:
-        # Against the job envelope first: a runner that wrote an optimistic status and then
-        # died leaves a record that reads healthy (see `core/dataclasses.py::reconciled_status`).
-        proj.reconcile_analysis_run(run_id)
         record = proj.analysis_record(run_id)
     except FileNotFoundError:
         raise click.ClickException(f"no analysis run {run_id!r} in {experiment_dir}")
+    # Against the job envelope: a runner that wrote an optimistic status and then died leaves
+    # a record that reads healthy (`core/dataclasses.py::reconciled_status`). It reads only,
+    # so it shows the settled record and writes nothing (§15).
+    record = proj.analysis_record_as_settled(run_id, record)
     click.echo(f"analysis: {record.get('id')}")
     click.echo(f"  module: {record.get('module_id')}")
     click.echo(f"  status: {record.get('status')}")
@@ -5616,7 +5623,7 @@ def analysis_snapshots(
     result that was cited stays reachable after the run is reopened and re-cut. **Which comparison
     used one is derived** by reading the comparisons back, never stored on the snapshot.
     """
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     try:
         record = proj.analysis_record(run_id)
     except FileNotFoundError:
@@ -6341,7 +6348,7 @@ def analysis_audit(
     """
     from detail.api.query import QueryRun
 
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     run = proj.authored_run(run_id)
     if run is None:
         raise click.ClickException(

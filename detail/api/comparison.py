@@ -43,6 +43,7 @@ from detail.storage import analysis_runs as analysis_store
 from detail.storage import behavior_output
 from detail.storage import comparisons as comparisons_store
 from detail.storage import experiment as experiment_store
+from detail.storage import experiment_lock
 from detail.storage import metadata as metadata_store
 from detail.storage import node_cache as node_cache_store
 from detail.storage import snapshots as snapshots_store
@@ -779,7 +780,12 @@ def run_comparison(
     progress: Callable[[str, float, str], None] | None = None,
     stop_check: Callable[[], bool] | None = None,
 ) -> "Comparison":
-    """Measure, aggregate, group, and write the record. Returns a :class:`Comparison` handle."""
+    """Measure, aggregate, group, and write the record. Returns a :class:`Comparison` handle.
+
+    A launch (§15): it asks for the experiment lock first, so a comparison is never saved
+    into an experiment another computer holds.
+    """
+    experiment_lock.require_experiment_lock(experiment.dir)
     prepared = prepare_comparison(
         experiment, config, progress=progress, stop_check=stop_check
     )

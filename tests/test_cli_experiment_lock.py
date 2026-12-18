@@ -6,15 +6,34 @@ command that takes ``--experiment`` opens through ``_open_experiment`` (holds) o
 ``_read_experiment`` (takes nothing), and the commands that use the second are exactly
 ``READ_ONLY_COMMANDS``. The sweep walks the click tree, so a new command is covered the day it
 is added; ``test_the_sweep_catches_a_command_that_opens_another_way`` plants one that is not.
+
+**How a read-only command was left holding.** The sweep checks the code against itself: a
+command that only reads but opens through ``_open_experiment`` passes it, and is merely refused
+while another computer has the experiment. Five of §15's 22 (``recording verify``, ``analysis
+audit``, ``analysis snapshots``, ``keypoints examples list`` and ``show``) shipped that way
+under a test that pinned the tuple's length at 17. So the tuple is checked against the list
+DESIGN_PLAN §15 gives "exactly", both ways: a command joins or leaves it in the spec first.
+
+**A second class: a surface that judges a lock's age itself.** The lock has two judges (§6): a
+reader, on its own clock with ``LOCK_CLOCK_MARGIN_S`` added, and a take-over, on the file
+system's clock with no margin. ``experiment take-over`` compared ``age_s`` with
+``LOCK_STALE_AFTER_S`` on its own clock, which is neither: a lock 2 to 7 minutes old, refused
+as "in use" by every writing command, was offered as left open and taken. A surface reads
+``LockHolder.state`` or the refusal ``hold`` raises; only ``storage/experiment_lock.py`` names
+the limits, which ``test_only_the_lock_module_judges_a_locks_age`` scans for over ``detail/``.
 """
 
+import ast
 import inspect
+import re
+import textwrap
 from pathlib import Path
 
 import click
 import pytest
 from click.testing import CliRunner
 
+import detail
 from detail import cli
 from detail import cli_keypoints
 from detail.api.experiment import Experiment
@@ -22,10 +41,11 @@ from detail.cli import main
 from detail.storage import experiment_lock as el
 from tests import lock_stand_in as other
 
-#: How a command's own source opens its experiment. ``cli_keypoints._open`` is
-#: ``_open_experiment`` under another name.
-_HOLDS = ("_open_experiment(", "_open(")
-_READS = "_read_experiment("
+#: How a command's own source opens its experiment, as whole names: ``cli_keypoints._open``
+#: and ``_read`` are ``_open_experiment`` and ``_read_experiment`` under other names, and a
+#: name that only ends in ``_open`` (``_try_open``) is neither.
+_HOLDS = re.compile(r"(?<!\w)_open(?:_experiment)?\(")
+_READS = re.compile(r"(?<!\w)_read(?:_experiment)?\(")
 
 
 def _commands(group=main, prefix=""):
@@ -45,9 +65,9 @@ def _opens(command) -> set[str]:
     """``{"hold"}``, ``{"read"}``, both, or neither, from the command's own source."""
     source = inspect.getsource(command.callback)
     found = set()
-    if any(marker in source for marker in _HOLDS):
+    if _HOLDS.search(source):
         found.add("hold")
-    if _READS in source:
+    if _READS.search(source):
         found.add("read")
     return found
 
@@ -83,8 +103,82 @@ def test_every_command_holds_its_experiment_or_is_listed_as_read_only():
         set(cli.READ_ONLY_COMMANDS) <= paths
     ), "READ_ONLY_COMMANDS names a missing command"
     assert set(cli.OPENS_NOTHING) <= paths
-    assert len(set(cli.READ_ONLY_COMMANDS)) == len(cli.READ_ONLY_COMMANDS) == 17
+    assert len(set(cli.READ_ONLY_COMMANDS)) == len(cli.READ_ONLY_COMMANDS)
     assert _problems(commands) == []
+
+
+#: The sentence in DESIGN_PLAN §15 that the list of read-only commands follows.
+_SPEC_LIST_INTRO = "These are listed in `READ_ONLY_COMMANDS`, exactly:"
+
+
+def _listed_after(text: str, intro: str) -> set[str]:
+    """The backticked names in the first paragraph after ``intro``."""
+    paragraph = text.split(intro, 1)[1].strip().split("\n\n", 1)[0]
+    return set(re.findall(r"`([^`]+)`", paragraph))
+
+
+def test_read_only_commands_are_the_ones_design_plan_lists():
+    plan = (Path(__file__).resolve().parents[1] / "DESIGN_PLAN.md").read_text(
+        encoding="utf-8-sig"
+    )
+    assert plan.count(_SPEC_LIST_INTRO) == 1, "§15's list of read-only commands moved"
+    listed = _listed_after(plan, _SPEC_LIST_INTRO)
+    assert len(listed) > 10, f"the list was not read: {sorted(listed)}"
+    assert set(cli.READ_ONLY_COMMANDS) == listed, (
+        f"only in the code: {sorted(set(cli.READ_ONLY_COMMANDS) - listed)}; "
+        f"only in §15: {sorted(listed - set(cli.READ_ONLY_COMMANDS))}"
+    )
+
+
+def test_the_spec_list_is_read_up_to_its_paragraph_end():
+    text = f"x\n{_SPEC_LIST_INTRO}\n\n  `a b`, `c`.\n\n  Every other `d` holds."
+    assert _listed_after(text, _SPEC_LIST_INTRO) == {"a b", "c"}
+
+
+#: The limits a lock's age is judged by (§6). ``LOCK_FORCE_WAIT_S`` is a wait, not a limit.
+_AGE_LIMITS = frozenset(
+    {"LOCK_STALE_AFTER_S", "LOCK_RELEASE_GRACE_S", "LOCK_CLOCK_MARGIN_S"}
+)
+
+
+def _age_limit_lines(source: str) -> list[int]:
+    """Lines that name one of the limits: as an attribute, a bare name or an import."""
+    lines = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute) and node.attr in _AGE_LIMITS:
+            lines.add(node.lineno)
+        elif isinstance(node, ast.Name) and node.id in _AGE_LIMITS:
+            lines.add(node.lineno)
+        elif isinstance(node, ast.ImportFrom) and any(
+            alias.name in _AGE_LIMITS for alias in node.names
+        ):
+            lines.add(node.lineno)
+    return sorted(lines)
+
+
+def test_only_the_lock_module_judges_a_locks_age():
+    package = Path(detail.__file__).parent
+    lock_module = package / "storage" / "experiment_lock.py"
+    found = [
+        f"{py.relative_to(package).as_posix()}:{line}"
+        for py in sorted(package.rglob("*.py"))
+        if py != lock_module
+        for line in _age_limit_lines(py.read_text(encoding="utf-8-sig"))
+    ]
+    assert found == [], (
+        f"{found}: judge a lock by LockHolder.state or the refusal hold raises, never by "
+        "comparing an age with the lock's limits (module docstring)"
+    )
+
+
+def test_the_age_scan_sees_each_spelling():
+    source = textwrap.dedent("""
+        fresh = holder.age_s <= experiment_lock.LOCK_STALE_AFTER_S
+        from detail.storage.experiment_lock import LOCK_CLOCK_MARGIN_S
+        grace = LOCK_RELEASE_GRACE_S
+        wait = experiment_lock.LOCK_FORCE_WAIT_S
+        """)
+    assert _age_limit_lines(source) == [2, 3, 4]
 
 
 def test_the_sweep_catches_a_command_that_opens_another_way():
@@ -105,22 +199,34 @@ def test_the_sweep_catches_a_command_that_opens_another_way():
     def listed_but_holds(experiment_dir):
         cli._open_experiment(experiment_dir)
 
+    def _try_open(experiment_dir):
+        return experiment_dir
+
+    @click.command()
+    @click.option("--experiment", "experiment_dir")
+    def lookalike(experiment_dir):
+        _try_open(experiment_dir)
+
     problems = _problems(
         [
             ("probe bare", bare),
             ("probe reader", unlisted_reader),
             ("experiment status", listed_but_holds),
+            ("probe lookalike", lookalike),
         ]
     )
-    assert len(problems) == 3
+    assert len(problems) == 4
     assert "probe bare: takes --experiment and opens through neither" in problems[0]
     assert problems[1].startswith("probe reader: uses _read_experiment only if")
     assert problems[2].startswith("experiment status: uses _read_experiment only if")
+    assert (
+        "probe lookalike: takes --experiment and opens through neither" in problems[3]
+    )
 
 
-def test_the_keypoint_commands_open_through_the_holding_open():
-    source = inspect.getsource(cli_keypoints._open)
-    assert "_open_experiment(experiment_dir)" in source
+def test_the_keypoint_commands_open_through_the_cli_opens():
+    assert "_open_experiment(experiment_dir)" in inspect.getsource(cli_keypoints._open)
+    assert "_read_experiment(experiment_dir)" in inspect.getsource(cli_keypoints._read)
 
 
 # --- behaviour ------------------------------------------------------------------ #
@@ -146,11 +252,15 @@ def held_elsewhere(tmp_path):
 _READ_ARGS = {
     "notes show": ["experiment"],
     "recording status": ["--recording", "rec"],
+    "recording verify": ["--recording", "rec"],
     "process status": ["run_001"],
     "dataset status": ["dataset_001"],
     "train status": ["model_001"],
     "distill status": ["distill_001"],
     "analysis status": ["an_01"],
+    "analysis audit": ["--run", "an_01"],
+    "analysis snapshots": ["an_01"],
+    "keypoints examples show": ["ex_01"],
 }
 
 
@@ -161,7 +271,20 @@ _NAMES_A_MISSING_RUN = {
     "train status",
     "distill status",
     "analysis status",
+    "analysis audit",
+    "analysis snapshots",
+    "keypoints examples show",
 }
+
+
+def _lock_stamps(experiment_dir: Path) -> dict[str, int]:
+    """Each file in the lock folder and its modification time. A lock's age is read from
+    these times (§6), so a touch that leaves the bytes alone still makes it look fresh.
+    """
+    return {
+        path.name: path.stat().st_mtime_ns
+        for path in el.lock_dir(experiment_dir).iterdir()
+    }
 
 
 def _invoke(path: str, experiment_dir: Path, *extra: str):
@@ -175,11 +298,13 @@ def test_a_read_only_command_works_and_writes_nothing_while_another_computer_hol
     held_elsewhere, path
 ):
     before = other.tree_bytes(held_elsewhere)
+    stamps = _lock_stamps(held_elsewhere)
     result = _invoke(path, held_elsewhere, *_READ_ARGS.get(path, []))
     assert result.exit_code != 2, f"the test's own arguments are wrong: {result.output}"
     assert "in use on" not in result.output, result.output
     assert not isinstance(result.exception, el.ExperimentInUseError)
     assert other.tree_bytes(held_elsewhere) == before
+    assert _lock_stamps(held_elsewhere) == stamps
     assert not el.held_here(held_elsewhere)
 
 
@@ -286,6 +411,27 @@ def test_take_over_refuses_a_fresh_lock_and_names_force(held_elsewhere):
     assert "Error: This experiment is in use on other-pc since" in result.output
     assert "detail experiment take-over --force" in result.output
     assert _holder_id(held_elsewhere) == other.OTHER_ID
+
+
+def test_take_over_calls_in_use_what_every_other_command_calls_in_use(tmp_path):
+    """Within the clock margin a lock is in use to a reader (§6). take-over judges it as the
+    refusal a writing command just printed does, rather than with a limit of its own: it
+    does not tell the user an experiment refused as in use was left open, and take it.
+    """
+    experiment = Experiment.create("study", tmp_path)
+    experiment.close()
+    other.forget_holds()
+    age = el.LOCK_STALE_AFTER_S + el.LOCK_CLOCK_MARGIN_S / 2
+    other.other_takes_over(experiment.dir, age=age)
+    refused = _invoke("recording create", experiment.dir, "--name", "another")
+    assert "Error: This experiment is in use on other-pc since" in refused.output
+
+    result = _invoke("experiment take-over", experiment.dir, "--yes")
+    assert result.exit_code == 1
+    assert "Error: This experiment is in use on other-pc since" in result.output
+    assert "has not been heard from" not in result.output
+    assert "detail experiment take-over --force" in result.output
+    assert _holder_id(experiment.dir) == other.OTHER_ID
 
 
 def test_take_over_force_lists_the_runs_asks_takes_and_shows_the_wait(

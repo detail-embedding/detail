@@ -29,6 +29,7 @@ from detail.executor.runners import (
     RUNNER_MODULES_ENV,
     import_runner_modules,
 )
+from detail.storage import experiment_lock
 
 _TERMINAL = {
     JobStatus.COMPLETE,
@@ -252,13 +253,13 @@ def start_detached(
     experiment_dir: Path | str,
     runner_modules: Sequence[str],
     log_path: Path | str,
-    kind: str,
     env: Mapping[str, str] | None = None,
-) -> int:
-    """Start a detached Detail process (one that outlives its launcher) and return its pid.
+) -> subprocess.Popen:
+    """Start a detached Detail process, one that outlives its launcher, and return it.
 
     The one way a coordinator or a worker starts (§6), so every one of them is told its
-    experiment and can keep the experiment lock fresh by itself.
+    experiment and keeps the experiment lock fresh by itself. It is not told what kind of
+    process it is: a worker and a coordinator each name their own kind to the lock.
 
     Args:
         module: The module to run, e.g. ``detail.executor.worker``.
@@ -266,26 +267,20 @@ def start_detached(
         experiment_dir: The experiment the process works in; passed as
             ``DETAIL_EXPERIMENT_DIR``.
         runner_modules: What it must import to find its runner; passed as
-            ``DETAIL_RUNNER_MODULES`` when not empty.
+            ``DETAIL_RUNNER_MODULES``, empty for none, so a value the launcher inherited
+            never reaches the child.
         log_path: Where its stdout and stderr are appended.
-        kind: ``"coordinator"`` or ``"worker"``; what is being started. The child names its
-            own kind to the lock (``set_process_kind``).
         env: Additions to the child's environment.
 
     The environment is built in this order, later winning: a copy of ``os.environ``, ``env``,
     ``child_python.module_env`` (``PYTHONPATH``), then the two variables above. The ``Popen``
-    is kept module-side so a running child is never garbage-collected with a warning; exited
-    ones are dropped at the next start.
+    is registered with ``_own_child``; the caller keeps it, so a running child is never
+    garbage-collected with a warning.
     """
-    if kind not in ("coordinator", "worker"):
-        raise ValueError(f"unknown detached process kind {kind!r}")
     log_path = Path(log_path)
     child_env = child_python.module_env({**os.environ, **(env or {})})
     child_env[EXPERIMENT_DIR_ENV] = str(experiment_dir)
-    if runner_modules:
-        child_env[RUNNER_MODULES_ENV] = ",".join(runner_modules)
-    else:
-        child_env.pop(RUNNER_MODULES_ENV, None)
+    child_env[RUNNER_MODULES_ENV] = ",".join(runner_modules)
     # Own process group so cancel can reap the child and its multiprocessing children;
     # stdout+stderr to the log so the backend's own output survives the launching console.
     with rundir.open_log(log_path.parent, log_path.name) as log:
@@ -296,17 +291,7 @@ def start_detached(
             stderr=subprocess.STDOUT,
             **new_process_group_kwargs(),
         )
-    _own_child(proc)
-    with _SPAWNED_LOCK:
-        _drop_exited_coordinators()
-        _SPAWNED_COORDINATORS.append(proc)
-    return proc.pid
-
-
-def _detached(pid: int) -> subprocess.Popen:
-    """The retained handle of a process :func:`start_detached` just started."""
-    with _SPAWNED_LOCK:
-        return next(p for p in reversed(_SPAWNED_COORDINATORS) if p.pid == pid)
+    return _own_child(proc)
 
 
 def spawn_coordinator(
@@ -321,16 +306,21 @@ def spawn_coordinator(
     the per-recording processing coordinator (default) or the stage-sequencing distill
     coordinator (``detail.executor.distill_coordinator``); both take the run dir as argv
     and carry it in their command line so the liveness helpers below can PID-reuse-guard.
-    Its experiment is the run's (``<experiment>/<runs|distill>/<run_id>``)."""
+    Its experiment is the run's (``<experiment>/<runs|distill>/<run_id>``).
+    Fire-and-forget by design — the handle is retained module-side only so a still
+    running coordinator isn't GC-warned; exited ones are reaped/dropped."""
     run_dir = Path(run_dir)
-    return start_detached(
+    proc = start_detached(
         entrypoint,
         [str(run_dir)],
         experiment_dir=run_dir.parents[1],
         runner_modules=runner_modules,
         log_path=rundir.log_path(run_dir, rundir.COORDINATOR_LOG_FILENAME),
-        kind="coordinator",
     )
+    with _SPAWNED_LOCK:
+        _drop_exited_coordinators()
+        _SPAWNED_COORDINATORS.append(proc)
+    return proc.pid
 
 
 def reap_coordinator(pid: int | None) -> None:
@@ -508,15 +498,13 @@ class LocalExecutor(Executor):
         run_dir = Path(spec.run_dir_for(self._experiment_root, job))
         run_dir.mkdir(parents=True, exist_ok=True)
         rundir.init_run_dir(run_dir, job)
-        pid = start_detached(
+        proc = start_detached(
             "detail.executor.worker",
             [str(run_dir)],
             experiment_dir=self._experiment_root,
             runner_modules=self._runner_modules,
             log_path=rundir.log_path(run_dir),
-            kind="worker",
         )
-        proc = _detached(pid)
         rundir.set_pid(run_dir, proc.pid)  # so a later/restarted cancel can find it
         self._runs[job.job_id] = run_dir
         self._procs[job.job_id] = proc
@@ -562,12 +550,7 @@ class LocalExecutor(Executor):
                 return
             if proc is not None and proc.poll() is not None:
                 # the worker exited without ever writing a terminal status
-                if rundir.read_status(run_dir) not in _TERMINAL:
-                    rundir.set_status(
-                        run_dir,
-                        JobStatus.FAILED,
-                        error="worker exited without completing",
-                    )
+                self._settle_exited_worker(run_dir)
                 return
             # A run this executor did not spawn — a reattach (§15), or any handle built in
             # a process that is not the launcher — has no Popen to poll, so the branch above
@@ -583,14 +566,23 @@ class LocalExecutor(Executor):
             pid = rundir.read_pid(run_dir)
             if proc is None and pid is not None and not pid_alive(pid):
                 if not worker_alive(run_dir):
-                    if rundir.read_status(run_dir) not in _TERMINAL:
-                        rundir.set_status(
-                            run_dir,
-                            JobStatus.FAILED,
-                            error="worker exited without completing",
-                        )
+                    self._settle_exited_worker(run_dir)
                     return
             time.sleep(self._poll_interval)
+
+    def _settle_exited_worker(self, run_dir: Path) -> None:
+        """Fail a run whose worker exited without writing a terminal status, only where this
+        process holds the experiment (§6, *Reconcile writes only where the experiment is
+        held*). Elsewhere the record is the holding computer's to settle: a worker refused at
+        start, or one that gave up after its hold was lost, exits without writing, and this
+        process lost the experiment with it."""
+        if rundir.read_status(run_dir) in _TERMINAL:
+            return
+        if not experiment_lock.held_here(self._experiment_root):
+            return
+        rundir.set_status(
+            run_dir, JobStatus.FAILED, error="worker exited without completing"
+        )
 
     def _reap(self, job_id: str) -> None:
         """Wait on the worker process so it is not left unreaped (avoids a
