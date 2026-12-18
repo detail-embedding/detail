@@ -12,7 +12,9 @@ the ``ultralytics_yolo`` trainer. A second registration under an id replaces the
 this module is imported last (it is named in ``DETAIL_EXTRA_RUNNER_MODULES``, which
 ``detail/api/_runner_modules.py`` appends to ``PIPELINE_RUNNERS``), so every process of a
 build uses the stand-ins. The distilled keypoint student is built by the resolver, not
-looked up in a registry, so its class is replaced on its module.
+looked up in a registry, so its class is replaced on its module. A stand-in reaches only a
+call that looks its model up that way; ``tests/models/test_models_reached_by_registry.py``
+keeps ``detail/`` from building a model by naming its class.
 
 Each stand-in subclasses the real class and overrides only what touches a backend or a
 weights file. What a model declares (its id, variants, output sizes, what it records in a
@@ -252,13 +254,15 @@ class StandInDINOv3Match(DINOv3Match):
 # Stand-in checkpoints, their trainer and their loaders
 # --------------------------------------------------------------------------- #
 def write_checkpoint(path: Path | str, spec: dict) -> None:
-    """Write a stand-in checkpoint: one JSON object after the mark line."""
+    """Write a stand-in checkpoint: one JSON object after the mark line.
+
+    Written as bytes: :func:`read_checkpoint` splits the bytes on ``\\n``, and a text-mode
+    write ends each line with ``\\r\\n`` on Windows.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        CHECKPOINT_MARK + "\n" + json.dumps(spec, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    text = CHECKPOINT_MARK + "\n" + json.dumps(spec, sort_keys=True) + "\n"
+    path.write_bytes(text.encode("utf-8"))
 
 
 def read_checkpoint(path: Path | str) -> dict:

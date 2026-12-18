@@ -146,6 +146,77 @@ def test_the_scan_passes_a_clean_folder_and_skips_binary_files(tmp_path):
     assert build.scan_set(tmp_path, {"/home/someone": "the user's home folder"}) == []
 
 
+def _tar(members: list[tuple[str, bytes]], gz: bool) -> bytes:
+    import io
+    import tarfile
+
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz" if gz else "w") as archive:
+        for name, data in members:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mtime = 1_700_000_000
+            archive.addfile(info, io.BytesIO(data))
+    return packed.getvalue()
+
+
+def _members(data: bytes) -> list[tuple[str, bytes]]:
+    import io
+    import tarfile
+
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
+        return [
+            (member.name, archive.extractfile(member).read())
+            for member in archive.getmembers()
+        ]
+
+
+@pytest.mark.parametrize("suffix", place.ARCHIVE_SUFFIXES)
+def test_the_build_folder_in_an_archive_is_found_replaced_and_placed(tmp_path, suffix):
+    """An exported archive's manifest records the exporting machine's video roots, and an
+    archive is binary: the build folder in one escaped the placeholder and the scan."""
+    out = tmp_path / "out"
+    name = f"exports/archives/samples{suffix}"
+    chunk = b"\x00" + out.as_posix().encode("utf-8")
+    archive = out / name
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(
+        _tar(
+            [
+                (
+                    "export.yaml",
+                    f"video_roots:\n  v: {out.as_posix()}/videos\n".encode(),
+                ),
+                ("experiment/chunk.bin", chunk),
+            ],
+            gz=suffix.endswith(".gz"),
+        )
+    )
+
+    # Only the build folder: on Windows a temporary folder is under the home folder too.
+    assert build.scan_set(out, {out.as_posix(): "the build folder"}) == [
+        f"{name}!export.yaml:2: holds the build folder"
+    ]
+    assert build.replace_build_folder(out) == 1
+    assert build.scan_set(out, build.machine_text(out)) == []
+    assert _members(archive.read_bytes()) == [
+        ("export.yaml", b"video_roots:\n  v: <samples>/videos\n"),
+        ("experiment/chunk.bin", chunk),
+    ]
+
+    sets = tmp_path / "sets"
+    sets.mkdir()
+    build.write_zip(out, sets / "v9.9.8.zip")
+    root = place.place_set("v9.9.8", tmp_path / "placed", sets_dir=sets)
+    [(_, manifest), _] = _members((root / name).read_bytes())
+    assert yaml.safe_load(manifest)["video_roots"]["v"] == f"{root.as_posix()}/videos"
+
+
+def test_an_archive_with_nothing_to_replace_is_left_as_it_was():
+    data = _tar([("export.yaml", b"schema_version: 1\n")], gz=True)
+    assert place.rewrite_texts("a.tar.gz", data, lambda text: text) is data
+
+
 def test_a_set_over_either_size_limit_is_refused():
     build.check_size(build.MAX_FILES, build.MAX_ZIP_BYTES)
     with pytest.raises(ValueError, match=f"at most {build.MAX_FILES}"):

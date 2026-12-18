@@ -373,7 +373,7 @@ never `slow`. If a run ends in a stack dump from the per-test hang watchdog
   confounds, validate through the real run path against a measured baseline
   (`validate-a-perf-claim`).
 - **Mocking.** Scope a mock to the function or `with` block and patch at the point of use
-  (`detail.pipeline.training.TrainedYOLO`, not `detail.models.trained_yolo.TrainedYOLO`). Never
+  (`detail.api.experiment.spawn_coordinator`, not `detail.executor.local.spawn_coordinator`). Never
   `sys.modules["x"] = MagicMock()` at module level.
 - **Errors and warnings.** Raise a specific exception that says what is wrong and what to fix,
   never `warnings.warn` or a broad `try/except`. `pytest` runs with `filterwarnings = error`: a

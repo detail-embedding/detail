@@ -138,6 +138,12 @@ class Model(VariantedModel, ABC):
     license: ModelLicense | None = None
     # Another model_id whose download this one reuses (§26: dinov3_match on dinov3_vit).
     shares_weights_with: str | None = None
+    # The machine check (a CHECKS id) that imports this model's backend for real.
+    # ``readiness()`` only asks whether the backend is installed (``find_spec``, Tenet 13);
+    # ``api.models.model_check`` (``detail model check``, the Model manager's Check access)
+    # also runs this check in a fresh interpreter, because a package can be installed and
+    # still fail to import (#211). None = readiness is the whole answer.
+    backend_check: str | None = None
 
     def check_backend(self, backend: str) -> None:
         """Raise when this *install* cannot run on a backend the class supports (a

@@ -39,6 +39,7 @@ def test_using_the_app_rewrites_no_result(set_name, tmp_path):
     with reading.machine_at(root):
         done = reading.use_without_editing(root, tmp_path / "exports")
 
+    assert done["exports"]["refused"] == {}, "an export refused a stored sample"
     assert len(done["exports"]["exported"]) > 20, done["exports"]
     found = may_write.rewrites(before, may_write.snapshot(root), root)
     assert found == [], "using the app changed result files:\n" + "\n".join(found)

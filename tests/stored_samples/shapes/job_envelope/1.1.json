@@ -766,7 +766,8 @@
       "optional": [
         "export_status",
         "mask_resolution",
-        "parts"
+        "parts",
+        "pid"
       ]
     }
   }
