@@ -5508,16 +5508,17 @@ def analysis_run(
 @_EXPERIMENT_OPT
 def analysis_list(experiment_dir: Path) -> None:
     """List the experiment's analysis runs (an_NN)."""
-    # Reads only, so it settles nothing (§15): a run is shown as the computer that holds the
-    # experiment last settled it.
     proj = _read_experiment(experiment_dir)
     runs = proj.analysis_runs
     if not runs:
         click.echo("(no analysis runs)")
         return
     for r in runs:
+        # One job.json read per run, so a listing never shows a status the job disagrees
+        # with; it reads only, so it shows the settled status and writes nothing (§15).
+        status = proj.analysis_record_as_settled(r.id, {"status": r.status})["status"]
         click.echo(
-            f"  {r.id:8s} module={r.module_id:16s} status={r.status:10s} "
+            f"  {r.id:8s} module={r.module_id:16s} status={status:10s} "
             f"recordings={len(r.recording_ids)}"
         )
 
@@ -5566,13 +5567,15 @@ def analysis_status(run_id: str, experiment_dir: Path) -> None:
     from detail.configs.describe import describe_config, iter_config_models
     from detail.storage import analysis_runs as analysis_store
 
-    # Reads only, so it settles nothing (§15): the record is as the computer that holds the
-    # experiment last settled it.
     proj = _read_experiment(experiment_dir)
     try:
         record = proj.analysis_record(run_id)
     except FileNotFoundError:
         raise click.ClickException(f"no analysis run {run_id!r} in {experiment_dir}")
+    # Against the job envelope: a runner that wrote an optimistic status and then died leaves
+    # a record that reads healthy (`core/dataclasses.py::reconciled_status`). It reads only,
+    # so it shows the settled record and writes nothing (§15).
+    record = proj.analysis_record_as_settled(run_id, record)
     click.echo(f"analysis: {record.get('id')}")
     click.echo(f"  module: {record.get('module_id')}")
     click.echo(f"  status: {record.get('status')}")

@@ -4779,6 +4779,30 @@ class Experiment:
         import_runner_modules(_PIPELINE_RUNNERS)
         return self._reconcile_job_run("analysis", run_id)
 
+    def analysis_record_as_settled(self, run_id: str, record: dict) -> dict:
+        """``record`` as settling it against its job envelope would leave it; writes nothing.
+
+        For a reader that holds nothing (§15's read-only commands), which must still not
+        report a run whose job failed as one somebody is working on: where
+        ``reconciled_status`` says the envelope wins, the copy takes the envelope's status,
+        and its error when it has one, as ``set_analysis_status`` would write them. Only that
+        rule of :meth:`_reconcile_job_run`: whether a worker still marked running is alive is
+        judged from its pid, by the computer that holds the experiment (§6).
+        """
+        run_dir = analysis_store.analysis_dir(self._dir, run_id)
+        try:
+            envelope = rundir.read_envelope(run_dir)
+            job_status = JobStatus(envelope["status"]).value
+        except (FileNotFoundError, KeyError, ValueError):
+            return record
+        adopted = reconciled_status(record.get("status"), job_status)
+        if adopted is None:
+            return record
+        settled = {**record, "status": adopted}
+        if envelope.get("error") is not None:
+            settled["error"] = envelope["error"]
+        return settled
+
     @property
     def analysis_runs(self) -> list[AnalysisRunRef]:
         """Analysis runs in the experiment (scans ``analysis/``)."""

@@ -5557,6 +5557,8 @@ except ExperimentLeftOpenError as exc:       # the other computer stopped withou
 
   `experiment status`, `experiment list-stream-presets`, `experiment list-headings`, `recording status`, `recording verify`, `process list`, `process status`, `dataset list`, `dataset status`, `train list`, `train status`, `distill list`, `distill status`, `analysis list`, `analysis status`, `analysis audit`, `analysis snapshots`, `comparison list`, `export list`, `notes show`, `keypoints examples list`, `keypoints examples show`.
 
+  A read-only command settles nothing, so it shows each record as it was last settled, with one exception that writes nothing either: `analysis status` and `analysis list` show an analysis run as settling it against its job envelope would leave it (`Experiment.analysis_record_as_settled`, the rule of `reconciled_status`), so a run whose job failed is never shown as open or running. Whether a worker still marked running is alive is judged from its pid, by the computer that holds the experiment (§6).
+
   Every other command that opens an experiment holds it, the `attach` commands included (their backstops write). `model check` and `model install` take `--experiment`, ignore it and open nothing. `detail experiment check` joins the list when the Doorway feature brings it.
 - A guard sweeps the click tree: every command that takes `--experiment` opens through one of the two, and `_read_experiment` is used by exactly the commands of `READ_ONLY_COMMANDS`.
 - `USER_ERRORS` gains `ExperimentInUseError` and `ComputerIdError` by name, so a refusal raised anywhere in a command prints one `Error:` line and no traceback.
