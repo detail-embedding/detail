@@ -1,0 +1,22 @@
+{
+  "format": "stream_canonical",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{part}.csv": {
+      "columns": {
+        "members": {},
+        "optional": []
+      },
+      "open_columns": {
+        "any_of": [
+          "empty",
+          "float",
+          "int",
+          "str"
+        ]
+      },
+      "order": []
+    }
+  }
+}

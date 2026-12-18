@@ -1,0 +1,234 @@
+{
+  "format": "model_record",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "model.yaml": {
+      "members": {
+        "base_model": "str",
+        "classes": {
+          "list": {
+            "members": {
+              "id": "int",
+              "name": "str"
+            },
+            "optional": []
+          }
+        },
+        "created_at": "str",
+        "dataset_id": "str",
+        "description": "str",
+        "hyperparams": {
+          "members": {
+            "batch_size": "int",
+            "epochs": "int",
+            "imgsz": "int",
+            "patience": "int"
+          },
+          "optional": []
+        },
+        "id": "str",
+        "made_by": "str",
+        "metrics": {
+          "members": {
+            "best_box_map50": "float",
+            "best_epoch": "int",
+            "best_mask_map50": "float",
+            "best_pose_map50": "float",
+            "box_map50": "float",
+            "final_epoch": "int",
+            "mask_map50": "float",
+            "pose_map50": "float"
+          },
+          "optional": [
+            "best_mask_map50",
+            "best_pose_map50",
+            "mask_map50",
+            "pose_map50"
+          ]
+        },
+        "model_family": "str",
+        "name": "str",
+        "negative_classes": {
+          "list": {
+            "members": {
+              "id": "int",
+              "name": "str"
+            },
+            "optional": []
+          }
+        },
+        "notes": "str",
+        "preview": "null",
+        "provenance": {
+          "members": {
+            "base_model": "str",
+            "distilled_at": "str",
+            "hyperparams": {
+              "members": {
+                "batch_size": "int",
+                "epochs": "int",
+                "imgsz": "int",
+                "patience": "int"
+              },
+              "optional": []
+            },
+            "metrics": {
+              "members": {
+                "best_box_map50": "float",
+                "best_epoch": "int",
+                "best_mask_map50": "float",
+                "box_map50": "float",
+                "final_epoch": "int",
+                "mask_map50": "float"
+              },
+              "optional": []
+            },
+            "source_dataset_id": "str",
+            "source_experiments": {
+              "list": {
+                "members": {
+                  "id": "str",
+                  "name": "str"
+                },
+                "optional": []
+              }
+            },
+            "trained_with": {
+              "members": {
+                "args": {
+                  "members": {
+                    "batch": "int",
+                    "epochs": "int",
+                    "exist_ok": "bool",
+                    "imgsz": "int",
+                    "mode": "str",
+                    "model": "str",
+                    "name": "str",
+                    "patience": "int",
+                    "task": "str",
+                    "verbose": "bool"
+                  },
+                  "optional": []
+                },
+                "backend": "str",
+                "version": "str"
+              },
+              "optional": []
+            },
+            "trainer_id": "str"
+          },
+          "optional": []
+        },
+        "role": "str",
+        "schema_version": "int",
+        "skeleton": {
+          "members": {
+            "edges": {
+              "list": {
+                "list": "str"
+              }
+            },
+            "layout": {
+              "list": {
+                "list": "float"
+              }
+            },
+            "names": {
+              "list": "str"
+            },
+            "pairs": {
+              "list": "empty"
+            }
+          },
+          "optional": []
+        },
+        "skeleton_ref": {
+          "members": {
+            "digest": "str",
+            "id": "str",
+            "name": "str"
+          },
+          "optional": []
+        },
+        "source": "str",
+        "status": "str",
+        "task": "str",
+        "teacher": {
+          "members": {
+            "dataset_id": "str",
+            "detect_runs": {
+              "members": {
+                "recording_000": "str"
+              },
+              "optional": []
+            },
+            "distill_run_id": "str",
+            "kind": "str",
+            "tracking_runs": {
+              "members": {
+                "recording_000": "str"
+              },
+              "optional": []
+            }
+          },
+          "optional": []
+        },
+        "trained_with": {
+          "members": {
+            "args": {
+              "members": {
+                "batch": "int",
+                "epochs": "int",
+                "exist_ok": "bool",
+                "imgsz": "int",
+                "mode": "str",
+                "model": "str",
+                "name": "str",
+                "patience": "int",
+                "task": "str",
+                "verbose": "bool"
+              },
+              "optional": []
+            },
+            "backend": "str",
+            "version": "str"
+          },
+          "optional": []
+        },
+        "trainer_id": "str",
+        "weights": {
+          "members": {
+            "best": "str",
+            "last": "str"
+          },
+          "optional": [
+            "last"
+          ]
+        },
+        "weights_sha256": "str"
+      },
+      "optional": [
+        "base_model",
+        "created_at",
+        "dataset_id",
+        "description",
+        "hyperparams",
+        "made_by",
+        "metrics",
+        "negative_classes",
+        "notes",
+        "provenance",
+        "role",
+        "skeleton",
+        "skeleton_ref",
+        "source",
+        "task",
+        "teacher",
+        "trained_with",
+        "trainer_id",
+        "weights_sha256"
+      ]
+    }
+  }
+}

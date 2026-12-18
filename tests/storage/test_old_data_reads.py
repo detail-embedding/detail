@@ -25,6 +25,7 @@ import pytest
 from tests.stored_samples import place
 from tests.stored_samples import probes
 from tests.stored_samples import reading
+from tests.stored_samples import shapes
 
 SETS = place.set_names()
 
@@ -47,6 +48,15 @@ def test_every_file_has_exactly_one_probe(placed):
     }
     assert unclaimed == [], "files no probe reads; add a probe for each new kind"
     assert twice == {}, "files two probes claim"
+
+
+def test_every_format_in_a_set_has_a_probe(placed):
+    """The table of formats names each file's format, and a probe reads each format."""
+    found, unplaced = shapes.units(placed)
+    assert unplaced == []
+    kinds = {probe.kind for probe in (*probes.PROBES, probes.EXPORT_FILES)}
+    stored = {match.format.name for match in found.values()}
+    assert stored - kinds == set(), "formats with a file in this set and no probe"
 
 
 def test_every_kind_of_file_has_a_sample(placed):

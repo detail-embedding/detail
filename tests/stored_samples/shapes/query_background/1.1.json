@@ -1,0 +1,52 @@
+{
+  "format": "query_background",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "background.npz": {
+      "arrays": {
+        "recording_ids": {
+          "dtype": "<U13",
+          "shape": [
+            "N"
+          ]
+        },
+        "rows": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "scope": {
+          "dtype": "<U6",
+          "shape": []
+        },
+        "seed": {
+          "dtype": "int64",
+          "shape": []
+        },
+        "size": {
+          "dtype": "int64",
+          "shape": []
+        },
+        "strategy": {
+          "dtype": "<U7",
+          "shape": []
+        },
+        "subjects": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "vectors": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            384
+          ]
+        }
+      }
+    }
+  }
+}

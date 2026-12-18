@@ -1,0 +1,27 @@
+{
+  "format": "stream_presets",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "stream_presets.yaml": {
+      "members": {
+        "presets": {
+          "list": {
+            "members": {
+              "config": {
+                "members": {},
+                "optional": []
+              },
+              "importer": "str",
+              "name": "str",
+              "offset_ns": "int"
+            },
+            "optional": []
+          }
+        },
+        "schema_version": "int"
+      },
+      "optional": []
+    }
+  }
+}

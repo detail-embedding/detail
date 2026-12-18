@@ -1,0 +1,773 @@
+{
+  "format": "job_envelope",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "job.json": {
+      "members": {
+        "error": "null",
+        "export_status": "str",
+        "job": {
+          "members": {
+            "align": "str",
+            "arena_ids": {
+              "list": "str"
+            },
+            "backbone": {
+              "any_of": [
+                {
+                  "members": {
+                    "id": "str",
+                    "variant": "str"
+                  },
+                  "optional": []
+                },
+                "null"
+              ]
+            },
+            "background_seed": "int",
+            "background_share": "float",
+            "base_model": "str",
+            "batch_size": "int",
+            "behavior_stream": "str",
+            "behaviors": {
+              "list": {
+                "members": {
+                  "examples": {
+                    "list": {
+                      "members": {
+                        "end_t_ns": "int",
+                        "n_rows": "int",
+                        "recording_id": "str",
+                        "start_t_ns": "int",
+                        "track_id": "int"
+                      },
+                      "optional": []
+                    }
+                  },
+                  "id": "str",
+                  "name": "str",
+                  "negatives": {
+                    "list": {
+                      "members": {
+                        "end_t_ns": "int",
+                        "n_rows": "int",
+                        "recording_id": "str",
+                        "start_t_ns": "int",
+                        "track_id": "int"
+                      },
+                      "optional": []
+                    }
+                  }
+                },
+                "optional": []
+              }
+            },
+            "bg_color_scope": "str",
+            "canvas_scope": "str",
+            "classes": {
+              "list": {
+                "members": {
+                  "class_id": "int",
+                  "name": "str",
+                  "prompt": "str"
+                },
+                "optional": []
+              }
+            },
+            "compute": {
+              "any_of": [
+                {
+                  "members": {
+                    "backend": "str",
+                    "cloud_instance": "null",
+                    "cloud_provider": "null",
+                    "device_indices": "null"
+                  },
+                  "optional": []
+                },
+                "null"
+              ]
+            },
+            "conf_threshold": "float",
+            "config": {
+              "members": {
+                "decode_cutoff": "null",
+                "despike": "bool",
+                "despike_floor": "float",
+                "despike_k": "float",
+                "despike_window_s": "float",
+                "mirror_weight": "float",
+                "missing_penalty": "float",
+                "smooth": "bool",
+                "smooth_kernel": "str",
+                "smooth_min_points": "int",
+                "smooth_truncate": "float",
+                "smooth_window_s": "float",
+                "transition_sigma_body": "float"
+              },
+              "optional": [
+                "decode_cutoff",
+                "mirror_weight",
+                "missing_penalty",
+                "transition_sigma_body"
+              ]
+            },
+            "constructor": "str",
+            "created_at": "str",
+            "crop_px": {
+              "any_of": [
+                "int",
+                "null"
+              ]
+            },
+            "dataset_id": "str",
+            "decode": {
+              "any_of": [
+                "null",
+                "str"
+              ]
+            },
+            "destination": {
+              "members": {
+                "rel": "str",
+                "root": "str"
+              },
+              "optional": []
+            },
+            "detect_run_id": "str",
+            "detection_run_id": "str",
+            "embed_run_id": "str",
+            "embed_run_ids": {
+              "members": {
+                "recording_000": "str",
+                "recording_001": "str",
+                "recording_002": "str",
+                "recording_003": "str"
+              },
+              "optional": []
+            },
+            "embedding_run_id": "str",
+            "every_n_frames": "int",
+            "example_set": {
+              "any_of": [
+                {
+                  "members": {
+                    "digest": "str",
+                    "frames": {
+                      "list": "str"
+                    },
+                    "id": "str",
+                    "marks": {
+                      "list": {
+                        "members": {
+                          "bbox": {
+                            "list": "float"
+                          },
+                          "frame_idx": "int",
+                          "image": "str",
+                          "marks": {
+                            "list": {
+                              "members": {
+                                "kind": "str",
+                                "target": "str",
+                                "visible": "bool",
+                                "x": "float",
+                                "y": "float"
+                              },
+                              "optional": []
+                            }
+                          },
+                          "part_id": "str",
+                          "recording_id": "str",
+                          "sampled_by": "str",
+                          "t_ns": "int",
+                          "track_id": "int",
+                          "tracking_run_id": "str"
+                        },
+                        "optional": [
+                          "sampled_by"
+                        ]
+                      }
+                    },
+                    "name": "str"
+                  },
+                  "optional": []
+                },
+                "null"
+              ]
+            },
+            "exclude_audit_s": "float",
+            "facing_camera_ratio": "float",
+            "folder": "str",
+            "frame_selection": {
+              "members": {
+                "mode": "str",
+                "n": "int"
+              },
+              "optional": []
+            },
+            "heading_cutoff": "null",
+            "heading_definition": {
+              "any_of": [
+                {
+                  "members": {
+                    "back": {
+                      "list": "str"
+                    },
+                    "front": {
+                      "list": "str"
+                    }
+                  },
+                  "optional": []
+                },
+                "null"
+              ]
+            },
+            "hyperparams": {
+              "members": {
+                "batch_size": "int",
+                "conf_threshold": "float",
+                "epochs": "int",
+                "imgsz": "int",
+                "iou_threshold": "float",
+                "iou_weight": "float",
+                "max_merge": "int",
+                "max_missed": "int",
+                "max_secondary": "int",
+                "merge_iou": "float",
+                "merge_mask_iou": "float",
+                "num_subjects": "int",
+                "patience": "int",
+                "require_contiguous": "bool",
+                "secondary_conf": "float"
+              },
+              "optional": [
+                "batch_size",
+                "conf_threshold",
+                "epochs",
+                "imgsz",
+                "iou_threshold",
+                "iou_weight",
+                "max_merge",
+                "max_missed",
+                "max_secondary",
+                "merge_iou",
+                "merge_mask_iou",
+                "num_subjects",
+                "patience",
+                "require_contiguous",
+                "secondary_conf"
+              ]
+            },
+            "input_size": "null",
+            "job_id": "str",
+            "keypoint_run_id": {
+              "any_of": [
+                "null",
+                "str"
+              ]
+            },
+            "keypoint_run_ids": {
+              "members": {
+                "recording_000": "str",
+                "recording_001": "str",
+                "recording_002": "str",
+                "recording_003": "str"
+              },
+              "optional": [
+                "recording_000",
+                "recording_001",
+                "recording_002",
+                "recording_003"
+              ]
+            },
+            "logit_threshold": "float",
+            "match": {
+              "members": {
+                "mask_grow": "float",
+                "min_inside": "float"
+              },
+              "optional": []
+            },
+            "matcher": "str",
+            "matching": {
+              "any_of": [
+                {
+                  "members": {
+                    "len_floor": "float",
+                    "len_tol": "float",
+                    "refine_tau": "float",
+                    "side_penalty": "float",
+                    "skel_tau": "float",
+                    "topk": "int",
+                    "topk_wide": "int"
+                  },
+                  "optional": []
+                },
+                "null"
+              ]
+            },
+            "max_gap_s": "float",
+            "method": "str",
+            "method_params": {
+              "members": {
+                "abd_nms_window_s": "float",
+                "abd_smooth_half_s": "float",
+                "band_s": "float",
+                "codewords": "int",
+                "detector": "str",
+                "duration_max_mult": "float",
+                "extent_fraction": "float",
+                "feat_stride": "int",
+                "fit_share": "float",
+                "k": "int",
+                "max_gap_s": "null",
+                "max_segments": "null",
+                "min_len_s": "float",
+                "min_run_s": "float",
+                "min_size_s": "float",
+                "novelty_half_s": "float",
+                "penalty": "float",
+                "percentile": "float",
+                "pool": "str",
+                "seed": "int",
+                "smoothing_mult": "float",
+                "tau": "float",
+                "window_s": "float"
+              },
+              "optional": [
+                "abd_nms_window_s",
+                "abd_smooth_half_s",
+                "band_s",
+                "codewords",
+                "detector",
+                "duration_max_mult",
+                "extent_fraction",
+                "feat_stride",
+                "fit_share",
+                "k",
+                "max_gap_s",
+                "max_segments",
+                "min_len_s",
+                "min_run_s",
+                "min_size_s",
+                "novelty_half_s",
+                "penalty",
+                "percentile",
+                "pool",
+                "seed",
+                "smoothing_mult",
+                "tau",
+                "window_s"
+              ]
+            },
+            "min_contour_area": "int",
+            "min_match_ns": "int",
+            "min_pose_confidence": {
+              "any_of": [
+                "float",
+                "null"
+              ]
+            },
+            "mirror_hold_s": "float",
+            "model_id": "str",
+            "model_variant": {
+              "any_of": [
+                "null",
+                "str"
+              ]
+            },
+            "n_candidates": "int",
+            "n_examples": "int",
+            "n_frames": "int",
+            "name": "str",
+            "negative_classes": {
+              "list": "str"
+            },
+            "num_workers": "int",
+            "options": {
+              "members": {
+                "embed_run": "str"
+              },
+              "optional": [
+                "embed_run"
+              ]
+            },
+            "prompt": {
+              "members": {
+                "targets": {
+                  "list": {
+                    "members": {
+                      "class_name": "str",
+                      "cue": "str",
+                      "cue_type": "str"
+                    },
+                    "optional": []
+                  }
+                }
+              },
+              "optional": []
+            },
+            "readout": "null",
+            "recording_id": "str",
+            "renderer_spec": {
+              "list": {
+                "members": {
+                  "background": {
+                    "any_of": [
+                      "int",
+                      {
+                        "list": "int"
+                      }
+                    ]
+                  },
+                  "fill": {
+                    "list": "int"
+                  },
+                  "size": "int",
+                  "type": "str"
+                },
+                "optional": [
+                  "background",
+                  "fill",
+                  "size"
+                ]
+              }
+            },
+            "sample_fps": "null",
+            "sampling": "str",
+            "scope": {
+              "members": {
+                "frames": {
+                  "list": "int"
+                }
+              },
+              "optional": [
+                "frames"
+              ]
+            },
+            "score_cutoff": "float",
+            "search_recording_ids": {
+              "list": "str"
+            },
+            "seed": "int",
+            "side_rule": {
+              "any_of": [
+                "null",
+                "str"
+              ]
+            },
+            "skeleton": {
+              "members": {
+                "edges": {
+                  "list": {
+                    "list": "str"
+                  }
+                },
+                "layout": {
+                  "list": {
+                    "list": "float"
+                  }
+                },
+                "names": {
+                  "list": "str"
+                },
+                "pairs": {
+                  "list": "empty"
+                }
+              },
+              "optional": []
+            },
+            "skeleton_ref": {
+              "any_of": [
+                {
+                  "members": {
+                    "digest": "str",
+                    "id": "str",
+                    "name": "str"
+                  },
+                  "optional": []
+                },
+                "null"
+              ]
+            },
+            "source_recording_ids": {
+              "list": "str"
+            },
+            "source_run_id": "str",
+            "subject_id": "str",
+            "subject_kind": "str",
+            "target_ids": {
+              "list": "str"
+            },
+            "teacher": {
+              "members": {
+                "detect_runs": {
+                  "members": {
+                    "recording_000": "str"
+                  },
+                  "optional": []
+                },
+                "kind": "str",
+                "match": {
+                  "members": {
+                    "mask_grow": "float",
+                    "min_inside": "float"
+                  },
+                  "optional": []
+                },
+                "skeleton_ref": {
+                  "members": {
+                    "digest": "str",
+                    "id": "str",
+                    "name": "str"
+                  },
+                  "optional": []
+                },
+                "tracking_runs": {
+                  "members": {
+                    "recording_000": "str"
+                  },
+                  "optional": []
+                }
+              },
+              "optional": []
+            },
+            "track_id": {
+              "any_of": [
+                "int",
+                "str"
+              ]
+            },
+            "track_ids": {
+              "list": "int"
+            },
+            "track_run_id": "str",
+            "tracker_id": "str",
+            "tracking_run_id": "str",
+            "tracking_run_ids": {
+              "members": {
+                "recording_000": "str",
+                "recording_001": "str",
+                "recording_002": "str",
+                "recording_003": "str"
+              },
+              "optional": []
+            },
+            "trainer_id": "str",
+            "trajectory_split_gap_ns": "null",
+            "type": "str",
+            "units": {
+              "list": {
+                "members": {
+                  "behavior_id": "str",
+                  "recording_id": "str",
+                  "subject": "int"
+                },
+                "optional": []
+              }
+            },
+            "val_split": "float",
+            "weights_source": {
+              "any_of": [
+                "null",
+                "str"
+              ]
+            }
+          },
+          "optional": [
+            "align",
+            "arena_ids",
+            "backbone",
+            "background_seed",
+            "background_share",
+            "base_model",
+            "batch_size",
+            "behavior_stream",
+            "behaviors",
+            "bg_color_scope",
+            "canvas_scope",
+            "classes",
+            "compute",
+            "conf_threshold",
+            "config",
+            "constructor",
+            "crop_px",
+            "dataset_id",
+            "decode",
+            "destination",
+            "detect_run_id",
+            "detection_run_id",
+            "embed_run_id",
+            "embed_run_ids",
+            "embedding_run_id",
+            "every_n_frames",
+            "example_set",
+            "exclude_audit_s",
+            "facing_camera_ratio",
+            "folder",
+            "frame_selection",
+            "heading_cutoff",
+            "heading_definition",
+            "hyperparams",
+            "input_size",
+            "keypoint_run_id",
+            "keypoint_run_ids",
+            "logit_threshold",
+            "match",
+            "matcher",
+            "matching",
+            "max_gap_s",
+            "method",
+            "method_params",
+            "min_contour_area",
+            "min_match_ns",
+            "min_pose_confidence",
+            "mirror_hold_s",
+            "model_id",
+            "model_variant",
+            "n_candidates",
+            "n_examples",
+            "n_frames",
+            "name",
+            "negative_classes",
+            "num_workers",
+            "options",
+            "prompt",
+            "readout",
+            "recording_id",
+            "renderer_spec",
+            "sample_fps",
+            "sampling",
+            "scope",
+            "score_cutoff",
+            "search_recording_ids",
+            "seed",
+            "side_rule",
+            "skeleton",
+            "skeleton_ref",
+            "source_recording_ids",
+            "source_run_id",
+            "subject_id",
+            "subject_kind",
+            "target_ids",
+            "teacher",
+            "track_id",
+            "track_ids",
+            "track_run_id",
+            "tracker_id",
+            "tracking_run_id",
+            "tracking_run_ids",
+            "trainer_id",
+            "trajectory_split_gap_ns",
+            "units",
+            "val_split",
+            "weights_source"
+          ]
+        },
+        "mask_resolution": {
+          "list": "int"
+        },
+        "parts": {
+          "list": {
+            "members": {
+              "dropped_frames": {
+                "list": "empty"
+              },
+              "error": "null",
+              "file": "str",
+              "frames_done": "int",
+              "frames_total": "int",
+              "gpu": "null",
+              "id": "str",
+              "mask_resolution": {
+                "list": "int"
+              },
+              "status": "str"
+            },
+            "optional": []
+          }
+        },
+        "pid": {
+          "any_of": [
+            "int",
+            "null"
+          ]
+        },
+        "progress": {
+          "any_of": [
+            {
+              "members": {
+                "classes_done": "int",
+                "classes_total": "int",
+                "elapsed_s": "float",
+                "epoch": "int",
+                "eta_s": {
+                  "any_of": [
+                    "float",
+                    "null"
+                  ]
+                },
+                "frames_done": "int",
+                "frames_total": "int",
+                "message": {
+                  "any_of": [
+                    "null",
+                    "str"
+                  ]
+                },
+                "metrics": {
+                  "members": {},
+                  "optional": []
+                },
+                "n_active_tracks": "int",
+                "parts_done": "int",
+                "parts_total": "int",
+                "recordings_done": "int",
+                "recordings_total": "int",
+                "total_epochs": "int",
+                "track_id": {
+                  "any_of": [
+                    "int",
+                    "null"
+                  ]
+                },
+                "type": "str",
+                "unit_label": "str",
+                "units_done": "int",
+                "units_total": "int"
+              },
+              "optional": [
+                "classes_done",
+                "classes_total",
+                "epoch",
+                "frames_done",
+                "frames_total",
+                "metrics",
+                "n_active_tracks",
+                "parts_done",
+                "parts_total",
+                "recordings_done",
+                "recordings_total",
+                "total_epochs",
+                "track_id",
+                "unit_label",
+                "units_done",
+                "units_total"
+              ]
+            },
+            "null"
+          ]
+        },
+        "schema_version": "int",
+        "status": "str"
+      },
+      "optional": [
+        "export_status",
+        "mask_resolution",
+        "parts"
+      ]
+    }
+  }
+}

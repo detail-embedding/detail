@@ -1,0 +1,43 @@
+{
+  "format": "export_manifest",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "export.yaml": {
+      "members": {
+        "artifacts": {
+          "list": "str"
+        },
+        "files": {
+          "list": "str"
+        },
+        "outcomes": {
+          "list": {
+            "members": {
+              "error": "str",
+              "files": {
+                "list": "empty"
+              },
+              "status": "str",
+              "target": "str"
+            },
+            "optional": []
+          }
+        },
+        "schema_version": "int",
+        "scope": "str",
+        "status": "str",
+        "subject_id": "str",
+        "subject_kind": "str",
+        "targets": {
+          "list": "str"
+        },
+        "written_at": "str"
+      },
+      "optional": [
+        "outcomes",
+        "status"
+      ]
+    }
+  }
+}

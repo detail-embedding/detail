@@ -1,0 +1,84 @@
+{
+  "format": "detection_part",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{part}.zarr": {
+      "arrays": {
+        "bbox": {
+          "chunks": [
+            10000,
+            4
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N",
+            4
+          ]
+        },
+        "class_name": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "string",
+          "shape": [
+            "N"
+          ]
+        },
+        "confidence": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "detection_idx": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "frame_idx": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "mask_rle": {
+          "chunks": [
+            1000
+          ],
+          "dtype": "string",
+          "shape": [
+            "N"
+          ]
+        },
+        "t_ns": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        }
+      },
+      "attrs": {
+        "members": {
+          "schema_version": "int"
+        },
+        "optional": []
+      },
+      "groups": {},
+      "open_arrays": null
+    }
+  }
+}

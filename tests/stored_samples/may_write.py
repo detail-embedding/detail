@@ -21,10 +21,12 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
-from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+
+from detail.core.formats import MAY_WRITE_IN_RUN
+from detail.core.formats import MayWrite
 
 #: A folder holding one of these is a run folder.
 RUN_RECORDS = (
@@ -40,64 +42,10 @@ RUN_RECORDS = (
 )
 
 
-@dataclass(frozen=True)
-class MayWrite:
-    """One kind of file the app may write in a run folder.
-
-    ``pattern`` is matched against the file's path from the run folder (``*`` crosses
-    folders). ``keys`` lists what a ``keys`` entry may change, as dotted paths where ``*``
-    stands for any one key.
-    """
-
-    pattern: str
-    how: str
-    why: str
-    keys: tuple[str, ...] = ()
-
-
-_STATUS = "status adopted by a reconcile"
-
-MAY_WRITE: tuple[MayWrite, ...] = (
-    MayWrite("notes.md", "any", "the user's note"),
-    MayWrite(
-        "job.json",
-        "keys",
-        "status adopted by a reconcile, a stop or a cancel",
-        ("status", "error", "progress", "pid"),
-    ),
-    MayWrite(
-        "run.yaml",
-        "keys",
-        "status adopted by a reconcile or a cancel",
-        ("status", "per_recording.*.status", "per_recording.*.error"),
-    ),
-    MayWrite("analysis.yaml", "keys", _STATUS, ("status", "error")),
-    MayWrite("model.yaml", "keys", _STATUS, ("status", "error")),
-    MayWrite("dataset.yaml", "keys", _STATUS, ("status", "error")),
-    MayWrite("export_run.yaml", "keys", _STATUS, ("status", "error")),
-    MayWrite(
-        "distill.yaml",
-        "keys",
-        _STATUS,
-        ("status", "error", "stages.*.status", "stages.*.error"),
-    ),
-    MayWrite("node_cache.zarr/*", "replace", "a cache"),
-    MayWrite("frames/*", "replace", "a cache"),
-    MayWrite("snapshots/*", "add", "an export or a comparison pins a result"),
-    MayWrite("audit.csv", "append", "human decisions"),
-    MayWrite("clip_review.csv", "append", "human decisions"),
-    MayWrite("history.jsonl", "append", "the log of edits"),
-    MayWrite("activity.csv", "append", "the activity log"),
-    MayWrite("worker.log", "any", "a log"),
-    MayWrite("coordinator.log", "any", "a log"),
-    MayWrite("*.lock", "any", "a lock"),
-    MayWrite(".ids.yaml", "any", "the id mark"),
-    MayWrite(".ids.lock", "any", "a lock"),
-    MayWrite("cancel", "any", "a request to cancel"),
-    MayWrite("stop", "any", "a request to stop"),
-    MayWrite("coordinator.pid", "any", "live process state"),
-    MayWrite("progress.json", "any", "live progress"),
-    MayWrite("parts/*.json", "any", "live progress"),
+#: The list itself is the table of formats' (``DESIGN_PLAN.md`` section 2). An entry that
+#: describes what starting a run again changes permits nothing here: this test starts no run.
+MAY_WRITE: tuple[MayWrite, ...] = tuple(
+    entry for entry in MAY_WRITE_IN_RUN if not entry.how.startswith("at start")
 )
 
 

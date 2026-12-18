@@ -11,12 +11,18 @@ user's old experiment.
   here on the day it is added (the planted id below is the negative case).
 - A set is frozen: its zip matches the hash in its manifest, and is within the size limits.
 - No text file in a set holds a path on any computer, or a credential other than the fake.
+- **Samples coverage**: every file of every set matches exactly one line of the table of
+  formats (``core/formats.py``); every saved shape has its ``ShapeChange`` and every
+  ``ShapeChange`` its saved shape and a set holding a file of it; and every member a closed
+  part lists appears in a stored sample. So a line nobody can show a file for, and a file
+  no line describes, both fail here.
 
 No test here builds samples or starts an executor run.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 import zipfile
@@ -24,8 +30,11 @@ import zipfile
 import pytest
 import yaml
 
+from detail.core import formats
+from detail.storage import format_shapes
 from scripts import build_stored_samples as build
 from tests.stored_samples import place
+from tests.stored_samples import shapes
 
 #: A drive path or a home folder: what an absolute path on some computer looks like. The
 #: placeholder is the one root a set's paths may start from.
@@ -179,3 +188,134 @@ def test_no_text_file_holds_a_path_or_a_credential(set_name):
             if info.filename.endswith("credentials.yaml"):
                 assert build.FAKE_TOKEN in text, info.filename
     assert found == []
+
+
+# --------------------------------------------------------------------------- #
+# Samples coverage: the sets and the table of formats describe the same files.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(scope="module", params=SETS)
+def placed(request, tmp_path_factory):
+    """One set, placed once for this module's read-only tests."""
+    return place.place_set(
+        request.param, tmp_path_factory.mktemp("set") / request.param
+    )
+
+
+def test_every_file_matches_exactly_one_line(placed):
+    _, unplaced = shapes.units(placed)
+    assert unplaced == [], (
+        "files the table of formats does not place exactly once; every kind of file "
+        "Detail writes has one line in core/formats.py"
+    )
+
+
+def saved_shape_gaps(table: dict[str, formats.Format]) -> list[str]:
+    """Shape changes with no saved shape or no set, and saved shapes with no change."""
+    out = []
+    expected = set()
+    for name, row in table.items():
+        for change in row.shapes:
+            path = shapes.shape_path(name, change)
+            expected.add(path)
+            if not path.is_file():
+                out.append(f"{name} {change.number}.{change.revision}: no saved shape")
+            if change.sample_set not in SETS:
+                out.append(
+                    f"{name} {change.number}.{change.revision}: its sample set "
+                    f"{change.sample_set!r} is not a committed set"
+                )
+    for path in sorted(shapes.SHAPES_DIR.glob("*/*.json")):
+        if path not in expected:
+            out.append(f"{path.parent.name}/{path.name}: no ShapeChange has this shape")
+    return out
+
+
+def test_every_shape_change_has_its_saved_shape_and_its_set():
+    assert saved_shape_gaps(formats.FORMATS) == []
+
+
+def test_a_shape_change_with_no_saved_shape_is_reported():
+    row = formats.get("track_record")
+    added = formats.ShapeChange(1, 2, "a planted change", sample_set="v9.9.9")
+    planted = {
+        **formats.FORMATS,
+        row.name: dataclasses.replace(row, shapes=(*row.shapes, added)),
+    }
+    assert saved_shape_gaps(planted) == [
+        "track_record 1.2: no saved shape",
+        "track_record 1.2: its sample set 'v9.9.9' is not a committed set",
+    ]
+    without = {
+        name: row for name, row in formats.FORMATS.items() if name != "comparison"
+    }
+    assert saved_shape_gaps(without) == [
+        "comparison/1.1.json: no ShapeChange has this shape"
+    ]
+
+
+def test_every_shape_change_has_a_file_in_its_set(placed):
+    held = set(shapes.derive_set(placed))
+    wanted = {
+        name
+        for name, row in formats.FORMATS.items()
+        if any(change.sample_set == placed.name for change in row.shapes)
+    }
+    assert (
+        wanted - held == set()
+    ), "shape changes whose set holds no file of that format"
+
+
+def closed_members_never_stored(
+    table: dict[str, formats.Format], held: dict[str, dict[str, dict]]
+) -> list[str]:
+    """Members a closed part lists that no stored sample holds."""
+    out = []
+    for name, row in table.items():
+        for part, members in row.closed.items():
+            seen = stored_members(held.get(name, {}), part)
+            out += [
+                f"{name} {part or 'top level'}: {member}"
+                for member in sorted(members - seen)
+            ]
+    return out
+
+
+def stored_members(by_key: dict[str, dict], part: str) -> set[str]:
+    """The names a format's stored shapes hold in ``part``."""
+    seen: set[str] = set()
+    for shape in by_key.values():
+        if part == "columns":
+            seen |= set(shape["columns"]["members"])
+        elif part == "arrays":
+            seen |= set(shape["arrays"])
+        elif part == "attrs":
+            seen |= set(shape["attrs"]["members"])
+        elif part == "" and "members" in shape:
+            seen |= set(shape["members"])
+    return seen
+
+
+def test_every_closed_member_appears_in_a_stored_sample(placed):
+    assert closed_members_never_stored(formats.FORMATS, shapes.derive_set(placed)) == []
+
+
+def test_a_closed_member_no_sample_holds_is_reported(placed):
+    row = formats.get("frame_view")
+    closed = {"arrays": row.closed["arrays"] | {"confidence"}}
+    planted = {**formats.FORMATS, row.name: dataclasses.replace(row, closed=closed)}
+    assert closed_members_never_stored(planted, shapes.derive_set(placed)) == [
+        "frame_view arrays: confidence"
+    ]
+
+
+def test_a_shaped_file_is_one_the_shape_code_reads(placed):
+    found, _ = shapes.units(placed)
+    unread = [
+        unit
+        for unit, match in found.items()
+        if match.format.kind in formats.UNSHAPED_KINDS
+        and format_shapes.has_shape(placed / unit, match.format)
+    ]
+    assert unread == []

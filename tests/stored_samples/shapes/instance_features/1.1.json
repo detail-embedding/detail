@@ -1,0 +1,20 @@
+{
+  "format": "instance_features",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "instance_features.csv": {
+      "columns": {
+        "members": {},
+        "optional": []
+      },
+      "open_columns": {
+        "any_of": [
+          "float",
+          "str"
+        ]
+      },
+      "order": []
+    }
+  }
+}

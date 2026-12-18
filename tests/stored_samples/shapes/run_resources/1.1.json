@@ -1,0 +1,18 @@
+{
+  "format": "run_resources",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "resources.yaml": {
+      "members": {
+        "gpu_backend": "null",
+        "peak_gpu_allocated_bytes": "null",
+        "peak_gpu_reserved_bytes": "null",
+        "peak_ram_bytes": "int",
+        "sample_interval_s": "float",
+        "schema_version": "int"
+      },
+      "optional": []
+    }
+  }
+}

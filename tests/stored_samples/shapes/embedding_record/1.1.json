@@ -1,0 +1,122 @@
+{
+  "format": "embedding_record",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "embedding.yaml": {
+      "members": {
+        "align": "str",
+        "batch_size": "int",
+        "bg_color_scope": "str",
+        "canvas_scope": "str",
+        "channel_order": "str",
+        "compute": {
+          "members": {
+            "backend": "str",
+            "cloud_instance": "null",
+            "cloud_provider": "null",
+            "device_indices": "null"
+          },
+          "optional": []
+        },
+        "constructor": "str",
+        "created_at": "str",
+        "facing_camera_ratio": "float",
+        "heading_coverage": {
+          "members": {
+            "track_0": {
+              "members": {
+                "part_001": {
+                  "members": {
+                    "dropped": "int",
+                    "frames": "int",
+                    "interpolated": "int",
+                    "longest_gap_s": "float",
+                    "own": "int"
+                  },
+                  "optional": []
+                },
+                "part_002": {
+                  "members": {
+                    "dropped": "int",
+                    "frames": "int",
+                    "interpolated": "int",
+                    "longest_gap_s": "float",
+                    "own": "int"
+                  },
+                  "optional": []
+                }
+              },
+              "optional": []
+            }
+          },
+          "optional": [
+            "track_0"
+          ]
+        },
+        "heading_cutoff": "null",
+        "heading_definition": {
+          "any_of": [
+            {
+              "members": {
+                "back": {
+                  "list": "str"
+                },
+                "front": {
+                  "list": "str"
+                }
+              },
+              "optional": []
+            },
+            "null"
+          ]
+        },
+        "id": "str",
+        "input_size": "null",
+        "keypoint_run_id": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
+        "max_gap_s": "float",
+        "mirror_hold_s": "float",
+        "model_id": "str",
+        "model_variant": "str",
+        "output_dim": "int",
+        "readout": "null",
+        "renderer_spec": {
+          "list": {
+            "members": {
+              "background": {
+                "any_of": [
+                  "int",
+                  {
+                    "list": "int"
+                  }
+                ]
+              },
+              "fill": {
+                "list": "int"
+              },
+              "size": "int",
+              "type": "str"
+            },
+            "optional": [
+              "background",
+              "fill",
+              "size"
+            ]
+          }
+        },
+        "schema_version": "int",
+        "status": "str",
+        "track_ids": {
+          "list": "int"
+        },
+        "tracking_run_id": "str"
+      },
+      "optional": []
+    }
+  }
+}

@@ -1,0 +1,177 @@
+{
+  "format": "temporal_fit",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "fit.npz": {
+      "arrays": {
+        "assigned_distance": {
+          "dtype": "float64",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "assigned_fine_cluster": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "dist": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            28
+          ],
+          "sometimes": true
+        },
+        "end_frames": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "end_t_ns": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "fine_distance": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "fine_labels": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "frame_idx": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "levels": {
+          "dtype": "int64",
+          "shape": [
+            "N",
+            9
+          ],
+          "sometimes": true
+        },
+        "min_run_s": {
+          "dtype": "float64",
+          "shape": [],
+          "sometimes": true
+        },
+        "recording_ids": {
+          "dtype": "object",
+          "shape": [
+            "N"
+          ]
+        },
+        "recording_index": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "sample": {
+          "dtype": "float64",
+          "shape": [
+            "N",
+            384
+          ],
+          "sometimes": true
+        },
+        "sample_rows": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "seed": {
+          "dtype": "int64",
+          "shape": [],
+          "sometimes": true
+        },
+        "start_frames": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "start_t_ns": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "subjects": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "t_ns": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "tree_children": {
+          "dtype": "int32",
+          "shape": [
+            "N",
+            2
+          ]
+        },
+        "tree_height": {
+          "dtype": "float64",
+          "shape": [
+            "N"
+          ]
+        },
+        "tree_leaf_of_row": {
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "tree_n_rows": {
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "tree_rung_merges": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "tree_size": {
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        }
+      }
+    }
+  }
+}
