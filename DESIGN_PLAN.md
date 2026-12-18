@@ -11610,30 +11610,35 @@ workspace are never read or written.
 **What it builds.** One experiment named `samples`, with its machine files, one tool run and its
 exports. The build follows `SAMPLE_PLAN`, a list of steps declared at the top of the script. Each
 step has an id, the registry ids and options it exercises, and a function that drives the public
-API and waits for its run to finish. The steps for today's Detail:
+API and waits for its run to finish. The steps for today's Detail, in the order they run (a step
+uses what the ones before it made; `tests/scripts/test_build_stored_samples.py` holds this table
+to the script's list):
 
 | Step | What it exercises |
 |---|---|
-| `recordings` | a two-part copied recording, a referenced recording through a `video_roots` alias, a recording with streams only, one with metadata only |
+| `recordings` | a two-part copied recording, a referenced one, one with streams only, one with metadata only |
 | `metadata` | the recordings table with two columns; one recording renamed |
 | `streams` | every stream importer once; an alignment offset |
-| `spatial` | an arena, an ROI, a point of interest with keyframes, a two-point and a scalar calibration |
-| `saved_setups` | a stream preset, a heading definition, an example set, an audit set, a library skeleton, and one exported file of each |
-| `detection` | `sam3` with one class and with two, every 2nd frame, a saved prompt test, a distilled model with a negative prompt |
+| `spatial` | an arena, an ROI, a moving point, a two-point and a scalar calibration |
+| `detection` | sam3 with one class and with two, every 2nd frame, a saved prompt test |
 | `tracking` | every tracker; one inside an arena |
-| `keypoints` | `dinov3_match` with one candidate and with several; every keypoint track method |
-| `embedding` | every input image; `align` rotate and mirror; a two-recording run; a saved render preview |
-| `analysis` | every analysis module and method, with labels, a clip edit, a clip-review census, an audit, the node cache and frame views, a snapshot |
-| `comparison` | a node-source and a locations-source comparison; between and paired designs; one grouped by `subject` |
-| `fitting` | a dataset from a run, a labeling dataset, a training run, a detector distill, a keypoint distill, a model imported into the catalog and promoted |
-| `exports` | every export target once; an experiment archive with and without video |
+| `archives` | the experiment bundle and the recordings table exported; an experiment archive with and without video |
+| `saved_setups` | a stream preset, a heading definition, an example set, an audit set, a library skeleton, and one exported file of each |
+| `keypoints` | dinov3_match with both decodes; every keypoint track method |
+| `embedding` | every input image; align rotate and mirror; a two-recording run; a saved render preview |
+| `analysis` | every analysis module and method, with a cutoff, a clip review, labels, a clip edit, a clip-review census, the node cache and frame views, a snapshot |
+| `comparison` | node-source, labels-source and locations-source comparisons; between and paired designs; one grouped by subject |
+| `fitting` | a dataset from a run, a labeling dataset, a training run, a detector distill with a negative prompt, a keypoint distill, the runs that read the trained models, a model imported into the catalog and one promoted |
+| `exports` | every other export target once |
 | `tools` | Quick segment once |
 | `previews` | the preview cache for every part, with masks for one tracking run |
 | `notes` | a note on every kind of entry that takes one |
-| `settings` | `storage.yaml` with a video root and an export root; `credentials.yaml` holding the fake value `not-a-token` |
+| `settings` | storage.yaml with a video root and an export root; credentials.yaml holding a fake value |
 
 **The inputs.** The videos are the committed sample clips (`docs/assets/sample-data/`, 160×120),
-cut to 60 frames; embedding runs every 10th frame. The MedPC stream is that folder's session file
+cut to 60 frames. The cohort is four recordings, two per group and two per animal, because a
+comparison needs two units a side. Embedding runs every 10th frame, except the one run every
+analysis reads, which runs every 2nd. The MedPC stream is that folder's session file
 and program. The inputs of the other importers (a behavior CSV, a BORIS file, an events CSV, a
 timeseries CSV) are small files the script writes itself, with fixed contents. Nothing is read from
 the builder's experiments.
@@ -11674,8 +11679,9 @@ sha256: "<64 hex of the zip>"
 computer. Before it zips a set, the script:
 
 1. leaves out the logs (`worker.log`, `coordinator.log`): text for people, read back by nothing;
-2. replaces the build folder (`--out`, resolved, in its native and its POSIX spelling) with the
-   fixed text `<samples>` in every text file. Some files hold such a path on purpose
+2. replaces the build folder (`--out`, resolved, in its native and its POSIX spelling, and the
+   native one as JSON writes it, with each backslash doubled) with the fixed text `<samples>` in
+   every text file. Some files hold such a path on purpose
    (`storage.yaml`'s roots, a tool run's `source_video`);
 3. scans every text file, and refuses to write the set if one still holds the resolved build
    folder, the user's home folder, `sys.executable` or the computer's host name, naming each file
@@ -11703,6 +11709,12 @@ student. They live in `scripts/stored_samples_standins.py`, and no code in `deta
   stand-ins last, and a second registration under an id replaces the first. With the variable
   unset, `PIPELINE_RUNNERS` is exactly the base modules and nothing in Detail changes. This is the
   only change the samples make inside `detail/`.
+- **A stand-in reaches only a registry lookup.** A call that built a model by naming its class
+  would run the real model on a stand-in's weights, and where a best-effort handler swallowed the
+  failure the set would lack a file a real run writes (the training preview did). Code in
+  `detail/` therefore looks a model or trainer up in its registry, and imports the keypoint
+  student, which has none, inside the function that builds it; the stand-ins replace the student
+  on its module (`tests/models/test_models_reached_by_registry.py`).
 
 ### Placing a set
 

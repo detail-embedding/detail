@@ -23,6 +23,7 @@ import numpy as np
 import pytest
 
 from detail.core.dataclasses import Prompt
+from detail.core.registries import TRAINED_LOADERS
 from detail.models import imported as imported_store
 from detail.models import resolve
 from detail.models import trained_yolo
@@ -171,7 +172,7 @@ def test_the_training_preview_drops_the_negative_class(tmp_path, monkeypatch):
         drawn.extend(d.class_name for d in detections)
         return real_draw(frame, detections, *args, **kwargs)
 
-    monkeypatch.setattr("detail.pipeline.training.TrainedYOLO", _Preview)
+    monkeypatch.setitem(TRAINED_LOADERS, "yolo", _Preview)
     monkeypatch.setattr(visualize, "draw_detections", draw)
     record = _record("model_001")
     run_dir = tmp_path / "run"
@@ -184,6 +185,7 @@ def test_the_training_preview_drops_the_negative_class(tmp_path, monkeypatch):
         "cpu",
         None,
         negative_class_ids=resolve.negative_class_ids(record),
+        model_family="yolo",
     )
     assert rel == "preview.png"
     assert drawn == ["mouse"]

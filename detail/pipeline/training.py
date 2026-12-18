@@ -13,12 +13,12 @@ import contextlib
 from pathlib import Path
 
 from detail.core.dataclasses import TrainingJob
+from detail.core.registries import TRAINED_LOADERS
 from detail.core.registries import TRAINERS
 from detail.core.utils import resolve_device
 from detail.executor import rundir
 from detail.executor.runners import register_runner
 from detail.models import resolve
-from detail.models.trained_yolo import TrainedYOLO
 from detail.storage import datasets as datasets_store
 from detail.storage import models as models_store
 from detail.storage import experiment as experiment_store
@@ -133,6 +133,7 @@ def _train(job: TrainingJob, run_dir: Path, progress_cb, stop_event) -> dict:
             progress_cb,
             int(job.hyperparams.get("epochs") or 0),
             negative_class_ids=resolve.negative_class_ids(record),
+            model_family=trainer.model_family,
         )
         if best is not None and not interrupted
         else None
@@ -172,12 +173,17 @@ def _capture_preview(
     total_epochs: int = 0,
     *,
     negative_class_ids: list[int],
+    model_family: str,
 ) -> str | None:
     """Render one overlay frame of the model's own prediction as its preview thumbnail
     (§12) — a "what this model does" shot for the catalog. Best-effort at an isolation
     boundary: the preview is cosmetic, so *any* failure yields no preview and never fails
     an otherwise-valid trained model. Sources the frame from a dataset val JPG (no video
-    machinery), runs one closed-set inference, and reuses the prompt-test overlay."""
+    machinery), runs one closed-set inference, and reuses the prompt-test overlay.
+
+    The model is built by ``model_family``'s ``TRAINED_LOADERS`` entry, the loader detection
+    resolves the same model to, never by naming a class: a registered replacement (the
+    stored samples' stand-ins, ``DESIGN_PLAN.md`` §28) then draws the preview too."""
     try:
         import cv2
 
@@ -218,7 +224,7 @@ def _capture_preview(
                     message="writing preview",
                 )
             )
-        model = TrainedYOLO(
+        model = TRAINED_LOADERS[model_family](
             best,
             [c["name"] for c in classes],
             negative_class_ids=negative_class_ids,
