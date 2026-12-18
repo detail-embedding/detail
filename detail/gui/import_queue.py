@@ -36,13 +36,10 @@ class _ImportWorker(GuiWorker):
     item_done = pyqtSignal(str, bool, str)  # recording_id, ok, error
     batch_finished = pyqtSignal()
 
-    def __init__(
-        self, experiment, specs, part_kwargs, cancel: threading.Event, *, receiver
-    ) -> None:
+    def __init__(self, experiment, specs, cancel: threading.Event, *, receiver) -> None:
         super().__init__(receiver=receiver)
         self._experiment = experiment
         self._specs = specs
-        self._part_kwargs = part_kwargs
         self._cancel = cancel
 
     def run(self) -> None:
@@ -50,7 +47,6 @@ class _ImportWorker(GuiWorker):
             import_pending(
                 self._experiment,
                 self._specs,
-                part_kwargs=self._part_kwargs,
                 on_progress=lambda _i, _n, sid, frac, st: self.emit_to_ui(
                     self.item_progress, sid, float(frac), st
                 ),
@@ -83,17 +79,18 @@ class ImportQueue(QObject):
         super().__init__()
         self._experiment = experiment
         self._pending: list[RecordingImportSpec] = []
-        self._part_kwargs: dict = {}
         self._worker: _ImportWorker | None = None
         self._cancel = threading.Event()
         self._items: dict[str, RecordingImportSpec] = {}  # queued/importing → source
         #: Everything submitted since the queue was last idle; ``None`` while idle.
         self._fold: ImportProgressFold | None = None
 
-    def submit(
-        self, specs: list[RecordingImportSpec], part_kwargs: dict | None = None
-    ) -> None:
-        """Create every recording of ``specs`` now and queue the slow part of each.
+    def submit(self, specs: list[RecordingImportSpec]) -> None:
+        """Create every spec's shell now and queue the ones with work to import.
+
+        Everything about how a recording is imported travels on its spec (its ``storage``
+        included), never as queue state: batches queued together are drained as one, and a
+        setting kept here outlived the batch that gave it (#217).
 
         Raises:
             CodeChangedError: a spec has video or streams to import and Detail's code
@@ -105,8 +102,6 @@ class ImportQueue(QObject):
         for spec in deferred:
             self._items[spec.id] = spec
         self._pending.extend(deferred)
-        if part_kwargs:
-            self._part_kwargs = part_kwargs
         if deferred:
             if self._fold is None:
                 self._fold = ImportProgressFold()
@@ -160,7 +155,6 @@ class ImportQueue(QObject):
         self._worker = _ImportWorker(
             self._experiment,
             batch,
-            dict(self._part_kwargs),
             self._cancel,
             receiver=self,  # the queue outlives every page; it is what re-emits to them
         )

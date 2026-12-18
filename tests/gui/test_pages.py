@@ -168,9 +168,9 @@ def test_reference_controls_params(qapp):
     from detail.gui.pages import _ReferenceControls
 
     ctrl = _ReferenceControls()
-    assert ctrl.reference_params() is None  # off by default
+    assert ctrl.storage() == "default"  # off by default: copy
     ctrl._on.setChecked(True)
-    assert ctrl.reference_params() == {"storage": "reference"}
+    assert ctrl.storage() == "reference"
 
 
 def test_add_video_part_dialog_reference_mode(qapp, tmp_path, monkeypatch):
@@ -196,16 +196,21 @@ def test_add_video_part_dialog_reference_mode(qapp, tmp_path, monkeypatch):
     assert captured == {"storage": "reference"}  # no location picked — auto
 
 
-def test_create_dialog_passes_reference_kwargs(qapp, tmp_path):
+def test_create_dialog_puts_the_storage_choice_on_each_spec(qapp, tmp_path):
     from detail.gui.pages import AddRecordingsDialog
 
     proj = Experiment.create("p", tmp_path)
     submitted = {}
-    dialog = AddRecordingsDialog(proj, lambda specs, ds: submitted.update(ds=ds))
+    dialog = AddRecordingsDialog(proj, lambda specs: submitted.update(on=specs))
     dialog._append_row("s1", "")
     dialog._reference._on.setChecked(True)
     dialog._create()
-    assert submitted["ds"] == {"storage": "reference"}
+    assert [s.storage for s in submitted["on"]] == ["reference"]
+
+    dialog = AddRecordingsDialog(proj, lambda specs: submitted.update(off=specs))
+    dialog._append_row("s2", "")
+    dialog._create()
+    assert [s.storage for s in submitted["off"]] == ["default"]  # unticked: copy
 
 
 def test_part_location_shows_absolute_paths(qapp, tmp_path, monkeypatch):
@@ -356,9 +361,7 @@ def test_create_dialog_submits_specs_non_blocking(qapp, tmp_path):
 
     proj = Experiment.create("p", tmp_path)
     submitted = {}
-    dialog = AddRecordingsDialog(
-        proj, lambda specs, ds: submitted.update(specs=specs, ds=ds)
-    )
+    dialog = AddRecordingsDialog(proj, lambda specs: submitted.update(specs=specs))
     vid = tmp_path / "clip.mp4"
     vw = cv2.VideoWriter(str(vid), cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (16, 16))
     vw.write(np.zeros((16, 16, 3), np.uint8))
@@ -381,7 +384,7 @@ def test_create_dialog_tags_metadata_at_import(qapp, tmp_path):
     proj = Experiment.create("p", tmp_path)
     proj.add_metadata_column("treatment")
     submitted = {}
-    dialog = AddRecordingsDialog(proj, lambda specs, ds: submitted.update(specs=specs))
+    dialog = AddRecordingsDialog(proj, lambda specs: submitted.update(specs=specs))
     dialog._append_row("s1", "")
     dialog._table.item(0, 2).setText("drug_A")  # column 2 = the 'treatment' column
     dialog._create()

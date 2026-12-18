@@ -2482,8 +2482,10 @@ class _ReferenceControls(QWidget):
     """A single "reference in place" checkbox (Section 2) — no location picker.
 
     When on, the video is used where it lives (not copied); the tool remembers the file's
-    folder automatically, so the user picks a *video*, never a location. ``reference_params()``
-    returns the ``add_video_part`` kwargs (``storage``) or ``None`` when off."""
+    folder automatically, so the user picks a *video*, never a location. ``storage()`` is the
+    ``add_video_part`` ``storage`` the box stands for: ``"reference"`` when on, ``"default"``
+    (copy) when off — always a value, so a caller never has to guess what "nothing" means.
+    """
 
     toggled = pyqtSignal(bool)
 
@@ -2501,8 +2503,8 @@ class _ReferenceControls(QWidget):
         self._on.toggled.connect(self.toggled.emit)
         box.addWidget(self._on)
 
-    def reference_params(self) -> dict | None:
-        return {"storage": "reference"} if self._on.isChecked() else None
+    def storage(self) -> str:
+        return "reference" if self._on.isChecked() else "default"
 
 
 class AddRecordingsDialog(Dialog):
@@ -2513,7 +2515,7 @@ class AddRecordingsDialog(Dialog):
     def __init__(self, experiment: Experiment, on_submit, parent=None):
         super().__init__(parent)
         self._experiment = experiment
-        self._on_submit = on_submit  # (specs, part_kwargs) → the app import queue
+        self._on_submit = on_submit  # (specs) → the app import queue
         self._meta_cols = experiment.metadata_columns
         self.setWindowTitle("Add recordings")
         self.resize(720, 420)
@@ -2637,17 +2639,21 @@ class AddRecordingsDialog(Dialog):
             return
         from detail.api.imports import RecordingImportSpec
 
-        # Names, not ids: the tool mints the id, the name is the user's (§11).
+        # Names, not ids: the tool mints the id, the name is the user's (§11). The box's
+        # choice goes on each spec, so it reaches these recordings and no others (#217).
+        storage = self._reference.storage()
         specs = [
             RecordingImportSpec(
-                name=name, metadata=meta, video_parts=[Path(video)] if video else []
+                name=name,
+                metadata=meta,
+                video_parts=[Path(video)] if video else [],
+                storage=storage,
             )
             for name, video, meta in rows
         ]
-        # Non-blocking: hand the batch to the app import queue and return. The second arg
-        # is the per-part add_video_part kwargs.
+        # Non-blocking: hand the batch to the app import queue and return.
         try:
-            self._on_submit(specs, self._reference.reference_params())
+            self._on_submit(specs)
         except CodeChangedError as refusal:
             # Detail was updated under the app (§15): the import is refused before any
             # recording is created. The window stays open with its rows as they were.
@@ -3910,11 +3916,11 @@ class ExperimentRecordingsPage(QWidget):
             if self._on_changed is not None:
                 self._on_changed()
 
-    def _import_synchronously(self, specs, part_kwargs) -> None:
+    def _import_synchronously(self, specs) -> None:
         """Fallback when no app import queue is wired (e.g. tests) — blocks."""
         from detail.api.imports import import_specs
 
-        import_specs(self._experiment, specs, part_kwargs=part_kwargs)
+        import_specs(self._experiment, specs)
 
     def _import_behavior_labels(self) -> None:
         """Batch-import behavior ground-truth labels onto existing recordings (§3)."""
@@ -3963,7 +3969,7 @@ class ExperimentRecordingsPage(QWidget):
         ):
             return
         try:
-            (self._on_import or self._import_synchronously)(specs, None)
+            (self._on_import or self._import_synchronously)(specs)
         except CodeChangedError as refusal:
             # Detail was updated under the app (§15): as in the Add recordings window,
             # the import is refused before any recording is created.
@@ -4672,12 +4678,15 @@ class AddVideoPartDialog(Dialog):
         if not path:
             QMessageBox.warning(self, "Add video part", "Choose a video file.")
             return
-        params = self._reference.reference_params() or {}
+        storage = self._reference.storage()
         self._set_busy(True)
         recording = self._recording
         worker = StageProgressWorker(
             lambda progress: recording.add_video_part(
-                path, progress=progress, should_stop=worker.stop_requested, **params
+                path,
+                progress=progress,
+                should_stop=worker.stop_requested,
+                storage=storage,
             ),
             receiver=self,
         )

@@ -610,7 +610,7 @@ def test_a_batch_queued_before_an_update_is_reported_as_not_imported(
         RecordingImportSpec(name=name, video_parts=[_video(tmp_path / f"{name}.mp4")])
         for name in ("mouse_a", "mouse_b")
     ]
-    window._submit_import(specs, None)
+    window._submit_import(specs)
     assert [experiment.get_recording(s.id).import_status for s in specs] == [
         "queued",
         "queued",

@@ -71,6 +71,11 @@ class RecordingImportSpec:
     metadata: dict[str, str] = field(default_factory=dict)
     video_parts: list[Path] = field(default_factory=list)  # ordered; may be empty
     streams: list[StreamImportSpec] = field(default_factory=list)  # may be empty
+    #: How the video parts are kept: ``"default"`` copies them in, ``"reference"`` uses each
+    #: file where it is (``Recording.add_video_part``'s ``storage``). A fact of this recording,
+    #: carried on its spec: a queue that kept it for the next batch referenced video the user
+    #: asked to have copied (#217).
+    storage: str = "default"
 
     def __post_init__(self) -> None:
         if not (self.name or self.id):
@@ -217,7 +222,6 @@ def import_data(
     experiment,
     spec: RecordingImportSpec,
     *,
-    part_kwargs: dict | None = None,
     progress_cb: Callable[[float, str], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
 ) -> None:
@@ -227,10 +231,9 @@ def import_data(
     exists (:func:`create_shell`). ``should_stop`` cancels mid-file → status
     ``cancelled``; other failures → ``failed`` (never stuck at ``importing``)."""
     recording = experiment.get_recording(spec.id)
-    part_kwargs = part_kwargs or {}
     n = len(spec.video_parts)
     part_spans = _part_spans(spec.video_parts)
-    phases = _phase_spans(part_kwargs.get("storage") == "reference")
+    phases = _phase_spans(spec.storage == "reference")
     report = _RecordingProgress(progress_cb)
     recording_store.set_import_status(recording.dir, "importing")
     try:
@@ -254,7 +257,7 @@ def import_data(
                 Path(video),
                 progress=part_progress,
                 should_stop=should_stop,
-                **part_kwargs,
+                storage=spec.storage,
             )
         for j, stream in enumerate(spec.streams):
             # A stream import reports no sub-count, so it holds what the video reached; a
@@ -316,9 +319,7 @@ def _require_one_shape(video_parts) -> None:
             )
 
 
-def _import_one(
-    experiment_dir, spec, part_kwargs, progress_q, cancel_event, index, total
-):
+def _import_one(experiment_dir, spec, progress_q, cancel_event, index, total):
     """Subprocess worker: import one spec's video/streams. Returns
     ``(id, outcome, error)`` — outcome is ``True`` (imported), ``False`` (an error,
     in ``error``), ``"stopped"`` (cancelled mid-file), or ``"skipped"`` (the batch
@@ -337,7 +338,6 @@ def _import_one(
         import_data(
             Experiment.open(experiment_dir),
             spec,
-            part_kwargs=part_kwargs,
             progress_cb=progress_cb,
             should_stop=cancel_event.is_set,
         )
@@ -352,7 +352,6 @@ def import_pending(
     experiment,
     specs: list[RecordingImportSpec],
     *,
-    part_kwargs: dict | None = None,
     on_progress: Callable[[int, int, str, float, str], None] | None = None,
     on_item_started: Callable[[str], None] | None = None,
     on_item_done: Callable[[str, bool, str], None] | None = None,
@@ -386,7 +385,6 @@ def import_pending(
         return _import_pending(
             experiment,
             deferred,
-            part_kwargs,
             on_progress,
             on_item_started,
             on_item_done,
@@ -414,7 +412,6 @@ def _mark_cancelled(experiment, specs: list[RecordingImportSpec]) -> None:
 def _import_pending(
     experiment,
     deferred,
-    part_kwargs,
     on_progress,
     on_item_started,
     on_item_done,
@@ -425,7 +422,6 @@ def _import_pending(
         return _import_pending_serial(
             experiment,
             deferred,
-            part_kwargs,
             on_progress,
             on_item_started,
             on_item_done,
@@ -434,7 +430,6 @@ def _import_pending(
     return _import_pending_parallel(
         experiment,
         deferred,
-        part_kwargs,
         on_progress,
         on_item_started,
         on_item_done,
@@ -446,7 +441,6 @@ def _import_pending(
 def _import_pending_serial(
     experiment,
     deferred,
-    part_kwargs,
     on_progress,
     on_item_started,
     on_item_done,
@@ -473,7 +467,6 @@ def _import_pending_serial(
             import_data(
                 experiment,
                 spec,
-                part_kwargs=part_kwargs,
                 progress_cb=cb,
                 should_stop=should_cancel,
             )
@@ -498,7 +491,6 @@ def _import_pending_serial(
 def _import_pending_parallel(
     experiment,
     deferred,
-    part_kwargs,
     on_progress,
     on_item_started,
     on_item_done,
@@ -547,7 +539,6 @@ def _import_pending_parallel(
                         _import_one,
                         experiment_dir,
                         spec,
-                        part_kwargs or {},
                         progress_q,
                         cancel_event,
                         i,
@@ -586,7 +577,6 @@ def import_specs(
     experiment,
     specs: list[RecordingImportSpec],
     *,
-    part_kwargs: dict | None = None,
     on_progress: Callable[[int, int, str, float, str], None] | None = None,
     on_item_started: Callable[[str], None] | None = None,
     on_item_done: Callable[[str, bool, str], None] | None = None,
@@ -599,7 +589,6 @@ def import_specs(
     return import_pending(
         experiment,
         specs,
-        part_kwargs=part_kwargs,
         on_progress=on_progress,
         on_item_started=on_item_started,
         on_item_done=on_item_done,
