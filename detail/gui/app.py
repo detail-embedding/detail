@@ -32,6 +32,7 @@ declaration (``_FOLDER``), never from ``childCount()``, which a closed section h
 
 import contextlib
 import html
+from pathlib import Path
 
 from PyQt6.QtCore import QByteArray, QSettings, QSize, Qt, QThreadPool, QTimer
 from PyQt6.QtGui import QCursor, QPalette
@@ -72,6 +73,7 @@ from detail.gui import preview_jobs
 from detail.gui import readiness_guide
 from detail.gui import run_writes
 from detail.gui import sections as gui_sections
+from detail.gui import unreadable as unreadable_ui
 from detail.gui import notes as gui_notes
 from detail.gui import selectable
 from detail.gui.editing import confirm_leave
@@ -683,9 +685,28 @@ class MainWindow(QMainWindow):
             )
         )
         worker.failed.connect(
-            lambda _exc, k=kind: self._rail_filled.pop(k, None)
-        )  # the folder stays empty; opening it again retries
+            lambda exc, g=generation, k=kind: self._section_failed(g, k, exc)
+        )
         worker.start()
+
+    def _section_failed(self, generation: int, kind: str, exc: BaseException) -> None:
+        """Say a section's contents could not be read, in the folder (#157).
+
+        Before, the failure was dropped and the folder sat open and empty, as if the
+        experiment had none. Opening it again retries the read.
+        """
+        self._rail_filled.pop(kind, None)
+        if generation != self._rail_gen or self._experiment is None:
+            return
+        node = self._top_node(kind)
+        if node is None:
+            return
+        entry = unreadable_ui.failure(kind, "", Path(self._experiment.dir), exc)
+        child = QTreeWidgetItem([unreadable_ui.failure_line(entry)])
+        child.setToolTip(0, entry.reason)
+        child.setFlags(Qt.ItemFlag.NoItemFlags)  # a message, not something to open
+        node.takeChildren()
+        node.addChild(child)
 
     def _apply_section_children(
         self, generation: int, kind: str, child_kind: str | None, items
@@ -832,6 +853,8 @@ class MainWindow(QMainWindow):
         # Folder-ness is the node's **declaration** (``_FOLDER``), not ``childCount()``: a
         # project section's children are read when it opens, so a closed folder has none and
         # asking the children would answer "not a folder" and never open it (#316).
+        if item.data(0, _ROLE) is None:
+            return  # a message in a folder (`_section_failed`), not a page
         if not self._may_leave():
             return
         folder = bool(item.data(0, _FOLDER))

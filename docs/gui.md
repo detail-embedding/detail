@@ -105,6 +105,9 @@ A row names the recording; double-click it to open that recording. When a batch 
 finishes, the strip under **Export…** names the recordings that came in and any that failed,
 with a button to **Active processes**.
 
+An experiment that cannot be read leaves out only its own runs. If the listing as a whole
+cannot be read, each section says so and why, in place of *Reading every experiment…*.
+
 **Imports stop when you quit.** Runs do not: their workers are separate processes, which is why quitting offers to leave them going. An import is part of the app, so closing the window ends it and the recording is marked `failed` the next time you open that experiment; there is no resume. The quit prompt says which of the two you have in flight.
 
 Open an experiment from **Experiments** to see its **overview** (identity, **Export…**, **Delete**, one summary row per section): it becomes the active target for new runs, and its sections list in the left rail under **Overview**, which is the overview screen itself and takes you back to it whenever you want it. Each collection screen is a table: **double-click a row** to open its detail or results.
@@ -298,6 +301,8 @@ One card per experiment in your workspace: a still from the middle of its footag
 
 The cards appear at once; the still and the counts fill in a moment later. On a workspace held on a network share that moment is noticeable: the reading is the slow part, not the drawing.
 
+Each card's still and counts are read on their own. If one experiment's cannot be read (a file your account may not open, a share that went away), that card says *cannot be read* and why, with the full message when you hover, and every other card fills in as usual.
+
 - **New experiment**: name and optional description; created in the workspace.
 - **Import experiment**: pick a `.tar` archive from [`experiment export`](cli.md#moving-experiments-between-machines) or the Export dialog's **Experiment bundle**. A same-id collision asks whether to replace, and first lists what replacing deletes that the archive does not bring back: video files (how many and their size) and datasets when the archive has none, export records, and earlier archives saved in the experiment folder. A bar shows how far the import has got (extracting, then verifying the archive against its checksum, then finding video used in place) and the time left, and **Cancel** stops it with nothing placed; an experiment it was going to replace is left as it was. Video used in place is looked for in the folder the exporting computer kept it in; recordings whose video still isn't found are named when the import finishes. A file at the recorded path that is a different video counts as not found.
 - **Double-click a card** to open its project view.
@@ -329,6 +334,8 @@ Open a recording (rail child or table row) for its detail screen.
 Each recording's details live in its `recording.yaml`. If that file cannot be read, the recording is a row of its own at the end of the table: its id and *(cannot be read)*, with why when you hover (`recordings/recording_002/recording.yaml is not valid YAML (line 5, column 1) …`). Double-click it for the full path and an **Open folder** button. The usual causes are a hand edit that broke the file, a sync tool's conflict markers (`<<<<<<<`), a copy cut short, a file written by a newer version of Detail, or a file your account may not read.
 
 Nothing was deleted, and the rest of the experiment works as usual. The recording is grayed in every list you pick recordings from, so no run includes it, and it is not in the rail, since it has no page to open. Fix or replace the file, then open the experiment again.
+
+If a whole list cannot be read, rather than one recording or run in it, the table says so in place of *reading…* (*The analysis runs could not be read: …*), and a folder in the rail shows one grayed line saying why. Open the folder again to read it again.
 
 ### Recording detail
 
@@ -1202,7 +1209,8 @@ The same catalog is on the command line as `detail export`, see the
 - **Source video that would pack nothing says so.** With **Source video** ticked, the Export
   dialog says "No video will be packed" and why when no recording has video to pack here: their
   copied video is not on this computer (put it back with **Locate video**), or their video is
-  used in place, which never travels in an archive.
+  used in place, which never travels in an archive. If the check itself fails, the dialog says
+  it could not check, and why, rather than nothing.
 - **Gzip is rarely worth ticking.** Detail's data files are compressed already, so it barely shrinks the bundle and makes the export much slower.
 - **Video used in place is found again.** When a recording's video was used where it was (not
   copied), the archive notes which folder it was in on the computer that exported it. Importing

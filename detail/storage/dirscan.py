@@ -23,6 +23,7 @@ app gets cheaper, including the ones that legitimately run there.
 
 import logging
 import os
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,9 +78,17 @@ class Listing(Generic[T]):
     unreadable: tuple[UnreadableEntry, ...]
 
 
-def _entry(kind: str, item_id: str, path: str, exc: BaseException) -> UnreadableEntry:
-    if isinstance(exc, PermissionError) and exc.filename:
-        reason = f"{exc.filename} cannot be read: {exc.strerror or 'permission denied'}"
+def unreadable_entry(
+    kind: str, item_id: str, path: str, exc: BaseException
+) -> UnreadableEntry:
+    """What ``exc``, raised reading ``item_id``, says on a row or card (see `UnreadableEntry`).
+
+    An OS error that names its file is worded file first: ``str()`` puts the path last, quoted
+    (on Windows with every backslash doubled), so cutting the message at the file kept only
+    ``recordings'`` and lost why (#157).
+    """
+    if isinstance(exc, OSError) and exc.filename:
+        reason = f"{exc.filename} cannot be read: {exc.strerror or type(exc).__name__}"
     else:
         reason = str(exc) or type(exc).__name__
     return UnreadableEntry(
@@ -97,15 +106,18 @@ def _detail(reason: str, path: str) -> str:
     YAML (line 2, column 1): ...``, not for the folder it lives in.
 
     The message spells the path the way the OS does, so on Windows with backslashes: it is
-    looked for in either spelling, and the row names it in ``path``'s POSIX one.
+    looked for in either spelling, and the row names it in ``path``'s POSIX one. Only the
+    file itself matches: whole names, so not inside a folder's name (a workspace under
+    ``old_recordings/``), and the end of the path, so not a parent folder of the same name (a
+    workspace under ``recordings/``) (#157).
     """
     first = reason.splitlines()[0]
     if not path:
         return first
     for spelled in dict.fromkeys((path, path.replace("/", "\\"))):
-        at = first.find(spelled)
-        if at >= 0:
-            return path + first[at + len(spelled) :]
+        found = re.search(rf"(?:^|(?<=[/\\])){re.escape(spelled)}(?![/\\])", first)
+        if found:
+            return path + first[found.end() :]
     return f"{path}: {first}"
 
 
@@ -195,13 +207,13 @@ def read_each(
         except errors as exc:
             _log.warning("skipping unreadable record %s: %s", record_id, exc)
             if skipped is not None:
-                skipped.append(_entry(kind, record_id, path(record_id), exc))
+                skipped.append(unreadable_entry(kind, record_id, path(record_id), exc))
             continue
         if not isinstance(record, dict):
             _log.warning("skipping record %s: not a mapping", record_id)
             if skipped is not None:
                 skipped.append(
-                    _entry(
+                    unreadable_entry(
                         kind, record_id, path(record_id), ValueError("not a mapping")
                     )
                 )
@@ -232,7 +244,7 @@ def list_each(
             item = read(item_id)
         except REPORTED_RECORD_ERRORS as exc:
             _log.warning("listing %s %s as unreadable: %s", kind, item_id, exc)
-            unreadable.append(_entry(kind, item_id, path_of(item_id), exc))
+            unreadable.append(unreadable_entry(kind, item_id, path_of(item_id), exc))
             continue
         items.append(item)
     return Listing(items=tuple(items), unreadable=tuple(unreadable))
