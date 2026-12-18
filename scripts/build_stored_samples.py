@@ -21,8 +21,8 @@ importer, method, export target or kind of note entry must be added to a step he
 registry comparison test fails until it is.
 
 ``detail`` is imported only after the machine folders are set in the environment, because
-they are read when it is imported. That is why every ``detail`` import in this file sits
-inside a function.
+the config folder is read when it is imported (the model and preview caches are read on each
+call). That is why every ``detail`` import in this file sits inside a function.
 """
 
 from __future__ import annotations
@@ -250,6 +250,7 @@ class Build:
     """What a build's steps share: the folders, the experiment and the ids made so far."""
 
     out: Path
+    models: str = "stand-in"
     experiment: object = None
     made: dict[str, object] = field(default_factory=dict)
 
@@ -296,11 +297,12 @@ def isolate_machine(out: Path, models: str) -> None:
     """Point every machine folder at ``out`` before ``detail`` is imported.
 
     Raises:
-        RuntimeError: ``detail`` is already imported, so its folders are already read.
+        RuntimeError: ``detail`` is already imported, so its config folder is already read.
     """
     if any(name == "detail" or name.startswith("detail.") for name in sys.modules):
         raise RuntimeError(
-            "detail is already imported; the machine folders must be set before it is"
+            "detail is already imported; it reads its config folder when imported, so "
+            "the machine folders must be set before it is"
         )
     machine = out / "machine"
     config_dir = machine / "config"
@@ -350,13 +352,8 @@ def compute():
 def finished(handle, what: str):
     """Wait for a run and refuse to go on unless it completed."""
     handle.wait()
-    status = handle.status
-    status = status() if callable(status) else status
-    status = getattr(status, "value", status)
-    if status != "complete":
-        error = handle.error
-        error = error() if callable(error) else error
-        raise RuntimeError(f"{what} ended {status!r}: {error}")
+    if handle.status != "complete":
+        raise RuntimeError(f"{what} ended {handle.status!r}: {handle.error}")
     return handle
 
 
@@ -740,8 +737,8 @@ def build_embedding(build: Build) -> None:
     box_a = recording(build, "box_a")
     track_a = build.made["track_a"]
     tracks = box_a.track_ids(track_a)
-    # First, so it is the first embedding run of both recordings: a query names one
-    # embedding run id for every recording it searches. Denser than the others, and on
+    # First, so it is the first embedding run of every recording of the cohort: a query
+    # names one embedding run id for every recording it searches. Denser than the others, and on
     # the smallest variant, so the analysis steps have enough rows in few bytes.
     shared = build.experiment.run_processing(
         "embedding",
@@ -827,10 +824,14 @@ def analysis_finished(build: Build, module_id: str, config: dict, what: str) -> 
 def build_analysis(build: Build) -> None:
     experiment = build.experiment
     box_a = build.made["box_a"]
-    both = list(build.made["cohort"])
+    cohort = list(build.made["cohort"])
 
-    # The same id in both recordings: each one's first tracking and keypoint track run.
-    locations = {"source_recording_ids": both, "tracking_run_id": build.made["track_a"]}
+    # The same id in every recording of the cohort: each one's first tracking and
+    # keypoint track run.
+    locations = {
+        "source_recording_ids": cohort,
+        "tracking_run_id": build.made["track_a"],
+    }
     build.made["locations"] = analysis_finished(
         build, "location_export", locations, "location export"
     )
@@ -845,7 +846,7 @@ def build_analysis(build: Build) -> None:
         build,
         "query",
         {
-            "source_recording_ids": both,
+            "source_recording_ids": cohort,
             "embed_run_id": build.made["embed"],
             "track_id": 0,
             "method": "soft_knn",
@@ -872,7 +873,7 @@ def build_analysis(build: Build) -> None:
         query.set_cutoff(behavior_id, QUERY_CUTOFF)
     query.name_behavior(behaviors[0], "grooming")
     removed = False
-    for recording_id in both:
+    for recording_id in cohort:
         to_review = query.review_clips(behaviors[0], recording_id)
         if to_review and not removed:
             query.take_out_clips(to_review[:1], behaviors[0])
@@ -883,7 +884,7 @@ def build_analysis(build: Build) -> None:
     query.bring_frame_views_current()
 
     clustering = {
-        "source_recording_ids": both,
+        "source_recording_ids": cohort,
         "embed_run_id": build.made["embed"],
         "track_id": 0,
     }
@@ -987,8 +988,6 @@ def stage_model_id(record: dict) -> str:
 def build_fitting(build: Build) -> None:
     from detail.core.dataclasses import LabelingClass
 
-    import stored_samples_standins
-
     experiment = build.experiment
     box_a, box_b = recording(build, "box_a"), recording(build, "box_b")
     classes = [LabelingClass(0, "mouse", "mouse")]
@@ -1070,7 +1069,11 @@ def build_fitting(build: Build) -> None:
     )
     build.made["kp_detect_student"] = by_student.id
 
-    if "DETAIL_EXTRA_RUNNER_MODULES" in os.environ:
+    if build.models == "stand-in":
+        # Imported here, never above: importing it registers the stand-ins, which a
+        # build with the real models must not do in this process.
+        import stored_samples_standins
+
         weights = build.inputs / "lab_detector-seg.pt"
         stored_samples_standins.write_checkpoint(
             weights, {"task": "segment", "names": ["mouse", "feeder"]}
@@ -1416,7 +1419,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     isolate_machine(out, args.models)
     register_models()
-    build = Build(out=out)
+    build = Build(out=out, models=args.models)
     started = time.monotonic()
     plan = run_plan(build)
     older = args.older_variants

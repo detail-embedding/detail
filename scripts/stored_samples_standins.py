@@ -252,13 +252,15 @@ class StandInDINOv3Match(DINOv3Match):
 # Stand-in checkpoints, their trainer and their loaders
 # --------------------------------------------------------------------------- #
 def write_checkpoint(path: Path | str, spec: dict) -> None:
-    """Write a stand-in checkpoint: one JSON object after the mark line."""
+    """Write a stand-in checkpoint: one JSON object after the mark line.
+
+    Written as bytes: :func:`read_checkpoint` splits the bytes on ``\\n``, and a text-mode
+    write ends each line with ``\\r\\n`` on Windows.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        CHECKPOINT_MARK + "\n" + json.dumps(spec, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    text = CHECKPOINT_MARK + "\n" + json.dumps(spec, sort_keys=True) + "\n"
+    path.write_bytes(text.encode("utf-8"))
 
 
 def read_checkpoint(path: Path | str) -> dict:
