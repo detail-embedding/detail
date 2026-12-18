@@ -679,7 +679,12 @@
               "file": "str",
               "frames_done": "int",
               "frames_total": "int",
-              "gpu": "null",
+              "gpu": {
+                "any_of": [
+                  "int",
+                  "null"
+                ]
+              },
               "id": "str",
               "mask_resolution": {
                 "list": "int"

@@ -5,10 +5,30 @@
   "shapes": {
     "resources.yaml": {
       "members": {
-        "gpu_backend": "null",
-        "peak_gpu_allocated_bytes": "null",
-        "peak_gpu_reserved_bytes": "null",
-        "peak_ram_bytes": "int",
+        "gpu_backend": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
+        "peak_gpu_allocated_bytes": {
+          "any_of": [
+            "int",
+            "null"
+          ]
+        },
+        "peak_gpu_reserved_bytes": {
+          "any_of": [
+            "int",
+            "null"
+          ]
+        },
+        "peak_ram_bytes": {
+          "any_of": [
+            "int",
+            "null"
+          ]
+        },
         "sample_interval_s": "float",
         "schema_version": "int"
       },
