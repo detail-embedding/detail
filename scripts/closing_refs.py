@@ -1,4 +1,4 @@
-"""The issue numbers a pull request's body closes, read the way GitHub reads them.
+"""The issue numbers a pull request's body closes, read the way GitHub reads ``Closes #N``.
 
 Run by `.github/workflows/close-part-issues.yml` when a part of a large feature merges into the
 feature's branch (`CONTRIBUTING.md`, *Issues*). GitHub closes the issues a pull request names with
@@ -6,12 +6,14 @@ feature's branch (`CONTRIBUTING.md`, *Issues*). GitHub closes the issues a pull 
 would stay open until the whole feature reached `main`, and the next part's *Start after* check
 would wait for ever.
 
-The form is GitHub's own: a keyword (``close``, ``closes``, ``closed``, ``fix``, ``fixes``,
-``fixed``, ``resolve``, ``resolves``, ``resolved``, any case), an optional colon, at least one
-space, then ``#N``. One keyword names one issue: ``Closes #1, #2`` closes #1 only, as GitHub does.
-Not a closing reference: ``owner/repo#N``, a keyword inside a longer word (``prefixes #3``), a
-bare mention (``See #5``), or ``#5abc``. Each number is returned once, in the order it first
-appears.
+The form is GitHub's short one, the one this repository's rules write (``CLAUDE.md``, *Issues*):
+a keyword (``close``, ``closes``, ``closed``, ``fix``, ``fixes``, ``fixed``, ``resolve``,
+``resolves``, ``resolved``, any case), an optional colon, at least one space, then ``#N``. One
+keyword names one issue: ``Closes #1, #2`` closes #1 only, as GitHub does. Not a closing
+reference: a keyword inside a longer word (``prefixes #3``), a bare mention (``See #5``), or
+``#5abc``. GitHub also reads two long forms for an issue in the same repository,
+``owner/repo#N`` and the issue's URL; this does not, so a part that names its issue that way
+leaves it to be closed by hand. Each number is returned once, in the order it first appears.
 
 Usage (the workflow's form)::
 

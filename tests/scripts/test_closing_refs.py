@@ -49,17 +49,21 @@ def test_one_keyword_names_one_issue():
     assert closing_refs.closing_numbers("Closes #1, closes #2") == [1, 2]
 
 
+@pytest.mark.parametrize("body", ["prefixes #5", "See #5", "Closes #5abc", ""])
+def test_what_is_not_a_closing_reference(body):
+    assert closing_refs.closing_numbers(body) == []
+
+
 @pytest.mark.parametrize(
     "body",
     [
         "Closes detail-embedding/detail#5",
-        "prefixes #5",
-        "See #5",
-        "Closes #5abc",
-        "",
+        "Closes https://github.com/detail-embedding/detail/issues/5",
     ],
 )
-def test_what_is_not_a_closing_reference(body):
+def test_the_long_forms_are_left_to_a_person(body):
+    # GitHub closes a same-repository issue named either way; the rules here write `Closes #N`
+    # (CLAUDE.md), so the script reads only that and says so rather than half-reading the rest.
     assert closing_refs.closing_numbers(body) == []
 
 

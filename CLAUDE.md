@@ -87,12 +87,12 @@ first and branch off `origin/main` (a part: `origin/<feature-branch>`) explicitl
 short, lowercase, hyphen-separated.
 
 **At session start, before each push, and again immediately before merging**, check against the
-branch the pull request merges into (`main`, or for a part its feature branch):
-`git fetch origin main && git log --oneline HEAD..origin/main`. If a commit there touches a file
-you are editing, read it before continuing. **Non-empty right before a merge means merge that
-branch in and re-run the suite before merging**: two green branches can make a red `main` with no textual
-conflict. Read the *N passed* line yourself before merging, and never cite a selected run as
-evidence a change is green. Tests, docs and the PR body are the `ship-a-change` skill.
+branch the pull request merges into: `git fetch origin main && git log --oneline HEAD..origin/main`
+(a part: `<feature-branch>` for `main`). If a commit there touches a file you are editing, read it
+before continuing. **Non-empty right before a merge means merge that branch in and re-run the suite
+before merging**: two green branches can make a red `main` with no textual conflict. Read the
+*N passed* line yourself before merging, and never cite a selected run as evidence a change is
+green. Tests, docs and the PR body are the `ship-a-change` skill.
 
 ## Filing a bug report
 
@@ -312,9 +312,10 @@ pytest -q -n auto --dist loadfile
   falls back to a full run. It is a convenience, not a gate (`tests/impact.py` is its table).
 - **The full local run is the gate.** CI gates too: `main` takes only a squash-merged PR whose
   required checks pass (`format`, `guard`, `unit`, `gui`, `slow`, `build`), but CI runs Linux and
-  CPU only, so it does not replace the local run. There is deliberately no pre-push hook. Re-check against the branch you merge into
-  (`HEAD..origin/main`, or a part's `HEAD..origin/<feature-branch>`) right before merging; if it is
-  non-empty, merge that branch in and run the gate again. Say in the PR which command you ran.
+  CPU only, so it does not replace the local run. There is deliberately no pre-push hook.
+  Re-check against the branch you merge into (`HEAD..origin/main`, or a part's
+  `HEAD..origin/<feature-branch>`) right before merging; if it is non-empty, merge that branch in
+  and run the gate again. Say in the PR which command you ran.
 - **Run `pre-commit install` once per clone**; `tests/test_pre_commit_config.py` fails without it.
 - Pytest is configured in `pyproject.toml`. Do not pass `--rootdir`, `pythonpath` or `addopts`.
 - **Give the full suite an explicit 10-minute budget**; a run killed by a shorter command timeout

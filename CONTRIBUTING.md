@@ -118,13 +118,11 @@ on these terms before you sign.
    git push -u origin HEAD
    ```
 
-   A part of a large feature branches from the feature's branch instead, and its pull request goes
-   into that branch:
+   A part of a large feature branches from the feature's branch instead:
 
    ```
-   git fetch origin && git checkout -b short-name origin/<feature-branch>
+   git fetch origin && git checkout -b short-descriptive-name origin/<feature-branch>
    git push -u origin HEAD
-   gh pr create --base <feature-branch>
    ```
 
 2. Make the change. If it changes anything a user sees or types, update the matching page under
@@ -136,7 +134,8 @@ on these terms before you sign.
 4. Open the pull request. Say what changed, which command you ran and its result line, and, if
    you fixed a bug, what test now fails without your fix. If it fixes an issue, put
    `Closes #N` on its own line. Start the body with a *Depends on* section: the issues or pull
-   requests that must be merged before it, or "nothing".
+   requests that must be merged before it, or "nothing". A part's pull request goes into its
+   feature's branch, `gh pr create --base <feature-branch>`; without `--base` it goes to `main`.
 
 A fix is expected to cover the kind of bug, not only the one instance you hit. The
 [`fix-the-class`](.claude/skills/fix-the-class/SKILL.md) procedure describes how, and
