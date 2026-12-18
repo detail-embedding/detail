@@ -1,10 +1,9 @@
 """Shared pure primitives + resume plumbing for the trackers (Section 13).
 
 Every registered tracker (``anchor_tracker`` and ``iou_single_tracker``) links/gates detections by the same bbox
-geometry, frame grouping, arena test, contiguity check, and hyperparam
-validation, and they all resume at part boundaries the same way. Those live here
-once so a fix or a tighter check lands in every tracker at the same time (e.g.
-the bool-vs-int hyperparam guard).
+geometry, frame grouping, arena test and contiguity check, and they all resume at part
+boundaries the same way. Those live here once so a fix lands in every tracker at the same
+time. A tracker's settings are its ``config_model`` (``configs/tracker_params.py``).
 
 Pure compute over the detection columns (Tenet 7); the arena test and contiguity
 gate use cv2. The resume helpers own the ``part_handoff.json`` format shared by
@@ -122,6 +121,11 @@ def is_contiguous(mask: np.ndarray) -> bool:
     return n_labels == 2
 
 
+#: The settings that most often leave a tracker with no subject, named by the no-tracks error
+#: when the tracker has them.
+_STRICTNESS_SETTINGS = ("conf_threshold", "require_contiguous")
+
+
 def zero_tracks_error(n_detections: int, params: dict) -> ValueError:
     """The error for a tracking run that produced no track, naming the real cause.
 
@@ -135,55 +139,12 @@ def zero_tracks_error(n_detections: int, params: dict) -> ValueError:
             "so there was nothing to track. Run detection again with a lower --conf or a "
             "different prompt, then track"
         )
+    # Only the settings this tracker has: the message is shared, the settings are not.
+    named = ", ".join(f"{k}={params[k]}" for k in _STRICTNESS_SETTINGS if k in params)
     return ValueError(
         f"zero tracks produced from {n_detections} detection(s); the tracker's settings may "
-        f"be too strict (conf_threshold={params['conf_threshold']}, "
-        f"require_contiguous={params['require_contiguous']})"
+        "be too strict" + (f" ({named})" if named else "")
     )
-
-
-def validate_hyperparams(schema: dict, hyperparams: dict) -> dict:
-    """Fill defaults, reject unknown/wrong-type keys, enforce the secondary floor.
-
-    ``schema`` maps key -> ``(type, default)`` with ``type`` in ``{bool, int,
-    float}``. ``bool`` is an ``int`` subclass, so it is checked *before* the
-    int->float coercion — otherwise a ``True`` typo silently becomes ``1.0``. A
-    fragment floor above the subject floor leaves the secondary tier empty, which
-    is almost always a mistake, so fail loud (``secondary_conf == conf_threshold``
-    is allowed and simply disables merging). Schemas without those keys skip that
-    check.
-    """
-    unknown = set(hyperparams) - set(schema)
-    if unknown:
-        raise ValueError(
-            f"unknown hyperparams: {sorted(unknown)}; allowed: {sorted(schema)}"
-        )
-    result: dict = {}
-    for key, (typ, default) in schema.items():
-        if key not in hyperparams:
-            result[key] = default
-            continue
-        value = hyperparams[key]
-        if typ is bool:
-            if not isinstance(value, bool):
-                raise ValueError(
-                    f"hyperparam {key!r} must be bool, got {type(value).__name__}"
-                )
-        elif typ is float and isinstance(value, int) and not isinstance(value, bool):
-            value = float(value)
-        if typ is not bool and not isinstance(value, typ):
-            raise ValueError(
-                f"hyperparam {key!r} must be {typ.__name__}, "
-                f"got {type(value).__name__}"
-            )
-        result[key] = value
-    if result.get("secondary_conf", 0.0) > result.get("conf_threshold", 1.0):
-        raise ValueError(
-            "secondary_conf must be <= conf_threshold (got "
-            f"secondary_conf={result['secondary_conf']}, "
-            f"conf_threshold={result['conf_threshold']})"
-        )
-    return result
 
 
 # --------------------------------------------------------------------------- #

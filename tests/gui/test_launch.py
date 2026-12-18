@@ -146,12 +146,9 @@ def test_tracking_config_widget(qapp):
     assert cfg["detection_spec"]["module"] == "detection"
     assert widget.covered_recording_ids() == {"s1"}
     assert cfg["tracker_id"] == "iou_single_tracker"
-    assert cfg["hyperparams"] == {
-        name: default
-        for name, (_type, default) in TRACKERS[
-            "iou_single_tracker"
-        ].HYPERPARAMS_SCHEMA.items()
-    }
+    assert (
+        cfg["hyperparams"] == TRACKERS["iou_single_tracker"].config_model().model_dump()
+    )
     assert cfg["arena_name"] is None
     assert widget.validation_error() is None
     widget._arena.setCurrentIndex(widget._arena.findData("rig A camera"))
@@ -176,11 +173,9 @@ def test_the_tracking_form_opens_on_the_models_default_tracker(qapp):
 
     # The knobs on screen are that tracker's own, so the form a user sees and the run they
     # launch describe the same algorithm.
-    schema = TRACKERS[DEFAULT_TRACKER].HYPERPARAMS_SCHEMA
-    assert set(widget._hp_widgets) == set(schema)
-    assert widget.config()["hyperparams"] == {
-        name: default for name, (_type, default) in schema.items()
-    }
+    model = TRACKERS[DEFAULT_TRACKER].config_model
+    assert set(widget._hp_widgets) == set(model.model_fields)
+    assert widget.config()["hyperparams"] == model().model_dump()
 
 
 def test_the_forms_default_is_not_merely_the_first_tracker_alphabetically(qapp):
@@ -189,14 +184,19 @@ def test_the_forms_default_is_not_merely_the_first_tracker_alphabetically(qapp):
     With a tracker registered whose id sorts before the default, index 0 and the default are
     different trackers — and only a form that reads the constant still opens on the right one.
     """
+    from pydantic import BaseModel
+
     from detail.configs.tracking import DEFAULT_TRACKER
     from detail.core.protocols import Tracker
     from detail.gui.modules.tracking import _TrackingConfig
 
+    class _ProbeConfig(BaseModel):
+        conf_threshold: float = 0.5
+
     class _Aardvark(Tracker):
         tracker_id = "aaa_probe_tracker"
         supported_backends = ["cpu"]
-        HYPERPARAMS_SCHEMA = {"conf_threshold": (float, 0.5)}
+        config_model = _ProbeConfig
 
         def validate_hyperparams(self, hyperparams: dict) -> dict:
             return dict(hyperparams)
@@ -261,10 +261,9 @@ def test_a_run_that_used_a_hidden_tracker_says_so_rather_than_silently_defaultin
     # on both and means frame-to-frame association on one, fragment overlap on the other, so
     # 0.9 travelling across leaves the form part one tracker and part another — with the note
     # above claiming otherwise. Caught by rendering the form and reading it, not by a test.
-    schema = TRACKERS[selected].HYPERPARAMS_SCHEMA
-    assert widget.config()["hyperparams"] == {
-        name: default for name, (_type, default) in schema.items()
-    }, "a substituted tracker inherited the previous tracker's knob values"
+    assert (
+        widget.config()["hyperparams"] == TRACKERS[selected].config_model().model_dump()
+    ), "a substituted tracker inherited the previous tracker's knob values"
 
 
 def test_seeding_from_an_offered_tracker_leaves_no_note(qapp):
@@ -288,7 +287,7 @@ def test_tracking_anchor_tracker_hyperparams(qapp):
     assert widget._tracker.findText("anchor_tracker") >= 0
     widget._tracker.setCurrentText("anchor_tracker")
     hyperparams = widget.config()["hyperparams"]
-    assert set(hyperparams) == set(AnchorTracker.HYPERPARAMS_SCHEMA)
+    assert set(hyperparams) == set(AnchorTracker.config_model.model_fields)
     assert "max_missed_frames" not in hyperparams
     # The emitted dict must pass validation — the bug was that it did not.
     AnchorTracker().validate_hyperparams(hyperparams)
@@ -1074,7 +1073,7 @@ def test_multi_subject_is_advanced_but_still_recorded(qapp):
     widget = _TrackingConfig()
     widget._tracker.setCurrentText("anchor_tracker")
 
-    assert "num_subjects" in AnchorTracker.HYPERPARAMS_SCHEMA  # a real knob...
+    assert "num_subjects" in AnchorTracker.config_model.model_fields  # a real knob...
     assert "num_subjects" in widget._hp_widgets  # ...that now has a widget
     section = widget.findChild(AdvancedSection)
     assert _KNOBS in section.groups()  # ...under the Tracker parameters heading

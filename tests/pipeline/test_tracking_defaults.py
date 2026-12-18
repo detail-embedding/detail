@@ -140,10 +140,9 @@ def test_hyperparams_left_unset_become_the_trackers_own_defaults(recording_dir):
     resolved = _validate(
         recording_dir, {"detection_run_id": "det_01", "hyperparams": None}
     )
-    schema = TRACKERS[DEFAULT_TRACKER].HYPERPARAMS_SCHEMA
-    assert resolved["hyperparams"] == {
-        name: default for name, (_type, default) in schema.items()
-    }
+    assert (
+        resolved["hyperparams"] == TRACKERS[DEFAULT_TRACKER].config_model().model_dump()
+    )
 
 
 def test_an_unknown_tracker_still_raises(recording_dir):

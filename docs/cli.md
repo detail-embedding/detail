@@ -405,15 +405,17 @@ there is no `--conf`: on this command a threshold is a way of looking, not a set
 `--detection det_NN`, `--tracker {anchor_tracker,iou_single_tracker}`
 (default `anchor_tracker`), the tracker's hyperparameters, and optional `--arena <name>`.
 Each hyperparameter has a dedicated flag (e.g. `--iou-threshold`,
-`--max-secondary`); `--hyperparam KEY=VALUE` (repeatable) sets *any* setting in the
-selected tracker's schema (coerced to its declared type) for parameters
-without a dedicated flag. See [Choosing a tracker](#tracking). Writes `track_NN`.
+`--max-secondary`); `--hyperparam KEY=VALUE` (repeatable) sets *any* setting of the
+selected tracker, for parameters without a dedicated flag. See
+[Choosing a tracker](#tracking). Writes `track_NN`.
 
 **The settings belong to the tracker, not to the command.** Each tracker declares its own
 set, so a flag one accepts another rejects: `--max-secondary` is `anchor_tracker`'s and
 `--iou-threshold` is not a setting `iou_single_tracker` has. Setting one the chosen tracker
-does not declare fails by name and lists what it does accept. Check the table for the
-tracker you picked.
+does not declare fails by name and lists what it does accept, and a value outside a
+setting's range (a confidence of `5`, a negative count) is refused before the run starts.
+Each tracker's settings and their ranges are on its page:
+[anchor tracker](modules/anchor_tracker.md), [IoU single tracker](modules/iou_single_tracker.md).
 
 ### `embedding run`
 `--tracking track_NN`, then either `--tracks 0` (comma-separated track ids, e.g.
@@ -726,9 +728,10 @@ for its background color), then the run's own progress follows.
 ### `dataset`
 - `create --experiment <dir> --name <name> --source-run <run_NNN>`: export a YOLO
   dataset from a processing run (detection or tracking). Optional `--every-n N`
-  (keep every Nth frame; default all), `--val-split` (default `0.15`),
-  `--min-contour-area` (px, default `100`). No new inference; it reuses the run's
-  stored masks. Writes `dataset_NNN`.
+  (keep every Nth frame; default all), `--val-split` (default `0.15`, below `1`),
+  `--min-contour-area` (px, default `100`). A value outside its range is refused before
+  the export starts. No new inference; it reuses the run's stored masks. Writes
+  `dataset_NNN`.
 - `label --experiment <dir> --name <name> --class NAME:PROMPT [--class …] --n-frames N`:
   the second dataset source (no existing run needed). Each `--class` needs its own name and
   prompt; the classes are numbered in the order given. Sample N frames across recordings
@@ -904,7 +907,8 @@ Figure options, for every target that writes a figure (`instances`, `ethogram`):
 A comparison's figures are exported with `comparison export`, which takes the same `--theme`.
 
 Clip options, for `--target clip` and `--target clips`: `--render raw|overlay|mask`
-(repeatable), `--crop` / `--full-frame`, and `--size <px>`. `--target clip` needs
+(repeatable), `--crop` / `--full-frame`, and `--size <px>` (the clip's longest side, 64 to
+4096, default 640). `--target clip` needs
 `--frames START:END` (the inclusive frame range to write; without it the export is refused) and
 `--embed-run <emb_NN>`, and takes `--track <id>`, which must be a track that embedding run has:
 

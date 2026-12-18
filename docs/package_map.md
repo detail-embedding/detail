@@ -89,6 +89,8 @@ detail/
 │   ├── location_plots.py # LocationPlotView: how a location export is drawn (a view model, like
 │   │                     # display.py; its fields are the Plots view's controls and the CLI's flags)
 │   ├── keypoint_dataset.py  # the label stage of a keypoint distill (§12 *Distill keypoints*)
+│   ├── dataset_export.py # a dataset built from a finished run (§12): every_n, and the split and
+│   │                     # contour floor it shares with labeling.py
 │   ├── query_soft_knn.py, temporal_codebook.py, temporal_dtw_finch.py  # a registry method's own
 │   │                     # parameters (the method's half of the config)
 │   ├── stream_csv.py     # the CSV stream importer's config (§3)
@@ -97,7 +99,9 @@ detail/
 │   ├── display.py        # view parameters: what a finished result shows, not what a run computes
 │   ├── describe.py       # renders the generated parameter reference from the models (§7)
 │   ├── baselines.py      # loads named presets from configs/baselines/ (none ship today)
-│   ├── tracker_params.py, method_params.py  # the non-model knob tables
+│   ├── tracker_params.py # each tracker's settings model (AnchorTrackerConfig …), §13
+│   ├── method_params.py  # resolve_method_params: a registry member's settings checked
+│   │                     # against its config_model (query methods, trackers, trainers)
 │   └── clustering_legacy.py  # drops the retired size floor's keys on read (§22)
 ├── storage/              # the modules a rule names first, then the per-artifact record stores:
 │   ├── experiment.py     # config.yaml read/write (identity only) + experiment path resolution

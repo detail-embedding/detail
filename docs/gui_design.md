@@ -138,7 +138,7 @@ the rail (the new item is a rail child) and the page on screen.
   dialog on every completed detection and tracking run (one launch surface per module).
 - **Train model** (`gui/fit.py::TrainModelDialog`) — pick a complete dataset, a
   trainer (with a readiness line from `trainer.is_ready()`), a base model, and the
-  trainer's hyperparameters (rendered from `HYPERPARAMS_SCHEMA`); calls
+  trainer's hyperparameters (rendered from its `config_model`); calls
   `Experiment.train_model`.
 - Both return a `DatasetRun` / `ModelRun` handle; the detail page shows live
   progress via `gui/workers.py::FitProgressWorker` and rebuilds on completion.
@@ -1103,8 +1103,8 @@ field, so it cannot disagree with the CLI or the parameter reference. Where a fo
 narrower view than the field allows, declare it on the field (`ui_max` for a spin ceiling,
 `ui_step`, `ui` to override the inferred kind) rather than passing a number at one call site
 — a second surface for the same parameter then can't pick a different one. Tracker
-hyperparameters, which are not pydantic fields, take their bounds from
-`configs/tracker_params.py` for the same reason.
+settings are built the same way, from the chosen tracker's `config_model`
+(`configs/tracker_params.py`).
 
 Two tests hold the line: a source scan for bare constructions, and a walk over every built
 config form asserting its spin boxes are the shared ones (`tests/gui/test_spin_widgets.py`).

@@ -32,8 +32,9 @@ enough to stay meaningful.
 from __future__ import annotations
 
 import csv
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from numbers import Integral
 from pathlib import Path
 
 from detail.core.errors import UserInputError
@@ -403,7 +404,10 @@ def whole_subject_targets(
 
 
 def check_request(
-    subject: ExportSubject, targets: Sequence[ExportTarget], scope: ExportScope | None
+    subject: ExportSubject,
+    targets: Sequence[ExportTarget],
+    scope: ExportScope | None,
+    options: Mapping[str, object] | None = None,
 ) -> None:
     """Refuse an export that would quietly do something other than what was asked.
 
@@ -416,11 +420,17 @@ def check_request(
       (:func:`scope_refusal`);
     - a narrowing that no chosen target can apply — only whole-subject reports were asked for;
     - a cluster the subject does not have, or a frame range past its end
-      (``export_targets.scope_problem``).
+      (``export_targets.scope_problem``);
+    - a clip ``size`` outside ``clip_render.CLIP_SIZE_RANGE``, the range the dialog's box
+      offers. Checked nowhere before, so ``--size 0`` wrote 2-pixel clips, or failed inside
+      the resize once cropped, and a huge one allocated it squared per open bout.
 
     Raises:
         ExportError: naming the target, and what it can be narrowed to or what is missing.
     """
+    size_problem = _clip_size_problem((options or {}).get("size"))
+    if size_problem is not None:
+        raise ExportError(size_problem)
     scope = scope or ExportScope()
     seen: set[str] = set()
     for target in targets:
@@ -444,6 +454,22 @@ def check_request(
     problem = export_targets.scope_problem(subject, scope)
     if problem is not None:
         raise ExportError(problem)
+
+
+def _clip_size_problem(size: object) -> str | None:
+    """Why ``size`` is not a clip size an export can render, or ``None`` (unset is fine)."""
+    if size is None:
+        return None
+    from detail.api import clip_render
+
+    low, high = clip_render.CLIP_SIZE_RANGE
+    if (
+        isinstance(size, bool)
+        or not isinstance(size, Integral)
+        or not low <= size <= high
+    ):
+        return f"clip size must be a whole number of pixels from {low} to {high}; got {size!r}"
+    return None
 
 
 def recordings_of(subject: ExportSubject) -> list[str]:
@@ -872,7 +898,7 @@ def write_export(
         if reason is not None:
             raise ExportError(f"cannot export {target.label.lower()}: {reason}")
     scope = scope or ExportScope()
-    check_request(subject, wanted, scope)
+    check_request(subject, wanted, scope, options)
     from detail.core.utils import new_dir
 
     dest = new_dir(parent, folder or folder_name(subject))
