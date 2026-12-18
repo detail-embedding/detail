@@ -128,7 +128,7 @@ def test_experiment_status_on_a_newer_experiment_says_to_update(tmp_path):
     config = pdir / "config.yaml"
     config.write_text(
         config.read_text(encoding="utf-8-sig").replace(
-            "schema_version: 1", "schema_version: 2"
+            "schema_version: 1", "schema_version: 3"
         ),
         encoding="utf-8",
     )
@@ -140,7 +140,7 @@ def test_experiment_status_on_a_newer_experiment_says_to_update(tmp_path):
         f"Error: could not open experiment at {pdir}: {experiment_store.NEWER_DETAIL}"
         in result.output
     )
-    assert "config.yaml: number 2; this Detail reads up to 1" in result.output
+    assert "config.yaml: number 3; this Detail reads up to 2" in result.output
     with pytest.raises(UserInputError, match="made by a newer Detail"):
         Experiment.open(pdir)
 

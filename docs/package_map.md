@@ -79,6 +79,8 @@ detail/
 │   │                     # recording
 │   ├── chart_theme.py    # THE chart design: both themes' colours, type, weights (pure data)
 │   ├── color_checks.py   # the palette checks (OKLab, CVD simulation, contrast) the tests run
+│   ├── stored_features.py # job_features: which experiment features (formats.EXPERIMENT_FEATURES)
+│   │                     # a stored body holds; pure, no I/O. Empty until a feature adds its case
 │   ├── skeleton.py       # §26: Skeleton (names, edges, symmetry pairs), its digest, the presets
 │   ├── examples.py       # §26: ExampleMark / ExampleFrame / ExampleSet — the marks a method
 │   │                     # learns from, and (purpose: audit) the frames that score one

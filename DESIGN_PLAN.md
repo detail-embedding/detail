@@ -753,9 +753,10 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
   markers of scope "file" are applied to files of the marker's number. A member a file-scope
   closed part does not list is `NewerFormatError` naming it. It returns the number.
 - **`write_record`** writes `schema_version` first, the format's current number, replacing any in
-  `body`; a "none yet" format is written with no number. `number=` is accepted for
-  `experiment_config` only (§3 *Old data*); for any other format, or above current, it is a
-  `ValueError`. A member a file-scope closed part does not list is a `ValueError` (a writer bug).
+  `body`; a "none yet" format is written with no number, and `experiment_config` at 1 (§3 *The
+  experiment's number*). `number=` is accepted for `experiment_config` only (§3 *Old data*); for
+  any other format, or above current, it is a `ValueError`. A member a file-scope closed part does
+  not list is a `ValueError` (a writer bug).
   The write is atomic: a sibling temp file named `<name>.<pid>.<8 hex>.tmp` (a shared `<name>.tmp`
   lets one writer's replace take another's file), moved with `core.atomic.replace` and removed if
   the write fails. YAML is `yaml.dump(..., sort_keys=False)`, JSON `json.dump`. `permissions=`
@@ -768,9 +769,11 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
   newer Detail made it. A record that cannot be parsed at all is replaced.
 - **`update_record`** is the one read-modify-write: it reads with the parse and number checks only
   (a higher number is still refused), calls `change` on the mapping, and writes it back with the
-  closed-part check covering only the members `change` added. It never changes a file's number (a
-  missing one stays missing; a file that held nothing at all, read with `empty_ok`, is no record any
-  copy of Detail started and is written as a new one), and returns what it wrote. The caller holds the file's lock.
+  closed-part check covering only the members `change` added. It changes a file's number only
+  through `number=`, which `require_number` alone passes (§3 *The experiment's number*): otherwise a
+  missing one stays missing, and a file that held nothing at all, read with `empty_ok`, is no record
+  any copy of Detail started and is written as a new one. It returns what it wrote. The caller holds
+  the file's lock.
 - **`record_number`** returns the number a file carries (1 when missing) without the closed-part
   check.
 - **`parse_record`** returns the mapping a file holds, parsed and not checked, for code that
@@ -1847,7 +1850,8 @@ experiment's:
   `storage/experiment.py::require_number(experiment_dir, number, feature)` raises it.
 - **`require_number`** raises the number to at least `number` because `feature`, an id in
   `EXPERIMENT_FEATURES`, is about to be written. It is a no-op when the number is already there.
-  It is a read-modify-write under `config.yaml.lock`, through `update_record`; the other writers
+  It is a read-modify-write under `config.yaml.lock`, through `update_record(..., number=)`, a
+  keyword accepted for `experiment_config` only and only upward; the other writers
   of `config.yaml` (`next_recording_id`, `set_metadata`) take the same lock. An unknown `feature`
   is a `KeyError` (a code bug); a `config.yaml` already above what this Detail reads is
   `NewerFormatError` with the experiment's sentence.

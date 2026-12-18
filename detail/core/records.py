@@ -355,6 +355,13 @@ def _dump(
         raise
 
 
+def _new_number(row: formats.Format) -> int:
+    """The number a new file of ``row`` is written at: the format's current one, except an
+    experiment's ``config.yaml``, which starts at 1 whatever this Detail reads and is raised
+    only by ``storage/experiment.require_number`` (``DESIGN_PLAN.md`` §3)."""
+    return 1 if row.name == _NUMBER_MAY_BE_GIVEN else row.current
+
+
 def _numbered(body: Mapping, format: str, number: int | None = None) -> dict:
     """``body`` as a new file of ``format`` holds it: the format's number first."""
     row = formats.get(format)
@@ -370,7 +377,7 @@ def _numbered(body: Mapping, format: str, number: int | None = None) -> dict:
         )
     ordered: dict = {}
     if row.numbered:
-        ordered[NUMBER_KEY] = row.current if number is None else number
+        ordered[NUMBER_KEY] = _new_number(row) if number is None else number
     ordered.update((key, value) for key, value in body.items() if key != NUMBER_KEY)
     return ordered
 
@@ -386,7 +393,7 @@ def write_record(
     """Write ``body`` to ``path`` as ``format``, the format's number first.
 
     Any ``schema_version`` in ``body`` is replaced. A format with no number yet is written
-    with none.
+    with none, and an experiment's ``config.yaml`` at 1 unless ``number`` says otherwise.
 
     Args:
         number: The number to write, for ``experiment_config`` only (an experiment is
@@ -414,18 +421,21 @@ def update_record(
     change: Callable[[dict], Any],
     *,
     empty_ok: bool = False,
+    number: int | None = None,
 ) -> dict:
     """Read the record at ``path``, let ``change`` edit its mapping, and write it back.
 
     The one read-modify-write. Every entry and key the file held that this Detail does
     not know, and every entry it would refuse for use, is written back unchanged, and
-    none makes the write fail. The file's number is never changed: a missing one stays
-    missing. A file that held nothing at all (``empty_ok``) is no record any copy of
-    Detail started, so it is written as a new one, with the current number. The caller
-    holds the file's lock.
+    none makes the write fail. The file's number is changed only by ``number``: otherwise a
+    missing one stays missing. A file that held nothing at all (``empty_ok``) is no record
+    any copy of Detail started, so it is written as a new one, with a new file's number.
+    The caller holds the file's lock.
 
     Args:
         change: Called with the mapping; it edits it in place, or returns a new one.
+        number: The number to write, for ``experiment_config`` only and only upward:
+            ``storage/experiment.require_number`` is its one caller.
 
     Returns:
         The mapping written.
@@ -433,14 +443,26 @@ def update_record(
     Raises:
         FileNotFoundError, UnreadableFileError: as :func:`read_record`.
         NewerFormatError: the file's number is above the one this Detail reads.
-        ValueError: ``change`` added a member a closed part does not list (a writer bug).
+        ValueError: ``change`` added a member a closed part does not list (a writer bug);
+            or ``number`` given for another format, below the file's, or above current.
     """
     path = Path(path)
     row = formats.get(format)
+    if number is not None and format != _NUMBER_MAY_BE_GIVEN:
+        raise ValueError(f"{format}'s number is never changed by a rewrite")
     body = _parse(path, row, empty_ok=empty_ok)
-    _number(body, row, path)
+    found = _number(body, row, path)
     held = set(_unknown_members(body, row))
-    carried = body.get(NUMBER_KEY, row.current if not body and row.numbered else None)
+    carried = body.get(
+        NUMBER_KEY, _new_number(row) if not body and row.numbered else None
+    )
+    if number is not None:
+        if not found <= number <= row.current:
+            raise ValueError(
+                f"{format} at number {found} cannot be rewritten at {number}: a number "
+                f"only goes up, and to {row.current} at most"
+            )
+        carried = number
     returned = change(body)
     if isinstance(returned, dict):
         body = returned

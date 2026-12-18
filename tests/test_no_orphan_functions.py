@@ -53,8 +53,15 @@ _DOORWAY = (
     "the experiment's number (#180) and the file check (#182)"
 )
 
+_NUMBER = (
+    "the experiment's number (DESIGN_PLAN.md §3): no feature raises it yet, so nothing in "
+    "detail/ calls it; the first row of formats.EXPERIMENT_FEATURES adds the call, and the "
+    "file check (#182) calls the detector"
+)
+
 _ORPHANS_WITH_REASONS = {
-    "record_number": _DOORWAY,
+    "job_features": _NUMBER,
+    "require_number": _NUMBER,
     "check_entry": _DOORWAY,
     "derive_shape": _SHAPES,
     "merge_shapes": _SHAPES,
