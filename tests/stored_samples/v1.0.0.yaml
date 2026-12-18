@@ -1,7 +1,7 @@
 schema_version: 1
 set: v1.0.0
-built_with: v0.1.0 · 2026-12-17 · 6eb2c1a+
-commit: 6eb2c1a6a4167b4c17c5c1a9b124e23b84a32af6
+built_with: v0.1.0 · 2026-12-18 · 4b7cd1f
+commit: 4b7cd1f78f4c3d83a235da176f6eed5e6c22efbe
 models: stand-in
 placeholder: <samples>
 plan:
@@ -23,6 +23,6 @@ plan:
 - previews
 - notes
 - settings
-files: 2740
-bytes: 5704018
-sha256: 10f5959cb51ecfd354f931ec8f89f1107a69a17c6b4308b30a74144d222c887f
+files: 2745
+bytes: 5929176
+sha256: 11fefe092f20e6b0dac65ce2fb8ef0b213943903e384b8fea66e0505bb2189d3

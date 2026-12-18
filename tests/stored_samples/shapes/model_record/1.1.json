@@ -43,7 +43,12 @@
           }
         },
         "notes": "str",
-        "preview": "null",
+        "preview": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
         "provenance": {
           "members": {
             "base_model": "str",

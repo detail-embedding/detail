@@ -136,7 +136,6 @@ _ORPHANS_WITH_REASONS = {
     "next_analysis_id": "same, one registry over: superseded by reserve_analysis_id after two "
     "concurrent analysis runs took the same an_NN and the second overwrote the first",
     # --- public API offered for scripting, correct and delegating --------------------- #
-    "run_check": "declared in api/checks.__all__ as public onboarding API",
     "readiness_signals": "the §1 onboarding readiness entry point, public API",
     "run_recording_checks": "per-recording integrity checks; api/checks.py:62 says they are "
     "'surfaced separately via run_recording_checks', and that surface is not built yet",

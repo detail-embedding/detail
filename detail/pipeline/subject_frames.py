@@ -875,12 +875,21 @@ def installed_backbone() -> str | None:
 
     if not (is_importable("torch") and is_importable("transformers")):
         return None
-    from detail.models.dinov3 import DINOv3ViT
-
+    backbone = _backbone_class()
     for variant in BACKBONES:
-        if DINOv3ViT(variant=variant).is_installed():
+        if backbone(variant=variant).is_installed():
             return variant
     return None
+
+
+def _backbone_class() -> type:
+    """DINOv3 ViT as ``EMBEDDING_MODELS`` holds it, never by its class's name, so a model
+    registered in its place (the stored samples' stand-in, ``DESIGN_PLAN.md`` §28) is the
+    one used."""
+    from detail.core.registries import EMBEDDING_MODELS
+    from detail.models import dinov3 as _registers_dinov3  # noqa: F401
+
+    return EMBEDDING_MODELS["dinov3_vit"]
 
 
 def subject_crop(rgb: np.ndarray, bbox, pad: float = CROP_PAD) -> np.ndarray:
@@ -910,10 +919,9 @@ def embed_subjects(
     """``(N, D)`` unit vectors: each subject's DINOv3 ViT embedding of its padded square
     crop (``subject_crop``), the backbone the patch-matching method is built on."""
     from detail.core.utils import default_compute, resolve_device
-    from detail.models.dinov3 import DINOv3ViT
     from detail.models.session import release_dropped_model
 
-    model = DINOv3ViT(variant=variant)
+    model = _backbone_class()(variant=variant)
     if device is None:
         backends = model.supported_backends
         device = resolve_device(default_compute(backends), backends)
