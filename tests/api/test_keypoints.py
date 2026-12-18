@@ -434,7 +434,7 @@ def test_run_keypoint_detect_shapes_the_config_for_the_module(tracked, monkeypat
     assert "tracking_run_id" not in config and "track_ids" not in config
     assert config["every_n_frames"] == 2 and config["batch_size"] == 4
     assert config["min_pose_confidence"] == 0.3 and config["example_set_id"] is None
-    assert config["compute"].backend == "cpu"  # the fake's only backend
+    assert config["compute"] is None  # not chosen: the stage picks (#156)
 
 
 def test_run_keypoint_track_names_the_tracking_run_and_the_match(tracked, monkeypatch):

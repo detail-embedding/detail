@@ -33,18 +33,25 @@ from detail import console
 from detail import docs_access
 from detail import surfaces
 from detail.api import clip_montage as _clip_montage
+from detail.api.clip_render import CLIP_SIZE_PX
+from detail.api.clip_render import CLIP_SIZE_RANGE
 from detail.api.experiment import Experiment
 from detail.api.location_plots import FORMATS as LOCATION_PLOT_FORMATS
 from detail.api import tools as api_tools
 from detail.cli_numbers import FINITE_FLOAT
 from detail.cli_numbers import finite_float_range
 from detail.cli_numbers import parse_finite
+from detail.cli_compute import backend_options
+from detail.cli_compute import compute_target
 from detail.cli_paths import UserPath
 from detail.configs.stream_select import BorisSelectionConfig, MedpcSessionConfig
+from detail.configs.dataset_export import DatasetExportConfig
+from detail.configs.dataset_export import frame_selection as dataset_frame_selection
 from detail.configs.detection import DetectionConfig
 from detail.configs.display import ConfidenceView
 from detail.configs.embedding import EmbeddingConfig
 from detail.configs.labeling import LabelingConfig
+from detail.configs.labeling import number_classes
 from detail.configs.location_export import LocationExportConfig
 from detail.configs.location_plots import LocationPlotView
 from detail.configs.temporal_clustering import TemporalClusteringConfig
@@ -57,7 +64,6 @@ from detail.configs.windows import WindowSpec
 from detail.configs.training import UltralyticsYOLOConfig
 from detail.core import buildinfo
 from detail.core.dataclasses import (
-    ComputeTarget,
     InstallProgress,
     LabelingClass,
     Prompt,
@@ -65,8 +71,9 @@ from detail.core.dataclasses import (
     TextCue,
 )
 from detail.core.errors import UserInputError
+from detail.core.ids import sorted_by_id
 from detail.core.protocols import ModelNotReadyError
-from detail.core.utils import best_supported_backend, seconds_to_t_ns
+from detail.core.utils import resolve_compute, seconds_to_t_ns
 from detail.storage import metadata as metadata_store
 from detail.storage import snapshots as snapshots_store
 from detail.storage import streams as streams_store
@@ -97,6 +104,7 @@ _BORIS = BorisSelectionConfig.model_fields
 _DET_DOC = {p["name"]: p for p in describe_config(DetectionConfig)}
 _EMB_DOC = {p["name"]: p for p in describe_config(EmbeddingConfig)}
 _QRY_DOC = {p["name"]: p for p in describe_config(QueryConfig)}
+_DSX_DOC = {p["name"]: p for p in describe_config(DatasetExportConfig)}
 _QSEG_DOC = {p["name"]: p for p in describe_config(QuickSegmentConfig)}
 _VIEW_DOC = {p["name"]: p for p in describe_config(ConfidenceView)}
 
@@ -116,13 +124,19 @@ def _float_range(doc: dict) -> click.ParamType:
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-def _compute_target(backend: str, devices: tuple[int, ...] | None) -> ComputeTarget:
-    return ComputeTarget(
-        backend=backend,
-        device_indices=list(devices) if devices else None,
-        cloud_provider=None,
-        cloud_instance=None,
-    )
+def _classes_from_specs(class_specs: tuple[str, ...]) -> list[LabelingClass]:
+    """``--class NAME:PROMPT`` values as classes numbered 0 to n-1 (``number_classes``).
+
+    Raises:
+        click.ClickException: A value with no ``:`` or a blank name or prompt.
+    """
+    rows = []
+    for spec in class_specs:
+        cname, sep, prompt = spec.partition(":")
+        if not sep or not cname.strip() or not prompt.strip():
+            raise click.ClickException(f"--class must be NAME:PROMPT, got {spec!r}")
+        rows.append((cname, prompt))
+    return number_classes(rows)
 
 
 def _open_experiment(experiment_dir: Path) -> Experiment:
@@ -766,20 +780,8 @@ def _alignment_config(align, heading, max_gap_s, mirror_hold_s, facing_camera_ra
     }
 
 
-_BACKEND_OPT = click.option(
-    "--backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default="cpu",
-    show_default=True,
-    help="Compute backend.",
-)
-_DEVICE_OPT = click.option(
-    "--device",
-    "devices",
-    multiple=True,
-    type=int,
-    help="Device index (repeatable for multi-GPU; cuda only). Left out: GPU 0 alone.",
-)
+#: ``--backend`` and ``--device``; left out, the stage picks the fastest (`cli_compute`).
+_BACKEND_OPTS = backend_options()
 # The CLI twin of the GUI's confidence slider (gui/confidence.ConfidenceRow). These
 # commands run the model wide open and keep every proposal, so this filters what gets
 # counted, drawn and written — never what runs. Defined once, so both commands say the
@@ -967,16 +969,18 @@ def experiment_status(experiment_dir: Path) -> None:
     """Show experiment identity + recording list + per-recording run counts."""
     proj = _open_experiment(experiment_dir)
     click.echo(f"experiment: {proj.dir}")
-    recording_ids = proj.recording_ids
-    click.echo(f"recordings: {len(recording_ids)}")
-    for recording_id in recording_ids:
-        # One damaged recording.yaml (a hand edit, a sync conflict) costs its own line,
-        # never the rest of the listing (`dirscan.read_each` is the same trade).
-        try:
-            sess = proj.get_recording(recording_id)
-        except UserInputError as exc:
-            click.echo(f"  {recording_id}  (damaged: {exc})")
+    # One recording.yaml that cannot be read (a hand edit, a sync conflict, a file this user
+    # may not read) costs its own line, never the rest (`dirscan.list_each`, #152).
+    listing = proj.recording_listing()
+    readable = {r.id: r for r in listing.items}
+    unreadable = {e.id: e for e in listing.unreadable}
+    click.echo(f"recordings: {len(readable) + len(unreadable)}")
+    for recording_id in sorted_by_id([*readable, *unreadable]):
+        if recording_id in unreadable:
+            entry = unreadable[recording_id]
+            click.echo(f"  {recording_id}  (cannot be read: {entry.detail})")
             continue
+        sess = readable[recording_id]
         runs = (
             f"det={len(sess.detection_runs)}, "
             f"track={len(sess.tracking_runs)}, "
@@ -2262,7 +2266,8 @@ def recording_import(experiment_dir: Path, bundle_dir: Path, dry_run: bool) -> N
         manifest = manifest_store.load_manifest(bundle_dir)
     except (FileNotFoundError, ValueError) as e:
         raise click.ClickException(str(e))
-    existing = [s.id for s in proj.recordings]
+    # The folder listing, not the records: an unreadable recording still owns its id (#152).
+    existing = proj.recording_ids
     errors, warnings = manifest_store.validate_manifest(bundle_dir, manifest, existing)
     for warning in warnings:
         click.echo(f"warning: {warning}")
@@ -2719,7 +2724,7 @@ def _detection_config(
         "model_id": model_id,
         "model_variant": model_variant,
         "prompt": _detection_prompt(class_name, prompt),
-        "compute": _compute_target(backend, devices),
+        "compute": compute_target(backend, devices),
         "conf_threshold": conf_threshold,
         "batch_size": batch_size,
         "every_n_frames": every_n_frames,
@@ -2735,8 +2740,7 @@ def detection() -> None:
 @_EXPERIMENT_OPT
 @_RECORDING_OPT
 @_detection_opts
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def detection_run(
     experiment_dir: Path,
     recording_id: str,
@@ -2759,7 +2763,7 @@ def detection_run(
             model_id=model_id,
             model_variant=model_variant,
             prompt=p,
-            compute=_compute_target(backend, devices),
+            compute=compute_target(backend, devices),
             conf_threshold=conf_threshold,
             batch_size=batch_size,
             every_n_frames=every_n_frames,
@@ -2883,8 +2887,7 @@ def _echo_prompt_test_summary(
 @click.option(
     "--seed", type=int, default=None, help="RNG seed for reproducible sampling."
 )
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def detection_prompt_test(
     experiment_dir: Path,
     recording_id: str,
@@ -2929,7 +2932,7 @@ def detection_prompt_test(
             prompts=prompt_objs,
             display_classes=list(show_classes) or None,
             n_sample_frames=n_sample_frames,
-            compute=_compute_target(backend, devices),
+            compute=compute_target(backend, devices),
             save_as=save_as,
             seed=seed,
             model_variant=model_variant,
@@ -2946,30 +2949,37 @@ def detection_prompt_test(
 # --------------------------------------------------------------------------- #
 # tracking
 # --------------------------------------------------------------------------- #
-def _coerce_hyperparam(schema: dict, key: str, raw: str):
-    """Coerce a CLI ``--hyperparam KEY=VALUE`` string to the type the selected
-    tracker declares in ``HYPERPARAMS_SCHEMA`` — so the generic flag works for any
-    tracker, present or future, the same way the GUI's schema-driven form does."""
-    if key not in schema:
-        raise click.ClickException(
-            f"unknown hyperparam {key!r}; allowed: {sorted(schema)}"
-        )
-    typ = schema[key][0]
-    if typ is bool:
-        low = raw.strip().lower()
-        if low in ("true", "1", "yes"):
-            return True
-        if low in ("false", "0", "no"):
-            return False
-        raise click.ClickException(
-            f"--hyperparam {key}: cannot read {raw!r} as bool (use true/false)"
-        )
-    try:
-        return typ(raw)
-    except (ValueError, TypeError):
-        raise click.ClickException(
-            f"--hyperparam {key}: cannot read {raw!r} as {typ.__name__}"
-        )
+def _hyperparam_pairs(
+    pairs: tuple[str, ...], taken: dict, owner: type | None
+) -> dict[str, str]:
+    """``--hyperparam KEY=VALUE`` pairs as ``{key: value}``, the values left as **strings**.
+
+    As with ``--method-param``, the owner's ``config_model`` (the chosen tracker's or trainer's)
+    types and range-checks them: it is the single source (§6.5) and the only thing that knows
+    what the chosen owner takes, so typing them here would be a second copy of every setting's
+    type. ``taken`` holds what the dedicated flags already set, and naming one of those again is
+    refused rather than silently resolved. With the owner's class given, the merged settings go
+    through its own ``validate_hyperparams`` here, so a mistyped name or a value out of range is
+    refused before the command looks anything else up; an unknown owner is left to the API,
+    which names it.
+    """
+    out: dict[str, str] = {}
+    for item in pairs:
+        key, sep, raw = item.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise click.ClickException(f"--hyperparam must be KEY=VALUE, got {item!r}")
+        if key in taken or key in out:
+            raise click.ClickException(
+                f"hyperparam {key!r} set twice (a dedicated flag and --hyperparam)"
+            )
+        out[key] = raw.strip()
+    if owner is not None:
+        try:
+            owner().validate_hyperparams({**taken, **out})
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    return out
 
 
 def _tracking_opts(f):
@@ -3001,8 +3011,9 @@ def _tracking_opts(f):
             multiple=True,
             metavar="KEY=VALUE",
             help="Set any hyperparam of the selected tracker (repeatable), e.g. "
-            "--hyperparam max_secondary=3. Coerced to the type the tracker declares; "
-            "see the tracker's schema. For knobs without a dedicated flag above.",
+            "--hyperparam max_secondary=3. Checked against the tracker's own settings "
+            "and their ranges, listed on the tracker's page in the docs. For knobs "
+            "without a dedicated flag above.",
         ),
         click.option(
             "--require-contiguous/--no-require-contiguous",
@@ -3122,7 +3133,9 @@ def _spec_selection(proj, module_id: str, refs: tuple[str, ...]) -> dict:
 #: ends". One flag, because it is one idea: a tracker may call it `max_missed_frames` or
 #: `max_missed` (the single-subject trackers), and a flag hardcoded to either spelling is a
 #: flag that fails on the other — offered on a command whose `--tracker` reaches both.
-_MISSED_KEYS = ("max_missed_frames", "max_missed")
+#: `max_missed` comes first: a tracker with neither is refused naming the first, and that
+#: should be the flag's own spelling, not one no offered tracker uses.
+_MISSED_KEYS = ("max_missed", "max_missed_frames")
 
 
 def _surfaced_trackers() -> list[str]:
@@ -3149,8 +3162,9 @@ def _missed_key(tracker_id: str) -> str:
 
     from detail.core.registries import TRACKERS
 
-    schema = getattr(TRACKERS.get(tracker_id), "HYPERPARAMS_SCHEMA", {})
-    return next((key for key in _MISSED_KEYS if key in schema), _MISSED_KEYS[0])
+    model = getattr(TRACKERS.get(tracker_id), "config_model", None)
+    fields = model.model_fields if model is not None else {}
+    return next((key for key in _MISSED_KEYS if key in fields), _MISSED_KEYS[0])
 
 
 def _build_tracking_hyperparams(
@@ -3164,8 +3178,9 @@ def _build_tracking_hyperparams(
     require_contiguous: bool | None,
     raw_hyperparams: tuple[str, ...],
 ) -> dict:
-    """Collect dedicated flags + ``--hyperparam KEY=VALUE`` into the tracker's
-    hyperparam dict, coerced against its schema (shared by recording + process runs)."""
+    """Collect dedicated flags + ``--hyperparam KEY=VALUE`` into the tracker's hyperparam
+    dict (shared by recording + process runs); the tracker's ``config_model`` checks it.
+    """
     hyperparams: dict = {}
     if iou_threshold is not None:
         hyperparams["iou_threshold"] = iou_threshold
@@ -3181,29 +3196,13 @@ def _build_tracking_hyperparams(
         hyperparams["max_secondary"] = max_secondary
     if require_contiguous is not None:
         hyperparams["require_contiguous"] = require_contiguous
-    if raw_hyperparams:
-        import detail.pipeline.tracking  # noqa: F401 — registers TRACKERS
+    import detail.pipeline.tracking  # noqa: F401 — registers TRACKERS
 
-        from detail.core.registries import TRACKERS
+    from detail.core.registries import TRACKERS
 
-        tracker_cls = TRACKERS.get(tracker_id)
-        if tracker_cls is None:
-            raise click.ClickException(
-                f"unknown tracker {tracker_id!r}; available: {_surfaced_trackers()}"
-            )
-        schema = dict(getattr(tracker_cls, "HYPERPARAMS_SCHEMA", {}))
-        for item in raw_hyperparams:
-            if "=" not in item:
-                raise click.ClickException(
-                    f"--hyperparam must be KEY=VALUE, got {item!r}"
-                )
-            key, raw = item.split("=", 1)
-            key = key.strip()
-            if key in hyperparams:
-                raise click.ClickException(
-                    f"hyperparam {key!r} set twice (a dedicated flag and --hyperparam)"
-                )
-            hyperparams[key] = _coerce_hyperparam(schema, key, raw)
+    hyperparams.update(
+        _hyperparam_pairs(raw_hyperparams, hyperparams, TRACKERS.get(tracker_id))
+    )
     return hyperparams
 
 
@@ -3357,8 +3356,7 @@ def embedding() -> None:
     help=_EMB["every_n_frames"].description,
 )
 @_ALIGN_OPTS
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def embedding_run(
     experiment_dir: Path,
     recording_id: str,
@@ -3432,7 +3430,7 @@ def embedding_run(
             input_size=input_size,
             batch_size=batch_size,
             every_n_frames=every_n_frames,
-            compute=_compute_target(backend, devices),
+            compute=compute_target(backend, devices),
             align=alignment["align"],
             keypoint_run_id=keypoint_run_id,
             heading=alignment["heading"],
@@ -3460,8 +3458,7 @@ def process() -> None:
 @_EXPERIMENT_OPT
 @_RECORDINGS_OPT
 @_detection_opts
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def process_detection(
     experiment_dir: Path,
     recording_ids: tuple[str, ...],
@@ -3675,8 +3672,7 @@ def process_tracking(
     help="RECORDING:kt_NN — derive the keypoint track kind from this run and resolve each "
     "recording's own match (alternative to --keypoint-run, for divergent ids).",
 )
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def process_embedding(
     experiment_dir: Path,
     recording_ids: tuple[str, ...],
@@ -3741,7 +3737,7 @@ def process_embedding(
         "every_n_frames": every_n_frames,
         "all_tracks": all_tracks,
         "track_ids": ids,
-        "compute": _compute_target(backend, devices),
+        "compute": compute_target(backend, devices),
         **_alignment_config(
             align, heading, max_gap_s, mirror_hold_s, facing_camera_ratio
         ),
@@ -3882,25 +3878,25 @@ def dataset() -> None:
 @click.option(
     "--every-n",
     "every_n",
-    type=click.IntRange(min=1),
-    default=None,
-    help="Keep every Nth frame (default: all frames).",
+    type=_int_range(_DSX_DOC["every_n"]),
+    default=_DSX_DOC["every_n"]["default"],
+    help=_DSX_DOC["every_n"]["help"],
 )
 @click.option(
     "--val-split",
     "val_split",
-    type=FINITE_FLOAT,
-    default=0.15,
+    type=_float_range(_DSX_DOC["val_split"]),
+    default=_DSX_DOC["val_split"]["default"],
     show_default=True,
-    help="Fraction of frames held out for validation.",
+    help=_DSX_DOC["val_split"]["help"],
 )
 @click.option(
     "--min-contour-area",
     "min_contour_area",
-    type=int,
-    default=100,
+    type=_int_range(_DSX_DOC["min_contour_area"]),
+    default=_DSX_DOC["min_contour_area"]["default"],
     show_default=True,
-    help="Drop polygons smaller than this area (px).",
+    help=_DSX_DOC["min_contour_area"]["help"],
 )
 def dataset_create(
     experiment_dir: Path,
@@ -3912,12 +3908,11 @@ def dataset_create(
 ) -> None:
     """Export a YOLO dataset from a processing run; blocks until complete."""
     proj = _open_experiment(experiment_dir)
-    frame_selection = {"mode": "every_n", "n": every_n} if every_n else {"mode": "all"}
     try:
         run = proj.generate_dataset(
             name=name,
             source_run_id=source_run_id,
-            frame_selection=frame_selection,
+            frame_selection=dataset_frame_selection(every_n),
             val_split=val_split,
             min_contour_area=min_contour_area,
         )
@@ -4018,8 +4013,7 @@ def dataset_create(
     metavar="TEXT",
     help=_LAB["negative_prompt"].description,
 )
-@_BACKEND_OPT
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def dataset_label(
     experiment_dir: Path,
     name: str,
@@ -4042,14 +4036,7 @@ def dataset_label(
     proj = _open_experiment(experiment_dir)
     if not class_specs:
         raise click.ClickException("provide at least one --class NAME:PROMPT")
-    classes = []
-    for i, spec in enumerate(class_specs):
-        cname, sep, prompt = spec.partition(":")
-        if not sep or not cname.strip() or not prompt.strip():
-            raise click.ClickException(f"--class must be NAME:PROMPT, got {spec!r}")
-        classes.append(
-            LabelingClass(class_id=i, name=cname.strip(), prompt=prompt.strip())
-        )
+    classes = _classes_from_specs(class_specs)
     try:
         run = proj.label_dataset(
             name=name,
@@ -4061,7 +4048,7 @@ def dataset_label(
             val_split=val_split,
             background_share=background_share,
             negative_prompt=negative_prompt,
-            compute=_compute_target(backend, devices),
+            compute=compute_target(backend, devices),
             sampling=sampling,
             model_id=model_id,
             model_variant=model_variant,
@@ -4189,15 +4176,10 @@ def train() -> None:
     "raw_hyperparams",
     multiple=True,
     metavar="KEY=VALUE",
-    help="Set any trainer hyperparam (repeatable); coerced to its declared type.",
+    help="Set any trainer hyperparam (repeatable); checked against the trainer's own "
+    "settings and their ranges.",
 )
-@click.option(
-    "--backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default=None,
-    help="Compute backend (default: the best available: CUDA, then MPS, then CPU).",
-)
-@_DEVICE_OPT
+@_BACKEND_OPTS
 def train_run(
     experiment_dir: Path,
     name: str,
@@ -4223,37 +4205,13 @@ def train_run(
         hyperparams["imgsz"] = imgsz
     if patience is not None:
         hyperparams["patience"] = patience
-    if raw_hyperparams:
-        import detail.trainers.ultralytics_yolo  # noqa: F401 — registers TRAINERS
+    import detail.trainers.ultralytics_yolo  # noqa: F401 — registers TRAINERS
 
-        from detail.core.registries import TRAINERS
+    from detail.core.registries import TRAINERS
 
-        trainer_cls = TRAINERS.get(trainer_id)
-        if trainer_cls is None:
-            raise click.ClickException(
-                f"unknown trainer {trainer_id!r}; available: {sorted(TRAINERS)}"
-            )
-        model_cls = getattr(trainer_cls, "config_model", None)
-        schema = (
-            {
-                name: (field.annotation, field.default)
-                for name, field in model_cls.model_fields.items()
-            }
-            if model_cls is not None
-            else {}
-        )
-        for item in raw_hyperparams:
-            if "=" not in item:
-                raise click.ClickException(
-                    f"--hyperparam must be KEY=VALUE, got {item!r}"
-                )
-            key, raw = item.split("=", 1)
-            key = key.strip()
-            if key in hyperparams:
-                raise click.ClickException(
-                    f"hyperparam {key!r} set twice (a dedicated flag and --hyperparam)"
-                )
-            hyperparams[key] = _coerce_hyperparam(schema, key, raw)
+    hyperparams.update(
+        _hyperparam_pairs(raw_hyperparams, hyperparams, TRAINERS.get(trainer_id))
+    )
     try:
         run = proj.train_model(
             name=name,
@@ -4261,7 +4219,7 @@ def train_run(
             trainer_id=trainer_id,
             base_model=base_model,
             hyperparams=hyperparams,
-            compute=_compute_target(backend, devices) if backend else None,
+            compute=compute_target(backend, devices),
         )
     except (FileNotFoundError, ValueError) as e:
         raise click.ClickException(str(e))
@@ -4578,34 +4536,8 @@ def distill() -> None:
 )
 @click.option("--imgsz", type=int, default=None, help=_TRAIN["imgsz"].description)
 @click.option("--patience", type=int, default=None, help=_TRAIN["patience"].description)
-@click.option(
-    "--label-backend",
-    "label_backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default=None,
-    help="Labeling backend (SAM3 requires CUDA; default: best available).",
-)
-@click.option(
-    "--label-device",
-    "label_devices",
-    multiple=True,
-    type=int,
-    help="Labeling CUDA device index (repeatable).",
-)
-@click.option(
-    "--train-backend",
-    "train_backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default=None,
-    help="Training backend (default: the best available: CUDA, then MPS, then CPU).",
-)
-@click.option(
-    "--train-device",
-    "train_devices",
-    multiple=True,
-    type=int,
-    help="Training CUDA device index (repeatable).",
-)
+@backend_options("label-", "Labeling backend (SAM 3 needs CUDA)")
+@backend_options("train-", "Training backend")
 def distill_run(
     experiment_dir: Path,
     name: str,
@@ -4636,14 +4568,7 @@ def distill_run(
     proj = _open_experiment(experiment_dir)
     if not class_specs:
         raise click.ClickException("provide at least one --class NAME:PROMPT")
-    classes = []
-    for i, spec in enumerate(class_specs):
-        cname, sep, prompt = spec.partition(":")
-        if not sep or not cname.strip() or not prompt.strip():
-            raise click.ClickException(f"--class must be NAME:PROMPT, got {spec!r}")
-        classes.append(
-            LabelingClass(class_id=i, name=cname.strip(), prompt=prompt.strip())
-        )
+    classes = _classes_from_specs(class_specs)
     hyperparams: dict = {}
     if epochs is not None:
         hyperparams["epochs"] = epochs
@@ -4668,13 +4593,13 @@ def distill_run(
             label_model_id=label_model_id,
             label_model_variant=label_model_variant,
             label_compute=(
-                _compute_target(label_backend, label_devices) if label_backend else None
+                compute_target(label_backend, label_devices, prefix="label-")
             ),
             base_model=base_model,
             trainer_id=trainer_id,
             hyperparams=hyperparams or None,
             train_compute=(
-                _compute_target(train_backend, train_devices) if train_backend else None
+                compute_target(train_backend, train_devices, prefix="train-")
             ),
         )
     except (FileNotFoundError, ValueError) as e:
@@ -8160,14 +8085,7 @@ def tools() -> None:
     help=_QSEG_DOC["n_frames"]["help"],
 )
 @_MIN_CONF_OPT
-@click.option(
-    "--backend",
-    type=click.Choice(["cpu", "cuda", "mps"]),
-    default=None,
-    help="Compute backend (default: the best one this machine has that the model "
-    "supports: CUDA, then MPS, then CPU).",
-)
-@_DEVICE_OPT
+@_BACKEND_OPTS
 @click.option(
     "--export",
     "export_path",
@@ -8195,10 +8113,6 @@ def tools_quick_segment(
             model_id = api_tools.default_model_for_machine()
         except RuntimeError as e:
             raise click.ClickException(str(e))
-    if backend is None:
-        # The GUI's compute row picks the same way (gui/compute_target.ComputeTargetRow), and
-        # the resolved backend is what the run's manifest records.
-        backend = best_supported_backend(api_models.supported_backends(model_id))
     sample = mode == "sample"
     if not sample and len(videos) > 1:
         raise click.ClickException(
@@ -8215,6 +8129,18 @@ def tools_quick_segment(
             "--export needs --consecutive: --sample frames are spread across the clip, so "
             "there is no clip to render"
         )
+    # A tool takes the target its surface assembles (`Tool`'s docstring) and has no
+    # `validate()` to pick one in, so the choice is made here, after the options are checked,
+    # through the one resolver every stage uses. The GUI's compute row picks the same way,
+    # and the manifest records it.
+    try:
+        compute = resolve_compute(
+            compute_target(backend, devices),
+            api_models.supported_backends(model_id),
+            what=f"model {model_id!r}",
+        )
+    except ValueError as e:
+        raise click.ClickException(str(e))
     parsed = [
         Prompt(
             targets=[
@@ -8232,7 +8158,7 @@ def tools_quick_segment(
         "prompt": parsed[0],
         "model_id": model_id,
         "model_variant": None,
-        "compute": _compute_target(backend, devices),
+        "compute": compute,
         "mode": mode,
         "whole_video": whole_video,
         "n_frames": n_frames,
@@ -8533,8 +8459,8 @@ def _frame_range(text: str | None) -> tuple[int, int] | None:
     help="Cut a square around the subject rather than keeping the whole field of view.",
 )  # fmt: skip
 @click.option(
-    "--size", "size", type=int, default=None,
-    help="Longest side of an exported clip, in pixels (default 640).",
+    "--size", "size", type=click.IntRange(*CLIP_SIZE_RANGE), default=None,
+    help=f"Longest side of an exported clip, in pixels (default {CLIP_SIZE_PX}).",
 )  # fmt: skip
 @click.option(
     "--for-recording", "for_recordings", multiple=True,

@@ -29,8 +29,10 @@ def test_validate_hyperparams_fills_defaults():
 
 
 def test_validate_hyperparams_rejects_unknown_key():
-    # extra="forbid" on the config model — a pydantic ValidationError (a ValueError)
-    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+    # resolve_method_params refuses it, naming the trainer and what it does take
+    with pytest.raises(
+        ValueError, match=r"ultralytics_yolo has no parameter\(s\) \['learning_rate'\]"
+    ):
         UltralyticsYOLOTrainer().validate_hyperparams({"learning_rate": 0.01})
 
 

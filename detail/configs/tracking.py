@@ -1,8 +1,8 @@
 """Tracking config model (§13) — the typed shape of a tracking run plus the metadata each surface
-reads. The tracker-specific ``hyperparams`` stay a tracker-owned dict: each tracker declares and
-validates its own set via ``HYPERPARAMS_SCHEMA`` / ``validate_hyperparams`` (the per-tracker single
-source), so the model types the field but leaves its checks — and the ``arena_ids`` normalization —
-to ``TrackingModule.validate``, which returns the enriched config."""
+reads. The tracker-specific ``hyperparams`` are checked against the chosen tracker's own
+``config_model`` (``configs/tracker_params.py``, the per-tracker single source), so this model types
+the field but leaves its checks — and the ``arena_ids`` normalization — to
+``TrackingModule.validate``, which returns the enriched config."""
 
 from pydantic import BaseModel, Field
 
@@ -61,7 +61,7 @@ class TrackingConfig(BaseModel):
     )
     hyperparams: dict | None = Field(
         None,
-        description="Tracker-specific hyperparameters; each tracker defines and validates its own "
-        "set.",
+        description="Tracker-specific settings. Each tracker has its own, listed with their "
+        "ranges on the tracker's own page.",
         json_schema_extra={"label": "Hyperparameters"},
     )

@@ -2087,11 +2087,14 @@ def test_the_aligned_canvas_decodes_only_masks_that_could_be_the_largest(
         "detail.storage.video_integrity.validate_source_videos", lambda *a, **k: []
     )
     decoded = []
-    real_decode = embedding.decode_mask
+    from detail.core import subject
+
+    real_decode = subject.decode_mask
     monkeypatch.setattr(
-        embedding,
+        subject,
         "decode_mask",
-        lambda counts, size: decoded.append(counts) or real_decode(counts, size),
+        lambda counts, size, out=None: decoded.append(counts)
+        or real_decode(counts, size, out=out),
     )
     with _registered_embedder():
         _module, config = _validate(recording_dir, _aligned_config())

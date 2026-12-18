@@ -129,7 +129,7 @@ def test_run_tracking_with_no_tracker_records_the_one_it_resolved(tmp_path):
     assert record["tracker_id"] == DEFAULT_TRACKER
     # And the hyperparams it ran with, not an empty dict: the same rule one field over.
     assert set(record["hyperparams"]) == set(
-        TRACKERS[DEFAULT_TRACKER].HYPERPARAMS_SCHEMA
+        TRACKERS[DEFAULT_TRACKER].config_model.model_fields
     )
 
 
@@ -156,7 +156,9 @@ def test_run_tracking_unknown_tracker(tmp_path):
 
 def test_run_tracking_bad_hyperparams(tmp_path):
     recording = _setup(tmp_path)
-    with pytest.raises(ValueError, match="unknown hyperparams"):
+    with pytest.raises(
+        ValueError, match=r"anchor_tracker has no parameter\(s\) \['bogus'\]"
+    ):
         recording.run_tracking("det_01", "anchor_tracker", {"bogus": 1})
 
 
@@ -1192,7 +1194,7 @@ def test_run_prompt_test_unsupported_backend(tmp_path):
     recording = _make_recording(tmp_path)
     _add_video(recording)
     with _registered_fake_model():
-        with pytest.raises(ValueError, match="not supported"):
+        with pytest.raises(ValueError, match="does not support the .cuda. backend"):
             recording.run_prompt_test(
                 "fake_detector",
                 [_text_prompt()],
@@ -1467,6 +1469,8 @@ def test_run_embedding_invalid_cuda_indices(tmp_path, monkeypatch):
                 return 1
 
     monkeypatch.setitem(__import__("sys").modules, "torch", _FakeTorch)
+    # A model that runs on CUDA, so the device numbers are what is wrong.
+    monkeypatch.setattr(_FakeEmbedder, "supported_backends", ["cpu", "cuda"])
     with _registered_embedder():
         with pytest.raises(ValueError, match="not available"):
             recording.run_embedding(

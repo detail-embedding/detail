@@ -4,21 +4,19 @@ The detection-run picker offers detection **specs** (§6.5) — a run's full-lin
 kind — found across the selected recordings, annotated with ``N/M`` coverage; ``config()``
 emits the chosen ``detection_spec`` and the launch resolves it to each recording's own run.
 (The *arena* picker is still common-to-every-recording — arenas are user-named, not runs.)
-The hyperparameter fields are built from the selected tracker's ``HYPERPARAMS_SCHEMA`` and
-rebuilt when the tracker changes, so each tracker's own knobs are editable and ``config()``
-only emits keys it accepts.
+The hyperparameter fields are built from the selected tracker's ``config_model`` and rebuilt
+when the tracker changes, so each tracker's own knobs are editable, carry its ranges and help,
+and ``config()`` only emits keys it accepts.
 """
 
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QLabel,
     QWidget,
 )
 
 from detail.api._runner_modules import PIPELINE_RUNNERS
-from detail.configs.tracker_params import tracker_param, tracker_param_label
 from detail.configs.tracking import DEFAULT_TRACKER, TrackingConfig
 from detail.core.registries import TRACKERS
 from detail.executor.runners import import_runner_modules
@@ -35,14 +33,18 @@ from detail.gui.modules._common import (
 )
 from detail.gui.help_ui import field_label
 from detail.gui.modules._every_n import EveryNRow, source_rate
-from detail.gui._pydantic_form import field_meta
+from detail.gui._pydantic_form import (
+    any_field_value,
+    any_field_widget,
+    field_meta,
+    set_any_field_value,
+)
 from detail.gui.modules.registry import (
     ConfigWidget,
     ModuleUI,
     register_module_ui,
     surfaced,
 )
-from detail.gui.spin import FRACTION, FloatSpin, IntSpin
 from detail.gui.status_color import WARN
 from detail.storage import read_cache
 
@@ -63,34 +65,6 @@ def _is_conf_knob(name: str) -> bool:
     ``conf_threshold`` — ``conf_threshold`` and ``secondary_conf`` today, plus any future
     ``*_conf`` knob. IoU / merge knobs are excluded."""
     return "conf" in name
-
-
-def _make_hp_widget(name: str, typ: type, default) -> QWidget:
-    """A spin/check widget for one ``(type, default)`` schema entry.
-
-    Bounds and step come from ``TRACKER_HYPERPARAM_DOCS`` — the same definition the doc
-    page and the field ``?`` read — not from the default's own magnitude, which used to
-    cap ``iou_weight`` at the 1.0 it defaults to.
-    """
-    if typ is bool:
-        widget = QCheckBox()
-        widget.setChecked(bool(default))
-        return widget
-    param = tracker_param(name)
-    if typ is int:
-        widget = IntSpin()
-        widget.setRange(int(param.minimum), int(param.maximum))
-        widget.setSingleStep(int(param.step or 1))
-        widget.setValue(int(default))
-        return widget
-    if typ is float:
-        widget = FloatSpin(FRACTION)
-        widget.setRange(float(param.minimum), float(param.maximum))
-        if param.step is not None:
-            widget.setSingleStep(param.step)
-        widget.setValue(float(default))
-        return widget
-    raise TypeError(f"unsupported hyperparam type {typ.__name__}")
 
 
 class _TrackingConfig(ConfigWidget):
@@ -173,11 +147,10 @@ class _TrackingConfig(ConfigWidget):
         self._update_conf_warnings()
         self._update_missed_notes()
 
-    def _selected_schema(self) -> dict:
+    def _selected_model(self):
+        """The selected tracker's ``config_model``, or ``None`` for no tracker."""
         tracker_cls = TRACKERS.get(self._tracker.currentText())
-        return (
-            dict(getattr(tracker_cls, "HYPERPARAMS_SCHEMA", {})) if tracker_cls else {}
-        )
+        return getattr(tracker_cls, "config_model", None)
 
     def _make_conf_warning(self) -> QLabel:
         label = QLabel()
@@ -196,11 +169,14 @@ class _TrackingConfig(ConfigWidget):
         self._hp_widgets = {}
         self._conf_warnings = {}
         self._missed_notes = {}
-        for name, (typ, default) in self._selected_schema().items():
-            widget = _make_hp_widget(name, typ, default)
+        model = self._selected_model()
+        tracker_id = self._tracker.currentText()
+        for name in model.model_fields if model is not None else ():
+            widget = any_field_widget(model, name)
             self._hp_widgets[name] = widget
             form.addRow(
-                field_label("tracking", name, f"{tracker_param_label(name)}:"), widget
+                field_label(tracker_id, name, f"{field_meta(model, name)['label']}:"),
+                widget,
             )
             if _is_conf_knob(name):
                 widget.valueChanged.connect(self._update_conf_warnings)
@@ -336,13 +312,17 @@ class _TrackingConfig(ConfigWidget):
         a run **identity** field, so a config that omits a knob and one that states its
         default would compare as different specs and stop matching in a batch.
         """
+        model = self._selected_model()
+        if model is None:
+            return {}
         result = {}
-        for name, (typ, default) in self._selected_schema().items():
+        for name, field in model.model_fields.items():
             widget = self._hp_widgets.get(name)
-            if widget is None:
-                result[name] = default
-                continue
-            result[name] = widget.isChecked() if typ is bool else widget.value()
+            result[name] = (
+                field.default
+                if widget is None
+                else any_field_value(model, name, widget)
+            )
         return result
 
     def load_config(self, config: dict) -> None:
@@ -389,15 +369,12 @@ class _TrackingConfig(ConfigWidget):
         # `iou_tracker` and is fragment overlap on `anchor_tracker`. That leaves a form that is part one tracker
         # and part another with nothing on screen to say so — and it would make the note
         # above ("with its own settings") a lie.
-        if not substituted:
+        model = self._selected_model()
+        if not substituted and model is not None:
             for name, value in (config.get("hyperparams") or {}).items():
                 widget = self._hp_widgets.get(name)
-                if widget is None:
-                    continue
-                if isinstance(widget, QCheckBox):
-                    widget.setChecked(bool(value))
-                else:
-                    widget.setValue(value)
+                if widget is not None:
+                    set_any_field_value(model, name, widget, value)
         self._every_n.set_value(config.get("every_n_frames"))
 
     def config(self) -> dict:

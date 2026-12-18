@@ -27,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 
+from detail.configs.method_params import resolve_method_params
+from detail.configs.tracker_params import AnchorTrackerConfig
 from detail.core.dataclasses import TrackingJob, TrackingProgressEvent
 from detail.core.progress import ThrottledProgress, remaining_seconds
 from detail.core.protocols import Tracker
@@ -76,30 +78,10 @@ class AnchorTracker(Tracker):
     tracker_id = "anchor_tracker"
     supported_backends = ["cpu"]
 
-    HYPERPARAMS_SCHEMA = {
-        "num_subjects": (int, 1),
-        "conf_threshold": (float, 0.1),
-        "secondary_conf": (float, 0.05),
-        "iou_threshold": (float, 0.1),
-        "max_secondary": (int, 2),
-        # Off by default. On, this is a **veto**: `select_subject` walks candidates in
-        # score order and skips every one whose mask is more than one connected region,
-        # so a frame where the detector found the animal clearly can end up with no
-        # subject at all (`track`: `if anchor is None: continue`).
-        # On real recordings of still animals it discarded confident, mid-frame
-        # detections: single frames where a mask splits as the animal moves, and long
-        # runs of a motionless animal holding a pose whose mask was stably split.
-        #
-        # `iou_single_tracker` already defaults this off and says why: the gate rejects the
-        # subject's own split mask and lets selection fall through to whatever else is
-        # contiguous. Anchor has no continuity to fall through to, so it simply loses the
-        # frame. Keeping it as a *preference* — take the best candidate when none is
-        # contiguous — is the better fix and is not this one; this restores the frames.
-        "require_contiguous": (bool, False),
-    }
+    config_model = AnchorTrackerConfig
 
-    def validate_hyperparams(self, hyperparams: dict) -> dict:
-        result = _common.validate_hyperparams(self.HYPERPARAMS_SCHEMA, hyperparams)
+    def validate_hyperparams(self, hyperparams: dict | None) -> dict:
+        result = resolve_method_params(self, hyperparams, owner_id=self.tracker_id)
         if result["num_subjects"] != 1:
             raise ValueError(
                 "anchor_tracker currently supports num_subjects=1 only; "

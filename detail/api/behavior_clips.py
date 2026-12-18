@@ -69,7 +69,7 @@ def export_behavior_clips(
     embed_run_ids: Mapping[str, str],
     renders: Sequence[str] = (clip_render.OVERLAY,),
     crop: bool = False,
-    size: int = 640,
+    size: int = clip_render.CLIP_SIZE_PX,
     max_per_cluster: int | None = None,
     progress=None,
     preview: ClipQueryPreview | None = None,

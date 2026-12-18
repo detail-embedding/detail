@@ -207,6 +207,12 @@ GUARD_FILES = frozenset(
         "tests/gui/test_clip_strips_scan.py",
         # One rule for a read-bound pool's thread count; `os.cpu_count()` nowhere else.
         "tests/core/test_cpu.py",
+        # Every tracker refuses an out-of-range setting at launch, swept over TRACKERS (#161).
+        "tests/trackers/test_tracker_params.py",
+        # Its siblings: dataset export and clip size refused at launch, from the model / range.
+        "tests/api/test_settings_checked_at_launch.py",
+        # A track's detections on a frame are one subject, merged only in core/subject.py.
+        "tests/core/test_subject.py",
         # The montage's CLI opens on the API's defaults (the window reads them directly).
         "tests/api/test_montage_surface_parity.py",
         # A numpy channel swap is a strided copy ~45x slower than visualize's cv2 helpers.
@@ -231,6 +237,14 @@ GUARD_FILES = frozenset(
         # Scans for a listing that reads its records bare, and plants the crash shape (a
         # zero-filled record) under every listing a page reads.
         "tests/storage/test_crash_consistency.py",
+        # One unreadable recording.yaml or config.yaml costs its own row, never the screen:
+        # every cause, the reconciles on open, the CLI, and a scan for a screen that lists
+        # through a strict reader (#152); then what each screen shows for it.
+        "tests/api/test_unreadable_records.py",
+        "tests/gui/test_unreadable_records.py",
+        # One thing a screen cannot read costs that thing and says so: a view of many things
+        # is read item by item, and no failure handler drops its error unexplained (#157).
+        "tests/gui/test_background_each.py",
         # A file a user hands in is parsed through one reader per format, so a malformed
         # one is a message naming the file and line, not the parser's traceback (#33).
         "tests/storage/test_user_file_readers.py",
@@ -240,6 +254,8 @@ GUARD_FILES = frozenset(
         "tests/test_user_file_shapes.py",
         # Every CLI path option is `cli_paths.UserPath`, so a quoted `~` is the home folder.
         "tests/test_cli_paths.py",
+        # Every CLI backend option leaves the choice to the stage, which resolves it once.
+        "tests/test_cli_compute.py",
         # The CLI root shows a UserInputError as one line and lets a bug's traceback
         # through; one row per #33 finding with a CLI step.
         "tests/test_cli_user_errors.py",

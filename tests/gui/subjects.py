@@ -628,6 +628,28 @@ def _an_advanced_player(experiment, recording):
     return player
 
 
+def _an_unreadable_entry(experiment):
+    """The listing's own entry for a recording whose read fails, made through
+    ``dirscan.list_each`` rather than by damaging the shared fixture every other dialog uses.
+    """
+    from detail.core.errors import UserInputError
+    from detail.storage import dirscan
+
+    def unreadable(recording_id):
+        raise UserInputError(
+            f"{experiment.dir}/recordings/{recording_id}/recording.yaml is not valid YAML "
+            "(line 2, column 1): expected ',' or ']', but got '<stream end>'"
+        )
+
+    (entry,) = dirscan.list_each(
+        ["recording_009"],
+        unreadable,
+        kind="recording",
+        path_of=lambda rid: f"recordings/{rid}/recording.yaml",
+    ).unreadable
+    return entry
+
+
 def _providers(experiment, recording) -> dict:
     """What each constructor argument is filled with, keyed by the parameter's **name**.
 
@@ -669,6 +691,9 @@ def _providers(experiment, recording) -> dict:
         # The fixture's synthesized embedding run — what the input-image and clip dialogs
         # scrub through.
         "embed_run_id": lambda: "emb_01",
+        # What a row or card for an item a listing could not read opens (`gui/unreadable.py`).
+        "unreadable": lambda: _an_unreadable_entry(experiment),
+        "root": lambda: experiment.dir,
         # One clip of the fixture's own recording, for the window a strip's thumbnail opens
         # into. A provider rather than an exemption: the dialog is then really built and really
         # checked, which is the difference the ratchet on NEEDS_CONTEXT exists to push towards.

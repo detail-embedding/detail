@@ -13,6 +13,8 @@ from collections import namedtuple
 
 import numpy as np
 
+from detail.core import subject
+
 
 def mask_centroid(mask: np.ndarray) -> tuple[float, float]:
     """Center of mass ``(x, y)`` of a ``(H, W)`` bool mask; ``(nan, nan)`` when empty.
@@ -97,7 +99,7 @@ def frame_geometry(mask: np.ndarray | None, bboxes, frame_hw) -> FrameGeometry:
 
     ``bboxes`` are the frame's **normalized xyxy** rows for this subject — several when the
     segmentation split the animal into fragments, which are OR-merged into ``mask`` upstream. The
-    box returned is their **union**, the same quantity ``render_preview._Candidate`` computes;
+    box returned is their **union** (``core/subject.py``), the box every reader of the subject uses;
     taking the highest-confidence one instead would describe the largest fragment and call it the
     animal.
 
@@ -113,10 +115,7 @@ def frame_geometry(mask: np.ndarray | None, bboxes, frame_hw) -> FrameGeometry:
     boxes = np.asarray(list(bboxes), dtype=np.float64).reshape(-1, 4)
     if len(boxes) == 0:
         return NO_GEOMETRY
-    union = np.array(
-        [boxes[:, 0].min(), boxes[:, 1].min(), boxes[:, 2].max(), boxes[:, 3].max()],
-        dtype=np.float32,
-    )
+    union = subject.union_box(boxes).astype(np.float32)
     height, width = int(frame_hw[0]), int(frame_hw[1])
     area = float("nan")
     cx = cy = float("nan")

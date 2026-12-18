@@ -35,6 +35,7 @@ from detail.configs.keypoint_detect import (
     KeypointDetectConfig,
 )
 from detail.core import lookahead
+from detail.core.dataclasses import ComputeTarget
 from detail.core.examples import ExampleFrame, ExampleSet
 from detail.core.keypoints import (
     InstanceFrame,
@@ -47,8 +48,8 @@ from detail.core.protocols import ModelNotReadyError
 from detail.core.registries import KEYPOINT_MODELS
 from detail.core.skeleton import Skeleton
 from detail.core.utils import (
-    check_cuda_indices,
     decode_mask,
+    resolve_compute,
     resolve_device,
     resolve_downstream_every_n,
     utc_timestamp,
@@ -238,7 +239,9 @@ def build_method(
     )
 
 
-def resolve_method(experiment_dir: Path, config: dict, compute) -> dict:
+def resolve_method(
+    experiment_dir: Path, config: dict, compute: ComputeTarget | None
+) -> ComputeTarget:
     """Resolve a keypoint method for a run and write what was resolved back into ``config``
     (Tenet 9): the variant, ``weights_source`` (where a student's weights live), the
     skeleton and its digest, the **example-set snapshot** (id,
@@ -248,7 +251,8 @@ def resolve_method(experiment_dir: Path, config: dict, compute) -> dict:
 
     Shared by keypoint detect's ``validate`` and the distill label stage's plan, so a patch
     method is checked (set runnable, weights installed, backend supported) and recorded the
-    same way wherever it runs.
+    same way wherever it runs. Returns the compute target it checked: ``compute``, or the
+    fastest this method can run on here when it is ``None`` (``utils.resolve_compute``).
 
     Raises:
         ValueError: An unknown method, a missing or unwanted example set, an unrunnable set,
@@ -307,14 +311,12 @@ def resolve_method(experiment_dir: Path, config: dict, compute) -> dict:
     status = model.readiness()
     if not status.ready:
         raise ModelNotReadyError(status)
-    if compute.backend not in model.supported_backends:
-        raise ValueError(
-            f"method {model_id!r} does not support backend {compute.backend!r}; "
-            f"supports {model.supported_backends}"
-        )
-    model.check_backend(compute.backend)
-    if compute.backend == "cuda" and compute.device_indices:
-        check_cuda_indices(compute.device_indices)
+    compute = resolve_compute(
+        compute,
+        model.supported_backends,
+        what=f"method {model_id!r}",
+        check_backend=model.check_backend,
+    )
 
     skeleton = model.skeleton()
     skeleton.validate()
@@ -340,7 +342,7 @@ def resolve_method(experiment_dir: Path, config: dict, compute) -> dict:
         config[name] = settings.get(name, config.get(name))
     matching = getattr(model, "matching", None)
     config["matching"] = dict(matching) if matching else None
-    return config
+    return compute
 
 
 def _build_model(job: KeypointDetectJob, experiment_dir: Path):
@@ -717,7 +719,6 @@ class KeypointDetectModule(ProcessingModule):
         experiment_dir = recording_dir.parent.parent
         detection_run_id = config["detection_run_id"]
         model_id = config["model_id"]
-        compute = config["compute"]
 
         det_entry = {r["id"]: r for r in recording_data.get("detection_runs", [])}.get(
             detection_run_id
@@ -741,7 +742,10 @@ class KeypointDetectModule(ProcessingModule):
             video_integrity.validate_source_videos(recording_dir, recording_data)
         )
 
-        resolve_method(experiment_dir, config, compute)
+        # Left out (`None`) means the fastest this method can run on here, written back (#156).
+        config["compute"] = resolve_method(
+            experiment_dir, config, config.get("compute")
+        )
         from detail.models.resolve import keypoint_method_class
 
         config["min_pose_confidence"] = resolve_min_pose_confidence(

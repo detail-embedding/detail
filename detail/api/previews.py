@@ -34,6 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
+from detail.core import subject
 from detail.core import visualize
 from detail.core.progress import OperationCancelled, ThrottledProgress
 from detail.storage import previews as store
@@ -456,7 +457,6 @@ def _build_masks(recording, part_index: int, tracking_run_id: str, report=None) 
     from pycocotools import mask as mask_utils
 
     from detail.api.run_preview import _build_part, tracking_cadence, tracking_entries
-    from detail.core.utils import decode_mask
 
     data = recording_store.read_recording(recording.dir)
     part = recording_store.video_files(data)[part_index]
@@ -534,24 +534,19 @@ def _build_masks(recording, part_index: int, tracking_run_id: str, report=None) 
                 a, b = int(lo[proxy_frame]), int(hi[proxy_frame])
                 if b > a:
                     got = rows(a, b)
+                    # Each track's detections with a mask on this frame are one subject:
+                    # their masks OR-ed, their boxes' union (core/subject.py).
+                    oids = np.asarray(got["oid"]).astype(np.int64)
+                    has = (oids >= 0) & (np.asarray(got["rle"]) != "")
                     merged: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-                    for j in range(b - a):
-                        oid = int(got["oid"][j])
-                        counts = str(got["rle"][j])
-                        if oid < 0 or not counts:
-                            continue
-                        mask = decode_mask(counts, mask_hw)
-                        box = np.asarray(got["bbox"][j], dtype=np.float64)
-                        if oid in merged:
-                            old_mask, old_box = merged[oid]
-                            mask = mask | old_mask
-                            box = np.concatenate(
-                                [
-                                    np.minimum(box[:2], old_box[:2]),
-                                    np.maximum(box[2:], old_box[2:]),
-                                ]
-                            )
-                        merged[oid] = (mask, box)
+                    for oid in np.unique(oids[has]).tolist():
+                        mine = np.flatnonzero(has & (oids == oid))
+                        merged[oid] = (
+                            subject.union_mask(got["rle"][mine], mask_hw),
+                            subject.union_box(
+                                np.asarray(got["bbox"][mine], dtype=np.float64)
+                            ),
+                        )
                     for oid in sorted(merged):
                         mask, box = merged[oid]
                         small = (

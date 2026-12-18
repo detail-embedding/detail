@@ -1191,9 +1191,16 @@ every surface displays.
 - **Names are unique.** A collision the tool caused (an import proposing two files with the same
   stem) is suffixed: `m27_day3` becomes `m27_day3_2` (`Experiment.unique_name`). A name a user
   typed (`Recording.set_name`) is refused with a `ValueError` if another recording has it.
-- **Lookup.** `Experiment.recording_names()` is the `{recording_id: name}` display map.
+- **Lookup.** `Experiment.recording_names()` is the `{recording_id: name}` display map; a
+  recording whose `recording.yaml` cannot be read is in it under its id.
   `Experiment.resolve_recording(ref)` takes what a user types: an exact id wins, then a unique
   name; anything else raises `KeyError` rather than guessing. Display a name wherever one will do.
+- **Listing versus computing.** A screen lists recordings through
+  `Experiment.recording_listing()` (experiments: `Experiment.listing_all()`), which returns the
+  records it read and an `UnreadableEntry` (file, reason) for each it could not, so one bad file
+  costs its own row (#152). `Experiment.recordings` raises on the first unreadable one, naming
+  the file: a computation over every recording must not quietly run over fewer. Guard:
+  `tests/api/test_unreadable_records.py`.
 
 Guard: `tests/api/test_recording_identity.py`.
 
@@ -1410,7 +1417,7 @@ class ComputeTarget:
     cloud_instance: str | None          # for cloud: "A100" | "g4dn.xlarge" | etc.
 ```
 
-The `ComputeTarget` rides on the job (no `config.yaml` default; §1). The model receives only the resolved device string from `core/utils.resolve_device`: Ultralytics-style indices for CUDA (`"0"`, `"0,1"`), or `"mps"` / `"cpu"`. A torch-backed model's `load` turns that into a torch device with `core/utils.torch_device` (`"0,1"` → `"cuda:0"`). `device_indices: None` resolves to GPU 0 — spreading a run over every available GPU when none are named is not built; name the indices to use more than one. The `"cloud"` backend and the two `cloud_*` fields are design (§6): `resolve_device` refuses `"cloud"`.
+The `ComputeTarget` rides on the job (no `config.yaml` default; §1). Left out (`None`, from a CLI command with no `--backend` or an API call with no `compute`), it is resolved by `core/utils.resolve_compute` to the fastest backend this machine has that the component runs on, in the stage's `validate()` (written back, Tenet 9) or in the API method that launches without a stage. No CLI command or API path picks one of its own; the app's compute row shows its pick before the run, where the user can change it (`tests/test_cli_compute.py`). The model receives only the resolved device string from `core/utils.resolve_device`: Ultralytics-style indices for CUDA (`"0"`, `"0,1"`), or `"mps"` / `"cpu"`. A torch-backed model's `load` turns that into a torch device with `core/utils.torch_device` (`"0,1"` → `"cuda:0"`). `device_indices: None` resolves to GPU 0 — spreading a run over every available GPU when none are named is not built; name the indices to use more than one. The `"cloud"` backend and the two `cloud_*` fields are design (§6): `resolve_device` refuses `"cloud"`.
 
 ### Model variants (size axis)
 
@@ -2742,6 +2749,8 @@ Training a custom detection model is a two-phase workflow: dataset generation fo
 
 `Experiment.generate_dataset(name, source_run_id, frame_selection, val_split, …)` builds a dataset from an existing **detection or tracking run** — the experiment processing run (`run_NNN`) and its per-recording runs. No new inference: it reuses the run's stored masks. A *tracking* run source can restrict to assigned tracks / in-arena detections (drop `object_id < 0`) for clean labels.
 
+Its settings are checked against `configs/dataset_export.DatasetExportConfig` before anything is written, the model the CLI's flags and the dialog's boxes read: `every_n` (`frame_selection`'s `n`, ≥ 1), and `val_split` and `min_contour_area`, declared once in `configs/labeling.py` for both dataset sources. A `frame_selection` that is neither `{"mode": "all"}` nor `{"mode": "every_n", "n": N}` is refused; the record keeps that dict unchanged.
+
 **Frame reading is forward-sequential, not seek-based (Tenet 11).** Export is a batch pipeline operation, so it reads each recording's source video (the same one detection used) **start-to-finish with `cv2` `cap.read()`**, picking off the selected frames as it passes them. This is required both by Tenet 11 *and* for correctness: jumping to a frame in H.264 can land on a neighbouring keyframe, so the extracted image would not match the mask used as its label. Reading sequentially in the same order detection processed the part guarantees image ↔ label frame-exactness. (A sparse selection still reads the whole video — pure I/O, no inference.)
 
 For each selected frame that has a mask in the run: write the frame as `images/{train|val}/<stem>.jpg` (cv2), and write one YOLO label line per detection — `class_id x1 y1 x2 y2 …` (normalized polygon from `cv2.findContours` on the decoded mask, dropping contours under `min_contour_area`). Class ids come from the run's `class_name`s (a stable name→id map recorded in `dataset.yaml`). The val split is stratified per recording. The job is a `DatasetExportJob` (executor job: progress via `LabelingProgressEvent`). Examples are staged as they are written and split once the set is known (`_dataset_common.StagedExamples`). A stop keeps what was exported and records the dataset as `status: partial`; there is no resume — a failed or unwanted partial export is re-run.
@@ -2945,9 +2954,9 @@ MPS and CPU are supported if the trainer declares them in `supported_backends`. 
 ```python
 @dataclass
 class LabelingClass:
-    class_id: int
-    name: str
-    prompt: str       # SAM3 text prompt for this class
+    class_id: int     # 0 to n-1 over a job's classes, one each (Ultralytics refuses a gap)
+    name: str         # distinct: labeling maps a detection to its id by class name
+    prompt: str       # SAM3 text prompt for this class; distinct
 
 @dataclass
 class LabelingJob:
@@ -3083,6 +3092,8 @@ status: "complete"          # "running" | "complete" | "partial" | "failed"
 > source. Frames are read by seeking, each decoded exactly (`read_frame_at` with the
 > part's timestamp map; Tenet 11's labeling-sampler exception); a frame the decoder cannot
 > land on is skipped and redrawn from the same part, seeded by the dataset id.
+
+**Class ids.** A surface never numbers classes itself: it hands the `(name, prompt)` rows it keeps to `configs/labeling.number_classes`, which numbers them 0 to n-1 in order, so a blank form row leaves no gap (#155). `Experiment.label_dataset` and `distill` refuse, before a run exists, a class list whose ids are not 0 to n-1 one each, or in which a name or a prompt repeats (`configs/labeling.check_classes`). `storage/datasets.write_data_yaml`, which every dataset source writes through, applies the same id-and-name rule (`check_class_numbering`).
 
 Sampling is proportional to recording frame count — longer recordings contribute more frames. The total `n_frames` is distributed across source recordings weighted by their frame counts. Within each video, `LabelingJob.sampling` picks the draw: `"stratified"` (the default) spreads the frames evenly across time, `"uniform"` draws them at random without replacement.
 
@@ -3680,15 +3691,23 @@ class AnchorTracker(Tracker):
     tracker_id = "anchor_tracker"
     supported_backends = ["cpu"]
 
-    HYPERPARAMS_SCHEMA = {
-        "num_subjects":       (int,   1),   # restricted to 1 for now
-        "conf_threshold":     (float, 0.1), # primary/anchor minimum
-        "secondary_conf":     (float, 0.05),# secondary minimum (≤ conf_threshold)
-        "iou_threshold":      (float, 0.1), # secondary must overlap an anchor by ≥ this
-        "max_secondary":      (int,   2),   # cap per anchor
-        "require_contiguous": (bool,  False),# veto masks with >1 connected component
-    }
+    config_model = AnchorTrackerConfig  # configs/tracker_params.py
+    # num_subjects        int   1     ≥ 1, restricted to 1 for now
+    # conf_threshold      float 0.1   0–1, primary/anchor minimum
+    # secondary_conf      float 0.05  0–1, secondary minimum (≤ conf_threshold)
+    # iou_threshold       float 0.1   0–1, secondary must overlap an anchor by ≥ this
+    # max_secondary       int   2     ≥ 0, cap per anchor
+    # require_contiguous  bool  False veto masks with >1 connected component
 ```
+
+**A tracker's settings are a pydantic model**, like a trainer's or a query method's (§6.5):
+`configs/tracker_params.py` declares one per tracker, carrying each setting's type, default,
+range, label and help. `validate_hyperparams` checks a run's `hyperparams` against it through
+`configs/method_params.resolve_method_params`, so an unknown name, a `true`/`false` for a number
+or a value out of range is refused at launch, from the CLI and the Python API as from the GUI.
+The GUI form, the CLI's `--hyperparam` (whose values stay strings for the model to type) and the
+generated settings page (`modules/<tracker_id>.md`) all read the same model. A fraction is
+bounded 0–1; a count or weight is bounded below only, with `ui_max` capping the form's box.
 
 `require_contiguous` is **off by default**. On, it is a *veto*, not a preference: `select_subject`
 walks candidates in score order and skips every one whose mask is more than one connected region,
@@ -3703,7 +3722,7 @@ a *preference* — is the better fix and is not yet built.
 
 For the known-subject-count case (one animal per recording) at a low detection threshold, a multi-subject IoU tracker spawns a track per spurious detection. `AnchorTracker` instead, per frame: (1) keeps the single top-confidence detection above `conf_threshold` whose bbox center is in the arena, as the subject anchor (`object_id 0`) — and, when `require_contiguous` is on, whose mask is a single connected component (a `cv2.connectedComponents` contiguity gate); (2) attaches nearby lower-confidence detections (above `secondary_conf`, bbox IoU ≥ `iou_threshold` with the anchor, up to `max_secondary`) with the **same** `object_id` — recovering fragments when the detector splits the animal across detections; (3) leaves everything else `object_id = -1`. Identity is trivial for one subject (track 0 in every frame); `num_subjects > 1` requires a cross-frame association layer and is rejected by `validate_hyperparams` until built. The mask resolution for the contiguity decode is read once from the detection run's `job.json` envelope (`mask_resolution`).
 
-**A track may hold more than one detection per frame.** The assignment zarr already permits this (one `object_id` per detection row; the id simply repeats within a frame). The embedding stage (§14) groups a track's detection rows by frame and **OR-merges their masks into one subject silhouette per frame** — so the secondaries become full-silhouette recovery, and there is exactly one embedded image per frame. This is a no-op for a tracker run that assigns ≤1 detection per track-frame (e.g. `iou_single_tracker` at its default `max_merge = 0`, where each group has size 1). The render-preview (§14) merges the same way so its input-image preview matches what is embedded.
+**A track may hold more than one detection per frame.** The assignment zarr already permits this (one `object_id` per detection row; the id simply repeats within a frame). The embedding stage (§14) groups a track's detection rows by frame and **OR-merges their masks into one subject silhouette per frame** — so the secondaries become full-silhouette recovery, and there is exactly one embedded image per frame. This is a no-op for a tracker run that assigns ≤1 detection per track-frame (e.g. `iou_single_tracker` at its default `max_merge = 0`, where each group has size 1). The render-preview (§14) merges the same way so its input-image preview matches what is embedded. **Every reader of "the track on this frame" merges, and they merge through one function**: `core/subject.py` groups a track's rows by frame, takes the union of their boxes, ORs their masks, and takes the class, confidence and `det_row` of the highest-confidence piece. Clip footage and montages, frame slices, the masked crops, the sampler, embedding, kinematics, the location tables and the preview cache all call it, so a split animal is one animal everywhere; a reader that keeps one piece, or lists the frame once per piece, is the bug `tests/core/test_subject.py` scans for. Viewers that draw every detection (the run preview's overlay, the mask pane) keep the pieces apart on purpose.
 
 ### `IoUSingleTracker` — IoU-continuity single-subject tracker
 
@@ -3713,16 +3732,15 @@ class IoUSingleTracker(Tracker):
     tracker_id = "iou_single_tracker"
     supported_backends = ["cpu"]
 
-    HYPERPARAMS_SCHEMA = {
-        "conf_threshold":     (float, 0.05), # min conf to be a subject candidate
-        "secondary_conf":     (float, 0.05), # min conf for an attachable fragment (≤ conf_threshold)
-        "merge_iou":          (float, 0.1),  # bbox-overlap pre-filter for fragment merging
-        "merge_mask_iou":     (float, 0.5),  # mask-overlap floor: rejects glass reflections
-        "max_merge":          (int,   0),    # fragments merged per frame (0 = cleanest silhouette)
-        "iou_weight":         (float, 1.0),  # weight of the IoU-continuity bonus in the score
-        "max_missed":         (int,   30),   # frames the subject may be absent before re-acquire
-        "require_contiguous": (bool,  False),# off: IoU continuity already locks onto the subject
-    }
+    config_model = IoUSingleTrackerConfig  # configs/tracker_params.py
+    # conf_threshold      float 0.05  0–1, min conf to be a subject candidate
+    # secondary_conf      float 0.05  0–1, min conf for an attachable fragment (≤ conf_threshold)
+    # merge_iou           float 0.1   0–1, bbox-overlap pre-filter for fragment merging
+    # merge_mask_iou      float 0.5   0–1, mask-overlap floor: rejects glass reflections
+    # max_merge           int   0     ≥ 0, fragments merged per frame (0 = cleanest silhouette)
+    # iou_weight          float 1.0   ≥ 0, weight of the IoU-continuity bonus in the score
+    # max_missed          int   30    ≥ 0, frames the subject may be absent before re-acquire
+    # require_contiguous  bool  False off: IoU continuity already locks onto the subject
 ```
 
 Single-subject (`object_id 0`) like `AnchorTracker`, but selection has **memory**. `AnchorTracker` picks the per-frame argmax-confidence detection with no state, so a one-frame confidence spike on a distractor steals the subject. `IoUSingleTracker` instead walks the full detection span (a zero-detection frame still ages the subject) and per frame:
@@ -5068,7 +5086,7 @@ Also built: `Experiment.set_metadata` (name/description; `description` is a `con
 
 **Import progress (§3)** — `Recording.add_video_part(path, progress=None)` copies the part in at its original rate and resolution; a stage that wants fewer frames sets a `every_n_frames` on the run (§4). `progress(stage, fraction, detail)` reports the import stage (Reading timestamps → Copying). `DINOv3.readiness` now reports missing `torch`/`transformers` (not-ready) so the pre-run check explains what to install instead of failing deep in the worker.
 
-**Managed workspace:** experiments live under the `default` storage location's root (§2, `storage/locations.py`). `Experiment.list_all()` lists them and `Experiment.create(name)` defaults there — so the GUI Home lists/creates experiments with no folder picker (experiments are tracked in one managed location, not imported from arbitrary folders). The full `StorageLocation` surface (storage.yaml config UI, cloud backends) is still to come.
+**Managed workspace:** experiments live under the `default` storage location's root (§2, `storage/locations.py`). `Experiment.listing_all()` lists them (an experiment whose `config.yaml` cannot be read is an `UnreadableEntry`, a card of its own on Home) and `Experiment.create(name)` defaults there — so the GUI Home lists/creates experiments with no folder picker (experiments are tracked in one managed location, not imported from arbitrary folders). The full `StorageLocation` surface (storage.yaml config UI, cloud backends) is still to come.
 
 ---
 

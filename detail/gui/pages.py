@@ -104,8 +104,10 @@ from detail.api import models as api_models
 from detail.api import skeletons as api_skeletons
 from detail.api.spatial_categories import CATEGORIES_BY_KEY, SPATIAL_CATEGORIES
 from detail.gui.arena import SPATIAL_KINDS
+from detail.storage import locations
 from detail.storage import metadata as metadata_store
 from detail.storage import read_cache
+from detail.storage import recording as recording_store
 from detail.storage import spatial as spatial_store
 from detail.api import checks as api_checks
 from detail.api import exporters
@@ -130,6 +132,7 @@ from detail.gui.run_activity import LiveRunPanel
 from detail.gui.scroll import PageScroll
 from detail.gui.tools.registry import TOOL_GUIS, import_tool_uis
 from detail.gui import sections as gui_sections
+from detail.gui import unreadable as unreadable_ui
 from detail.gui.busy import run_busy, run_progress
 from detail.gui.snapshots import snapshot_columns, snapshot_rows
 from detail.gui.status_color import (
@@ -143,6 +146,7 @@ from detail.gui.status_color import (
 )
 from detail.gui.workers import (
     BackgroundCall,
+    BackgroundEach,
     FitProgressWorker,
     InstallModelWorker,
     RunProgressWorker,
@@ -210,7 +214,6 @@ def _part_location(recording_dir, part: dict) -> str:
     absolute path. If the referenced root isn't registered on this machine, show the
     ``root/rel`` reference and say so — the user needs to register/relink it.
     """
-    from detail.storage import recording as recording_store
     from detail.storage import video_roots
 
     source = part.get("source")
@@ -448,8 +451,13 @@ def _recording_display_name(recording) -> str:
 
 
 def _recording_rows(experiment):
-    """``(ids, rows, an import is live)`` for the recordings table. Qt-free, runs OFF the UI
-    thread — it is one ``recording.yaml`` read per recording (mtime-cached).
+    """``(ids, rows, an import is live, unreadable)`` for the recordings table. Qt-free, runs
+    OFF the UI thread — it is one ``recording.yaml`` read per recording (mtime-cached).
+
+    A recording whose ``recording.yaml`` cannot be read is a row of its own, its id and
+    "cannot be read" where the name goes (the name is in that file), after the readable ones;
+    ``unreadable`` maps its id to the entry the row opens (#152). Before, one such file made
+    this raise, and the worker's failure handler left the table empty with nothing said.
 
     Pinned, because a row asks the same file for eight different fields and every
     ``Recording`` property is its own read: 9.0 round trips per recording without it, 2.0
@@ -459,8 +467,12 @@ def _recording_rows(experiment):
     in-memory answer, which it alone can see.
     """
     with read_cache.pinned():
-        recordings = experiment.recordings  # off-thread
-        active = any(s.import_status in ("queued", "importing") for s in recordings)
+        listing = experiment.recording_listing()  # off-thread
+        recordings = listing.items
+        active = any(
+            s.import_status in recording_store.ACTIVE_IMPORT_STATUSES
+            for s in recordings
+        )
         rows = [
             (
                 s.name,
@@ -473,7 +485,12 @@ def _recording_rows(experiment):
             )
             for s in recordings
         ]
-        return [s.id for s in recordings], rows, active
+        rows += [
+            (unreadable_ui.row_label(e), "", "", "", "", "", "")
+            for e in listing.unreadable
+        ]
+        ids = [s.id for s in recordings] + [e.id for e in listing.unreadable]
+        return ids, rows, active, {e.id: e for e in listing.unreadable}
 
 
 #: The Import CSV button's hover text — how a sheet's rows find their recordings, built
@@ -1924,10 +1941,10 @@ _CARD_STAGES = (("detection", "detect"), ("tracking", "track"), ("embedding", "e
 def _card_facts(experiment) -> dict:
     """Everything a card says beyond its name, in one pass, off the UI thread.
 
-    Qt-free and returning plain data, so ``HomePage`` can compute it for the whole
-    workspace in a ``BackgroundCall`` — the same treatment ``preview_image`` already gets,
-    for the same reason. Every read here scales with the experiment: the recording listing,
-    the run records, three stats for the mtime.
+    Qt-free and returning plain data, so ``HomePage`` can compute it for each experiment in
+    a ``BackgroundEach`` — the same treatment ``preview_image`` gets, for the same reason.
+    Every read here scales with the experiment: the recording listing, the run records, three
+    stats for the mtime.
 
     Recording-scoped CLI runs (``detection run`` ...) carry no ``run_NNN`` and so are not
     counted; those commands are being retired in favour of ``process <stage>``,
@@ -2036,6 +2053,30 @@ class _ExperimentCard(QFrame):
             "  ·  ".join(f"{label} {counts[module]}" for module, label in _CARD_STAGES)
         )
 
+    def set_facts_failed(self, exc: BaseException) -> None:
+        """Say the counts could not be read, and why, where they would have been (#157)."""
+        entry = self._failure(exc)
+        self._summary.setText(unreadable_ui.failure_line(entry))
+        self._summary.setToolTip(entry.reason)
+        # Elided by the layout rather than wrapped: the card keeps its neighbours' height.
+        self._summary.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        set_label_color(self._summary, WARN)
+        self._stages.setText("")
+
+    def set_preview_failed(self, exc: BaseException) -> None:
+        """Say the still could not be made, with why on hover — never a stuck "…" (#157)."""
+        self._thumb.setText(unreadable_ui.CANNOT_BE_READ)
+        self._thumb.setToolTip(self._failure(exc).reason)
+        set_label_color(self._thumb, MUTED)
+
+    def _failure(self, exc: BaseException):
+        experiment_dir = Path(self._experiment.dir)
+        return unreadable_ui.failure(
+            "experiment", experiment_dir.name, experiment_dir, exc
+        )
+
     def set_preview(self, path) -> None:
         """Show the cached still, or say why there isn't one (never an empty box)."""
         if path is None:
@@ -2109,6 +2150,64 @@ class _ExperimentCard(QFrame):
         return super().eventFilter(watched, event)
 
 
+class _UnreadableExperimentCard(QFrame):
+    """An experiment whose ``config.yaml`` cannot be read: its folder name and why, in place of
+    its card (#152).
+
+    Before, Home read every experiment's name while building its cards, so one such file kept
+    every other experiment off the screen and the app's front door would not open. Shaped like
+    :class:`_ExperimentCard` so the list still scans as one list; double-click explains it
+    (`gui/unreadable.py`) rather than opening an experiment nothing can read.
+    """
+
+    def __init__(self, unreadable, root: Path):
+        super().__init__()
+        self._entry = unreadable
+        self._root = Path(root)
+        self.setFrameShape(QFrame.Shape.Box)
+        self.setLineWidth(1)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)  # this card opens something
+        self.setFixedHeight(_ExperimentCard._CARD_H)
+        row = QHBoxLayout(self)
+        thumb = QLabel(unreadable_ui.CANNOT_BE_READ)
+        thumb.setFixedSize(_ExperimentCard._THUMB_W, _ExperimentCard._THUMB_H)
+        thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        set_label_color(thumb, MUTED)
+        row.addWidget(thumb)
+        text = QVBoxLayout()
+        name = QLabel(unreadable.id)
+        font = name.font()
+        font.setBold(True)
+        name.setFont(font)
+        text.addWidget(name)
+        detail = QLabel(unreadable_ui.failure_line(unreadable))
+        detail.setToolTip(unreadable.reason)
+        # Elided by the layout rather than wrapped: the card keeps its neighbours' height.
+        detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        set_label_color(detail, WARN)
+        text.addWidget(detail)
+        text.addWidget(QLabel("Double-click for what to do."))
+        text.addStretch()
+        row.addLayout(text, 1)
+        for label in self.findChildren(QLabel):
+            label.installEventFilter(self)
+
+    def explain(self) -> None:
+        """What the double-click opens: which file, why, and its folder."""
+        unreadable_ui.UnreadableDialog(self._entry, self._root, self).exec()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.explain()
+        super().mouseDoubleClickEvent(event)
+
+    def eventFilter(self, watched, event) -> bool:
+        """Explain on a double-click over a label too (see `_ExperimentCard.eventFilter`)."""
+        if event.type() == QEvent.Type.MouseButtonDblClick:
+            self.explain()
+            return True
+        return super().eventFilter(watched, event)
+
+
 class HomePage(QWidget):
     """The workspace home: one card per experiment. ``on_open(Experiment)`` opens one.
     (The setup-readiness checklist lives on the Configuration page, not here.)"""
@@ -2133,6 +2232,9 @@ class HomePage(QWidget):
         self._scroll.setWidget(inner)
         self._layout.addWidget(self._scroll, 1)
         self._cards: list[_ExperimentCard] = []
+        #: Experiments whose config.yaml cannot be read (#152) — after the readable ones, and
+        #: kept apart from `_cards`, which the background facts and stills are zipped against.
+        self._unreadable_cards: list[_UnreadableExperimentCard] = []
         self._preview_worker = None
         self._facts_worker = None
         # One counter for both deliveries: a refresh is the single event that invalidates
@@ -2151,18 +2253,27 @@ class HomePage(QWidget):
         self._layout.addLayout(row)
 
     def _refresh(self) -> None:
-        self._experiments = Experiment.list_all()
+        # Read here, once per experiment, rather than by each card asking for its name: one
+        # config.yaml that cannot be read costs its own card, not the screen (#152).
+        listing = Experiment.listing_all()
+        self._experiments = list(listing.items)
         # Bumped here, not in `_load_previews`: it has to cover the cards going away, and
         # a refresh that finds no experiments returns before starting a worker at all.
         self._preview_gen += 1
-        for card in self._cards:
+        for card in self._cards + self._unreadable_cards:
             discard(card)
         self._cards = []
+        self._unreadable_cards = []
         for experiment in self._experiments:
             card = _ExperimentCard(experiment, self._on_open)
             # Before the trailing stretch, so cards stay top-packed as the list grows.
             self._holder.insertWidget(self._holder.count() - 1, card)
             self._cards.append(card)
+        root = locations.experiments_root()
+        for entry in listing.unreadable:
+            card = _UnreadableExperimentCard(entry, root / entry.id)
+            self._holder.insertWidget(self._holder.count() - 1, card)
+            self._unreadable_cards.append(card)
         self._load_facts()
         self._load_previews()
 
@@ -2176,55 +2287,68 @@ class HomePage(QWidget):
         "not responding" — and it scales with the number of experiments. Same treatment as
         the stills below, for the same reason: cards render immediately and the numbers
         arrive when they arrive.
+
+        Each card's counts are read **on their own** (`BackgroundEach`): one experiment
+        whose counts cannot be read says so on its own card, and every other card still gets
+        its numbers (#157).
         """
         experiments = list(self._experiments)
         if not experiments:
             return
         generation = self._preview_gen
-        self._facts_worker = BackgroundCall(
-            lambda: [_card_facts(e) for e in experiments], receiver=self
+        self._facts_worker = BackgroundEach(experiments, _card_facts, receiver=self)
+        self._facts_worker.item_done.connect(
+            lambda i, facts, g=generation: self._apply_facts(g, i, facts)
         )
-        self._facts_worker.done.connect(
-            lambda facts, g=generation: self._apply_facts(g, facts)
+        self._facts_worker.item_failed.connect(
+            lambda i, exc, g=generation: self._apply_facts(g, i, exc)
         )
-        self._facts_worker.failed.connect(
-            lambda _exc: None
-        )  # cards keep their placeholder
         self._facts_worker.start()
 
-    def _apply_facts(self, generation: int, facts: object) -> None:
-        if generation != self._preview_gen:  # see _apply_previews
+    def _apply_facts(self, generation: int, index: int, facts: object) -> None:
+        """One card's counts, or the exception reading them raised."""
+        if generation != self._preview_gen:  # see _apply_preview
             return
-        for card, card_fact in zip(self._cards, facts):
-            card.set_facts(card_fact)
+        card = self._cards[index]
+        if isinstance(facts, BaseException):
+            card.set_facts_failed(facts)
+        else:
+            card.set_facts(facts)
 
     def _load_previews(self) -> None:
         """Fill the stills in off the UI thread.
 
         The first listing of a workspace decodes a frame per experiment; after that each
         is a file read. Either way Home must not decode video while someone is looking at
-        it, so cards render immediately and the pictures arrive when they arrive.
+        it, so cards render immediately and the pictures arrive when they arrive — each on its
+        own, like the counts (#157).
         """
         experiments = list(self._experiments)
         if not experiments:
             return
         generation = self._preview_gen
-        self._preview_worker = BackgroundCall(
-            lambda: [e.preview_image() for e in experiments], receiver=self
+        self._preview_worker = BackgroundEach(
+            experiments, lambda e: e.preview_image(), receiver=self
         )
-        self._preview_worker.done.connect(
-            lambda paths, g=generation: self._apply_previews(g, paths)
+        self._preview_worker.item_done.connect(
+            lambda i, path, g=generation: self._apply_preview(g, i, path)
         )
-        self._preview_worker.failed.connect(lambda _exc: None)  # cards keep their text
+        self._preview_worker.item_failed.connect(
+            lambda i, exc, g=generation: self._apply_preview(g, i, exc)
+        )
         self._preview_worker.start()
 
-    def _apply_previews(self, generation: int, paths: object) -> None:
+    def _apply_preview(self, generation: int, index: int, path: object) -> None:
+        """One card's still, or the exception making it raised."""
         # A *refresh* replaced the cards this result was computed for. The page closing is
         # the other way these cards go away, and a generation cannot see it — nothing runs
         # here on the way out — so that half is the worker's `receiver=self` (`GuiWorker`).
         if generation != self._preview_gen:
             return
-        for card, path in zip(self._cards, paths):
+        card = self._cards[index]
+        if isinstance(path, BaseException):
+            card.set_preview_failed(path)
+        else:
             card.set_preview(path)
 
     def _new_experiment(self) -> None:
@@ -2523,7 +2647,8 @@ def _experiment_summary(experiment) -> dict[str, str]:
     dashboard should show anyway.
     """
     with read_cache.pinned():
-        recordings = experiment.recordings  # off-thread (see the docstring)
+        listing = experiment.recording_listing()  # off-thread (see the docstring)
+        recordings = listing.items
         with_video = sum(1 for r in recordings if r.video_parts)
         empty = len(recordings) - with_video
         runs = experiment.processing_runs  # off-thread
@@ -2534,9 +2659,13 @@ def _experiment_summary(experiment) -> dict[str, str]:
             run_bits.append(f"{running} running")
         if failed:
             run_bits.append(f"{failed} failed")
-        rec_text = f"{len(recordings)} · {with_video} with video"
+        rec_text = (
+            f"{len(recordings) + len(listing.unreadable)} · {with_video} with video"
+        )
         if empty:
             rec_text += f", {empty} empty"
+        if listing.unreadable:
+            rec_text += f", {len(listing.unreadable)} {unreadable_ui.CANNOT_BE_READ}"
         return {
             "metadata": f"{len(experiment.metadata_columns)} columns · "
             f"{len(experiment.recording_metadata)} rows",
@@ -3577,6 +3706,8 @@ class ExperimentRecordingsPage(QWidget):
         self._ids: list[str] = []
         #: Bumped by every rebuild; rows delivered against an older one are dropped.
         self._table_gen = 0
+        #: Id → `UnreadableEntry` for the rows whose recording.yaml cannot be read (#152).
+        self._unreadable: dict = {}
         self._rows_worker = None
         #: Whether a fill is in flight — i.e. whether the table's zero rows mean anything yet.
         self._reading = False
@@ -3656,9 +3787,24 @@ class ExperimentRecordingsPage(QWidget):
             lambda result, g=generation: self._apply_rows(g, result)
         )
         self._rows_worker.failed.connect(
-            lambda _exc: None
-        )  # the table keeps what it has
+            lambda exc, g=generation: self._rows_failed(g, exc)
+        )
         self._rows_worker.start()
+
+    def _rows_failed(self, generation: int, exc: BaseException) -> None:
+        """Say the table could not be read, rather than "reading…" for good (#157).
+
+        Rows already on screen from an earlier read stay: they are the last good answer, and
+        the refresh that failed is retried by the next one.
+        """
+        if generation != self._table_gen:
+            return
+        self._reading = False
+        if not self._ids:
+            entry = unreadable_ui.failure(
+                "recordings", "", Path(self._experiment.dir), exc
+            )
+            self._install_table([], unreadable_ui.table_notice("The recordings", entry))
 
     def _apply_rows(self, generation: int, result) -> None:
         # A later rebuild owns the table now (the generation); the page going away is the
@@ -3666,7 +3812,8 @@ class ExperimentRecordingsPage(QWidget):
         # worker's `receiver=self` (`GuiWorker`).
         if generation != self._table_gen:
             return
-        ids, rows, active = result
+        ids, rows, active, unreadable = result
+        self._unreadable = unreadable
         # The pending source comes from the **in-memory** import queue, so it is read here
         # rather than in the worker — and it is the truer answer while an import is live,
         # since the part is not written yet (TRIAL_NOTES #3).
@@ -3678,6 +3825,7 @@ class ExperimentRecordingsPage(QWidget):
         self._ids = ids
         self._reading = False  # the table's zero rows now *mean* zero recordings
         self._install_table(rows, self._EMPTY_TEXT)
+        self._mark_unreadable()
         self._import_active = active
         if getattr(self, "_cancel_btn", None) is not None:
             self._cancel_btn.setVisible(self._cancel_imports is not None)
@@ -3695,6 +3843,16 @@ class ExperimentRecordingsPage(QWidget):
         self._table_holder.addWidget(table)
         self._table = table
 
+    def _mark_unreadable(self) -> None:
+        """Each unreadable row's reason as its tooltip; a double-click explains it in full."""
+        model = self._table.view.model()
+        for row in range(model.rowCount()):
+            entry = self._unreadable.get(row_id(model.index(row, 0)))
+            if entry is None:
+                continue
+            for column in range(model.columnCount()):
+                model.item(row, column).setToolTip(entry.detail)
+
     def refresh(self) -> None:
         """Re-read the recordings table (the shell calls this on import events)."""
         self._rebuild_table()
@@ -3706,7 +3864,11 @@ class ExperimentRecordingsPage(QWidget):
 
     def _open_row(self, index) -> None:
         key = row_id(index)
-        if key is not None:
+        if key in self._unreadable:
+            unreadable_ui.UnreadableDialog(
+                self._unreadable[key], self._experiment.dir, self
+            ).exec()
+        elif key is not None:
             self._on_open(key)
 
     def _add_recordings(self) -> None:
@@ -3751,7 +3913,9 @@ class ExperimentRecordingsPage(QWidget):
         except (FileNotFoundError, ValueError) as exc:
             QMessageBox.critical(self, "Import bundle", str(exc))
             return
-        existing = [s.id for s in self._experiment.recordings]
+        # The folder listing, not the records: an unreadable recording still owns its id, and a
+        # bundle that reused it would write over it (#152).
+        existing = self._experiment.recording_ids
         errors, warnings = manifest_store.validate_manifest(folder, manifest, existing)
         if errors:
             QMessageBox.critical(
@@ -4262,8 +4426,9 @@ class _ImportSpatialDialog(Dialog):
         self._experiment = experiment
         self.setWindowTitle(f"Import scene geometry — {recording.name}")
         self.resize(560, 480)
+        # Readable recordings only: one that cannot be read has no scene to copy (#152).
         self._others = (
-            [r for r in experiment.recordings if r.id != recording.id]
+            [r for r in experiment.recording_listing().items if r.id != recording.id]
             if experiment is not None
             else []
         )
@@ -4682,7 +4847,10 @@ class CopyToRecordingsDialog(Dialog):
         super().__init__(parent)
         self._recording = recording
         self._experiment = experiment
-        self._others = [r for r in experiment.recordings if r.id != recording.id]
+        # Readable recordings only: one that cannot be read cannot take a scene (#152).
+        self._others = [
+            r for r in experiment.recording_listing().items if r.id != recording.id
+        ]
         #: Target ids the *user* turned off, kept apart from the ones a full block turns
         #: off. Without the split, toggling a category rebuilds every row's check state
         #: and silently rearms a selection somebody had narrowed on purpose — on an
@@ -7604,8 +7772,16 @@ class ExperimentAnalysisPage(QWidget):
             lambda: _analysis_rows(experiment), receiver=self  # off-thread
         )
         self._rows_worker.done.connect(self._apply_rows)
-        self._rows_worker.failed.connect(lambda _exc: None)  # the notice stays as it is
+        self._rows_worker.failed.connect(self._rows_failed)
         self._rows_worker.start()
+
+    def _rows_failed(self, exc: BaseException) -> None:
+        """Say the runs could not be read, rather than "reading…" for good (#157)."""
+        self._reading = False
+        entry = unreadable_ui.failure("analysis", "", Path(self._experiment.dir), exc)
+        self._table.set_empty_text(
+            unreadable_ui.table_notice("The analysis runs", entry)
+        )
 
     def _apply_rows(self, result) -> None:
         ids, rows = result
@@ -8620,7 +8796,9 @@ class MetadataPage(QWidget):
         # and every one of those is its own ``recording.yaml`` read without the pin —
         # see ``_recording_rows`` above, and ``tests/gui/test_page_read_cost.py``.
         with read_cache.pinned():
-            recordings = self._experiment.recordings
+            # Readable recordings only; one that cannot be read is a row on the Recordings
+            # page, which says why (#152).
+            recordings = self._experiment.recording_listing().items
             self._recordings = [s.id for s in recordings]
             file_cells = [_file_name_cell(s) for s in recordings]
             self._completion_cells = [
