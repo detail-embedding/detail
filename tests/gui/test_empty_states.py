@@ -119,6 +119,10 @@ NOT_A_COLLECTION_PAGE = {
         "the same widget and let the page itself be dropped without anything failing"
     ),
     "RecordingDetailPage": "a detail page; its tables are sections of one recording",
+    "FileCheckDialog": (
+        "a report, not a collection: no rows means every file was read, which its notice "
+        "says, and `test_file_check_gui.py` builds that state through the overview's button"
+    ),
     "KeypointsManagerPage": (
         "the skeleton library always lists the four built-in presets, so its table is "
         "never empty; its notice (`(no skeletons yet…)`) covers a library that failed "

@@ -97,13 +97,13 @@ def _run_check(qapp, experiment_dir):
     return page, page._file_check_dialog
 
 
-def test_the_button_is_in_the_row_after_export(qapp, experiment_dir):
+def test_the_button_is_in_the_row_that_holds_export(qapp, experiment_dir):
     page = gui_pages.ExperimentOverviewPage(
         Experiment.open(experiment_dir), lambda kind: None
     )
     row = page._export_btn.parentWidget()
     texts = [b.text() for b in row.findChildren(QPushButton)]
-    assert texts[:2] == ["Export experiment…", "Check this experiment's files"]
+    assert texts == ["Export experiment…", "Save", "Check this experiment's files"]
 
 
 def test_the_dialog_lists_the_one_file_that_cannot_be_read(qapp, experiment_dir):

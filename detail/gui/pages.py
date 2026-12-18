@@ -2769,15 +2769,16 @@ class ExperimentOverviewPage(QWidget):
         )
         self._export_btn.clicked.connect(self._export)
         buttons.addWidget(self._export_btn)
+        save = QPushButton("Save")
+        save.clicked.connect(self._save)
+        buttons.addWidget(save)
         # Always shown: it is what the line above names when something cannot be read,
-        # and what a maintainer runs before a change to a writer goes out.
+        # and what a maintainer runs before a change to a writer goes out. After Save,
+        # which stays beside Export: those two act on the fields above this row.
         self._check_btn = QPushButton(CHECK_FILES)
         self._check_btn.setToolTip(CHECK_FILES_TOOLTIP)
         self._check_btn.clicked.connect(self._check_files)
         buttons.addWidget(self._check_btn)
-        save = QPushButton("Save")
-        save.clicked.connect(self._save)
-        buttons.addWidget(save)
         # The slack goes after both buttons, never between them — `_section_row` states the
         # rule and this row broke it, leaving Save 760px from Export on a wide window.
         buttons.addStretch()
