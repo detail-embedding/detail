@@ -315,7 +315,9 @@ def test_experiment_status_lists_every_unreadable_item_and_counts_them(experimen
     _raise_number(
         experiment_dir / "recordings/recording_001/recording.yaml", "recording_record"
     )
-    (experiment_dir / "analysis/an_01/analysis.yaml").write_text("a: [", "utf-8")
+    (experiment_dir / "analysis/an_01/analysis.yaml").write_text(
+        "a: [", encoding="utf-8"
+    )
     out = _cli("experiment", "status", "--experiment", str(experiment_dir))
     assert (
         "  recording_001  cannot be read: This recording was made by a newer Detail. "

@@ -128,7 +128,11 @@ detail/
 │   ├── locations.py      # this machine's folders (§2); read_storage() is the sole reader of
 │   │                     # storage.yaml — one parse per change on disk, a stat per lookup
 │   ├── roots.py          # the alias maps in storage.yaml; register_root is its only writer
-│   ├── dirscan.py        # one enumeration per listing, instead of a stat per field
+│   ├── dirscan.py        # one enumeration per listing, instead of a stat per field;
+│   │                     # Listing / UnreadableEntry: what a listing read and what it could not
+│   ├── unreadable_items.py # every item of an experiment that cannot be read, by kind
+│   │                     # (Experiment.unreadable_entries); reads what the listings read,
+│   │                     # finds each file's format in the table, writes nothing
 │   ├── records.py        # the record doorway's storage face: core/records.py plus the cached
 │   │                     # read and save_record (create, or rewrite keeping the file's number)
 │   ├── user_yaml.py      # THE reader for YAML a user hands in or edits: a mistake is a

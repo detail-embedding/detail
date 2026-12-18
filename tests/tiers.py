@@ -216,6 +216,8 @@ GUARD_FILES = frozenset(
         # No typed reader drops or stops on a setting it does not know; every module
         # names its stored settings.
         "tests/core/test_unknown_settings.py",
+        # No module reads a recording's run lists or streams past the per-entry check.
+        "tests/storage/test_run_list_readers.py",
         # --- source scans over detail/ ------------------------------------------- #
         "tests/storage/test_path_serialization.py",
         # No design-plan section note ("§16") in text a user reads.

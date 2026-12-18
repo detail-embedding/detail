@@ -198,13 +198,34 @@ not. Every stage command takes `--experiment` and
 `--recording`. For every run parameter's bounds, default, and description in one
 table, see the [Parameters reference](reference/parameters.md).
 
+### Items that cannot be read
+
+Only `config.yaml` can stop an experiment from opening. Any other file that is damaged, or was
+made by a newer version of Detail, costs only the item it belongs to. The commands that list an
+experiment's items print the readable ones as usual, then one line for each item they could not
+read:
+
+```
+  run_004  cannot be read: This run was made by a newer Detail. Update Detail to open it.
+  an_02  analysis/an_02/analysis.yaml cannot be read: line 4, column 1: ...
+  det_01  machine.yaml cannot be read: This run was made by a newer Detail. Update Detail to open it.
+```
+
+The last form is a file kept beside a run's results (`machine.yaml`, `resources.yaml`): the run
+itself still works. The exit status does not change. This applies to `experiment status`,
+`recording status`, `process list`, `process status`, `analysis list`, `dataset list`,
+`train list`, `distill list` and `comparison list`. From Python,
+`Experiment.unreadable_entries()` returns the same items.
+
 ### `experiment`
 - `create <name> --dir <parent>`: create `<parent>/<name>/`. Use
   `--dir ~/Documents/DetailExperiments` to put it in the GUI's managed workspace.
 - `status --experiment <dir>`: identity + recording list + per-recording run counts. A
   recording whose `recording.yaml` cannot be read (a hand edit, a sync conflict, a file you
-  may not read) is listed by its id as `(cannot be read: <file> <why>)`, and the rest are
-  still shown.
+  may not read) is listed by its id, `<id>  <file> cannot be read: <why>`, and the rest are
+  still shown. So is anything else that cannot be read (a run, a dataset, a file beside a
+  run's results), followed by `N items cannot be read; run "detail experiment check <dir>"
+  for details.` See [Items that cannot be read](#items-that-cannot-be-read).
 - `import-metadata --experiment <dir> --csv <file> [--key <column>] [--dry-run]`: bulk-set
   recording grouping variables from a CSV (see [Recording information](#recording-information)).
 - `export-metadata --experiment <dir> --csv <file>`: write the current metadata to a

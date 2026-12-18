@@ -24,6 +24,7 @@ from PyQt6.QtCore import (
     pyqtSignal,
 )
 from PyQt6.QtGui import (
+    QBrush,
     QColor,
     QDesktopServices,
     QFont,
@@ -5367,7 +5368,19 @@ class RecordingDetailPage(QWidget):
             recording.unreadable_runs, receiver=self
         )
         self._unreadable_worker.done.connect(self._add_unreadable_runs)
+        self._unreadable_worker.failed.connect(self._unreadable_runs_failed)
         self._unreadable_worker.start()
+
+    def _unreadable_runs_failed(self, exc: BaseException) -> None:
+        """Say the check failed, in the label above the table: the rows shown are the
+        runs that read, and whether any other could not be read is not known."""
+        entry = unreadable_ui.failure(
+            "recording", self._recording.id, Path(self._recording.dir), exc
+        )
+        self._runs_stale_lbl.setText(
+            unreadable_ui.table_notice("This recording's other runs", entry)
+        )
+        self._runs_stale_lbl.setVisible(True)
 
     def _add_unreadable_runs(self, entries) -> None:
         """A row per run of this recording that cannot be read, after the readable ones."""

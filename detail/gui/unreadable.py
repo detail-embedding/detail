@@ -136,7 +136,14 @@ class RunFilesNote(QLabel):
 
         self._worker = BackgroundCall(read, receiver=self)
         self._worker.done.connect(self.show_entries)
+        self._worker.failed.connect(self.show_failure)
         self._worker.start()
+
+    def show_failure(self, exc: BaseException) -> None:
+        """Say the check itself failed, where its answer would have gone."""
+        self.setText(f"This run's files could not be checked: {exc}")
+        self.setToolTip("")
+        self.setVisible(True)
 
     def show_entries(self, entries) -> None:
         self.setText("\n".join(run_file_line(entry) for entry in entries))

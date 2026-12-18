@@ -1,0 +1,302 @@
+"""Where the app shows an item it cannot read: the rail, a recording's run history, the
+experiment overview, a run's page, a launch window, and the item's own page.
+
+The class, the cases and the API half are in ``tests/api/test_unreadable_entries.py``. This
+file holds the screens, through the real main window, on a copy of the newest stored
+samples with one file broken at a time. No run is started.
+
+Set ``DETAIL_GUI_SHOTS`` to a folder to keep a picture of each surface as it is checked.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+import yaml
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QLabel, QPushButton
+
+from detail.api.experiment import Experiment
+from detail.core import formats
+from detail.gui import pages as gui_pages
+from detail.gui import sections as gui_sections
+from detail.gui import unreadable as unreadable_ui
+from detail.gui.status_color import MUTED
+from detail.storage import recording as recording_store
+from tests.gui.conftest import drain_until
+from tests.stored_samples import place
+
+NEWEST = place.set_names()[-1]
+RECORDING = "recordings/recording_000"
+NEWER_RUN = "This run was made by a newer Detail. Update Detail to open it."
+
+
+@pytest.fixture(scope="module")
+def placed(tmp_path_factory):
+    return place.place_set(NEWEST, tmp_path_factory.mktemp("set") / NEWEST)
+
+
+@pytest.fixture
+def experiment_dir(placed, tmp_path):
+    source = next(p.parent for p in placed.rglob("config.yaml"))
+    target = tmp_path / "workspace" / source.name
+    shutil.copytree(source, target)
+    recording_store.clear_recording_cache()
+    return target
+
+
+def _edit(path: Path, change) -> None:
+    body = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    change(body)
+    path.write_text(yaml.safe_dump(body, sort_keys=False), encoding="utf-8")
+
+
+def _raise_number(path: Path, format: str) -> None:
+    _edit(path, lambda b: b.update(schema_version=formats.current(format) + 1))
+
+
+def _window(qapp, experiment_dir):
+    from detail.gui.app import MainWindow
+
+    window = MainWindow()
+    window.resize(1100, 720)
+    window._open_experiment(Experiment.open(experiment_dir))
+    return window
+
+
+def _shot(widget, name: str) -> None:
+    folder = os.environ.get("DETAIL_GUI_SHOTS")
+    if folder:
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        widget.grab().save(str(Path(folder) / f"{name}.png"))
+
+
+def _texts(widget) -> list[str]:
+    return [label.text() for label in widget.findChildren(QLabel)]
+
+
+def _open_section(qapp, window, kind: str):
+    node = window._top_node(kind)
+    node.setExpanded(True)
+    readable = {s.kind: s for s in gui_sections.sections()}[kind].child_kind
+    drain_until(
+        qapp,
+        lambda: node.childCount() > 0
+        and node.child(0).data(0, Qt.ItemDataRole.UserRole) is not None
+        and node.child(0).data(0, Qt.ItemDataRole.UserRole)[0]
+        in (readable, gui_sections.UNREADABLE),
+    )
+    return node
+
+
+def _unreadable_rows(node) -> list:
+    rows = [node.child(i) for i in range(node.childCount())]
+    return [
+        row
+        for row in rows
+        if row.data(0, Qt.ItemDataRole.UserRole)[0] == gui_sections.UNREADABLE
+    ]
+
+
+def test_the_rail_lists_an_unreadable_run_after_the_readable_ones(qapp, experiment_dir):
+    record = experiment_dir / "analysis/an_02/analysis.yaml"
+    _edit(record, lambda body: body["artifacts"][0].update(from_the_future=1))
+    window = _window(qapp, experiment_dir)
+    node = _open_section(qapp, window, "analysis")
+    (row,) = _unreadable_rows(node)
+    assert node.indexOfChild(row) == node.childCount() - 1
+    assert row.text(0) == "an_02 — cannot be read"
+    assert row.foreground(0).color() == MUTED
+    assert row.toolTip(0).splitlines() == [
+        "This run was made by a newer Detail. Update Detail to open it.",
+        "analysis/an_02/analysis.yaml: unknown setting 'artifacts[].from_the_future'",
+    ]
+    assert "an_02" not in " ".join(
+        node.child(i).text(0) for i in range(node.childCount() - 1)
+    )
+    _shot(window, "rail_row")
+
+    window._on_tree_click(row, 0)
+    page = window._content.currentWidget()
+    assert isinstance(page, gui_pages.UnreadableItemPage)
+    texts = _texts(page)
+    assert texts[0] == "an_02 — cannot be read"
+    assert "This run was made by a newer Detail. Update Detail to open it." in texts
+    detail = next(
+        label
+        for label in page.findChildren(QLabel)
+        if label.text().startswith("analysis/an_02/analysis.yaml: unknown setting")
+    )
+    assert detail.font().family() == gui_pages._mono().family()
+    assert "File: analysis/an_02/analysis.yaml" in texts
+    assert [b.text() for b in page.findChildren(QPushButton)] == ["Show folder"]
+    assert window._tree.currentItem() is row  # the rail selection follows the page
+    assert "an_02" in window._context_base
+    _shot(window, "item_page")
+
+
+def test_show_folder_opens_the_folder_holding_the_file(
+    qapp, experiment_dir, monkeypatch
+):
+    (experiment_dir / "runs/run_001/run.yaml").write_text("a: [", encoding="utf-8")
+    entry = Experiment.open(experiment_dir).unreadable_entries(kinds={"run"})[0]
+    opened = []
+    monkeypatch.setattr(
+        gui_pages, "_open_local_path", lambda widget, path: opened.append(path)
+    )
+    page = gui_pages.UnreadableItemPage(entry, experiment_dir)
+    page.findChild(QPushButton).click()
+    assert opened == [experiment_dir / "runs/run_001"]
+
+
+@pytest.mark.parametrize(
+    "section, record, shown",
+    [
+        ("recordings", f"{RECORDING}/recording.yaml", "recording_000"),
+        ("datasets", "datasets/*/dataset.yaml", None),
+        ("models", "models/*/model.yaml", None),
+        ("models", "distill/*/distill.yaml", None),
+        ("runs", "runs/run_001/run.yaml", "run_001"),
+        ("comparisons", "comparisons/*/comparison.yaml", None),
+    ],
+)
+def test_every_section_lists_its_own_kinds(
+    qapp, experiment_dir, section, record, shown
+):
+    path = sorted(experiment_dir.glob(record))[0]
+    path.write_text("a: [", encoding="utf-8")
+    recording_store.clear_recording_cache()
+    window = _window(qapp, experiment_dir)
+    node = _open_section(qapp, window, section)
+    (row,) = _unreadable_rows(node)
+    assert row.text(0) == f"{shown or path.parent.name} — cannot be read"
+    assert path.relative_to(experiment_dir).as_posix() in row.toolTip(0)
+    for other in gui_sections.sections():
+        if other.kind != section and other.children:
+            assert _unreadable_rows(_open_section(qapp, window, other.kind)) == []
+
+
+def test_the_overview_counts_every_unreadable_item(qapp, experiment_dir):
+    (experiment_dir / RECORDING / "detections/det_01/job.json").write_bytes(b"")
+    _raise_number(
+        experiment_dir / RECORDING / "detections/det_02/machine.yaml", "run_machine"
+    )
+    sorted(experiment_dir.glob("exports/*/export_run.yaml"))[0].write_text(
+        "a: [", encoding="utf-8"
+    )
+    (experiment_dir / "stream_presets.yaml").write_text("a: [", encoding="utf-8")
+    window = _window(qapp, experiment_dir)
+    page = window._content.currentWidget()
+    assert isinstance(page, gui_pages.ExperimentOverviewPage)
+    drain_until(qapp, lambda: not page._unreadable_line.isHidden())
+    assert page._unreadable_line.text() == (
+        '4 items cannot be read. "Check this experiment\'s files" lists them.'
+    )
+    _shot(window, "overview_line")
+
+
+def test_the_overview_says_nothing_when_everything_reads(qapp, experiment_dir):
+    window = _window(qapp, experiment_dir)
+    page = window._content.currentWidget()
+    drain_until(qapp, lambda: page._counts["runs"].text() != "…")
+    assert page._unreadable_line.isHidden()
+    assert page._unreadable_line.text() == ""
+
+
+def test_a_recordings_run_history_lists_a_run_it_cannot_read(qapp, experiment_dir):
+    path = experiment_dir / RECORDING / "recording.yaml"
+    _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
+    window = _window(qapp, experiment_dir)
+    window._open_recording("recording_000")
+    page = window._content.currentWidget()
+    drain_until(qapp, lambda: bool(page._unreadable_runs))
+    model = page._runs_table.view.model()
+    rows = [model.index(r, 1).data() for r in range(model.rowCount())]
+    assert rows[-1] == "det_02 — cannot be read"
+    assert "det_02" not in rows[:-1] and "det_01" in rows
+    last = model.rowCount() - 1
+    assert model.item(last, 1).toolTip().splitlines()[0] == NEWER_RUN
+    assert "detection_runs.from_the_future" in model.item(last, 1).toolTip()
+    _shot(page._runs_table, "run_history_row")
+    page._open_run_row(model.index(last, 1))
+    opened = window._content.currentWidget()
+    assert isinstance(opened, gui_pages.UnreadableItemPage)
+    assert _texts(opened)[0] == "det_02 — cannot be read"
+
+
+def test_a_run_page_says_which_run_file_cannot_be_read(qapp, experiment_dir):
+    _raise_number(
+        experiment_dir / RECORDING / "detections/det_01/machine.yaml", "run_machine"
+    )
+    window = _window(qapp, experiment_dir)
+    window._open_run("run_001")
+    page = window._content.currentWidget()
+    note = page.findChild(unreadable_ui.RunFilesNote)
+    drain_until(qapp, lambda: not note.isHidden())
+    assert note.text() == f"machine.yaml: cannot be read — {NEWER_RUN}"
+    assert "recording_000/detections/det_01/machine.yaml" in note.toolTip()
+    _shot(window, "run_page_line")
+
+
+@pytest.mark.parametrize(
+    "opener, item, folder",
+    [
+        ("_open_analysis_run", "an_01", "analysis/an_01"),
+        ("_open_dataset", None, "datasets"),
+        ("_open_model", None, "models"),
+    ],
+)
+def test_the_other_run_pages_say_it_too(qapp, experiment_dir, opener, item, folder):
+    target = experiment_dir / folder
+    if item is None:
+        target = sorted(p for p in target.iterdir() if (p / "machine.yaml").is_file())[
+            0
+        ]
+    _raise_number(target / "machine.yaml", "run_machine")
+    window = _window(qapp, experiment_dir)
+    getattr(window, opener)(target.name)
+    page = window._content.currentWidget()
+    note = page.findChild(unreadable_ui.RunFilesNote)
+    drain_until(qapp, lambda: not note.isHidden())
+    assert note.text().startswith("machine.yaml: cannot be read — ")
+
+
+def test_a_run_page_with_readable_run_files_shows_no_line(qapp, experiment_dir):
+    window = _window(qapp, experiment_dir)
+    window._open_run("run_001")
+    note = window._content.currentWidget().findChild(unreadable_ui.RunFilesNote)
+    drain_until(qapp, lambda: not note._worker.isRunning())
+    assert note.isHidden() and note.text() == ""
+
+
+@pytest.mark.parametrize("dialog_name", ["LaunchRunDialog", "LaunchAnalysisDialog"])
+def test_a_launch_window_notes_the_recording_it_cannot_read(
+    qapp, experiment_dir, dialog_name
+):
+    from detail.gui import launch
+
+    _raise_number(experiment_dir / RECORDING / "recording.yaml", "recording_record")
+    recording_store.clear_recording_cache()
+    dialog = getattr(launch, dialog_name)(Experiment.open(experiment_dir))
+    dialog.show()
+    drain_until(qapp, lambda: dialog._recordings.count() > 0)
+    assert dialog._unreadable_note.isVisible()
+    assert dialog._unreadable_note.text() == "1 recording cannot be read"
+    assert "recording_000" not in dialog._selected_recordings()
+    dialog._select_all.click()
+    assert "recording_000" not in dialog._selected_recordings()  # not offered
+    _shot(dialog, f"launch_note_{dialog_name}")
+    dialog.close()
+
+
+def test_a_launch_window_shows_no_note_when_every_recording_reads(qapp, experiment_dir):
+    from detail.gui import launch
+
+    dialog = launch.LaunchRunDialog(Experiment.open(experiment_dir))
+    dialog.show()
+    drain_until(qapp, lambda: dialog._recordings.count() > 0)
+    assert not dialog._unreadable_note.isVisible()
+    dialog.close()

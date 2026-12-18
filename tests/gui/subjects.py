@@ -317,6 +317,9 @@ def page_builders(pages_mod, comparison_mod) -> dict:
         # once per test file and shared with nothing. `an_experiment_with_completed_runs` is
         # that setup, in one place, and it costs 0.24s.
         "RunDetailPage": lambda p: pages_mod.RunDetailPage(p, "run_001"),
+        "UnreadableItemPage": lambda p: pages_mod.UnreadableItemPage(
+            an_unreadable_entry(), p.dir
+        ),
         "RecordingRunDetailPage": lambda p: pages_mod.RecordingRunDetailPage(
             p, "recording_001", "detection", "det_01"
         ),
@@ -439,6 +442,19 @@ def an_example_set(experiment) -> str:
     if existing:
         return existing[0].id
     return experiment.create_example_set("examples", "midline_2").id
+
+
+def an_unreadable_entry():
+    """What a listing returns for a run a newer Detail made: the item page's whole input."""
+    from detail.storage.dirscan import UnreadableEntry
+
+    return UnreadableEntry(
+        kind="analysis_run",
+        id="an_02",
+        path="analysis/an_02/analysis.yaml",
+        reason="This run was made by a newer Detail. Update Detail to open it.",
+        detail="analysis/an_02/analysis.yaml: number 2; this Detail reads up to 1",
+    )
 
 
 def an_imported_stream(recording) -> str:
