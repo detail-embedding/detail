@@ -139,11 +139,18 @@ def system_report() -> list[tuple[str, str]]:
     return hostinfo.system_report()
 
 
-def run_check(check_id: str) -> CheckResult:
-    """Run one check by id, in-process (raises KeyError for an unknown id)."""
+def run_check(check_id: str, *, isolated: bool = False) -> CheckResult:
+    """Run one check by id (raises KeyError for an unknown id).
+
+    In-process by default. ``isolated=True`` runs a ``subprocess`` check in a fresh
+    interpreter, as ``run_checks`` does, so it sees what is installed now and a backend
+    import it makes stays out of this process; an ``inproc`` check runs inline either way.
+    """
     import_checks()
     if check_id not in CHECKS:
         raise KeyError(f"unknown check {check_id!r}")
+    if isolated and CHECKS[check_id].isolation == "subprocess":
+        return _run_in_subprocess([check_id])[check_id]
     return _run_inline(check_id)
 
 

@@ -9,8 +9,23 @@ user's old experiment.
 - ``test_the_plan_covers_every_registry``: the ids ``SAMPLE_PLAN`` names include every id
   registered, and every id it names exists. A registry member added without a step fails
   here on the day it is added (the planted id below is the negative case).
+- Which registries are compared is not a hand-kept list. It was one, and it left out the
+  four model registries that ``SAMPLE_PLAN`` named and ``DESIGN_PLAN.md`` said were
+  compared: a step's ``exercises`` key that nothing compared was skipped without a word.
+  Now every registry of ``detail/core/registries.py`` is compared unless ``NOT_COMPARED``
+  says why its members write no file, every job type with a runner is compared, and a
+  registry a step names that nothing compares is a gap.
 - A set is frozen: its zip matches the hash in its manifest, and is within the size limits.
 - No text file in a set holds a path on any computer, or a credential other than the fake.
+  **A text inside a file read as binary escapes a text scan**: an exported experiment is a
+  ``.tar`` or ``.tar.gz``, its ``export.yaml`` records the exporting machine's video roots,
+  and the first set carried its builder's folder in three of them, past the build's scan
+  and this one. Both now read an archive member by member (``place.texts``), and so do the
+  build's placeholder pass and ``place_set`` (``place.rewrite_texts``). Deliberately not
+  read inside: zarr chunks, HDF5 (``.h5``, ``.nwb``), ``.npz``, PDF, PNG and MP4. Swept by
+  hand for the first set (every zarr string array, every HDF5 string and attribute, every
+  ``.npz`` member, every PDF stream): no path in any, and each holds numbers, masks or
+  pictures, not records a machine path goes into.
 
 No test here builds samples or starts an executor run.
 """
@@ -44,26 +59,49 @@ INPUT_COPIES = re.compile(r"/streams/[^/]+/raw/")
 SETS = place.set_names()
 
 
+#: The registries of ``detail/core/registries.py`` whose members write no file of their own,
+#: so no step has to run them. Every other registry there is compared, a new one included
+#: the day it is added.
+NOT_COMPARED = {
+    "TRANSFORMS": "the steps an input image is made of; the input images, CONSTRUCTORS, "
+    "are compared, and an embedding run records its input image, not its steps",
+    "CHECKS": "readiness checks: they read an experiment and write nothing",
+    "STREAM_CONSUMERS": "callbacks that list the runs built on a stream; they write nothing",
+}
+
+
+def core_registries() -> dict[str, dict]:
+    """Every registry ``detail/core/registries.py`` declares, by name."""
+    from detail.core import registries
+
+    return {
+        name: value
+        for name, value in vars(registries).items()
+        if name.isupper() and isinstance(value, dict)
+    }
+
+
 def registered() -> dict[str, set[str]]:
     """Every id of every registry a build must exercise, with the registries filled."""
     from detail.api import exporters
     from detail.configs.describe import iter_config_models
-    from detail.core import registries
     from detail.executor import runners
     from detail.storage import notes
     from detail.transforms import constructors
 
     iter_config_models()  # imports every module that registers a member
+    modules = set(runners.PROCESSING_MODULES) | set(runners.ANALYSIS_MODULES)
     return {
+        **{
+            name: set(members)
+            for name, members in core_registries().items()
+            if name not in NOT_COMPARED
+        },
         "PROCESSING_MODULES": set(runners.PROCESSING_MODULES),
         "ANALYSIS_MODULES": set(runners.ANALYSIS_MODULES),
-        "TRACKERS": set(registries.TRACKERS),
-        "STREAM_IMPORTERS": set(registries.STREAM_IMPORTERS),
-        "KEYPOINT_TRACK_METHODS": set(registries.KEYPOINT_TRACK_METHODS),
-        "QUERY_METHODS": set(registries.QUERY_METHODS),
-        "TEMPORAL_CLUSTER_METHODS": set(registries.TEMPORAL_CLUSTER_METHODS),
-        "TOOLS": set(registries.TOOLS),
-        "TRAINERS": set(registries.TRAINERS),
+        # A job with a runner that is not a module: a dataset, a distill stage, a
+        # training run, an export. Each writes a run folder of its own.
+        "JOB_TYPES": set(runners.JOB_RUNNERS) - modules,
         "CONSTRUCTORS": set(constructors.CONSTRUCTORS),
         "EXPORT_TARGETS": {target.id for target in exporters.all_targets()},
         "NOTE_KINDS": set(notes.KINDS),
@@ -80,8 +118,12 @@ def planned() -> dict[str, set[str]]:
 
 
 def gaps(registry_ids: dict[str, set[str]], plan: dict[str, set[str]]) -> list[str]:
-    """One line per id registered and not planned, or planned and not registered."""
-    found = []
+    """One line per id registered and not planned, or planned and not registered, and
+    per registry the plan names that is not compared at all."""
+    found = [
+        f"{registry}: a step names this registry, which this test does not compare"
+        for registry in sorted(set(plan) - set(registry_ids))
+    ]
     for registry, ids in sorted(registry_ids.items()):
         named = plan.get(registry, set())
         found += [f"{registry}: no step exercises {i!r}" for i in sorted(ids - named)]
@@ -108,6 +150,29 @@ def test_a_planned_id_that_is_not_registered_is_reported():
     assert gaps(registered(), plan) == [
         "TOOLS: a step names 'removed_tool', which is not registered"
     ]
+
+
+def test_a_registry_the_plan_names_and_nothing_compares_is_reported():
+    ids = registered()
+    del ids["MODELS"]
+    assert gaps(ids, planned()) == [
+        "MODELS: a step names this registry, which this test does not compare"
+    ]
+
+
+def test_a_new_core_registry_is_compared(monkeypatch):
+    from detail.core import registries
+
+    monkeypatch.setattr(
+        registries, "PLANTED_METHODS", {"planted": object}, raising=False
+    )
+    assert gaps(registered(), planned()) == [
+        "PLANTED_METHODS: no step exercises 'planted'"
+    ]
+
+
+def test_every_registry_left_out_exists():
+    assert set(NOT_COMPARED) <= set(core_registries())
 
 
 def test_there_is_a_stored_set():
@@ -166,16 +231,45 @@ def test_the_scan_passes_the_placeholder_and_the_fake_credential():
     assert machine_text_in(text) == []
 
 
+def machine_text_in_set(zip_path) -> list[str]:
+    """Every absolute path or credential in a set's text files and in its archives' text
+    members (``<file>[!<member>]:<line>: ...``), a copy of a person's input file left out.
+    """
+    found = []
+    with zipfile.ZipFile(zip_path) as archive:
+        for info in archive.infolist():
+            for where, data in place.texts(info.filename, archive.read(info)):
+                if INPUT_COPIES.search(where):
+                    continue
+                text = data.decode("utf-8")
+                found += [f"{where}:{line}" for line in machine_text_in(text)]
+                if where.endswith("credentials.yaml") and build.FAKE_TOKEN not in text:
+                    found.append(f"{where}: holds no fake credential")
+    return found
+
+
 @pytest.mark.parametrize("set_name", SETS)
 def test_no_text_file_holds_a_path_or_a_credential(set_name):
-    found = []
-    with zipfile.ZipFile(place.SETS_DIR / f"{set_name}.zip") as archive:
-        for info in archive.infolist():
-            data = archive.read(info)
-            if not build.is_text(data) or INPUT_COPIES.search(info.filename):
-                continue
-            text = data.decode("utf-8")
-            found += [f"{info.filename}:{line}" for line in machine_text_in(text)]
-            if info.filename.endswith("credentials.yaml"):
-                assert build.FAKE_TOKEN in text, info.filename
-    assert found == []
+    assert machine_text_in_set(place.SETS_DIR / f"{set_name}.zip") == []
+
+
+@pytest.mark.parametrize("suffix", place.ARCHIVE_SUFFIXES)
+def test_a_path_inside_an_archive_is_found(tmp_path, suffix):
+    import io
+    import tarfile
+
+    manifest = b"schema_version: 1\nvideo_roots:\n  videos: /home/someone/videos\n"
+    packed = io.BytesIO()
+    with tarfile.open(
+        fileobj=packed, mode="w:gz" if suffix.endswith(".gz") else "w"
+    ) as tar:
+        info = tarfile.TarInfo("export.yaml")
+        info.size = len(manifest)
+        tar.addfile(info, io.BytesIO(manifest))
+    zip_path = tmp_path / "v0.0.0.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(f"exports/samples{suffix}", packed.getvalue())
+    assert machine_text_in_set(zip_path) == [
+        f"exports/samples{suffix}!export.yaml:3: an absolute path: "
+        "videos: /home/someone/videos"
+    ]
