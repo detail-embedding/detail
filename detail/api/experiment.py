@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 
+from detail.api import file_check
 from detail.api import models as api_models
 from detail.api import spatial_categories
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
@@ -1898,6 +1899,26 @@ class Experiment:
             ValueError: An unknown kind.
         """
         return unreadable_items.unreadable_entries(self._dir, progress, kinds=kinds)
+
+    def check_files(
+        self,
+        progress: Callable[[str, float, str], None] | None = None,
+        *,
+        deep: bool = False,
+    ) -> "file_check.FileCheckReport":
+        """Read every file of this experiment through its reader and report any this
+        Detail cannot read; write nothing (``api/file_check.py``).
+
+        Args:
+            progress: Called ``(stage, fraction, detail)``: ``"Listing files"``, then
+                ``"Reading"`` with the fraction of bytes read and the file being read.
+                Raising ``OperationCancelled`` from it stops the check.
+            deep: Also read every chunk of every array (slow on a large experiment).
+
+        Returns:
+            The report: every file found, and what reading it gave.
+        """
+        return file_check.check_experiment_files(self._dir, progress, deep=deep)
 
     def create_recording(
         self, recording_id: str, metadata: dict[str, str] | None = None
