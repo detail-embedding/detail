@@ -34,6 +34,7 @@ behind it. Procedures are skills in `.claude/skills/`, loaded when they apply. W
 | adding or regenerating a docs page | skill `add-a-docs-page`; spec in `docs/docs_design.md` |
 | filing a bug report | skill `file-a-bug-report`; spec in `docs/bug_reports.md` |
 | any schema, zarr layout, YAML format, dataclass field, chunk size | `DESIGN_PLAN.md` — authoritative |
+| changing what a stored file holds | `core/formats.py`; `DESIGN_PLAN.md` §2 *Stored formats*; skill `change-a-stored-format` |
 | deciding *which* rule applies, or whether to build at all | `docs/how_we_work.md` R1–R17 |
 | a bug shape you recognise | `docs/recorded_classes.md` — the classes already paid for |
 | finding where something lives | `docs/package_map.md` |
@@ -140,8 +141,11 @@ never at module top level. An import under `if TYPE_CHECKING:` (annotations only
 **No absolute paths in experiment files.** Any YAML the pipeline writes uses paths relative to the
 experiment root or recording directory. A string containing `/Users/`, `/home/` or `C:\` is a bug.
 
-**`schema_version: 1` comes first**: the literal first key of every YAML, and
-`root.attrs["schema_version"] = 1` immediately after a zarr group is opened. No exceptions.
+**`schema_version` comes first, and it is the table's number.** Every record and zarr group is
+written and read through a doorway: `core/records.py` (reached as `storage/records.py`) and
+`storage/zarr_store.py`. The doorway writes the format's number from `core/formats.py`, never a
+literal or a module constant, and refuses a higher one on every read (`DESIGN_PLAN.md` §2 *Stored
+formats*). Guard: `tests/storage/test_zarr_seam.py`; the record doorway's guard arrives with it (#178).
 
 **Atomic writes for concurrently-read experiment files.** A YAML/JSON that a background worker
 rewrites while something else may read it is written to a sibling `*.tmp`, then moved into place
@@ -311,7 +315,8 @@ pytest -q -n auto --dist loadfile
   `scripts/select_tests.py` prints nothing when the honest answer is "everything", so each line
   falls back to a full run. It is a convenience, not a gate (`tests/impact.py` is its table).
 - **The full local run is the gate.** CI gates too: `main` takes only a squash-merged PR whose
-  required checks pass (`format`, `guard`, `unit`, `gui`, `slow`, `build`), but CI runs Linux and
+  required checks pass (`format`, `guard`, `unit`, `gui`, `slow`, `build`, `check`,
+  `stored-samples`), but CI runs Linux and
   CPU only, so it does not replace the local run. There is deliberately no pre-push hook.
   Re-check against the branch you merge into (`HEAD..origin/main`, or a part's
   `HEAD..origin/<feature-branch>`) right before merging; if it is non-empty, merge that branch in
