@@ -47,7 +47,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Custom Model Training | Approved |
 | Tracking | Approved |
 | Embedding Generation | Approved |
-| Python API and CLI | Approved. **Being built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, force=, read_only=)`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. |
+| Python API and CLI | Approved. **Being built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, read_only=)`, `Experiment.force_take_over`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. |
 | Processing Modules (§6.5) | Approved |
 | Module Families & Analysis Modules (§16) | **Implemented.** Three modules in `ANALYSIS_MODULES`: `location_export`, `query`, `temporal_clustering`. `query` / `temporal_clustering` pool across the cohort. A fourth, `query_eval` (retrieval scored against a behavior stream, §3), has since been removed, and with it the only module that joined a stream. |
 | Annotation Import/Export (§17) | **COCO masks export built** — the `masks` export target on a detection run (`api/export_targets.py`), through the export backbone. Not built: MOTS / MOT for tracked runs, the `with_frames` bundle, and import (Phase 2). |
@@ -5063,7 +5063,7 @@ class Experiment:
     @classmethod
     def open(cls, experiment_dir: Path | str) -> "Experiment":
         """Loads an existing experiment. Discovers recordings by scanning recordings/.
-        Gains take_over=, force= and read_only= with the experiment lock (below, being built)."""
+        Gains take_over= and read_only= with the experiment lock (below, being built)."""
 
     @property
     def recordings(self) -> list["Recording"]: ...
@@ -5497,15 +5497,17 @@ A new launch method calls it first; `tests/api/test_experiment_open_lock.py` is 
 ```python
 class Experiment:
     @classmethod
-    def open(cls, experiment_dir, *, take_over: bool = False, force: bool = False,
-             read_only: bool = False, progress=None) -> "Experiment":
+    def open(cls, experiment_dir, *, take_over: bool = False, read_only: bool = False) -> "Experiment":
         """Read config.yaml, then take the experiment for this computer.
         read_only=True reads config.yaml and takes and writes nothing.
-        take_over=True also takes an experiment another computer left open.
-        force=True (with take_over) also takes one another computer is still using,
-        then waits LOCK_FORCE_WAIT_S, reported through progress, before returning."""
+        take_over=True also takes an experiment another computer left open."""
 
-    def hold(self, *, take_over: bool = False, force: bool = False, progress=None) -> None:
+    @classmethod
+    def force_take_over(cls, experiment_dir, progress=None) -> "Experiment":
+        """Open an experiment another computer is still using, taking it from that computer,
+        then wait LOCK_FORCE_WAIT_S, reported through progress, before returning."""
+
+    def hold(self, *, take_over: bool = False) -> None:
         """Take the experiment for an object already built (a bare Experiment(dir))."""
 
     def close(self) -> None:
@@ -5524,7 +5526,7 @@ class Experiment:
 - **The bare constructor `Experiment(dir)` takes nothing.** It is what listings and the app's read paths build.
 - `open(read_only=True)` is the read-only open: every read works, `reconcile_*` writes nothing (§6, *Reading never touches the lock folder*), and a launch from it still goes through `require_experiment_lock`, so it takes the lock if the experiment is free and is refused if it is not.
 - **`runs_in_progress`** is what the forced take-over's warning lists. It returns the experiment's active runs as the Active processes page reads them (`api/active.py`, `ActiveRun`: `label`, `created_at`), and only when the lock shows a live run process on the holding computer (a `coordinator` or `worker` among `LockHolder.kinds`). Otherwise it returns nothing: a run whose process died there still reads `running` in its record, since only the holding computer settles records.
-- **A forced take-over is a long call** (`LOCK_FORCE_WAIT_S`), so it takes `progress` and every caller drives it: the CLI prints the countdown, and the app runs it off the UI thread (`gui/busy.py::run_progress`).
+- **A forced take-over is a long call** (`LOCK_FORCE_WAIT_S`), so it is its own method, `force_take_over`, which takes `progress`, and every caller drives it: the CLI prints the countdown, and the app runs it off the UI thread (`gui/busy.py::run_progress`). `open` and `hold` stay quick and take no `progress`: the progress-callers guard (`tests/test_progress_callers.py`) matches by method name, so a `progress` on `open` would make every `.open(` call in the CLI and the app look like a silent long operation. In `storage/experiment_lock.py` the same path is `hold(take_over=True, force=True, progress=...)`.
 - Not calling `close()` is safe: the process's exit releases every hold it has (§6, *Clean stop*).
 - `detail.api` re-exports `LockHolder`, `ExperimentInUseError` (a `RuntimeError`, with `holder`), `ExperimentLeftOpenError` (its subclass) and `ComputerIdError`.
 
@@ -5552,7 +5554,7 @@ except ExperimentLeftOpenError as exc:       # the other computer stopped withou
 - `USER_ERRORS` gains `ExperimentInUseError` and `ComputerIdError` by name, so a refusal raised anywhere in a command prints one `Error:` line and no traceback.
 - A command whose hold is lost prints the *Taken over* text and exits with status 1 (its `on_hold_lost` handler, §6).
 - **`detail experiment take-over --experiment DIR [--force] [--yes]`** takes over an experiment another computer left open. It shows the left-open text and asks with `click.confirm` (`--yes` skips the question), then calls `Experiment.open(dir, take_over=True)`. A lock that is fresh again is refused with the *In use* text and a line naming `--force`; an experiment that is free or this computer's is simply opened, and the command says so.
-- **With `--force`** it also takes an experiment another computer is still using. It prints the forced take-over question, with the runs in progress there (`Experiment.runs_in_progress`), asks (`--yes` skips the question), calls `Experiment.open(dir, take_over=True, force=True)` and shows the wait as a countdown.
+- **With `--force`** it also takes an experiment another computer is still using. It prints the forced take-over question, with the runs in progress there (`Experiment.runs_in_progress`), asks (`--yes` skips the question), calls `Experiment.force_take_over(dir, progress=...)` and shows the wait as a countdown.
 - **In the app**, the *Experiment in use* box gains a *Take over anyway* button that leads to the same question and the same wait (`docs/gui_design.md`, #192).
 
 ---
