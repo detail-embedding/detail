@@ -227,6 +227,22 @@ def _one_test_computer():
             os.environ[name] = value
 
 
+@pytest.fixture(autouse=True)
+def _lock_process_state():
+    """Every test starts as an unnamed process with no lost-hold handler (§6).
+
+    Both are process-wide. Any test that invokes the CLI names the process ``command`` and
+    registers the CLI's handler, which ends the process when a hold is lost; left in place,
+    a later test on the same worker wrote ``command`` into its holder files (seen in a full
+    run), and one that loses a hold on purpose would have ended the worker.
+    """
+    from detail.storage import experiment_lock
+
+    experiment_lock.set_process_kind("script")
+    experiment_lock.on_hold_lost(None)
+    yield
+
+
 _ISOLATION_DIRS = itertools.count()
 
 

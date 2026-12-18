@@ -4370,13 +4370,19 @@ def test_analysis_status_reports_a_failure_its_own_record_missed(tmp_path):
     """The CLI reads the record, so it inherits whatever the record got wrong.
 
     An authored run writes `status: open` before projecting its artifact, so a job that died
-    there leaves `analysis.yaml` reading `open` over a `job.json` reading `failed`. Reconciled
-    on the way in, or `analysis status` reports a dead run as one somebody is working on.
+    there leaves `analysis.yaml` reading `open` over a `job.json` reading `failed`. Read
+    against the envelope, or `analysis status` reports a dead run as one somebody is working on.
+
+    Both commands are read-only (§15): they show the settled record and write nothing, since
+    the experiment may be another computer's. Run with it held elsewhere, as a real `detail`
+    process meets it: the process that created it holds it, and there the old reconcile wrote
+    and passed this test while the read-only commands showed `open` everywhere else.
     """
     import json
 
     from detail.api.experiment import Experiment
     from detail.storage import analysis_runs as ar
+    from tests import lock_stand_in as other
 
     proj = Experiment.create("p", tmp_path)
     run_dir = ar.analysis_dir(proj.dir, "an_01")
@@ -4395,14 +4401,24 @@ def test_analysis_status_reports_a_failure_its_own_record_missed(tmp_path):
         ),
         encoding="utf-8",
     )
+    proj.close()
+    other.forget_holds()
+    other.other_takes_over(proj.dir, age=5)
+    before = other.tree_bytes(proj.dir)
 
     res = _runner().invoke(
         main, ["analysis", "status", "an_01", "--experiment", str(proj.dir)]
+    )
+    listing = _runner().invoke(
+        main, ["analysis", "list", "--experiment", str(proj.dir)]
     )
 
     assert res.exit_code == 0, res.output
     assert "status: failed" in res.output
     assert "WinError 32" in res.output, "it says why, not only that"
+    assert listing.exit_code == 0, listing.output
+    assert "status=failed" in listing.output
+    assert other.tree_bytes(proj.dir) == before, "a read-only command wrote"
 
 
 def test_analysis_status_names_out_of_date_results_and_rebuild_puts_them_right(
