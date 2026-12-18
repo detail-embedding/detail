@@ -7,9 +7,13 @@ table and the rail went empty with nothing said. A listing now returns what it c
 it opens :class:`UnreadableDialog`, which says which file, why, that nothing was deleted, and
 offers the folder it is in.
 
-**No advice per cause here.** Telling a syntax error from a file made by a newer Detail would
-mean reading the error's text, and the stored-format checks (#178) give every refusal a reason
-of its own; the per-cause wording belongs with them and with the troubleshooting page (#183).
+**One cause has wording of its own: an experiment made by a newer Detail** (#174). Nothing is
+wrong with its file, so "fix or replace the file" would be advice to break it: its card shows
+the sentence and its dialog says to update Detail. :func:`made_by_newer_detail` tells it apart
+by the error's text, the constant `storage.experiment.NEWER_DETAIL`, because an
+``UnreadableEntry`` keeps the message and not the exception. The stored-format checks (#178)
+replace that test with the error's type and give every other kind of file a sentence of its
+own; any other per-cause wording belongs with them and with the troubleshooting page (#183).
 """
 
 import contextlib
@@ -21,6 +25,7 @@ from PyQt6.QtWidgets import QDialogButtonBox, QLabel
 
 from detail.gui.dialog import Dialog
 from detail.storage import dirscan
+from detail.storage import experiment as experiment_store
 from detail.storage.dirscan import UnreadableEntry
 
 #: What a row or card says in place of the name it could not read.
@@ -45,12 +50,21 @@ def failure(kind: str, item_id: str, root: Path, exc: BaseException) -> Unreadab
     return replace(entry, detail=entry.detail.replace(f"{root}{os.sep}", ""))
 
 
+def made_by_newer_detail(entry: UnreadableEntry) -> bool:
+    """Whether ``entry`` is an experiment this Detail refused as made by a newer one (#174)."""
+    return experiment_store.NEWER_DETAIL in entry.reason
+
+
 def failure_line(entry: UnreadableEntry) -> str:
     """``cannot be read: <why>`` — the line a card shows in place of what it lost.
 
     A refused permission is already worded ``<file> cannot be read: Permission denied``
-    (`dirscan.unreadable_entry`), and says it once.
+    (`dirscan.unreadable_entry`), and says it once. An experiment made by a newer Detail
+    shows the sentence alone: it says what is wrong and what to do, and the file and the
+    number it holds are the reason's second line, which the tooltip and the dialog show.
     """
+    if made_by_newer_detail(entry):
+        return experiment_store.NEWER_DETAIL
     if CANNOT_BE_READ in entry.detail:
         return entry.detail
     return f"{CANNOT_BE_READ}: {entry.detail}"
@@ -88,8 +102,10 @@ class UnreadableDialog(Dialog):
         font.setBold(True)
         heading.setFont(font)
         body.addWidget(heading)
-        # The short form: the full path is the File line below, not twice.
-        reason = QLabel(unreadable.detail)
+        newer = made_by_newer_detail(unreadable)
+        # The short form: the full path is the File line below, not twice. An experiment
+        # from a newer Detail gets its whole reason: the sentence, then the number found.
+        reason = QLabel(unreadable.reason if newer else unreadable.detail)
         reason.setWordWrap(True)
         body.addWidget(reason)
         body.addWidget(QLabel(f"File: {self._file}"))
@@ -98,9 +114,13 @@ class UnreadableDialog(Dialog):
             if unreadable.kind == "experiment"
             else "The rest of the experiment is not affected."
         )
+        # Nothing is wrong with a newer experiment's file, so "fix or replace" would be
+        # advice to break it.
+        remedy = (
+            "Update Detail on this computer" if newer else "Fix or replace the file"
+        )
         note = QLabel(
-            f"Nothing was deleted. {after} Fix or replace the file, then open the "
-            "experiment again."
+            f"Nothing was deleted. {after} {remedy}, then open the experiment again."
         )
         note.setWordWrap(True)
         body.addWidget(note)

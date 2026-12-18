@@ -309,6 +309,8 @@ created_at: "2026-05-21T10:00:00Z"
 
 The first `Experiment.add_recording` adds `next_recording_index`, the counter recording ids are minted from (`storage/experiment.py::next_recording_id`, §3 *Recording id and name*). It only goes up; an experiment without it starts at 0.
 
+**A number above the one this Detail reads.** A later release raises `schema_version` when an experiment first uses a feature an older copy would misread. `storage/experiment.py::_parse_config` then raises a `UserInputError` of two lines: the sentence `NEWER_DETAIL` ("This experiment was made by a newer Detail. Update Detail to open it."), then `config.yaml: number <found>; this Detail reads up to 1`. A surface with room for one line shows the first. The CLI prints it and exits non-zero, `Experiment.open` raises it, and Home lists the experiment on a card with the sentence (`gui/unreadable.py`), whose dialog says to update Detail and not to fix the file. Any other wrong value (missing, 0, not an integer) keeps the message that names the file and the value.
+
 ### What is explicitly excluded from `config.yaml`
 
 - Video paths (recordings are discovered by scanning `recordings/`)
