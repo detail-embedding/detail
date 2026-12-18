@@ -442,6 +442,14 @@ def _holder_files(experiment_dir: Path, cid: str | None = None) -> list[Path]:
         return []
 
 
+def _moved_locks(experiment_dir: Path) -> list[Path]:
+    """The ``lock.yaml.old-*`` files: a take-over is between its rename and its create."""
+    try:
+        return sorted(lock_dir(experiment_dir).glob(f"{LOCK_FILENAME}.old-*"))
+    except OSError:
+        return []
+
+
 def _read_holder_file(path: Path) -> dict:
     try:
         record = yaml.safe_load(atomic.read_text(path))
@@ -787,6 +795,7 @@ def hold(
 
     path = _lock_path(experiment_dir)
     unreadable_until = time.monotonic() + UNREADABLE_WAIT_S
+    moved_seen: dict[str, float] = {}
     for _attempt in range(_MAX_ATTEMPTS):
         try:
             record = _read_lock_file(path)
@@ -798,6 +807,20 @@ def hold(
             time.sleep(_RETRY_S)
             continue
         if record is None:
+            # No lock.yaml, but a renamed one: another computer is between the steps of a
+            # take-over, and the experiment is not free. Taking it here is how two computers
+            # both ended up holding. Wait; a renamed file that outlasts the wait was left by
+            # a taker that died, and is cleared.
+            moved = _moved_locks(experiment_dir)
+            if moved:
+                now = time.monotonic()
+                for moved_lock in moved:
+                    first_seen = moved_seen.setdefault(moved_lock.name, now)
+                    if now - first_seen >= UNREADABLE_WAIT_S:
+                        with contextlib.suppress(OSError):
+                            moved_lock.unlink()
+                time.sleep(_RETRY_S)
+                continue
             try:
                 token = _create_lock(experiment_dir, cid, computer_name())
             except FileExistsError:

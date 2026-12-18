@@ -2005,6 +2005,8 @@ So a computer with a wrong clock can change which message a reader shows, but ne
 
 **Taking** a free experiment: create the folder if missing; create `lock.yaml` with an exclusive create; write the own holder file. On `FileExistsError` another process got there first: read again and decide again from the table.
 
+**No `lock.yaml` but a renamed one (`lock.yaml.old-*`) is not a free experiment**: another computer is between the steps of a take-over. A process that finds that waits and reads again. A renamed file still there after 5 s was left by a taker that died; it is deleted, and the experiment is then free. Without this rule a third computer could take the experiment in that instant, and two would hold it.
+
 **Taking over**, step by step. A failed step means read again and decide again:
 
 1. Measure the age with the probe. Not past the plain limit: refuse with the state that age gives, unless `force=True`.

@@ -11,6 +11,7 @@ import io
 import os
 import shutil
 import tarfile
+import threading
 import time
 from datetime import datetime
 from datetime import timedelta
@@ -196,6 +197,43 @@ def test_an_empty_lock_file_is_being_opened(exp, monkeypatch):
     ):
         el.hold(exp)
     assert el._lock_path(exp).read_bytes() == b""
+
+
+def test_a_take_over_in_progress_is_not_a_free_experiment(exp, monkeypatch):
+    """Between a take-over's rename and its create there is no ``lock.yaml``. A third
+    computer that read that as free took the experiment too, and two held it."""
+    el.lock_dir(exp).mkdir()
+    moved = el.lock_dir(exp) / "lock.yaml.old-1a2b3c4d"
+    moved.write_text("schema_version: 1\ncomputer_id: x\ntoken: t\n", encoding="utf-8")
+    monkeypatch.setattr(el, "UNREADABLE_WAIT_S", 0.5)
+
+    def finish_the_take_over():
+        time.sleep(0.15)
+        el._create_lock(exp, OTHER, "other-pc")
+        moved.unlink()
+
+    taker = threading.Thread(target=finish_the_take_over)
+    taker.start()
+    try:
+        with pytest.raises(el.ExperimentInUseError, match="in use on other-pc"):
+            el.hold(exp)
+    finally:
+        taker.join()
+    assert _lock(exp)["computer_id"] == OTHER
+
+
+def test_a_renamed_lock_left_by_a_taker_that_died_is_cleared(exp, monkeypatch):
+    el.lock_dir(exp).mkdir()
+    moved = el.lock_dir(exp) / "lock.yaml.old-1a2b3c4d"
+    moved.write_text("schema_version: 1\ncomputer_id: x\ntoken: t\n", encoding="utf-8")
+    monkeypatch.setattr(el, "UNREADABLE_WAIT_S", 0.3)
+    start = time.monotonic()
+    el.hold(exp)
+    assert (
+        time.monotonic() - start >= 0.3
+    ), "it did not wait for the take-over to finish"
+    assert _lock(exp)["computer_id"] == HERE
+    assert not moved.exists()
 
 
 # --- the two ways of judging age -------------------------------------------- #
