@@ -412,8 +412,18 @@ def pool_run_part(unit: dict) -> dict:
 # Helpers
 # --------------------------------------------------------------------------- #
 def _encode_mask(mask) -> str:
+    """A detection's mask as its ASCII COCO-RLE counts (§9). Every detection has one: an
+    empty mask encodes as the runs of an all-off mask, never ``""``, so a stored mask is
+    never mistaken for an absent one (#160).
+
+    Raises:
+        ValueError: ``mask`` is ``None`` (a model that predicts no masks).
+    """
     if mask is None:
-        return ""
+        raise ValueError(
+            "the detection model returned a detection with no mask; Detail needs a mask "
+            "for every detection, so use a segmentation model"
+        )
     rle = mask_utils.encode(np.asfortranarray(mask.astype(np.uint8)))
     return rle["counts"].decode("ascii")
 

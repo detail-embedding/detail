@@ -242,7 +242,7 @@ class _StubLoader:
 
     @staticmethod
     def introspect(weights_path):
-        return ["mouse"], "detect"
+        return ["mouse"], "segment"
 
 
 @pytest.fixture

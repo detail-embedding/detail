@@ -193,6 +193,10 @@ class AnchorTracker(Tracker):
             )
             max_local = -1
             for frame, rows in groups.items():
+                # A frame counts once it is looked at, whether or not a subject is chosen
+                # on it: frames_total counts every frame with a detection (#158).
+                frames_done += 1
+                emit(_event(part_index))
                 if arena_polygon is not None:
                     rows = _common.filter_by_arena(
                         rows, data["bbox"], arena_polygon, frame + frame_offset
@@ -230,9 +234,7 @@ class AnchorTracker(Tracker):
                     resolution=mask_size,
                     object_ids=object_ids,
                 )
-                frames_done += 1
                 max_local = max(max_local, frame)
-                emit(_event(part_index))
             n_assigned += int((object_ids >= 0).sum())
             n_unassigned += int((object_ids < 0).sum())
             with AssignmentPartWriter(output_dir / "assignments" / part_path.name) as w:
@@ -278,7 +280,6 @@ class AnchorTracker(Tracker):
             n_tracks=1 if first_frame is not None else 0,
             n_assigned=n_assigned,
             n_unassigned=n_unassigned,
-            status="partial" if interrupted else "complete",
         )
 
     def _write_tracks_zarr(
@@ -316,8 +317,10 @@ class AnchorTracker(Tracker):
             )
 
     def _write_track_yaml(
-        self, path, job, params, *, n_tracks, n_assigned, n_unassigned, status
+        self, path, job, params, *, n_tracks, n_assigned, n_unassigned
     ) -> None:
+        # No `status`: the run record is the only status. A tracker sees only that it was
+        # stopped, not whether the worker will call that cancelled or complete (#158).
         data = {
             "schema_version": SCHEMA_VERSION,
             "id": job.track_id,
@@ -327,7 +330,6 @@ class AnchorTracker(Tracker):
             "hyperparams": params,
             "arena_ids": list(job.arena_ids),
             "subject_labels": None,
-            "status": status,
             "n_tracks": n_tracks,
             "n_detections_assigned": n_assigned,
             "n_detections_unassigned": n_unassigned,
