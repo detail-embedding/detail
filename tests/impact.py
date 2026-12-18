@@ -127,6 +127,24 @@ COUPLED: dict[str, tuple[str, ...]] = {
     ),
 }
 
+_STORED_SAMPLE_TESTS = (
+    "tests/scripts/test_build_stored_samples.py",
+    "tests/storage/test_stored_samples.py",
+    "tests/storage/test_old_data_reads.py",
+    "tests/storage/test_old_results_unchanged.py",
+    "tests/gui/test_old_results_unchanged_gui.py",
+)
+
+#: Path (or folder prefix) outside ``detail/`` -> the tests that read it. Without an entry
+#: such a path means the whole suite, which is right for a file whose readers are unknown.
+#: These are known: the stored sample sets, their helpers and the script that builds them
+#: are read by the old-data tests and by nothing else (``DESIGN_PLAN.md`` section 28).
+OUTSIDE: dict[str, tuple[str, ...]] = {
+    "tests/stored_samples/": _STORED_SAMPLE_TESTS,
+    "scripts/build_stored_samples.py": _STORED_SAMPLE_TESTS,
+    "scripts/stored_samples_standins.py": _STORED_SAMPLE_TESTS,
+}
+
 
 # --------------------------------------------------------------------------- #
 # Lookups.
@@ -216,6 +234,10 @@ def select(changed: Iterable[str], *, guards: bool = True) -> list[str] | None:
 
     for rel in changed:
         if _matches(rel, DOCS_ONLY):
+            continue
+        outside = [tests for path, tests in OUTSIDE.items() if rel.startswith(path)]
+        if outside:
+            selected.update(t for tests in outside for t in tests if t in known)
             continue
         if rel.startswith("tests/"):
             # A changed test runs itself. One that is not collected — a helper, a fixture

@@ -355,6 +355,8 @@ detail/
 │   │                     # family: QueryRun (§20), TemporalClusteringRun (§22), a run's
 │   │                     # behavior artifact as numbers (§23), comparisons (§24)
 │   └── _runner_modules.py# shared PIPELINE_RUNNERS list (Experiment + Recording use it)
+│                         # (the base modules, then any named in DETAIL_EXTRA_RUNNER_MODULES:
+│                         # the seam the stored samples build registers its stand-in models through)
 ├── cli.py                # click-based CLI; entry point `detail` (or `python -m detail`)
 ├── cli_paths.py          # UserPath: the one path type for every CLI path option (expands `~`)
 ├── cli_compute.py        # --backend / --device for every command; left out, the stage picks
@@ -523,6 +525,12 @@ detail/
                           # (registry.py: ToolUI + register_tool_ui; quick_segment.py)
 ```
 
+The stored samples are built outside the package, by two scripts (`DESIGN_PLAN.md` §28):
+`scripts/build_stored_samples.py` runs every module through the public API in an isolated
+machine folder and zips the result as a set, and `scripts/stored_samples_standins.py` holds the
+deterministic stand-in models a build registers in place of the real ones. Nothing in `detail/`
+names either.
+
 Tests mirror this layout under `tests/`:
 ```
 tests/
@@ -546,6 +554,11 @@ tests/
 ├── trackers/             # trackers/*.py
 ├── transforms/           # transforms/*.py
 ├── scripts/              # scripts/*.py
+├── stored_samples/       # the stored sample sets (DESIGN_PLAN §28): <set>.zip + <set>.yaml, frozen;
+│                         # place.py (place_set: unzip a set for a test), probes.py (one reader
+│                         # per kind of file, through Detail's own readers), reading.py (read
+│                         # or use a placed set through the API, editing nothing), may_write.py
+│                         # (what the app may write into a run folder, and the comparison)
 ├── gui/                  # gui/*.py — the largest directory here, and where most guards live
 └── api/                  # api/*.py
 ```

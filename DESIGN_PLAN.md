@@ -61,6 +61,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Surface Visibility (§25) | **Built** (#203) — `detail/surfaces.py`, sections declared once in `gui/sections.py`, fifteen enumeration points, `DETAIL_SHOW_ALL` escape hatch. Nothing is hidden: the capabilities it hid were removed from the tree on 2026-11-10; the mechanism stays. Nothing is staged. This sentence is a copy of `surfaces.HIDDEN` and had already drifted once, so `tests/test_surfaces.py` now checks it against the table. Hiding a *module or method* still needs the docs generator and the static `mkdocs.yml` nav taught about it. |
 | Keypoints (§26) | **Built; audit not kept** — spec rewritten 2026-10-07 from the keypoints review, replacing the integration branch `keypoints` (#626) rather than merging it: `dinov3_match` on a shared patch-matching engine plus a distilled YOLO-pose student; two stages, `keypoint_detect → keypoint_track`; alignment is §14's, distill §12's, the shared model layer §5's. Every planned piece landed except the audit, which was parked by the user (2026-10-09) and its API and CLI later removed, so the verdict reads built without it; the detect form's *Test keypoints* (no cut-off field, by the user's decision) has landed too. **The 2026-10-21 revision is built:** detect stores unassigned instances per part on a detection run (`keypoint_detect`'s `upstream` is `"detection"`); keypoint track assigns them to a tracking run's subjects by mask (`pipeline/pose_match.py`; §26 *Assignment*). |
 | Tools (§27) | **Built** — the `Tool` protocol, the `TOOLS` registry, `storage/tool_runs.py` (machine-global `tools/<tool_id>/run_NNN/tool.yaml`), `api/tools.py`, the GUI's Quick tools mode, and CLI `detail tools`. One tool is registered: Quick segment. Each tool's CLI command is hand-written. |
+| Testing old data (§28) | Approved; built by #170 — the stored samples, the script that builds them and its stand-ins, placing a set, and the three tests that read the sets. The samples check and the comparison with the table of formats are designed with #175. |
 | GUI | Built: shell + navigation, launch/run-progress, per-module config UIs, prompt-test (matrix), arena editor (time-varying), detection + tracking run previews; embedding input-image constructors + scrubber; embedding result view (Stage 1: a PCA point cloud beside the clicked point's frame and model input); deletion at every level (experiment/recording/run/arena) with a cohesive strategy (gui_design §1.1); run-table navigation + rich run labels; smooth import progress; the model manager + readiness/CUDA-doctor onboarding; every analysis module's config and result UI; the training surface (datasets, trained models, distill); the §21 authored-run workspaces (query calibration, temporal INTERPRET); the §19 reliability audit, which both of them share by emitting the artifact; and §24's comparison screen (`gui/comparison.py`: a list page, a launch dialog and a saved result). Pending: embedding result view Stage 2 (linked scrub). |
 
 
@@ -148,7 +149,13 @@ Every protocol implementation, validation check, zarr schema, API method, and re
 
 All pipeline tests draw from a common set of fixtures. These must be implemented before any pipeline tests are written. Every agent task that writes tests must use these fixtures — never define equivalent setup inline.
 
+**Stored files in tests.** A new test that needs a stored file (a record, a zarr store, a table Detail writes) builds it through that file's writer, or copies it from a stored sample set; it never writes a stored format by hand. A hand-written copy drifts from what the writer writes, and then the test passes on a file no user can have. The exception is a file whose wrong shape is the point of the test: a damaged file, or a file from a newer Detail.
+
+**Stored samples (`tests/stored_samples/`).** Beside the fixtures there is a saved sample of every kind of file Detail writes, built by `scripts/build_stored_samples.py` through the public API and committed as frozen sets (§28 *Testing old data*). A test reads a placed copy of a set (`tests/stored_samples/place.py::place_set`), never the committed zip in place.
+
 The sample below is the contract — each fixture's name, scope and result — not its current source. Three of them (`experiment_dir`, `recording_dir`, `make_embedding_run`) now delegate their bodies to `tests/experiments.py` so a **wider-scoped** fixture can build the same thing without the setup being written out twice, which the paragraph above forbids: a module- or session-scoped fixture cannot request a function-scoped one, and a test that needs one expensive artifact built once and copied per test has no other seam. The fixtures remain the interface, in `tests/conftest.py`, unchanged in behaviour.
+
+Three fixtures predate the rule for stored files: `sample_detection_zarr` and `sample_assignment_zarr` open their stores with a bare `zarr.open_group`, and `processed_recording` writes a `track.yaml` with no `schema_version`. The sample below shows the first two as they are. Each moves to its writer when it is next touched; replace its sample then.
 
 ```python
 import pytest
@@ -301,6 +308,8 @@ created_at: "2026-05-21T10:00:00Z"
 ```
 
 The first `Experiment.add_recording` adds `next_recording_index`, the counter recording ids are minted from (`storage/experiment.py::next_recording_id`, §3 *Recording id and name*). It only goes up; an experiment without it starts at 0.
+
+**A number above the one this Detail reads.** A later release raises `schema_version` when an experiment first uses a feature an older copy would misread. `storage/experiment.py::_parse_config` then raises a `UserInputError` of two lines: the sentence `NEWER_DETAIL` ("This experiment was made by a newer Detail. Update Detail to open it."), then `config.yaml: number <found>; this Detail reads up to 1`. A surface with room for one line shows the first. The CLI prints it and exits non-zero, `Experiment.open` raises it, and Home lists the experiment on a card with the sentence (`gui/unreadable.py`), whose dialog says to update Detail and not to fix the file. Any other wrong value (missing, 0, not an integer) keeps the message that names the file and the value.
 
 ### What is explicitly excluded from `config.yaml`
 
@@ -11569,3 +11578,222 @@ model in `detail/configs/`; a `ToolUI` in `detail/gui/tools/` with `@register_to
 `TOOL_UI_MODULES`; its own `detail tools <name>` command; and a section in `docs/tools.md`. The
 landing page, the rail, `detail tools list` / `delete` and the config-model reference
 (`configs/describe.py::iter_config_models`) pick it up with no other change.
+
+---
+
+## 28. Testing old data
+
+Detail must go on reading every file it has written (§3 *Compatibility contract*: run outputs are
+never invalidated). A reader is only known to read an old file if a test hands it one, and a file a
+test writes by hand is the test author's idea of the format, not the format. So the repository
+keeps **stored samples**: a small sample of every kind of file Detail writes, made by the code
+that writes it, frozen, and read back by the tests on every change.
+
+This section is the first half: the samples, the script that builds them, and the tests that read
+them. The second half (the samples check script and its CI job, the saved shape of each file, the
+comparison with the table of formats, and the rules for what a new format must add to the samples)
+follows with the stored-format checks (#175).
+
+### The stored samples
+
+`scripts/build_stored_samples.py` builds one small sample of every kind of file Detail writes,
+with the code it is run from, through the public API, as a user's copy would make them. It runs on
+a CPU-only machine with no network.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--out` | required | an empty folder to build in; refused if not empty |
+| `--models` | `stand-in` | `stand-in`: the stand-ins below; no GPU, no downloaded weights, no network. `real`: the real models (a GPU and installed weights); otherwise the same build |
+| `--set NAME` | none | also zip the result as `tests/stored_samples/<NAME>.zip` and write its manifest `tests/stored_samples/<NAME>.yaml` |
+| `--older-variants` | on with `--set` | also add the hand-made older shapes (*Older shapes* below) |
+
+**An isolated machine.** Everything the build writes is under `--out`. Before it imports `detail`,
+the script points `DETAIL_CONFIG_DIR`, `DETAIL_MODEL_DIR` and `DETAIL_PREVIEW_DIR` at folders under
+`--out` and writes a `storage.yaml` whose default root is under `--out`. `DETAIL_CONFIG_DIR` is
+read once, when `detail` is imported, so the order matters; the other two are read each time a
+cache folder is asked for. The builder's own config folder, model cache, preview cache and
+workspace are never read or written.
+
+**What it builds.** One experiment named `samples`, with its machine files, one tool run and its
+exports. The build follows `SAMPLE_PLAN`, a list of steps declared at the top of the script. Each
+step has an id, the registry ids and options it exercises, and a function that drives the public
+API and waits for its run to finish. The steps for today's Detail, in the order they run (a step
+uses what the ones before it made; `tests/scripts/test_build_stored_samples.py` holds this table
+to the script's list):
+
+| Step | What it exercises |
+|---|---|
+| `recordings` | a two-part copied recording, a referenced one, one with streams only, one with metadata only |
+| `metadata` | the recordings table with two columns; one recording renamed |
+| `streams` | every stream importer once; an alignment offset |
+| `spatial` | an arena, an ROI, a moving point, a two-point and a scalar calibration |
+| `detection` | sam3 with one class and with two, every 2nd frame, a saved prompt test |
+| `tracking` | every tracker; one inside an arena |
+| `archives` | the experiment bundle and the recordings table exported; an experiment archive with and without video |
+| `saved_setups` | a stream preset, a heading definition, an example set, an audit set, a library skeleton, and one exported file of each |
+| `keypoints` | dinov3_match with both decodes; every keypoint track method |
+| `embedding` | every input image; align rotate and mirror; a two-recording run; a saved render preview |
+| `analysis` | every analysis module and method, with a cutoff, a clip review, labels, a clip edit, a clip-review census, the node cache and frame views, a snapshot |
+| `comparison` | node-source, labels-source and locations-source comparisons; between and paired designs; one grouped by subject |
+| `fitting` | a dataset from a run, a labeling dataset, a training run, a detector distill with a negative prompt, a keypoint distill, the runs that read the trained models, a model imported into the catalog and one promoted |
+| `exports` | every other export target once |
+| `tools` | Quick segment once |
+| `previews` | the preview cache for every part, with masks for one tracking run |
+| `notes` | a note on every kind of entry that takes one |
+| `settings` | storage.yaml with a video root and an export root; credentials.yaml holding a fake value |
+
+**The inputs.** The videos are the committed sample clips (`docs/assets/sample-data/`, 160×120),
+cut to 60 frames. The cohort is four recordings, two per group and two per animal, because a
+comparison needs two units a side. Embedding runs every 10th frame, except the one run every
+analysis reads, which runs every 2nd. The MedPC stream is that folder's session file
+and program. The inputs of the other importers (a behavior CSV, a BORIS file, an events CSV, a
+timeseries CSV) are small files the script writes itself, with fixed contents. Nothing is read from
+the builder's experiments.
+
+**Older shapes.** A set also holds the older shapes of a file that released code wrote and today's
+code still reads. `OLDER_VARIANTS`, a list beside `SAMPLE_PLAN`, names each one: the file it copies,
+the edit that makes it older, and what it stands for. Each is its own item (its own comparison,
+run, recording or record), so the current shape stays in the set beside it. A shape written only
+before the first public release (2026-11-11) is not added.
+
+**Where sets are stored.** A set is `tests/stored_samples/<set>.zip` with its manifest
+`tests/stored_samples/<set>.yaml`, named after the release label the change that added it carries
+(`v1.0.0` is the first). A set is frozen: it is never edited after it is committed, and a later
+change to what a writer writes adds a new set. It is a zip and not a folder because
+`.gitattributes` sets `* text=auto`, so a checkout may rewrite line endings in a YAML or CSV
+sample, and the tests compare bytes. The zip holds `machine/` (the config folder, the model cache,
+the preview cache), `workspace/samples/` (the experiment), `workspace/tools/`, `exports/` and
+`videos/`.
+
+The manifest:
+
+```yaml
+schema_version: 1
+set: "v1.0.0"
+built_with: "<core/buildinfo.py's name for the copy that built it>"
+commit: "<40 hex>"
+models: "stand-in"
+placeholder: "<samples>"
+plan: ["recordings", "metadata", "streams", ...]   # the SAMPLE_PLAN step ids it ran
+files: 2314
+bytes: 7340032
+sha256: "<64 hex of the zip>"
+```
+
+**Size limits.** At most 8 MB zipped and 4,000 files. The script refuses a bigger set.
+
+**What a sample may hold.** No personal data, no computer's name, and no path on the building
+computer. Before it zips a set, the script:
+
+1. leaves out the logs (`worker.log`, `coordinator.log`): text for people, read back by nothing;
+2. replaces the build folder (`--out`, resolved, in its native and its POSIX spelling, and the
+   native one as JSON writes it, with each backslash doubled) with the fixed text `<samples>` in
+   every text file. Some files hold such a path on purpose
+   (`storage.yaml`'s roots, a tool run's `source_video`, an exported archive's `video_roots`);
+3. scans every text file, and refuses to write the set if one still holds the resolved build
+   folder, the user's home folder, `sys.executable` or the computer's host name, naming each file
+   and line.
+
+A text member of an archive the set holds (an exported experiment, `.tar` or `.tar.gz`) is a text
+file for all of this, and for placing a set and the set's own scan
+(`tests/stored_samples/place.py::texts`, `rewrite_texts`): read as bytes an archive is binary, and
+the first set carried its builder's folder in three archives' `export.yaml`. An archive is written
+again only when one of its members changed; its payload hash covers its `experiment/` members,
+never `export.yaml`.
+
+### The stand-ins
+
+A build needs every model to run, and the tests' machines have no GPU and no weights. With
+`--models stand-in` the build registers deterministic CPU stand-ins for every model's inference
+call and the trainer's training call, under the real ids: every id in `MODELS`,
+`EMBEDDING_MODELS`, `KEYPOINT_MODELS`, `TRAINED_LOADERS` and `TRAINERS`, and the distilled keypoint
+student. They live in `scripts/stored_samples_standins.py`, and no code in `detail/` names them.
+
+- A stand-in declares what the real model declares (its classes, its outputs' shapes, what it
+  records in a run), so a run records what a real run records. It reads no weights and needs no
+  GPU and no network.
+- This is the one kind of stand-in `CLAUDE.md` allows: an external model call. Every storage
+  primitive, runner, executor and writer in a build is the real one.
+- **How a stand-in reaches a run's processes.** A run's worker and coordinator are separate
+  processes, and each imports the modules its launcher lists (`PIPELINE_RUNNERS`).
+  `api/_runner_modules.py::extra_runner_modules(environ)` reads the comma-separated module names in
+  `DETAIL_EXTRA_RUNNER_MODULES`, and `PIPELINE_RUNNERS` is the base modules followed by those. The
+  build sets the variable to `stored_samples_standins` and puts `scripts/` on `PYTHONPATH`; every
+  spawn copies the environment, so the launcher, each coordinator and each worker import the
+  stand-ins last, and a second registration under an id replaces the first. With the variable
+  unset, `PIPELINE_RUNNERS` is exactly the base modules and nothing in Detail changes. This is the
+  only change the samples make inside `detail/`.
+- **A stand-in reaches only a registry lookup.** A call that built a model by naming its class
+  would run the real model on a stand-in's weights, and where a best-effort handler swallowed the
+  failure the set would lack a file a real run writes (the training preview did). Code in
+  `detail/` therefore looks a model or trainer up in its registry, and imports the keypoint
+  student, which has none, inside the function that builds it; the stand-ins replace the student
+  on its module (`tests/models/test_models_reached_by_registry.py`).
+
+### Placing a set
+
+`tests/stored_samples/place.py::place_set(set_name: str, folder: Path) -> Path` unzips
+`tests/stored_samples/<set_name>.zip` into `folder`, puts the folder back where `<samples>` stands
+in every text file (in the spelling the file held, native or POSIX), and returns the placed root. A
+test then points Detail's machine folders at the placed `machine/`, the way the test isolation
+fixture does. A test never reads the committed zip in place and never changes it.
+
+### The tests that read the sets
+
+No test builds samples or starts an executor run: a build runs every module, which belongs outside
+the test run. The tests read the committed sets. Each is parametrized over every set in
+`tests/stored_samples/`, oldest first.
+
+**Every sample still reads** (`tests/storage/test_old_data_reads.py`). `tests/stored_samples/probes.py`
+holds one probe per kind of file. A probe declares the path patterns it covers, relative to a placed
+set's root, and reads every such file fully through the functions Detail itself reads the file
+with. The test checks that every file of a set is covered by exactly one probe, and that each probe
+reads its files; a file no probe covers fails the test, naming it. It then reads the set as a user
+reaches it: `Experiment.open`, every recording's properties, every run listed, each run's outputs
+through the loaders the run pages use, and each run's stored settings checked against its module's
+config model the way "Start from" takes them: summarized against the model, then each stored
+setting validated against its own field. (A stored config names what a run resolved, a
+`detection_spec` where the form asks for a `detection_run_id`, so the whole model refuses it.) A kind Detail writes but a set cannot hold (Qt's settings, the model weights, the
+files a person hands in) has no probe.
+
+**Using the app rewrites no result** (`tests/storage/test_old_results_unchanged.py` and
+`tests/gui/test_old_results_unchanged_gui.py`). The test records the sha256 of every file in every
+run folder, uses the app without editing anything (opens the experiment, runs every reconcile and
+listing, reads every run's outputs, writes one note, exports everything that can be exported to a
+folder outside the experiment, builds previews, runs the CLI's read commands; the GUI half opens
+the experiment window and every run page), and records the hashes again. Every changed, added or
+removed file must match an entry of the list of files the app may write into a run folder:
+
+| Pattern | How | Why |
+|---|---|---|
+| `notes.md` | create, replace, delete | the user's note |
+| `job.json` | keys `status`, `error`, `progress`, `pid` only | status adopted by reconcile, a stop or a cancel |
+| `run.yaml` | keys `status`, and each `per_recording` entry's `status` and `error` (an entry holding only those may be added) only | status adopted by reconcile or a cancel |
+| `analysis.yaml`, `model.yaml`, `dataset.yaml`, `export_run.yaml` | keys `status`, `error` only | status adopted by reconcile |
+| `distill.yaml` | keys `status`, `error`, and each stage's `status` and `error` only | status adopted by reconcile |
+| `node_cache.zarr/**`, `frames/**` | replace | caches |
+| `snapshots/{snap}/**` | add files; an existing snapshot never changes | an export or comparison pins a result |
+| `audit.csv`, `clip_review.csv`, `history.jsonl`, `activity.csv` | append | human decisions and the activity log |
+| `query.yaml`, `temporal_clustering.yaml`, and the behavior output an authored run reprojects | replace, only on an edit | authored state |
+| `worker.log`, `coordinator.log`, `*.lock`, `.ids.yaml`, `.ids.lock`, `cancel`, `stop`, `coordinator.pid`, `progress.json`, `parts/*.json` | any | logs, locks and live progress |
+
+The list is declared once, beside the samples (`tests/stored_samples/may_write.py`,
+`MayWrite(pattern, how, why)`), with the function that compares two snapshots against it. Edits, new runs and
+deletes are not part of this test; each feature's own tests cover them. A rewrite this test finds
+in Detail's code is a bug.
+
+**The plan covers every registry** (`tests/storage/test_stored_samples.py::test_the_plan_covers_every_registry`).
+The ids `SAMPLE_PLAN` names include every registered processing and analysis module, job type
+with a runner that is not a module (a dataset, a distill stage, a training run, an export), input
+image, export target and kind of note entry, and every member of every registry in
+`core/registries.py`: model (`MODELS`, `EMBEDDING_MODELS`, `KEYPOINT_MODELS`), trained-model
+loader (`TRAINED_LOADERS`), tracker, stream importer, keypoint track method, query method, pose and
+temporal clustering method, tool and trainer. Every id it names exists. A new registry member
+therefore fails this test until the plan runs it, and so does a new registry in
+`core/registries.py`, unless the test's `NOT_COMPARED` says why its members write no file of their
+own (`TRANSFORMS`, `CHECKS`, `STREAM_CONSUMERS`); a registry a step names that the test does not
+compare fails too. The same file checks that every
+set's zip matches the `sha256` in its manifest and is within the size limits, and that no text file
+in a set holds an absolute path outside the placeholder or a credential other than the fake one. The one
+exception is the copy Detail keeps of a file a person handed in (`streams/<name>/raw/`): its bytes
+are that person's, and the committed MedPC sample's first line is the path MedPC saved it to.

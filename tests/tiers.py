@@ -127,6 +127,10 @@ FILE_TIER = {
     "tests/pipeline/test_labeling.py": "slow",
     "tests/pipeline/test_prompt_test.py": "slow",
     "tests/pipeline/test_render_preview.py": "slow",
+    # Each places a stored sample set (~2,700 files unzipped) and reads all of it, or uses
+    # the app on it: seconds per set, and one more set with every change of format.
+    "tests/storage/test_old_data_reads.py": "slow",
+    "tests/storage/test_old_results_unchanged.py": "slow",
     "tests/storage/test_export.py": "slow",
     "tests/storage/test_manifest.py": "slow",
     "tests/storage/test_video.py": "slow",
@@ -198,6 +202,9 @@ FILE_TIER = {
 #: nothing.
 GUARD_FILES = frozenset(
     {
+        # The stored samples' build plan names every registered module, tracker, importer,
+        # method, tool, trainer, input image, export target and kind of note.
+        "tests/storage/test_stored_samples.py",
         # --- source scans over detail/ ------------------------------------------- #
         "tests/storage/test_path_serialization.py",
         # No design-plan section note ("§16") in text a user reads.
@@ -265,6 +272,9 @@ GUARD_FILES = frozenset(
         # job: the cost model is invisible to every behavioural test.
         "tests/storage/test_dirscan.py",
         "tests/models/test_no_implicit_network.py",
+        # A model built by naming its class, which a replacement registered under its id
+        # (the stored samples' stand-ins) never reaches.
+        "tests/models/test_models_reached_by_registry.py",
         # A detector distilled with a negative prompt never reports that class, on every
         # path that builds one; a site that forgot the ids would put the cable back silently.
         "tests/models/test_negative_classes.py",

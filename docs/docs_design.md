@@ -207,7 +207,7 @@ exactly these, so a new or renamed tab is defined here before it ships.
 | Installation | **Install** (`docs/user-guides/index.md`): one card per computer, a tick-list of what you need, the Mac caveat in a small box, then how to check for an NVIDIA GPU (Windows and Linux tabs) and the hardware and disk-space tables. Then one install page per computer: Windows, macOS, Linux; then **Configure Detail** (`docs/user-guides/configure.md`), which every install page ends on, so it is the next page after Linux. Last, **Launch and update** (`docs/user-guides/launch-and-update.md`): how a returning reader starts Detail again and updates it, in Windows, macOS and Linux tabs; the install pages link to it instead of repeating it. It comes after the install pages so a new reader does not meet it before installing. A page that moves keeps its old address: add a row to `MOVED_PAGES` in `detail/docs_moves.py`, and `scripts/gen_docs_moved_pages.py` writes a forwarding page there | does it get a reader from a new computer to a running, configured Detail, and back to it later? | anything else after setup is done; the guide's path, example or task list (they are under Using Detail) |
 | Using Detail | opens on its index (`docs/how-to/index.md`): a bold line for a new reader, with **your first experiment →** as a plain link to stage 1, a bold line for a reader looking for one task, then numbered stage cards (number, where it is in the app, a **GPU** tag, one line, its tasks) that are both the first-experiment path and the index; one small line on the order. Then one **stage page** per card (`docs/how-to/<stage>.md`) | see *The stage pages* below | a screen's full description; CLI commands; the deep *why* |
 | Core concepts | why it works this way: the pipeline, the vocabulary, the methods; with the generated catalogs (Input images, Embedding models, Measures) and the Glossary | is it readable away from the tool, with no steps? | steps and button names |
-| Reference | what each thing is, to look up: **App screens**, **Using the CLI** and **Tools** (written by a person, laid out the way the tool is); **Module settings** (one generated page per module); the generated **Parameters**, **CLI commands**, **Python API**, **Manifest**, **GUI requirements** | is it organised by screen, command or setting, not by goal? would a reader search it rather than read it through? | a step-by-step path to a goal |
+| Reference | what each thing is, to look up: **App screens**, **Using the CLI** and **Tools** (written by a person, laid out the way the tool is); **Module settings** (one generated page per module); the generated **Parameters**, **CLI commands**, **Python API**, **Manifest**, **GUI requirements**; and **Release notes** (`docs/changelog.md`): what changed in each labelled release, newest first, one `##` per release | is it organised by screen, command or setting, not by goal? would a reader search it rather than read it through? | a step-by-step path to a goal |
 
 **The stage pages.** One page per stage card, laid out like an install page: a title, a
 larger opening line, then one `##` section per task, in the order the tasks are done. A
@@ -252,7 +252,6 @@ above in the same change:
 
 ```
 Troubleshooting / FAQ       problem → answer lookup                               ← first recurring issue
-Changelog / Release notes   what changed per version                             ← first tagged release
 Migration & version policy  schema_version / layout migrations + support policy   ← first breaking schema change
 About                       license, citation, acknowledgements
 ```
@@ -754,7 +753,7 @@ the GUI's `?` help reads them.
 4. **Getting-started tutorial + sample dataset** — the guided first path (§4).
 5. **GUI image pipeline** *(renderer done; trigger planned)* — `scripts/gen_docs_screens.py` grabs
    each screen to a committed PNG (Option 1); the tolerant golden-compare trigger + review-list remain (§6, §9).
-6. **Planned destinations** — Examples, Troubleshooting/FAQ, Changelog, Migration & version policy,
+6. **Planned destinations** — Examples, Troubleshooting/FAQ, Migration & version policy,
    About — each created when its trigger fires (§4). Contributing exists as `CONTRIBUTING.md` at
    the repo root; it is not yet a site page.
 7. **Hosting** *(done — GitHub Pages from `main`, §8)*; **`mike` versioning** once a release is
