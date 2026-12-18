@@ -139,6 +139,9 @@ _FIRST = (ShapeChange(1, 1, "The shape at the first release.", sample_set=_SET),
 _PARTIAL_STATUS = (
     "`partial`, written on a stopped run before the fix, reads as not complete"
 )
+#: The commit Detail ran from, or null where it does not run from a git checkout (an
+#: installed copy): the computer's, so a line with a provenance block states its type.
+_PROVENANCE_TYPES = {"provenance.code_sha": "null|str"}
 
 
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
@@ -370,6 +373,11 @@ _ROWS: tuple[Format, ...] = (
             "job": "a job's own, closed by its typed reader",
             "progress.metrics": "keyed by metric name",
         },
+        column_types={
+            # The computer's: the GPU a pool worker ran a part on, where the run had
+            # more than one; null where it ran in one process.
+            "parts[].gpu": "int|null",
+        },
         shapes=_FIRST,
     ),
     Format(
@@ -399,6 +407,8 @@ _ROWS: tuple[Format, ...] = (
             # did not ("not loaded by this run", "shared", "unknown").
             "gpu_memory_gb": "float|str",
             "ram_gb": "float|str",
+            # A count, or "unknown" where the computer will not say.
+            "cpu_cores": "int|str",
         },
         shapes=_FIRST,
     ),
@@ -412,6 +422,15 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.run_facts:read_resources",),
         spec="6",
         in_run_folder=True,
+        column_types={
+            # The computer's: "cuda" and two byte counts where the run used CUDA, "mps"
+            # and one count on an Apple GPU, null where it used neither; no RAM figure
+            # where the memory probe is missing.
+            "gpu_backend": "null|str",
+            "peak_gpu_reserved_bytes": "int|null",
+            "peak_gpu_allocated_bytes": "int|null",
+            "peak_ram_bytes": "int|null",
+        },
         shapes=_FIRST,
     ),
     Format(
@@ -699,6 +718,7 @@ _ROWS: tuple[Format, ...] = (
             "tracking_run_ids": "keyed by recording id",
         },
         config_parts={"params": "module_id"},
+        column_types=_PROVENANCE_TYPES,
         shapes=_FIRST,
     ),
     Format(
@@ -748,6 +768,7 @@ _ROWS: tuple[Format, ...] = (
             "provenance.recordings.*.members": "keyed by member id",
             "provenance.recordings.*.videos": "keyed by video part",
         },
+        column_types=_PROVENANCE_TYPES,
         shapes=_FIRST,
     ),
     Format(
@@ -874,7 +895,7 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.query_runs:read_background",),
         spec="20",
         in_run_folder=True,
-        dims={"embeddings": ("D",)},
+        dims={"vectors": ("D",)},
         shapes=_FIRST,
     ),
     Format(
@@ -921,6 +942,9 @@ _ROWS: tuple[Format, ...] = (
         numbered_by="temporal_state",
         spec="22",
         in_run_folder=True,
+        # The embedding's width; a bout method's distances, one row and one column per
+        # bout; a codebook's levels, one label per sampled row.
+        dims={"sample": ("D",), "dist": ("N",), "levels": ("S",)},
         shapes=_FIRST,
     ),
     Format(
@@ -959,6 +983,7 @@ _ROWS: tuple[Format, ...] = (
             "state.resolved_names": "keyed by label id",
             "state.resolved_paths": "keyed by label id",
         },
+        column_types={"code_sha": "null|str"},
         shapes=_FIRST,
     ),
     # ---- comparisons, datasets, models, distill, exports --------------------------- #
@@ -978,6 +1003,7 @@ _ROWS: tuple[Format, ...] = (
             "provenance.recordings.*.videos": "keyed by video part",
             "screened_labels": "keyed by label id",
         },
+        column_types=_PROVENANCE_TYPES,
         shapes=(
             ShapeChange(
                 1,
@@ -1271,6 +1297,7 @@ _ROWS: tuple[Format, ...] = (
             "provenance.recordings.*.members": "keyed by member id",
             "provenance.recordings.*.videos": "keyed by video part",
         },
+        column_types=_PROVENANCE_TYPES,
         shapes=_FIRST,
     ),
     Format(

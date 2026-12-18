@@ -18,7 +18,12 @@
         },
         "provenance": {
           "members": {
-            "code_sha": "str",
+            "code_sha": {
+              "any_of": [
+                "null",
+                "str"
+              ]
+            },
             "environment": {
               "map": "str"
             },

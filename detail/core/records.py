@@ -160,6 +160,8 @@ def _parse(path: Path, row: formats.Format, *, empty_ok: bool = False) -> dict:
         raise _unreadable(path, row, syntax_problem(exc)) from None
     except ValueError:
         raise _unreadable(path, row, "the file is not text Detail wrote") from None
+    if body is None and empty_ok:
+        return {}  # only comments, `---` or `null`: nothing filled in yet
     if not isinstance(body, dict):
         raise _unreadable(path, row, "the top level is not a mapping")
     return body
@@ -284,8 +286,9 @@ def read_record(path: Path | str, format: str, *, empty_ok: bool = False) -> dic
     """Read the record at ``path`` as ``format`` and return its mapping.
 
     Args:
-        empty_ok: Read an empty file as an empty mapping. For the machine's own settings
-            files, which a person may create empty and fill in later.
+        empty_ok: Read an empty file, or one holding only comments, as an empty mapping.
+            For the machine's own settings files, which a person may create empty and
+            fill in later.
 
     Raises:
         FileNotFoundError: no file at ``path``.
@@ -417,7 +420,9 @@ def update_record(
     The one read-modify-write. Every entry and key the file held that this Detail does
     not know, and every entry it would refuse for use, is written back unchanged, and
     none makes the write fail. The file's number is never changed: a missing one stays
-    missing. The caller holds the file's lock.
+    missing. A file that held nothing at all (``empty_ok``) is no record any copy of
+    Detail started, so it is written as a new one, with the current number. The caller
+    holds the file's lock.
 
     Args:
         change: Called with the mapping; it edits it in place, or returns a new one.
@@ -435,7 +440,7 @@ def update_record(
     body = _parse(path, row, empty_ok=empty_ok)
     _number(body, row, path)
     held = set(_unknown_members(body, row))
-    carried = body.get(NUMBER_KEY, None)
+    carried = body.get(NUMBER_KEY, row.current if not body and row.numbered else None)
     returned = change(body)
     if isinstance(returned, dict):
         body = returned

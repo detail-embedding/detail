@@ -77,10 +77,10 @@ def read_config(experiment_dir: Path | str) -> dict:
 
     Raises:
         FileNotFoundError: If ``config.yaml`` is absent.
-        ValueError: If it is malformed, has the wrong ``schema_version``, or has
-            no ``name``. A ``schema_version`` above the one this Detail reads raises a
-            ``UserInputError`` whose first line is :data:`NEWER_DETAIL` and whose second
-            names the number found and the number read.
+        ValueError: If it is malformed or has no ``name``. A damaged file is an
+            ``UnreadableFileError``; a ``schema_version`` above the one this Detail reads
+            is a ``NewerFormatError`` whose message is :data:`NEWER_DETAIL` and whose
+            ``detail`` names the number found and the number read.
     """
     exp_dir = Path(experiment_dir)
     path = exp_dir / CONFIG_FILENAME
@@ -94,13 +94,13 @@ def read_config(experiment_dir: Path | str) -> dict:
 
 
 def write_config(experiment_dir: Path | str, config: dict) -> None:
-    """Write ``config.yaml`` with ``schema_version`` forced to the literal first key (Tenet 7).
+    """Write ``config.yaml`` through the record doorway: a new file with the format's
+    number first, an existing one keeping the number it carries (``records.save_record``).
 
     Atomic, because it is rewritten while it is read — Home reads it for every experiment
-    card — and with a temp name **unique to this writer**, because it has more than one:
-    ``set_metadata`` from the GUI and ``next_recording_id`` from any process that adds a
-    recording (a CLI import beside the GUI). On a shared ``config.yaml.tmp`` the second
-    ``os.replace`` finds the first already moved it; ``roots._write`` is the same case.
+    card — and with a temp name unique to the writer (the doorway's), because it has more
+    than one: ``set_metadata`` from the GUI and ``next_recording_id`` from any process that
+    adds a recording (a CLI import beside the GUI).
     """
     if not config.get("name"):
         raise ValueError("config must have a non-empty 'name'")

@@ -14,7 +14,7 @@ and why.
 
 Cloned from ``analysis_runs.py`` and not from ``datasets``/``models``: those predate the
 atomic-write rule and their own sibling calls them "borderline, not a template here". The record
-is written **atomically** (sibling ``*.tmp`` + ``os.replace``) because the runner subprocess
+is written **atomically** (a sibling temp + ``atomic.replace``, through the record doorway) because the runner subprocess
 rewrites it on completion while the GUI's progress view reads it.
 
 The filename is ``export_run.yaml``, not ``export.yaml``: that name is already taken twice — by
@@ -55,7 +55,7 @@ def reserve_export_id(experiment_dir: Path | str) -> str:
 def write_export_yaml(run_dir: Path | str, record: dict) -> None:
     """Write ``export_run.yaml`` with ``schema_version`` as the first key (Tenet 7).
 
-    Atomic (tmp + ``os.replace``) — the runner subprocess rewrites this on completion while the
+    Atomic (through the record doorway: a unique temp + ``atomic.replace``) — the runner subprocess rewrites this on completion while the
     GUI detail page reads it; a reader never sees a torn file.
     """
     rdir = Path(run_dir)

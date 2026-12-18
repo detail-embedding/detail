@@ -2203,7 +2203,7 @@ def _run_performance(subject, dest, scope=None, progress=None, **options) -> lis
     from detail.core import hostinfo
     from detail.core.progress import format_duration
     from detail.storage import activity
-    from detail.storage import state_yaml
+    from detail.storage import records
 
     run_dir = _run_dir_for(subject)
     rows = activity.read(run_dir) if run_dir is not None else []
@@ -2225,7 +2225,7 @@ def _run_performance(subject, dest, scope=None, progress=None, **options) -> lis
     frames = sum(int(u["frames"] or 0) for u in per_unit)
 
     machine_yaml = Path(dest) / "machine.yaml"
-    state_yaml.write_state_yaml(machine_yaml, facts, "run_machine")
+    records.write_record(machine_yaml, "run_machine", facts)
 
     timing_columns = [
         "unit",
