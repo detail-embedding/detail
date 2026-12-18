@@ -47,6 +47,8 @@ detail/
 │   ├── atomic.py         # replace / retry_on_lock / file_lock — the seam every
 │   │                     # concurrently-read experiment file is written through
 │   ├── utils.py          # resolve_device, resolve_track_id, t_ns conv, polygon_at_frame
+│   ├── subject.py        # one subject per frame: a track's detections on a frame (anchor
+│   │                     # secondaries) grouped, box union, mask OR — every reader's one merge
 │   ├── rle.py            # §26: RunMask, a COCO RLE mask read as runs; the assignment's few-pixel
 │   │                     # membership test with no decode (utils.decode_mask is the dense read)
 │   ├── ids.py
@@ -89,6 +91,8 @@ detail/
 │   ├── location_plots.py # LocationPlotView: how a location export is drawn (a view model, like
 │   │                     # display.py; its fields are the Plots view's controls and the CLI's flags)
 │   ├── keypoint_dataset.py  # the label stage of a keypoint distill (§12 *Distill keypoints*)
+│   ├── dataset_export.py # a dataset built from a finished run (§12): every_n, and the split and
+│   │                     # contour floor it shares with labeling.py
 │   ├── query_soft_knn.py, temporal_codebook.py, temporal_dtw_finch.py  # a registry method's own
 │   │                     # parameters (the method's half of the config)
 │   ├── stream_csv.py     # the CSV stream importer's config (§3)
@@ -97,7 +101,9 @@ detail/
 │   ├── display.py        # view parameters: what a finished result shows, not what a run computes
 │   ├── describe.py       # renders the generated parameter reference from the models (§7)
 │   ├── baselines.py      # loads named presets from configs/baselines/ (none ship today)
-│   ├── tracker_params.py, method_params.py  # the non-model knob tables
+│   ├── tracker_params.py # each tracker's settings model (AnchorTrackerConfig …), §13
+│   ├── method_params.py  # resolve_method_params: a registry member's settings checked
+│   │                     # against its config_model (query methods, trackers, trainers)
 │   └── clustering_legacy.py  # drops the retired size floor's keys on read (§22)
 ├── storage/              # the modules a rule names first, then the per-artifact record stores:
 │   ├── experiment.py     # config.yaml read/write (identity only) + experiment path resolution
@@ -392,7 +398,8 @@ detail/
     │                     # views — a card each on its landing page, each full window (§16)
     ├── busy.py           # run_busy / run_progress / BusyOverlay / decode_overlay
     ├── menus.py          # open_once: a menu built per opening is deleted when it closes
-    ├── workers.py        # GuiWorker (every thread names its receiver=) + BackgroundCall
+    ├── workers.py        # GuiWorker (every thread names its receiver=) + BackgroundCall,
+    │                     # and BackgroundEach for a view of many things (one failure, one item)
     ├── lifetime.py       # whether a Qt object is still there to be talked to
     ├── ui_thread_gc.py   # the cyclic collector runs on the UI thread only (app + qapp fixture);
     │                     # frees a model a preview dropped (models/session.py) at its next tick

@@ -83,10 +83,14 @@ def test_the_registry_parity_scan_would_catch_one():
 
     from detail.core import registries
 
-    # TRACKERS is walked by the scan but not by `iter_config_models`, so an entry here is
-    # exactly the shape the guard exists for. The registry fixture restores it after.
-    registries.TRACKERS["not_in_the_reference"] = _Unreachable
-    caught = _unreachable_config_models()
+    # TRANSFORMS is walked by the scan but not by `iter_config_models` (no transform takes a
+    # setting a user types), so an entry there is exactly the shape the guard exists for.
+    # TRACKERS was the planted registry until trackers gained config models (#161).
+    registries.TRANSFORMS["not_in_the_reference"] = _Unreachable
+    try:
+        caught = _unreachable_config_models()
+    finally:
+        registries.TRANSFORMS.pop("not_in_the_reference", None)
     assert any("not_in_the_reference" in entry for entry in caught), caught
 
 
@@ -238,25 +242,23 @@ def test_module_intro_is_prepended_under_the_title():
     assert title_at < intro_at < params_at
 
 
-def test_every_tracker_hyperparam_is_documented_and_anchored():
-    # Tracker knobs are not pydantic fields; their label + help live in
-    # configs/tracker_params.py and the tracking page emits an anchor per knob. Every
-    # knob any tracker exposes must have a doc entry that resolves, so a field ? on a
-    # dynamically-built tracker row deep-links its definition.
+def test_every_tracker_setting_is_documented_and_anchored():
+    # A tracker's settings are its config_model, and each tracker has its own generated
+    # page. The tracking form's field ? links `modules/<tracker_id>#<name>`, so every
+    # setting of every tracker must resolve there, with help text to show.
     from detail import help
     from detail.api._runner_modules import PIPELINE_RUNNERS
-    from detail.configs.tracker_params import TRACKER_HYPERPARAM_DOCS
     from detail.core.registries import TRACKERS
     from detail.executor.runners import import_runner_modules
 
     import_runner_modules(PIPELINE_RUNNERS)
     missing = []
     for tracker_id, cls in TRACKERS.items():
-        for name in getattr(cls, "HYPERPARAMS_SCHEMA", {}):
-            if name not in TRACKER_HYPERPARAM_DOCS or not help.anchor_exists(
-                "modules/tracking", name
+        for field in describe_config(cls.config_model):
+            if not field["help"] or not help.anchor_exists(
+                f"modules/{tracker_id}", field["name"]
             ):
-                missing.append(f"{tracker_id}.{name}")
+                missing.append(f"{tracker_id}.{field['name']}")
     assert not missing, "tracker knobs with no resolving doc entry: " + ", ".join(
         missing
     )

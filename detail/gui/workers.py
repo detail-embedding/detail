@@ -5,12 +5,15 @@ is split into plain functions (testable without Qt) that the QThread workers
 call, emitting progress as Qt signals.
 """
 
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Iterable
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
 from detail.core.progress import format_duration, remaining_seconds
 from detail.gui.lifetime import alive
+
+_log = logging.getLogger(__name__)
 
 
 def _with_eta(status: str, eta_s: float | None) -> str:
@@ -165,6 +168,51 @@ class BackgroundCall(GuiWorker):
             self.emit_to_ui(self.failed, exc)
             return
         self.emit_to_ui(self.done, result)
+
+
+class BackgroundEach(BackgroundCall):
+    """Call ``fn(item)`` for each item off the UI thread, and report each one on its own.
+
+    **For a view of independent things** — a card per experiment, a still per card. Computed
+    as one ``BackgroundCall(lambda: [fn(x) for x in items])``, the first item that raises
+    loses every other item's result: one experiment whose run record could not be opened left
+    every card on Home without its counts, and one unreadable ``recording.yaml`` every card
+    without its still (#157). The same rule as a record listing (`storage.dirscan.read_each`)
+    and the active-runs list (`api.active._safe`): one sick source costs its own entry.
+
+    ``item_done(index, value)`` and ``item_failed(index, exc)`` arrive as each item is read,
+    so the view also fills in item by item rather than all at once at the end; ``done(None)``
+    follows the last. ``failed`` is never emitted.
+
+    **Each item is an isolation boundary**, so any exception is caught there, logged with its
+    traceback, and handed to the view, which must show it where the item would have been: a
+    bug in ``fn`` shows on every item rather than hiding behind a placeholder.
+    ``tests/gui/test_background_each.py`` fails on a ``BackgroundCall`` that builds a list
+    over items in one call.
+    """
+
+    item_done = pyqtSignal(int, object)
+    item_failed = pyqtSignal(int, object)
+
+    def __init__(
+        self,
+        items: Iterable[object],
+        fn: Callable[[object], object],
+        *,
+        receiver: QObject | None,
+    ) -> None:
+        items = list(items)
+        super().__init__(lambda: self._each(items, fn), receiver=receiver)
+
+    def _each(self, items: list, fn: Callable[[object], object]) -> None:
+        for index, item in enumerate(items):
+            try:
+                value = fn(item)
+            except Exception as exc:  # noqa: BLE001 — boundary: one item, shown on it
+                _log.warning("could not read item %d (%r)", index, item, exc_info=exc)
+                self.emit_to_ui(self.item_failed, index, exc)
+                continue
+            self.emit_to_ui(self.item_done, index, value)
 
 
 class StageProgressWorker(GuiWorker):

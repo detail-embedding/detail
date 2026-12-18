@@ -23,7 +23,7 @@ from detail.analysis import geometry
 from detail.core import atomic
 from detail.core import cpu
 from detail.core import lookahead
-from detail.core.utils import decode_mask
+from detail.core import subject
 from detail.executor import rundir
 from detail.storage.zarr_io import (
     DetectionPartReader,
@@ -134,12 +134,13 @@ def _backfill_part(
             "object_id"
         ]
     )
-    frame_col = np.asarray(det["frame_idx"])
     bbox_col = np.asarray(det["bbox"])
-    mine = np.where(object_id.astype(np.int64) == int(track_id))[0]
-    by_frame: dict[int, list[int]] = {}
-    for row in mine.tolist():
-        by_frame.setdefault(int(frame_col[row]), []).append(row)
+    # A track's detections on a frame are one subject (core/subject.py).
+    groups = subject.track_frames(det["frame_idx"], object_id, track_id)
+    by_frame = {
+        frame: groups.rows_of(i).tolist()
+        for i, frame in enumerate(groups.frames.tolist())
+    }
 
     embedded = PartZarrReader(embedding_part).read()
     out = kinematics_part_path(embedding_part)
@@ -156,10 +157,11 @@ def _backfill_part(
     def geometry_of(frame_idx: int):
         """One frame's geometry. Decoding dominates, and it is what the pool parallelizes."""
         rows = by_frame.get(int(frame_idx), [])
-        mask = None
-        for row in rows:
-            decoded = decode_mask(str(det["mask_rle"][row]), size)
-            mask = decoded if mask is None else (mask | decoded)
+        mask = (
+            subject.union_mask([det["mask_rle"][r] for r in rows], size)
+            if rows
+            else None
+        )
         return geometry.frame_geometry(
             mask, [tuple(float(v) for v in bbox_col[r]) for r in rows], frame_hw
         )

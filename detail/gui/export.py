@@ -46,6 +46,7 @@ from PyQt6.QtWidgets import (
 from detail.api import clip_render, exporters
 from detail.api.exporters import ExportScope, ExportSubject
 from detail.api.experiment import Experiment
+from detail.gui import unreadable as unreadable_ui
 from detail.gui.dialog import Dialog
 from detail.gui.workers import BackgroundCall
 from detail.gui.spin import FloatSpin, IntSpin
@@ -465,8 +466,8 @@ class ExportDialog(Dialog):
             form.addRow("", self._crop)
 
             self._size = IntSpin()
-            self._size.setRange(64, 4096)
-            self._size.setValue(640)
+            self._size.setRange(*clip_render.CLIP_SIZE_RANGE)
+            self._size.setValue(clip_render.CLIP_SIZE_PX)
             self._size.setToolTip(
                 "Longest side of each clip; the source aspect is kept. Barely affects run "
                 "time — decoding the full-resolution source dominates."
@@ -770,12 +771,24 @@ class ExportDialog(Dialog):
         )
         self._video_note_call = call  # kept alive until it has emitted
         call.done.connect(lambda note, g=generation: self._on_video_note(g, note))
+        call.failed.connect(lambda exc, g=generation: self._video_note_failed(g, exc))
         call.start()
 
     def _on_video_note(self, generation: int, note: str | None) -> None:
         if generation != self._estimate_generation or note is None:
             return
         self._bundle_video_note.setText(f"No video will be packed: {note}.")
+        self._bundle_video_note.setVisible(True)
+
+    def _video_note_failed(self, generation: int, exc: BaseException) -> None:
+        """Say the check failed: no note reads as "the video will be packed" (#157)."""
+        if generation != self._estimate_generation:
+            return
+        experiment_dir = Path(self._subject.experiment_dir)
+        entry = unreadable_ui.failure("experiment", "", experiment_dir, exc)
+        self._bundle_video_note.setText(
+            f"Could not check which video will be packed: {entry.detail}"
+        )
         self._bundle_video_note.setVisible(True)
 
     def _on_estimated(self, generation: int, result) -> None:

@@ -34,6 +34,7 @@ from detail.analysis import geometry
 from detail.core.visualize import bgr_to_rgb
 from detail.configs.embedding import EmbeddingConfig
 from detail.core import atomic
+from detail.core import subject
 from detail.core.dataclasses import (
     EmbeddingJob,
     EmbeddingProgressEvent,
@@ -47,7 +48,6 @@ from detail.core.registries import (
     construct_embedding_model,
 )
 from detail.core.utils import (
-    decode_mask,
     mask_boxes,
     resolve_compute,
     resolve_downstream_every_n,
@@ -138,27 +138,17 @@ def _largest_mask_px(
         object_id = PartZarrReader(
             tracking_dir / "assignments" / part_path.name
         ).column("object_id")[:]
-        sel = np.isin(object_id.astype(np.int64), wanted)
-        if not sel.any():
-            continue
-        # Detections sharing a (track, frame) are OR-merged downstream, so size
-        # the canvas to the union bbox per group — not each detection alone.
-        unions: dict[tuple[int, int], list[float]] = {}
-        for oid, fr, box in zip(object_id[sel], frame_idx[sel], bbox[sel]):
-            key = (int(oid), int(fr))
-            cur = unions.get(key)
-            if cur is None:
-                unions[key] = [
-                    float(box[0]),
-                    float(box[1]),
-                    float(box[2]),
-                    float(box[3]),
-                ]
-            else:
-                cur[0], cur[1] = min(cur[0], float(box[0])), min(cur[1], float(box[1]))
-                cur[2], cur[3] = max(cur[2], float(box[2])), max(cur[3], float(box[3]))
-        for x1, y1, x2, y2 in unions.values():
-            largest = max(largest, (x2 - x1) * frame_w, (y2 - y1) * frame_h)
+        # A track's detections on a frame are one subject (``core/subject.py``), so the
+        # canvas is sized to their union box, not to each detection alone.
+        for track_id in wanted.tolist():
+            groups = subject.track_frames(frame_idx, object_id, track_id)
+            boxes = subject.union_boxes(np.asarray(bbox, dtype=np.float64), groups)
+            if len(boxes):
+                largest = max(
+                    largest,
+                    float(((boxes[:, 2] - boxes[:, 0]) * frame_w).max()),
+                    float(((boxes[:, 3] - boxes[:, 1]) * frame_h).max()),
+                )
     if largest <= 0:
         raise ValueError(
             f"no detections for track_ids {sorted(set(int(t) for t in track_ids))} "
@@ -199,10 +189,9 @@ def track_frames_at_cadence(
     object_id = np.asarray(PartZarrReader(assignment_path).column("object_id")[:])
     frame_idx = np.asarray(reader.column("frame_idx")[:]).astype(np.int64)
     t_ns = np.asarray(reader.column("t_ns")[:]).astype(np.int64)
-    sel = object_id.astype(np.int64) == int(track_id)
-    frames, first = np.unique(frame_idx[sel], return_index=True)
-    keep = frames % int(every_n_frames) == 0
-    return frames[keep], t_ns[sel][first][keep]
+    groups = subject.track_frames(frame_idx, object_id, track_id)
+    keep = groups.frames % int(every_n_frames) == 0
+    return groups.frames[keep], t_ns[groups.rows[groups.starts[:-1]]][keep]
 
 
 def headings_for_run(
@@ -349,9 +338,7 @@ def _largest_turned_mask_px(
         for bound, deg, rows in candidates:
             if bound <= largest:
                 break
-            mask = decode_mask(str(rles[rows[0]]), (frame_h, frame_w))
-            for extra in rows[1:]:
-                mask = mask | decode_mask(str(rles[extra]), (frame_h, frame_w))
+            mask = subject.union_mask(rles[rows], (frame_h, frame_w))
             largest = max(largest, *turned_mask_extent(mask, deg))
     if largest <= 0:
         raise ValueError(
@@ -394,29 +381,24 @@ def _turned_box_bounds(
         rows, at = rows[hit], at[hit]
         if rows.size == 0:
             continue
-        boxes = mask_boxes(rles[rows], size)
-        heading_at, group = np.unique(at, return_inverse=True)
-        x0 = np.full(heading_at.size, np.inf)
-        y0 = np.full(heading_at.size, np.inf)
-        x1 = np.zeros(heading_at.size)
-        y1 = np.zeros(heading_at.size)
-        np.minimum.at(x0, group, boxes[:, 0])
-        np.minimum.at(y0, group, boxes[:, 1])
-        np.maximum.at(x1, group, boxes[:, 0] + boxes[:, 2])
-        np.maximum.at(y1, group, boxes[:, 1] + boxes[:, 3])
-        across, down = x1 - x0 - 1, y1 - y0 - 1
+        # One box per frame: the union of the track's pieces there (core/subject.py).
+        xywh = mask_boxes(rles[rows], size)
+        groups = subject.group_by_frame(frame_col[rows])
+        box = subject.union_boxes(
+            np.concatenate([xywh[:, :2], xywh[:, :2] + xywh[:, 2:]], axis=1), groups
+        )
+        heading_at = at[groups.rows[groups.starts[:-1]]]
+        across, down = box[:, 2] - box[:, 0] - 1, box[:, 3] - box[:, 1] - 1
         turn = np.radians(degs[heading_at])
         cos, sin = np.abs(np.cos(turn)), np.abs(np.sin(turn))
         span = np.maximum(across * cos + down * sin, across * sin + down * cos)
         bounds = np.floor(span).astype(np.int64) + 2
-        order = np.argsort(group, kind="stable")
-        starts = np.searchsorted(group[order], np.arange(heading_at.size + 1))
         for k, frame_at in enumerate(heading_at.tolist()):
             out.append(
                 (
                     int(bounds[k]),
                     float(degs[frame_at]),
-                    rows[order[starts[k] : starts[k + 1]]].tolist(),
+                    rows[groups.rows_of(k)].tolist(),
                 )
             )
     return out
@@ -533,9 +515,7 @@ def _mean_mask_color_rgb(
         actual, frame_bgr = decoded
         if actual != cand.frame_idx:
             continue  # never sample a picture through another frame's mask
-        mask = decode_mask(cand.mask_rles[0], (frame_h, frame_w))
-        for extra in cand.mask_rles[1:]:
-            mask = mask | decode_mask(extra, (frame_h, frame_w))
+        mask = subject.union_mask(cand.mask_rles, (frame_h, frame_w))
         # The same conversion the run's frames get, so the mean is in the order it is used in.
         pixels = bgr_to_rgb(frame_bgr)[mask]
         if pixels.size:
@@ -757,10 +737,8 @@ class DetectionMaskDataset:
             cap.release()
 
     def _render_row(self, i: int, target: int, frame) -> dict:
-        rles = self.mask_rles_per_frame[i]
-        mask = decode_mask(rles[0], self.mask_size)
-        for extra in rles[1:]:  # OR-merge a frame's detections (anchor secondaries)
-            mask = mask | decode_mask(extra, self.mask_size)
+        # A frame's detections (anchor secondaries) are one subject (core/subject.py).
+        mask = subject.union_mask(self.mask_rles_per_frame[i], self.mask_size)
         box = self.bboxes[i]
         self.geometry[target] = geometry.frame_geometry(
             mask, [] if box is None else [box], self.mask_size
@@ -924,14 +902,17 @@ def _build_units(
             progress_json = progress_dir / _embedding_worker.progress_json_name(
                 track_id, part_id
             )
-            # Unique frames this track occupies in the part = the worker's
-            # frames_total for the unit (detections sharing a frame OR-merge to
-            # one image). Pre-counted here so the bar has a real run-wide frame
-            # denominator from the first event, not a per-unit sentinel.
-            object_id = PartZarrReader(assignment_path).column("object_id")[:]
-            frame_idx = PartZarrReader(part_path).column("frame_idx")[:]
-            sel = np.asarray(object_id).astype(np.int64) == int(track_id)
-            n_frames = int(np.unique(np.asarray(frame_idx)[sel]).size)
+            # Frames this track occupies in the part = the worker's frames_total for
+            # the unit (a frame's detections are one subject, core/subject.py).
+            # Pre-counted here so the bar has a real run-wide frame denominator from
+            # the first event, not a per-unit sentinel.
+            n_frames = len(
+                subject.track_frames(
+                    PartZarrReader(part_path).column("frame_idx")[:],
+                    PartZarrReader(assignment_path).column("object_id")[:],
+                    track_id,
+                )
+            )
             unit = {
                 "track_id": int(track_id),
                 "part_index": int(part_index),

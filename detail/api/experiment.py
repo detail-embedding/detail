@@ -25,8 +25,12 @@ from detail.api import spatial_categories
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
 from detail.api.models import ImportedModelRef  # re-exported; machine-global (§5)
 from detail.api.recording import Recording
+from detail.configs.dataset_export import DatasetExportConfig
+from detail.configs.dataset_export import every_n_of
+from detail.configs.dataset_export import frame_selection as dataset_frame_selection
 from detail.configs.distill import DistillConfig
 from detail.configs.labeling import LabelingConfig
+from detail.configs.labeling import check_classes
 from detail.configs.labeling import with_negative_prompt
 from detail.core import progress as progress_mod
 from detail.core.dataclasses import (
@@ -1741,9 +1745,16 @@ class Experiment:
         ``modified_at``, so listing a workspace costs a file read rather than a decode per
         experiment.
 
-        Never raises. ``None`` means there is nothing to show — no recordings, no video, a
-        referenced video that isn't on this machine (§5 reference-in-place), or a cache that
-        couldn't be written (read-only media) — and the caller renders a placeholder.
+        ``None`` means there is nothing to show — no recordings, no video, a referenced
+        video that isn't on this machine (§5 reference-in-place), a frame that will not
+        decode, or a cache that couldn't be written (read-only media) — and the caller renders
+        a placeholder. A recording whose ``recording.yaml`` cannot be read is passed over.
+
+        Raises:
+            OSError: A folder or file this needs cannot be opened (a permission, a share
+                gone away).
+            UserInputError: A file it reads is damaged (a timestamp map that will not
+                parse). Home shows either on the experiment's own card (#157).
         """
         import cv2
 
@@ -3239,23 +3250,18 @@ class Experiment:
         once); promote it with :meth:`promote_model` for cross-experiment reuse.
 
         Raises:
-            ValueError: no/duplicate classes, a non-prompt-capable label model, a recording
+            ValueError: no classes, class ids not 0 to n-1, a repeated class name or
+                prompt (``check_classes``), a non-prompt-capable label model, a recording
                 without video, ``n_frames`` above the frames available, the label model not
                 ready, an unknown/unready trainer, an unsupported train backend, or invalid
                 hyperparameters; or a ``negative_prompt`` that is also one of the classes.
         """
         import_runner_modules(_PIPELINE_RUNNERS)
         recording_ids = self._sampling_recordings(source_recording_ids)
-        if not classes:
-            raise ValueError("labeling needs at least one class (a name + text prompt)")
+        check_classes(classes)
         # The label stage adds the negative class itself (label_dataset); the clash is refused
         # here too, so a bad combination fails before the run exists (Tenet 10).
         with_negative_prompt(classes, negative_prompt)
-        prompts = [c.prompt for c in classes]
-        if len(set(prompts)) != len(prompts):
-            raise ValueError(
-                "two classes share a text prompt; prompts must be distinct"
-            )
         capable = api_models.prompt_capable_models()
         if label_model_id not in capable:
             raise ValueError(
@@ -3654,16 +3660,30 @@ class Experiment:
         name: str,
         source_run_id: str,
         frame_selection: dict | None = None,
-        val_split: float = 0.15,
-        min_contour_area: int = 100,
+        val_split: float = DatasetExportConfig.model_fields["val_split"].default,
+        min_contour_area: int = DatasetExportConfig.model_fields[
+            "min_contour_area"
+        ].default,
     ) -> DatasetRun:
         """Export a YOLO training dataset from a completed detection/tracking run
         (§12). No new inference — reuses the run's masks. Returns a run handle.
 
+        The settings are checked against :class:`DatasetExportConfig` before anything is
+        written, the same bounds the dialog's boxes read.
+
         Raises:
             FileNotFoundError: If the source run record is absent.
-            ValueError: If the source run is not a complete detection/tracking run.
+            ValueError: If the source run is not a complete detection/tracking run, or a
+                setting is outside its range or ``frame_selection`` is neither
+                ``{"mode": "all"}`` nor ``{"mode": "every_n", "n": N}``.
         """
+        cfg = DatasetExportConfig.model_validate(
+            {
+                "every_n": every_n_of(frame_selection),
+                "val_split": val_split,
+                "min_contour_area": min_contour_area,
+            }
+        )
         import_runner_modules(_PIPELINE_RUNNERS)
         record = runs_store.read_run(self._dir, source_run_id)  # raises if missing
         if record.get("module_id") not in ("detection", "tracking"):
@@ -3682,9 +3702,9 @@ class Experiment:
             dataset_id=dataset_id,
             name=name,
             source_run_id=source_run_id,
-            frame_selection=frame_selection or {"mode": "all"},
-            val_split=val_split,
-            min_contour_area=min_contour_area,
+            frame_selection=dataset_frame_selection(cfg.every_n),
+            val_split=cfg.val_split,
+            min_contour_area=cfg.min_contour_area,
             created_at=utc_timestamp(),
         )
         # An initial record so the dataset is discoverable while it runs, written
@@ -3742,7 +3762,8 @@ class Experiment:
         :class:`LabelingConfig`; the checks below need recording data and stay here.
 
         Raises:
-            ValueError: no classes, duplicate class prompts, a scalar out of its model bounds
+            ValueError: no classes, class ids not 0 to n-1, a repeated class name or
+                prompt (``check_classes``), a scalar out of its model bounds
                 (bad ``sampling`` / ``val_split`` / ``n_frames`` / thresholds), a model that is not
                 prompt-capable, a recording without video, ``n_frames`` above the frames available,
                 the chosen model not ready, or a ``negative_prompt`` that is also one of the
@@ -3750,13 +3771,7 @@ class Experiment:
         """
         import_runner_modules(_PIPELINE_RUNNERS)
         recording_ids = self._sampling_recordings(source_recording_ids)
-        if not classes:
-            raise ValueError("labeling needs at least one class (a name + text prompt)")
-        prompts = [c.prompt for c in classes]
-        if len(set(prompts)) != len(prompts):
-            raise ValueError(
-                "two classes share a text prompt; prompts must be distinct"
-            )
+        check_classes(classes)
         capable = api_models.prompt_capable_models()
         if model_id not in capable:
             raise ValueError(
@@ -4713,7 +4728,8 @@ class Experiment:
         Raises:
             ExportError: if a target is unknown, cannot run for this subject, or the request is
                 one ``exporters.check_request`` refuses (a target twice, a scope a target does
-                not take, a cluster or frame range the subject does not have).
+                not take, a cluster or frame range the subject does not have, a clip ``size``
+                outside ``clip_render.CLIP_SIZE_RANGE``).
             ValueError: if ``options["theme"]`` is not a chart theme (``light`` / ``dark``).
         """
         from detail.api import exporters
@@ -4730,7 +4746,7 @@ class Experiment:
                     f"cannot export {target.label.lower()}: {reason}"
                 )
         self._check_export_recordings(subject, scope)
-        exporters.check_request(subject, targets, scope)
+        exporters.check_request(subject, targets, scope, options)
         if options.get("theme") is not None:
             from detail.core.chart_theme import theme as chart_theme
 
@@ -4835,7 +4851,7 @@ class Experiment:
         targets = [exporters.target(subject_kind, t) for t in target_ids]
         scope = scope or exporters.ExportScope()
         self._check_export_recordings(subject, scope)
-        exporters.check_request(subject, targets, scope)
+        exporters.check_request(subject, targets, scope, options)
         return exporters.estimate(
             subject, targets, scope=scope, parent=parent, **options
         )

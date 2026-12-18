@@ -49,7 +49,7 @@ def export_clip(
     track_id: int = 0,
     renders: Sequence[str] = (clip_render.OVERLAY,),
     crop: bool = False,
-    size: int = 640,
+    size: int = clip_render.CLIP_SIZE_PX,
     start_t_ns: int | None = None,
     end_t_ns: int | None = None,
     progress=None,

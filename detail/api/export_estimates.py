@@ -34,6 +34,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from detail.api import clip_render
 from detail.api.exporters import Estimate, ExportScope, ExportSubject, format_size
 from detail.storage import dirscan
 
@@ -434,7 +435,7 @@ def clip(subject: ExportSubject, scope: ExportScope, options: dict) -> Estimate:
     estimate = _timed_video(
         subject.experiment_dir,
         [subject.id],
-        size=int(options.get("size", 640)),
+        size=int(options.get("size") or clip_render.CLIP_SIZE_PX),
         extra_s_per_frame=0.0,
         label="clip",
         frames={subject.id: frames},
@@ -826,7 +827,7 @@ def clips(subject: ExportSubject, scope: ExportScope, options: dict) -> Estimate
     estimate = _timed_video(
         subject.experiment_dir,
         [sample],
-        size=int(options.get("size", 640)),
+        size=int(options.get("size") or clip_render.CLIP_SIZE_PX),
         extra_s_per_frame=0.0,
         label="clip",
         frames={sample: frames},

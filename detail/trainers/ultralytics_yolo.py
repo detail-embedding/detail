@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import yaml
 
+from detail.configs.method_params import resolve_method_params
 from detail.configs.training import UltralyticsYOLOConfig
 from detail.core import atomic
 from detail.core.dataclasses import TrainingProgressEvent
@@ -83,10 +84,9 @@ class UltralyticsYOLOTrainer(Trainer):
         return is_importable("ultralytics")
 
     def validate_hyperparams(self, hyperparams: dict) -> dict:
-        """Fill defaults and enforce bounds via the config model (raises
-        ``pydantic.ValidationError``, a ``ValueError``, on an unknown or
-        out-of-range key)."""
-        return self.config_model.model_validate(hyperparams).model_dump()
+        """Fill defaults and enforce bounds via the config model; a ``ValueError`` naming
+        the trainer on an unknown or out-of-range key."""
+        return resolve_method_params(self, hyperparams, owner_id=self.trainer_id)
 
     def prepare_dataset(self, dataset_dir: Path, work_dir: Path) -> Path:
         """Our export datasets are already YOLO-format; the descriptor is

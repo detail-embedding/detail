@@ -337,10 +337,15 @@ class Tracker(ABC):
 
     tracker_id: str
     supported_backends: list[str]
+    #: Pydantic model of this tracker's settings (``configs/tracker_params.py``): the single
+    #: source for each one's type, bounds, default, label and help (§6.5).
+    config_model: type
 
     @abstractmethod
-    def validate_hyperparams(self, hyperparams: dict) -> dict:
-        """Fill defaults; raise ValueError on unknown or wrong-type keys."""
+    def validate_hyperparams(self, hyperparams: dict | None) -> dict:
+        """``hyperparams`` checked against ``config_model``, every default filled in
+        (``configs/method_params.resolve_method_params``); raise ValueError on an unknown
+        name, a wrong type or a value out of range."""
 
     @abstractmethod
     def track(
