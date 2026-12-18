@@ -71,7 +71,7 @@ def next_run_id(tool_id: str) -> str:
 def write_tool_run(tool_id: str, run_id: str, record: dict) -> None:
     """Write ``tools/<tool_id>/<run_id>/tool.yaml`` with ``schema_version`` first (Tenet 7).
 
-    Atomic (tmp + ``os.replace``): the GUI thread reads a run's manifest while the run
+    Atomic (through the record doorway: a unique temp + ``atomic.replace``): the GUI thread reads a run's manifest while the run
     worker rewrites it running → complete, so a reader never sees a torn file."""
     rdir = tool_run_dir(tool_id, run_id)
     rdir.mkdir(parents=True, exist_ok=True)

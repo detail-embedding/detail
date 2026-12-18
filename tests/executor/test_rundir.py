@@ -65,7 +65,8 @@ def test_atomic_write_leaves_no_tmp(tmp_path):
     rundir.init_run_dir(tmp_path, _detection_job())
     rundir.set_status(tmp_path, JobStatus.RUNNING)
     assert (tmp_path / "job.json").exists()
-    assert not (tmp_path / "job.json.tmp").exists()
+    # The doorway's temp is `job.json.<pid>.<hex>.tmp`; `job.json.tmp` was never written.
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 # --- worker.log: the spawned process's own output (#279) --------------------- #

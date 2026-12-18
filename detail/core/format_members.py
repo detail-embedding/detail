@@ -9,6 +9,12 @@ The lists were first taken from the saved shapes of the ``v1.0.0`` samples
 (``tests/stored_samples/shapes/``). From here they are edited by hand, in the change that
 adds the member, with a ``ShapeChange`` on the format's line.
 
+Three tables make up a closed part's list: ``SAMPLED`` (what the samples hold),
+``NOT_IN_A_SAMPLE`` (what today's code writes on a path the samples' build does not take) and
+``RETIRED`` (what only a Detail older than the samples wrote). A member in none of them means a
+newer Detail wrote the file, so a file an *older* Detail wrote must find each of its members in
+one of them.
+
 A part is named by a path: ``""`` is the top level of a record; ``a.b`` a block; ``a[]``
 each entry of a list; ``a.*`` each value of a mapping keyed by an id; ``columns`` a CSV's
 columns; ``arrays``, ``attrs`` and ``groups`` a zarr group's; ``groups/<name>/arrays`` a
@@ -1390,10 +1396,6 @@ NOT_IN_A_SAMPLE: dict[str, dict[str, frozenset[str]]] = {
         "provenance": frozenset({"error"}),
         "provenance.recordings.*.videos.*": frozenset({"missing"}),
     },
-    "audit_bins": {
-        "": frozenset({"stratified_by"}),
-        "bins.*": frozenset({"seed"}),
-    },
     "behavior_output_manifest": {
         "provenance": frozenset({"error"}),
         "provenance.recordings.*.videos.*": frozenset({"missing"}),
@@ -1446,9 +1448,6 @@ NOT_IN_A_SAMPLE: dict[str, dict[str, frozenset[str]]] = {
     "keypoint_detect_record": {
         "": frozenset({"track_ids", "tracking_run_id"}),
     },
-    "location_export_manifest": {
-        "": frozenset({"thin_part_scale"}),
-    },
     "model_record": {
         "": frozenset({"error", "skeleton_digest", "stopped_at_epoch"}),
         "provenance": frozenset({"teacher"}),
@@ -1456,8 +1455,9 @@ NOT_IN_A_SAMPLE: dict[str, dict[str, frozenset[str]]] = {
         "teacher": frozenset({"example_set", "model_id"}),
     },
     "node_cache": {
-        "arrays": frozenset({"list_node", "thumb_bytes"}),
-        "attrs": frozenset({"min_cluster_s", "pictured"}),
+        # A clustering method that scores a clip by its distance to its node's centroid
+        # (`ClipScoring.kind == "centroid"`): no method registered today asks for it.
+        "arrays": frozenset({"leaf_vec_sum", "run_vec_sum"}),
     },
     "processing_run": {
         "": frozenset({"error"}),
@@ -1478,7 +1478,6 @@ NOT_IN_A_SAMPLE: dict[str, dict[str, frozenset[str]]] = {
         "state": frozenset({"names"}),
     },
     "temporal_state": {
-        "": frozenset({"cache_floor_s"}),
         "label_origins.*": frozenset({"alpha", "family_p", "own_p", "q"}),
     },
     "tool_run": {
@@ -1486,6 +1485,68 @@ NOT_IN_A_SAMPLE: dict[str, dict[str, frozenset[str]]] = {
     },
     "track_record": {
         "": frozenset({"status"}),
+    },
+}
+
+#: Members only a Detail older than the ``v1.0.0`` samples wrote: today's code writes none of
+#: them, so no sample can hold one (``tests/storage/test_stored_samples.py`` fails on one a
+#: sample does), and a file holding one was made by an older Detail, not a newer. Accepted on
+#: a read and kept by a rewrite; what a member meant is its reader's business (a node cache's
+#: thumbnails are ignored and the cache asks for a rebuild, an export made with thin parts
+#: removed is refused by the comparison that reads it). Found by reading the experiments
+#: those builds made through both doorways; a member found the same way is added here.
+RETIRED: dict[str, dict[str, frozenset[str]]] = {
+    # The score bins an audit once recorded; nothing writes `audit.yaml` today.
+    "audit_bins": {
+        "": frozenset({"stratified_by"}),
+        "bins.*": frozenset({"seed"}),
+    },
+    # Thin-part removal, taken out of the location export (#102).
+    "comparison": {
+        "location_export": frozenset({"remove_thin_parts", "thin_part_scale"}),
+    },
+    "job_envelope": {
+        "": frozenset({"completed_at", "started_at"}),
+    },
+    "location_export_manifest": {
+        "": frozenset({"thin_part_opening_px", "thin_part_scale"}),
+    },
+    # A cache from before every clip was listed: per-node member lists, thumbnails and the
+    # size floor (`storage/node_cache.py`, *Older caches still read*).
+    "node_cache": {
+        "arrays": frozenset(
+            {
+                "list_kind",
+                "list_node",
+                "list_rank",
+                "list_thumb",
+                "thumb_bytes",
+                "thumb_cx",
+                "thumb_cy",
+                "thumb_end_ns",
+                "thumb_frame_ns",
+                "thumb_offsets",
+                "thumb_recording",
+                "thumb_subject",
+                "thumb_t_ns",
+            }
+        ),
+        "attrs": frozenset({"min_cluster_s", "pictured"}),
+    },
+    "processing_run": {
+        "": frozenset({"compute", "duration_s", "parallelism"}),
+        "per_recording.*": frozenset({"compute", "duration_s"}),
+    },
+    "run_progress": {
+        "": frozenset({"live"}),
+    },
+    # The size floor's key in a clustering state (`configs/clustering_legacy.py`), and so in a
+    # snapshot of one.
+    "snapshot": {
+        "state": frozenset({"cache_floor_s"}),
+    },
+    "temporal_state": {
+        "": frozenset({"cache_floor_s"}),
     },
 }
 
@@ -1500,6 +1561,7 @@ UNCHECKED: dict[str, dict[str, str]] = {
 def closed(name: str) -> dict[str, frozenset[str]]:
     """Every closed part of the format ``name`` with all the members it may hold."""
     out = dict(SAMPLED.get(name, {}))
-    for part, members in NOT_IN_A_SAMPLE.get(name, {}).items():
-        out[part] = out.get(part, frozenset()) | members
+    for table in (NOT_IN_A_SAMPLE, RETIRED):
+        for part, members in table.get(name, {}).items():
+            out[part] = out.get(part, frozenset()) | members
     return out

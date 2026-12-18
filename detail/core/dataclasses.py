@@ -335,6 +335,10 @@ class ComputeTarget:
     cloud_provider: str | None  # cloud: "modal" | "aws" | ...
     cloud_instance: str | None  # cloud: "A100" | "g4dn.xlarge" | ...
 
+    #: Keys only older targets hold (a remote machine, before the public repository); accepted,
+    #: never written.
+    RETIRED_KEYS = frozenset({"remote_target"})
+
     def to_dict(self) -> dict:
         return {
             "backend": self.backend,
@@ -345,8 +349,7 @@ class ComputeTarget:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ComputeTarget":
-        records.check_keys(d, cls)
-        return cls(**d)
+        return cls(**records.check_keys(d, cls))
 
 
 # --------------------------------------------------------------------------- #
@@ -431,6 +434,10 @@ class DetectionJob:
             "created_at": self.created_at,
         }
 
+    #: Keys only older jobs hold (a per-class confidence override, an end time); accepted,
+    #: never written.
+    RETIRED_KEYS = frozenset({"class_conf_thresholds", "t_end_ns"})
+
     @classmethod
     def from_dict(cls, d: dict) -> "DetectionJob":
         records.check_keys(d, cls)
@@ -460,8 +467,7 @@ class LabelingClass:
 
     @classmethod
     def from_dict(cls, d: dict) -> "LabelingClass":
-        records.check_keys(d, cls)
-        return cls(**d)
+        return cls(**records.check_keys(d, cls))
 
 
 @dataclass
@@ -1045,8 +1051,7 @@ def progress_event_from_dict(d: dict) -> ProgressEvent:
     cls = _PROGRESS_EVENT_TYPES.get(tag)
     if cls is None:
         raise ValueError(f"unknown progress event type: {tag!r}")
-    records.check_keys(d, cls)
-    return cls(**d)
+    return cls(**records.check_keys(d, cls))
 
 
 @dataclass

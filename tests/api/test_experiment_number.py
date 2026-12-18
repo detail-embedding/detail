@@ -8,7 +8,7 @@ number: ``create_experiment`` writes 1, every other write keeps the number the f
 carries, and only ``require_number`` raises it.
 
 ``formats.EXPERIMENT_FEATURES`` has no row yet, so these tests plant one. Each feature
-that is added brings its own case to ``test_every_feature_raises_the_number``.
+that is added brings its own case to ``FEATURE_CASES``.
 """
 
 from __future__ import annotations
@@ -60,6 +60,26 @@ def test_a_new_experiment_is_at_1_though_this_detail_reads_2(experiment_dir):
     assert formats.current("experiment_config") == 2
     assert list(_stored(experiment_dir))[0] == "schema_version"
     assert _stored(experiment_dir)["schema_version"] == 1
+
+
+def test_every_way_a_new_config_is_written_is_at_1(tmp_path):
+    """A ``config.yaml`` written as a new file is at 1 whichever doorway writes it, not at
+    the highest number this Detail reads: only ``require_number`` raises it."""
+    path = tmp_path / "config.yaml"
+
+    def written() -> int:
+        return yaml.safe_load(path.read_text(encoding="utf-8-sig"))["schema_version"]
+
+    records.write_record(path, "experiment_config", {"name": "p"})
+    assert written() == 1
+    path.write_text("name: [unclosed\n", encoding="utf-8")  # cannot be parsed: replaced
+    records.save_record(path, "experiment_config", {"name": "p"})
+    assert written() == 1
+    path.write_text("# nothing filled in yet\n", encoding="utf-8")
+    records.update_record(
+        path, "experiment_config", lambda held: held.update(name="p"), empty_ok=True
+    )
+    assert written() == 1
 
 
 def test_the_other_writers_keep_the_number(experiment_dir, feature):

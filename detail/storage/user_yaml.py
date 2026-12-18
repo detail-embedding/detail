@@ -17,8 +17,9 @@ in one mapping, so a labels manifest listing ``recording_001:`` twice imported o
 file and said nothing. :func:`refuse_unknown_keys` is the other half of reading a hand-written
 mapping: a misspelled key (``vidoe:``) is named rather than ignored.
 
-Run records DETAIL writes and reads back for itself keep their own readers;
-``tests/storage/test_user_file_readers.py`` lists every other ``yaml.safe_load`` with why.
+The unique-key loader is the record doorway's (``core/records.py``), so a file a user hands
+in and a record Detail wrote refuse a repeated key alike. Records Detail writes and reads
+back for itself are read by the doorway, which also checks their format number.
 """
 
 from pathlib import Path
@@ -28,36 +29,7 @@ import yaml
 
 from detail.core import atomic
 from detail.core.errors import UserInputError
-
-
-class _UniqueKeyLoader(yaml.SafeLoader):
-    """``yaml.SafeLoader`` that refuses a key repeated in one mapping.
-
-    Keys a ``<<`` merge brings in may be overridden, as YAML intends; only the keys written
-    in the mapping itself are compared.
-    """
-
-    def construct_mapping(self, node, deep=False):
-        if isinstance(node, yaml.MappingNode):
-            first_line: dict = {}
-            for key_node, _value in node.value:
-                if key_node.tag == "tag:yaml.org,2002:merge":
-                    continue
-                key = self.construct_object(key_node, deep=True)
-                try:
-                    seen = first_line.get(key)
-                except TypeError:  # an unhashable key: the base class names it
-                    continue
-                if seen is not None:
-                    raise yaml.constructor.ConstructorError(
-                        None,
-                        None,
-                        f"key {key!r} appears twice in one mapping (first on line {seen}); "
-                        "keep one",
-                        key_node.start_mark,
-                    )
-                first_line[key] = key_node.start_mark.line + 1
-        return super().construct_mapping(node, deep=deep)
+from detail.core.records import UniqueKeyLoader
 
 
 def _syntax_message(source: str, exc: yaml.YAMLError) -> str:
@@ -84,7 +56,7 @@ def parse_user_yaml(text: str | bytes, source: Path | str) -> Any:
         except UnicodeDecodeError:
             raise UserInputError(f"{source} is not a text file") from None
     try:
-        return yaml.load(text, Loader=_UniqueKeyLoader)  # noqa: S506 — a SafeLoader
+        return yaml.load(text, Loader=UniqueKeyLoader)  # noqa: S506 — a SafeLoader
     except yaml.YAMLError as exc:
         raise UserInputError(_syntax_message(str(source), exc)) from exc
 

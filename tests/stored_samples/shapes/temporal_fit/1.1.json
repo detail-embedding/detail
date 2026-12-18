@@ -23,7 +23,7 @@
           "dtype": "float32",
           "shape": [
             "N",
-            28
+            "N"
           ],
           "sometimes": true
         },
@@ -66,7 +66,7 @@
           "dtype": "int64",
           "shape": [
             "N",
-            9
+            "S"
           ],
           "sometimes": true
         },
@@ -91,7 +91,7 @@
           "dtype": "float64",
           "shape": [
             "N",
-            384
+            "D"
           ],
           "sometimes": true
         },
