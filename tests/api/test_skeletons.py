@@ -77,9 +77,10 @@ def test_a_record_a_newer_detail_made_still_holds_its_skeleton(root):
     lab = Experiment.create("lab a", root)
     example_set = lab.create_example_set("overhead", made["id"])
     path = lab.dir / "examples" / example_set.id / "examples.yaml"
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8-sig")
     assert text.startswith("schema_version: 1\n")
-    path.write_text(text.replace("schema_version: 1", "schema_version: 2", 1), "utf-8")
+    newer = text.replace("schema_version: 1", "schema_version: 2", 1)
+    path.write_text(newer, encoding="utf-8")
 
     assert [d["kind"] for d in library.dependents(made["id"])] == ["example set"]
     with pytest.raises(ValueError, match="used by example set .*delete those first"):

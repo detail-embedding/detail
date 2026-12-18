@@ -235,7 +235,7 @@ def test_the_runs_listing_reads_a_detect_record_as_one(tmp_path):
         / "detect.yaml"
     )
     meta.write_text(
-        meta.read_text(encoding="utf-8").replace(
+        meta.read_text(encoding="utf-8-sig").replace(
             "schema_version: 1", "schema_version: 2"
         ),
         encoding="utf-8",
