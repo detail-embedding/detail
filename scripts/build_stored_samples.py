@@ -28,6 +28,7 @@ inside a function.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import socket
 import sys
@@ -238,11 +239,6 @@ class OlderVariant:
     copies: str  # the item of the build it copies, as a key of ``Build.made``
     stands_for: str  # which older shape it is, in a sentence
     make: Callable[["Build"], None]  # copies the item and makes the edit
-
-
-#: The hand-made older shapes a set also holds (``--older-variants``). Each is its own
-#: item, so the current shape stays in the set beside it. Empty until the first set.
-OLDER_VARIANTS: tuple[OlderVariant, ...] = ()
 
 
 @dataclass
@@ -1195,6 +1191,466 @@ def build_settings(build: Build) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# The older shapes
+# --------------------------------------------------------------------------- #
+def _read_yaml(path: Path) -> dict:
+    import yaml
+
+    return yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+
+
+def _write_yaml(path: Path, data: dict) -> None:
+    import yaml
+
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        yaml.safe_dump(data, handle, sort_keys=False, allow_unicode=True)
+
+
+def _read_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _copy_into(source: Path, target: Path) -> Path:
+    """Copy one item's folder into a folder already claimed for the copy, without the
+    files that belong to the process that made it."""
+    import shutil
+
+    shutil.copytree(
+        source,
+        target,
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns(*LOG_NAMES, "*.lock", "coordinator.pid"),
+    )
+    return target
+
+
+def copy_analysis_run(build: Build, key: str) -> Path:
+    """A copy of one analysis run under a new id; returns the copy's folder."""
+    from detail.storage import analysis_runs
+
+    root = build.experiment.dir
+    new_id = analysis_runs.reserve_analysis_id(root)
+    source = build.experiment.analysis_run_dir(build.made[key])
+    target = _copy_into(source, source.parent / new_id)
+    record = _read_yaml(target / "analysis.yaml")
+    record["id"] = new_id
+    _write_yaml(target / "analysis.yaml", record)
+    envelope = _read_json(target / "job.json")
+    envelope["job"]["job_id"] = new_id
+    _write_json(target / "job.json", envelope)
+    return target
+
+
+def copy_comparison(build: Build, key: str) -> Path:
+    """A copy of one comparison under a new id; returns the copy's folder."""
+    from detail.storage import comparisons
+
+    root = build.experiment.dir
+    new_id = comparisons.next_comparison_id(root)
+    source = comparisons.comparisons_dir(root) / build.made[key]
+    target = _copy_into(source, source.parent / new_id)
+    record = _read_yaml(target / "comparison.yaml")
+    record["id"] = new_id
+    _write_yaml(target / "comparison.yaml", record)
+    return target
+
+
+def _drop_csv_columns(path: Path, drop: Callable[[str], bool]) -> None:
+    import csv
+
+    with open(path, encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.reader(handle))
+    keep = [index for index, name in enumerate(rows[0]) if not drop(name)]
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, lineterminator="\n").writerows(
+            [row[index] for index in keep] for row in rows
+        )
+
+
+def older_no_negative_prompt(build: Build) -> None:
+    from detail.storage import distill_runs
+    from detail.storage import models
+
+    root = build.experiment.dir
+    model_id = models.next_model_id(root)
+    source_model = models.model_dir(root, build.made["model_distilled"])
+    model_dir = _copy_into(source_model, source_model.parent / model_id)
+    model = _read_yaml(model_dir / "model.yaml")
+    model["id"] = model_id
+    model["name"] = "distilled before negative prompts"
+    del model["negative_classes"]
+    _write_yaml(model_dir / "model.yaml", model)
+
+    distill_id = distill_runs.next_distill_id(root)
+    source_run = distill_runs.distill_dir(root) / build.made["distill"]
+    run_dir = _copy_into(source_run, source_run.parent / distill_id)
+    record = _read_yaml(run_dir / "distill.yaml")
+    record["id"] = distill_id
+    record["name"] = "distilled before negative prompts"
+    record["config"]["name"] = record["name"]
+    del record["config"]["labeling"]["negative_prompt"]
+    record["stages"]["train"]["model_id"] = model_id
+    _write_yaml(run_dir / "distill.yaml", record)
+
+
+#: What a comparison record gained with designs, strictness, the statistic and remainder
+#: labels. A record from before them has none of these keys.
+_COMPARISON_KEYS_SINCE = (
+    "design",
+    "design_column",
+    "design_reason",
+    "n_units",
+    "min_units",
+    "min_units_fraction",
+    "ranking_measure",
+    "ranking_statistic",
+    "statistic",
+    "verdict",
+    "remainder_labels",
+)
+
+
+def older_comparison_before_designs(build: Build) -> None:
+    folder = copy_comparison(build, "cmp_nodes_between")
+    record = _read_yaml(folder / "comparison.yaml")
+    for key in _COMPARISON_KEYS_SINCE:
+        record.pop(key, None)
+    _write_yaml(folder / "comparison.yaml", record)
+    _drop_csv_columns(folder / "stats.csv", lambda name: name == "denominator_ns")
+
+
+def older_comparison_no_anchor(build: Build) -> None:
+    folder = copy_comparison(build, "cmp_locations")
+    record = _read_yaml(folder / "comparison.yaml")
+    del record["windows"]["anchor"]
+    _write_yaml(folder / "comparison.yaml", record)
+
+
+def older_label_origin_no_alpha(build: Build) -> None:
+    from detail.storage import run_labels
+
+    folder = copy_analysis_run(build, "clusters")
+    state = _read_yaml(folder / "temporal_clustering.yaml")
+    node = sorted(state["node_labels"])[0]
+    state["label_origins"] = {
+        node: {
+            "comparison": build.made["cmp_nodes_between"],
+            "kept": node,
+            "relation": run_labels.KEPT,
+            "column": "treatment",
+            "screen": "drug_A vs saline · between",
+            "text": "more time in drug_A",
+        }
+    }
+    _write_yaml(folder / "temporal_clustering.yaml", state)
+
+
+def older_location_job_before_options(build: Build) -> None:
+    from detail.pipeline import location_analysis
+
+    folder = copy_analysis_run(build, "locations")
+    options = set(location_analysis.option_names())
+    envelope = _read_json(folder / "job.json")
+    envelope["job"] = {k: v for k, v in envelope["job"].items() if k not in options}
+    _write_json(folder / "job.json", envelope)
+    record = _read_yaml(folder / "analysis.yaml")
+    if record.get("params"):
+        record["params"] = {
+            k: v for k, v in record["params"].items() if k not in options
+        }
+    _write_yaml(folder / "analysis.yaml", record)
+
+
+def older_location_job_before_keypoints(build: Build) -> None:
+    folder = copy_analysis_run(build, "locations")
+    envelope = _read_json(folder / "job.json")
+    del envelope["job"]["keypoint_run_ids"]
+    _write_json(folder / "job.json", envelope)
+
+
+def older_location_no_body(build: Build) -> None:
+    folder = copy_analysis_run(build, "locations")
+    for manifest_path in sorted(folder.glob("*/locations.yaml")):
+        manifest = _read_yaml(manifest_path)
+        manifest.pop("body_axis", None)
+        manifest["columns"]["tracks"] = [
+            name for name in manifest["columns"]["tracks"] if "body_" not in name
+        ]
+        _write_yaml(manifest_path, manifest)
+        _drop_csv_columns(
+            manifest_path.parent / "tracks.csv", lambda name: "body_" in name
+        )
+
+
+def older_location_thin_parts(build: Build) -> None:
+    folder = copy_analysis_run(build, "locations")
+    for manifest_path in sorted(folder.glob("*/locations.yaml")):
+        manifest = _read_yaml(manifest_path)
+        manifest["remove_thin_parts"] = True
+        _write_yaml(manifest_path, manifest)
+    record = _read_yaml(folder / "analysis.yaml")
+    record["params"] = {**(record.get("params") or {}), "remove_thin_parts": True}
+    _write_yaml(folder / "analysis.yaml", record)
+
+
+def older_query_no_removed(build: Build) -> None:
+    folder = copy_analysis_run(build, "query")
+    state = _read_yaml(folder / "query.yaml")
+    for behavior in state["behaviors"]:
+        del behavior["removed"]
+    _write_yaml(folder / "query.yaml", state)
+
+
+def older_mixed_part_sizes(build: Build) -> None:
+    import shutil
+
+    import cv2
+
+    experiment = build.experiment
+    small_clip = build.inputs / "small.mp4"
+    capture = cv2.VideoCapture(str(build.videos / "boxA_pm.mp4"))
+    fps = capture.get(cv2.CAP_PROP_FPS)
+    writer = cv2.VideoWriter(
+        str(small_clip), cv2.VideoWriter_fourcc(*"mp4v"), fps, (80, 60)
+    )
+    try:
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            writer.write(cv2.resize(frame, (80, 60)))
+    finally:
+        writer.release()
+        capture.release()
+
+    prompt = text_prompt(("mouse", "mouse"))
+    mixed = experiment.add_recording("mixed part sizes")
+    mixed.add_video_part(build.videos / "boxA_am.mp4")
+    small = experiment.add_recording("mixed part sizes, second part")
+    small.add_video_part(small_clip)
+    runs = {}
+    for one in (mixed, small):
+        finished(
+            one.run_detection("sam3", prompt, compute=compute()),
+            "detection for the mixed-size recording",
+        )
+        runs[one.id] = one.detection_runs[-1]["id"]
+
+    # The second part and its masks are put in by hand: today's Detail refuses a part of
+    # another size, and a detection run over one.
+    shutil.copy2(small.dir / "video" / "part_001.mp4", mixed.dir / "video/part_002.mp4")
+    stamps = "video/timestamps/generated"
+    shutil.copy2(
+        small.dir / stamps / "part_001.csv", mixed.dir / stamps / "part_002.csv"
+    )
+    record = _read_yaml(mixed.dir / "recording.yaml")
+    second = dict(_read_yaml(small.dir / "recording.yaml")["video"]["files"][0])
+    second.update(index=1, id="part_002", file="video/part_002.mp4")
+    second["timestamps"] = {
+        "generated": f"{stamps}/part_002.csv",
+        "user": None,
+        "active": "generated",
+    }
+    record["video"]["files"].append(second)
+    _write_yaml(mixed.dir / "recording.yaml", record)
+
+    from_dir = small.dir / "detections" / runs[small.id]
+    to_dir = mixed.dir / "detections" / runs[mixed.id]
+    shutil.copytree(from_dir / "part_001.zarr", to_dir / "part_002.zarr")
+    shutil.copy2(from_dir / "parts/part_001.json", to_dir / "parts/part_002.json")
+    envelope = _read_json(to_dir / "job.json")
+    part = dict(_read_json(from_dir / "job.json")["parts"][0])
+    part.update(id="part_002", file="video/part_002.mp4")
+    envelope["parts"].append(part)
+    envelope["progress"]["parts_done"] = envelope["progress"]["parts_total"] = 2
+    frames = sum(entry["frames_done"] for entry in envelope["parts"])
+    envelope["progress"]["frames_done"] = envelope["progress"]["frames_total"] = frames
+    _write_json(to_dir / "job.json", envelope)
+    experiment.delete_recording(small.id)
+
+
+def older_removed_module_run(build: Build) -> None:
+    from detail.storage import analysis_runs
+
+    root = build.experiment.dir
+    run_id = analysis_runs.reserve_analysis_id(root)
+    folder = build.experiment.analysis_run_dir(build.made["query"]).parent / run_id
+    created = "2026-11-20T12:00:00Z"
+    params = {
+        "embed_run_id": build.made["embed"],
+        "behavior_stream": "scored",
+        "matcher": "soft_knn",
+        "n_examples": 3,
+        "seed": 0,
+    }
+    _write_yaml(
+        folder / "analysis.yaml",
+        {
+            "schema_version": 1,
+            "id": run_id,
+            "module_id": "query_eval",
+            "recording_ids": [build.made["box_a"]],
+            "status": "complete",
+            "created_at": created,
+            "params": params,
+            "artifacts": [],
+        },
+    )
+    _write_json(
+        folder / "job.json",
+        {
+            "schema_version": 1,
+            "status": "complete",
+            "job": {
+                "type": "query_eval",
+                "job_id": run_id,
+                "source_recording_ids": [build.made["box_a"]],
+                "created_at": created,
+                **params,
+            },
+            "progress": None,
+            "error": None,
+            "pid": None,
+        },
+    )
+
+
+def _audit_some(folder: Path, drawn_at: str) -> list[str]:
+    """Three audit rows on a copied query run, through the store's own writer."""
+    import csv
+
+    from detail.storage import behavior_audit
+
+    with open(folder / "instances.csv", encoding="utf-8-sig", newline="") as handle:
+        instances = list(csv.DictReader(handle))[:3]
+    answers = (True, False, None)
+    for row, answer in zip(instances, answers, strict=True):
+        behavior_audit.append_audit(
+            folder,
+            row["instance_id"],
+            score=float(row["score"]),
+            human_label=answer,
+            drawn_at=drawn_at,
+            decided=True,
+        )
+    return sorted({row["source_label"] for row in instances})
+
+
+def older_audit_before_bins(build: Build) -> None:
+    folder = copy_analysis_run(build, "query")
+    _audit_some(folder, "2026-11-20T12:00:00Z")
+
+
+def older_audit_with_bins(build: Build) -> None:
+    from detail.storage import behavior_output
+
+    folder = copy_analysis_run(build, "query")
+    fixed_at = "2026-11-25T12:00:00Z"
+    labels = _audit_some(folder, fixed_at)
+    _write_yaml(
+        folder / behavior_output.AUDIT_BINS_FILENAME,
+        {
+            "schema_version": 1,
+            "bins": {
+                label: {"edges": [0.0, 0.25, 0.5, 0.75, 1.0], "fixed_at": fixed_at}
+                for label in labels
+            },
+        },
+    )
+
+
+#: The hand-made older shapes a set also holds (``--older-variants``). Each is its own
+#: item, so the current shape stays in the set beside it.
+OLDER_VARIANTS: tuple[OlderVariant, ...] = (
+    OlderVariant(
+        "no_negative_prompt",
+        "distill, model_distilled",
+        "a detector distill record and a model record with no negative prompt",
+        older_no_negative_prompt,
+    ),
+    OlderVariant(
+        "comparison_before_designs",
+        "cmp_nodes_between",
+        "a comparison record from before designs, strictness, the statistic and "
+        "remainder labels, with a stats.csv that has no denominator_ns column",
+        older_comparison_before_designs,
+    ),
+    OlderVariant(
+        "comparison_no_anchor",
+        "cmp_locations",
+        "a comparison whose windows has no anchor",
+        older_comparison_no_anchor,
+    ),
+    OlderVariant(
+        "label_origin_no_alpha",
+        "clusters",
+        "a label origin with no alpha",
+        older_label_origin_no_alpha,
+    ),
+    OlderVariant(
+        "location_job_before_options",
+        "locations",
+        "a location-export job from before the options",
+        older_location_job_before_options,
+    ),
+    OlderVariant(
+        "location_job_before_keypoints",
+        "locations",
+        "a location-export job from before keypoints (no keypoint_run_ids)",
+        older_location_job_before_keypoints,
+    ),
+    OlderVariant(
+        "location_no_body",
+        "locations",
+        "a location export with no body columns",
+        older_location_no_body,
+    ),
+    OlderVariant(
+        "location_thin_parts",
+        "locations",
+        "a location export measured with thin parts removed",
+        older_location_thin_parts,
+    ),
+    OlderVariant(
+        "query_no_removed",
+        "query",
+        "a query behavior with no removed list",
+        older_query_no_removed,
+    ),
+    OlderVariant(
+        "mixed_part_sizes",
+        "box_a",
+        "a recording whose parts differ in size, with a detection run made before "
+        "the check",
+        older_mixed_part_sizes,
+    ),
+    OlderVariant(
+        "removed_module_run",
+        "query",
+        "a run of the removed behavior-query evaluation module",
+        older_removed_module_run,
+    ),
+    OlderVariant(
+        "audit_before_bins",
+        "query",
+        "audit clips drawn before their label's score bins were recorded",
+        older_audit_before_bins,
+    ),
+    OlderVariant(
+        "audit_with_bins",
+        "query",
+        "audit clips with their label's score bins (audit.csv and audit.yaml, which "
+        "today's code reads and no longer writes)",
+        older_audit_with_bins,
+    ),
+)
+
+
+# --------------------------------------------------------------------------- #
 # Writing a set
 # --------------------------------------------------------------------------- #
 #: The folders of a build that a set holds.
@@ -1419,6 +1875,10 @@ def main(argv: list[str] | None = None) -> int:
     build = Build(out=out)
     started = time.monotonic()
     plan = run_plan(build)
+    # Which id each step's items got, for a person reading the build. Not part of a set.
+    (out / "made.json").write_text(
+        json.dumps(build.made, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     older = args.older_variants
     if older is None:
         older = args.set_name is not None
