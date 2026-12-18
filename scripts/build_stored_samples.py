@@ -1665,17 +1665,6 @@ OLDER_VARIANTS: tuple[OlderVariant, ...] = (
 SET_FOLDERS = ("machine", "workspace", "exports", "videos")
 
 
-def is_text(data: bytes) -> bool:
-    """Whether a file's bytes are text: UTF-8 with no NUL byte."""
-    if b"\x00" in data:
-        return False
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    return True
-
-
 def set_files(out: Path) -> list[Path]:
     """Every file of a build that goes into a set, sorted: the set's folders without logs."""
     files = []
@@ -1700,20 +1689,26 @@ def folder_spellings(folder: Path) -> list[str]:
 
 
 def replace_build_folder(out: Path) -> int:
-    """Put ``PLACEHOLDER`` where the build folder stands in every text file of the set.
+    """Put ``PLACEHOLDER`` where the build folder stands in every text file of the set, and
+    in every text member of an archive it holds (``place.ARCHIVE_SUFFIXES``).
 
     Some files hold a path on the building computer on purpose (``storage.yaml``'s roots,
-    a tool run's source video). Returns how many files changed.
+    a tool run's source video, an exported archive's video roots). Returns how many files
+    changed.
     """
+    from tests.stored_samples import place
+
     spellings = [s.encode("utf-8") for s in folder_spellings(out)]
+
+    def replace(text: bytes) -> bytes:
+        for spelling in spellings:
+            text = text.replace(spelling, PLACEHOLDER.encode("utf-8"))
+        return text
+
     changed = 0
     for path in set_files(out):
         data = path.read_bytes()
-        if not is_text(data):
-            continue
-        replaced = data
-        for spelling in spellings:
-            replaced = replaced.replace(spelling, PLACEHOLDER.encode("utf-8"))
+        replaced = place.rewrite_texts(path.name, data, replace)
         if replaced != data:
             path.write_bytes(replaced)
             changed += 1
@@ -1733,18 +1728,18 @@ def machine_text(out: Path) -> dict[str, str]:
 
 
 def scan_set(out: Path, forbidden: dict[str, str]) -> list[str]:
-    """Every line of a text file of the set that holds a forbidden text, as
-    ``<file>:<line>: holds <what>``."""
+    """Every line of a text file of the set, or of a text member of an archive it holds,
+    that holds a forbidden text, as ``<file>[!<member>]:<line>: holds <what>``."""
+    from tests.stored_samples import place
+
     found = []
     for path in set_files(out):
-        data = path.read_bytes()
-        if not is_text(data):
-            continue
-        for number, line in enumerate(data.decode("utf-8").splitlines(), start=1):
-            for text, what in forbidden.items():
-                if text in line:
-                    relative = path.relative_to(out).as_posix()
-                    found.append(f"{relative}:{number}: holds {what}")
+        relative = path.relative_to(out).as_posix()
+        for where, data in place.texts(relative, path.read_bytes()):
+            for number, line in enumerate(data.decode("utf-8").splitlines(), start=1):
+                for text, what in forbidden.items():
+                    if text in line:
+                        found.append(f"{where}:{number}: holds {what}")
     return found
 
 

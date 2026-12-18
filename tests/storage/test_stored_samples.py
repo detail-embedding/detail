@@ -222,16 +222,45 @@ def test_the_scan_passes_the_placeholder_and_the_fake_credential():
     assert machine_text_in(text) == []
 
 
+def machine_text_in_set(zip_path) -> list[str]:
+    """Every absolute path or credential in a set's text files and in its archives' text
+    members (``<file>[!<member>]:<line>: ...``), a copy of a person's input file left out.
+    """
+    found = []
+    with zipfile.ZipFile(zip_path) as archive:
+        for info in archive.infolist():
+            for where, data in place.texts(info.filename, archive.read(info)):
+                if INPUT_COPIES.search(where):
+                    continue
+                text = data.decode("utf-8")
+                found += [f"{where}:{line}" for line in machine_text_in(text)]
+                if where.endswith("credentials.yaml") and build.FAKE_TOKEN not in text:
+                    found.append(f"{where}: holds no fake credential")
+    return found
+
+
 @pytest.mark.parametrize("set_name", SETS)
 def test_no_text_file_holds_a_path_or_a_credential(set_name):
-    found = []
-    with zipfile.ZipFile(place.SETS_DIR / f"{set_name}.zip") as archive:
-        for info in archive.infolist():
-            data = archive.read(info)
-            if not build.is_text(data) or INPUT_COPIES.search(info.filename):
-                continue
-            text = data.decode("utf-8")
-            found += [f"{info.filename}:{line}" for line in machine_text_in(text)]
-            if info.filename.endswith("credentials.yaml"):
-                assert build.FAKE_TOKEN in text, info.filename
-    assert found == []
+    assert machine_text_in_set(place.SETS_DIR / f"{set_name}.zip") == []
+
+
+@pytest.mark.parametrize("suffix", place.ARCHIVE_SUFFIXES)
+def test_a_path_inside_an_archive_is_found(tmp_path, suffix):
+    import io
+    import tarfile
+
+    manifest = b"schema_version: 1\nvideo_roots:\n  videos: /home/someone/videos\n"
+    packed = io.BytesIO()
+    with tarfile.open(
+        fileobj=packed, mode="w:gz" if suffix.endswith(".gz") else "w"
+    ) as tar:
+        info = tarfile.TarInfo("export.yaml")
+        info.size = len(manifest)
+        tar.addfile(info, io.BytesIO(manifest))
+    zip_path = tmp_path / "v0.0.0.zip"
+    with zipfile.ZipFile(zip_path, "w") as archive:
+        archive.writestr(f"exports/samples{suffix}", packed.getvalue())
+    assert machine_text_in_set(zip_path) == [
+        f"exports/samples{suffix}!export.yaml:3: an absolute path: "
+        "videos: /home/someone/videos"
+    ]
