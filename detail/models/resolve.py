@@ -161,6 +161,10 @@ def _load_from_model_yaml(model_dir: Path | str) -> DetectionModel:
             f"model {model_dir.name!r} is a keypoint (pose) model, not a detector; run it "
             "in keypoint detection (keypoint_detect), not detection"
         )
+    # A record without a task is an experiment-trained model: Detail trains -seg only.
+    imported_store.refuse_maskless(
+        f"model {model_dir.name!r}", record.get("task", imported_store.SEGMENT_TASK)
+    )
     status = record.get("status")
     if status != "complete":
         raise ValueError(

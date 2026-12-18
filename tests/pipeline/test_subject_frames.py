@@ -131,6 +131,22 @@ def test_shape_row_tells_a_bar_from_a_square():
     assert sf.shape_row(None, (0.1, 0.1, 0.5, 0.3)).shape == (6,)
 
 
+def test_a_frame_whose_mask_is_empty_is_never_offered():
+    """An empty mask has no shape, so its box stands in, in the box's units: next to frames
+    that have pixels, its area is far below the median and the frame is no candidate (#160).
+    The same box with its pixels is, so the refusal is the empty mask's, not the box's.
+    """
+    mask = np.zeros((480, 640), bool)
+    mask[200:240, 300:360] = True
+    box = (300 / 640, 200 / 480, 360 / 640, 240 / 480)
+    real = sf.shape_row(mask, box)
+    empty = sf.shape_row(np.zeros_like(mask), box)
+    median = float(np.exp(real[0]))
+    assert np.isfinite(empty).all()
+    assert sf._fit_for_pick({"bbox": box, "shape": real}, median)
+    assert not sf._fit_for_pick({"bbox": box, "shape": empty}, median)
+
+
 # --------------------------------------------------------------------------- #
 # Over a real recording
 # --------------------------------------------------------------------------- #
