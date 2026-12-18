@@ -322,7 +322,7 @@ next_recording_index: 3       # added by the first add_recording
 
 It is the one file whose writer does not always write the current number: `create_experiment` writes 1, `next_recording_id` and `set_metadata` keep the number the file carries, and only `storage/experiment.py::require_number` raises it. Every writer of `config.yaml` is a read-modify-write under `config.yaml.lock`.
 
-**A number above the one this Detail reads.** This Detail reads 1 and 2. A higher number is refused by the record doorway with `NewerFormatError`: the sentence "This experiment was made by a newer Detail. Update Detail to open it.", and the detail line `config.yaml: number <found>; this Detail reads up to 2` (§2 *Stored formats*, the messages). A surface with room for one line shows the sentence. The CLI prints it and exits non-zero, `Experiment.open` raises it, and Home lists the experiment on a card with the sentence (`gui/unreadable.py`), whose dialog says to update Detail and not to fix the file. A number that is not an integer is a damaged file (`UnreadableFileError`); a missing one reads as 1.
+**A number above the one this Detail reads.** This Detail reads 1 and 2. A higher number is refused by the record doorway with `NewerFormatError`: the sentence "This experiment was made by a newer Detail. Update Detail to open it.", and the detail line `config.yaml: number <found>; this Detail reads up to 2` (§2 *Stored formats*, the messages). A surface with room for one line shows the sentence. The CLI prints it and exits non-zero, `Experiment.open` raises it, and Home lists the experiment on a card with the sentence (`gui/unreadable.py`), whose dialog says to update Detail and not to fix the file. A number that is not a positive integer (`0`, `-1`, `true`, `"2"`) is a damaged file (`UnreadableFileError`); a missing one reads as 1.
 
 ### What is explicitly excluded from `config.yaml`
 
@@ -538,8 +538,9 @@ storage root, above the experiments), `export_folder` (a folder an export wrote)
 reads it names the format).
 
 **Patterns.** `{name}` matches one path segment, `**` any number of segments, `{a,b}` either
-alternative, `*` part of a segment. A placeholder never matches a segment that starts with `.`; a
-pattern that names such a segment literally (`**/.ids.yaml`) matches it. A zarr store and a folder
+alternative, `*` part of a segment. A `{name}` placeholder never matches a segment that starts
+with `.`; a `*` may (`**/*.lock` matches `.ids.lock`), and a pattern that names such a segment
+literally (`**/.ids.yaml`) matches it. A zarr store and a folder
 kind are matched by the path of the store or folder, and every file under it belongs to that
 line. No path is matched by two lines; the one line of a root with `remainder=True` matches what
 no other line of that root does.
@@ -563,7 +564,7 @@ that test finds a file this table does not place, the line is added here in the 
 | `heading_definitions` | `heading_definitions.yaml` | yaml | 1 |
 | `id_marks` | `**/.ids.yaml` (also under `workspace` and `model_cache`) | yaml | none yet |
 | `notes` | `**/notes.md` | text | — |
-| `markers` | `**/*.lock`, `**/.lock`, `**/cancel`, `**/stop`, `**/coordinator.pid`, `analysis/{run}/frames/PENDING` | marker | — |
+| `markers` | `**/*.lock`, `**/.lock`, `**/cancel`, `**/stop`, `**/coordinator.pid`, `recordings/{recording}/import.pid`, `analysis/{run}/frames/PENDING`; `workspace`: `**/*.lock`, `tools/{tool}/{run}/tool.pid`; `model_cache` and `preview_cache`: `**/*.lock` | marker | — |
 | `run_logs` | `**/worker.log`, `**/coordinator.log` | text | — |
 | `example_set` | `examples/{set}/examples.yaml` | yaml | 1 |
 | `example_frame` | `examples/{set}/frames/{image}` | media | — |
@@ -637,6 +638,8 @@ that test finds a file this table does not place, the line is added here in the 
 | `experiment_archive` | `export_folder`: `*.tar`, `*.tar.gz` (its own `export.yaml` inside: 1) | external | — |
 | `export_files` | `export_folder`: everything else (tables, figures, HDF5, NWB, video for other programs) | external, remainder | — |
 | `bundle_manifest`, `labels_manifest`, `heading_definition_file`, `stream_preset_file`, `skeleton_file`, `example_set_file`, `archive_manifest` | `user_file` | yaml | 1 |
+| `clip_csv` | `user_file`: a montage's clip list, read back as a query's examples (`analysis query --from-csv`; §16 *The clip CSV*) | csv | none yet |
+| `model_archive` | `user_file`: the `.zip` `detail model export` writes and `import_model_archive` reads (its own `<model>/model.yaml` inside: `model_record`, 1) | external | — |
 
 Qt's own settings live in the operating system's store and have no line. A folder kind
 (`prompt_test`, `render_preview`) is one line because its files are written and read together; its
@@ -1713,7 +1716,9 @@ that apply these rules and the messages are §2 *Stored formats*; the tests are 
    cache's `RULES`, a digest or a store's name versions a *parameter* (§3 *Compatibility
    contract*).
 2. **A missing number reads as 1.** Files written before a format was numbered ("none yet" in the
-   table) and files of number 1 are read the same way.
+   table) and files of number 1 are read the same way. A number that is not a positive integer
+   (`0`, a negative number, a boolean, a string) is a damaged file, `UnreadableFileError`, in
+   either doorway.
 3. **The number goes up only when an older Detail would misread the file or fail to find it**: a
    member whose meaning changed, a member an older reader needs that is gone, an array whose rows
    mean something else, a file that moved. An addition an older Detail can safely ignore keeps
@@ -1800,8 +1805,8 @@ or the window.** A listing returns the records it read and, for each it could no
 `storage/dirscan.py::UnreadableEntry` (`kind`, `id`, `path` relative POSIX from the experiment
 root, `reason`, `detail`). `reason` is `StoredFormatError.reason` or the message a damaged file
 raised; `detail` is the one-line detail of §2. The entry kinds are those of
-`storage/notes.py:KINDS` (`recording`, `run`, `analysis_run`, `dataset`, `model`, `distill`,
-`export_run`, `comparison`), plus `experiment` (Home), `recording_run` (a recording's detection,
+`storage/notes.py:KINDS` (`experiment`, which Home lists, `recording`, `run`, `analysis_run`,
+`dataset`, `model`, `distill`, `export_run`, `comparison`), plus `recording_run` (a recording's detection,
 tracking, embedding, keypoint detect and keypoint track runs), `example_set`, `experiment_store`
 and `run_file`.
 
