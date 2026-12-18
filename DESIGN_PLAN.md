@@ -869,11 +869,17 @@ store instead of using it (`storage/format_shapes.py`, the file check).
 - **Per entry.** `recording_record`'s `detection_runs[]`, `tracking_runs[]`, `embedding_runs[]`,
   `keypoint_detect_runs[]`, `keypoint_track_runs[]` and `streams[]` are named in `entry_scope` and
   checked one entry at a time by `check_entry`: an unknown member costs that run or that stream,
-  not the recording. `storage/recording.py::run_entries(recording, list)` is the one reader of
+  not the recording. An entry's members are the samples' and, as for a closed part, the ones only
+  an older Detail wrote (`formats._RECORDING_ENTRIES_RETIRED`).
+  `storage/recording.py::run_entries(recording, list)` is the one reader of
   these lists (`storage/streams.py::list_streams` for the streams): it leaves a refused entry
   out, and the entry is listed as unreadable (§3 *Old data*). No other module reads them from
   the mapping (`tests/storage/test_run_list_readers.py`). A rewrite carries a refused entry
-  through unchanged; a write that would add one is a `ValueError` (`update_recording`).
+  through unchanged; a write that would change or drop one raises that entry's own refusal,
+  and one that would add one is a `ValueError` (`update_recording`). A check that must not
+  miss an entry (a stream name already taken, an arena or a run that a run depends on) reads
+  `every_entry(recording, list)` instead, and an action that deletes a run or a stream asks
+  `refused_entry(recording, list, name)` before it deletes any file.
 - **A run's stored settings are closed by its module.** `config_parts` names the part and the key
   that names the module: `processing_run` has `{"config": "module_id"}` and `analysis_run` has
   `{"params": "module_id"}`. Every module such a part can name has `stored_config_members()`,
@@ -1897,9 +1903,12 @@ entry in `recording.yaml` is refused), `example_set`, `experiment_store` and `ru
 `storage/unreadable_items.py` builds the list; it finds each file's format in the table of
 formats, so a new kind of record is covered when its line is added.
 
-Every reconcile skips an item it cannot read and goes on. No action deletes an unreadable item: a
-file a newer Detail made is the user's data. Where each surface shows the entries is §15
-*Unreadable items and the file check*.
+Every reconcile skips an item it cannot read and goes on. No action deletes, changes or takes the
+place of an unreadable item: a file a newer Detail made is the user's data. A new stream cannot
+take its name (or, on macOS and Windows, a name differing only by case), an arena an unreadable
+tracking run used cannot be deleted, and deleting a processing run is refused, before anything is
+deleted, when one of its recordings' runs cannot be read. Where each surface shows the entries is
+§15 *Unreadable items and the file check*.
 
 ---
 

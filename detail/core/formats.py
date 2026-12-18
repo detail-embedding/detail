@@ -173,8 +173,8 @@ _PROVENANCE_TYPES = {"provenance.code_sha": "null|str"}
 #: ``recording.yaml``'s lists that are checked one entry at a time (``entry_scope``): a run
 #: or a stream entry holding a member this Detail does not know costs that run or that
 #: stream, never the recording (``DESIGN_PLAN.md`` §3 *One unreadable item*). The members
-#: are the ones the ``v1.0.0`` samples hold; ``_RECORDING_ENTRIES_NOT_IN_A_SAMPLE`` adds the
-#: ones today's code writes that no sample holds.
+#: are the ones the ``v1.0.0`` samples hold; ``_RECORDING_ENTRIES_RETIRED`` adds the ones only
+#: an older Detail wrote.
 _RECORDING_ENTRIES: dict[str, tuple[str, ...]] = {
     "detection_runs": (
         "batch_size",
@@ -287,18 +287,36 @@ _RECORDING_ENTRIES: dict[str, tuple[str, ...]] = {
     ),
 }
 
-_RECORDING_ENTRIES_NOT_IN_A_SAMPLE: dict[str, tuple[str, ...]] = {
-    # Written only by the downsampling stage, removed before the first release. It is
-    # known so that `storage/recording.raise_on_legacy_downsampling` can refuse the run by
-    # name: unknown, it would read as "made by a newer Detail".
-    "detection_runs": ("downsampling_run_id",),
+#: Members only a Detail older than the samples wrote in these entries, as
+#: ``format_members.RETIRED`` is for a closed part (which an entry list is not: its members
+#: cost the entry, not the file). A run holding one was made by an older Detail, so it reads.
+#: Found by reading this machine's experiments; a member found the same way is added here.
+_RECORDING_ENTRIES_RETIRED: dict[str, tuple[str, ...]] = {
+    "detection_runs": (
+        # Per-class confidence thresholds and their fingerprint, retired with
+        # `DetectionJob`'s (#239); the teacher window likewise. Every detection run of an
+        # experiment made before then holds them.
+        "class_conf_thresholds",
+        "class_conf_thresholds_fingerprint",
+        "teacher_window_s",
+        # The run's timing and compute, once copied into its entry; retired from the job
+        # and the run record the same way (`format_members.RETIRED`).
+        "completed_at",
+        "compute",
+        "duration_s",
+        "started_at",
+        "t_end_ns",
+        # Written only by the downsampling stage, removed before the first release. It is
+        # known so that `storage/recording.raise_on_legacy_downsampling` can refuse the run
+        # by name: unknown, it would read as "made by a newer Detail".
+        "downsampling_run_id",
+    ),
 }
 
 
 def _recording_entries() -> dict[str, frozenset[str]]:
     return {
-        name: frozenset(members)
-        | frozenset(_RECORDING_ENTRIES_NOT_IN_A_SAMPLE.get(name, ()))
+        name: frozenset(members) | frozenset(_RECORDING_ENTRIES_RETIRED.get(name, ()))
         for name, members in _RECORDING_ENTRIES.items()
     }
 
