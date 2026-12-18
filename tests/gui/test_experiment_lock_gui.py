@@ -277,6 +277,16 @@ def test_a_check_that_could_not_see_the_lock_is_not_a_take_over(window, mine, bo
     assert window._experiment is not None and boxes.static == []
 
 
+def test_a_lock_that_could_not_be_read_is_not_a_take_over(window, mine, boxes):
+    """A read that failed is no evidence of another computer: `lock_holder` says
+    ``unreadable``, and the app does not close the experiment and drop its edits on it. The
+    lock module itself waits `UNREADABLE_WAIT_S` before it calls such a hold lost."""
+    el._lock_path(mine.dir).write_text("half: written\n", encoding="utf-8")
+    assert Experiment.lock_holder(mine.dir).state == "unreadable"
+    window._on_status_facts(mine.dir, gui_app.StatusFacts(held=False))
+    assert window._experiment is not None and boxes.static == []
+
+
 def test_an_answer_about_an_experiment_since_left_is_ignored(window, mine, boxes):
     window._on_status_facts(Path("/somewhere/else"), gui_app.StatusFacts(held=False))
     assert window._experiment is not None and boxes.static == []

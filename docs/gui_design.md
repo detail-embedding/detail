@@ -1210,10 +1210,11 @@ are `_EXPERIMENT_NODE_KINDS` and `_EXPERIMENT_ITEM_KINDS`.
 runs `_status_facts` in a `BackgroundCall`, unless the last is still running. `StatusFacts` is
 Qt-free and has one fact today, `held`; later facts join that class and that timer, never a
 second timer. `held is False` for the experiment still active calls `_on_lock_lost`, which
-checks with `Experiment.lock_holder` that another computer really has it, says *Experiment
-taken over*, cancels the import queue, stops the preview queue, closes the experiment (which
-writes nothing after a lost hold) and shows the experiments list **without** asking about
-unsaved edits, whose save would be refused.
+checks with `Experiment.lock_holder` that another computer really has it (no lock, this
+computer's lock and an unreadable one are not a take-over), says *Experiment taken over*,
+cancels the import queue, stops the preview queue, closes the experiment (which writes
+nothing after a lost hold) and shows the experiments list **without** asking about unsaved
+edits, whose save would be refused.
 
 **Quit** closes the active experiment on both quitting paths. Home, Active processes and the
 export window read through a bare `Experiment(dir)` and take nothing.

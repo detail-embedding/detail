@@ -1530,8 +1530,10 @@ class MainWindow(QMainWindow):
         if experiment is None:
             return
         holder = Experiment.lock_holder(experiment.dir)  # only reads
-        if holder is None or holder.state == "here":
-            return  # one read that could not see the lock, not a take-over
+        # A read that could not see the lock, or could not read it (a network share's error,
+        # a half-written file), is not a take-over: only another computer's lock is.
+        if holder is None or holder.state in ("here", "unreadable"):
+            return
         self._experiment = None  # first: nothing below may be asked about it again
         QMessageBox.warning(
             self,
