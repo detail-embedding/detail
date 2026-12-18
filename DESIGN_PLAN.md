@@ -11754,9 +11754,10 @@ deletes are not part of this test; each feature's own tests cover them. A rewrit
 in Detail's code is a bug.
 
 **The plan covers every registry** (`tests/storage/test_stored_samples.py::test_the_plan_covers_every_registry`).
-The ids `SAMPLE_PLAN` names include every registered processing and analysis module, tracker,
-stream importer, keypoint track method, query method, temporal clustering method, tool, trainer,
-input image, export target and kind of note entry, and every id it names exists. A new registry
-member therefore fails this test until the plan runs it. The same file checks that every set's zip
-matches the `sha256` in its manifest and is within the size limits, and that no text file in a set
-holds an absolute path outside the placeholder or a credential other than the fake one.
+The ids `SAMPLE_PLAN` names include every registered processing and analysis module, model
+(`MODELS`, `EMBEDDING_MODELS`, `KEYPOINT_MODELS`), trained-model loader (`TRAINED_LOADERS`),
+tracker, stream importer, keypoint track method, query method, temporal clustering method, tool,
+trainer, input image, export target and kind of note entry, and every id it names exists. A new
+registry member therefore fails this test until the plan runs it. The same file checks that every
+set's zip matches the `sha256` in its manifest and is within the size limits, and that no text file
+in a set holds an absolute path outside the placeholder or a credential other than the fake one.
