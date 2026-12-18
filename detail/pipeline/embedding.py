@@ -602,7 +602,7 @@ def _detection_run_entry(recording_data: dict, detection_run_id: str) -> dict:
     is validated against this run's (§4). Refuses a run from the removed downsampling
     stage, whose rows index a video that no longer exists.
     """
-    for run in recording_data.get("detection_runs", []):
+    for run in recording_store.run_entries(recording_data, "detection_runs"):
         if run["id"] == detection_run_id:
             recording_store.raise_on_legacy_downsampling(run)
             return run
@@ -1391,9 +1391,10 @@ def _resolve_alignment(
             f"align {align!r} needs both a keypoint track run (keypoint_run_id) and a "
             "heading definition (heading)"
         )
-    entry = {r["id"]: r for r in recording_data.get("keypoint_track_runs", [])}.get(
-        keypoint_run_id
-    )
+    entry = {
+        r["id"]: r
+        for r in recording_store.run_entries(recording_data, "keypoint_track_runs")
+    }.get(keypoint_run_id)
     if entry is None:
         raise ValueError(
             f"keypoint track run {keypoint_run_id!r} not found in recording "
@@ -1583,9 +1584,10 @@ class EmbeddingModule(ProcessingModule):
         recording_id = Path(recording_dir).name
         tracking_run_id = config["tracking_run_id"]
         model_id = config["model_id"]
-        run_entry = {r["id"]: r for r in recording_data.get("tracking_runs", [])}.get(
-            tracking_run_id
-        )
+        run_entry = {
+            r["id"]: r
+            for r in recording_store.run_entries(recording_data, "tracking_runs")
+        }.get(tracking_run_id)
         if run_entry is None:
             raise ValueError(
                 f"tracking run {tracking_run_id!r} not found in recording {recording_id!r}"

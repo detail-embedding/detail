@@ -214,8 +214,14 @@ def append_stream_to_recording_yaml(recording_dir: Path | str, manifest: dict) -
 
 
 def list_streams(recording_dir: Path | str) -> list[dict]:
-    """Return the ``streams:`` list from recording.yaml (empty list if none)."""
-    return list(recording_store.read_recording(recording_dir).get("streams", []))
+    """The streams of recording.yaml this Detail can use (empty list if none).
+
+    Each entry is checked on its own (``recording_store.run_entries``): one a newer Detail
+    wrote with a member this one does not know is left out and listed as unreadable, and
+    the recording's other streams still read."""
+    return recording_store.run_entries(
+        recording_store.read_recording(recording_dir), recording_store.STREAMS_LIST
+    )
 
 
 def delete_stream(recording_dir: Path | str, name: str) -> None:

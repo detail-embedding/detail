@@ -167,6 +167,139 @@ _PARTIAL_STATUS = (
 )
 
 
+#: ``recording.yaml``'s lists that are checked one entry at a time (``entry_scope``): a run
+#: or a stream entry holding a member this Detail does not know costs that run or that
+#: stream, never the recording (``DESIGN_PLAN.md`` §3 *One unreadable item*). The members
+#: are the ones the ``v1.0.0`` samples hold; ``_RECORDING_ENTRIES_NOT_IN_A_SAMPLE`` adds the
+#: ones today's code writes that no sample holds.
+_RECORDING_ENTRIES: dict[str, tuple[str, ...]] = {
+    "detection_runs": (
+        "batch_size",
+        "conf_threshold",
+        "created_at",
+        "every_n_frames",
+        "id",
+        "model_id",
+        "model_variant",
+        "output",
+        "processing_run_id",
+        "prompt_classes",
+        "prompt_fingerprint",
+        "status",
+        "weights_source",
+    ),
+    "tracking_runs": (
+        "arena_ids",
+        "arena_name",
+        "created_at",
+        "detection_run_id",
+        "every_n_frames",
+        "hyperparams",
+        "id",
+        "output",
+        "processing_run_id",
+        "status",
+        "tracker_id",
+    ),
+    "embedding_runs": (
+        "align",
+        "bg_color_scope",
+        "canvas_scope",
+        "channel_order",
+        "constructor",
+        "created_at",
+        "every_n_frames",
+        "facing_camera_ratio",
+        "heading",
+        "heading_cutoff",
+        "heading_definition",
+        "id",
+        "input_size",
+        "keypoint_run_id",
+        "keypoint_track_identity",
+        "max_gap_s",
+        "mirror_hold_s",
+        "model_id",
+        "model_variant",
+        "output",
+        "processing_run_id",
+        "readout",
+        "resize",
+        "status",
+        "track_ids",
+        "tracking_run_id",
+    ),
+    "keypoint_detect_runs": (
+        "backbone_id",
+        "backbone_variant",
+        "created_at",
+        "crop_px",
+        "decode",
+        "detection_run_id",
+        "every_n_frames",
+        "example_set_digest",
+        "example_set_id",
+        "id",
+        "matching",
+        "min_pose_confidence",
+        "model_id",
+        "model_variant",
+        "n_candidates",
+        "output",
+        "processing_run_id",
+        "side_rule",
+        "skeleton_digest",
+        "status",
+        "weights_source",
+    ),
+    "keypoint_track_runs": (
+        "config",
+        "created_at",
+        "detect_run_id",
+        "id",
+        "match",
+        "method",
+        "output",
+        "processing_run_id",
+        "skeleton_digest",
+        "status",
+        "tracking_identity",
+        "tracking_run_id",
+    ),
+    "streams": (
+        "alignment",
+        "clock",
+        "columns",
+        "dtypes",
+        "files",
+        "importer",
+        "metadata",
+        "name",
+        "origin",
+        "raw",
+        "role",
+        "sample_rate_hz",
+        "shape",
+        "type",
+    ),
+}
+
+_RECORDING_ENTRIES_NOT_IN_A_SAMPLE: dict[str, tuple[str, ...]] = {
+    # Written only by the downsampling stage, removed before the first release. It is
+    # known so that `storage/recording.raise_on_legacy_downsampling` can refuse the run by
+    # name: unknown, it would read as "made by a newer Detail".
+    "detection_runs": ("downsampling_run_id",),
+}
+
+
+def _recording_entries() -> dict[str, frozenset[str]]:
+    return {
+        name: frozenset(members)
+        | frozenset(_RECORDING_ENTRIES_NOT_IN_A_SAMPLE.get(name, ()))
+        for name, members in _RECORDING_ENTRIES.items()
+    }
+
+
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
     """Places under an experiment."""
     return tuple(("experiment", pattern) for pattern in patterns)
@@ -334,6 +467,7 @@ _ROWS: tuple[Format, ...] = (
         spec="3",
         rewritten=True,
         open={"streams[].metadata": "an importer's own"},
+        entry_scope=_recording_entries(),
         shapes=_FIRST,
     ),
     Format(

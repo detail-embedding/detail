@@ -2584,7 +2584,7 @@ class Experiment:
                 # nothing in — calling it a finished import would list every such recording.
                 imported_something = (record.get("video") or {}).get(
                     "files"
-                ) or record.get("streams")
+                ) or recording_store.run_entries(record, "streams")
                 if status == JobStatus.COMPLETE.value and not imported_something:
                     continue
                 runs.append(
@@ -2706,7 +2706,7 @@ class Experiment:
             return 0  # one unreadable recording must not stop the rest (#152)
         changed = 0
         for runs_key, module in modules.items():
-            for entry in data.get(runs_key) or []:
+            for entry in recording_store.run_entries(data, runs_key):
                 if entry.get("status") not in ACTIVE_STATUSES:
                     continue
                 status = self._recording_run_evidence(rdir, module, entry.get("id"))
@@ -2883,7 +2883,7 @@ class Experiment:
         for module in PROCESSING_MODULES.values():
             if getattr(module, "batch", False):
                 continue
-            for entry in data.get(module.runs_key) or []:
+            for entry in recording_store.run_entries(data, module.runs_key):
                 if entry.get("status") in ACTIVE_STATUSES:
                     line = f"  {module.module_id} run {entry.get('id')!r} on this recording"
                     if line not in lines:

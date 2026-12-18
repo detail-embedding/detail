@@ -602,7 +602,7 @@ class DetectionModule(ProcessingModule):
         if not status.ready:
             raise ModelNotReadyError(status)
         _validate_source_files(recording_dir, recording_data)
-        for run_entry in recording_data.get("detection_runs", []):
+        for run_entry in recording_store.run_entries(recording_data, "detection_runs"):
             if run_entry.get("status") in ACTIVE_STATUSES:
                 raise ValueError(
                     f"detection run {run_entry['id']!r} is already active on this recording"

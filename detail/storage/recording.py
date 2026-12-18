@@ -8,6 +8,7 @@ relative to the recording directory.
 """
 
 from collections.abc import Callable
+from collections.abc import Mapping
 import contextlib
 import copy
 import csv
@@ -22,7 +23,10 @@ from typing import Any
 import numpy as np
 
 from detail.core import atomic
+from detail.core import formats
+from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
+from detail.storage import dirscan
 from detail.storage import experiment
 from detail.storage import owner_file
 from detail.storage import read_cache
@@ -30,6 +34,7 @@ from detail.storage import records
 from detail.storage import video
 
 RECORDING_FILENAME = "recording.yaml"
+STREAMS_LIST = "streams"
 #: The importing process's owner file (``storage/owner_file.py``), beside ``recording.yaml``
 #: while its ``import_status`` says the import is going (:data:`ACTIVE_IMPORT_STATUSES`).
 IMPORT_OWNER_FILENAME = "import.pid"
@@ -193,8 +198,24 @@ def update_recording(recording_dir: Path | str, change: Callable[[dict], Any]) -
         StoredFormatError: If it is damaged, or was made by a newer Detail.
     """
     path = Path(recording_dir) / RECORDING_FILENAME
+
+    def checked(body: dict):
+        # An entry the file already held that this Detail cannot use is carried through.
+        # One this write adds is a writer bug: say so here, not at the next read.
+        held = _refused_entries(body)
+        returned = change(body)
+        after = returned if isinstance(returned, dict) else body
+        for list_name, entry, refused in _refused_entries(after):
+            if not any(entry == was for name, was, _ in held if name == list_name):
+                raise ValueError(
+                    f"{list_name} entry {entry.get('id') or entry.get('name')!r}: "
+                    f"{refused.detail}; a new member is recorded in core/formats.py "
+                    "(skill change-a-stored-format)"
+                )
+        return returned
+
     try:
-        written = records.update_record(path, "recording_record", change)
+        written = records.update_record(path, "recording_record", checked)
     except FileNotFoundError:
         raise FileNotFoundError(f"no {RECORDING_FILENAME} in {recording_dir}") from None
     with _RECORDING_CACHE_LOCK:
@@ -263,6 +284,102 @@ def set_import_status(
     update_recording(recording_dir, change)
     if status not in ACTIVE_IMPORT_STATUSES:
         owner_file.release(owner)
+
+
+#: ``recording.yaml``'s run lists, in the order the stages run: the lists of the table's
+#: ``entry_scope`` other than ``streams``.
+RUN_LISTS: tuple[str, ...] = tuple(
+    name for name in formats.get("recording_record").entry_scope if name != STREAMS_LIST
+)
+
+
+def _entry_refusal(entry: object, list_name: str, path: Path | str):
+    """Why ``entry`` of ``list_name`` cannot be used, or ``None`` when it can."""
+    if not isinstance(entry, dict):
+        return ValueError(f"{list_name}: an entry is not a mapping")
+    try:
+        records.check_entry(
+            entry,
+            "recording_record",
+            list_name,
+            path,
+            noun="stream" if list_name == STREAMS_LIST else "run",
+        )
+    except StoredFormatError as refused:
+        return refused
+    return None
+
+
+def _refused_entries(recording: Mapping) -> list[tuple[str, dict, StoredFormatError]]:
+    """``(list, entry, why)`` for each mapping entry of a per-entry list that is refused."""
+    found = []
+    for list_name in formats.get("recording_record").entry_scope:
+        for entry in _list_entries(recording, list_name):
+            refused = _entry_refusal(entry, list_name, RECORDING_FILENAME)
+            if isinstance(refused, StoredFormatError):
+                found.append((list_name, copy.deepcopy(entry), refused))
+    return found
+
+
+def _list_entries(recording: Mapping, list_name: str) -> list:
+    if list_name not in formats.get("recording_record").entry_scope:
+        raise KeyError(f"{list_name!r} is not a per-entry list of recording.yaml")
+    held = recording.get(list_name)
+    return held if isinstance(held, list) else []
+
+
+def run_entries(recording: Mapping, runs_key: str) -> list[dict]:
+    """The entries of ``recording[runs_key]`` this Detail can use.
+
+    **The one reader of a recording's run lists** (and, with ``"streams"``, of its
+    streams: ``storage/streams.list_streams``). Each entry is checked on its own
+    (``records.check_entry``): one holding a member this Detail does not know, written by
+    a newer Detail, is left out, and the recording and its other runs still read. It is
+    not lost: :func:`unreadable_run_entries` lists it with its reason, and a rewrite
+    carries it through unchanged (``update_recording``).
+
+    Raises:
+        KeyError: ``runs_key`` is not one of the lists checked per entry.
+    """
+    return [
+        entry
+        for entry in _list_entries(recording, runs_key)
+        if _entry_refusal(entry, runs_key, RECORDING_FILENAME) is None
+    ]
+
+
+def unreadable_run_entries(
+    recording_dir: Path | str, recording: Mapping, experiment_dir: Path | str
+) -> list[dirscan.UnreadableEntry]:
+    """An entry for each run or stream of ``recording`` that :func:`run_entries` leaves
+    out: kind ``recording_run`` (``stream`` for a stream), the id the entry carries, the
+    reason, and ``recording.yaml``'s path from the experiment."""
+    path = Path(recording_dir) / RECORDING_FILENAME
+    try:
+        shown = path.relative_to(experiment_dir).as_posix()
+    except ValueError:
+        shown = path.as_posix()
+    found = []
+    for list_name in formats.get("recording_record").entry_scope:
+        kind = "stream" if list_name == STREAMS_LIST else "recording_run"
+        key = "name" if list_name == STREAMS_LIST else "id"
+        for index, entry in enumerate(_list_entries(recording, list_name)):
+            refused = _entry_refusal(entry, list_name, path)
+            if refused is None:
+                continue
+            named = entry.get(key) if isinstance(entry, dict) else None
+            found.append(
+                dirscan.unreadable_entry(
+                    kind, str(named or f"{list_name}[{index}]"), shown, refused
+                )
+            )
+    return found
+
+
+def run_entry_count(recording: Mapping) -> int:
+    """How many run entries ``recording`` holds, the ones this Detail cannot use
+    included: what a guard that refuses to change a recording with runs counts."""
+    return sum(len(_list_entries(recording, name)) for name in RUN_LISTS)
 
 
 def remove_run_entry(recording_dir: Path | str, runs_key: str, run_id: str) -> bool:

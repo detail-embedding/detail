@@ -27,6 +27,8 @@ here is Qt-free and imports its backends lazily.
 
 from pathlib import Path
 
+from detail.storage import recording as recording_store
+
 # A lineage that bottoms out at the recording's video (detection has no upstream run).
 ROOT_SPEC = {"root": True}
 
@@ -119,7 +121,11 @@ def _parent_spec(module, recording_data: dict, record: dict, recording_dir) -> d
         return dict(ROOT_SPEC)
     up_module = _processing_module(up_mod)
     up_rec = next(
-        (r for r in recording_data.get(up_module.runs_key, []) if r.get("id") == up_id),
+        (
+            r
+            for r in recording_store.run_entries(recording_data, up_module.runs_key)
+            if r.get("id") == up_id
+        ),
         None,
     )
     if up_rec is None:
@@ -307,7 +313,7 @@ def _group(entries, module_id: str, model_names: dict | None = None) -> list[dic
     groups: dict[tuple, dict] = {}
     for recording_id, data, recording_dir in entries:
         newest: dict[tuple, tuple] = {}  # key -> (spec, created_at, run_id)
-        for record in data.get(module.runs_key, []):
+        for record in recording_store.run_entries(data, module.runs_key):
             if record.get("status") != "complete":
                 continue
             spec = spec_of(data, module_id, record, recording_dir)
@@ -340,7 +346,7 @@ def resolve_spec_in_recording(
     target = freeze_spec(spec)
     best_id = None
     best_created = None
-    for record in recording_data.get(module.runs_key, []):
+    for record in recording_store.run_entries(recording_data, module.runs_key):
         if record.get("status") != "complete":
             continue
         if (
@@ -373,7 +379,12 @@ def spec_from_run(recording, module_id: str, run_id: str) -> dict:
     data = _recording_run_data(recording)
     module = _processing_module(module_id)
     record = next(
-        (r for r in data.get(module.runs_key, []) if r.get("id") == run_id), None
+        (
+            r
+            for r in recording_store.run_entries(data, module.runs_key)
+            if r.get("id") == run_id
+        ),
+        None,
     )
     if record is None:
         run_ref = getattr(recording, "id", recording)
@@ -411,7 +422,6 @@ def resolve_analysis_selection(
         ValueError: A recording has no complete matching run, or the default is ambiguous.
     """
     from detail.storage import experiment as experiment_store
-    from detail.storage import recording as recording_store
 
     up_mod, ref_field = module.selects
     runs_key = _processing_module(up_mod).runs_key
@@ -445,7 +455,9 @@ def resolve_analysis_selection(
     run_id = config.get(ref_field)
     if run_id:
         for sid, data, _recording_dir in entries:
-            by_id = {r.get("id"): r for r in data.get(runs_key, [])}
+            by_id = {
+                r.get("id"): r for r in recording_store.run_entries(data, runs_key)
+            }
             record = by_id.get(run_id)
             if record is None:
                 raise ValueError(f"recording {sid!r} has no {up_mod} run {run_id!r}")

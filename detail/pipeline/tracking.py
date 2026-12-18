@@ -119,9 +119,10 @@ class TrackingModule(ProcessingModule):
         tracker_id = config.get("tracker_id") or DEFAULT_TRACKER
         config["tracker_id"] = tracker_id
         arena_ids = self._resolve_arena(config, recording_data, recording_id)
-        det = {r["id"]: r for r in recording_data.get("detection_runs", [])}.get(
-            detection_run_id
-        )
+        det = {
+            r["id"]: r
+            for r in recording_store.run_entries(recording_data, "detection_runs")
+        }.get(detection_run_id)
         if det is None:
             raise ValueError(
                 f"detection run {detection_run_id!r} not found in recording {recording_id!r}"
@@ -147,7 +148,7 @@ class TrackingModule(ProcessingModule):
             config.get("hyperparams") or {}
         )
 
-        for run_entry in recording_data.get("tracking_runs", []):
+        for run_entry in recording_store.run_entries(recording_data, "tracking_runs"):
             if (
                 run_entry.get("detection_run_id") == detection_run_id
                 and run_entry.get("status") in ACTIVE_STATUSES

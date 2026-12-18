@@ -457,11 +457,9 @@ def an_imported_stream(recording) -> str:
     streams_store.append_stream_to_recording_yaml(
         recording.dir,
         {
-            "schema_version": 1,
             "name": name,
             "role": "behavior",
             "columns": ["t_ns", "value"],
-            "parts": ["part_001.csv"],
         },
     )
     return name

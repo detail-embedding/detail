@@ -170,9 +170,9 @@ def _gather_parts(experiment_root, record: dict, module_id: str) -> list[dict]:
         frame_h, frame_w = rundir.read_envelope(detection_dir)["mask_resolution"]
         # Export reads the same frames detection saw. Its rows index the source video
         # whatever stride it ran at, so the candidate frames are simply the rows present.
-        det_entry = {r["id"]: r for r in data.get("detection_runs", [])}.get(
-            detection_run, {}
-        )
+        det_entry = {
+            r["id"]: r for r in recording_store.run_entries(data, "detection_runs")
+        }.get(detection_run, {})
         recording_store.raise_on_legacy_downsampling(det_entry)
         files = recording_store.video_files(data)
         # The play index picks the part's video: after a part move the sorted folder listing

@@ -696,7 +696,7 @@ class Recording:
         data = recording_store.read_recording(self.dir)
         return [
             t["id"]
-            for t in data.get("tracking_runs", [])
+            for t in recording_store.run_entries(data, "tracking_runs")
             if arena_id in (t.get("arena_ids") or [])
         ]
 
@@ -1625,13 +1625,15 @@ class Recording:
             if not path.is_file():
                 raise FileNotFoundError(f"aux file {key!r} not found: {path}")
         data = recording_store.read_recording(self.dir)
-        if any(s.get("name") == name for s in data.get("streams", [])):
+        if any(
+            s.get("name") == name for s in recording_store.run_entries(data, "streams")
+        ):
             raise ValueError(f"stream name {name!r} already exists in recording")
         # A name that differs only by case is the same folder on macOS and Windows, so the
         # second import would write its files into the first stream's (#29).
         same = [
             s.get("name")
-            for s in data.get("streams", [])
+            for s in recording_store.run_entries(data, "streams")
             if str(s.get("name", "")).casefold() == name.casefold()
         ]
         if same:
@@ -2177,14 +2179,7 @@ class Recording:
                 against the current order), or ``new_order`` is invalid.
         """
         data = recording_store.read_recording(self.dir)
-        n_runs = sum(
-            len(data.get(key) or [])
-            for key in (
-                "detection_runs",
-                "tracking_runs",
-                "embedding_runs",
-            )
-        )
+        n_runs = recording_store.run_entry_count(data)
         if n_runs:
             raise ValueError(
                 f"cannot reorder video parts: {n_runs} processing run(s) exist "
@@ -2365,7 +2360,9 @@ class Recording:
 
     @property
     def detection_runs(self) -> list[dict]:
-        return recording_store.read_recording(self.dir).get("detection_runs", [])
+        return recording_store.run_entries(
+            recording_store.read_recording(self.dir), "detection_runs"
+        )
 
     def detection_preview(self, run_id: str):
         """A read-only per-frame overlay accessor for a completed detection run
@@ -2380,7 +2377,9 @@ class Recording:
 
     @property
     def tracking_runs(self) -> list[dict]:
-        return recording_store.read_recording(self.dir).get("tracking_runs", [])
+        return recording_store.run_entries(
+            recording_store.read_recording(self.dir), "tracking_runs"
+        )
 
     def tracking_preview(self, run_id: str):
         """A read-only per-frame overlay accessor for a completed tracking run
@@ -2395,7 +2394,9 @@ class Recording:
 
     @property
     def embedding_runs(self) -> list[dict]:
-        return recording_store.read_recording(self.dir).get("embedding_runs", [])
+        return recording_store.run_entries(
+            recording_store.read_recording(self.dir), "embedding_runs"
+        )
 
     def run_dependents(self, module_id: str, run_id: str) -> list[tuple[str, str]]:
         """Runs in this recording that build on ``run_id`` and would be orphaned by
@@ -2957,12 +2958,16 @@ class Recording:
         """The keypoint detect run records (§26), as ``detection_runs`` is. `run_spec` reads a
         module's runs off the live Recording by ``runs_key``, so without this every picker of
         a keypoint run listed nothing in the app while the dict-driven tests passed."""
-        return recording_store.read_recording(self.dir).get("keypoint_detect_runs", [])
+        return recording_store.run_entries(
+            recording_store.read_recording(self.dir), "keypoint_detect_runs"
+        )
 
     @property
     def keypoint_track_runs(self) -> list[dict]:
         """The keypoint track run records (§26); see ``keypoint_detect_runs``."""
-        return recording_store.read_recording(self.dir).get("keypoint_track_runs", [])
+        return recording_store.run_entries(
+            recording_store.read_recording(self.dir), "keypoint_track_runs"
+        )
 
     # --- validation (all hard errors, Tenet 10) ----------------------------- #
     # Stage validation lives on each ProcessingModule (§6.5). These two remain
@@ -2973,7 +2978,9 @@ class Recording:
     ) -> None:
         if n_sample_frames <= 0:
             raise ValueError(f"n_sample_frames must be > 0, got {n_sample_frames}")
-        run = {r["id"]: r for r in data.get("tracking_runs", [])}.get(tracking_run_id)
+        run = {
+            r["id"]: r for r in recording_store.run_entries(data, "tracking_runs")
+        }.get(tracking_run_id)
         if run is None:
             raise ValueError(
                 f"tracking run {tracking_run_id!r} not found in recording {self.id!r}"
