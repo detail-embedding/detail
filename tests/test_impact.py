@@ -373,3 +373,21 @@ def test_the_worked_example_check_would_catch_a_stale_number():
         "every one of the three counts is wrong, so a reader that flags fewer is not "
         f"comparing anything; it flagged {drifted}"
     )
+
+
+def test_a_stored_samples_change_selects_the_old_data_tests():
+    """``OUTSIDE`` narrows a path outside ``detail/`` whose readers are known, and every
+    test it names exists (an entry naming a test that is gone selects nothing)."""
+    corpus = {tiers.relpath(path) for path in tiers.test_files()}
+    for path, tests in impact.OUTSIDE.items():
+        assert set(tests) <= corpus, path
+    for changed in (
+        "tests/stored_samples/probes.py",
+        "scripts/build_stored_samples.py",
+    ):
+        selected = impact.select([changed], guards=False)
+        assert selected is not None, changed
+        assert "tests/storage/test_old_data_reads.py" in selected
+        assert "tests/gui/test_old_results_unchanged_gui.py" in selected
+    assert impact.select(["tests/gui/conftest.py"]) is None
+    assert impact.select(["scripts/select_tests.py"]) is None

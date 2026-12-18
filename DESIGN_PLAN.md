@@ -11682,10 +11682,17 @@ computer. Before it zips a set, the script:
 2. replaces the build folder (`--out`, resolved, in its native and its POSIX spelling, and the
    native one as JSON writes it, with each backslash doubled) with the fixed text `<samples>` in
    every text file. Some files hold such a path on purpose
-   (`storage.yaml`'s roots, a tool run's `source_video`);
+   (`storage.yaml`'s roots, a tool run's `source_video`, an exported archive's `video_roots`);
 3. scans every text file, and refuses to write the set if one still holds the resolved build
    folder, the user's home folder, `sys.executable` or the computer's host name, naming each file
    and line.
+
+A text member of an archive the set holds (an exported experiment, `.tar` or `.tar.gz`) is a text
+file for all of this, and for placing a set and the set's own scan
+(`tests/stored_samples/place.py::texts`, `rewrite_texts`): read as bytes an archive is binary, and
+the first set carried its builder's folder in three archives' `export.yaml`. An archive is written
+again only when one of its members changed; its payload hash covers its `experiment/` members,
+never `export.yaml`.
 
 ### The stand-ins
 
@@ -11736,8 +11743,10 @@ set's root, and reads every such file fully through the functions Detail itself 
 with. The test checks that every file of a set is covered by exactly one probe, and that each probe
 reads its files; a file no probe covers fails the test, naming it. It then reads the set as a user
 reaches it: `Experiment.open`, every recording's properties, every run listed, each run's outputs
-through the loaders the run pages use, and each run's stored settings validated with its module's
-config model. A kind Detail writes but a set cannot hold (Qt's settings, the model weights, the
+through the loaders the run pages use, and each run's stored settings checked against its module's
+config model the way "Start from" takes them: summarized against the model, then each stored
+setting validated against its own field. (A stored config names what a run resolved, a
+`detection_spec` where the form asks for a `detection_run_id`, so the whole model refuses it.) A kind Detail writes but a set cannot hold (Qt's settings, the model weights, the
 files a person hands in) has no probe.
 
 **Using the app rewrites no result** (`tests/storage/test_old_results_unchanged.py` and
@@ -11752,7 +11761,7 @@ removed file must match an entry of the list of files the app may write into a r
 |---|---|---|
 | `notes.md` | create, replace, delete | the user's note |
 | `job.json` | keys `status`, `error`, `progress`, `pid` only | status adopted by reconcile, a stop or a cancel |
-| `run.yaml` | keys `status`, `per_recording` only | status adopted by reconcile or a cancel |
+| `run.yaml` | keys `status`, and each `per_recording` entry's `status` and `error` (an entry holding only those may be added) only | status adopted by reconcile or a cancel |
 | `analysis.yaml`, `model.yaml`, `dataset.yaml`, `export_run.yaml` | keys `status`, `error` only | status adopted by reconcile |
 | `distill.yaml` | keys `status`, `error`, and each stage's `status` and `error` only | status adopted by reconcile |
 | `node_cache.zarr/**`, `frames/**` | replace | caches |
@@ -11761,15 +11770,23 @@ removed file must match an entry of the list of files the app may write into a r
 | `query.yaml`, `temporal_clustering.yaml`, and the behavior output an authored run reprojects | replace, only on an edit | authored state |
 | `worker.log`, `coordinator.log`, `*.lock`, `.ids.yaml`, `.ids.lock`, `cancel`, `stop`, `coordinator.pid`, `progress.json`, `parts/*.json` | any | logs, locks and live progress |
 
-The list is declared once, beside the samples (`MayWrite(pattern, how, why)`). Edits, new runs and
+The list is declared once, beside the samples (`tests/stored_samples/may_write.py`,
+`MayWrite(pattern, how, why)`), with the function that compares two snapshots against it. Edits, new runs and
 deletes are not part of this test; each feature's own tests cover them. A rewrite this test finds
 in Detail's code is a bug.
 
 **The plan covers every registry** (`tests/storage/test_stored_samples.py::test_the_plan_covers_every_registry`).
-The ids `SAMPLE_PLAN` names include every registered processing and analysis module, model
-(`MODELS`, `EMBEDDING_MODELS`, `KEYPOINT_MODELS`), trained-model loader (`TRAINED_LOADERS`),
-tracker, stream importer, keypoint track method, query method, temporal clustering method, tool,
-trainer, input image, export target and kind of note entry, and every id it names exists. A new
-registry member therefore fails this test until the plan runs it. The same file checks that every
+The ids `SAMPLE_PLAN` names include every registered processing and analysis module, job type
+with a runner that is not a module (a dataset, a distill stage, a training run, an export), input
+image, export target and kind of note entry, and every member of every registry in
+`core/registries.py`: model (`MODELS`, `EMBEDDING_MODELS`, `KEYPOINT_MODELS`), trained-model
+loader (`TRAINED_LOADERS`), tracker, stream importer, keypoint track method, query method, pose and
+temporal clustering method, tool and trainer. Every id it names exists. A new registry member
+therefore fails this test until the plan runs it, and so does a new registry in
+`core/registries.py`, unless the test's `NOT_COMPARED` says why its members write no file of their
+own (`TRANSFORMS`, `CHECKS`, `STREAM_CONSUMERS`); a registry a step names that the test does not
+compare fails too. The same file checks that every
 set's zip matches the `sha256` in its manifest and is within the size limits, and that no text file
-in a set holds an absolute path outside the placeholder or a credential other than the fake one.
+in a set holds an absolute path outside the placeholder or a credential other than the fake one. The one
+exception is the copy Detail keeps of a file a person handed in (`streams/<name>/raw/`): its bytes
+are that person's, and the committed MedPC sample's first line is the path MedPC saved it to.

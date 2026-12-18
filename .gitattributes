@@ -4,3 +4,6 @@
 
 # Shell scripts run under sh on every platform, and a CRLF checkout of one does not run.
 *.sh text eol=lf
+
+# A stored sample set is compared byte for byte with the hash in its manifest.
+tests/stored_samples/*.zip binary
