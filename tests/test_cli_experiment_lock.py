@@ -6,16 +6,34 @@ command that takes ``--experiment`` opens through ``_open_experiment`` (holds) o
 ``_read_experiment`` (takes nothing), and the commands that use the second are exactly
 ``READ_ONLY_COMMANDS``. The sweep walks the click tree, so a new command is covered the day it
 is added; ``test_the_sweep_catches_a_command_that_opens_another_way`` plants one that is not.
+
+**How a read-only command was left holding.** The sweep checks the code against itself: a
+command that only reads but opens through ``_open_experiment`` passes it, and is merely refused
+while another computer has the experiment. Five of §15's 22 (``recording verify``, ``analysis
+audit``, ``analysis snapshots``, ``keypoints examples list`` and ``show``) shipped that way
+under a test that pinned the tuple's length at 17. So the tuple is checked against the list
+DESIGN_PLAN §15 gives "exactly", both ways: a command joins or leaves it in the spec first.
+
+**A second class: a surface that judges a lock's age itself.** The lock has two judges (§6): a
+reader, on its own clock with ``LOCK_CLOCK_MARGIN_S`` added, and a take-over, on the file
+system's clock with no margin. ``experiment take-over`` compared ``age_s`` with
+``LOCK_STALE_AFTER_S`` on its own clock, which is neither: a lock 2 to 7 minutes old, refused
+as "in use" by every writing command, was offered as left open and taken. A surface reads
+``LockHolder.state`` or the refusal ``hold`` raises; only ``storage/experiment_lock.py`` names
+the limits, which ``test_only_the_lock_module_judges_a_locks_age`` scans for over ``detail/``.
 """
 
+import ast
 import inspect
 import re
+import textwrap
 from pathlib import Path
 
 import click
 import pytest
 from click.testing import CliRunner
 
+import detail
 from detail import cli
 from detail import cli_keypoints
 from detail.api.experiment import Experiment
@@ -85,8 +103,82 @@ def test_every_command_holds_its_experiment_or_is_listed_as_read_only():
         set(cli.READ_ONLY_COMMANDS) <= paths
     ), "READ_ONLY_COMMANDS names a missing command"
     assert set(cli.OPENS_NOTHING) <= paths
-    assert len(set(cli.READ_ONLY_COMMANDS)) == len(cli.READ_ONLY_COMMANDS) == 22
+    assert len(set(cli.READ_ONLY_COMMANDS)) == len(cli.READ_ONLY_COMMANDS)
     assert _problems(commands) == []
+
+
+#: The sentence in DESIGN_PLAN §15 that the list of read-only commands follows.
+_SPEC_LIST_INTRO = "These are listed in `READ_ONLY_COMMANDS`, exactly:"
+
+
+def _listed_after(text: str, intro: str) -> set[str]:
+    """The backticked names in the first paragraph after ``intro``."""
+    paragraph = text.split(intro, 1)[1].strip().split("\n\n", 1)[0]
+    return set(re.findall(r"`([^`]+)`", paragraph))
+
+
+def test_read_only_commands_are_the_ones_design_plan_lists():
+    plan = (Path(__file__).resolve().parents[1] / "DESIGN_PLAN.md").read_text(
+        encoding="utf-8-sig"
+    )
+    assert plan.count(_SPEC_LIST_INTRO) == 1, "§15's list of read-only commands moved"
+    listed = _listed_after(plan, _SPEC_LIST_INTRO)
+    assert len(listed) > 10, f"the list was not read: {sorted(listed)}"
+    assert set(cli.READ_ONLY_COMMANDS) == listed, (
+        f"only in the code: {sorted(set(cli.READ_ONLY_COMMANDS) - listed)}; "
+        f"only in §15: {sorted(listed - set(cli.READ_ONLY_COMMANDS))}"
+    )
+
+
+def test_the_spec_list_is_read_up_to_its_paragraph_end():
+    text = f"x\n{_SPEC_LIST_INTRO}\n\n  `a b`, `c`.\n\n  Every other `d` holds."
+    assert _listed_after(text, _SPEC_LIST_INTRO) == {"a b", "c"}
+
+
+#: The limits a lock's age is judged by (§6). ``LOCK_FORCE_WAIT_S`` is a wait, not a limit.
+_AGE_LIMITS = frozenset(
+    {"LOCK_STALE_AFTER_S", "LOCK_RELEASE_GRACE_S", "LOCK_CLOCK_MARGIN_S"}
+)
+
+
+def _age_limit_lines(source: str) -> list[int]:
+    """Lines that name one of the limits: as an attribute, a bare name or an import."""
+    lines = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute) and node.attr in _AGE_LIMITS:
+            lines.add(node.lineno)
+        elif isinstance(node, ast.Name) and node.id in _AGE_LIMITS:
+            lines.add(node.lineno)
+        elif isinstance(node, ast.ImportFrom) and any(
+            alias.name in _AGE_LIMITS for alias in node.names
+        ):
+            lines.add(node.lineno)
+    return sorted(lines)
+
+
+def test_only_the_lock_module_judges_a_locks_age():
+    package = Path(detail.__file__).parent
+    lock_module = package / "storage" / "experiment_lock.py"
+    found = [
+        f"{py.relative_to(package).as_posix()}:{line}"
+        for py in sorted(package.rglob("*.py"))
+        if py != lock_module
+        for line in _age_limit_lines(py.read_text(encoding="utf-8-sig"))
+    ]
+    assert found == [], (
+        f"{found}: judge a lock by LockHolder.state or the refusal hold raises, never by "
+        "comparing an age with the lock's limits (module docstring)"
+    )
+
+
+def test_the_age_scan_sees_each_spelling():
+    source = textwrap.dedent("""
+        fresh = holder.age_s <= experiment_lock.LOCK_STALE_AFTER_S
+        from detail.storage.experiment_lock import LOCK_CLOCK_MARGIN_S
+        grace = LOCK_RELEASE_GRACE_S
+        wait = experiment_lock.LOCK_FORCE_WAIT_S
+        """)
+    assert _age_limit_lines(source) == [2, 3, 4]
 
 
 def test_the_sweep_catches_a_command_that_opens_another_way():
