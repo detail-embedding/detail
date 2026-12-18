@@ -292,3 +292,97 @@ def test_progress_advances_per_item_and_names_it(experiment_dir):
     assert len(set(fractions)) > 20, "one report per item, not one per listing"
     details = [detail for _, _, detail in reports]
     assert "recording_000" in details and "run_001" in details
+
+
+# --------------------------------------------------------------------------- #
+# the CLI prints the item where it would have been, and still exits 0
+# --------------------------------------------------------------------------- #
+def _cli(*args: str):
+    from click.testing import CliRunner
+
+    from detail import cli
+
+    result = CliRunner().invoke(cli.main, list(args), catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_experiment_status_lists_every_unreadable_item_and_counts_them(experiment_dir):
+    (experiment_dir / RECORDING / "detections/det_01/job.json").write_bytes(b"")
+    _raise_number(
+        experiment_dir / RECORDING / "detections/det_02/machine.yaml", "run_machine"
+    )
+    _raise_number(
+        experiment_dir / "recordings/recording_001/recording.yaml", "recording_record"
+    )
+    (experiment_dir / "analysis/an_01/analysis.yaml").write_text("a: [", "utf-8")
+    out = _cli("experiment", "status", "--experiment", str(experiment_dir))
+    assert (
+        "  recording_001  cannot be read: This recording was made by a newer Detail. "
+        "Update Detail to open it." in out
+    )
+    assert (
+        f"  det_01  {RECORDING}/detections/det_01/job.json cannot be read: "
+        "the file is empty." in out
+    )
+    assert "  det_02  machine.yaml cannot be read: This run was made by" in out
+    assert "  an_01  analysis/an_01/analysis.yaml cannot be read: line 1" in out
+    assert (
+        f'4 items cannot be read; run "detail experiment check {experiment_dir}" '
+        "for details." in out
+    )
+
+
+def test_experiment_status_says_nothing_extra_when_everything_reads(experiment_dir):
+    out = _cli("experiment", "status", "--experiment", str(experiment_dir))
+    assert "cannot be read" not in out
+
+
+@pytest.mark.parametrize(
+    "command, record",
+    [
+        (("process", "list"), "runs/run_001/run.yaml"),
+        (("analysis", "list"), "analysis/an_01/analysis.yaml"),
+        (("dataset", "list"), "datasets/*/dataset.yaml"),
+        (("train", "list"), "models/*/model.yaml"),
+        (("distill", "list"), "distill/*/distill.yaml"),
+        (("comparison", "list"), "comparisons/*/comparison.yaml"),
+    ],
+)
+def test_every_list_command_prints_its_unreadable_item(experiment_dir, command, record):
+    path = sorted(experiment_dir.glob(record))[0]
+    path.write_text("a: [", encoding="utf-8")
+    out = _cli(*command, "--experiment", str(experiment_dir))
+    shown = path.relative_to(experiment_dir).as_posix()
+    assert f"  {path.parent.name}  {shown} cannot be read: line 1" in out
+    assert out.count("cannot be read") == 1
+
+
+def test_recording_status_lists_its_unreadable_runs_and_streams(experiment_dir):
+    path = experiment_dir / RECORDING / "recording.yaml"
+    _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
+    _edit(path, lambda body: body["streams"][0].update(from_the_future=1))
+    _raise_number(
+        experiment_dir / RECORDING / "detections/det_01/machine.yaml", "run_machine"
+    )
+    out = _cli(
+        "recording",
+        "status",
+        "--experiment",
+        str(experiment_dir),
+        "--recording",
+        "recording_000",
+    )
+    assert "  det_02  cannot be read: This run was made by a newer Detail." in out
+    assert "  scored  cannot be read: This stream was made by a newer Detail." in out
+    assert "  det_01  machine.yaml cannot be read: " in out
+    assert "detection: det_01" in out and "detection: det_02" not in out
+
+
+def test_process_status_names_a_run_file_of_one_of_its_recordings(experiment_dir):
+    _raise_number(
+        experiment_dir / RECORDING / "detections/det_01/machine.yaml", "run_machine"
+    )
+    out = _cli("process", "status", "run_001", "--experiment", str(experiment_dir))
+    assert "  det_01  machine.yaml cannot be read: " in out
+    assert "recording_000: run=det_01 status=complete" in out

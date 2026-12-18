@@ -5006,14 +5006,26 @@ class Experiment:
 
     @property
     def comparisons(self) -> list:
-        """All saved comparisons in this experiment."""
+        """The saved comparisons of this experiment that can be read.
+
+        One whose record is damaged, or was made by a newer Detail, is left out like any
+        other listing's unreadable row (``dirscan.read_each``) and returned by
+        :meth:`unreadable_entries`: every caller reads each handle's record next, so one
+        unreadable comparison would otherwise stop the list, the page and the rail.
+        """
         from detail.api.comparison import Comparison
         from detail.storage import comparisons as comparisons_store
 
-        return [
-            Comparison(self, cid)
-            for cid in comparisons_store.discover_comparisons(self._dir)
-        ]
+        def read(comparison_id: str) -> dict:
+            comparisons_store.read_comparison_yaml(
+                comparisons_store.comparison_dir(self._dir, comparison_id)
+            )
+            return {"id": comparison_id}
+
+        readable = dirscan.read_each(
+            comparisons_store.discover_comparisons(self._dir), read
+        )
+        return [Comparison(self, record["id"]) for record in readable]
 
     #: Which handle an authored module's runs are reached through (§21). One table rather than a
     #: copy per caller: the GUI, the CLI and the comparison path all need it, and three parallel

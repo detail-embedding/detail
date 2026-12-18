@@ -358,8 +358,11 @@ def test_finding_3_a_damaged_recording_yaml(experiment_dir, recording_dir):
     status = _invoke("experiment", "status", "--experiment", experiment_dir)
     assert status.exit_code == 0, status.output
     assert "recordings: 1" in status.output
-    assert "recording_001  (cannot be read: " in status.output
-    assert "recording.yaml cannot be read: line 4" in status.output
+    assert (
+        "  recording_001  recordings/recording_001/recording.yaml cannot be read: line 4"
+        in status.output
+    )
+    assert '1 item cannot be read; run "detail experiment check' in status.output
     create = _invoke(
         "recording", "create", "--experiment", experiment_dir, "--name", "m2"
     )
