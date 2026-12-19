@@ -29,11 +29,10 @@ def finished(thread, what: str, timeout_ms: int = WORKER_TIMEOUT_MS) -> None:
 
     A thread Qt has already deleted has finished: a worker started through ``gui/busy.py`` deletes
     itself on its own ``finished`` signal, so a test that pumps the event loop between taking the
-    reference and joining it can be holding a wrapper whose thread is done and gone. Calling
-    ``wait`` on that wrapper raises ``RuntimeError``, which read as a failure of the work itself
-    (``test_a_newer_threshold_stops_the_draw_it_supersedes``, once in CI, when the superseded draw
-    ended before the newer one landed). Deletion happens only in the event loop of the thread
-    calling this, so the check cannot go stale before the ``wait``.
+    reference and joining it can be holding a wrapper whose thread is done and gone, and ``wait``
+    on it raises ``RuntimeError``. Deletion happens only in the event loop of the thread calling
+    this, so the check cannot go stale before the ``wait``. The class is written up in
+    ``tests/gui/test_waits_are_checked.py``.
     """
     from PyQt6 import sip
 
