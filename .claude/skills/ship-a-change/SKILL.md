@@ -160,8 +160,10 @@ Surface parity — a capability reaching the API, CLI *and* GUI — is the `wire
 
 ## 6. What the PR body has to state
 
-The shape is `.github/pull_request_template.md`. GitHub fills it in when a pull request is opened
-in the browser. From a terminal, copy it to a scratch file, fill it, and pass it with
+The shape is `.github/pull_request_template.md`: every section, and every item of its collapsed
+block, with "none" written where there is nothing to say. Its comments say what each one holds, so
+they are not repeated here: the template is the one list. GitHub fills it in when a pull request is
+opened in the browser. From a terminal, copy it to a scratch file, fill it, and pass it with
 `gh pr create --body-file <file>`: `--fill` ignores the template.
 
 The body has two readers, and both halves are required:
@@ -170,28 +172,17 @@ The body has two readers, and both halves are required:
   what it depends on and which button merges it, why the change exists, what a user sees change,
   what it costs, and how to try it. Write it in a user's words; a name a reader would have to look
   up is defined the first time or not used.
-  - **Depends on**: **Start after**, **Merge after** and **Into** (the branch and the merge
-    button), each a linked issue or pull request, or "nothing" (`CLAUDE.md`, *Issues*). Copy it
-    from the issue, and add anything the work turned up. Then `Closes #N` on its own line: a part
-    names its own sub-issue, and the feature branch's pull request into `main` names the
-    feature's issue.
-  - **Why**: the problem in a user's terms with one concrete example; for a part, where it sits in
-    its feature and what comes before and after.
-  - **What changes**: before and after, for what a user sees; then what a future change now must,
-    or no longer must, do.
-  - **Cost**: size split into logic, wiring, and tests and docs, and why it is not smaller; the
-    measured effect on anything a user waits for, or "not measured"; anything that must now be kept
-    current by hand; what it gives up, as concrete cases.
-  - **Try it**, when a user can see the change: for a GUI change, the launch command and what to
-    click (`gui-surface-change` §6, the item most often left out); otherwise one-line commands and
-    the output to expect.
-- **The collapsed block is for agents and later maintainers.** Every item, "none" where it is
-  none: differences from the issue; the class and the obvious fix rejected (`fix-the-class`);
-  where the fix stops, every swept site marked fixed / deliberately-not / hidden with reasons;
-  each guard, what it fails on, and that you watched it fail (`guard-that-can-fail`); tests
-  changed; terms; noticed, not fixed; what you got wrong on the way; changes since the pull request
-  was opened; and **which command you ran and its actual result line**, with the commit.
-  `docs/how_we_work.md` R17 is why.
+- **The collapsed block is for agents and later maintainers.** `docs/how_we_work.md` R17 is why.
+
+What the template leaves to the rest of the rulebook:
+
+- *Depends on* is copied from the issue, plus anything the work turned up (`CLAUDE.md`,
+  *Issues*). A part's `Closes #N` names its own sub-issue; the feature branch's pull request into
+  `main` names the feature's issue.
+- *Try it* for a GUI change is `gui-surface-change` §6, the item most often left out.
+- The class, the obvious fix rejected and where the fix stops are `fix-the-class`; each guard,
+  and watching it fail, is `guard-that-can-fail`. **Checks** is the command you ran and its actual
+  result line (*Right before merging*, step 4).
 
 **When review changes the pull request, rewrite the top to match.** Its history goes in *Changed
 since opened*, not above *Why*.
