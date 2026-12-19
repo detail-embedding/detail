@@ -1,10 +1,10 @@
 """mkdocs hook — GoatCounter page counts only on the published site.
 
 GoatCounter sets no cookies, so the site needs no consent banner. ``mkdocs.yml`` names the counter
-(``extra.goatcounter``) and the footer note that tells a visitor about it (``copyright``); this
-hook adds GoatCounter's script to each page.
+(``extra.goatcounter``); this hook adds GoatCounter's script to each page. The site footer carries
+no note about it.
 
-Only the GitHub Pages build should carry either. The same ``mkdocs.yml`` builds the docs the app
+Only the GitHub Pages build should count. The same ``mkdocs.yml`` builds the docs the app
 opens on the user's machine (``detail/docs_access.py``, the Docs page and ``detail docs``);
 counting there would report a user's help reading from inside the app. ``mkdocs serve`` and a
 fork's build would count as visits to the published site.
@@ -32,11 +32,10 @@ def analytics_enabled() -> bool:
 
 
 def on_config(config, **_kwargs):
-    """Drop the counter and its footer note unless publishing."""
+    """Drop the counter unless publishing."""
     if analytics_enabled():
         return config
     config.extra.pop("goatcounter", None)
-    config.copyright = None
     return config
 
 
