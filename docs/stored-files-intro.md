@@ -21,4 +21,4 @@ Most files Detail writes carry a number, `schema_version`, as their first line. 
 
 Only `config.yaml` can stop an experiment from opening. Any other file that cannot be read costs only its own recording, run or model, which Detail lists with the reason ([App screens](../gui.md#unreadable-items)).
 
-To read every file of an experiment and list any that cannot be read, use **Check this experiment's files** on the experiment overview ([App screens](../gui.md#file-check)), or `detail experiment check <dir>` ([Using the CLI](../cli.md)). Neither changes anything.
+To read every file of an experiment and list any that cannot be read, run `detail experiment check <dir>` in a terminal ([Using the CLI](../cli.md)). It changes nothing.
