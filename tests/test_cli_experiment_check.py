@@ -74,7 +74,10 @@ def test_all_lists_every_file(experiment_dir):
     report = file_check.check_experiment_files(experiment_dir)
     assert result.exit_code == 0
     assert result.stdout == file_check.report_text(report, all_files=True) + "\n"
-    assert result.stdout.count("\n    read\n") == len(report.files)
+    counts = report.counts
+    assert result.stdout.count("\n    read\n") == counts["ok"]
+    assert result.stdout.count("\n    listed, not opened\n") == counts["listed"]
+    assert counts["ok"] + counts["listed"] == len(report.files)
 
 
 def test_json_prints_one_object_that_is_the_report(experiment_dir):

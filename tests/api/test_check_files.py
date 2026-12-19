@@ -12,6 +12,7 @@ and found.
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -76,7 +77,9 @@ def test_every_committed_set_is_read_whole_and_nothing_is_written(placed):
             before = _state(config.parent)
             report = file_check.check_experiment_files(config.parent)
             assert report.ok, file_check.report_text(report)
-            assert report.counts["ok"] == len(report.files) > 500
+            counts = report.counts
+            assert counts["ok"] + counts["listed"] == len(report.files) > 500
+            assert counts["ok"] > 200 and counts["listed"] > 0
             assert report.experiment == config.parent.name
             assert report.experiment_number == 1
             assert report.detail_version.startswith("v")
@@ -121,8 +124,10 @@ def test_a_newer_a_damaged_and_a_users_own_file(experiment_dir):
         "analysis/an_01/analysis.yaml",
         EMBEDDING,
     ]
+    listed = report.counts["listed"]
     assert report.counts == {
-        "ok": len(report.files) - 3,
+        "ok": len(report.files) - 3 - listed,
+        "listed": listed,
         "not_detail": 1,
         "newer": 1,
         "pre_release": 0,
@@ -181,33 +186,49 @@ def test_not_an_experiment_is_refused(tmp_path):
         file_check.check_experiment_files(tmp_path)
 
 
-def test_check_paths_reads_a_staged_run_folder_as_its_final_place(
-    experiment_dir, tmp_path
-):
-    final = f"{RECORDING}/embeddings/emb_01"
-    staged = tmp_path / "staging" / "emb_01.partial"
-    shutil.copytree(experiment_dir / final, staged)
-    _raise_number(staged / "embedding.yaml", "embedding_record")
-    rels = sorted(
-        p.relative_to(staged).as_posix() for p in staged.rglob("*") if p.is_file()
-    )
-    before = _state(staged)
-    report = file_check.check_paths(staged, rels, matched_as=final)
-    assert _state(staged) == before
-    statuses = {r.path: r.status for r in report.files}
-    assert statuses.pop("embedding.yaml") == "newer"
-    assert statuses and set(statuses.values()) == {"ok"}
-    assert {r.format for r in report.files} >= {"embedding_record", "job_envelope"}
-    assert report.experiment == "emb_01.partial"
-    assert report.experiment_number is None and report.feature_problems == ()
+def test_a_file_the_check_never_opens_is_listed_and_not_called_read(experiment_dir):
+    """A video, an image or a log is Detail's and is not opened. Counted as read, the
+    summary said every file of an experiment was read when most of its bytes were not.
+    """
+    report = file_check.check_experiment_files(experiment_dir)
+    listed = [r for r in report.files if r.status == "listed"]
+    assert listed and report.ok
+    kinds = {formats.get(r.format).kind for r in listed}
+    assert kinds <= {*formats.UNSHAPED_KINDS, "folder", "yaml", "json", "csv", "npz"}
+    assert kinds & set(formats.UNSHAPED_KINDS)
+    read = [r for r in report.files if r.status == "ok"]
+    assert not {formats.get(r.format).kind for r in read} & set(formats.UNSHAPED_KINDS)
+    assert file_check.result_text(listed[0]) == "listed, not opened"
+    assert f"{len(listed):,} listed only" in file_check.counts_line(report)
 
 
-def test_check_paths_without_matched_as_treats_root_as_the_experiment(experiment_dir):
-    report = file_check.check_paths(experiment_dir, [EMBEDDING, "config.yaml"])
-    assert [(r.path, r.format, r.status) for r in report.files] == [
-        ("config.yaml", "experiment_config", "ok"),
-        (EMBEDDING, "embedding_record", "ok"),
+def test_a_job_missing_a_member_its_reader_needs_is_unreadable(experiment_dir):
+    job = experiment_dir / RECORDING / "embeddings/emb_01/job.json"
+
+    body = json.loads(job.read_text(encoding="utf-8-sig"))
+    del body["job"]["job_id"]
+    job.write_text(json.dumps(body), encoding="utf-8")
+    result = _by_path(file_check.check_experiment_files(experiment_dir))[
+        f"{RECORDING}/embeddings/emb_01/job.json"
     ]
+    assert result.status == "unreadable"
+    assert result.reason.endswith("job.json cannot be read: its job has no 'job_id'.")
+
+
+@pytest.mark.parametrize("error", [KeyError("rows"), TypeError("not a mapping")])
+def test_a_bug_in_the_check_is_not_reported_as_a_damaged_file(
+    experiment_dir, monkeypatch, error
+):
+    """The check once caught ``KeyError`` and ``TypeError`` from everything it called, so
+    a mistake in a reader or in the check itself named a person's file as damaged."""
+    from detail.storage import format_shapes
+
+    def broken(path, row):
+        raise error
+
+    monkeypatch.setattr(format_shapes, "derive_shape", broken)
+    with pytest.raises(type(error)):
+        file_check.check_experiment_files(experiment_dir)
 
 
 # --------------------------------------------------------------------------- #
@@ -307,12 +328,12 @@ def test_report_text(experiment_dir):
     )
     (experiment_dir / "mine.txt").write_text("mine", encoding="utf-8")
     report = file_check.check_experiment_files(experiment_dir)
-    count = len(report.files)
+    count, listed = len(report.files), report.counts["listed"]
     assert file_check.report_text(report).splitlines() == [
         f"Checked {count:,} files in samples (experiment number 1) "
         f"with Detail {report.detail_version}",
-        f"  {count - 3:,} read · 1 not Detail files · 1 made by a newer Detail · "
-        "1 cannot be read",
+        f"  {count - 3 - listed:,} read · {listed:,} listed only · "
+        "1 not Detail files · 1 made by a newer Detail · 1 cannot be read",
         "  analysis/an_01/analysis.yaml",
         "    cannot be read: line 1, column 5: expected the node content, but found "
         "'<stream end>'.",
@@ -321,11 +342,18 @@ def test_report_text(experiment_dir):
         "    number 2; this Detail reads up to 1",
     ]
     everything = file_check.report_text(report, all_files=True).splitlines()
-    assert len([line for line in everything if line == "    read"]) == count - 3
+    assert len([line for line in everything if line == "    read"]) == (
+        count - 3 - listed
+    )
+    assert everything.count("    listed, not opened") == listed
     assert "  mine.txt" in everything and "    not a Detail file" in everything
 
 
 def test_a_clean_report_is_two_lines(experiment_dir):
     report = file_check.check_experiment_files(experiment_dir)
     lines = file_check.report_text(report).splitlines()
-    assert len(lines) == 2 and lines[1] == f"  {len(report.files):,} read"
+    listed = report.counts["listed"]
+    assert len(lines) == 2
+    assert lines[1] == (
+        f"  {len(report.files) - listed:,} read · {listed:,} listed only"
+    )

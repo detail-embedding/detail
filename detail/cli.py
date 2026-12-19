@@ -1073,11 +1073,12 @@ def experiment_status(experiment_dir: Path) -> None:
 def experiment_check(
     experiment_dir: Path, deep: bool, all_files: bool, as_json: bool
 ) -> None:
-    """Read every file of an experiment and list any this Detail cannot read.
+    """Read every record, table and array of an experiment and list any this Detail
+    cannot read.
 
     Nothing is changed: no file is written, renamed or deleted. It does not open the
-    experiment, so it works on one this Detail refuses to open. Exit status 0 when every
-    file was read, 1 otherwise.
+    experiment, so it works on one this Detail refuses to open. Videos, images and logs
+    are listed and not opened. Exit status 0 when no file is unreadable, 1 otherwise.
     """
     from detail.api import file_check
 

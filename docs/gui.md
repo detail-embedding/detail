@@ -356,7 +356,7 @@ If the reason is *made by a newer Detail*, update Detail on this computer. Other
 
 ### Checking an experiment's files {#file-check}
 
-`detail experiment check <experiment folder>`, run in a terminal, reads every file of the experiment and lists any that this version of Detail cannot read ([Using the CLI](cli.md)). Nothing is changed: no file is written, renamed or deleted. Its output is plain text, to paste into a bug report. The app has no button for it.
+`detail experiment check <experiment folder>`, run in a terminal, reads every record, table and array of the experiment and lists any that this version of Detail cannot read ([Using the CLI](cli.md)). Nothing is changed: no file is written, renamed or deleted. Its output is plain text, to paste into a bug report. The app has no button for it.
 
 Files you put in the experiment yourself are listed as *not a Detail file* and are never a problem.
 
