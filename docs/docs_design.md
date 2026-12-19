@@ -207,7 +207,13 @@ exactly these, so a new or renamed tab is defined here before it ships.
 | Installation | **Install** (`docs/user-guides/index.md`): one card per computer, a tick-list of what you need, the Mac caveat in a small box, then how to check for an NVIDIA GPU (Windows and Linux tabs) and the hardware and disk-space tables. Then one install page per computer: Windows, macOS, Linux; then **Configure Detail** (`docs/user-guides/configure.md`), which every install page ends on, so it is the next page after Linux. Last, **Launch and update** (`docs/user-guides/launch-and-update.md`): how a returning reader starts Detail again and updates it, in Windows, macOS and Linux tabs; the install pages link to it instead of repeating it. It comes after the install pages so a new reader does not meet it before installing. A page that moves keeps its old address: add a row to `MOVED_PAGES` in `detail/docs_moves.py`, and `scripts/gen_docs_moved_pages.py` writes a forwarding page there | does it get a reader from a new computer to a running, configured Detail, and back to it later? | anything else after setup is done; the guide's path, example or task list (they are under Using Detail) |
 | Using Detail | opens on its index (`docs/how-to/index.md`): a bold line for a new reader, with **your first experiment →** as a plain link to stage 1, a bold line for a reader looking for one task, then numbered stage cards (number, where it is in the app, a **GPU** tag, one line, its tasks) that are both the first-experiment path and the index; one small line on the order. Then one **stage page** per card (`docs/how-to/<stage>.md`) | see *The stage pages* below | a screen's full description; CLI commands; the deep *why* |
 | Core concepts | why it works this way: the pipeline, the vocabulary, the methods; with the generated catalogs (Input images, Embedding models, Measures) and the Glossary | is it readable away from the tool, with no steps? | steps and button names |
-| Reference | what each thing is, to look up: **App screens**, **Using the CLI** and **Tools** (written by a person, laid out the way the tool is); **Module settings** (one generated page per module); the generated **Parameters**, **CLI commands**, **Python API**, **Manifest**, **GUI requirements**; **Stored files** (`docs/stored-files.md`, written by a person): what the number on a file means and what each message about a file means; **Troubleshooting** (`docs/troubleshooting.md`): problem → answer lookup, one `##` per problem; and **Release notes** (`docs/changelog.md`): what changed in each labelled release, newest first, one `##` per release | is it organised by screen, command or setting, not by goal? would a reader search it rather than read it through? | a step-by-step path to a goal |
+| Reference | what each thing is, to look up: **App screens**, **Using the CLI** and **Tools** (written by a person, laid out the way the tool is); **Module settings** (one generated page per module); the generated **Parameters**, **CLI commands**, **Python API**, **Manifest**, **GUI requirements**; **Stored files** (`docs/stored-files.md`, written by a person): what the number on a file means and what each message about a file means; and **Troubleshooting** (`docs/troubleshooting.md`): problem → answer lookup, one `##` per problem | is it organised by screen, command or setting, not by goal? would a reader search it rather than read it through? | a step-by-step path to a goal |
+
+**Release notes is in no tab.** `docs/changelog.md` says what changed in each labelled
+release, newest first, one `##` per release. Every page's footer links to it, beside the version
+the docs describe (§8), so it is one click from anywhere; as the last entry of the Reference
+tab's list it was a page nobody found. It is the one user page outside the nav
+(`not_in_nav` in `mkdocs.yml`).
 
 **The stage pages.** One page per stage card, laid out like an install page: a title, a
 larger opening line, then one `##` section per task, in the order the tasks are done. A
@@ -589,8 +595,8 @@ style — its default; API reference from docstrings), built-in `search`, Materi
 `detail docs` open — `detail/docs_access.py`), and `gen-files` (runs the `scripts/gen_docs_*.py`
 generators, §7). A hook, `scripts/docs_surface_hook.py`, drops prose for a capability this build
 hides (§25). A second hook, `scripts/docs_analytics_hook.py`, counts page views with GoatCounter
-(`extra.goatcounter`; no cookies, so no consent banner) and says so in the footer (`copyright`), on
-the published site only: both load when `DETAIL_DOCS_ANALYTICS=true`, which only the `docs.yml`
+(`extra.goatcounter`; no cookies, so no consent banner; the footer carries no note about it), on
+the published site only: it loads when `DETAIL_DOCS_ANALYTICS=true`, which only the `docs.yml`
 build sets, and never in the offline build, so the app's own help is never counted. (`mike` for
 versioned deploys is planned — §10 — and lives in the `[docs]` extra but is not yet wired into
 `mkdocs.yml`.)
@@ -599,6 +605,13 @@ Markdown extensions: `admonition` + `pymdownx.details` (§5 admonitions), `attr_
 `{#field}` anchors on module pages), `pymdownx.superfences` + `pymdownx.tabbed` (the GUI/CLI/API
 content tabs, §5), `toc` with `permalink` and a GitHub-compatible `slugify`, and `mkdocs-click`
 (CLI reference from `detail.cli:main`).
+
+**The version.** Every page's footer reads `Detail v1.0.0 · Release notes`. A third hook,
+`scripts/docs_version_hook.py`, writes it: the number from `pyproject.toml` beside `mkdocs.yml`,
+the link relative to the page, so it works in the offline build, where the footer names the copy
+of Detail the reader is running. The header shows a version too, beside the repository link, once
+a GitHub Release exists: the theme fetches the newest Release in the reader's browser, so it is
+missing offline and names the newest release, not this build. Nothing of ours writes it.
 
 **Colour scheme.** Light or dark follows the reader's computer (`prefers-color-scheme`), and a
 toggle in the header overrides it (`theme.palette` in `mkdocs.yml`). A colour hard-coded in
@@ -674,8 +687,12 @@ or planned:
   file in neither state is **published anyway** — mkdocs ships whatever it is not told to exclude,
   and reports the nav omission only at INFO — so an internal, agent-facing note lands on the user
   site silently, and the strict build goes red much later, on the first link it grows to a path
-  outside `docs/`. There is no third state: user page in the nav, or internal doc in
-  `exclude_docs`.
+  outside `docs/`. There is no third state for a new page: user page in the nav, or internal doc
+  in `exclude_docs`. Release notes alone is under `not_in_nav`, and the test lets a page be there
+  only if every page's footer links to it.
+- **Version in the footer** *(live)* — `tests/test_docs_version.py`, and against the real build
+  `tests/test_docs_map.py`: every built page's footer names Detail's version and links to Release
+  notes, with a link that resolves from where the page sits.
 - **Generated reference** — the API (mkdocstrings) and CLI (mkdocs-click) reference generate today
   (part of the strict build); the **parameter reference** (`reference/parameters.md`, §7) generates
   from the config models via `describe_config` (`scripts/gen_docs_parameters.py`, the `gen-files`
@@ -691,6 +708,11 @@ or planned:
 - **Doc ↔ tool map** *(live)* — `tests/test_docs_map.py` and `tests/test_help.py`: the help
   registry (`detail/help.py`) covers every field, module, page and wired `?`, and each target
   resolves to a real anchor, checked against the source and against the built site's HTML.
+- **Release notes** *(live)* — `tests/test_release_notes.py`: the first section of
+  `docs/changelog.md` is Detail's version number, every section is a release with at least one
+  bullet, newest first, and the number's three copies agree. The notes are written when a release
+  is made (`CONTRIBUTING.md`, *Make a release*), so the check is on the number: it cannot move
+  without its section.
 - **CLI examples** *(live)* — `tests/test_docs_cli_examples.py`: every `detail …` example in the
   CLI guide is a command the CLI would accept.
 - **Executed snippets** *(planned)* — `>>>` examples in docstrings and Markdown run under `pytest`
@@ -773,6 +795,7 @@ prose.
 
 | Decision | Rationale |
 | --- | --- |
+| Release notes leaves the Reference tab; every page's footer shows `Detail v1.0.0 · Release notes`, and the header shows the newest GitHub Release beside the repository link. Amends the Reference row (§4) and the nav rule (§9): one user page is outside the nav | as the last entry of the Reference list it had one way in and no page linked to it, and the docs said nowhere which Detail they described |
 | No Known issues page: its two workarounds move to the commands they belong to in *Using the CLI*, its address forwards to the GitHub issues page, and Home's **Getting help** says, in a plain paragraph rather than a box, that Detail is under active development, with links to update it and to the issues page. Amends the Home and Reference rows (§4) | the maintainer asked for it gone from Home and the site |
 | Launch and update moves after Configure Detail in the Installation tab, and every moved page keeps its old address through a forwarding page the build writes from `detail/docs_moves.py` (our own, not the `mkdocs-redirects` plugin: the app builds its own help, and a new build plugin is missing for anyone who updates without reinstalling, which stops the build). Amends the Installation row (§4) | a new reader met *Launch and update* before installing, and the 8 guide chapters' published addresses would otherwise stop loading; a maintainer chose both |
 | Home: the step cards are links to their stage pages, and the welcome line, the one-line fit list and two buttons (a solid **Install Detail**, an outlined **See what it does →**) sit centred under the cards. Amends the Home row (§4) | the one outlined Install button sat at the left under the list, so it read as an afterthought, and nothing else on the page could be clicked; the maintainer chose this from three mockups (button above the cards; list and button in one box; this one), keeping the pictures first |

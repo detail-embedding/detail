@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 
 from scripts import suite_progress
+from tests.inner_pytest import pytest_command
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -59,7 +60,7 @@ def _run(tmp_path, *args, sleep=0.0, env=None, wait=True):
     (tmp_path / "test_sample.py").write_text(
         _TESTS.format(sleep=sleep), encoding="utf-8"
     )
-    cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    cmd = pytest_command(tmp_path, "-q", "-p", "no:cacheprovider")
     cmd += ["-p", "scripts.suite_progress_plugin", *args, "test_sample.py"]
     env = env or _child_env(tmp_path / "progress")
     if not wait:

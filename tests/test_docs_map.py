@@ -166,6 +166,37 @@ def test_every_mapped_anchor_is_a_real_id_in_the_built_site(built_site):
     assert not missing, "mapped anchors not in the built site: " + ", ".join(missing)
 
 
+def test_every_built_page_footer_names_the_version_and_links_release_notes(built_site):
+    # tests/test_docs_version.py holds the class; this is its check against the real build,
+    # theme and all. A forwarding stub is not a page of ours and has no footer.
+    import detail
+
+    line = re.compile(
+        r'<div class="md-copyright__highlight">Detail v([^ ]+) · '
+        r'<a href="([^"]+)">Release notes</a></div>'
+    )
+    notes = (built_site / "changelog.html").resolve()
+    assert notes.is_file()
+    checked, wrong = 0, []
+    for page in sorted(built_site.rglob("*.html")):
+        text = page.read_text(encoding="utf-8-sig")
+        if "md-footer" not in text:
+            continue
+        checked += 1
+        found = line.findall(text)
+        if page.name == "404.html":
+            ok = len(found) == 1 and found[0][0] == detail.__version__
+        else:
+            ok = (
+                len(found) == 1
+                and found[0][0] == detail.__version__
+                and (page.parent / found[0][1]).resolve() == notes
+            )
+        if not ok:
+            wrong.append(f"{page.relative_to(built_site).as_posix()}: {found}")
+    assert checked > 40 and not wrong, "\n".join(wrong)
+
+
 def test_every_moved_page_forwards_to_a_built_page(built_site):
     # tests/test_docs_moves.py holds the class; this is its check against the real build.
     broken = []

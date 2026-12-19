@@ -12,7 +12,9 @@ before writing user-facing prose.** This is the sequence, which exists nowhere e
 ## The decision that comes first
 
 **Every file under `docs/` is either a user page in `mkdocs.yml`'s `nav`, or an internal
-agent-facing doc in `exclude_docs`. There is no third state.** mkdocs publishes whatever it is not
+agent-facing doc in `exclude_docs`. There is no third state for a new page.** (One existing page
+is in neither: Release notes, under `not_in_nav`, because every page's footer links to it. The test
+allows nothing else there.) mkdocs publishes whatever it is not
 told to exclude, so an internal note ships to the user site and its first cross-tree link fails
 `mkdocs build --strict`. `tests/test_docs_nav.py` fails naming the file, and its message points at
 `docs/docs_design.md` §1.

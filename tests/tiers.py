@@ -218,6 +218,9 @@ GUARD_FILES = frozenset(
         "tests/core/test_unknown_settings.py",
         # No module reads a recording's run lists or streams past the per-entry check.
         "tests/storage/test_run_list_readers.py",
+        # The Release notes page opens with Detail's version number, and the number's three
+        # hand-kept copies agree (#246).
+        "tests/test_release_notes.py",
         # --- source scans over detail/ ------------------------------------------- #
         "tests/storage/test_path_serialization.py",
         # No design-plan section note ("§16") in text a user reads.
@@ -323,6 +326,9 @@ GUARD_FILES = frozenset(
         # The suite lock and progress dir resolve to one place per machine on every branch;
         # a split lock serialises nothing and fails nothing (2026-10-23).
         "tests/scripts/test_machine_dir.py",
+        # A pytest run a test starts has a temp folder of its own; one in the shared folder
+        # deletes an old full suite's when it exits, past the per-test limit (#250).
+        "tests/scripts/test_inner_pytest_temp.py",
         # --- CLI output survives the locale it lands in --------------------------- #
         "tests/test_console.py",
         # --- registry / capability parity ----------------------------------------- #

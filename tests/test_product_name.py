@@ -7,9 +7,9 @@ the capitals back. ``tests/test_docs_voice.py`` cannot hold this rule: its banne
 ignores case, and the rule is only about case.
 
 The scope is what a user reads: every user-facing docs page (the same set
-``test_docs_voice.user_pages`` derives), the README, CONTRIBUTING, the issue templates and the
-site name. The app's own text and the code are deliberately out of scope for now; they keep
-DETAIL until someone decides otherwise.
+``test_docs_voice.user_pages`` derives), the README, CONTRIBUTING, the issue and pull request
+templates and the site name. The app's own text and the code are deliberately out of scope for
+now; they keep DETAIL until someone decides otherwise.
 
 ``test_the_scan_catches_the_capitals_and_nothing_else`` shows the scan fails on the capitals
 and passes on everything that merely contains them.
@@ -33,6 +33,7 @@ _OTHER_FILES = (
     ".github/bug_report_body.md",
     ".github/ISSUE_TEMPLATE/bug_report.yml",
     ".github/ISSUE_TEMPLATE/feature_request.yml",
+    ".github/pull_request_template.md",
 )
 
 
