@@ -2363,19 +2363,29 @@ class Recording:
         _actual, frame_bgr = decoded
         return bgr_to_rgb(frame_bgr)  # cv2 returns BGR; API surface is RGB
 
-    def unreadable_runs(self) -> list[dirscan.UnreadableEntry]:
+    def unreadable_runs(self, *, files: bool = True) -> list[dirscan.UnreadableEntry]:
         """This recording's runs that cannot be read, with the reason for each.
 
         A run whose entry in ``recording.yaml`` holds a member this Detail does not know,
         or whose record or envelope is damaged or was made by a newer Detail, is left out
         of ``detection_runs`` and its siblings and returned here (kind ``recording_run``).
-        Reads each run's record and envelope; writes nothing.
+        Writes nothing.
+
+        Args:
+            files: Read each run's record and envelope too. That is several files for
+                every run of the recording, so a page drawn each time a recording opens
+                passes ``False`` and gets only the entries ``recording.yaml`` itself
+                shows are refused: one read, of a file the page already needs.
         """
-        found = unreadable_items.recording_run_entries(
-            self._experiment_dir,
-            self.dir,
-            recording_store.read_recording(self.dir),
-        )
+        recording = recording_store.read_recording(self.dir)
+        if files:
+            found = unreadable_items.recording_run_entries(
+                self._experiment_dir, self.dir, recording
+            )
+        else:
+            found = recording_store.unreadable_run_entries(
+                self.dir, recording, self._experiment_dir
+            )
         return [entry for entry in found if entry.kind == "recording_run"]
 
     @property

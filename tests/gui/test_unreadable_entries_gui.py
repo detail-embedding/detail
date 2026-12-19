@@ -1,5 +1,6 @@
-"""Where the app shows an item it cannot read: the rail, a recording's run history, the
-experiment overview, a run's page, a launch window, and the item's own page.
+"""Where the app shows an item it cannot read: the rail, a recording's run history, a
+run's page, a launch window, and the item's own page; and that a screen drawn each time
+something opens reads no folder to look for one.
 
 The class, the cases and the API half are in ``tests/api/test_unreadable_entries.py``. This
 file holds the screens, through the real main window, on a copy of the newest stored
@@ -26,6 +27,7 @@ from detail.gui import sections as gui_sections
 from detail.gui import unreadable as unreadable_ui
 from detail.gui.status_color import MUTED
 from detail.storage import recording as recording_store
+from detail.storage import unreadable_items
 from tests.gui.conftest import drain_until
 from tests.stored_samples import place
 
@@ -179,31 +181,46 @@ def test_every_section_lists_its_own_kinds(
             assert _unreadable_rows(_open_section(qapp, window, other.kind)) == []
 
 
-def test_the_overview_counts_every_unreadable_item(qapp, experiment_dir):
-    (experiment_dir / RECORDING / "detections/det_01/job.json").write_bytes(b"")
-    _raise_number(
-        experiment_dir / RECORDING / "detections/det_02/machine.yaml", "run_machine"
-    )
-    sorted(experiment_dir.glob("exports/*/export_run.yaml"))[0].write_text(
-        "a: [", encoding="utf-8"
-    )
-    (experiment_dir / "stream_presets.yaml").write_text("a: [", encoding="utf-8")
+def test_no_screen_reads_a_folder_to_look_for_damage(qapp, experiment_dir, monkeypatch):
+    """Opening the experiment, every rail section and a recording scans no item's folder.
+
+    Each of those is drawn every time something opens. Reading every record of every item
+    there (``unreadable_entries`` / ``unreadable_runs`` with ``files=True``) cost 108 file
+    reads to open a one-recording experiment and 27 to open a recording with 7 runs, on
+    workspaces kept on a network share. They ask with ``files=False``; the file check is
+    the full sweep.
+    """
+    scanned = []
+    real = unreadable_items.folder_entries
+
+    def spy(experiment_dir, folder, kind, item_id):
+        scanned.append((kind, item_id))
+        return real(experiment_dir, folder, kind, item_id)
+
+    monkeypatch.setattr(unreadable_items, "folder_entries", spy)
     window = _window(qapp, experiment_dir)
     page = window._content.currentWidget()
     assert isinstance(page, gui_pages.ExperimentOverviewPage)
-    drain_until(qapp, lambda: not page._unreadable_line.isHidden())
-    assert page._unreadable_line.text() == (
-        '4 items cannot be read. "Check this experiment\'s files" lists them.'
-    )
-    _shot(window, "overview_line")
+    drain_until(qapp, lambda: page._counts["runs"].text() != "…")
+    for section in gui_sections.sections():
+        if section.children:
+            _open_section(qapp, window, section.kind)
+    window._open_recording("recording_000")
+    qapp.processEvents()
+    assert scanned == [], f"a screen drawn on open scanned {scanned}"
+    # The spy sees a scan when there is one: the full sweep goes through it.
+    Experiment.open(experiment_dir).unreadable_entries()
+    assert scanned != []
 
 
-def test_the_overview_says_nothing_when_everything_reads(qapp, experiment_dir):
+def test_the_overview_has_no_count_of_unreadable_items(qapp, experiment_dir):
+    """Counting them means reading every file of the experiment on every open."""
+    (experiment_dir / "stream_presets.yaml").write_text("a: [", encoding="utf-8")
     window = _window(qapp, experiment_dir)
     page = window._content.currentWidget()
     drain_until(qapp, lambda: page._counts["runs"].text() != "…")
-    assert page._unreadable_line.isHidden()
-    assert page._unreadable_line.text() == ""
+    assert not any("cannot be read" in text for text in _texts(page))
+    _shot(window, "overview")
 
 
 def test_a_recordings_run_history_lists_a_run_it_cannot_read(qapp, experiment_dir):

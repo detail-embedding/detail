@@ -1874,6 +1874,7 @@ class Experiment:
         progress: Callable[[str, float, str], None] | None = None,
         *,
         kinds: Iterable[str] | None = None,
+        files: bool = True,
     ) -> "list[dirscan.UnreadableEntry]":
         """Every item of the experiment that cannot be read, with its reason.
 
@@ -1890,6 +1891,11 @@ class Experiment:
                 ``analysis_run``, ``dataset``, ``model``, ``distill``, ``export_run``,
                 ``comparison``, ``example_set``, ``experiment_store``, ``run_file``.
                 ``None`` is every kind.
+            files: Read every record in each item's folder. ``False`` reads each item's
+                own record and nothing else (the file its listing already reads), so it
+                finds no ``run_file`` entry and no run whose own files are damaged. A
+                page drawn each time something opens passes ``False``; the file check
+                (:meth:`check_files`) and the CLI read everything.
 
         Returns:
             One :class:`~detail.storage.dirscan.UnreadableEntry` per item, by kind.
@@ -1897,7 +1903,9 @@ class Experiment:
         Raises:
             ValueError: An unknown kind.
         """
-        return unreadable_items.unreadable_entries(self._dir, progress, kinds=kinds)
+        return unreadable_items.unreadable_entries(
+            self._dir, progress, kinds=kinds, files=files
+        )
 
     def create_recording(
         self, recording_id: str, metadata: dict[str, str] | None = None

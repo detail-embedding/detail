@@ -48,13 +48,14 @@ class Section:
         return [] if self.children is None else list(self.children(experiment))
 
     def unreadable_items(self, experiment) -> list:
-        """The section's items that cannot be read, one ``UnreadableEntry`` each. Off the
-        UI thread, with the children: the same small reads, limited to this section's
-        kinds, and like them it has no bar to drive."""
+        """The section's items whose own record cannot be read, one ``UnreadableEntry``
+        each. Off the UI thread, with the children, and after them: ``files=False`` reads
+        only the record the children's listing just read, through the same cache, so an
+        item that reads costs no file read here."""
         if not self.unreadable_kinds:
             return []
         return experiment.unreadable_entries(  # off-thread (see the docstring)
-            progress=None, kinds=self.unreadable_kinds
+            progress=None, kinds=self.unreadable_kinds, files=False
         )
 
 

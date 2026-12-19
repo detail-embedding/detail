@@ -343,9 +343,9 @@ If a whole list cannot be read, rather than one recording or run in it, the tabl
 
 Only `config.yaml` can stop an experiment from opening. Any other file that is damaged, or was made by a newer version of Detail, costs only the item it belongs to, and the item is still listed:
 
-- **The rail.** Each section lists, after the items it can read, a grayed row for each it cannot: its id, then *cannot be read*. Hover for why. Click it for its page.
-- **A recording's run history.** A run of that recording that cannot be read has the same row at the end of the table. Double-click it for its page.
-- **The experiment overview.** One line under the folder when anything cannot be read: *3 items cannot be read.* It counts every kind, including export runs, example sets and the experiment's own stores, which have no row elsewhere.
+- **The rail.** Each section lists, after the items it can read, a grayed row for each whose own record cannot be read: its id, then *cannot be read*. Hover for why. Click it for its page.
+- **A recording's run history.** A run whose entry in the recording's own file cannot be read has the same row at the end of the table. Double-click it for its page. A run whose entry reads but whose own files are damaged is listed as usual: its page says which file, and the file check lists every one. Opening a recording does not read each run's files to look.
+- **The file check.** The lists above show only what Detail reads anyway to draw them, so opening an experiment or a recording stays quick. To look at every file, including export runs, example sets, the experiment's own stores and the small files beside each run, use **Check this experiment's files** on the experiment overview, or `detail experiment check`.
 - **A run's page.** A run keeps two small files beside its results, `machine.yaml` and `resources.yaml`. If one cannot be read the run works as usual, and its page names the file and says why it cannot be read.
 
 **The item's page** shows the id, why, the exact file and what in it was refused, and one button, **Show folder**. Nothing on it deletes: a file a newer Detail made is your data, and a damaged one can often be mended by hand.
