@@ -313,6 +313,9 @@ GUARD_FILES = frozenset(
         # The suite lock and progress dir resolve to one place per machine on every branch;
         # a split lock serialises nothing and fails nothing (2026-10-23).
         "tests/scripts/test_machine_dir.py",
+        # A pytest run a test starts has a temp folder of its own; one in the shared folder
+        # deletes an old full suite's when it exits, past the per-test limit (#250).
+        "tests/scripts/test_inner_pytest_temp.py",
         # --- CLI output survives the locale it lands in --------------------------- #
         "tests/test_console.py",
         # --- registry / capability parity ----------------------------------------- #
