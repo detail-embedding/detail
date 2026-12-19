@@ -14,56 +14,81 @@ given ``--basetemp`` took 2. Under a full suite's load it ran past the per-test 
 ``test_suite_progress.py::test_an_xdist_run_counts_every_test``, the first inner run that
 makes a temp folder (``-n 2`` does, for its workers), three full runs in a row.
 
-**The rule.** A test file that builds a ``python -m pytest`` command passes
-``--basetemp`` with a folder under its own ``tmp_path``, so the inner run deletes nothing
-it did not make. This scan fails on a file that starts one without it.
+**The rule.** A test starts pytest only through ``tests/inner_pytest.py::pytest_command``,
+which passes ``--basetemp`` with a folder under the test's own ``tmp_path``, so the inner
+run deletes nothing it did not make. This scan fails on a test file that starts one itself:
+``"-m", "pytest"`` in a command list, ``pytest.main(``, or ``"pytest"`` as a command's
+first word. Its first version passed any file that mentioned ``--basetemp``, so a second
+run started in the same file without it would have passed too.
+
+**Where it stops.** A command written as one string (``"python -m pytest -q"``) is not
+matched: the strings of that shape under ``tests/`` are inputs to the pytest reminder hook,
+never run. Pytester's ``runpytest`` passes a ``--basetemp`` of its own.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
 import re
+import sys
+from pathlib import Path
 
 import pytest
 
+from tests.inner_pytest import pytest_command
+
 TESTS = Path(__file__).resolve().parents[1]
+HELPER = TESTS / "inner_pytest.py"
 
-#: A command list that runs pytest as a module: ``"-m", "pytest"``, on one line or two.
-_STARTS_PYTEST = re.compile(r"""["']-m["'],\s*["']pytest["']""")
+#: The ways a test starts pytest: ``"-m", "pytest"`` in a command list (on one line or
+#: two), ``pytest.main(``, and ``"pytest"`` as the first word of a command list.
+_STARTS_PYTEST = re.compile(
+    r"""["']-m["'],\s*["']pytest["']"""
+    r"""|\bpytest\.main\("""
+    r"""|\[\s*["']pytest["']\s*,"""
+)
 
 
-def starts_pytest_without_its_own_temp(source: str) -> bool:
-    """Whether ``source`` builds a ``-m pytest`` command and never passes ``--basetemp``."""
-    return bool(_STARTS_PYTEST.search(source)) and "--basetemp" not in source
+def starts_pytest(source: str) -> bool:
+    """Whether ``source`` starts a pytest run itself, not through ``pytest_command``."""
+    return bool(_STARTS_PYTEST.search(source))
 
 
-def test_every_inner_pytest_run_has_its_own_temp_folder():
+def test_every_inner_pytest_run_is_started_through_the_helper():
     found = [
         path.relative_to(TESTS).as_posix()
         for path in sorted(TESTS.rglob("*.py"))
-        if path != Path(__file__).resolve()
-        and starts_pytest_without_its_own_temp(path.read_text(encoding="utf-8-sig"))
+        if path not in (HELPER, Path(__file__).resolve())
+        and starts_pytest(path.read_text(encoding="utf-8-sig"))
     ]
     assert found == [], (
-        f"{found} start a pytest run with no --basetemp: when that run exits it deletes "
-        "an earlier full suite's temp folder from the shared one, which can take "
-        'minutes. Add "--basetemp", str(tmp_path / "inner-tmp") to the command.'
+        f"{found} start a pytest run themselves. One given no --basetemp deletes an "
+        "earlier full suite's temp folder from the shared one when it exits, which can "
+        "take minutes. Build the command with tests.inner_pytest.pytest_command."
     )
 
 
-def test_the_scan_finds_the_files_that_start_pytest():
-    """The scan is looking at something: these three start an inner run today."""
-    starters = {
+def test_the_helper_keeps_the_run_inside_the_tests_own_folder(tmp_path):
+    cmd = pytest_command(tmp_path, "-q")
+    assert cmd[:3] == [sys.executable, "-m", "pytest"]
+    basetemp = Path(cmd[cmd.index("--basetemp") + 1])
+    # Strictly inside: pytest empties the --basetemp folder when it starts.
+    assert basetemp.is_relative_to(tmp_path) and basetemp != tmp_path, cmd
+
+
+def test_the_scan_is_looking_at_the_real_command():
+    """The helper's own spelling is one the scan flags, and the three files that start an
+    inner run today use the helper."""
+    assert starts_pytest(HELPER.read_text(encoding="utf-8-sig"))
+    users = {
         path.name
         for path in TESTS.rglob("*.py")
-        if _STARTS_PYTEST.search(path.read_text(encoding="utf-8-sig"))
-        and path != Path(__file__).resolve()
+        if "pytest_command(" in path.read_text(encoding="utf-8-sig")
     }
     assert {
         "test_suite_progress.py",
         "test_flaky_report.py",
         "test_suite_watchdog.py",
-    } <= starters
+    } <= users
 
 
 @pytest.mark.parametrize(
@@ -72,12 +97,23 @@ def test_the_scan_finds_the_files_that_start_pytest():
         'cmd = [sys.executable, "-m", "pytest", "-q", "test_sample.py"]',
         "cmd = [sys.executable, '-m', 'pytest']",
         'cmd = [\n    sys.executable,\n    "-m",\n    "pytest",\n]',
+        # The first version's blind spot: the flag in the file, a run started without it.
+        '# pass --basetemp\ncmd = [sys.executable, "-m", "pytest", "-q"]',
+        'pytest.main(["-q", "test_sample.py"])',
+        'subprocess.run(["pytest", "-q"], check=True)',
     ],
 )
-def test_the_scan_catches_a_run_with_no_temp_folder(source):
-    assert starts_pytest_without_its_own_temp(source)
+def test_the_scan_catches_each_way_of_starting_pytest(source):
+    assert starts_pytest(source)
 
 
-def test_the_scan_passes_a_run_with_its_own_temp_folder():
-    source = 'cmd = [sys.executable, "-m", "pytest", "--basetemp", str(tmp / "t")]'
-    assert not starts_pytest_without_its_own_temp(source)
+@pytest.mark.parametrize(
+    "source",
+    [
+        'cmd = pytest_command(tmp_path, "-q", "-p", "no:cacheprovider")',
+        'options = tomllib.load(f)["tool"]["pytest"]["ini_options"]',
+        '"timeout 600 python -m pytest -q $(python scripts/select_tests.py)",',
+    ],
+)
+def test_the_scan_passes_what_does_not_start_pytest(source):
+    assert not starts_pytest(source)
