@@ -345,7 +345,7 @@ Only `config.yaml` can stop an experiment from opening. Any other file that is d
 
 - **The rail.** Each section lists, after the items it can read, a grayed row for each whose own record cannot be read: its id, then *cannot be read*. Hover for why. Click it for its page.
 - **A recording's run history.** A run whose entry in the recording's own file cannot be read has the same row at the end of the table. Double-click it for its page. A run whose entry reads but whose own files are damaged is listed as usual: its page says which file, and [the file check](#file-check) lists every one. Opening a recording does not read each run's files to look.
-- **The file check.** The lists above show only what Detail reads anyway to draw them, so opening an experiment or a recording stays quick. To look at every file, including export runs, example sets, the experiment's own stores and the small files beside each run, use [**Check this experiment's files**](#file-check) on the experiment overview, or `detail experiment check`.
+- **The file check.** The lists above show only what Detail reads anyway to draw them, so opening an experiment or a recording stays quick. To look at every file, including export runs, example sets, the experiment's own stores and the small files beside each run, run [`detail experiment check`](#file-check) in a terminal.
 - **A run's page.** A run keeps two small files beside its results, `machine.yaml` and `resources.yaml`. If one cannot be read the run works as usual, and its page names the file and says why it cannot be read.
 
 **The item's page** shows the id, why, the exact file and what in it was refused, and one button, **Show folder**. Nothing on it deletes: a file a newer Detail made is your data, and a damaged one can often be mended by hand.
@@ -356,9 +356,7 @@ If the reason is *made by a newer Detail*, update Detail on this computer. Other
 
 ### Checking an experiment's files {#file-check}
 
-**Check this experiment's files**, on the experiment overview, reads every file of the experiment and lists any that this version of Detail cannot read. Nothing is changed: no file is written, renamed or deleted. A bar shows progress, and **Cancel** stops it.
-
-The window that opens shows how many files were read, then a table of the ones that could not be: the file, what it is, the number it carries, and why. Hover over the reason for the rest of it. **Show all files** lists every file. **Copy report** copies the same text `detail experiment check` prints, to paste into a bug report.
+`detail experiment check <experiment folder>`, run in a terminal, reads every file of the experiment and lists any that this version of Detail cannot read ([Using the CLI](cli.md)). Nothing is changed: no file is written, renamed or deleted. Its output is plain text, to paste into a bug report. The app has no button for it.
 
 Files you put in the experiment yourself are listed as *not a Detail file* and are never a problem.
 
