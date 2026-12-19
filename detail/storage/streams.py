@@ -225,7 +225,19 @@ def list_streams(recording_dir: Path | str) -> list[dict]:
 
 
 def delete_stream(recording_dir: Path | str, name: str) -> None:
-    """Remove a stream's directory + its recording.yaml entry (idempotent)."""
+    """Remove a stream's directory + its recording.yaml entry (idempotent).
+
+    Raises:
+        StoredFormatError: the stream is one this Detail cannot use (a newer Detail's):
+            nothing is deleted.
+    """
+    refused = recording_store.refused_entry(
+        recording_store.read_recording(recording_dir),
+        recording_store.STREAMS_LIST,
+        name,
+    )
+    if refused is not None:
+        raise refused
     sdir = stream_dir(recording_dir, name)
     if sdir.is_dir():
         shutil.rmtree(sdir)

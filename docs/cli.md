@@ -217,6 +217,10 @@ itself still works. The exit status does not change. This applies to `experiment
 `train list`, `distill list` and `comparison list`. From Python,
 `Experiment.unreadable_entries()` returns the same items.
 
+No command deletes or replaces an item that cannot be read: `recording add-stream` refuses the
+name of a stream that cannot be read, and `recording set-stream-offset` on one says why it cannot
+be read and changes nothing.
+
 ### `experiment`
 - `create <name> --dir <parent>`: create `<parent>/<name>/`. Use
   `--dir ~/Documents/DetailExperiments` to put it in the GUI's managed workspace.

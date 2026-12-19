@@ -991,21 +991,25 @@ def _unreadable_line(entry) -> str:
     return f"  {entry.id}  cannot be read: {entry.reason}"
 
 
-def _echo_unreadable(proj, *kinds: str) -> list:
-    """Print one line per item of ``kinds`` that cannot be read (every kind when none is
-    named), after the readable ones a listing printed, and return the entries.
+def _read_unreadable(proj, *kinds: str) -> list:
+    """The items of ``kinds`` that cannot be read (every kind when none is named), read
+    before a listing prints so that it can say "(none)" only when there is nothing."""
+    bar = _LateStageProgress()
+    try:
+        return proj.unreadable_entries(progress=bar, kinds=kinds or None)
+    finally:
+        bar.close()
+
+
+def _echo_unreadable(entries) -> None:
+    """Print one line per item that cannot be read, after the readable ones a listing
+    printed.
 
     A listing leaves out what it cannot read; without these lines the item would simply
     be missing (``DESIGN_PLAN.md`` §15 *Unreadable items*). The exit status is unchanged.
     """
-    bar = _LateStageProgress()
-    try:
-        entries = proj.unreadable_entries(progress=bar, kinds=kinds or None)
-    finally:
-        bar.close()
     for entry in entries:
         click.echo(_unreadable_line(entry))
-    return entries
 
 
 @experiment.command("status")
@@ -1033,7 +1037,8 @@ def experiment_status(experiment_dir: Path) -> None:
         click.echo(f"  {sess.name}  ({runs})")  # the name is the handle (§11)
     # Everything else that cannot be read (a run, a dataset, a file beside a run's
     # outputs), one line each; the recordings are already in the list above.
-    others = [entry for entry in _echo_unreadable(proj) if entry.kind != "recording"]
+    others = [entry for entry in _read_unreadable(proj) if entry.kind != "recording"]
+    _echo_unreadable(others)
     count = len(others) + len(unreadable)
     if count:
         items = "1 item" if count == 1 else f"{count} items"
@@ -3915,7 +3920,7 @@ def process_list(experiment_dir: Path) -> None:
     """List the experiment's processing runs (run_NNN)."""
     proj = _open_experiment(experiment_dir)
     runs = proj.processing_runs
-    unreadable = _echo_unreadable(proj, "run")
+    unreadable = _read_unreadable(proj, "run")
     if not runs and not unreadable:
         click.echo("(no processing runs)")
         return
@@ -3925,6 +3930,7 @@ def process_list(experiment_dir: Path) -> None:
             f"  {str(r.get('id')):10s} module={str(r.get('module_id')):10s} "
             f"status={str(r.get('status')):10s} recordings={n}"
         )
+    _echo_unreadable(unreadable)
 
 
 @process.command("status")
@@ -4216,7 +4222,7 @@ def dataset_list(experiment_dir: Path) -> None:
     """List the experiment's training datasets."""
     proj = _open_experiment(experiment_dir)
     datasets = proj.datasets
-    unreadable = _echo_unreadable(proj, "dataset")
+    unreadable = _read_unreadable(proj, "dataset")
     if not datasets and not unreadable:
         click.echo("(no datasets)")
         return
@@ -4225,6 +4231,7 @@ def dataset_list(experiment_dir: Path) -> None:
             f"  {d.id:10s} {d.name:20s} status={d.status:10s} "
             f"train={d.n_train} val={d.n_val}"
         )
+    _echo_unreadable(unreadable)
 
 
 @dataset.command("status")
@@ -4455,7 +4462,7 @@ def train_list(experiment_dir: Path) -> None:
     """List the experiment's trained models."""
     proj = _open_experiment(experiment_dir)
     models = proj.models
-    unreadable = _echo_unreadable(proj, "model")
+    unreadable = _read_unreadable(proj, "model")
     if not models and not unreadable:
         click.echo("(no trained models)")
         return
@@ -4464,6 +4471,7 @@ def train_list(experiment_dir: Path) -> None:
             f"  {m.id:10s} {m.name:20s} status={m.status:10s} "
             f"trainer={m.trainer_id} dataset={m.dataset_id}"
         )
+    _echo_unreadable(unreadable)
 
 
 @train.command("status")
@@ -4767,7 +4775,7 @@ def distill_list(experiment_dir: Path) -> None:
     """List the experiment's distill runs (distill_NNN)."""
     proj = _open_experiment(experiment_dir)
     runs = proj.distill_runs
-    unreadable = _echo_unreadable(proj, "distill")
+    unreadable = _read_unreadable(proj, "distill")
     if not runs and not unreadable:
         click.echo("(no distill runs)")
         return
@@ -4779,6 +4787,7 @@ def distill_list(experiment_dir: Path) -> None:
             f"label={(stages.get('label') or {}).get('status')} "
             f"train={(stages.get('train') or {}).get('status')}"
         )
+    _echo_unreadable(unreadable)
 
 
 @distill.command("status")
@@ -5515,7 +5524,7 @@ def analysis_list(experiment_dir: Path) -> None:
     # One job.json read per run, so a listing never shows a status the job disagrees with.
     proj.reconcile_analysis_runs()
     runs = proj.analysis_runs
-    unreadable = _echo_unreadable(proj, "analysis_run")
+    unreadable = _read_unreadable(proj, "analysis_run")
     if not runs and not unreadable:
         click.echo("(no analysis runs)")
         return
@@ -5524,6 +5533,7 @@ def analysis_list(experiment_dir: Path) -> None:
             f"  {r.id:8s} module={r.module_id:16s} status={r.status:10s} "
             f"recordings={len(r.recording_ids)}"
         )
+    _echo_unreadable(unreadable)
 
 
 def _echo_setting(name: str, value, indent: str, mark: str = "") -> None:
@@ -8163,7 +8173,7 @@ def comparison_list(experiment_dir) -> None:
     """List the experiment's comparisons (cmp_NN)."""
     proj = _open_experiment(experiment_dir)
     comps = proj.comparisons
-    unreadable = _echo_unreadable(proj, "comparison")
+    unreadable = _read_unreadable(proj, "comparison")
     if not comps and not unreadable:
         click.echo("(no comparisons)")
         return
@@ -8181,6 +8191,7 @@ def comparison_list(experiment_dir) -> None:
                 else ""
             )
         )
+    _echo_unreadable(unreadable)
 
 
 @comparison.command("delete")

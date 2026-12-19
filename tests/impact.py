@@ -137,11 +137,6 @@ COUPLED: dict[str, tuple[str, ...]] = {
         "tests/gui/test_unreadable_entries_gui.py",
         "tests/storage/test_old_data_reads.py",
     ),
-    "detail/storage/recording.py": (
-        "tests/storage/test_run_list_readers.py",
-        "tests/api/test_unreadable_entries.py",
-        "tests/storage/test_recording.py",
-    ),
     "detail/core/records.py": (
         "tests/storage/test_record_doorway.py",
         "tests/storage/test_rewrite_keeps_unknown.py",
