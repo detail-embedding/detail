@@ -519,7 +519,8 @@ def detail_text(result: FileResult) -> str:
 
 
 def report_text(report: FileCheckReport, *, all_files: bool = False) -> str:
-    """The report as text: what the CLI prints and the GUI's "Copy report" copies.
+    """The report as text: what the CLI prints. The one renderer, so a surface added
+    later prints the same text.
 
     Args:
         report: The report.

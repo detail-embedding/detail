@@ -2645,15 +2645,6 @@ class AddRecordingsDialog(Dialog):
         self.accept()
 
 
-#: The overview's button for the file check, and its tooltip (`gui/file_check.py` shows
-#: the report). Here, not there: that module imports this one for the shared table.
-CHECK_FILES = "Check this experiment's files"
-CHECK_FILES_TOOLTIP = (
-    "Read every file of this experiment and list any that this Detail cannot read. "
-    "Nothing is changed."
-)
-
-
 def _experiment_summary(experiment) -> dict[str, str]:
     """Per-section summary strings for the experiment overview (§3.1). Runs OFF the UI
     thread — it reads O(recordings)/O(runs) yaml (mtime-cached). Qt-free.
@@ -2756,13 +2747,6 @@ class ExperimentOverviewPage(QWidget):
         save = QPushButton("Save")
         save.clicked.connect(self._save)
         buttons.addWidget(save)
-        # Always shown: it is what the line above names when something cannot be read,
-        # and what a maintainer runs before a change to a writer goes out. After Save,
-        # which stays beside Export: those two act on the fields above this row.
-        self._check_btn = QPushButton(CHECK_FILES)
-        self._check_btn.setToolTip(CHECK_FILES_TOOLTIP)
-        self._check_btn.clicked.connect(self._check_files)
-        buttons.addWidget(self._check_btn)
         # The slack goes after both buttons, never between them — `_section_row` states the
         # rule and this row broke it, leaving Save 760px from Export on a wide window.
         buttons.addStretch()
@@ -2836,36 +2820,6 @@ class ExperimentOverviewPage(QWidget):
     def discard_edits(self) -> None:
         self._name.setText(self._experiment.name)
         self._desc.setText(self._experiment.description)
-
-    def _check_files(self) -> None:
-        """Read every file of the experiment behind a bar, then show what was found.
-
-        Off the UI thread through ``run_progress``: the bar shows the two stages, and
-        Cancel stops the check at its next report. The check writes nothing, so a
-        cancelled one leaves nothing behind.
-        """
-        experiment = self._experiment
-        self._check_btn.setEnabled(False)
-        self._file_check_worker = run_progress(
-            self,
-            lambda emit: experiment.check_files(progress=emit),
-            self._show_file_check,
-            label="Checking files…",
-            on_error=self._file_check_failed,
-            on_cancel=lambda: self._check_btn.setEnabled(True),
-        )
-
-    def _show_file_check(self, report) -> None:
-        from detail.gui.file_check import FileCheckDialog
-
-        self._check_btn.setEnabled(True)
-        self._file_check_dialog = FileCheckDialog(report, self)
-        self._file_check_dialog.setModal(True)
-        self._file_check_dialog.show()
-
-    def _file_check_failed(self, exc: BaseException) -> None:
-        self._check_btn.setEnabled(True)
-        QMessageBox.critical(self, "Check files", str(exc))
 
     def _export(self) -> None:
         """Open the one Export dialog with the experiment bundle ticked.

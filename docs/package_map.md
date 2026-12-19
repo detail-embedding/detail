@@ -586,6 +586,5 @@ tests/
 │                         # roots.py (which root each file of a set is under), shapes.py and
 │                         # shapes/<format>/<number>.<revision>.json (the saved shapes, generated)
 ├── gui/                  # gui/*.py — the largest directory here, and where most guards live
-│                         # (gui/file_check.py: the dialog that shows a file check's report)
 └── api/                  # api/*.py
 ```
