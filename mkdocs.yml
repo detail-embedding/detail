@@ -88,15 +88,10 @@ hooks:
   - scripts/docs_analytics_hook.py
 
 # GoatCounter counts page views without cookies, so there is no consent banner. The hook above
-# adds its script, and drops this and the footer note unless DETAIL_DOCS_ANALYTICS=true, which
-# only .github/workflows/docs.yml sets.
+# adds its script, and drops this unless DETAIL_DOCS_ANALYTICS=true, which only
+# .github/workflows/docs.yml sets.
 extra:
   goatcounter: https://detail.goatcounter.com/count
-
-# The footer note that tells a visitor the site counts page views.
-copyright: >-
-  This site counts page views with <a href="https://www.goatcounter.com/">GoatCounter</a>,
-  which sets no cookies.
 
 plugins:
   - search
