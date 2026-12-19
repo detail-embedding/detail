@@ -16,12 +16,19 @@ both sat published for weeks; the first one to grow links out of ``docs/`` took
 the docs workflow red.
 
 The rule: a new file under ``docs/`` is a **user page in the nav** or an
-**internal doc in ``exclude_docs``** (``docs/docs_design.md`` §1). There is no
-third state. Pages generated at build time by ``mkdocs-gen-files`` are not on
-disk, so this scan does not see them and needs no exemption.
+**internal doc in ``exclude_docs``** (``docs/docs_design.md`` §1). Pages
+generated at build time by ``mkdocs-gen-files`` are not on disk, so this scan
+does not see them and needs no exemption.
+
+One user page is in no tab on purpose: Release notes, which every page's footer
+links to beside the version (``scripts/docs_version_hook.py``, #245).
+``mkdocs.yml`` names it under ``not_in_nav``. That key is not a way round the
+rule: a page may be listed there only if that footer links to it, so a page
+cannot be parked there to quiet this test.
 """
 
 import fnmatch
+import importlib.util
 import pathlib
 import re
 
@@ -59,13 +66,18 @@ def _is_excluded(rel: str, patterns: list[str]) -> bool:
 
 
 def _undeclared(
-    rel_paths: list[str], nav_paths: set[str], excludes: list[str]
+    rel_paths: list[str],
+    nav_paths: set[str],
+    excludes: list[str],
+    footer_pages: frozenset[str] = frozenset(),
 ) -> list[str]:
     """The docs paths mkdocs would publish without anyone having said to."""
     return [
         rel
         for rel in rel_paths
-        if rel not in nav_paths and not _is_excluded(rel, excludes)
+        if rel not in nav_paths
+        and rel not in footer_pages
+        and not _is_excluded(rel, excludes)
     ]
 
 
@@ -73,19 +85,51 @@ def _config() -> dict:
     return yaml.load(MKDOCS_YML.read_text(encoding="utf-8-sig"), Loader=_TolerantLoader)
 
 
+def _lines(block: str | None) -> list[str]:
+    """The entries of a ``|`` block in ``mkdocs.yml``, such as ``exclude_docs``."""
+    return [line.strip() for line in (block or "").splitlines() if line.strip()]
+
+
+def _footer_pages() -> frozenset[str]:
+    """The pages every page's footer links to (``scripts/docs_version_hook.py``)."""
+    spec = importlib.util.spec_from_file_location(
+        "docs_version_hook", REPO / "scripts" / "docs_version_hook.py"
+    )
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    return frozenset({hook.RELEASE_NOTES})
+
+
+def _not_in_nav_problems(
+    not_in_nav: list[str], footer_pages: frozenset[str], nav_paths: set[str]
+) -> list[str]:
+    """What is wrong with ``mkdocs.yml``'s ``not_in_nav`` list."""
+    problems = [
+        f"{rel} is under not_in_nav, but no page's footer links to it: put it in the nav "
+        "or in exclude_docs"
+        for rel in not_in_nav
+        if rel not in footer_pages
+    ]
+    problems += [
+        f"every page's footer links to {rel}, which is in a tab as well: list it under "
+        "not_in_nav and take it out of the nav, or drop the footer link"
+        for rel in sorted(footer_pages)
+        if rel in nav_paths or rel not in not_in_nav
+    ]
+    return problems
+
+
 def test_every_docs_page_is_navigated_or_excluded():
     config = _config()
     docs_dir = REPO / config["docs_dir"]
-    excludes = [
-        line.strip()
-        for line in config.get("exclude_docs", "").splitlines()
-        if line.strip()
-    ]
+    excludes = _lines(config.get("exclude_docs"))
     rel_paths = sorted(
         p.relative_to(docs_dir).as_posix() for p in docs_dir.rglob("*.md")
     )
 
-    offenders = _undeclared(rel_paths, _nav_paths(config["nav"]), excludes)
+    offenders = _undeclared(
+        rel_paths, _nav_paths(config["nav"]), excludes, _footer_pages()
+    )
 
     assert not offenders, (
         "these docs/ pages are neither in mkdocs.yml's nav nor in exclude_docs, so "
@@ -103,6 +147,33 @@ def test_the_scan_would_catch_an_undeclared_page():
     rel_paths = ["index.md", "TODO.md", "modules/_intros/detection.md", "notes.md"]
 
     assert _undeclared(rel_paths, nav_paths, excludes) == ["notes.md"]
+    # A page the footer links to is declared; nothing else outside the nav is.
+    rel_paths.append("changelog.md")
+    assert _undeclared(rel_paths, nav_paths, excludes) == ["notes.md", "changelog.md"]
+    assert _undeclared(rel_paths, nav_paths, excludes, frozenset({"changelog.md"})) == [
+        "notes.md"
+    ]
+
+
+def test_only_a_page_the_footer_links_to_is_outside_the_tabs():
+    config = _config()
+    problems = _not_in_nav_problems(
+        _lines(config.get("not_in_nav")), _footer_pages(), _nav_paths(config["nav"])
+    )
+    assert not problems, "\n".join(problems)
+
+
+def test_the_not_in_nav_check_would_catch_a_parked_page():
+    """Guard the guard: ``not_in_nav`` must not become a way round the scan above."""
+    footer = frozenset({"changelog.md"})
+    nav = {"index.md"}
+
+    assert _not_in_nav_problems(["changelog.md"], footer, nav) == []
+    (parked,) = _not_in_nav_problems(["changelog.md", "notes.md"], footer, nav)
+    assert parked.startswith("notes.md is under not_in_nav")
+    # The footer's page left out of the list, or still in a tab as well.
+    assert len(_not_in_nav_problems([], footer, nav)) == 1
+    assert len(_not_in_nav_problems(["changelog.md"], footer, nav | footer)) == 1
 
 
 def _nav_sections(nav: list) -> dict[str, list[str]]:
