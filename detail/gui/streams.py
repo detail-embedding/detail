@@ -50,6 +50,7 @@ from detail.gui.status_color import ERROR, MUTED, set_label_color
 from detail.gui.workers import BackgroundCall, StageProgressWorker
 from detail.importers import import_stream_importers
 from detail.storage import clocks
+from detail.storage import recording as recording_store
 
 #: What "Save as…" does, in one sentence, including what it deliberately leaves out.
 _SAVE_PRESET_HELP = (
@@ -597,7 +598,12 @@ class AddStreamDialog(Dialog):
         name = self._name.text().strip()
         if not name:
             return "The stream needs a name."
-        if any(s.get("name") == name for s in self._recording.streams):
+        # Every stream's name, one this Detail cannot read included: it holds its folder.
+        taken = recording_store.every_entry(
+            recording_store.read_recording(self._recording.dir),
+            recording_store.STREAMS_LIST,
+        )
+        if any(s.get("name") == name for s in taken):
             return f"This recording already has a stream named {name!r}."
         return None
 

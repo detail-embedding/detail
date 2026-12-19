@@ -148,6 +148,16 @@ def _opening_size() -> QSize:
     return QSize(min(width, available.width()), min(height, available.height()))
 
 
+def _section_contents(section, experiment) -> tuple[list, list]:
+    """A rail section's children, then its items that cannot be read. Off the UI thread.
+
+    One pinned burst, in this order: the second read asks for the records the first just
+    read, and inside the pin a cached record costs neither a read nor a ``stat``.
+    """
+    with read_cache.pinned():
+        return section.child_items(experiment), section.unreadable_items(experiment)
+
+
 def _named(names: list[str]) -> str:
     """Up to three names, then how many more — a batch of sixty is not one sentence."""
     shown = ", ".join(names[:3])
@@ -677,11 +687,7 @@ class MainWindow(QMainWindow):
         self._rail_filled[kind] = generation
         experiment = self._experiment
         worker = BackgroundCall(
-            lambda: (
-                section.child_items(experiment),
-                section.unreadable_items(experiment),
-            ),
-            receiver=self,
+            lambda: _section_contents(section, experiment), receiver=self
         )  # off-thread
         worker.done.connect(
             lambda read, g=generation, k=kind, ck=section.child_kind: (

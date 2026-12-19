@@ -99,12 +99,6 @@ def run_file_line(entry: UnreadableEntry) -> str:
     return f"{name}: {CANNOT_BE_READ} — {entry.reason}"
 
 
-def count_line(count: int) -> str:
-    """The experiment overview's line when anything cannot be read."""
-    items = "1 item" if count == 1 else f"{count} items"
-    return f'{items} {CANNOT_BE_READ}. "Check this experiment\'s files" lists them.'
-
-
 def recordings_note(count: int) -> str:
     """A launch window's note under its recordings list."""
     recordings = "1 recording" if count == 1 else f"{count} recordings"

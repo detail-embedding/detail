@@ -515,6 +515,43 @@ def test_a_file_an_older_detail_wrote_reads(placed):
     assert unplanted == [], "no sample file holds these parts to plant into"
 
 
+#: Members of ``recording.yaml``'s run entries an older Detail wrote: the entries are
+#: checked one at a time (``entry_scope``), not as a closed part, so ``OLDER_MEMBERS`` does
+#: not reach them. All but the last were found in every detection run of a real experiment
+#: made before #239, each run refused as made by a newer Detail. Written out here, not read
+#: from ``formats._RECORDING_ENTRIES_RETIRED``, so dropping one there fails this.
+OLDER_ENTRY_MEMBERS = {
+    "detection_runs": {
+        "class_conf_thresholds",
+        "class_conf_thresholds_fingerprint",
+        "completed_at",
+        "compute",
+        "duration_s",
+        "started_at",
+        "t_end_ns",
+        "teacher_window_s",
+        "downsampling_run_id",
+    },
+}
+
+
+def test_a_run_entry_an_older_detail_wrote_reads(placed):
+    """Each member an older Detail wrote, planted in every entry of its list, leaves the
+    entry readable; an unknown one planted beside it still costs that entry."""
+    from detail.storage import recording as recording_store
+
+    path = sorted(placed.rglob("recordings/*/recording.yaml"))[0]
+    body = records.parse_record(path, "recording_record")
+    for list_name, members in sorted(OLDER_ENTRY_MEMBERS.items()):
+        entries = body[list_name]
+        assert len(entries) > 1, f"{path} has too few {list_name} to plant into"
+        for entry in entries:
+            entry.update(dict.fromkeys(members, 1))
+        assert recording_store.run_entries(body, list_name) == entries
+        entries[0]["not_a_member"] = 1  # the plant reaches the checked entries
+        assert recording_store.run_entries(body, list_name) == entries[1:]
+
+
 def test_a_patch_matching_teacher_reads(placed):
     """A distill run whose teacher is a patch-matching method stores members the samples'
     run (a keypoint detect teacher) does not. Real experiments hold them, and a closed

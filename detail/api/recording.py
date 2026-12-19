@@ -32,6 +32,7 @@ from detail.core.dataclasses import (
     RenderPreviewResult,
     TextCue,
 )
+from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
 from detail.core.protocols import ModelNotReadyError
 from detail.core.registries import STREAM_CONSUMERS, STREAM_IMPORTERS, TRANSFORMS
@@ -694,11 +695,12 @@ class Recording:
     def arena_dependents(self, arena_id: str) -> list[str]:
         """Tracking run ids that used ``arena_id`` — editing or removing the arena
         would make their recorded region inconsistent, so it is blocked while any
-        exist (delete those runs first)."""
+        exist (delete those runs first). A run this Detail cannot read counts too: a newer
+        Detail still reads its region."""
         data = recording_store.read_recording(self.dir)
         return [
             t["id"]
-            for t in recording_store.run_entries(data, "tracking_runs")
+            for t in recording_store.every_entry(data, "tracking_runs")
             if arena_id in (t.get("arena_ids") or [])
         ]
 
@@ -1627,15 +1629,16 @@ class Recording:
             if not path.is_file():
                 raise FileNotFoundError(f"aux file {key!r} not found: {path}")
         data = recording_store.read_recording(self.dir)
-        if any(
-            s.get("name") == name for s in recording_store.run_entries(data, "streams")
-        ):
+        # Every stream, the ones this Detail cannot read included: a name one of them holds
+        # is taken, and so is its folder, which the import below would clear.
+        taken = recording_store.every_entry(data, recording_store.STREAMS_LIST)
+        if any(s.get("name") == name for s in taken):
             raise ValueError(f"stream name {name!r} already exists in recording")
         # A name that differs only by case is the same folder on macOS and Windows, so the
         # second import would write its files into the first stream's (#29).
         same = [
             s.get("name")
-            for s in recording_store.run_entries(data, "streams")
+            for s in taken
             if str(s.get("name", "")).casefold() == name.casefold()
         ]
         if same:
@@ -2360,19 +2363,29 @@ class Recording:
         _actual, frame_bgr = decoded
         return bgr_to_rgb(frame_bgr)  # cv2 returns BGR; API surface is RGB
 
-    def unreadable_runs(self) -> list[dirscan.UnreadableEntry]:
+    def unreadable_runs(self, *, files: bool = True) -> list[dirscan.UnreadableEntry]:
         """This recording's runs that cannot be read, with the reason for each.
 
         A run whose entry in ``recording.yaml`` holds a member this Detail does not know,
         or whose record or envelope is damaged or was made by a newer Detail, is left out
         of ``detection_runs`` and its siblings and returned here (kind ``recording_run``).
-        Reads each run's record and envelope; writes nothing.
+        Writes nothing.
+
+        Args:
+            files: Read each run's record and envelope too. That is several files for
+                every run of the recording, so a page drawn each time a recording opens
+                passes ``False`` and gets only the entries ``recording.yaml`` itself
+                shows are refused: one read, of a file the page already needs.
         """
-        found = unreadable_items.recording_run_entries(
-            self._experiment_dir,
-            self.dir,
-            recording_store.read_recording(self.dir),
-        )
+        recording = recording_store.read_recording(self.dir)
+        if files:
+            found = unreadable_items.recording_run_entries(
+                self._experiment_dir, self.dir, recording
+            )
+        else:
+            found = recording_store.unreadable_run_entries(
+                self.dir, recording, self._experiment_dir
+            )
         return [entry for entry in found if entry.kind == "recording_run"]
 
     @property
@@ -2417,23 +2430,39 @@ class Recording:
 
     def run_dependents(self, module_id: str, run_id: str) -> list[tuple[str, str]]:
         """Runs in this recording that build on ``run_id`` and would be orphaned by
-        deleting it — as ``(module_id, downstream_run_id)`` pairs."""
+        deleting it — as ``(module_id, downstream_run_id)`` pairs. A run this Detail
+        cannot read counts too: a newer Detail still reads what it builds on."""
         data = recording_store.read_recording(self.dir)
         return [
             (downstream_module, entry["id"])
             for downstream_module, downstream_key, ref_field in _downstream_edges(
                 module_id
             )
-            for entry in data.get(downstream_key, [])
+            for entry in recording_store.every_entry(data, downstream_key)
             if entry.get(ref_field) == run_id
         ]
+
+    def _refused_run(self, module_id: str, run_id: str) -> StoredFormatError | None:
+        """Why the ``module_id`` run ``run_id`` cannot be read here, or ``None``."""
+        return recording_store.refused_entry(
+            recording_store.read_recording(self.dir),
+            _module_owning_output(module_id).runs_key,
+            run_id,
+        )
 
     def delete_run(self, module_id: str, run_id: str) -> None:
         """Remove a per-recording run's output directory + its recording.yaml entry.
 
         The caller must ensure nothing depends on it (see ``run_dependents``).
         Idempotent: a missing directory or entry is skipped.
+
+        Raises:
+            StoredFormatError: the run is one this Detail cannot read (a newer Detail's):
+                nothing is deleted.
         """
+        refused = self._refused_run(module_id, run_id)
+        if refused is not None:
+            raise refused
         module = _module_owning_output(module_id)
         out_dir = self.dir / module.output_path(run_id).rstrip("/")
         if out_dir.is_dir():
