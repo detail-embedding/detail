@@ -50,7 +50,7 @@ STAGE = "Reading records"
 RUN_FILE_FORMATS = frozenset({"run_machine", "run_resources"})
 
 #: Kind → (the ids of its items, the folder of one). The experiment-level items.
-_ITEM_KINDS: dict[str, tuple[Callable, Callable]] = {
+ITEM_KINDS: dict[str, tuple[Callable, Callable]] = {
     "run": (runs.discover_runs, runs.run_dir),
     "analysis_run": (analysis_runs.discover_analyses, analysis_runs.analysis_dir),
     "dataset": (datasets.discover_datasets, datasets.dataset_dir),
@@ -80,7 +80,7 @@ _RECORDING_KINDS = ("recording", "recording_run", "stream")
 #: Every kind :func:`unreadable_entries` can return, in the order it returns them.
 KINDS: tuple[str, ...] = (
     *_RECORDING_KINDS,
-    *_ITEM_KINDS,
+    *ITEM_KINDS,
     "experiment_store",
     "run_file",
 )
@@ -181,7 +181,7 @@ def run_file_entries(
     ``record`` those folders are read too, found through the run's ``per_recording``.
     """
     experiment_dir = Path(experiment_dir)
-    _discover, folder_of = _ITEM_KINDS[kind]
+    _discover, folder_of = ITEM_KINDS[kind]
     found = folder_entries(
         experiment_dir, folder_of(experiment_dir, item_id), kind, item_id
     )
@@ -312,7 +312,7 @@ def unreadable_entries(
                     ),
                 )
             )
-    for kind, (discover, folder_of) in _ITEM_KINDS.items():
+    for kind, (discover, folder_of) in ITEM_KINDS.items():
         if not wanted & {kind, "run_file"}:
             continue
         for item_id in discover(experiment_dir):

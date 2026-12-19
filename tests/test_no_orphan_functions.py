@@ -56,7 +56,6 @@ _NUMBER = (
 _ORPHANS_WITH_REASONS = {
     "job_features": _NUMBER,
     "require_number": _NUMBER,
-    "derive_shape": _SHAPES,
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",
