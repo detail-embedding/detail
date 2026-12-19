@@ -910,6 +910,12 @@ def job_from_dict(d: dict) -> Job:
     return cls.from_dict(d)
 
 
+def is_job_type(tag: object) -> bool:
+    """Whether ``tag`` names a job type this Detail has registered. A stored job of a
+    module since removed carries one it does not."""
+    return tag in _JOB_TYPES
+
+
 def job_type_tag(job: Job) -> str:
     """The discriminator tag for a job (e.g. ``DetectionJob`` -> ``"detection"``)."""
     tag = _JOB_TAGS.get(type(job))

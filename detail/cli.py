@@ -16,6 +16,7 @@ polygon editor — use the GUI) and render-preview (interactive — use the GUI)
 
 import csv
 import errno
+import json
 import os
 import subprocess
 import sys
@@ -1045,6 +1046,68 @@ def experiment_status(experiment_dir: Path) -> None:
             f'{items} cannot be read; run "detail experiment check {experiment_dir}" '
             "for details."
         )
+
+
+@experiment.command("check")
+@click.argument(
+    "experiment_dir",
+    type=UserPath(exists=True, file_okay=False, path_type=Path),
+)
+@click.option(
+    "--deep",
+    is_flag=True,
+    help="Also read every chunk of every array (slow on a large experiment).",
+)
+@click.option(
+    "--all",
+    "all_files",
+    is_flag=True,
+    help="List every file, not only the ones that cannot be read.",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the report as one JSON object and nothing else.",
+)
+def experiment_check(
+    experiment_dir: Path, deep: bool, all_files: bool, as_json: bool
+) -> None:
+    """Read every record, table and array of an experiment and list any this Detail
+    cannot read.
+
+    Nothing is changed: no file is written, renamed or deleted. It does not open the
+    experiment, so it works on one this Detail refuses to open. Videos, images and logs
+    are listed and not opened. Exit status 0 when no file is unreadable, 1 otherwise.
+    """
+    from detail.api import file_check
+
+    bar = _StageProgress()
+    last = {"stage": "", "at": 0.0}
+
+    def paced(stage: str, fraction: float, detail: str) -> None:
+        # One report per file is thousands of redraws; a stage change and the end are
+        # always drawn, the rest at most twenty times a second.
+        now = time.monotonic()
+        if stage == last["stage"] and fraction < 1.0 and now - last["at"] < 0.05:
+            return
+        last.update(stage=stage, at=now)
+        bar(stage, fraction, detail)
+
+    try:
+        report = file_check.check_experiment_files(
+            experiment_dir, progress=paced, deep=deep
+        )
+    except FileNotFoundError as e:
+        raise click.ClickException(str(e))
+    finally:
+        bar.close()
+    if as_json:
+        click.echo(json.dumps(report.as_mapping(), indent=2))
+    else:
+        click.echo(file_check.report_text(report, all_files=all_files))
+    if not report.ok:
+        raise SystemExit(1)
 
 
 @experiment.command("import-metadata")
