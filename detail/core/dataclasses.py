@@ -121,10 +121,6 @@ class PromptTarget:
     cue: Cue
 
 
-#: The keys a stored prompt target holds: the cue is stored as its type and its payload.
-PROMPT_TARGET_KEYS = frozenset({"class_name", "cue_type", "cue"})
-
-
 def _cue_to_serialized(cue: Cue) -> tuple[str, object]:
     """Return the ``(cue_type, payload)`` pair for a cue.
 
@@ -184,9 +180,6 @@ class Prompt:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Prompt":
-        records.check_keys(d, cls)
-        for target in d["targets"]:
-            records.check_keys(target, PromptTarget, known=PROMPT_TARGET_KEYS)
         targets = [
             PromptTarget(
                 class_name=t["class_name"],
@@ -335,10 +328,6 @@ class ComputeTarget:
     cloud_provider: str | None  # cloud: "modal" | "aws" | ...
     cloud_instance: str | None  # cloud: "A100" | "g4dn.xlarge" | ...
 
-    #: Keys only older targets hold (a remote machine, before the public repository); accepted,
-    #: never written.
-    RETIRED_KEYS = frozenset({"remote_target"})
-
     def to_dict(self) -> dict:
         return {
             "backend": self.backend,
@@ -349,7 +338,7 @@ class ComputeTarget:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ComputeTarget":
-        return cls(**records.check_keys(d, cls))
+        return cls(**records.known_keys(d, cls))
 
 
 # --------------------------------------------------------------------------- #
@@ -434,13 +423,8 @@ class DetectionJob:
             "created_at": self.created_at,
         }
 
-    #: Keys only older jobs hold (a per-class confidence override, an end time); accepted,
-    #: never written.
-    RETIRED_KEYS = frozenset({"class_conf_thresholds", "t_end_ns"})
-
     @classmethod
     def from_dict(cls, d: dict) -> "DetectionJob":
-        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             recording_id=d["recording_id"],
@@ -467,7 +451,7 @@ class LabelingClass:
 
     @classmethod
     def from_dict(cls, d: dict) -> "LabelingClass":
-        return cls(**records.check_keys(d, cls))
+        return cls(**records.known_keys(d, cls))
 
 
 @dataclass
@@ -519,7 +503,6 @@ class LabelingJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "LabelingJob":
-        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             dataset_id=d["dataset_id"],
@@ -565,7 +548,6 @@ class TrainingJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "TrainingJob":
-        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             model_id=d["model_id"],
@@ -647,7 +629,6 @@ class ExportJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ExportJob":
-        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             subject_kind=d["subject_kind"],
@@ -688,7 +669,6 @@ class DatasetExportJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "DatasetExportJob":
-        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             dataset_id=d["dataset_id"],
@@ -730,7 +710,6 @@ class TrackingJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "TrackingJob":
-        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             recording_id=d["recording_id"],
@@ -819,7 +798,6 @@ class EmbeddingJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "EmbeddingJob":
-        records.check_keys(d, cls)
         return cls(
             job_id=d["job_id"],
             recording_id=d["recording_id"],
@@ -1051,7 +1029,7 @@ def progress_event_from_dict(d: dict) -> ProgressEvent:
     cls = _PROGRESS_EVENT_TYPES.get(tag)
     if cls is None:
         raise ValueError(f"unknown progress event type: {tag!r}")
-    return cls(**records.check_keys(d, cls))
+    return cls(**records.known_keys(d, cls))
 
 
 @dataclass

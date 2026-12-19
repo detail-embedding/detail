@@ -1468,18 +1468,6 @@ class EmbeddingModule(ProcessingModule):
     """Embedding stage (§14) as a processing module (§6.5)."""
 
     module_id = "embedding"
-    config_keys_outside_model = frozenset(
-        {
-            "bg_color",
-            "canvas_px",
-            "compute",
-            "heading_cutoff",
-            "heading_definition",
-            "keypoint_track_identity",
-            "renderer_spec",
-            "track_ids",
-        }
-    )
     # §14 alignment joins the identity: the mode, the resolved heading definition, the three
     # settings, and the keypoint track run's *identity* (never its id). The defaults make a
     # record written before alignment existed compare equal to an explicit ``none``.

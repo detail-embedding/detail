@@ -26,10 +26,17 @@ asks ``recording_store.refused_entry`` before it deletes any file; and
 ``update_recording`` refuses a write that changes or drops an entry this Detail cannot
 use, with that entry's own reason, so a writer added later is covered too. The tests
 under *an item that cannot be read is never damaged* hold each.
+
+**A member this Detail does not know is not what makes an entry unusable**
+(``DESIGN_PLAN.md`` §2 *Members this Detail does not know*): such an entry is used. An
+entry this Detail cannot use is one that is not a mapping, or has a pre-release form.
+No line of the table has an entry marker yet, so those tests plant one in a test copy
+of the table (``entry_marker``).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import shutil
 from pathlib import Path
 
@@ -39,6 +46,7 @@ import yaml
 from detail.api.experiment import Experiment
 from detail.core import formats
 from detail.core.errors import NewerFormatError
+from detail.core.errors import PreReleaseFormatError
 from detail.storage import recording as recording_store
 from detail.storage import unreadable_items
 from tests.stored_samples import place
@@ -116,15 +124,14 @@ def test_a_newer_run_record_costs_that_run(experiment_dir):
     assert "number 2; this Detail reads up to 1" in entry.detail
 
 
-def test_an_unknown_member_in_an_analysis_record_costs_that_run(experiment_dir):
+def test_an_unknown_member_in_an_analysis_record_is_read_past(experiment_dir):
+    """A member this Detail does not know is never why an item is unreadable
+    (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*)."""
     record = experiment_dir / "analysis/an_01/analysis.yaml"
     _edit(record, lambda body: body["artifacts"][0].update(from_the_future=1))
     experiment = _everything_else_reads(experiment_dir)
-    entry = _only(experiment.unreadable_entries())
-    assert (entry.kind, entry.id) == ("analysis_run", "an_01")
-    assert "newer Detail" in entry.reason
-    assert "artifacts[].from_the_future" in entry.detail
-    assert "an_01" not in [ref.id for ref in experiment.analysis_runs]
+    assert experiment.unreadable_entries() == []
+    assert "an_01" in [ref.id for ref in experiment.analysis_runs]
 
 
 def test_a_newer_recording_costs_the_recording_and_lists_none_of_its_runs(
@@ -143,23 +150,31 @@ def test_a_newer_recording_costs_the_recording_and_lists_none_of_its_runs(
     assert "recording_000" not in [r.id for r in listing.items]
 
 
-def test_a_run_entry_with_an_unknown_member_costs_that_run_only(experiment_dir):
+def test_a_run_entry_with_an_unknown_member_is_used(experiment_dir):
     path = experiment_dir / RECORDING / "recording.yaml"
     _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
     experiment = _everything_else_reads(experiment_dir)
+    assert experiment.unreadable_entries() == []
+    recording = experiment.get_recording("recording_000")
+    assert [r["id"] for r in recording.detection_runs] == ["det_01", "det_02", "det_03"]
+    assert recording.detection_runs[1]["from_the_future"] == 1
+    assert recording.unreadable_runs() == []
+
+
+def test_a_run_entry_that_is_not_a_mapping_costs_that_run_only(experiment_dir):
+    path = experiment_dir / RECORDING / "recording.yaml"
+    _edit(path, lambda body: body["detection_runs"].__setitem__(1, "torn"))
+    experiment = _everything_else_reads(experiment_dir)
     entry = _only(experiment.unreadable_entries())
-    assert (entry.kind, entry.id) == ("recording_run", "det_02")
-    assert entry.reason == (
-        "This run was made by a newer Detail. Update Detail to open it."
-    )
-    assert "detection_runs[].from_the_future" in entry.detail
+    assert (entry.kind, entry.id) == ("recording_run", "detection_runs[1]")
+    assert "an entry is not a mapping" in f"{entry.reason} {entry.detail}"
     recording = experiment.get_recording("recording_000")
     assert [r["id"] for r in recording.detection_runs] == ["det_01", "det_03"]
     assert recording.tracking_runs and recording.embedding_runs
-    assert [e.id for e in recording.unreadable_runs()] == ["det_02"]
+    assert [e.id for e in recording.unreadable_runs()] == ["detection_runs[1]"]
 
 
-def test_a_rewrite_carries_a_refused_run_entry_through(experiment_dir):
+def test_a_rewrite_carries_an_entry_with_an_unknown_member_through(experiment_dir):
     path = experiment_dir / RECORDING / "recording.yaml"
     _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
     Experiment.open(experiment_dir).get_recording("recording_000").set_name("renamed")
@@ -171,16 +186,37 @@ def test_a_rewrite_carries_a_refused_run_entry_through(experiment_dir):
 # --- an item that cannot be read is never damaged ------------------------------------ #
 
 
+#: The member that gives an entry a pre-release form in these tests.
+OLD_MEMBER = "session_id"
+PRE_RELEASE = "Made by a pre-release Detail; not supported."
+
+
+@pytest.fixture
+def entry_marker(monkeypatch):
+    """``recording.yaml``'s line with a marker for a pre-release form of an entry: one
+    that names a session."""
+    row = formats.get("recording_record")
+    marker = formats.PreReleaseMarker(
+        number=1,
+        scope="entry",
+        when=(formats.Condition("", "has", OLD_MEMBER),),
+        what="it names a session",
+    )
+    planted = dataclasses.replace(row, pre_release=(*row.pre_release, marker))
+    monkeypatch.setitem(formats.FORMATS, "recording_record", planted)
+
+
 def _refuse(
     experiment_dir: Path, list_name: str, named: str, recording: str = RECORDING
 ) -> Path:
-    """Make the ``named`` entry of ``list_name`` one this Detail cannot use."""
+    """Make the ``named`` entry of ``list_name`` one this Detail cannot use (needs
+    ``entry_marker``)."""
     key = "name" if list_name == "streams" else "id"
     path = experiment_dir / recording / "recording.yaml"
 
     def change(body):
         entry = next(e for e in body[list_name] if e[key] == named)
-        entry["from_the_future"] = 1
+        entry[OLD_MEMBER] = "s1"
 
     _edit(path, change)
     return path
@@ -192,7 +228,7 @@ def _files(folder: Path) -> list[str]:
 
 @pytest.mark.parametrize("name", ["scored", "SCORED"])
 def test_a_new_stream_takes_neither_the_name_nor_the_folder_of_one_that_cannot_be_read(
-    experiment_dir, tmp_path, name
+    experiment_dir, tmp_path, name, entry_marker
 ):
     _refuse(experiment_dir, "streams", "scored")
     folder = experiment_dir / RECORDING / "streams/scored"
@@ -207,7 +243,7 @@ def test_a_new_stream_takes_neither_the_name_nor_the_folder_of_one_that_cannot_b
     assert _files(folder) == before
 
 
-def test_an_arena_a_run_that_cannot_be_read_used_is_kept(experiment_dir):
+def test_an_arena_a_run_that_cannot_be_read_used_is_kept(experiment_dir, entry_marker):
     body = yaml.safe_load(
         (experiment_dir / RECORDING / "recording.yaml").read_text(encoding="utf-8-sig")
     )
@@ -225,54 +261,54 @@ def test_an_arena_a_run_that_cannot_be_read_used_is_kept(experiment_dir):
     assert arena in [a["id"] for a in recording.arenas]
 
 
-def test_a_stream_that_cannot_be_read_is_not_deleted_or_changed(experiment_dir):
+def test_a_stream_that_cannot_be_read_is_not_deleted_or_changed(
+    experiment_dir, entry_marker
+):
     path = _refuse(experiment_dir, "streams", "events")
     folder = experiment_dir / RECORDING / "streams/events"
     files, text = _files(folder), path.read_bytes()
     recording = Experiment.open(experiment_dir).get_recording("recording_000")
-    newer = "This stream was made by a newer Detail"
-    with pytest.raises(NewerFormatError, match=newer):
+    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
         recording.delete_stream("events")
-    with pytest.raises(NewerFormatError, match=newer):
+    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
         recording.set_stream_offset("events", 1_000_000)
     assert _files(folder) == files and path.read_bytes() == text
 
 
 def test_a_rewrite_that_changes_or_drops_an_entry_that_cannot_be_read_is_refused(
-    experiment_dir,
+    experiment_dir, entry_marker
 ):
     path = _refuse(experiment_dir, "detection_runs", "det_02")
     text = path.read_bytes()
     recording_dir = experiment_dir / RECORDING
-    newer = "This run was made by a newer Detail"
-    with pytest.raises(NewerFormatError, match=newer):
+    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
         recording_store.set_run_status(
             recording_dir, "detection_runs", "det_02", "failed"
         )
-    with pytest.raises(NewerFormatError, match=newer):
+    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
         recording_store.remove_run_entry(recording_dir, "detection_runs", "det_02")
     assert path.read_bytes() == text
     # Adding one is a writer's bug, said where it is written.
-    with pytest.raises(ValueError, match="core/formats.py"):
+    with pytest.raises(ValueError, match="tracking_runs entry 'x'"):
         recording_store.update_recording(
             recording_dir,
-            lambda body: body["tracking_runs"].append({"id": "x", "beyond": 1}),
+            lambda body: body["tracking_runs"].append({"id": "x", OLD_MEMBER: "s1"}),
         )
     assert path.read_bytes() == text
 
 
-def test_a_run_that_cannot_be_read_is_not_deleted(experiment_dir):
+def test_a_run_that_cannot_be_read_is_not_deleted(experiment_dir, entry_marker):
     path = _refuse(experiment_dir, "detection_runs", "det_02")
     output = experiment_dir / RECORDING / "detections/det_02"
     files, text = _files(output), path.read_bytes()
     recording = Experiment.open(experiment_dir).get_recording("recording_000")
-    with pytest.raises(NewerFormatError, match="This run was made by a newer Detail"):
+    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
         recording.delete_run("detection", "det_02")
     assert _files(output) == files and path.read_bytes() == text
 
 
 def test_a_processing_run_with_a_run_that_cannot_be_read_deletes_nothing(
-    experiment_dir,
+    experiment_dir, entry_marker
 ):
     # run_005 made emb_01 in every recording; this Detail cannot read the last one's, so
     # deleting recording by recording would have deleted the others before finding it.
@@ -282,21 +318,27 @@ def test_a_processing_run_with_a_run_that_cannot_be_read_deletes_nothing(
     _refuse(experiment_dir, "embedding_runs", "emb_01", f"recordings/{last}")
     held = {folder: _files(folder) for folder in outputs}
     experiment = Experiment.open(experiment_dir)
-    with pytest.raises(ValueError, match=f"{last}: emb_01: This run was made"):
+    with pytest.raises(ValueError, match=f"{last}: emb_01: Made by a pre-release"):
         experiment.delete_run("run_005")
     assert {folder: _files(folder) for folder in outputs} == held
     assert (experiment_dir / "runs/run_005/run.yaml").is_file()
 
 
-def test_a_stream_entry_with_an_unknown_member_costs_that_stream_only(experiment_dir):
+def test_a_stream_entry_with_an_unknown_member_is_used(experiment_dir):
     path = experiment_dir / RECORDING / "recording.yaml"
     _edit(path, lambda body: body["streams"][0].update(from_the_future=1))
     experiment = _everything_else_reads(experiment_dir)
+    assert experiment.unreadable_entries() == []
+    recording = experiment.get_recording("recording_000")
+    assert "scored" in [s["name"] for s in recording.streams]
+
+
+def test_a_stream_entry_that_is_not_a_mapping_costs_that_stream_only(experiment_dir):
+    path = experiment_dir / RECORDING / "recording.yaml"
+    _edit(path, lambda body: body["streams"].__setitem__(0, "torn"))
+    experiment = _everything_else_reads(experiment_dir)
     entry = _only(experiment.unreadable_entries())
-    assert (entry.kind, entry.id) == ("stream", "scored")
-    assert entry.reason == (
-        "This stream was made by a newer Detail. Update Detail to open it."
-    )
+    assert (entry.kind, entry.id) == ("stream", "streams[0]")
     recording = experiment.get_recording("recording_000")
     assert "scored" not in [s["name"] for s in recording.streams]
     assert recording.detection_runs
@@ -414,9 +456,10 @@ def test_files_false_reads_each_items_own_record_and_nothing_else(
     assert scanned == []
 
 
-def test_files_false_still_lists_a_run_entry_recording_yaml_refuses(experiment_dir):
-    path = experiment_dir / RECORDING / "recording.yaml"
-    _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
+def test_files_false_still_lists_a_run_entry_recording_yaml_refuses(
+    experiment_dir, entry_marker
+):
+    _refuse(experiment_dir, "detection_runs", "det_02")
     experiment = Experiment.open(experiment_dir)
     recording = experiment.get_recording("recording_000")
     assert [e.id for e in recording.unreadable_runs(files=False)] == ["det_02"]
@@ -533,8 +576,8 @@ def test_every_list_command_prints_its_unreadable_item(experiment_dir, command, 
 
 def test_recording_status_lists_its_unreadable_runs_and_streams(experiment_dir):
     path = experiment_dir / RECORDING / "recording.yaml"
-    _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
-    _edit(path, lambda body: body["streams"][0].update(from_the_future=1))
+    _edit(path, lambda body: body["detection_runs"].__setitem__(1, "torn"))
+    _edit(path, lambda body: body["streams"].__setitem__(0, "torn"))
     _raise_number(
         experiment_dir / RECORDING / "detections/det_01/machine.yaml", "run_machine"
     )
@@ -546,8 +589,8 @@ def test_recording_status_lists_its_unreadable_runs_and_streams(experiment_dir):
         "--recording",
         "recording_000",
     )
-    assert "  det_02  cannot be read: This run was made by a newer Detail." in out
-    assert "  scored  cannot be read: This stream was made by a newer Detail." in out
+    assert "  detection_runs[1]  " in out and "  streams[0]  " in out
+    assert out.count("an entry is not a mapping") == 2
     assert "  det_01  machine.yaml cannot be read: " in out
     assert "detection: det_01" in out and "detection: det_02" not in out
 

@@ -1,6 +1,6 @@
 ---
 name: change-a-stored-format
-description: Record a change to what a stored file holds — decide open or closed, whether the number goes up, whether it is an experiment feature, then add the ShapeChange, the saved shape and the sample set, and run the two checks. Use when a writer changes what it writes: a new or renamed key, column, array or attribute, a changed dtype or chunk shape, a new kind of file, or a file that moves.
+description: Record a change to what a stored file holds — decide whether the number goes up, whether it is an experiment feature, then add the ShapeChange, the saved shape and the sample set, and run the two checks. Use when a writer changes what it writes: a new or renamed key, column, array or attribute, a changed dtype or chunk shape, a new kind of file, or a file that moves.
 ---
 
 # Changing what a stored file holds
@@ -8,7 +8,7 @@ description: Record a change to what a stored file holds — decide open or clos
 Every kind of file Detail stores has one line in `core/formats.py`, and every copy of Detail in a
 lab reads the same experiment. A change to what a writer writes is therefore a change other copies
 meet, older ones included. The specification is `DESIGN_PLAN.md` §2 *Stored formats* (the table,
-shapes, the doorways, closed and open parts) and §3 *Old data* (the rules for numbers). Read both
+shapes, the doorways, members a copy does not know) and §3 *Old data* (the rules for numbers). Read both
 before step 1. This is the sequence.
 
 **If the change is not recorded, the samples check fails.** `python
@@ -24,12 +24,12 @@ with its probe in `tests/stored_samples/probes.py`.
 Then name the part the change is in (`""` for a record's top level, `streams[].metadata`,
 `arrays`, `columns`):
 
-- **An open part** (the line's `open` names it, with the reason): the members are a user's, an
-  importer's or a method's. Nothing to record; stop here.
-- **A closed part** (every other part): go on.
+- **An open part** (the line's `open` names it, with the reason): the member names are a user's,
+  an importer's or a method's, and no saved shape lists them. Nothing to record; stop here.
+- **Any other part**: go on.
 
-Do not open a part to avoid the rest of this skill. A part is open only when its members are
-someone else's.
+Do not name a part open to avoid the rest of this skill. A part is open only when its member
+names are someone else's.
 
 ## 2. Does the number go up?
 
@@ -41,9 +41,12 @@ Ask one question: **would an older Detail misread the file, or fail to find it?*
 | a member whose meaning changed; one an older reader needs, removed or renamed; rows that mean something else; a file that moved | goes up |
 | a value's meaning changed and the shape did not | stays; say how old files read in `old_meaning` |
 
-Copies from `v1.1.0` on refuse an unknown member of a closed part by name, so they never misread an
-addition: they refuse the file until Detail is updated. Say in the pull request that an older copy
-will refuse files this change writes.
+**An older copy reads past a member it does not know, and keeps it when it rewrites the file.**
+Nothing refuses an addition for you. So the question above is the whole safeguard: if an older
+Detail ignoring the new member could compute something different, or act on the wrong data,
+without saying so (a setting that changes what a run computes, a field that changes which frames
+or recordings are used), the number goes up. If it would only show less, the number stays. Say
+which in the pull request, and why.
 
 A rewritten file (`rewritten=True`: `recording.yaml`, a run's status) changes only by adding, and
 never takes a higher number from a rewrite. If it needs one, write a new file beside it, or make
@@ -65,13 +68,14 @@ the change an experiment feature (step 3).
 
 ## 4. Record it
 
-1. Add a `ShapeChange` to the line: the number, the next revision (or revision 1 of a new number,
-   with `raises=True`), `change` in a sentence a user can read, `old_meaning` where old files read
-   differently, and `sample_set`, the label this change's merge will carry.
-2. Add the new member to the part's `closed` list. Keep every member an older shape had.
-3. Keep the old reading path. A reader reads every number up to current and never rewrites the
-   file. A key only older shapes had goes in the class's `RETIRED_KEYS`.
-4. If a registry member, option or module is new, add it to `SAMPLE_PLAN` in
+1. Add a `ShapeChange` to the line: the number, the next revision (or revision 1 of a new number),
+   `raises` (`True` for a new number, `False` for a new revision: it has no default, so the answer
+   to step 2 is written down), `change` in a sentence a user can read, `old_meaning` where old
+   files read differently, and `sample_set`, the label this change's merge will carry.
+2. Keep the old reading path. A reader reads every number up to current and never rewrites the
+   file. A typed reader built with `cls(**data)` builds from `records.known_keys(data, cls)`, so a
+   key an older or a newer Detail wrote does not stop it.
+3. If a registry member, option or module is new, add it to `SAMPLE_PLAN` in
    `scripts/build_stored_samples.py`, so the sample holds it.
 
 ## 5. Rebuild the shapes and add the sample set
@@ -99,7 +103,7 @@ holds. Then run the full suite (`ship-a-change`); the old-data tests read every 
 
 - what changed in the file, in the words of the `ShapeChange`;
 - whether the number went up, and why an older Detail would or would not misread the file;
-- what an older copy does with a file this change writes (reads it, refuses it by name, or, for an
-  experiment feature, refuses the experiment);
+- what an older copy does with a file this change writes (reads it without the new member, refuses
+  it on its number, or, for an experiment feature, refuses the experiment);
 - the new sample set's name, and both checks' last lines;
 - the release note in `docs/changelog.md`, when a user of an older copy will see a refusal.

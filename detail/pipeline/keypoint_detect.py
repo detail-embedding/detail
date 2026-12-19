@@ -637,22 +637,6 @@ def _model_half(model, name: str):
 @register_processing_module
 class KeypointDetectModule(ProcessingModule):
     module_id = "keypoint_detect"
-    config_keys_outside_model = frozenset(
-        {
-            "backbone",
-            "backbone_id",
-            "backbone_variant",
-            "compute",
-            "example_set",
-            "example_set_digest",
-            "matching",
-            "n_candidates",
-            "skeleton",
-            "skeleton_digest",
-            "skeleton_ref",
-            "weights_source",
-        }
-    )
     id_prefix = "kd"
     runs_key = "keypoint_detect_runs"
     upstream = "detection"

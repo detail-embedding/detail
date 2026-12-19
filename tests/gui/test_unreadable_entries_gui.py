@@ -11,6 +11,7 @@ Set ``DETAIL_GUI_SHOTS`` to a folder to keep a picture of each surface as it is 
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 from pathlib import Path
@@ -105,7 +106,7 @@ def _unreadable_rows(node) -> list:
 
 def test_the_rail_lists_an_unreadable_run_after_the_readable_ones(qapp, experiment_dir):
     record = experiment_dir / "analysis/an_02/analysis.yaml"
-    _edit(record, lambda body: body["artifacts"][0].update(from_the_future=1))
+    _raise_number(record, "analysis_run")
     window = _window(qapp, experiment_dir)
     node = _open_section(qapp, window, "analysis")
     (row,) = _unreadable_rows(node)
@@ -114,7 +115,7 @@ def test_the_rail_lists_an_unreadable_run_after_the_readable_ones(qapp, experime
     assert row.foreground(0).color() == MUTED
     assert row.toolTip(0).splitlines() == [
         "This run was made by a newer Detail. Update Detail to open it.",
-        "analysis/an_02/analysis.yaml: unknown setting 'artifacts[].from_the_future'",
+        "analysis/an_02/analysis.yaml: number 2; this Detail reads up to 1",
     ]
     assert "an_02" not in " ".join(
         node.child(i).text(0) for i in range(node.childCount() - 1)
@@ -130,7 +131,7 @@ def test_the_rail_lists_an_unreadable_run_after_the_readable_ones(qapp, experime
     detail = next(
         label
         for label in page.findChildren(QLabel)
-        if label.text().startswith("analysis/an_02/analysis.yaml: unknown setting")
+        if label.text().startswith("analysis/an_02/analysis.yaml: number 2")
     )
     assert detail.font().family() == gui_pages._mono().family()
     assert "File: analysis/an_02/analysis.yaml" in texts
@@ -223,9 +224,30 @@ def test_the_overview_has_no_count_of_unreadable_items(qapp, experiment_dir):
     _shot(window, "overview")
 
 
-def test_a_recordings_run_history_lists_a_run_it_cannot_read(qapp, experiment_dir):
+PRE_RELEASE = "Made by a pre-release Detail; not supported."
+
+
+@pytest.fixture
+def entry_marker(monkeypatch):
+    """``recording.yaml``'s line with a marker for a pre-release form of an entry (one
+    that names a session): what makes an entry one this Detail cannot use, now that a
+    member it does not know is read past. No line has an entry marker of its own yet."""
+    row = formats.get("recording_record")
+    marker = formats.PreReleaseMarker(
+        number=1,
+        scope="entry",
+        when=(formats.Condition("", "has", "session_id"),),
+        what="it names a session",
+    )
+    planted = dataclasses.replace(row, pre_release=(*row.pre_release, marker))
+    monkeypatch.setitem(formats.FORMATS, "recording_record", planted)
+
+
+def test_a_recordings_run_history_lists_a_run_it_cannot_read(
+    qapp, experiment_dir, entry_marker
+):
     path = experiment_dir / RECORDING / "recording.yaml"
-    _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
+    _edit(path, lambda body: body["detection_runs"][1].update(session_id="s1"))
     window = _window(qapp, experiment_dir)
     window._open_recording("recording_000")
     page = window._content.currentWidget()
@@ -235,8 +257,8 @@ def test_a_recordings_run_history_lists_a_run_it_cannot_read(qapp, experiment_di
     assert rows[-1] == "det_02 — cannot be read"
     assert "det_02" not in rows[:-1] and "det_01" in rows
     last = model.rowCount() - 1
-    assert model.item(last, 1).toolTip().splitlines()[0] == NEWER_RUN
-    assert "detection_runs[].from_the_future" in model.item(last, 1).toolTip()
+    assert model.item(last, 1).toolTip().splitlines()[0] == PRE_RELEASE
+    assert "it names a session" in model.item(last, 1).toolTip()
     _shot(page._runs_table, "run_history_row")
     page._open_run_row(model.index(last, 1))
     opened = window._content.currentWidget()
@@ -320,14 +342,14 @@ def test_a_launch_window_shows_no_note_when_every_recording_reads(qapp, experime
 
 
 def test_add_stream_refuses_the_name_of_a_stream_it_cannot_read(
-    qapp, experiment_dir, tmp_path
+    qapp, experiment_dir, tmp_path, entry_marker
 ):
     """The dialog's own check says what the import would: a stream this Detail cannot read
     still holds its name and its folder (``tests/api/test_unreadable_entries.py``)."""
     from detail.gui.streams import AddStreamDialog
 
     path = experiment_dir / RECORDING / "recording.yaml"
-    _edit(path, lambda body: body["streams"][0].update(from_the_future=1))
+    _edit(path, lambda body: body["streams"][0].update(session_id="s1"))
     recording_store.clear_recording_cache()
     raw = tmp_path / "behavior.csv"
     shutil.copy(experiment_dir / RECORDING / "streams/scored/raw/behavior.csv", raw)

@@ -5,17 +5,16 @@ that rebuilds the file from what this copy knows**. Renaming a recording with th
 copy then drops the member the newer copy stored, and nothing is wrong at the line where
 the rename is written (``DESIGN_PLAN.md`` §2 *The rewrite rule*).
 
-A copy that does not know a member is this Detail with a table of formats that does not
-list it. Three places an unknown member can sit, and what holds in each:
+A member this copy does not know is read past and never refused (``DESIGN_PLAN.md`` §2
+*Members this Detail does not know*), so keeping it on a rewrite is the whole of what
+protects it. Three places an unknown member can sit:
 
-- **a run entry** of ``recording.yaml`` (a planted table whose ``detection_runs[]`` entry
-  does not list the member): the recording still reads, every rewrite carries the entry
-  unchanged, and the entry is refused where it would be used;
-- **the top level of a closed record** (``recording.yaml``, ``config.yaml``): a plain read
-  refuses the file, naming the member, and the one read-modify-write
-  (``records.update_record``, which every status and name setter goes through) still
-  carries it, so nothing a newer copy stored is lost by an older copy's write;
-- **an open file** (``storage.yaml``, shared by every copy on the computer): read and kept.
+- **a run entry** of ``recording.yaml``: the entry is used, and every rewrite carries it
+  unchanged;
+- **the top level of a record** (``recording.yaml``, ``config.yaml``): the file reads, and
+  every setter and the one read-modify-write (``records.update_record``) carry the member;
+- **the machine's file** (``storage.yaml``, shared by every copy on the computer): read
+  and kept.
 
 Every case is also run against a planted rewrite that rebuilds the mapping from the keys
 it knows, to show the assertions can fail.
@@ -24,20 +23,17 @@ it knows, to show the assertions can fail.
 from __future__ import annotations
 
 import copy
-import dataclasses
 
 import pytest
 import yaml
 
-from detail.core import formats
-from detail.core.errors import NewerFormatError
 from detail.storage import experiment as experiment_store
 from detail.storage import locations
 from detail.storage import recording as recording_store
 from detail.storage import records
 from detail.storage import video_roots
 
-#: A run entry a newer Detail wrote: ``tiles`` and ``sampler`` are not in this copy's table.
+#: A run entry a newer Detail wrote: no code of this copy reads ``tiles`` or ``sampler``.
 NEWER_ENTRY = {
     "id": "det_01",
     "status": "complete",
@@ -50,18 +46,6 @@ KNOWN_ENTRY_MEMBERS = frozenset({"id", "status", "created_at"})
 
 def _load(path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8-sig"))
-
-
-@pytest.fixture
-def older_copy(monkeypatch):
-    """This Detail as a copy that checks ``detection_runs[]`` entries and does not know
-    ``tiles`` or ``sampler``."""
-    row = dataclasses.replace(
-        formats.get("recording_record"),
-        entry_scope={"detection_runs[]": KNOWN_ENTRY_MEMBERS},
-    )
-    monkeypatch.setitem(formats.FORMATS, "recording_record", row)
-    return row
 
 
 @pytest.fixture
@@ -107,40 +91,31 @@ def _rewrite_the_recording(recording_dir) -> None:
 def _assert_the_recording_kept_everything(recording_dir) -> None:
     stored = _load(recording_dir / recording_store.RECORDING_FILENAME)
     runs = {entry["id"]: entry for entry in stored["detection_runs"]}
-    assert runs["det_01"] == NEWER_ENTRY, "the entry this copy cannot use was changed"
+    assert runs["det_01"] == NEWER_ENTRY, "the entry's unknown members were changed"
     assert list(runs) == ["det_01", "det_02", "det_04"]
     assert runs["det_02"]["status"] == "complete" and stored["name"] == "m27 day 3"
     assert list(stored)[0] == "schema_version" and stored["schema_version"] == 1
 
 
-def test_recording_rewrites_keep_an_entry_this_copy_cannot_use(
-    recording_dir, older_copy
+def test_recording_rewrites_keep_an_entry_with_members_this_copy_does_not_know(
+    recording_dir,
 ):
-    _rewrite_the_recording(recording_dir)  # nothing is refused
+    _rewrite_the_recording(recording_dir)
     _assert_the_recording_kept_everything(recording_dir)
-    # ...and the entry is still refused where it would be used
-    path = recording_dir / recording_store.RECORDING_FILENAME
-    entry = recording_store.read_recording(recording_dir)["detection_runs"][0]
-    with pytest.raises(NewerFormatError) as refused:
-        records.check_entry(entry, "recording_record", "detection_runs[]", path)
-    assert str(refused.value) == (
-        "This recording was made by a newer Detail. Update Detail to open it."
-    )
-    assert refused.value.detail == (
-        "recording.yaml: unknown setting 'detection_runs[].tiles'"
-    )
-    records.check_entry(  # an entry this copy knows is not
-        {"id": "det_02", "status": "complete"},
-        "recording_record",
-        "detection_runs[]",
-        path,
+    # ...and the entry is used, members and all
+    record = recording_store.read_recording(recording_dir)
+    used = recording_store.run_entries(record, "detection_runs")
+    assert used[0] == NEWER_ENTRY
+    assert (
+        recording_store.unreadable_run_entries(
+            recording_dir, record, recording_dir.parent
+        )
+        == []
     )
 
 
 def _update_the_recording(recording_dir) -> None:
-    """A rename and a removed run entry, through the one read-modify-write. (The setters
-    that look a run up first read the record, and so refuse this one, as they should.)
-    """
+    """A rename and a removed run entry, through the one read-modify-write."""
 
     def change(held: dict) -> None:
         held["name"] = "m27 day 3"
@@ -151,25 +126,23 @@ def _update_the_recording(recording_dir) -> None:
     recording_store.update_recording(recording_dir, change)
 
 
-def test_an_unknown_top_level_member_is_refused_on_read_and_kept_by_a_rewrite(
+def test_an_unknown_top_level_member_is_read_and_kept_by_every_rewrite(
     recording_dir,
 ):
     file = recording_dir / recording_store.RECORDING_FILENAME
     _add_unknown_top_level(file, review=REVIEW)
-    with pytest.raises(NewerFormatError) as refused:
-        recording_store.read_recording(recording_dir)
-    assert refused.value.detail == "recording.yaml: unknown setting 'review'"
-    with pytest.raises(NewerFormatError):  # a setter that reads first refuses too
-        recording_store.set_run_status(
-            recording_dir, "detection_runs", "det_02", "complete"
-        )
+    assert recording_store.read_recording(recording_dir)["review"] == REVIEW
+    assert recording_store.set_run_status(  # a setter that reads first
+        recording_dir, "detection_runs", "det_02", "complete"
+    )
     _update_the_recording(recording_dir)
     stored = _load(file)
     assert stored["review"] == REVIEW and stored["name"] == "m27 day 3"
     assert [entry["id"] for entry in stored["detection_runs"]] == ["det_01", "det_02"]
+    assert stored["detection_runs"][1]["status"] == "complete"
 
 
-def test_stream_rewrites_keep_what_the_record_holds(recording_dir, older_copy):
+def test_stream_rewrites_keep_what_the_record_holds(recording_dir):
     from detail.storage import streams
 
     streams.append_stream_to_recording_yaml(
@@ -245,15 +218,10 @@ def _assert_config_kept_everything(experiment_dir, index: int) -> None:
     assert list(stored)[0] == "schema_version"
 
 
-def test_a_config_with_an_unknown_key_is_refused_on_read_and_kept_by_a_rewrite(
+def test_a_config_with_an_unknown_key_is_read_and_kept_by_a_rewrite(
     experiment_dir,
 ):
-    with pytest.raises(NewerFormatError) as refused:
-        experiment_store.read_config(experiment_dir)
-    assert str(refused.value) == (
-        "This experiment was made by a newer Detail. Update Detail to open it."
-    )
-    assert refused.value.detail == "config.yaml: unknown setting 'sharing'"
+    assert experiment_store.read_config(experiment_dir)["name"] == "cohort"
     _bump(experiment_dir, 2)
     _assert_config_kept_everything(experiment_dir, 2)
 
@@ -283,7 +251,7 @@ def _rebuilding(known: frozenset[str], entries: dict[str, frozenset[str]]):
 
 
 def test_a_rebuilding_rewrite_of_a_recording_would_be_caught(
-    recording_dir, older_copy, monkeypatch
+    recording_dir, monkeypatch
 ):
     known = frozenset({"schema_version", "id", "name", "created_at"})
     monkeypatch.setattr(
@@ -292,7 +260,7 @@ def test_a_rebuilding_rewrite_of_a_recording_would_be_caught(
         _rebuilding(known, {"detection_runs": KNOWN_ENTRY_MEMBERS}),
     )
     _rewrite_the_recording(recording_dir)
-    with pytest.raises(AssertionError, match="cannot use was changed"):
+    with pytest.raises(AssertionError, match="unknown members were changed"):
         _assert_the_recording_kept_everything(recording_dir)
     file = recording_dir / recording_store.RECORDING_FILENAME
     _add_unknown_top_level(file, review=REVIEW)

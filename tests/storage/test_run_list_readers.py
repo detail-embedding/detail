@@ -39,9 +39,7 @@ ROOT = pathlib.Path(detail.__file__).resolve().parent
 LISTS = frozenset({*recording_store.RUN_LISTS, recording_store.STREAMS_LIST})
 
 #: The accessor, its writers, and the table that names the lists.
-OWNERS = frozenset(
-    {"storage/recording.py", "core/formats.py", "core/format_members.py"}
-)
+OWNERS = frozenset({"storage/recording.py", "core/formats.py"})
 
 #: ``(file, key) -> what the mapping is``, where it is not a recording's record.
 NOT_A_RECORDING: dict[tuple[str, str], str] = {
@@ -141,6 +139,10 @@ def test_the_scan_catches_each_spelling():
     ]
 
 
-def test_the_accessor_leaves_out_an_entry_with_an_unknown_member():
-    recording = {"tracking_runs": [{"id": "a"}, {"id": "b", "from_the_future": 1}]}
-    assert recording_store.run_entries(recording, "tracking_runs") == [{"id": "a"}]
+def test_the_accessor_uses_an_entry_with_an_unknown_member_and_leaves_out_a_non_entry():
+    newer = {"id": "b", "from_the_future": 1}
+    recording = {"tracking_runs": [{"id": "a"}, newer, "not a mapping"]}
+    assert recording_store.run_entries(recording, "tracking_runs") == [
+        {"id": "a"},
+        newer,
+    ]

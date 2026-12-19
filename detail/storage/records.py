@@ -15,7 +15,6 @@ from typing import Any
 from detail.core import records as _core
 from detail.core.errors import UnreadableFileError
 from detail.core.records import check_body
-from detail.core.records import check_config
 from detail.core.records import check_entry
 from detail.core.records import display_path
 from detail.core.records import newer_sentence
@@ -26,7 +25,6 @@ from detail.storage import read_cache
 
 __all__ = [
     "check_body",
-    "check_config",
     "check_entry",
     "display_path",
     "newer_sentence",
@@ -106,7 +104,6 @@ def save_record(path: Path | str, format: str, body: Mapping) -> None:
 
     Raises:
         NewerFormatError: the existing file's number is above the one this Detail reads.
-        ValueError: ``body`` adds a member a closed part does not list (a writer bug).
     """
     path = Path(path)
     if path.is_file():
