@@ -34,7 +34,6 @@ import zarr.storage
 from detail.core import atomic
 from detail.core import formats
 from detail.core import records
-from detail.core.errors import NewerFormatError
 from detail.core.errors import OlderFormatAppendError
 from detail.core.errors import UnreadableFileError
 
@@ -82,50 +81,14 @@ OLDER_APPEND = (
 )
 
 
-def _members(folder: Path) -> list[str]:
-    """Names of the group's members, from one listing of its folder: no member's
-    ``zarr.json`` is opened, and a name starting with ``.`` is not a member."""
-    return sorted(
-        entry.name
-        for entry in folder.iterdir()
-        if entry.name != "zarr.json" and not entry.name.startswith(".")
-    )
-
-
 def _check(root, row: formats.Format, path: Path) -> int:
     """Check an existing group against its format and return its number.
 
-    The number and the attributes come from the group's ``zarr.json``, which the open
-    already loaded. Member names come from one listing of the group's folder, and one
-    more for each closed subgroup the line names; a part the line names open is not
-    listed.
+    The number comes from the group's ``zarr.json``, which the open already loaded, so the
+    check reads nothing more. An array, a subgroup or an attribute this Detail does not
+    know is read past (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*).
     """
-    number = records.check_body(dict(root.attrs), row.name, path)
-    _check_members(path, "", row)
-    return number
-
-
-def _check_members(folder: Path, prefix: str, row: formats.Format) -> None:
-    """Refuse an array or subgroup of ``folder`` that the format's closed lists do not
-    name. ``prefix`` is ``""`` for the group itself and ``groups/<name>/`` for a subgroup.
-    """
-    arrays = row.closed.get(prefix + "arrays")
-    if arrays is None or prefix + "arrays" in row.open:
-        return
-    groups = row.closed.get(prefix + "groups", frozenset())
-    for name in _members(folder):
-        if name in groups:
-            inner = f"{prefix}groups/{name}"
-            if inner not in row.open:
-                _check_members(folder / name, inner + "/", row)
-        elif name not in arrays:
-            shown = records.display_path(folder)
-            raise NewerFormatError(
-                records.newer_sentence(row.noun),
-                path=shown,
-                format=row.name,
-                detail=f"{shown}: unknown array '{name}'",
-            )
+    return records.check_body(dict(root.attrs), row.name, path)
 
 
 def open_unchecked(path: Path | str):

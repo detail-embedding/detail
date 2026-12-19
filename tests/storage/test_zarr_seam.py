@@ -36,6 +36,7 @@ transient and shows a frame-view write rides it out.
 import ast
 import dataclasses
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -323,54 +324,56 @@ def test_a_store_an_older_detail_started_is_not_grown(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# every zarr format: an array or attribute this Detail does not know
+# every zarr format: an array, a subgroup or an attribute this Detail does not know
 # --------------------------------------------------------------------------- #
+# Read past, in every format (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*):
+# the number is what refuses a store. The open once refused each of these by name, from a
+# hand-kept list of what a group may hold, and listed the group's folder to do it.
 ZARR_FORMATS = sorted(
     name for name, row in formats.FORMATS.items() if row.kind == "zarr"
 )
 
 
 @pytest.mark.parametrize("format", ZARR_FORMATS)
-def test_an_unknown_array_is_refused_unless_the_arrays_are_open(tmp_path, format):
-    row = formats.get(format)
+def test_a_store_with_members_this_detail_does_not_know_opens(tmp_path, format):
     path = tmp_path / "store.zarr"
     root = zarr_store.open_group(path, mode="w", format=format)
     root.create_array("zz_later", shape=(0,), chunks=(10,), dtype="int32")
-    if "arrays" in row.open:
-        zarr_store.open_group(path, mode="r", format=format)  # someone else's: read
-        return
-    assert "arrays" in row.closed, f"{format} names its arrays neither closed nor open"
-    with pytest.raises(NewerFormatError) as refused:
-        zarr_store.open_group(path, mode="r", format=format)
-    assert refused.value.detail == "store.zarr: unknown array 'zz_later'"
+    root.create_group("zz_group").create_array(
+        "inside", shape=(0,), chunks=(10,), dtype="int32"
+    )
+    root.attrs["zz_setting"] = 1
+    opened = zarr_store.open_group(path, mode="r", format=format)
+    assert "zz_later" in opened and "zz_group" in opened
+    assert opened.attrs["zz_setting"] == 1
 
 
-@pytest.mark.parametrize("format", ZARR_FORMATS)
-def test_an_unknown_attribute_is_refused_unless_the_attributes_are_open(
-    tmp_path, format
-):
-    row = formats.get(format)
+_LISTED: list[str] = []
+_COUNTING = [False]
+
+
+def _count_listings(event: str, args: tuple) -> None:
+    if _COUNTING[0] and event in ("os.listdir", "os.scandir"):
+        _LISTED.append(str(args[0]))
+
+
+sys.addaudithook(_count_listings)
+
+
+def test_opening_a_store_lists_no_folder(tmp_path):
+    """The check reads the number from the ``zarr.json`` the open already loaded. A check
+    that walks the group's members costs a folder listing per store on every open, which
+    on a network share is the cost of the page that opens them."""
     path = tmp_path / "store.zarr"
-    root = zarr_store.open_group(path, mode="w", format=format)
-    root.attrs["zz_later"] = 1
-    if "attrs" in row.open:
-        zarr_store.open_group(path, mode="r", format=format)
-        return
-    assert "attrs" in row.closed, f"{format} names its attrs neither closed nor open"
-    with pytest.raises(NewerFormatError) as refused:
-        zarr_store.open_group(path, mode="r", format=format)
-    assert refused.value.detail == "store.zarr: unknown setting 'attrs.zz_later'"
-
-
-def test_a_closed_subgroup_is_listed_and_an_open_one_is_not(tmp_path):
-    """``keypoint_detect_part``: ``extras`` is a method's own, so anything may sit in
-    it; a group the line does not name at all is refused like an unknown array."""
-    path = tmp_path / "store.zarr"
-    root = zarr_store.open_group(path, mode="w", format="keypoint_detect_part")
-    extras = root.create_group("extras")
-    extras.create_array("anything", shape=(0,), chunks=(10,), dtype="int32")
-    zarr_store.open_group(path, mode="r", format="keypoint_detect_part")
-    root.create_group("zz_later")
-    with pytest.raises(NewerFormatError) as refused:
-        zarr_store.open_group(path, mode="r", format="keypoint_detect_part")
-    assert refused.value.detail == "store.zarr: unknown array 'zz_later'"
+    root = zarr_store.open_group(path, mode="w", format="detection_part")
+    root.create_array("frame_idx", shape=(0,), chunks=(10,), dtype="int32")
+    del _LISTED[:]
+    _COUNTING[0] = True
+    try:
+        zarr_store.open_group(path, mode="r", format="detection_part")
+        opened = list(_LISTED)
+        list(path.iterdir())  # the counter works: this is a listing
+    finally:
+        _COUNTING[0] = False
+    assert opened == []
+    assert _LISTED == [str(path)]

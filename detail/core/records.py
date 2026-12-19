@@ -114,26 +114,15 @@ def _unreadable(
     )
 
 
-def _newer(
-    path: Path | str,
-    row: formats.Format,
-    *,
-    found: int | None = None,
-    member: str = "",
-    noun: str = "",
-) -> NewerFormatError:
+def _newer(path: Path | str, row: formats.Format, found: int) -> NewerFormatError:
     shown = display_path(path)
-    if member:
-        detail = f"{shown}: unknown setting '{member}'"
-    else:
-        detail = f"{shown}: number {found}; this Detail reads up to {row.current}"
     return NewerFormatError(
-        newer_sentence(noun or row.noun),
+        newer_sentence(row.noun),
         path=shown,
         format=row.name,
         found=found,
-        supported=row.current if found is not None else None,
-        detail=detail,
+        supported=row.current,
+        detail=f"{shown}: number {found}; this Detail reads up to {row.current}",
     )
 
 
@@ -178,7 +167,7 @@ def _number(body: Mapping, row: formats.Format, path: Path | str) -> int:
     if isinstance(found, bool) or not isinstance(found, int) or found < 1:
         raise _unreadable(path, row, f"{NUMBER_KEY} is {found!r}, not a whole number")
     if found > row.current:
-        raise _newer(path, row, found=found)
+        raise _newer(path, row, found)
     return found
 
 
@@ -206,33 +195,6 @@ def _at(body: Any, part: str) -> Iterator[Any]:
                 yield from _at(entry, rest)
         else:
             yield from _at(child, rest)
-
-
-def _unknown_members(body: Mapping, row: formats.Format) -> Iterator[str]:
-    """Members of ``body``'s file-scope closed parts that their lists do not name.
-
-    For a zarr group ``body`` is its attributes, and ``attrs`` is the one part checked
-    here (the zarr doorway lists the arrays). A CSV's columns and an npz's arrays are
-    named in the table for the file check, and no record holds them.
-    """
-    if row.kind == "zarr":
-        allowed = row.closed.get("attrs")
-        if allowed is not None and "attrs" not in row.open:
-            for name in body:
-                if name not in allowed and name != NUMBER_KEY:
-                    yield f"attrs.{name}"
-        return
-    if row.kind not in ("yaml", "json", "jsonl"):
-        return
-    for part, members in row.closed.items():
-        if part in row.entry_scope or part in row.config_parts:
-            continue
-        allowed = members | {NUMBER_KEY} if not part else members
-        for block in _at(body, part):
-            if isinstance(block, Mapping):
-                for name in block:
-                    if name not in allowed:
-                        yield f"{part}.{name}" if part else str(name)
 
 
 def _holds(condition: formats.Condition, body: Mapping) -> bool:
@@ -275,15 +237,14 @@ def check_body(body: Mapping, format: str, path: Path | str) -> int:
 
     Raises:
         UnreadableFileError: the number is not a whole number.
-        NewerFormatError: the number is above the one this Detail reads, or a closed part
-            holds a member this Detail does not know.
+        NewerFormatError: the number is above the one this Detail reads. A member this
+            Detail does not know is not a reason: it is read past and kept
+            (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*).
         PreReleaseFormatError: the file has a pre-release form.
     """
     row = formats.get(format)
     number = _number(body, row, path)
     _refuse_pre_release(body, row, number, "file", path)
-    for member in _unknown_members(body, row):
-        raise _newer(path, row, member=member)
     return number
 
 
@@ -375,11 +336,6 @@ def _numbered(body: Mapping, format: str, number: int | None = None) -> dict:
             raise ValueError(f"{format} is always written with its current number")
         if not 1 <= number <= row.current:
             raise ValueError(f"{format} has no number {number}")
-    for member in _unknown_members(body, row):
-        raise ValueError(
-            f"{format} has no member {member!r}; a new member is recorded in "
-            "core/formats.py (skill change-a-stored-format)"
-        )
     ordered: dict = {}
     if row.numbered:
         ordered[NUMBER_KEY] = _new_number(row) if number is None else number
@@ -407,8 +363,7 @@ def write_record(
             the file is moved into place.
 
     Raises:
-        ValueError: ``number`` given for another format or above the current one, or
-            ``body`` holds a member a closed part does not list (a writer bug).
+        ValueError: ``number`` given for another format or above the current one.
     """
     path = Path(path)
     _dump(path, formats.get(format), _numbered(body, format, number), permissions)
@@ -448,8 +403,8 @@ def update_record(
     Raises:
         FileNotFoundError, UnreadableFileError: as :func:`read_record`.
         NewerFormatError: the file's number is above the one this Detail reads.
-        ValueError: ``change`` added a member a closed part does not list (a writer bug);
-            or ``number`` given for another format, below the file's, or above current.
+        ValueError: ``number`` given for another format, below the file's, or above
+            current.
     """
     path = Path(path)
     row = formats.get(format)
@@ -457,7 +412,6 @@ def update_record(
         raise ValueError(f"{format}'s number is never changed by a rewrite")
     body = _parse(path, row, empty_ok=empty_ok)
     found = _number(body, row, path)
-    held = set(_unknown_members(body, row))
     carried = body.get(
         NUMBER_KEY, _new_number(row) if not body and row.numbered else None
     )
@@ -471,12 +425,6 @@ def update_record(
     returned = change(body)
     if isinstance(returned, dict):
         body = returned
-    for member in _unknown_members(body, row):
-        if member not in held:
-            raise ValueError(
-                f"{format} has no member {member!r}; a new member is recorded in "
-                "core/formats.py (skill change-a-stored-format)"
-            )
     ordered: dict = {}
     if carried is not None:
         ordered[NUMBER_KEY] = carried
@@ -485,80 +433,40 @@ def update_record(
     return ordered
 
 
-def check_config(
-    config: Mapping,
-    members: frozenset[str],
-    format: str,
-    path: Path | str,
-    *,
-    part: str = "config",
-) -> None:
-    """Check a part that holds a module's settings, when the settings are used.
-
-    Raises:
-        NewerFormatError: ``config`` holds a setting ``members`` does not name.
-    """
-    row = formats.get(format)
-    for name in config:
-        if name not in members:
-            raise _newer(path, row, member=f"{part}.{name}" if part else str(name))
-
-
-def check_keys(
-    data: Mapping,
-    owner: type,
-    *,
-    known: Iterable[str] | None = None,
-    noun: str = "run",
+def known_keys(
+    data: Mapping, owner: type, *, known: Iterable[str] | None = None
 ) -> dict:
-    """Refuse a key of a stored mapping that its typed reader does not know, and return
-    the mapping without the keys only older shapes had.
+    """``data`` without the keys its typed reader does not know.
 
-    A typed reader that picks fields by name drops a key it does not know, and one that
-    builds its class with ``cls(**data)`` stops on it with a ``TypeError``. Both mean a
-    newer Detail wrote the mapping, and this says so, naming the key. A reader that builds
-    with ``cls(**data)`` builds from the mapping returned, so a retired key it accepts never
-    reaches the constructor.
+    A typed reader builds its class from named fields, and ``cls(**data)`` stops with a
+    ``TypeError`` on a key the class has no field for: one a newer Detail added, or one
+    only an older Detail wrote. Neither is a reason to refuse the mapping
+    (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*), so every such reader
+    builds from what this returns. A change an older reader would misread raises the
+    format's number instead, and the number is what refuses the file.
 
     Args:
         data: The stored mapping, as parsed.
         owner: The class that reads it. Its dataclass fields are the keys it knows,
-            unless ``known`` names them; ``owner.RETIRED_KEYS`` names keys only older
-            shapes had, which are accepted.
+            unless ``known`` names them.
         known: The keys, where they are not the class's fields (a prompt's targets).
-        noun: What the mapping belongs to, for the sentence.
 
     Returns:
-        A copy of ``data`` without the keys ``owner.RETIRED_KEYS`` names.
-
-    Raises:
-        NewerFormatError: ``data`` holds a key the reader does not know.
+        A copy of ``data`` holding only the keys the reader knows.
     """
     names = (
         frozenset(known)
         if known is not None
         else frozenset(field.name for field in dataclasses.fields(owner))
     )
-    retired = getattr(owner, "RETIRED_KEYS", frozenset())
-    for key in data:
-        if key not in names and key not in retired:
-            raise NewerFormatError(
-                newer_sentence(noun),
-                detail=f"{owner.__name__}: unknown setting '{key}'",
-            )
-    return {key: value for key, value in data.items() if key not in retired}
+    return {key: value for key, value in data.items() if key in names}
 
 
-def check_entry(
-    entry: Mapping, format: str, list_path: str, path: Path | str, *, noun: str = ""
-) -> None:
-    """Check one entry of a list the format checks per entry (``entry_scope``).
-
-    A list the format does not name is not checked. ``noun`` is what the entry is to a
-    person ("run", "stream"), for the sentence; the format's own noun when not given.
+def check_entry(entry: Mapping, format: str, path: Path | str) -> None:
+    """Refuse one entry of a list that has a pre-release form (a marker of scope
+    ``"entry"`` on the format's line). A member this Detail does not know is read past.
 
     Raises:
-        NewerFormatError: the entry holds a member this Detail does not know.
         PreReleaseFormatError: the entry has a pre-release form.
     """
     row = formats.get(format)
@@ -571,9 +479,3 @@ def check_entry(
                 format=row.name,
                 detail=f"{shown}: {marker.what}",
             )
-    members = row.entry_scope.get(list_path)
-    if members is None:
-        return
-    for name in entry:
-        if name not in members:
-            raise _newer(path, row, member=f"{list_path}.{name}", noun=noun)

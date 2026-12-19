@@ -133,9 +133,9 @@ class KeypointDetectJob:
                 f"keypoint detect job {d.get('job_id')!r} ran on a tracking run (the per-track "
                 "layout before 2026-10-21); re-run keypoint detection"
             )
-        # After the pre-release refusal above: an old job's keys are unknown too, and
-        # "re-run" is the answer for it, not "update Detail".
-        d = records.check_keys(d, cls)
+        # After the pre-release refusal above, so an old job is told to re-run. A key this
+        # class has no field for is dropped (``records.known_keys``).
+        d = records.known_keys(d, cls)
         d["compute"] = ComputeTarget.from_dict(d["compute"])
         return cls(**d)
 
@@ -202,9 +202,9 @@ class KeypointTrackJob:
                 f"keypoint track job {d.get('job_id')!r} was made from a per-track detect run "
                 "(before 2026-10-21); re-run keypoint detection, then keypoint track"
             )
-        # After the pre-release refusal above: an old job's keys are unknown too, and
-        # "re-run" is the answer for it, not "update Detail".
-        return cls(**records.check_keys(d, cls))
+        # After the pre-release refusal above, so an old job is told to re-run. A key this
+        # class has no field for is dropped (``records.known_keys``).
+        return cls(**records.known_keys(d, cls))
 
 
 @dataclass
@@ -273,12 +273,8 @@ class KeypointDatasetJob:
             "created_at": self.created_at,
         }
 
-    #: Keys only older shapes had (the track-run teacher before `teacher`); accepted, never written.
-    RETIRED_KEYS = frozenset({"track_runs"})
-
     @classmethod
     def from_dict(cls, d: dict) -> "KeypointDatasetJob":
-        records.check_keys(d, cls)
         teacher = dict(d.get("teacher") or {})
         if not teacher:  # a job written before the teacher field: the track-run teacher
             teacher = {

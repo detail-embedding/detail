@@ -216,7 +216,7 @@ def _csv(path: Path, format: Format) -> Shape:
             "order": list(header),
             "open_columns": None,
         }
-    known = format.closed.get("columns", frozenset())
+    known = format.named.get("columns", frozenset())
     kept = {name: kind for name, kind in types.items() if name in known}
     rest = [kind for name, kind in types.items() if name not in known]
     return {
@@ -272,7 +272,7 @@ def _array(array: Any, dims: tuple[str, ...]) -> Shape:
 
 def _group(group: Any, format: Format, prefix: str) -> Shape:
     part = f"{prefix}arrays"
-    known = format.closed.get(part, frozenset())
+    known = format.named.get(part, frozenset())
     arrays: dict[str, Shape] = {}
     rest: list[Shape] = []
     for name, array in sorted(group.arrays()):

@@ -1,12 +1,14 @@
-"""A run a newer Detail made is listed and read; its settings are refused where used.
+"""A run holding a setting this Detail does not know is listed, read and used.
 
-A stored run whose settings hold one this Detail does not know is still a run: it is
-listed, its status is read, its outputs open. What may not happen is *using* those
-settings, since the config model would drop the unknown one and the run would start
-again with the older default: "Start from" offers the run greyed, naming the setting; a
-retry refuses, naming it; and a training resume refuses a stored job with a key its
-reader does not know (``DESIGN_PLAN.md`` §2 *Closed and open parts*). The registry-wide
+A stored run whose settings hold a key this Detail has no field for is still a run: it
+is listed, its status is read, its outputs open, "Start from" offers it, a retry reaches
+the same validation as any other run, and a stored job holding such a key is read
+(``DESIGN_PLAN.md`` §2 *Members this Detail does not know*). The format's number is what
+refuses a file; a change an older Detail would misread raises it. The registry-wide
 guard is ``tests/core/test_unknown_settings.py``; this file is the three uses.
+
+These once asserted the opposite: each use refused, naming the setting. That refusal
+came from hand-kept lists, and a gap in a list refused real experiments.
 """
 
 from __future__ import annotations
@@ -61,47 +63,33 @@ def test_a_run_with_an_unknown_setting_is_listed_and_its_status_read(experiment)
     assert runs_store.read_run(experiment.dir, "run_002")["module_id"] == "tracking"
 
 
-def test_start_from_offers_it_greyed_naming_the_setting(experiment):
+def test_start_from_offers_it_with_its_settings(experiment):
     runs = {
         run["id"]: run for run in start_from.processing_runs_for(experiment, "tracking")
     }
-    assert start_from.settings_refusal(runs["run_001"]) == ""
-    assert start_from.settings_refusal(runs["run_002"]) == (
-        "made by a newer Detail: unknown setting 'config.reid_window_s'"
-    )
-    label, settings = start_from._run_item("tracking", runs["run_001"])
+    _label, settings = start_from._run_item("tracking", runs["run_001"])
     assert settings == KNOWN
     label, settings = start_from._run_item("tracking", runs["run_002"])
-    assert settings is None, "a form would be seeded without the unknown setting"
-    assert (
-        label.startswith("run_002")
-        and "unknown setting 'config.reid_window_s'" in label
-    )
+    assert settings == {**KNOWN, "reid_window_s": 4.0}
+    assert label.startswith("run_002") and "newer" not in label
 
 
-def test_a_retry_refuses_it_naming_the_setting(experiment):
-    with pytest.raises(NewerFormatError) as refused:
-        experiment.retry_run("run_002")
-    assert str(refused.value) == (
-        "This run was made by a newer Detail. Update Detail to open it."
-    )
-    assert refused.value.detail == (
-        "runs/run_002/run.yaml: unknown setting 'config.reid_window_s'"
-    )
-    assert runs_store.read_run(experiment.dir, "run_002")["status"] == "failed"
-    # the same run without the setting gets past this check, to the real validation
-    with pytest.raises(ValueError) as other:
-        experiment.retry_run("run_001")
-    assert not isinstance(other.value, NewerFormatError)
+def test_a_retry_reaches_the_same_validation_as_any_run(experiment):
+    refusals = {}
+    for run_id in ("run_001", "run_002"):
+        with pytest.raises(ValueError) as refused:
+            experiment.retry_run(run_id)
+        assert not isinstance(refused.value, NewerFormatError)
+        refusals[run_id] = str(refused.value).replace(run_id, "<run>")
+        assert runs_store.read_run(experiment.dir, run_id)["status"] == "failed"
+    # Both stop where a fresh launch would: the fixture's detection run does not exist.
+    assert "det_01" in refusals["run_001"]
+    assert refusals["run_002"] == refusals["run_001"]
 
 
-def test_a_training_resume_refuses_a_job_with_an_unknown_key(experiment):
+def test_a_stored_job_with_an_unknown_key_is_read(experiment):
     mdir = models_store.model_dir(experiment.dir, "model_001")
-    (mdir / "run" / "weights").mkdir(parents=True)
-    (mdir / "run" / "weights" / "last.pt").write_bytes(b"prior")
-    models_store.write_model_yaml(
-        mdir, {"id": "model_001", "status": "failed", "trainer_id": "ultralytics_yolo"}
-    )
+    mdir.mkdir(parents=True)
     job = TrainingJob(
         job_id="model_001",
         model_id="model_001",
@@ -117,6 +105,4 @@ def test_a_training_resume_refuses_a_job_with_an_unknown_key(experiment):
     envelope = json.loads(path.read_text(encoding="utf-8-sig"))
     envelope["job"]["freeze_layers"] = 10  # what a newer Detail's trainer stored
     path.write_text(json.dumps(envelope), encoding="utf-8")
-    with pytest.raises(NewerFormatError) as refused:
-        experiment.resume_training("model_001")
-    assert refused.value.detail == "TrainingJob: unknown setting 'freeze_layers'"
+    assert rundir.read_job(mdir) == job

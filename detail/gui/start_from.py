@@ -35,7 +35,6 @@ from detail.configs.describe import (
     iter_config_models,
     summarize_settings,
 )
-from detail.core.errors import NewerFormatError
 
 #: What the first item says, and what a form opens on.
 DEFAULTS_LABEL = "Defaults"
@@ -43,7 +42,6 @@ DEFAULTS_LABEL = "Defaults"
 #: Shown on a run that recorded no settings — every analysis run made before `#295`, and the
 #: reason the item is there at all rather than quietly missing.
 NO_SETTINGS = "no settings recorded"
-NEWER_SETTINGS = "made by a newer Detail"
 
 
 class StartFromRow(QWidget):
@@ -142,31 +140,9 @@ def record_settings(record: dict) -> dict:
     return dict(record.get("params") or record.get("config") or {})
 
 
-def settings_refusal(record: dict) -> str:
-    """Why this run's settings cannot seed a form, or ``""`` when they can.
-
-    A run a newer Detail made is still listed, and its settings may hold one this Detail
-    does not know. Seeding a form from them would drop that setting without a word and
-    run with the older default, so the run is offered greyed, naming the setting
-    (``DESIGN_PLAN.md`` §2 *Closed and open parts*). A record whose module has no entry
-    in the run registries (a tool, a comparison) has no settings list to check against.
-    """
-    from detail.executor import runners
-
-    format = "analysis_run" if record.get("params") else "processing_run"
-    if runners.settings_module(format, record.get("module_id")) is None:
-        return ""
-    try:
-        runners.check_stored_settings(record, format, str(record.get("id", "?")))
-    except NewerFormatError as error:
-        setting = error.detail.rpartition(": ")[2]
-        return f"{NEWER_SETTINGS}: {setting}"
-    return ""
-
-
 def _run_item(module_id: str, record: dict) -> tuple[str, dict | None]:
     """``(label, settings)`` for one previous run, or ``(label, None)`` when it recorded
-    none or holds a setting this Detail does not know."""
+    none."""
     settings = record_settings(record)
     head = record.get("id", "?")
     recordings = record.get("recording_ids") or []
@@ -175,10 +151,6 @@ def _run_item(module_id: str, record: dict) -> tuple[str, dict | None]:
         bits.append(f"{len(recordings)} recording(s)")
     if not settings:
         bits.append(f"({NO_SETTINGS})")
-        return "  ·  ".join(bits), None
-    refusal = settings_refusal(record)
-    if refusal:
-        bits.append(f"({refusal})")
         return "  ·  ".join(bits), None
     model = dict(iter_config_models()).get(module_id)
     if model is not None:

@@ -407,7 +407,6 @@ def test_legacy_floor_keys_are_dropped_on_read(fitted_temporal):
     from detail.core.dataclasses import job_from_dict
     from detail.executor import rundir
     from detail.executor.runners import ANALYSIS_MODULES
-    from detail.executor.runners import check_stored_settings
 
     proj, run_id = fitted_temporal
     run_dir = analysis_store.analysis_dir(proj.dir, run_id)
@@ -428,11 +427,8 @@ def test_legacy_floor_keys_are_dropped_on_read(fitted_temporal):
     }
     validated = ANALYSIS_MODULES["temporal_clustering"].validate(proj.dir, seeded)
     assert "min_cluster_s" not in validated
-    # "Start from" and a retry check the stored settings, and a worker reads the job, before
-    # any of that: the floor is an older run's key, not a newer Detail's.
-    record = analysis_store.read_analysis_yaml(run_dir)
-    record["params"] = {**record["params"], "min_cluster_s": 30.0}
-    check_stored_settings(record, "analysis_run", run_dir / "analysis.yaml")
+    # A worker reads the job before any of that: the floor is a key the job class has no
+    # field for, and it is read past.
     job = rundir.read_envelope(run_dir)["job"]
     assert job_from_dict({**job, "min_cluster_s": 30.0}).job_id == job["job_id"]
     assert drop_legacy_floor({"min_cluster_s": 1, "cache_floor_s": 2, "keep": 3}) == {

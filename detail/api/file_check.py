@@ -13,7 +13,7 @@ reported and nothing below it is read.
 What "read" means, by the kind of file:
 
 - a record (YAML, JSON): the record doorway, then its typed reader where it has one (a
-  run's job through ``job_from_dict``; a run's stored settings against its module);
+  run's job through ``job_from_dict``);
 - a CSV, JSONL or npz file: parsed whole, every row and every array
   (``format_shapes.derive_shape``). That shows the file is whole and well formed; it is
   not the format's own reader, which differs from one format to the next;
@@ -81,7 +81,6 @@ NO_RECORD = "a run folder with no record: an id claimed and never written"
 
 _RECORD_KINDS = ("yaml", "json")
 _TABLE_KINDS = ("csv", "jsonl", "npz")
-_RUN_RECORDS = ("processing_run", "analysis_run")
 
 Progress = Callable[[str, float, str], None]
 
@@ -188,8 +187,6 @@ def _read_record(path: Path, row: formats.Format) -> tuple[int | None, Mapping]:
                 raise _damaged(path, row, f"its job has no {missing}") from missing
             except TypeError as wrong:
                 raise _damaged(path, row, f"its job does not read: {wrong}") from wrong
-    if row.name in _RUN_RECORDS:
-        _check_settings(body, row.name, path)
     return _number(body, row), body
 
 
@@ -202,19 +199,6 @@ def _damaged(path: Path, row: formats.Format, what: str) -> UnreadableFileError:
     return UnreadableFileError(
         f"{shown} cannot be read: {what}.", path=shown, format=row.name
     )
-
-
-def _check_settings(body: Mapping, format: str, path: Path) -> None:
-    """A run's stored settings against its module, the way "Start from" restores them.
-
-    A run of a module this Detail no longer has is still a readable record: its settings
-    belong to a module that is gone, so there is nothing to check them against.
-    """
-    runners = _runner_modules()
-    key = next(iter(formats.get(format).config_parts.values()), None)
-    if key is None or runners.settings_module(format, body.get(key)) is None:
-        return
-    runners.check_stored_settings(body, format, path)
 
 
 def _runner_modules():

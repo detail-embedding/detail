@@ -15,17 +15,20 @@ on it. Only a person's file shows it.
 name before using it, and refuses a mistake with a message naming the key, row or value:
 
 - YAML goes through ``storage/user_yaml.py``, which refuses a repeated key;
-  ``refuse_unknown_keys`` names a key a reader does not take (labels manifest, skeleton,
-  heading definition and stream preset files); the bundle manifest's models are
-  ``extra="forbid"``.
+  ``refuse_unknown_keys`` names a key a reader does not take (the labels manifest and a
+  bare skeleton file); the bundle manifest's models are ``extra="forbid"``.
 - A list is a list: ``Skeleton.from_dict``, ``body_axis.validate_definition``.
 - A CSV's header is checked with ``_csv_common.reject_duplicate_columns`` (folded where the
   importer matches headers case-insensitively) and its rows with ``require_data_rows``.
 - Example marks pass ``api.keypoints.check_frame_marks`` however they arrive.
 
-**Where it stops.** An example set file keeps keys it does not know under ``extra`` on
-purpose (a newer version's fields survive a round trip), so it is not refused for one; the
-records DETAIL writes and reads back for itself (``config.yaml``, ``recording.yaml``,
+**Where it stops.** A file Detail exports for a person to carry to another copy (a
+skeleton under ``skeleton:``, an example set, a stream preset, a heading definition) is
+read past a key this Detail does not know, so a newer Detail's export imports into an
+older one; its number is what refuses one an older Detail would misread (#249,
+``DESIGN_PLAN.md`` §2 *Members this Detail does not know*). The cases at the end are
+driven by the writers, so a file Detail starts exporting is covered the day it is added.
+The records Detail writes and reads back for itself (``config.yaml``, ``recording.yaml``,
 ``model.yaml``) are not checked for unknown keys for the same reason. The metadata CSV is
 #31's Part 3, and run configs read as lists are its Part 4.
 
@@ -39,6 +42,7 @@ header-only file) or in ``_NOT_CSV`` with the reason.
 
 from __future__ import annotations
 
+import ast
 import math
 import zipfile
 from pathlib import Path
@@ -54,6 +58,8 @@ from detail.api import models as models_api
 from detail.api import skeletons as skeletons_api
 from detail.api.experiment import Experiment
 from detail.api.imports import build_specs
+from detail.core import formats
+from detail.core.errors import NewerFormatError
 from detail.core.examples import ExampleMark
 from detail.core.registries import STREAM_IMPORTERS
 from detail.core.skeleton import Skeleton
@@ -64,6 +70,7 @@ from detail.storage import labels_manifest
 from detail.storage import manifest as manifest_store
 from detail.storage import models as models_store
 from detail.storage import spatial as spatial_store
+from detail.storage import stream_presets
 from detail.storage.user_yaml import parse_user_yaml
 
 
@@ -231,7 +238,7 @@ def test_an_exported_skeleton_file_and_the_documented_bare_one_load(tmp_path):
         ("names: [a, b]\nedges: a-b\n", "'edges' must be a list of [two point names]"),
         ("names: [a, b]\nedges: [[a, b, c]]\n", "[two point names]"),
         ("names: [a, b]\nedgse: [[a, b]]\n", "unknown key(s) 'edgse'"),
-        ("skeleton: {names: [a], pairz: []}\n", "unknown key(s) 'pairz'"),
+        ("skeleton: {names: [a], pairs: [ab]}\n", "'pairs' must be a list"),
     ],
     ids=[
         "names-word",
@@ -239,7 +246,7 @@ def test_an_exported_skeleton_file_and_the_documented_bare_one_load(tmp_path):
         "edge-word",
         "edge-of-three",
         "bare-key",
-        "body-key",
+        "body-shape",
     ],
 )
 def test_a_skeleton_file_refuses_a_mistake(tmp_path, text, expected):
@@ -268,9 +275,8 @@ def test_a_heading_file_reads_one_word_as_one_point(experiment_dir, tmp_path):
     [
         ("front: {nose: 1}\nback: [tail]\n", "'front' must be a list of point names"),
         ("front: [[nose]]\nback: [tail]\n", "['nose'] is not one"),
-        ("front: [nose]\nbak: [tail]\n", "unknown key(s) 'bak'"),
     ],
-    ids=["mapping", "nested", "key"],
+    ids=["mapping", "nested"],
 )
 def test_a_heading_file_refuses_a_mistake(experiment_dir, tmp_path, text, expected):
     path = _write(tmp_path / "h.yaml", "schema_version: 1\nname: h1\n" + text)
@@ -565,17 +571,133 @@ def test_a_damaged_model_zip_is_refused_and_leaves_nothing(tmp_path, mutate, exp
 
 
 # --- stream preset files ------------------------------------------------------------- #
-def test_a_stream_preset_file_round_trips_and_refuses_an_unknown_key(
-    experiment_dir, tmp_path
-):
-    from detail.storage import stream_presets
-
+def test_a_stream_preset_file_round_trips(experiment_dir, tmp_path):
     stream_presets.save_preset(
         experiment_dir, "lab", "timeseries_csv", {"time_column": "t"}, offset_ns=5
     )
     stream_presets.export_preset(experiment_dir, "lab", tmp_path / "p.yaml")
     assert stream_presets.import_preset(experiment_dir, tmp_path / "p.yaml", name="b")
-    text = (tmp_path / "p.yaml").read_text(encoding="utf-8-sig")
-    bad = _write(tmp_path / "bad.yaml", text.replace("offset_ns:", "ofset_ns:"))
-    with pytest.raises(ValueError, match="unknown key\\(s\\) 'ofset_ns'"):
-        stream_presets.import_preset(experiment_dir, bad, name="c")
+    saved = stream_presets.get_preset(experiment_dir, "b")
+    assert (saved["importer"], saved["offset_ns"]) == ("timeseries_csv", 5)
+
+
+# --- files Detail exports for another copy to import --------------------------------- #
+_PACKAGE = Path(__file__).resolve().parents[1] / "detail"
+_WRITERS = ("write_record", "save_record", "update_record")
+
+
+def _exported_formats(source: str) -> set[str]:
+    """The formats ``source`` writes, through the record doorway, to a file a person
+    carries (a ``user_file`` place in the table of formats)."""
+    found = set()
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call) or len(node.args) < 2:
+            continue
+        name = getattr(node.func, "attr", getattr(node.func, "id", None))
+        written = node.args[1]
+        if name not in _WRITERS or not isinstance(written, ast.Constant):
+            continue
+        row = formats.FORMATS.get(written.value)
+        if row is not None and any(root == "user_file" for root, _ in row.places):
+            found.add(row.name)
+    return found
+
+
+def _skeleton_export(experiment_dir: Path, tmp_path: Path):
+    made = skeletons_api.create_skeleton("rat", Skeleton(names=("nose", "tail")))
+    out = skeletons_api.export_skeleton(made["id"], tmp_path / "skeleton.yaml")
+    return out, lambda path: skeletons_api.import_skeleton(path, name="copy")
+
+
+def _example_set_export(experiment_dir: Path, tmp_path: Path):
+    experiment = Experiment.open(experiment_dir)
+    made = kp.create_example_set(experiment, "s", Skeleton(names=("nose", "tail")))
+    out = kp.export_example_set(experiment, made.id, tmp_path / "set")
+    return out, experiment.import_example_set
+
+
+def _stream_preset_export(experiment_dir: Path, tmp_path: Path):
+    stream_presets.save_preset(
+        experiment_dir, "lab", "timeseries_csv", {"time_column": "t"}
+    )
+    out = tmp_path / "preset.yaml"
+    stream_presets.export_preset(experiment_dir, "lab", out)
+    return out, lambda path: stream_presets.import_preset(
+        experiment_dir, path, name="copy"
+    )
+
+
+def _heading_export(experiment_dir: Path, tmp_path: Path):
+    heading_definitions.save_definition(experiment_dir, "h", ["nose"], ["tail"])
+    out = tmp_path / "heading.yaml"
+    heading_definitions.export_definition(experiment_dir, "h", out)
+    return out, lambda path: heading_definitions.import_definition(
+        experiment_dir, path, name="copy"
+    )
+
+
+#: Each file Detail exports, by its format: how one is made with the real exporter, and
+#: the import that reads it back on another copy.
+_EXPORTED = {
+    "skeleton_file": _skeleton_export,
+    "example_set_file": _example_set_export,
+    "stream_preset_file": _stream_preset_export,
+    "heading_definition_file": _heading_export,
+}
+
+#: Files Detail writes to a person's folder and never imports, with why.
+_EXPORTED_NOT_READ = {
+    "measures_manifest": "a record of what a measures export holds, for the person's "
+    "own analysis; no Detail reads it back",
+}
+
+
+def test_every_file_detail_exports_is_imported_by_the_cases_below():
+    found = set()
+    for path in sorted(_PACKAGE.rglob("*.py")):
+        found |= _exported_formats(path.read_text(encoding="utf-8-sig"))
+    assert found == set(_EXPORTED) | set(_EXPORTED_NOT_READ), (
+        "a file Detail writes for a person to carry elsewhere is missing from _EXPORTED "
+        "(how to make one and import it) or _EXPORTED_NOT_READ (why nothing imports it)"
+    )
+
+
+def test_the_scan_catches_a_new_exported_file():
+    assert _exported_formats('records.write_record(out, "skeleton_file", body)') == {
+        "skeleton_file"
+    }
+    assert _exported_formats('records.write_record(out, "processing_run", b)') == set()
+
+
+def _rewrite(path: Path, change) -> None:
+    body = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    change(body)
+    path.write_text(yaml.safe_dump(body, sort_keys=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize("format", sorted(_EXPORTED))
+def test_an_exported_file_imports_past_a_key_this_detail_does_not_know(
+    experiment_dir, tmp_path, format
+):
+    """A newer Detail's export, with a member this Detail does not know at the top and in
+    the skeleton it holds, imports: refusing it would lock the person out of it."""
+    path, read = _EXPORTED[format](experiment_dir, tmp_path)
+
+    def add(body: dict) -> None:
+        body["added_by_a_newer_detail"] = 1
+        if isinstance(body.get("skeleton"), dict):
+            body["skeleton"]["added_by_a_newer_detail"] = 1
+
+    _rewrite(path, add)
+    assert read(path)
+
+
+@pytest.mark.parametrize("format", sorted(_EXPORTED))
+def test_an_exported_file_with_a_higher_number_is_refused(
+    experiment_dir, tmp_path, format
+):
+    path, read = _EXPORTED[format](experiment_dir, tmp_path)
+    newer = formats.get(format).current + 1
+    _rewrite(path, lambda body: body.update(schema_version=newer))
+    with pytest.raises(NewerFormatError):
+        read(path)

@@ -61,7 +61,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Surface Visibility (§25) | **Built** (#203) — `detail/surfaces.py`, sections declared once in `gui/sections.py`, fifteen enumeration points, `DETAIL_SHOW_ALL` escape hatch. Nothing is hidden: the capabilities it hid were removed from the tree on 2026-11-10; the mechanism stays. Nothing is staged. This sentence is a copy of `surfaces.HIDDEN` and had already drifted once, so `tests/test_surfaces.py` now checks it against the table. Hiding a *module or method* still needs the docs generator and the static `mkdocs.yml` nav taught about it. |
 | Keypoints (§26) | **Built; audit not kept** — spec rewritten 2026-10-07 from the keypoints review, replacing the integration branch `keypoints` (#626) rather than merging it: `dinov3_match` on a shared patch-matching engine plus a distilled YOLO-pose student; two stages, `keypoint_detect → keypoint_track`; alignment is §14's, distill §12's, the shared model layer §5's. Every planned piece landed except the audit, which was parked by the user (2026-10-09) and its API and CLI later removed, so the verdict reads built without it; the detect form's *Test keypoints* (no cut-off field, by the user's decision) has landed too. **The 2026-10-21 revision is built:** detect stores unassigned instances per part on a detection run (`keypoint_detect`'s `upstream` is `"detection"`); keypoint track assigns them to a tracking run's subjects by mask (`pipeline/pose_match.py`; §26 *Assignment*). |
 | Tools (§27) | **Built** — the `Tool` protocol, the `TOOLS` registry, `storage/tool_runs.py` (machine-global `tools/<tool_id>/run_NNN/tool.yaml`), `api/tools.py`, the GUI's Quick tools mode, and CLI `detail tools`. One tool is registered: Quick segment. Each tool's CLI command is hand-written. |
-| Stored formats (§2 *Stored formats*, §3 *Old data*) | Approved; built by #175 — the table of formats (`core/formats.py`), the saved shapes, the record and zarr doorways, closed parts, the experiment's number, unreadable items on every surface, and the file check (§15). |
+| Stored formats (§2 *Stored formats*, §3 *Old data*) | Approved; built by #175 — the table of formats (`core/formats.py`), the saved shapes, the record and zarr doorways, members a copy does not know read past and kept, the experiment's number, unreadable items on every surface, and the file check (§15). |
 | Testing old data (§28) | Approved. Built by #170: the stored samples, the script that builds them and its stand-ins, placing a set, and the three tests that read the sets. Built by #175: the samples check and its CI job, the comparison with the table of formats, and the tests of the doorways. |
 | GUI | Built: shell + navigation, launch/run-progress, per-module config UIs, prompt-test (matrix), arena editor (time-varying), detection + tracking run previews; embedding input-image constructors + scrubber; embedding result view (Stage 1: a PCA point cloud beside the clicked point's frame and model input); deletion at every level (experiment/recording/run/arena) with a cohesive strategy (gui_design §1.1); run-table navigation + rich run labels; smooth import progress; the model manager + readiness/CUDA-doctor onboarding; every analysis module's config and result UI; the training surface (datasets, trained models, distill); the §21 authored-run workspaces (query calibration, temporal INTERPRET); the §19 reliability audit, which both of them share by emitting the artifact; and §24's comparison screen (`gui/comparison.py`: a list page, a launch dialog and a saved result). Pending: embedding result view Stage 2 (linked scrub). |
 
@@ -470,7 +470,7 @@ class ShapeChange:
     number: int             # the format number this shape belongs to
     revision: int           # 1, 2, ... within the number
     change: str             # what changed, in a sentence a user can read
-    raises: bool = False    # True on the first shape of every number above 1
+    raises: bool            # no default. True on the first shape of every number above 1: an older Detail would misread it
     old_meaning: str = ""   # how a file written before this change is read
     sample_set: str = ""    # the stored sample set that holds files of this shape
 
@@ -506,10 +506,9 @@ class Format:
     cache: bool = False             # may be rebuilt; a higher number reads as missing
     in_run_folder: bool = False
     remainder: bool = False         # matches only a file no other line of its root matches
-    open: Mapping[str, str] = {}                # part -> why it is open
-    closed: Mapping[str, frozenset[str]] = {}   # part -> the members it may hold
-    config_parts: Mapping[str, str] = {}        # part -> the key naming the module that closes it
-    entry_scope: Mapping[str, frozenset[str]] = {}  # list part -> the members one entry may hold
+    open: Mapping[str, str] = {}                # part whose member names are someone else's -> whose
+    named: Mapping[str, frozenset[str]] = {}    # open part -> the members in it that are Detail's own
+    entry_lists: tuple[str, ...] = ()           # lists read one entry at a time
     dims: Mapping[str, tuple[str, ...]] = {}    # array -> a name for each axis after the first
     column_types: Mapping[str, str] = {}        # column or member -> its type, where a sample could mislead
     shapes: tuple[ShapeChange, ...] = ()
@@ -734,8 +733,8 @@ def record_number(path: Path, format: str) -> int: ...
 def parse_record(path: Path, format: str) -> dict: ...
 def record_text(format: str, body: Mapping) -> str: ...
 def check_body(body: Mapping, format: str, path: Path) -> int: ...
-def check_config(config: Mapping, members: frozenset[str], format: str, path: Path, *, part: str = "config") -> None: ...
-def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None: ...
+def check_entry(entry: Mapping, format: str, path: Path) -> None: ...
+def known_keys(data: Mapping, owner: type, *, known: Iterable[str] | None = None) -> dict: ...
 ```
 
 - **`read_record`** parses the file (YAML with the unique-key loader, or JSON, by the line's
@@ -744,19 +743,18 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
   raises `UnreadableFileError` with the reason in words. `empty_ok=True` reads an empty file, or one
   holding only comments, as an empty mapping, for the files a person may create empty and fill in later (`storage.yaml`,
   `credentials.yaml`, the experiment's preset and heading stores, a cache index).
-- **`check_body`** is the number and closed-part check on a mapping already parsed (a file a
+- **`check_body`** is the number check on a mapping already parsed (a file a
   person handed in, read by `storage/user_yaml.py`; an archive's manifest). An import reads the
   archived experiment's `config.yaml` with `read_record` as soon as that member is extracted to
   the staging folder, before the rest is extracted and before anything is placed; an export packs
   `config.yaml` first, so for an archive made from now on that is at once. A missing `schema_version` is 1. One that is not an integer is
   `UnreadableFileError`. One above the format's current is `NewerFormatError`. A line's pre-release
-  markers of scope "file" are applied to files of the marker's number. A member a file-scope
-  closed part does not list is `NewerFormatError` naming it. It returns the number.
+  markers of scope "file" are applied to files of the marker's number. A member this Detail does
+  not know is not looked for (*Members this Detail does not know*, below). It returns the number.
 - **`write_record`** writes `schema_version` first, the format's current number, replacing any in
   `body`; a "none yet" format is written with no number, and `experiment_config` at 1 (§3 *The
   experiment's number*). `number=` is accepted for `experiment_config` only (§3 *Old data*); for
-  any other format, or above current, it is a `ValueError`. A member a file-scope closed part does
-  not list is a `ValueError` (a writer bug).
+  any other format, or above current, it is a `ValueError`.
   The write is atomic: a sibling temp file named `<name>.<pid>.<8 hex>.tmp` (a shared `<name>.tmp`
   lets one writer's replace take another's file), moved with `core.atomic.replace` and removed if
   the write fails. YAML is `yaml.dump(..., sort_keys=False)`, JSON `json.dump`. `permissions=`
@@ -768,22 +766,20 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path) -> None
   rewritten through `update_record`, so it keeps the number it carries and is refused when a
   newer Detail made it. A record that cannot be parsed at all is replaced.
 - **`update_record`** is the one read-modify-write: it reads with the parse and number checks only
-  (a higher number is still refused), calls `change` on the mapping, and writes it back with the
-  closed-part check covering only the members `change` added. It changes a file's number only
+  (a higher number is still refused), calls `change` on the mapping, and writes it back. It changes a file's number only
   through `number=`, which `require_number` alone passes (§3 *The experiment's number*): otherwise a
   missing one stays missing, and a file that held nothing at all, read with `empty_ok`, is no record
   any copy of Detail started and is written as a new one. It returns what it wrote. The caller holds
   the file's lock.
-- **`record_number`** returns the number a file carries (1 when missing) without the closed-part
-  check.
+- **`record_number`** returns the number a file carries (1 when missing).
 - **`parse_record`** returns the mapping a file holds, parsed and not checked, for code that
   describes a file instead of using it (`storage/format_shapes.py`, the file check).
 - **`record_text`** returns the YAML text `write_record` would write, for a record that is not
   a file of its own: the manifest packed into an experiment archive.
-- **`check_config`** checks a part that holds a module's settings against `members`, when the
-  settings are used. An unknown setting is `NewerFormatError` naming it.
-- **`check_entry`** checks one entry of a list named in the line's `entry_scope`, and applies
-  markers of scope "entry". An unknown member is `NewerFormatError` naming it.
+- **`check_entry`** applies the line's markers of scope "entry" to one entry of a list named in
+  its `entry_lists`.
+- **`known_keys`** returns a stored mapping without the keys its typed reader has no field for,
+  so `cls(**data)` never stops on one.
 
 No code in `detail/` outside `core/records.py` and `storage/user_yaml.py` calls a YAML or JSON
 parser or dumper on a file, except for files Detail does not own (Ultralytics' `args.yaml` and
@@ -814,98 +810,70 @@ folder that holds no zarr group, an array, or damaged metadata is `UnreadableFil
 is also a `FileNotFoundError`, as zarr's own error is, so a cache reader that rebuilds what is
 missing rebuilds it); a missing
 number is 1; a higher number
-is `NewerFormatError`; a pre-release marker that holds is `PreReleaseFormatError`; an array or
-attribute a closed part does not list is `NewerFormatError` naming it. The number and attributes
-come from the group's `zarr.json`, which the open already loads. The closed-arrays check lists the
-group's folder once per open (names only, no member's `zarr.json`; a name starting with `.` is not
-a member), and once more for each closed subgroup the line names, never an open one. Detail never
-consolidates metadata.
+is `NewerFormatError`; a pre-release marker that holds is `PreReleaseFormatError`. The number and
+attributes come from the group's `zarr.json`, which the open already loads, so the check reads
+nothing more: no folder is listed and no member's `zarr.json` is opened. An array, a subgroup or an
+attribute this Detail does not know is read past. Detail never consolidates metadata.
 
 No caller writes `attrs["schema_version"]`. `PartZarrWriter(path, columns, format, buffer_size)`
 and `PartZarrReader(path, format)` pass the format on, and the typed subclasses fix theirs.
 
-#### Closed and open parts
+#### Members this Detail does not know
 
-**A part is closed unless its line names it open.** In a closed part every member matters: a
-member this Detail does not know means a newer Detail wrote the file, and reading on would misread
-it. In an open part the members are someone else's (a user's columns, an importer's metadata, a
-method's extras), and an unknown one is read.
+**A member this Detail does not know is read past and kept.** A reader takes the members it knows
+by name and ignores the rest; a rewrite writes every member back (*A rewrite keeps what it does
+not know*, below). No list says which members a file may hold, and no read or write refuses a file
+because of one. This is the rule Protocol Buffers, Avro and zarr v3 follow for stored data: a
+reader that refused every addition would make each new member a breaking change.
+
+**The number is what refuses a file.** A change an older Detail would misread (a member whose
+meaning changed, a setting that changes what is computed, an array whose rows mean something
+else) raises the format's number, or the experiment's (§3 *Old data*), and a copy that reads
+only the lower number refuses the file with the newer-Detail sentence. The decision is made when
+the format changes: `scripts/check_stored_samples.py` fails while a writer and the saved shapes
+disagree, and the `ShapeChange` that records the new shape says `raises=True` or `raises=False`
+in so many words (it has no default).
+
+**What a person types is checked where its names are fixed; a free-form settings dict is not.**
+The CLI's options and the typed API methods' signatures reject a name they do not have, and a
+tracker's, a trainer's and a stream importer's settings models refuse an unknown key. A run
+module's config model does not: it is a pydantic model with the default `extra="ignore"`, so a
+misspelt key passed in the dict to `Experiment.run_processing(module_id, config)` is dropped and
+the default used, without a word. That was so before this rule and this rule does not change it.
+A stored record is read with the rule above, and so is a file Detail exports for another copy to
+import (a skeleton under `skeleton:`, an example set, a stream preset, a heading definition): an
+older Detail imports a newer one's export past a key it does not know, and the number refuses one
+it would misread. A skeleton file a person writes bare (`names`, `edges`, `pairs` at the top) is
+what a person types, so it refuses a key it does not take (#31).
 
 A part is named by a path: `""` is the top level of a record; `a.b` a block; `a[]` each entry of a
 list; `a.*` each value of a mapping; `columns` a CSV's columns; `arrays` and `attrs` a zarr group's;
-`groups/<name>/arrays` a subgroup's. `closed` maps each closed part to every member it may hold,
-including every member an older shape had.
-
-The member lists live in `core/format_members.py`, which `core/formats.py` joins to each line:
-
-- `SAMPLED`: what a file of the `v1.0.0` samples holds in each part, taken from the saved shapes.
-- `NOT_IN_A_SAMPLE`: members today's code writes on a path the samples' build does not take (a
-  failed run's `error`, an import's status, a setting only one kind of export has). They are
-  closed members like the rest. The next sample set must hold them; the list only comes down
-  (`tests/storage/test_stored_samples.py`).
-- `RETIRED`: members only a Detail older than the samples wrote (a run's `compute` and
-  `duration_s`, a job's `started_at`, the thin-part settings, the clustering size floor, an old
-  node cache's thumbnails). Today's code writes none of them, so no sample may hold one; a file
-  that holds one was made by an older Detail and reads, and its reader decides what the member
-  means. They were found by reading experiments those builds made through the doorways, and a
-  member found the same way is added here. A typed reader's counterpart is its class's
-  `RETIRED_KEYS`.
-- `UNCHECKED`: a part that is neither closed nor open, with its reason. Today one: the top level
-  of `analysis.yaml`, where a module puts its own result members beside the record's, and where a
-  run of a module since removed must still open.
-
-A writer that adds a member to a closed part lists it there in the same change, with a
-`ShapeChange` on the format's line; `write_record` raises `ValueError` on a member that is not
-listed. A part **keyed by an id** (a recording's id, a video part, a label) is open, and each of
-its values is a closed part of its own (`per_recording.*`). Below any other open part nothing is
-checked: its members are someone else's.
-
-`records.read_record` checks every file-scope closed part of a record. `zarr_store.open_group`
-checks a group's `attrs`, its `arrays` and `groups`, and the arrays of each closed subgroup. A CSV's
-`columns` and an npz's `arrays` are listed for the file check (#182) and are not checked on a read.
-`zarr_store.open_unchecked(path)` opens a store read-only with no check, for code that describes a
-store instead of using it (`storage/format_shapes.py`, the file check).
+`groups/<name>/arrays` a subgroup's. A line's `open` names the parts whose member names are someone
+else's (a user's columns, an importer's metadata, ids): a saved shape does not list them, apart
+from the ones `named` says are Detail's own.
 
 - **Per entry.** `recording_record`'s `detection_runs[]`, `tracking_runs[]`, `embedding_runs[]`,
-  `keypoint_detect_runs[]`, `keypoint_track_runs[]` and `streams[]` are named in `entry_scope` and
-  checked one entry at a time by `check_entry`: an unknown member costs that run or that stream,
-  not the recording. An entry's members are the samples' and, as for a closed part, the ones only
-  an older Detail wrote (`formats._RECORDING_ENTRIES_RETIRED`).
-  `storage/recording.py::run_entries(recording, list)` is the one reader of
-  these lists (`storage/streams.py::list_streams` for the streams): it leaves a refused entry
-  out, and the entry is listed as unreadable (§3 *Old data*). No other module reads them from
-  the mapping (`tests/storage/test_run_list_readers.py`). A rewrite carries a refused entry
-  through unchanged; a write that would change or drop one raises that entry's own refusal,
-  and one that would add one is a `ValueError` (`update_recording`). A check that must not
-  miss an entry (a stream name already taken, an arena or a run that a run depends on) reads
+  `keypoint_detect_runs[]`, `keypoint_track_runs[]` and `streams[]` are named in `entry_lists` and
+  read one entry at a time. `storage/recording.py::run_entries(recording, list)` is the one reader
+  of these lists (`storage/streams.py::list_streams` for the streams): an entry that is not a
+  mapping or has a pre-release form (`check_entry`) is left out, costs that run or that stream and
+  not the recording, and is listed as unreadable (§3 *Old data*). No other module reads them from
+  the mapping (`tests/storage/test_run_list_readers.py`). A rewrite carries such an entry through
+  unchanged; a write that would change or drop one raises that entry's own refusal, and one that
+  would add one is a `ValueError` (`update_recording`). A check that must not miss an entry (a
+  stream name already taken, an arena or a run that a run depends on) reads
   `every_entry(recording, list)` instead, and an action that deletes a run or a stream asks
   `refused_entry(recording, list, name)` before it deletes any file.
-- **A run's stored settings are closed by its module.** `config_parts` names the part and the key
-  that names the module: `processing_run` has `{"config": "module_id"}` and `analysis_run` has
-  `{"params": "module_id"}`. Every module such a part can name has `stored_config_members()`,
-  which returns the fields of its config model, the keys a stored config holds outside that model
-  (`config_keys_outside_model`, declared by the module), the batch keys `<module>_spec` of its
-  `lineage_ref` and `aux_refs`, and its `RETIRED_KEYS`. The settings are checked with
-  `check_config` when they are used ("Start from", a retry, the file check), never when the file
-  is read for a listing or a status: a run a newer Detail made stays listed and readable. A module
-  this Detail has not registered is refused before its settings are read. An analysis module's
-  members are its job's fields apart from `job_id` and `created_at` (`runners.job_params` derives
-  `params` from the job), with the job class's `RETIRED_KEYS`. The one call is
-  `executor/runners.check_stored_settings(record, format, path)`: `Experiment.retry_run` raises
-  what it raises, and "Start from" (`gui/start_from.settings_refusal`) offers such a run greyed,
-  with *made by a newer Detail: unknown setting '<name>'* in its row, so a form is never seeded
-  without the setting. A run whose module has no entry in the run registries (a tool, a
-  comparison) has no settings list and is offered as before.
-- **Typed readers refuse an unknown key.** Every `from_dict` of a stored dataclass and every
-  pydantic model that reads a stored record raises `NewerFormatError` naming a key it does not
-  know. Keys only older shapes had are listed on the class, `RETIRED_KEYS: frozenset[str]`, and
-  accepted. The check is `records.check_keys(data, cls)`, which every such `from_dict` calls
-  first; the class's dataclass fields are the keys it knows. A reader that keeps what it does not
-  know and writes it back (`ExampleSet` and its frames and marks, in `extra`) is an open part and
-  does not call it; `tests/core/test_unknown_settings.py` lists each such reader with its reason.
-- **The machine's files are open at every level.** `storage.yaml` and `credentials.yaml` are shared
-  by every copy of Detail on the computer, of any version, so a key one copy does not know is
-  another's and is kept.
+- **Typed readers drop a key they have no field for.** Every `from_dict` of a stored dataclass
+  that builds its class with `cls(**data)` builds from `records.known_keys(data, cls)`, so a key a
+  newer Detail added, or one only an older Detail wrote, never stops it with a `TypeError`. A
+  reader that picks fields by name needs no call. A reader that keeps what it does not know and
+  writes it back (`ExampleSet` and its frames and marks, in `extra`) keeps doing so.
+- **A run's stored settings seed a form and a retry as they are.** "Start from" offers every run
+  that recorded settings; the form takes the ones it has a field for. A retry passes the stored
+  config to the module's `validate()`, as a first launch does.
+- **The machine's files** (`storage.yaml`, `credentials.yaml`) are shared by every copy of Detail
+  on the computer, of any version, so a key one copy does not know is another's and is kept.
 
 #### The errors and their messages
 
@@ -933,14 +901,14 @@ alone:
 | Case | Sentence |
 |---|---|
 | a newer `config.yaml` | `This experiment was made by a newer Detail. Update Detail to open it.` |
-| a newer run file, an unknown member or setting in one | `This run was made by a newer Detail. Update Detail to open it.` |
+| a newer run file | `This run was made by a newer Detail. Update Detail to open it.` |
 | any other newer file | the same with the line's `noun`: `This recording was made by …`, `This model …`, `This settings file …` |
 | a damaged file | `{relative path} cannot be read: {what is wrong}.` with, for example, `the file is empty`, `line 3, column 7: mapping values are not allowed here`, `the top level is not a mapping`, `no zarr group here` |
 | a store an older Detail started, opened to grow | `This run was started by an earlier Detail and cannot be continued by this one; start it again.` |
 | a pre-release form | `Made by a pre-release Detail; not supported.` |
 
 The detail is one line that follows where there is room: `{relative path}: number {found}; this
-Detail reads up to {supported}`, or `{relative path}: unknown setting '{member}'`. A surface with
+Detail reads up to {supported}`. A surface with
 room for one line shows the sentence; the detail is a second line, a tooltip or the monospace line
 of an item's page. A surface never shows a code or an exception's name.
 
@@ -1816,9 +1784,9 @@ that apply these rules and the messages are §2 *Stored formats*; the tests are 
 4. **A writer writes the current number.** The one exception is `config.yaml` (below).
 5. **A reader reads every number up to its format's current one**, each by the path written for
    it, and never rewrites the file to do so. There is no upgrade step and no "re-run to upgrade".
-6. **A higher number is refused** with the newer-Detail sentence. So is a member of a closed part,
-   or a setting, that this Detail does not know: an addition that must not be ignored does not
-   need a new number to be refused by copies from `v1.1.0` on.
+6. **A higher number is refused** with the newer-Detail sentence, and nothing else is: a member
+   or a setting this Detail does not know is read past and kept (§2 *Members this Detail does not
+   know*). An addition that must not be ignored raises the number (rule 3).
 7. **An old record keeps its old meaning.** When a value's meaning changes without a new shape (a
    status a fixed runner no longer writes, a default that moved), the `ShapeChange` that follows
    says in `old_meaning` how files written before it are read, and the reader does that.
@@ -1835,7 +1803,7 @@ that apply these rules and the messages are §2 *Stored formats*; the tests are 
     replace.
 12. **CSV result tables, append logs and `.npz` arrays** carry no number of their own. Each takes
     the number of the record beside it (`numbered_by`): the record's number goes up when the
-    table would be misread. A CSV's columns are a closed part, read by name.
+    table would be misread. A CSV's columns are read by name.
 13. **The user's own tables** (`metadata.csv`, a file a person hands in to an importer) have no
     number. Their columns are the user's.
 
@@ -5897,7 +5865,8 @@ reads every file.
   of a recording. It then returns no `run_file` entry, and a `recording_run` only where the entry
   in `recording.yaml` is refused.
 - `Recording.unreadable_runs(*, files=True) -> list[UnreadableEntry]`: the `recording_run`
-  entries of one recording, including a run-list entry `check_entry` refused. With
+  entries of one recording, including a run-list entry that is not a mapping or has a
+  pre-release form. With
   `files=False` it reads `recording.yaml` and nothing else, and returns only the run-list
   entries that are refused. **A page drawn each time an item opens reads no file to look for
   damage.** The recording page passes `files=False`: reading every run's record, envelope and
@@ -5957,8 +5926,7 @@ class FileCheckReport:
 ```
 
 - **What it reads.** Every file under the experiment folder, matched by `formats.match`. A record
-  through `read_record` and then its typed reader where it has one (a job through `job_from_dict`;
-  a run's stored settings through `check_config` with the module's `stored_config_members()`); a
+  through `read_record` and then its typed reader where it has one (a job through `job_from_dict`); a
   CSV, JSONL or npz parsed whole, every row and every array (`format_shapes.derive_shape`), which
   shows the file is whole and well formed and is not the format's own reader; a zarr group through
   the doorway, then each array's metadata and one chunk (every chunk with `deep`). Media, text,
@@ -12627,19 +12595,19 @@ a committed set.
 
 | Test | What it holds |
 |---|---|
-| `tests/storage/test_formats.py` (guard) | every line well formed: writers and readers resolve; names unique; no path matched by two lines; shape numbers and revisions continuous; a `raises=True` shape for every number above 1; every record, CSV and zarr line names each of its parts closed or open |
+| `tests/storage/test_formats.py` (guard) | every line well formed: writers and readers resolve; names unique; no path matched by two lines; shape numbers and revisions continuous; a `raises=True` shape for every number above 1 |
 | `tests/storage/test_format_shapes.py` | **the comparison**: the shapes derived from the newest committed set equal the saved shapes; `shape_matches` reports a planted extra array, a changed dtype and a changed chunk shape |
-| `tests/storage/test_stored_samples.py` | **samples coverage**: every file of every committed set matches exactly one line; every saved shape has its `ShapeChange` and every `ShapeChange` its file and a sample; every member a closed part lists appears in a stored sample |
-| `tests/storage/test_record_doorway.py` (guard) | the parser scan and its allowlist; for every record format, a higher number refused with its sentence and detail, a missing number read as 1, each kind of damaged file refused in words, the number written first, a failed write leaving no temp file; an unknown member refused in a closed part and read in an open one |
+| `tests/storage/test_stored_samples.py` | **samples coverage**: every file of every committed set matches exactly one line; every saved shape has its `ShapeChange` and every `ShapeChange` its file and a sample |
+| `tests/storage/test_record_doorway.py` (guard) | the parser scan and its allowlist; for every record format, a higher number refused with its sentence and detail, a missing number read as 1, each kind of damaged file refused in words, the number written first, a failed write leaving no temp file; an unknown member read, and written by a new file, in every format |
 | `tests/storage/test_zarr_seam.py` (guard) | no `open_group(` without `format=`, no module writing `attrs["schema_version"]`; a higher number refused, a missing one read as 1, no group refused, an older store refused for append |
 | `tests/storage/test_format_numbers.py` (guard) | no module-level `SCHEMA_VERSION` and no literal format number outside the doorways |
 | `tests/storage/test_rewrite_keeps_unknown.py` | a rewrite of `recording.yaml`, `storage.yaml` and `config.yaml` by a copy that does not know a member writes it back unchanged; a planted rewrite that rebuilds the mapping fails |
 | `tests/storage/test_cache_compat.py` | a cache entry one number above current reads as missing (previews), stale with its reason (node cache) or pending (frame view) |
-| `tests/core/test_unknown_settings.py` (guard), `tests/api/test_unknown_settings_at_use.py` | every stored dataclass and every module refuses an unknown key or setting, naming it; a run holding one is listed, and "Start from" and a retry refuse it |
+| `tests/core/test_unknown_settings.py` (guard), `tests/api/test_unknown_settings_at_use.py` | every stored dataclass reads a mapping holding a key it has no field for; a run holding an unknown setting is listed, offered by "Start from" and retried |
 | `tests/api/test_experiment_number.py`, `tests/storage/test_experiment_features.py`, `tests/core/test_stored_features.py` | `require_number` and its lock; every feature row complete, with a test that raises it |
 | `tests/api/test_unreadable_entries.py`, `tests/gui/test_unreadable_entries_gui.py` | one unreadable item at a time: the experiment opens, every reconcile completes, the item is listed with its reason on every surface |
 | `tests/api/test_check_files.py`, `tests/test_cli_experiment_check.py` | the file check reports a newer, a damaged and a foreign file, writes nothing, and the command prints `report_text`'s text |
 
 The looping read test above also finds each file's format with `formats.match`, fails for a format
-with no probe, checks every stored config against its module's `stored_config_members()`, and
+with no probe, and
 finds `Experiment.unreadable_entries()` empty on every committed set.

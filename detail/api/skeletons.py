@@ -112,6 +112,7 @@ def resolve_skeleton(source) -> Skeleton:
 
     Raises:
         ValueError: An unknown id, or a file without a skeleton in it.
+        NewerFormatError: The file carries a number above the one this Detail reads.
     """
     if isinstance(source, Skeleton):
         return source
@@ -121,6 +122,8 @@ def resolve_skeleton(source) -> Skeleton:
     path = Path(text)
     if path.suffix.lower() in (".yaml", ".yml") and path.is_file():
         data = read_user_yaml(path) or {}
+        if isinstance(data, dict):
+            records.check_body(data, "skeleton_file", path)
         body = data.get("skeleton", data) if isinstance(data, dict) else None
         if not isinstance(body, dict) or "names" not in body:
             raise ValueError(f"{path} holds no skeleton (no 'names')")
@@ -135,17 +138,22 @@ def resolve_skeleton(source) -> Skeleton:
 
 
 def skeleton_from_file_body(body: dict, source: Path | str, *, bare: bool) -> Skeleton:
-    """The skeleton a hand-written or exported file holds, its keys checked first.
+    """The skeleton a hand-written or exported file holds.
 
     ``bare`` is a file that is the skeleton mapping itself (it may also carry its ``name``
-    and ``schema_version``); otherwise ``body`` is the mapping under ``skeleton:``. A key
-    neither takes (``edgse:``) is refused rather than read as "no edges" (#31).
+    and ``schema_version``), the shape a person writes: a key it does not take
+    (``edgse:``) is refused rather than read as "no edges" (#31). Otherwise ``body`` is
+    the mapping under ``skeleton:``, the shape :func:`export_skeleton` writes: a key this
+    Detail does not know is read past, so a newer Detail's export imports here, and the
+    file's number is what refuses one an older Detail would misread (``DESIGN_PLAN.md``
+    §2 *Members this Detail does not know*).
 
     Raises:
-        ValueError: An unknown key, or a part of the wrong shape (``Skeleton.from_dict``).
+        ValueError: An unknown key in a bare file, or a part of the wrong shape
+            (``Skeleton.from_dict``).
     """
-    allowed = _BARE_FILE_KEYS if bare else _SKELETON_KEYS
-    refuse_unknown_keys(body, allowed, source, "a skeleton")
+    if bare:
+        refuse_unknown_keys(body, _BARE_FILE_KEYS, source, "a skeleton")
     try:
         return Skeleton.from_dict(body)
     except ValueError as exc:
