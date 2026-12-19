@@ -103,7 +103,7 @@ def _unreadable_rows(node) -> list:
 
 def test_the_rail_lists_an_unreadable_run_after_the_readable_ones(qapp, experiment_dir):
     record = experiment_dir / "analysis/an_02/analysis.yaml"
-    _edit(record, lambda body: body["artifacts"][0].update(from_the_future=1))
+    _raise_number(record, "analysis_run")
     window = _window(qapp, experiment_dir)
     node = _open_section(qapp, window, "analysis")
     (row,) = _unreadable_rows(node)
@@ -112,7 +112,7 @@ def test_the_rail_lists_an_unreadable_run_after_the_readable_ones(qapp, experime
     assert row.foreground(0).color() == MUTED
     assert row.toolTip(0).splitlines() == [
         "This run was made by a newer Detail. Update Detail to open it.",
-        "analysis/an_02/analysis.yaml: unknown setting 'artifacts[].from_the_future'",
+        "analysis/an_02/analysis.yaml: number 2; this Detail reads up to 1",
     ]
     assert "an_02" not in " ".join(
         node.child(i).text(0) for i in range(node.childCount() - 1)
@@ -128,7 +128,7 @@ def test_the_rail_lists_an_unreadable_run_after_the_readable_ones(qapp, experime
     detail = next(
         label
         for label in page.findChildren(QLabel)
-        if label.text().startswith("analysis/an_02/analysis.yaml: unknown setting")
+        if label.text().startswith("analysis/an_02/analysis.yaml: number 2")
     )
     assert detail.font().family() == gui_pages._mono().family()
     assert "File: analysis/an_02/analysis.yaml" in texts
@@ -207,24 +207,26 @@ def test_the_overview_says_nothing_when_everything_reads(qapp, experiment_dir):
 
 
 def test_a_recordings_run_history_lists_a_run_it_cannot_read(qapp, experiment_dir):
-    path = experiment_dir / RECORDING / "recording.yaml"
-    _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
+    _raise_number(
+        experiment_dir / RECORDING / "embeddings/emb_01/embedding.yaml",
+        "embedding_record",
+    )
     window = _window(qapp, experiment_dir)
     window._open_recording("recording_000")
     page = window._content.currentWidget()
     drain_until(qapp, lambda: bool(page._unreadable_runs))
     model = page._runs_table.view.model()
     rows = [model.index(r, 1).data() for r in range(model.rowCount())]
-    assert rows[-1] == "det_02 — cannot be read"
-    assert "det_02" not in rows[:-1] and "det_01" in rows
+    assert rows[-1] == "emb_01 — cannot be read"
+    assert "det_01" in rows
     last = model.rowCount() - 1
     assert model.item(last, 1).toolTip().splitlines()[0] == NEWER_RUN
-    assert "detection_runs.from_the_future" in model.item(last, 1).toolTip()
+    assert "number 2; this Detail reads up to 1" in model.item(last, 1).toolTip()
     _shot(page._runs_table, "run_history_row")
     page._open_run_row(model.index(last, 1))
     opened = window._content.currentWidget()
     assert isinstance(opened, gui_pages.UnreadableItemPage)
-    assert _texts(opened)[0] == "det_02 — cannot be read"
+    assert _texts(opened)[0] == "emb_01 — cannot be read"
 
 
 def test_a_run_page_says_which_run_file_cannot_be_read(qapp, experiment_dir):

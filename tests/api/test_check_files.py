@@ -144,7 +144,9 @@ def test_a_damaged_zarr_store_is_one_unreadable_row(experiment_dir):
     assert [(r.path, r.status) for r in rows] == [(rel, "unreadable")]
 
 
-def test_an_unknown_setting_in_a_runs_stored_settings_is_newer(experiment_dir):
+def test_an_unknown_setting_in_a_runs_stored_settings_is_read(experiment_dir):
+    """A member this Detail does not know is not why a file is reported
+    (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*)."""
     _edit(
         experiment_dir / "runs/run_001/run.yaml",
         lambda body: body["config"].update(from_the_future=1),
@@ -152,7 +154,7 @@ def test_an_unknown_setting_in_a_runs_stored_settings_is_newer(experiment_dir):
     result = _by_path(file_check.check_experiment_files(experiment_dir))[
         "runs/run_001/run.yaml"
     ]
-    assert result.status == "newer" and "from_the_future" in result.detail
+    assert result.status == "ok"
 
 
 def test_a_newer_experiment_is_reported_and_nothing_below_it_is_read(experiment_dir):
