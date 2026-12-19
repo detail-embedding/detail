@@ -45,11 +45,11 @@ def _built_page(monkeypatch, **env: str) -> tuple[object, str]:
     return config, hook.on_post_page(PAGE, config=config)
 
 
-def test_published_build_counts_and_says_so(monkeypatch):
+def test_published_build_counts_without_a_footer_note(monkeypatch):
     config, page = _built_page(monkeypatch, DETAIL_DOCS_ANALYTICS="true")
     assert f'data-goatcounter="{COUNTER_URL}"' in page
     assert page.index("gc.zgo.at/count.js") < page.index("</head>")
-    assert "GoatCounter" in config.copyright
+    assert config.copyright is None
     assert "consent" not in config.extra
 
 

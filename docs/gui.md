@@ -70,7 +70,7 @@ Inside a project (rail on the left):
 
 ### Version History {#version-history}
 
-The right end of the mode banner shows the build you are running, such as `v0.1.0 · 2026-09-20 · 033eef0`:
+The right end of the mode banner shows the build you are running, such as `v1.0.0 · 2026-12-18 · 99a0378`:
 the date of the commit your copy is at, and that commit. The date is the quick answer to "is my copy
 current?". A trailing `+` means the copy has local edits on top of that commit.
 

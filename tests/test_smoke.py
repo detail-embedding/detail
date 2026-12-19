@@ -1,12 +1,6 @@
 import numpy as np
 import zarr
 
-import detail
-
-
-def test_package_version():
-    assert detail.__version__ == "0.1.0"
-
 
 def test_experiment_dir_fixture(experiment_dir):
     assert (experiment_dir / "config.yaml").exists()

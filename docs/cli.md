@@ -1550,7 +1550,7 @@ stops part-way because a character did not fit.
 ### `version`
 Which build of detail you are running, read from the git checkout you installed from:
 the version, the commit, its branch and date, and whether you have local edits on top.
-`detail --version` prints the same thing on one line (`v0.1.0 · 2026-09-20 · 033eef0`).
+`detail --version` prints the same thing on one line (`v1.0.0 · 2026-12-18 · 99a0378`).
 
 - `--history N`: also list the newest N changes on your branch, one line each with its
   date and commit. On `main` that is one line per merged change.

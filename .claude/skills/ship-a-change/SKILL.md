@@ -152,6 +152,10 @@ read it before writing user docs. Adding a page is the `add-a-docs-page` skill.
 
 **If a change makes a doc wrong, fixing the doc is part of that change, not a follow-up.**
 
+**The Release notes (`docs/changelog.md`) are the exception: a pull request does not add a line to
+them.** They are written when a release is made (`CONTRIBUTING.md`, *Make a release*), and
+`tests/test_release_notes.py` fails a version number that moves without its section.
+
 Surface parity — a capability reaching the API, CLI *and* GUI — is the `wire-every-surface` skill.
 
 ## 6. What the PR body has to state
@@ -173,7 +177,8 @@ There is no PR template, so write a body that answers:
 
 ### The title is what Version History shows — when the PR is squash-merged
 
-Nothing is appended for Version History, and no version is bumped. The GUI panel and
+Nothing is appended for Version History, and a change does not move the version number: only a
+release does (`CONTRIBUTING.md`, *Make a release*). The GUI panel and
 `detail version --history` read the first-parent log of `main` (`core/buildinfo.py::history`): one
 line per merge, and each line is that commit's **subject**. A squash merge (`gh pr merge --squash`)
 makes the subject the PR title plus `(#N)`, so the title *is* the one-line summary a user reads: say

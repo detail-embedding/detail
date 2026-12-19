@@ -95,7 +95,8 @@ def user_pages() -> list[str]:
 
     The nav, plus the intros: those are in ``exclude_docs`` as standalone pages, but
     ``scripts/gen_docs_*.py`` inlines their prose into pages the site publishes, so they
-    are read by users and belong under the same rules.
+    are read by users and belong under the same rules. Plus the pages under
+    ``not_in_nav``: Release notes is in no tab, and every page's footer links to it.
     """
     config = yaml.load(
         MKDOCS_YML.read_text(encoding="utf-8-sig"), Loader=_TolerantLoader
@@ -106,7 +107,12 @@ def user_pages() -> list[str]:
         p.relative_to(DOCS).as_posix()
         for p in (DOCS / "modules" / "_intros").glob("*.md")
     }
-    return sorted(nav | intros)
+    footer = {
+        line.strip()
+        for line in (config.get("not_in_nav") or "").splitlines()
+        if line.strip() and (DOCS / line.strip()).exists()
+    }
+    return sorted(nav | intros | footer)
 
 
 def banned_terms() -> dict[str, str]:
