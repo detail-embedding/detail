@@ -1,4 +1,4 @@
-"""The file check: read every file of an experiment through its reader, and report.
+"""The file check: read every record, table and array of an experiment, and report.
 
 ``check_experiment_files`` walks an experiment's folder, finds each file's format in the
 table of formats (``core/formats.py``), reads it the way Detail reads it, and returns a
@@ -13,11 +13,14 @@ reported and nothing below it is read.
 What "read" means, by the kind of file:
 
 - a record (YAML, JSON): the record doorway, then its typed reader where it has one (a
-  run's job through ``job_from_dict``; a run's stored settings against its module);
-- a CSV, JSONL or npz file: read whole and described as its format (``format_shapes``);
+  run's job through ``job_from_dict``);
+- a CSV, JSONL or npz file: parsed whole, every row and every array
+  (``format_shapes.derive_shape``). That shows the file is whole and well formed; it is
+  not the format's own reader, which differs from one format to the next;
 - a zarr store: the zarr doorway, then each array's metadata and one chunk (every chunk
   with ``deep``). A store is one row, not one per chunk file;
-- media, text, markers and files made for other programs: listed, not opened.
+- media, text, markers and files made for other programs: ``listed``, never opened. They
+  are counted apart from the files that were read, so "read" means read.
 
 A file no line of the table places is ``not_detail``: something a person put there. It is
 listed and is never a problem.
@@ -43,6 +46,7 @@ from detail.core.dataclasses import job_from_dict
 from detail.core.errors import NewerFormatError
 from detail.core.errors import PreReleaseFormatError
 from detail.core.errors import StoredFormatError
+from detail.core.errors import UnreadableFileError
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import format_shapes
@@ -54,6 +58,7 @@ LISTING = "Listing files"
 READING = "Reading"
 
 OK = "ok"
+LISTED = "listed"
 NEWER = "newer"
 PRE_RELEASE = "pre_release"
 UNREADABLE = "unreadable"
@@ -65,6 +70,7 @@ PROBLEMS = (NEWER, PRE_RELEASE, UNREADABLE)
 #: What the counts line calls each status, in the order it lists them.
 STATUS_WORDS = {
     OK: "read",
+    LISTED: "listed only",
     NOT_DETAIL: "not Detail files",
     NEWER: "made by a newer Detail",
     PRE_RELEASE: "made by a pre-release Detail",
@@ -75,7 +81,6 @@ NO_RECORD = "a run folder with no record: an id claimed and never written"
 
 _RECORD_KINDS = ("yaml", "json")
 _TABLE_KINDS = ("csv", "jsonl", "npz")
-_RUN_RECORDS = ("processing_run", "analysis_run")
 
 Progress = Callable[[str, float, str], None]
 
@@ -87,7 +92,9 @@ class FileResult:
     path: str  # relative POSIX
     format: str | None  # None for a file that matches no line
     number: int | None  # None when not read or not numbered
-    status: str  # "ok" | "newer" | "pre_release" | "unreadable" | "not_detail"
+    # "ok" (read) | "listed" (Detail's, never opened: media, text, a marker) | "newer"
+    # | "pre_release" | "unreadable" | "not_detail"
+    status: str
     reason: str  # "" for ok, else the sentence
     detail: str  # the one-line detail, or ""
 
@@ -140,8 +147,7 @@ class FileCheckReport:
 class _Unit:
     """One file, or one zarr store or folder read as a whole."""
 
-    rel: str  # from the folder being checked
-    matched: str  # from the experiment, for the table
+    rel: str  # from the experiment folder
     format: formats.Format | None
     size: int
 
@@ -175,8 +181,24 @@ def _read_record(path: Path, row: formats.Format) -> tuple[int | None, Mapping]:
         # A job of a module this Detail no longer has is still a readable record: its
         # settings belong to a type that is gone, so there is nothing to read them with.
         if is_job_type(job.get("type")):
-            job_from_dict(dict(job))
+            try:
+                job_from_dict(dict(job))
+            except KeyError as missing:
+                raise _damaged(path, row, f"its job has no {missing}") from missing
+            except TypeError as wrong:
+                raise _damaged(path, row, f"its job does not read: {wrong}") from wrong
     return _number(body, row), body
+
+
+def _damaged(path: Path, row: formats.Format, what: str) -> UnreadableFileError:
+    """A record that parses and that its typed reader cannot build from: a member it
+    needs is missing or is not what it expects. Raised only around the typed reader, so
+    the same errors anywhere else in the check are the check's own bugs and are not
+    reported as a person's damaged file."""
+    shown = core_records.display_path(path)
+    return UnreadableFileError(
+        f"{shown} cannot be read: {what}.", path=shown, format=row.name
+    )
 
 
 def _runner_modules():
@@ -228,7 +250,9 @@ def _read_unit(root: Path, unit: _Unit, deep: bool) -> tuple[FileResult, Mapping
             number = _read_store(path, row, deep)
         elif row.kind in _TABLE_KINDS and format_shapes.has_shape(path, row):
             format_shapes.derive_shape(path, row)
-    except (*dirscan.REPORTED_RECORD_ERRORS, KeyError, TypeError) as refused:
+        else:
+            return FileResult(unit.rel, row.name, None, LISTED, "", ""), {}
+    except dirscan.REPORTED_RECORD_ERRORS as refused:
         return _refusal(unit.rel, row, refused), {}
     return FileResult(unit.rel, row.name, number, OK, "", ""), body
 
@@ -237,10 +261,9 @@ def _read_unit(root: Path, unit: _Unit, deep: bool) -> tuple[FileResult, Mapping
 # listing
 # --------------------------------------------------------------------------- #
 def _units(
-    root: Path, rel_paths: Iterable[str], matched_as: str, progress: Progress | None
+    root: Path, rel_paths: Iterable[str], progress: Progress | None
 ) -> list[_Unit]:
     """The units ``rel_paths`` fall into: a file, or the store or folder it is in."""
-    prefix = f"{matched_as.strip('/')}/" if matched_as.strip("/") else ""
     found: dict[str, _Unit] = {}
     for count, rel in enumerate(rel_paths, start=1):
         if progress is not None and count % 200 == 0:
@@ -249,17 +272,13 @@ def _units(
             size = (root / rel).stat().st_size
         except OSError:
             size = 0
-        place = formats.match_place(prefix + rel, "experiment")
+        place = formats.match_place(rel, "experiment")
         if place is None:
-            found[rel] = _Unit(rel, prefix + rel, None, size)
+            found[rel] = _Unit(rel, None, size)
             continue
-        key = place.unit[len(prefix) :] if place.unit.startswith(prefix) else rel
-        if place.format.kind not in formats.FOLDER_KINDS:
-            key = rel
+        key = place.unit if place.format.kind in formats.FOLDER_KINDS else rel
         held = found.get(key)
-        found[key] = _Unit(
-            key, prefix + key, place.format, size + (held.size if held else 0)
-        )
+        found[key] = _Unit(key, place.format, size + (held.size if held else 0))
     if progress is not None:
         progress(LISTING, 0.0, f"{len(found):,} files")
     return [found[key] for key in sorted(found)]
@@ -317,10 +336,9 @@ def _check(
     rel_paths: Iterable[str],
     progress: Progress | None,
     *,
-    matched_as: str,
     deep: bool,
 ) -> tuple[list[FileResult], dict[str, list[str]]]:
-    units = _units(root, rel_paths, matched_as, progress)
+    units = _units(root, rel_paths, progress)
     total = sum(unit.size for unit in units if unit.format is not None) or 1
     detectors = _detectors()
     results: list[FileResult] = []
@@ -396,9 +414,7 @@ def check_experiment_files(
         return report(refused.found, [_refusal(config.name, row, refused)])
     except dirscan.REPORTED_RECORD_ERRORS:
         number = None  # damaged: reported with the rest, which is still read
-    results, held = _check(
-        experiment_dir, _walk(experiment_dir), progress, matched_as="", deep=deep
-    )
+    results, held = _check(experiment_dir, _walk(experiment_dir), progress, deep=deep)
     results += _folders_with_no_record(experiment_dir)
     problems = []
     if number is not None and number < 2:
@@ -409,45 +425,6 @@ def check_experiment_files(
                 f"{experiment_store.CONFIG_FILENAME} is at {number}"
             )
     return report(number, results, held, problems)
-
-
-def check_paths(
-    root: Path | str,
-    rel_paths: Iterable[str],
-    progress: Progress | None = None,
-    *,
-    matched_as: str = "",
-    deep: bool = False,
-) -> FileCheckReport:
-    """The same check on a list of files under ``root``; writes nothing.
-
-    Args:
-        root: The folder ``rel_paths`` are relative to.
-        rel_paths: The files to read, relative POSIX.
-        progress: As :func:`check_experiment_files`.
-        matched_as: The experiment-relative folder ``root`` stands for, so each file is
-            matched to its format as ``<matched_as>/<rel>`` (a staging folder named for a
-            run folder's final place). Empty means ``root`` is the experiment folder.
-        deep: As :func:`check_experiment_files`.
-
-    Returns:
-        A report with no ``experiment_number`` and no feature problems: ``config.yaml``
-        is not read, so the features found are listed and not judged.
-    """
-    started = time.monotonic()
-    root = Path(root)
-    results, held = _check(
-        root, list(rel_paths), progress, matched_as=matched_as, deep=deep
-    )
-    return FileCheckReport(
-        experiment=root.name,
-        experiment_number=None,
-        detail_version=_version(),
-        files=tuple(sorted(results, key=lambda result: result.path)),
-        features=tuple(sorted(held)),
-        feature_problems=(),
-        elapsed_s=time.monotonic() - started,
-    )
 
 
 # --------------------------------------------------------------------------- #
@@ -469,8 +446,9 @@ def summary_line(report: FileCheckReport) -> str:
 
 
 def counts_line(report: FileCheckReport) -> str:
-    """``2,301 read · 12 not Detail files · 1 cannot be read``: read always, the rest
-    when there are any."""
+    """``2,301 read · 1,840 listed only · 12 not Detail files · 1 cannot be read``: read
+    always, the rest when there are any. "Listed only" is a file of Detail's that the
+    check never opens (a video, an image, a log)."""
     counts = report.counts
     return " · ".join(
         f"{counts[status]:,} {words}"
@@ -484,6 +462,8 @@ def result_text(result: FileResult) -> str:
     for a file that is not Detail's, that."""
     if result.status == OK:
         return "read"
+    if result.status == LISTED:
+        return "listed, not opened"
     if result.status == NOT_DETAIL:
         return result.detail or "not a Detail file"
     # A damaged file's reason starts with its path, which is already beside it.

@@ -12,7 +12,7 @@ To see which files this computer's Detail cannot read, run this in a terminal:
 detail experiment check <experiment folder>
 ```
 
-It reads every file, changes nothing, and works on an experiment that will not open. [Stored files](reference/stored-files.md) explains the numbers and messages.
+It reads every record, table and array, changes nothing, and works on an experiment that will not open. [Stored files](reference/stored-files.md) explains the numbers and messages.
 
 ## One recording, run or model is listed as "cannot be read" {#cannot-be-read}
 

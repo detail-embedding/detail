@@ -5889,12 +5889,11 @@ reads every file.
   detail line in the monospace face, the file's path, and one button, `Show folder`. Nothing on it
   deletes. The launch windows note `1 recording cannot be read` under the recordings list.
 
-**The file check** reads every file of an experiment through its reader, writes nothing, and
-reports any file this Detail cannot read. It lives in `api/file_check.py`:
+**The file check** reads every record, table and array of an experiment, lists the files it
+does not open, writes nothing, and reports any file this Detail cannot read. It lives in `api/file_check.py`:
 
 ```python
 def check_experiment_files(experiment_dir, progress=None, *, deep=False) -> FileCheckReport: ...
-def check_paths(root, rel_paths, progress=None, *, matched_as="", deep=False) -> FileCheckReport: ...
 def report_text(report: FileCheckReport, *, all_files: bool = False) -> str: ...
 
 @dataclass(frozen=True)
@@ -5902,7 +5901,7 @@ class FileResult:
     path: str            # relative POSIX
     format: str | None   # None for a file that matches no line
     number: int | None   # None when not read or not numbered
-    status: str          # "ok" | "newer" | "pre_release" | "unreadable" | "not_detail"
+    status: str          # "ok" (read) | "listed" (Detail's, never opened) | "newer" | "pre_release" | "unreadable" | "not_detail"
     reason: str          # "" for ok, else the sentence
     detail: str          # the one-line detail, or ""
 
@@ -5920,18 +5919,23 @@ class FileCheckReport:
 
 - **What it reads.** Every file under the experiment folder, matched by `formats.match`. A record
   through `read_record` and then its typed reader where it has one (a job through `job_from_dict`); a
-  CSV, JSONL or npz through the format's reader; a zarr group through the doorway, then each
-  array's metadata and one chunk (every chunk with `deep`). Media, text, markers and external
-  files are only listed. A file that matches no line is `not_detail` and is never a problem. A run
+  CSV, JSONL or npz parsed whole, every row and every array (`format_shapes.derive_shape`), which
+  shows the file is whole and well formed and is not the format's own reader; a zarr group through
+  the doorway, then each array's metadata and one chunk (every chunk with `deep`). Media, text,
+  markers and external files are `listed`: they are Detail's, never opened, counted apart from
+  the files that were read, and never a problem. A file that matches no line is `not_detail` and
+  is never a problem. A run
   folder with no record is listed as its own row, `not_detail`, with the detail `a run folder with
   no record: an id claimed and never written`.
 - **The experiment's number.** It calls each feature's `detector` and reports a problem when a
   feature is found and `config.yaml`'s number is below 2. A `config.yaml` above what this Detail
   reads is reported and nothing below it is read.
 - **What it never does.** Write, rename or delete a file; reconcile; write a cache or a log.
-- `check_paths` runs the same check on a list of files under `root`; `matched_as` is the
-  experiment-relative folder `root` stands for (a staging folder named for a run folder's final
-  place). Its report has no `experiment_number` and no feature problems.
+- **What it reports as a file's damage, and what it does not.** A file is `unreadable` for what
+  the read raises as a refusal (`dirscan.REPORTED_RECORD_ERRORS`), and for a stored job its
+  typed reader cannot build from (a member missing or of the wrong kind, caught around that
+  reader alone). A `KeyError` or `TypeError` from anywhere else is the check's own mistake and
+  is raised, never written up as a person's damaged file.
 - `Experiment.check_files(progress=None, *, deep=False) -> FileCheckReport` calls
   `check_experiment_files` on the experiment's folder.
 - **Progress** (§6): stage `Listing files` (fraction 0, the count so far as the detail), then
@@ -5944,7 +5948,7 @@ class FileCheckReport:
 
   ```
   Checked 2,314 files in samples (experiment number 1) with Detail v1.1.0
-    2,301 read · 12 not Detail files · 1 cannot be read
+    461 read · 1,840 listed only · 12 not Detail files · 1 made by a newer Detail
     recordings/recording_002/tracking/track_03/track.yaml
       This run was made by a newer Detail. Update Detail to open it.
       number 2; this Detail reads up to 1
