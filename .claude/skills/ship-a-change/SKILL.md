@@ -87,9 +87,9 @@ when you are triaging a wide failure.
    a merge command
 4. Update user docs if the change touched the CLI, GUI, public API, install/extras or the pipeline
    model — see below
-5. `git push origin HEAD && gh pr create --fill` — `--fill` takes the title from your commits or
-   branch name; make it the user-facing summary (§6). A part: `gh pr create --base <feature-branch>
-   --fill`; without `--base` the pull request goes to `main`
+5. `git push origin HEAD && gh pr create --title "<user-facing summary>" --body-file <file>`, the
+   body filled from `.github/pull_request_template.md` (§6). A part: add `--base <feature-branch>`;
+   without `--base` the pull request goes to `main`
 
 ### Right before merging: verify against the branch you are merging into
 
@@ -160,20 +160,39 @@ Surface parity — a capability reaching the API, CLI *and* GUI — is the `wire
 
 ## 6. What the PR body has to state
 
-There is no PR template, so write a body that answers:
+The shape is `.github/pull_request_template.md`: every section, and every item of its collapsed
+block, with "none" written where there is nothing to say. Its comments say what each one holds, so
+they are not repeated here: the template is the one list. GitHub fills it in when a pull request is
+opened in the browser. From a terminal, copy it to a scratch file, fill it, and pass it with
+`gh pr create --body-file <file>`: `--fill` ignores the template.
 
-- **what changed**, and what class of bug it fixes — `fix-the-class` for the shape of that
-- **what it depends on**, first: a *Depends on* section, **Start after** and **Merge after**, each
-  a linked issue or pull request, or "nothing" (`CLAUDE.md`, *Issues*). Copy it from the issue the
-  PR fixes, and add anything the work turned up
-- **which issue it fixes**, if any: `Closes #N` on its own line, so the issue closes when the PR
-  merges into `main`. A part names its own sub-issue, and the feature branch's pull request into
-  `main` names the feature's issue
-- **which command you ran** and its actual result line
-- **what the guard is**, and that you watched it fail — `guard-that-can-fail`
-- **where the fix stops**: every swept site marked fixed / deliberately-not / hidden, with reasons
-- **for a GUI change, the launch command and what to click** — `gui-surface-change` §6, the item
-  most often left out
+The body has two readers, and both halves are required:
+
+- **The top is for the person who reviews and merges.** Without opening the diff, they can tell
+  what it depends on and which button merges it, why the change exists, what a user sees change,
+  what it costs, and how to try it. Write it in a user's words; a name a reader would have to look
+  up is defined the first time or not used.
+- **The collapsed block is for agents and later maintainers.** `docs/how_we_work.md` R17 is why.
+
+What the template leaves to the rest of the rulebook:
+
+- *Depends on* is copied from the issue, plus anything the work turned up (`CLAUDE.md`,
+  *Issues*). A part's `Closes #N` names its own sub-issue; the feature branch's pull request into
+  `main` names the feature's issue.
+- *Try it* for a GUI change is `gui-surface-change` §6, the item most often left out.
+- The class, the obvious fix rejected and where the fix stops are `fix-the-class`; each guard,
+  and watching it fail, is `guard-that-can-fail`. **Checks** is the command you ran and its actual
+  result line (*Right before merging*, step 4).
+
+**When review changes the pull request, rewrite the top to match.** Its history goes in *Changed
+since opened*, not above *Why*.
+
+**Why the top half exists.** In one round of stacked pull requests (#235 to #254) the bodies
+carried every agent-facing item, and the reviewer still asked about thirty times for what they did
+not say: the point in plain words, how a part fits its feature, why it was so big, what button it
+added, what it cost in speed and upkeep, how to try it. Two of those answers changed the work: a
+recording that took 84 file reads to open (#253), and a hand-kept list of 1,243 names that every
+later change would have had to edit (#254).
 
 ### The title is what Version History shows — when the PR is squash-merged
 

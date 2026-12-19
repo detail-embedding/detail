@@ -131,10 +131,11 @@ on these terms before you sign.
    change.
 3. Run `pytest -q -n auto --dist loadfile` and read the last line (the pass count), not just the
    exit code.
-4. Open the pull request. Say what changed, which command you ran and its result line, and, if
-   you fixed a bug, what test now fails without your fix. If it fixes an issue, put
-   `Closes #N` on its own line. Start the body with a *Depends on* section: the issues or pull
-   requests that must be merged before it, or "nothing". A part's pull request goes into its
+4. Open the pull request and fill in its template (`.github/pull_request_template.md`; GitHub
+   fills it in for you). The top says why, what changes for a user, what it costs and how to
+   try it; the collapsed block below holds the detail, including which command you ran and its
+   result line and, if you fixed a bug, what test now fails without your fix. If it fixes an
+   issue, keep `Closes #N` on its own line. A part's pull request goes into its
    feature's branch, `gh pr create --base <feature-branch>`; without `--base` it goes to `main`.
 
 A fix is expected to cover the kind of bug, not only the one instance you hit. The
