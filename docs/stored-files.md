@@ -1,0 +1,24 @@
+# Stored files
+
+How Detail knows whether it can read a file it finds in an experiment, and what its messages about one mean.
+
+## The number on a file
+
+Most files Detail writes carry a number, `schema_version`, as their first line. It says which form of the file this is.
+
+- **Detail reads every number up to the one it knows**, and never rewrites a file to a newer form just because it opened it. An experiment made with an older release opens in a newer one unchanged.
+- **The number goes up only when an older Detail would misread the file.** A newer release that only adds something an older one can safely ignore keeps the number.
+- **A file with a higher number than this Detail knows is refused**, and so is a file that holds a setting this Detail does not know. Both mean a newer Detail wrote it.
+- Tables (`.csv`), logs and array files take the number of the record beside them. Your own tables have none.
+
+## The messages you can see
+
+| Message | What it means | What to do |
+| --- | --- | --- |
+| *This experiment was made by a newer Detail. Update Detail to open it.* (also said of a run, a recording, a model and other items) | The file carries a number, or a setting, that this version does not know. Another computer has used it with a newer Detail. | [Update Detail](user-guides/launch-and-update.md#update-detail) on this computer. The file is not changed. See [Troubleshooting](troubleshooting.md#newer-detail). |
+| *Made by a pre-release Detail; not supported.* | The file has a form that only test versions before v1.0.0 wrote. | Make the item again with this version. |
+| *`<file>` cannot be read: ...* | The file is damaged or is not what Detail wrote: for example cut short, or edited by hand into something that does not parse. | The message names the line. Restore the file from a backup, or delete the item and make it again. |
+
+Only `config.yaml` can stop an experiment from opening. Any other file that cannot be read costs only its own recording, run or model, which Detail lists with the reason ([App screens](gui.md#unreadable-items)).
+
+To read every file of an experiment and list any that cannot be read, run `detail experiment check <dir>` in a terminal ([Using the CLI](cli.md)). It changes nothing.

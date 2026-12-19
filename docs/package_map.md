@@ -43,6 +43,7 @@ detail/
 │   │                     # removed), TEMPORAL_CLUSTER_METHODS, TOOLS, CHECKS, STREAM_CONSUMERS;
 │   │                     # MODEL_REGISTRIES makes the three model dicts one model-id namespace
 │   ├── errors.py         # UserInputError: an ordinary input mistake, shown by the CLI root
+│   │                     # as one `Error:` line (cli.USER_ERRORS) and by GUI dialogs
 │   ├── records.py        # the record doorway (DESIGN_PLAN §2): read_record / write_record /
 │   │                     # update_record for every YAML and JSON file Detail owns; checks and
 │   │                     # writes the format's number. Reached as storage/records.py
@@ -52,7 +53,6 @@ detail/
 │   │                     # of stored file (where, number, writer, readers, open parts, every
 │   │                     # shape it has had), match(), and MAY_WRITE_IN_RUN; imports nothing
 │   │                     # from detail
-│   │                     # as one `Error:` line (cli.USER_ERRORS) and by GUI dialogs
 │   ├── atomic.py         # replace / retry_on_lock / file_lock — the seam every
 │   │                     # concurrently-read experiment file is written through
 │   ├── utils.py          # resolve_device, resolve_track_id, t_ns conv, polygon_at_frame
