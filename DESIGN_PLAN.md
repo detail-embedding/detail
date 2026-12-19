@@ -5921,7 +5921,8 @@ reads every file.
   cannot be read (`unreadable_entries(kinds=..., files=False)`), `{id} — cannot be read`, muted,
   with the reason as its tooltip. A recording's run history has the same row per run whose entry
   in `recording.yaml` is refused (`unreadable_runs(files=False)`). The experiment overview has no
-  count of unreadable items; its `Check this experiment's files` button is the full sweep. A
+  count of unreadable items and no button for the file check: `detail experiment check` is the
+  full sweep. A
   run's page reads its own folder, and shows `{file}: cannot be read — {reason}` for each `run_file` entry,
   where the file's content would be. A row opens `UnreadableItemPage`: the id, the reason, the
   detail line in the monospace face, the file's path, and one button, `Show folder`. Nothing on it
@@ -5988,11 +5989,12 @@ class FileCheckReport:
       This run was made by a newer Detail. Update Detail to open it.
       number 2; this Detail reads up to 1
   ```
-- **GUI.** The experiment overview's button `Check this experiment's files` runs it behind a bar
-  with Cancel (`gui/busy.py::run_progress`) and opens `FileCheckDialog` (`gui/file_check.py`): the
-  two summary lines, the feature problems, a table of the problem files (File, What it is, Number,
-  Result), `Show all files`, and `Copy report`, which copies `report_text`'s text, so the dialog
-  and the command never differ.
+- **Not in the GUI.** The file check has no button. It is a maintainer's check (before a change
+  to a writer goes out, and on a report from a machine the maintainer cannot reach), the app
+  already lists an item it cannot read where that item would be, and a button nothing on the
+  page leads to is one more thing to explain. A person asked for a report runs the command
+  and pastes its text. `report_text` is the one renderer, so a surface added later prints the
+  same text.
 
 ### CLI entry points
 
@@ -12632,7 +12634,7 @@ a committed set.
 | `tests/core/test_unknown_settings.py` (guard), `tests/api/test_unknown_settings_at_use.py` | every stored dataclass and every module refuses an unknown key or setting, naming it; a run holding one is listed, and "Start from" and a retry refuse it |
 | `tests/api/test_experiment_number.py`, `tests/storage/test_experiment_features.py`, `tests/core/test_stored_features.py` | `require_number` and its lock; every feature row complete, with a test that raises it |
 | `tests/api/test_unreadable_entries.py`, `tests/gui/test_unreadable_entries_gui.py` | one unreadable item at a time: the experiment opens, every reconcile completes, the item is listed with its reason on every surface |
-| `tests/api/test_check_files.py`, `tests/test_cli_experiment_check.py`, `tests/gui/test_file_check_gui.py` | the file check reports a newer, a damaged and a foreign file, writes nothing, and gives the same text in the CLI and the dialog |
+| `tests/api/test_check_files.py`, `tests/test_cli_experiment_check.py` | the file check reports a newer, a damaged and a foreign file, writes nothing, and the command prints `report_text`'s text |
 
 The looping read test above also finds each file's format with `formats.match`, fails for a format
 with no probe, checks every stored config against its module's `stored_config_members()`, and

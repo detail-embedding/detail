@@ -244,8 +244,9 @@ be read and changes nothing.
       number 2; this Detail reads up to 1
   ```
 
-  From Python: `Experiment.check_files()`. In the app: **Check this experiment's files** on
-  the experiment overview.
+  From Python: `Experiment.check_files()`. The app has no button for it: it is a check a
+  maintainer runs, or asks someone to run and paste, and the app already lists an item it
+  cannot read where that item would be.
 - `import-metadata --experiment <dir> --csv <file> [--key <column>] [--dry-run]`: bulk-set
   recording grouping variables from a CSV (see [Recording information](#recording-information)).
 - `export-metadata --experiment <dir> --csv <file>`: write the current metadata to a
