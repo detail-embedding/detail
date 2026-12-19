@@ -159,6 +159,35 @@ def build_info() -> BuildInfo:
     )
 
 
+def first_label_containing(commit: str) -> str | None:
+    """The earliest release label (``v*``) whose history holds ``commit``.
+
+    ``None`` when no label holds it yet, and outside a git checkout (a built wheel).
+    """
+    out = _git("tag", "--list", "v*", "--contains", commit, "--sort=version:refname")
+    return out.splitlines()[0].strip() if out else None
+
+
+def latest_label() -> str | None:
+    """The newest release label (``v*``), or ``None`` with no label or no checkout."""
+    out = _git("tag", "--list", "v*", "--sort=-version:refname")
+    return out.splitlines()[0].strip() if out else None
+
+
+def commit_adding(path: Path | str) -> str | None:
+    """The commit that added ``path`` (relative to the source tree), or ``None`` for a
+    file not committed yet and outside a git checkout."""
+    out = _git(
+        "log", "--diff-filter=A", "--format=%H", "-1", "--", Path(path).as_posix()
+    )
+    return out.splitlines()[0].strip() if out else None
+
+
+def in_checkout() -> bool:
+    """Whether the source tree is a git checkout this process can read."""
+    return _git("rev-parse", "--git-dir") is not None
+
+
 def history(limit: int = 200) -> list[HistoryEntry]:
     """The newest ``limit`` first-parent commits of HEAD, newest first; empty outside git.
 
