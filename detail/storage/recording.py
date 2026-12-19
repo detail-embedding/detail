@@ -195,17 +195,24 @@ def update_recording(recording_dir: Path | str, change: Callable[[dict], Any]) -
 
     Raises:
         FileNotFoundError: If ``recording.yaml`` is absent.
-        StoredFormatError: If it is damaged, or was made by a newer Detail.
+        StoredFormatError: If it is damaged, or was made by a newer Detail; or ``change``
+            changed or dropped a run or stream entry this Detail cannot use (that entry's
+            own refusal: the entry is a newer Detail's, and an older one never damages it).
     """
     path = Path(recording_dir) / RECORDING_FILENAME
 
     def checked(body: dict):
-        # An entry the file already held that this Detail cannot use is carried through.
-        # One this write adds is a writer bug: say so here, not at the next read.
+        # An entry the file already held that this Detail cannot use is carried through
+        # unchanged: a change that edits or drops one is refused with its reason, nothing
+        # written. One this write adds is a writer bug: say so here, not at the next read.
         held = _refused_entries(body)
         returned = change(body)
         after = returned if isinstance(returned, dict) else body
-        for list_name, entry, refused in _refused_entries(after):
+        kept = _refused_entries(after)
+        for list_name, entry, refused in held:
+            if not any(entry == was for name, was, _ in kept if name == list_name):
+                raise refused
+        for list_name, entry, refused in kept:
             if not any(entry == was for name, was, _ in held if name == list_name):
                 raise ValueError(
                     f"{list_name} entry {entry.get('id') or entry.get('name')!r}: "
@@ -286,10 +293,22 @@ def set_import_status(
         owner_file.release(owner)
 
 
+def _entry_part(list_name: str) -> str:
+    """The table's name for an entry of the list ``list_name`` (``detection_runs[]``)."""
+    return f"{list_name}[]"
+
+
+def _checked_lists() -> list[str]:
+    """``recording.yaml``'s lists the table checks one entry at a time, by their key."""
+    return [
+        part.removesuffix("[]") for part in formats.get("recording_record").entry_scope
+    ]
+
+
 #: ``recording.yaml``'s run lists, in the order the stages run: the lists of the table's
 #: ``entry_scope`` other than ``streams``.
 RUN_LISTS: tuple[str, ...] = tuple(
-    name for name in formats.get("recording_record").entry_scope if name != STREAMS_LIST
+    name for name in _checked_lists() if name != STREAMS_LIST
 )
 
 
@@ -301,7 +320,7 @@ def _entry_refusal(entry: object, list_name: str, path: Path | str):
         records.check_entry(
             entry,
             "recording_record",
-            list_name,
+            _entry_part(list_name),
             path,
             noun="stream" if list_name == STREAMS_LIST else "run",
         )
@@ -313,7 +332,7 @@ def _entry_refusal(entry: object, list_name: str, path: Path | str):
 def _refused_entries(recording: Mapping) -> list[tuple[str, dict, StoredFormatError]]:
     """``(list, entry, why)`` for each mapping entry of a per-entry list that is refused."""
     found = []
-    for list_name in formats.get("recording_record").entry_scope:
+    for list_name in _checked_lists():
         for entry in _list_entries(recording, list_name):
             refused = _entry_refusal(entry, list_name, RECORDING_FILENAME)
             if isinstance(refused, StoredFormatError):
@@ -322,7 +341,7 @@ def _refused_entries(recording: Mapping) -> list[tuple[str, dict, StoredFormatEr
 
 
 def _list_entries(recording: Mapping, list_name: str) -> list:
-    if list_name not in formats.get("recording_record").entry_scope:
+    if list_name not in _checked_lists():
         raise KeyError(f"{list_name!r} is not a per-entry list of recording.yaml")
     held = recording.get(list_name)
     return held if isinstance(held, list) else []
@@ -348,6 +367,48 @@ def run_entries(recording: Mapping, runs_key: str) -> list[dict]:
     ]
 
 
+def every_entry(recording: Mapping, list_name: str) -> list[dict]:
+    """Every entry of ``recording[list_name]``, the ones :func:`run_entries` leaves out
+    included.
+
+    **Only for a check that must not miss one**: a name or an id already taken, or a run
+    that depends on something. An entry this Detail cannot use is still the user's (a
+    newer Detail wrote it), so a new stream must not take its name and its folder, and an
+    arena it names must not be deleted under it. Never use what this returns as a run or a
+    stream: that is :func:`run_entries`.
+
+    Raises:
+        KeyError: ``list_name`` is not one of the lists checked per entry.
+    """
+    return [
+        entry
+        for entry in _list_entries(recording, list_name)
+        if isinstance(entry, dict)
+    ]
+
+
+def refused_entry(
+    recording: Mapping, list_name: str, name: str
+) -> StoredFormatError | None:
+    """Why the entry of ``list_name`` named ``name`` (a stream's ``name``, a run's ``id``)
+    cannot be used, or ``None`` when it can or there is none.
+
+    What an action that would delete or change that entry asks first: an entry this
+    Detail cannot use is a newer Detail's, and an older one never damages it. Raise the
+    answer, or list it. A list the table does not check one entry at a time refuses no
+    entry, as ``records.check_entry`` does not check it.
+    """
+    if list_name not in _checked_lists():
+        return None
+    key = "name" if list_name == STREAMS_LIST else "id"
+    for entry in every_entry(recording, list_name):
+        if entry.get(key) == name:
+            refused = _entry_refusal(entry, list_name, RECORDING_FILENAME)
+            if refused is not None:
+                return refused
+    return None
+
+
 def unreadable_run_entries(
     recording_dir: Path | str, recording: Mapping, experiment_dir: Path | str
 ) -> list[dirscan.UnreadableEntry]:
@@ -360,7 +421,7 @@ def unreadable_run_entries(
     except ValueError:
         shown = path.as_posix()
     found = []
-    for list_name in formats.get("recording_record").entry_scope:
+    for list_name in _checked_lists():
         kind = "stream" if list_name == STREAMS_LIST else "recording_run"
         key = "name" if list_name == STREAMS_LIST else "id"
         for index, entry in enumerate(_list_entries(recording, list_name)):
