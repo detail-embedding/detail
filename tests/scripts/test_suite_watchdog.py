@@ -99,6 +99,8 @@ def _run(project: Path, *args: str, budget_s: float = 150.0):
         "1"  # the scratch run stays off the status line
     )
     cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *args]
+    # Its own temp folder: see tests/scripts/test_inner_pytest_temp.py.
+    cmd += ["--basetemp", str(project / "inner-tmp")]
     started = time.monotonic()
     proc = subprocess.run(
         cmd,

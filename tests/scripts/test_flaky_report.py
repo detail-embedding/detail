@@ -43,6 +43,8 @@ def _run_pytest(tmp_path: Path, log: Path, *args: str) -> subprocess.CompletedPr
     env["PYTHONPATH"] = str(REPO)
     cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
     cmd += ["-p", "scripts.suite_progress_plugin", *args, "test_sample.py"]
+    # Its own temp folder: see tests/scripts/test_inner_pytest_temp.py.
+    cmd += ["--basetemp", str(tmp_path / "inner-tmp")]
     return subprocess.run(
         cmd, cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8"
     )
