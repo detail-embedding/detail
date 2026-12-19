@@ -26,7 +26,18 @@ def finished(thread, what: str, timeout_ms: int = WORKER_TIMEOUT_MS) -> None:
 
     ``what`` is what the thread was doing, because the failure this replaces read as an unrelated
     assertion three lines later.
+
+    A thread Qt has already deleted has finished: a worker started through ``gui/busy.py`` deletes
+    itself on its own ``finished`` signal, so a test that pumps the event loop between taking the
+    reference and joining it can be holding a wrapper whose thread is done and gone, and ``wait``
+    on it raises ``RuntimeError``. Deletion happens only in the event loop of the thread calling
+    this, so the check cannot go stale before the ``wait``. The class is written up in
+    ``tests/gui/test_waits_are_checked.py``.
     """
+    from PyQt6 import sip
+
+    if sip.isdeleted(thread):
+        return
     assert thread.wait(timeout_ms), (
         f"{what} did not finish within {timeout_ms / 1000:.0f}s. That is a hang or a deadlock — "
         "this timeout is a failsafe, not a budget, so a slow machine does not reach it."
