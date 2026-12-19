@@ -230,15 +230,17 @@ be read and changes nothing.
   still shown. So is anything else that cannot be read (a run, a dataset, a file beside a
   run's results), followed by `N items cannot be read; run "detail experiment check <dir>"
   for details.` See [Items that cannot be read](#items-that-cannot-be-read).
-- `check <dir> [--deep] [--all] [--json]`: read every file of the experiment and list any
-  this Detail cannot read. Nothing is changed. It does not open the experiment, so it works
+- `check <dir> [--deep] [--all] [--json]`: read every record, table and array of the
+  experiment and list any this Detail cannot read. Nothing is changed. It does not open the experiment, so it works
   on one this Detail refuses to open. `--deep` also reads every chunk of every array (slow on
   a large experiment); `--all` lists every file, not only the problems; `--json` prints the
-  report as one JSON object. Exit status 0 when every file was read, 1 otherwise.
+  report as one JSON object. Exit status 0 when no file is unreadable, 1 otherwise.
+  Records, tables and arrays are read. Videos, images and logs are counted as *listed only*:
+  the check does not open them.
 
   ```
   Checked 2,314 files in samples (experiment number 1) with Detail v1.1.0
-    2,301 read · 12 not Detail files · 1 made by a newer Detail
+    461 read · 1,840 listed only · 12 not Detail files · 1 made by a newer Detail
     recordings/recording_002/embeddings/emb_03/embedding.yaml
       This run was made by a newer Detail. Update Detail to open it.
       number 2; this Detail reads up to 1
