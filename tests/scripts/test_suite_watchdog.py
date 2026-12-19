@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 import time
 import tomllib
 from importlib.metadata import version
@@ -43,6 +42,8 @@ from pathlib import Path
 
 import pytest
 from packaging.version import Version
+
+from tests.inner_pytest import pytest_command
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -98,7 +99,7 @@ def _run(project: Path, *args: str, budget_s: float = 150.0):
     env["DETAIL_SUITE_PROGRESS_ACTIVE"] = (
         "1"  # the scratch run stays off the status line
     )
-    cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *args]
+    cmd = pytest_command(project, "-p", "no:cacheprovider", *args)
     started = time.monotonic()
     proc = subprocess.run(
         cmd,
