@@ -355,7 +355,9 @@ def test_the_one_shape_no_set_holds_is_the_experiments_number_2(placed):
 
 def test_a_shape_change_with_no_saved_shape_is_reported():
     row = formats.get("track_record")
-    added = formats.ShapeChange(1, 2, "a planted change", sample_set="v9.9.9")
+    added = formats.ShapeChange(
+        1, 2, "a planted change", raises=False, sample_set="v9.9.9"
+    )
     planted = {
         **formats.FORMATS,
         row.name: dataclasses.replace(row, shapes=(*row.shapes, added)),

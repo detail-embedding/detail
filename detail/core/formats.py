@@ -49,12 +49,18 @@ FOLDER_KINDS = ("zarr", "folder")
 
 @dataclass(frozen=True)
 class ShapeChange:
-    """One shape a format has had."""
+    """One shape a format has had.
+
+    ``raises`` has no default: whoever records a change says whether an older Detail would
+    misread a file of this shape (``True``, on the first shape of a new number) or can read
+    past what was added (``False``). Nothing else refuses a file for an addition
+    (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*).
+    """
 
     number: int
     revision: int
     change: str
-    raises: bool = False
+    raises: bool
     old_meaning: str = ""
     sample_set: str = ""
 
@@ -163,7 +169,9 @@ _R = "recordings/{recording}"
 _A = "analysis/{run}"
 _AS = "analysis/{run}/snapshots/{snapshot}"
 
-_FIRST = (ShapeChange(1, 1, "The shape at the first release.", sample_set=_SET),)
+_FIRST = (
+    ShapeChange(1, 1, "The shape at the first release.", raises=False, sample_set=_SET),
+)
 _PARTIAL_STATUS = (
     "`partial`, written on a stopped run before the fix, reads as not complete"
 )
@@ -537,6 +545,7 @@ _ROWS: tuple[Format, ...] = (
                 1,
                 "The shape at the first release. A stopped run's status is"
                 " `cancelled` (#158).",
+                raises=False,
                 old_meaning=_PARTIAL_STATUS,
                 sample_set=_SET,
             ),
@@ -599,6 +608,7 @@ _ROWS: tuple[Format, ...] = (
                 1,
                 "The shape at the first release. `status` says what the run did:"
                 " `complete`, `failed` or `cancelled` (#150).",
+                raises=False,
                 old_meaning=_PARTIAL_STATUS,
                 sample_set=_SET,
             ),
@@ -1058,6 +1068,7 @@ _ROWS: tuple[Format, ...] = (
                 1,
                 "The shape at the first release. `windows` holds `anchor`,"
                 ' `"recording_start"` or `"subject_start"` (#151).',
+                raises=False,
                 old_meaning="a `windows` without `anchor` was built over each"
                 " unit's coverage span (read as `subject_start`)",
                 sample_set=_SET,

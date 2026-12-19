@@ -17,8 +17,10 @@ Nothing is wrong at the line where either is written.
   sentence and the detail line; a missing number reads as 1; an empty, a zero-filled, a
   non-UTF-8 and a non-mapping file are each refused in words; the number is written first
   and replaces one in the body; a failed write leaves no temp file.
-- On a line planted in a test copy of the table: an unknown member of a closed part is
-  refused by name, one of an open part is read, and a marker refuses files of its number.
+- A member this Detail does not know is read, and written, in every record format
+  (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*): the number is what refuses
+  a file. A member check planted back into the doorway is caught.
+- On a line planted in a test copy of the table: a marker refuses files of its number.
 """
 
 from __future__ import annotations
@@ -243,13 +245,10 @@ def _text(path: pathlib.Path, body: dict) -> str:
 
 
 def _body(format: str, count: int = 2) -> dict:
-    """A body of up to ``count`` members the format's top level may hold: a closed top
-    level refuses any other, and this file's tests are about the number, not the members.
-    """
-    row = formats.get(format)
-    listed = sorted(row.closed.get("", frozenset()) - {"schema_version"})
-    names = listed if listed and "" not in row.open else ["id", "name"]
-    return {name: "x" for name in names[:count]}
+    """A body of up to ``count`` members. Any will do: no format refuses a member, and
+    this file's tests are about the number."""
+    del format
+    return {name: "x" for name in ["id", "name"][:count]}
 
 
 @pytest.mark.parametrize("format", RECORD_FORMATS)
@@ -474,20 +473,15 @@ def test_the_path_shown_is_from_the_experiment(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# Closed and open parts, and markers, on a line planted in a copy of the table
+# Unknown members, and markers, on a line planted in a copy of the table
 # --------------------------------------------------------------------------- #
 @pytest.fixture
 def planted(monkeypatch):
-    """``processing_run`` with a closed top level, a closed block, an open block and a
-    marker for a pre-release form of number 1."""
+    """``processing_run`` at number 2, with an open block and a marker for a pre-release
+    form of number 1."""
     row = dataclasses.replace(
         formats.get("processing_run"),
         current=2,
-        closed={
-            "": frozenset({"id", "status", "params", "notes", "recordings"}),
-            "params": frozenset({"model", "batch_size"}),
-            "recordings[]": frozenset({"id", "status"}),
-        },
         open={"notes": "whatever a user typed"},
         pre_release=(
             formats.PreReleaseMarker(
@@ -509,46 +503,30 @@ def _run(tmp_path: pathlib.Path, body: dict) -> pathlib.Path:
 
 
 @pytest.mark.parametrize(
-    "body, member",
+    "body",
     [
-        ({"id": "r", "priority": 3}, "priority"),
-        ({"id": "r", "params": {"model": "m", "stride": 2}}, "params.stride"),
-        (
-            {"id": "r", "recordings": [{"id": "a"}, {"id": "b", "gpu": 1}]},
-            "recordings[].gpu",
-        ),
+        {"id": "r", "priority": 3},
+        {"id": "r", "params": {"model": "m", "stride": 2}},
+        {"id": "r", "recordings": [{"id": "a"}, {"id": "b", "gpu": 1}]},
+        {"id": "r", "notes": {"anything": 1, "at all": [2]}},
     ],
 )
-def test_an_unknown_member_of_a_closed_part_is_refused_by_name(
-    tmp_path, planted, body, member
-):
-    path = _run(tmp_path, {"schema_version": 2, **body})
-    with pytest.raises(NewerFormatError) as refused:
-        records.read_record(path, "processing_run")
-    assert str(refused.value) == (
-        "This run was made by a newer Detail. Update Detail to open it."
-    )
-    assert refused.value.detail == f"run.yaml: unknown setting '{member}'"
-    assert refused.value.found is None and refused.value.supported is None
+def test_an_unknown_member_is_read_wherever_it_is(tmp_path, planted, body):
+    stored = {"schema_version": 2, **body}
+    assert records.read_record(_run(tmp_path, stored), "processing_run") == stored
 
 
-def test_an_unknown_member_of_an_open_part_is_read(tmp_path, planted):
-    body = {"schema_version": 2, "id": "r", "notes": {"anything": 1, "at all": [2]}}
-    assert records.read_record(_run(tmp_path, body), "processing_run") == body
-
-
-def test_a_writer_cannot_add_a_member_the_table_does_not_list(tmp_path, planted):
+def test_a_writer_adds_a_member_without_listing_it_anywhere(tmp_path, planted):
     path = tmp_path / "run.yaml"
-    with pytest.raises(ValueError, match="has no member 'priority'; a new member is"):
-        records.write_record(path, "processing_run", {"id": "r", "priority": 1})
-    records.write_record(path, "processing_run", {"id": "r"})
-    with pytest.raises(ValueError, match="has no member 'params.stride'"):
-        records.update_record(
-            path, "processing_run", lambda body: body.update(params={"stride": 2})
-        )
+    records.write_record(path, "processing_run", {"id": "r", "priority": 1})
+    records.update_record(
+        path, "processing_run", lambda body: body.update(params={"stride": 2})
+    )
     assert records.read_record(path, "processing_run") == {
         "schema_version": 2,
         "id": "r",
+        "priority": 1,
+        "params": {"stride": 2},
     }
 
 
@@ -561,38 +539,41 @@ def test_a_marker_refuses_files_of_its_number_only(tmp_path, planted):
         "run.yaml: it lists sessions, from before recordings were called that"
     )
     assert isinstance(refused.value, StoredFormatError)
-    # the same member in a file of number 2 is not the marker's business: there it is an
-    # unknown member of a closed part, which is a different refusal
-    with pytest.raises(NewerFormatError):
-        records.read_record(
-            _run(tmp_path, {"schema_version": 2, "id": "r", "sessions": []}),
-            "processing_run",
-        )
+    # the same member in a file of number 2 is not the marker's business: it is read
+    newer = {"schema_version": 2, "id": "r", "sessions": []}
+    assert records.read_record(_run(tmp_path, newer), "processing_run") == newer
     # and a number 1 file without the marker's member is read
     assert records.read_record(_run(tmp_path, {"id": "r"}), "processing_run") == {
         "id": "r"
     }
 
 
-def test_settings_and_entries_are_checked_when_they_are_used(tmp_path, planted):
-    """``check_config`` and ``check_entry`` are the use-time halves: a listing reads a
-    record whose settings it does not know, and the surface that uses them refuses."""
+def test_an_entry_marker_refuses_the_entry_and_nothing_else(tmp_path, planted):
+    row = dataclasses.replace(
+        planted,
+        pre_release=(
+            formats.PreReleaseMarker(
+                number=1,
+                scope="entry",
+                when=(formats.Condition("", "has", "session_id"),),
+                what="it names a session",
+            ),
+        ),
+    )
+    formats.FORMATS["processing_run"] = row  # the fixture's setitem restores it
     path = _run(tmp_path, {"schema_version": 2, "id": "r"})
-    records.check_config({"model": "m"}, frozenset({"model"}), "processing_run", path)
-    with pytest.raises(NewerFormatError) as refused:
-        records.check_config(
-            {"model": "m", "stride": 2}, frozenset({"model"}), "processing_run", path
-        )
-    assert refused.value.detail == "run.yaml: unknown setting 'config.stride'"
-    records.check_entry({"id": "a"}, "processing_run", "recordings[]", path)
+    records.check_entry({"id": "a", "later": 1}, "processing_run", path)
+    with pytest.raises(PreReleaseFormatError) as refused:
+        records.check_entry({"id": "a", "session_id": "s"}, "processing_run", path)
+    assert refused.value.detail == "run.yaml: it names a session"
 
 
 # --------------------------------------------------------------------------- #
-# every closed part of every record format, and every open one
+# an unknown member in every record format, at the top level and in each open part
 # --------------------------------------------------------------------------- #
-# Data-driven over the table (``core/format_members.py``), so a part is covered the day
-# it is listed. A body is built along the part's path: ``a.b`` nests a block, ``a[]`` a
-# one-entry list, ``a.*`` one value under a made-up id.
+# Data-driven over the table, so a format is covered the day it has a line. A body is
+# built along the part's path: ``a.b`` nests a block, ``a[]`` a one-entry list, ``a.*``
+# one value under a made-up id.
 LATER = "zz_later"
 
 
@@ -609,59 +590,50 @@ def _nest(part: str, leaf: dict) -> dict:
     return body
 
 
-def _under(part: str, others) -> bool:
-    return any(part == o or part.startswith((o + ".", o + "[")) for o in others)
-
-
-def _file_scope(row: formats.Format) -> list[str]:
-    """The closed parts the record doorway checks on a read: not a module's settings
-    and not a per-entry list, which are checked when they are used."""
-    skipped = [*row.config_parts, *row.entry_scope]
-    return sorted(part for part in row.closed if not _under(part, skipped))
-
-
-CLOSED_PARTS = [
-    (name, part) for name in RECORD_FORMATS for part in _file_scope(formats.get(name))
-]
-OPEN_PARTS = [
-    (name, part) for name in RECORD_FORMATS for part in sorted(formats.get(name).open)
+PARTS = [
+    (name, part)
+    for name in RECORD_FORMATS
+    for part in sorted({"", *formats.get(name).open})
 ]
 
 
-@pytest.mark.parametrize("format, part", CLOSED_PARTS)
-def test_an_unknown_member_in_a_closed_part_is_refused_naming_it(
-    tmp_path, format, part
-):
-    row = formats.get(format)
-    path = _path(tmp_path, format)
-    path.write_text(_text(path, _nest(part, {})), encoding="utf-8")
-    records.read_record(path, format)  # the part itself is known
-    path.write_text(_text(path, _nest(part, {LATER: 1})), encoding="utf-8")
-    with pytest.raises(NewerFormatError) as refused:
-        records.read_record(path, format)
-    named = f"{part}.{LATER}".replace(".*.", ".*.") if part else LATER
-    assert str(refused.value) == records.newer_sentence(row.noun)
-    assert refused.value.detail == f"{path.name}: unknown setting '{named}'"
-    with pytest.raises(ValueError, match=f"has no member '{LATER}'|{LATER}"):
-        records.write_record(path, format, _nest(part, {LATER: 1}))
-
-
-@pytest.mark.parametrize("format, part", OPEN_PARTS)
-def test_an_unknown_member_in_an_open_part_is_read(tmp_path, format, part):
+@pytest.mark.parametrize("format, part", PARTS)
+def test_an_unknown_member_is_read_in_every_format(tmp_path, format, part):
     path = _path(tmp_path, format)
     body = _nest(part, {LATER: 1})
     path.write_text(_text(path, body), encoding="utf-8")
     assert records.read_record(path, format) == body
 
 
+@pytest.mark.parametrize("format", RECORD_FORMATS)
+def test_an_unknown_member_is_written_in_every_format(tmp_path, format):
+    path = _path(tmp_path, format)
+    records.write_record(path, format, {LATER: 1})
+    assert records.read_record(path, format)[LATER] == 1
+    records.update_record(path, format, lambda body: body.update(zz_more=2))
+    assert records.read_record(path, format)["zz_more"] == 2
+
+
+def test_a_member_check_planted_back_would_be_caught(tmp_path, monkeypatch):
+    """The negative case: the doorway as it was, refusing a member it does not know."""
+    real = records.check_body
+
+    def strict(body, format, path):
+        if LATER in body:
+            raise NewerFormatError("refused", detail=f"unknown setting '{LATER}'")
+        return real(body, format, path)
+
+    monkeypatch.setattr(records, "check_body", strict)
+    format = RECORD_FORMATS[0]
+    path = _path(tmp_path, format)
+    path.write_text(_text(path, {LATER: 1}), encoding="utf-8")
+    with pytest.raises(NewerFormatError):
+        records.read_record(path, format)
+
+
 def test_the_per_part_cases_cover_the_table():
-    """The sweeps above are not empty, and a planted closed part joins them."""
-    assert len(CLOSED_PARTS) > 100 and len(OPEN_PARTS) > 60
+    """The sweeps above are not empty."""
+    assert len(PARTS) > len(RECORD_FORMATS) > 30
     assert _nest("a.b[].*.c", {LATER: 1}) == {
         "a": {"b": [{"an_id": {"c": {LATER: 1}}}]}
     }
-    row = dataclasses.replace(
-        formats.get("processing_run"),
-        closed={"": frozenset({"id"}), "notes": frozenset()},
-    )
-    assert _file_scope(row) == ["", "notes"]

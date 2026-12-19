@@ -115,15 +115,19 @@ def test_every_line_is_well_formed():
         ({"places": (("laptop", "x.yaml"),)}, "unknown root"),
         ({"shapes": ()}, "no shape recorded"),
         (
-            {"shapes": (formats.ShapeChange(1, 2, "skipped a revision"),)},
+            {
+                "shapes": (
+                    formats.ShapeChange(1, 2, "skipped a revision", raises=False),
+                )
+            },
             "has the revisions [2]",
         ),
         (
             {
                 "current": 2,
                 "shapes": (
-                    formats.ShapeChange(1, 1, "first"),
-                    formats.ShapeChange(2, 1, "second, not marked"),
+                    formats.ShapeChange(1, 1, "first", raises=False),
+                    formats.ShapeChange(2, 1, "second, not marked", raises=False),
                 ),
             },
             "is not raises=True",
