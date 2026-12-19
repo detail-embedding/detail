@@ -834,9 +834,13 @@ the format changes: `scripts/check_stored_samples.py` fails while a writer and t
 disagree, and the `ShapeChange` that records the new shape says `raises=True` or `raises=False`
 in so many words (it has no default).
 
-**What a person types is checked strictly, and what Detail saved is not.** A module's config
-model validates the settings of a launch, from the app, the CLI or a script, and names a setting
-it does not know (§6.5). A stored record is read with the rule above.
+**What a person types is checked where its names are fixed; a free-form settings dict is not.**
+The CLI's options and the typed API methods' signatures reject a name they do not have, and a
+tracker's, a trainer's and a stream importer's settings models refuse an unknown key. A run
+module's config model does not: it is a pydantic model with the default `extra="ignore"`, so a
+misspelt key passed in the dict to `Experiment.run_processing(module_id, config)` is dropped and
+the default used, without a word. That was so before this rule and this rule does not change it.
+A stored record is read with the rule above.
 
 A part is named by a path: `""` is the top level of a record; `a.b` a block; `a[]` each entry of a
 list; `a.*` each value of a mapping; `columns` a CSV's columns; `arrays` and `attrs` a zarr group's;
