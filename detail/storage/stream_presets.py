@@ -43,10 +43,7 @@ from pathlib import Path
 from detail.core import atomic
 from detail.storage import records
 from detail.storage.user_yaml import read_user_yaml
-from detail.storage.user_yaml import refuse_unknown_keys
 
-#: What a standalone preset file (``export_preset``) holds.
-_FILE_KEYS = ("schema_version", "name", "importer", "config", "offset_ns")
 PRESETS_FILENAME = "stream_presets.yaml"
 
 #: The charset a preset name may use. Not a directory name (unlike a stream's), but it is a
@@ -196,6 +193,10 @@ def import_preset(
     """Read a standalone preset file (as written by :func:`export_preset`) into this
     experiment; returns the name it was saved under.
 
+    A key this Detail does not know is read past: a newer Detail's export imports here.
+    Its number is what refuses one an older Detail would misread (``DESIGN_PLAN.md`` §2
+    *Members this Detail does not know*).
+
     Raises:
         FileNotFoundError: ``in_path`` does not exist.
         ValueError: A malformed file, the wrong ``schema_version``, no resolvable name or
@@ -208,7 +209,6 @@ def import_preset(
     if not isinstance(data, dict):
         raise ValueError(f"{path} is not a mapping")
     records.check_body(data, "stream_preset_file", path)
-    refuse_unknown_keys(data, _FILE_KEYS, path, "a stream preset file")
     resolved = name or data.get("name")
     if not resolved:
         raise ValueError(f"{path} has no 'name' and none was given")

@@ -19,10 +19,6 @@ from detail.core import atomic
 from detail.storage import experiment as experiment_store
 from detail.storage import records
 from detail.storage.user_yaml import read_user_yaml
-from detail.storage.user_yaml import refuse_unknown_keys
-
-#: What a standalone definition file (``export_definition``) holds.
-_FILE_KEYS = ("schema_version", "name", "front", "back")
 
 _ALLOWED = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
 
@@ -143,6 +139,10 @@ def import_definition(
     """Read a standalone definition file (as written by :func:`export_definition`) into
     this experiment; returns the name it was saved under.
 
+    A key this Detail does not know is read past: a newer Detail's export imports here.
+    Its number is what refuses one an older Detail would misread (``DESIGN_PLAN.md`` §2
+    *Members this Detail does not know*).
+
     Raises:
         FileNotFoundError: ``in_path`` does not exist.
         ValueError: A malformed file, the wrong ``schema_version``, no name, or (without
@@ -155,7 +155,6 @@ def import_definition(
     if not isinstance(data, dict):
         raise ValueError(f"{path} is not a heading definition file")
     records.check_body(data, "heading_definition_file", path)
-    refuse_unknown_keys(data, _FILE_KEYS, path, "a heading definition file")
     final = name or data.get("name")
     if not final:
         raise ValueError(f"{path} names no definition; pass a name")

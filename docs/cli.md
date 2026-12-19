@@ -702,8 +702,10 @@ with that list; `save-as-new` keeps the edit as a new skeleton instead. A rename
 
 A skeleton file is `names` (a list, even of one point), and optionally `edges` and `pairs`, each a
 list of two-name lists (`[[nose, neck]]`); an exported file holds that under `skeleton:` beside its
-`name`. A list written as one word (`names: nose`), an edge that is not two names, a key it does not
-take (`edgse:`) or a key written twice is refused, naming it.
+`name`. A list written as one word (`names: nose`), an edge that is not two names or a key written
+twice is refused, naming it. So is a key a file you write does not take (`edgse:`). An exported
+file is read past a key it does not know, since a newer Detail may have added one; an export this
+Detail would misread is refused as made by a newer Detail.
 
 ### `process`
 Experiment-level processing runs span a **recording selection** and record a `run_NNN`,

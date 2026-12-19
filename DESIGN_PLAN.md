@@ -840,7 +840,11 @@ tracker's, a trainer's and a stream importer's settings models refuse an unknown
 module's config model does not: it is a pydantic model with the default `extra="ignore"`, so a
 misspelt key passed in the dict to `Experiment.run_processing(module_id, config)` is dropped and
 the default used, without a word. That was so before this rule and this rule does not change it.
-A stored record is read with the rule above.
+A stored record is read with the rule above, and so is a file Detail exports for another copy to
+import (a skeleton under `skeleton:`, an example set, a stream preset, a heading definition): an
+older Detail imports a newer one's export past a key it does not know, and the number refuses one
+it would misread. A skeleton file a person writes bare (`names`, `edges`, `pairs` at the top) is
+what a person types, so it refuses a key it does not take (#31).
 
 A part is named by a path: `""` is the top level of a record; `a.b` a block; `a[]` each entry of a
 list; `a.*` each value of a mapping; `columns` a CSV's columns; `arrays` and `attrs` a zarr group's;
