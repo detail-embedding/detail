@@ -161,6 +161,63 @@ A fix is expected to cover the kind of bug, not only the one instance you hit. T
   issue listed there is still open, wait for it.
 - **The person doing the work is the issue's assignee.**
 
+## Make a release
+
+A release is a commit on `main` with a number (`v1.1.0`), a section in the
+[Release notes](docs/changelog.md) and a label in git (a tag). Only a maintainer makes one.
+
+Nobody waits for a release to get a change: users update with `git pull`, and the app's Version
+History lists every merged change by its pull request title. A release is the summary of what
+changed since the last number, in a user's words.
+
+**The notes are written here, when the release is made. A pull request does not add a line to
+`docs/changelog.md`**: every open branch would be editing the same lines.
+
+1. List what merged since the last release. On `main` each line is one pull request's title:
+
+   ```
+   git fetch origin --tags
+   git log --first-parent --format='%cs %s' <last label>..origin/main
+   ```
+
+   `git tag --list 'v*' --sort=-v:refname` prints the labels, newest first.
+
+2. On a branch, add a `## vN.N.N` section at the top of `docs/changelog.md`, above the last
+   release. Write it for someone who uses Detail: what they can now do, what no longer goes
+   wrong, and anything they must do when they update. Each bullet opens with a bold sentence
+   that says the change. Leave out what a user cannot see (tests, CI, internal docs). The voice
+   rules are `docs/docs_design.md` §5.
+
+3. On the same branch, set the number in its three places:
+
+   | file | line |
+   | --- | --- |
+   | `pyproject.toml` | `version = "N.N.N"` |
+   | `detail/__init__.py` | `__version__ = "N.N.N"` |
+   | `uv.lock` | the `version` line under `name = "detail"` |
+
+   Change that one line of `uv.lock` and nothing else. `uv lock` does it, but a uv older or newer
+   than the one that wrote the file rewrites other lines too; if it does, put them back and edit
+   the line by hand. CI refuses a lock whose number trails `pyproject.toml`.
+
+4. Run `pytest -q tests/test_release_notes.py`. It fails until the page's first section is the
+   new number, every section is a release with at least one bullet, and the three copies of the
+   number agree. This test is what makes the notes part of the release: the number cannot move
+   without them.
+
+5. Open the pull request and merge it as usual.
+
+6. Label the commit it merged as, and push the label:
+
+   ```
+   git tag -a vN.N.N <merged commit> -m "Detail vN.N.N"
+   git push origin vN.N.N
+   ```
+
+No rule for choosing the number is written yet; the maintainers decide it for each release. If the
+release changes what a writer puts in a stored file, its stored sample set is named after this
+label (`DESIGN_PLAN.md` §28, *The stored samples*).
+
 ## Public and private work
 
 All work happens on feature branches and reaches `main` of the public repository,

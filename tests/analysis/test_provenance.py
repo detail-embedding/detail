@@ -2,6 +2,7 @@
 
 import yaml
 
+import detail
 from detail.analysis import provenance
 from detail.storage import experiment as experiment_store
 
@@ -148,3 +149,10 @@ def test_a_video_under_an_unregistered_root_is_recorded_as_missing(tmp_path):
     assert captured["recordings"]["s1"]["videos"] == {
         "part_001": provenance.MISSING_VIDEO
     }
+
+
+def test_the_environment_names_the_running_detail_not_the_installed_one(monkeypatch):
+    # `git pull` moves `detail.__version__`; the install's metadata stays at whatever the
+    # last `pip install` wrote, so a record read from it names a Detail that is not running.
+    monkeypatch.setattr(detail, "__version__", "9.9.9")
+    assert provenance.environment()["detail"] == "9.9.9"

@@ -205,6 +205,9 @@ GUARD_FILES = frozenset(
         # The stored samples' build plan names every registered module, tracker, importer,
         # method, tool, trainer, input image, export target and kind of note.
         "tests/storage/test_stored_samples.py",
+        # The Release notes page opens with Detail's version number, and the number's three
+        # hand-kept copies agree (#246).
+        "tests/test_release_notes.py",
         # --- source scans over detail/ ------------------------------------------- #
         "tests/storage/test_path_serialization.py",
         # No design-plan section note ("§16") in text a user reads.
