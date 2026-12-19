@@ -53,7 +53,7 @@ building. Two copies of a shape can be tolerated; a third is when it becomes one
 and the task pages in `docs/how-to/` are the user-facing docs;
 `DESIGN_PLAN.md` and specs such as `docs/gui_design.md` and `docs/backend_overview.md` are
 internal. Every file under `docs/` is a user page in `mkdocs.yml`'s nav or an internal doc in
-`exclude_docs` — there is no third state. **Each nav tab holds the pages defined by the tables in
+`exclude_docs`; the one page in neither is Release notes, linked from every page's footer. **Each nav tab holds the pages defined by the tables in
 `docs/docs_design.md` §4**: a task a user does in the app has one task page, which a chapter of
 *Your first experiment* links to, never repeats; what a screen or command *is* goes in Reference.
 

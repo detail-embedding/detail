@@ -29,6 +29,11 @@ exclude_docs: |
   measures-intro.md
   modules/_intros/*
 
+# User pages in no tab. Every page's footer links to each one, beside the version
+# (scripts/docs_version_hook.py); tests/test_docs_nav.py allows nothing else here.
+not_in_nav: |
+  changelog.md
+
 # Broken links/anchors fail the build (docs/docs_design.md §9, Tenet 6).
 validation:
   links:
@@ -86,6 +91,9 @@ hooks:
   # The page counter below exists only on the published site; every other build drops it
   # (scripts/docs_analytics_hook.py, docs/docs_design.md §8).
   - scripts/docs_analytics_hook.py
+  # Every page's footer names the Detail it describes and links to Release notes
+  # (docs/docs_design.md §8).
+  - scripts/docs_version_hook.py
 
 # GoatCounter counts page views without cookies, so there is no consent banner. The hook above
 # adds its script, and drops this and the footer note unless DETAIL_DOCS_ANALYTICS=true, which
@@ -203,4 +211,3 @@ nav:
       - Python API: reference/api.md
       - Manifest: reference/manifest.md
       - GUI requirements: reference/gui-requirements.md
-      - Release notes: changelog.md
