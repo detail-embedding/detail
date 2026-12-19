@@ -103,15 +103,14 @@ def test_a_newer_run_record_costs_that_run(experiment_dir):
     assert "number 2; this Detail reads up to 1" in entry.detail
 
 
-def test_an_unknown_member_in_an_analysis_record_costs_that_run(experiment_dir):
+def test_an_unknown_member_in_an_analysis_record_is_read_past(experiment_dir):
+    """A member this Detail does not know is never why an item is unreadable
+    (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*)."""
     record = experiment_dir / "analysis/an_01/analysis.yaml"
     _edit(record, lambda body: body["artifacts"][0].update(from_the_future=1))
     experiment = _everything_else_reads(experiment_dir)
-    entry = _only(experiment.unreadable_entries())
-    assert (entry.kind, entry.id) == ("analysis_run", "an_01")
-    assert "newer Detail" in entry.reason
-    assert "artifacts[].from_the_future" in entry.detail
-    assert "an_01" not in [ref.id for ref in experiment.analysis_runs]
+    assert experiment.unreadable_entries() == []
+    assert "an_01" in [ref.id for ref in experiment.analysis_runs]
 
 
 def test_a_newer_recording_costs_the_recording_and_lists_none_of_its_runs(
@@ -130,23 +129,31 @@ def test_a_newer_recording_costs_the_recording_and_lists_none_of_its_runs(
     assert "recording_000" not in [r.id for r in listing.items]
 
 
-def test_a_run_entry_with_an_unknown_member_costs_that_run_only(experiment_dir):
+def test_a_run_entry_with_an_unknown_member_is_used(experiment_dir):
     path = experiment_dir / RECORDING / "recording.yaml"
     _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
     experiment = _everything_else_reads(experiment_dir)
+    assert experiment.unreadable_entries() == []
+    recording = experiment.get_recording("recording_000")
+    assert [r["id"] for r in recording.detection_runs] == ["det_01", "det_02", "det_03"]
+    assert recording.detection_runs[1]["from_the_future"] == 1
+    assert recording.unreadable_runs() == []
+
+
+def test_a_run_entry_that_is_not_a_mapping_costs_that_run_only(experiment_dir):
+    path = experiment_dir / RECORDING / "recording.yaml"
+    _edit(path, lambda body: body["detection_runs"].__setitem__(1, "torn"))
+    experiment = _everything_else_reads(experiment_dir)
     entry = _only(experiment.unreadable_entries())
-    assert (entry.kind, entry.id) == ("recording_run", "det_02")
-    assert entry.reason == (
-        "This run was made by a newer Detail. Update Detail to open it."
-    )
-    assert "detection_runs.from_the_future" in entry.detail
+    assert (entry.kind, entry.id) == ("recording_run", "detection_runs[1]")
+    assert "an entry is not a mapping" in f"{entry.reason} {entry.detail}"
     recording = experiment.get_recording("recording_000")
     assert [r["id"] for r in recording.detection_runs] == ["det_01", "det_03"]
     assert recording.tracking_runs and recording.embedding_runs
-    assert [e.id for e in recording.unreadable_runs()] == ["det_02"]
+    assert [e.id for e in recording.unreadable_runs()] == ["detection_runs[1]"]
 
 
-def test_a_rewrite_carries_a_refused_run_entry_through(experiment_dir):
+def test_a_rewrite_carries_an_entry_with_an_unknown_member_through(experiment_dir):
     path = experiment_dir / RECORDING / "recording.yaml"
     _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
     Experiment.open(experiment_dir).get_recording("recording_000").set_name("renamed")
@@ -155,15 +162,21 @@ def test_a_rewrite_carries_a_refused_run_entry_through(experiment_dir):
     assert stored["detection_runs"][1]["from_the_future"] == 1
 
 
-def test_a_stream_entry_with_an_unknown_member_costs_that_stream_only(experiment_dir):
+def test_a_stream_entry_with_an_unknown_member_is_used(experiment_dir):
     path = experiment_dir / RECORDING / "recording.yaml"
     _edit(path, lambda body: body["streams"][0].update(from_the_future=1))
     experiment = _everything_else_reads(experiment_dir)
+    assert experiment.unreadable_entries() == []
+    recording = experiment.get_recording("recording_000")
+    assert "scored" in [s["name"] for s in recording.streams]
+
+
+def test_a_stream_entry_that_is_not_a_mapping_costs_that_stream_only(experiment_dir):
+    path = experiment_dir / RECORDING / "recording.yaml"
+    _edit(path, lambda body: body["streams"].__setitem__(0, "torn"))
+    experiment = _everything_else_reads(experiment_dir)
     entry = _only(experiment.unreadable_entries())
-    assert (entry.kind, entry.id) == ("stream", "scored")
-    assert entry.reason == (
-        "This stream was made by a newer Detail. Update Detail to open it."
-    )
+    assert (entry.kind, entry.id) == ("stream", "streams[0]")
     recording = experiment.get_recording("recording_000")
     assert "scored" not in [s["name"] for s in recording.streams]
     assert recording.detection_runs
@@ -362,8 +375,8 @@ def test_every_list_command_prints_its_unreadable_item(experiment_dir, command, 
 
 def test_recording_status_lists_its_unreadable_runs_and_streams(experiment_dir):
     path = experiment_dir / RECORDING / "recording.yaml"
-    _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
-    _edit(path, lambda body: body["streams"][0].update(from_the_future=1))
+    _edit(path, lambda body: body["detection_runs"].__setitem__(1, "torn"))
+    _edit(path, lambda body: body["streams"].__setitem__(0, "torn"))
     _raise_number(
         experiment_dir / RECORDING / "detections/det_01/machine.yaml", "run_machine"
     )
@@ -375,8 +388,8 @@ def test_recording_status_lists_its_unreadable_runs_and_streams(experiment_dir):
         "--recording",
         "recording_000",
     )
-    assert "  det_02  cannot be read: This run was made by a newer Detail." in out
-    assert "  scored  cannot be read: This stream was made by a newer Detail." in out
+    assert "  detection_runs[1]  " in out and "  streams[0]  " in out
+    assert out.count("an entry is not a mapping") == 2
     assert "  det_01  machine.yaml cannot be read: " in out
     assert "detection: det_01" in out and "detection: det_02" not in out
 
