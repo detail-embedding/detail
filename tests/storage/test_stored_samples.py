@@ -28,9 +28,8 @@ user's old experiment.
   pictures, not records a machine path goes into.
 - **Samples coverage**: every file of every set matches exactly one line of the table of
   formats (``core/formats.py``); every saved shape has its ``ShapeChange`` and every
-  ``ShapeChange`` its saved shape and a set holding a file of it; and every member a closed
-  part lists appears in a stored sample. So a line nobody can show a file for, and a file
-  no line describes, both fail here.
+  ``ShapeChange`` its saved shape and a set holding a file of it. So a line nobody can
+  show a file for, and a file no line describes, both fail here.
 
 No test here builds samples or starts an executor run.
 """
@@ -45,9 +44,7 @@ import zipfile
 import pytest
 import yaml
 
-from detail.core import format_members
 from detail.core import formats
-from detail.core.errors import NewerFormatError
 from detail.storage import format_shapes
 from detail.storage import records
 from scripts import build_stored_samples as build
@@ -386,82 +383,6 @@ def test_every_shape_change_has_a_file_in_its_set(placed):
     ), "shape changes whose set holds no file of that format"
 
 
-def closed_members_never_stored(
-    table: dict[str, formats.Format],
-    held: dict[str, dict[str, dict]],
-    excused: dict[str, dict[str, frozenset[str]]],
-) -> list[str]:
-    """Members a closed part lists that no stored sample holds, apart from ``excused``."""
-    out = []
-    for name, row in table.items():
-        stored = shapes.stored_parts(row, held.get(name, {}))
-        for part, members in row.closed.items():
-            missing = members - stored.get(part, set())
-            missing -= excused.get(name, {}).get(part, frozenset())
-            out += [f"{name} {part or 'top level'}: {m}" for m in sorted(missing)]
-    return out
-
-
-def excused_members_a_sample_holds(
-    held: dict[str, dict[str, dict]],
-    excused: dict[str, dict[str, frozenset[str]]],
-) -> list[str]:
-    """Members listed as in no sample that a sample does hold: a stale excuse."""
-    out = []
-    for name, by_part in excused.items():
-        stored = shapes.stored_parts(formats.get(name), held.get(name, {}))
-        for part, members in by_part.items():
-            found = members & stored.get(part, set())
-            out += [f"{name} {part or 'top level'}: {m}" for m in sorted(found)]
-    return out
-
-
-def _excused() -> dict[str, dict[str, frozenset[str]]]:
-    """The closed members no sample holds on purpose: ``NOT_IN_A_SAMPLE`` and ``RETIRED``."""
-    out: dict[str, dict[str, frozenset[str]]] = {}
-    for table in (format_members.NOT_IN_A_SAMPLE, format_members.RETIRED):
-        for name, by_part in table.items():
-            for part, members in by_part.items():
-                into = out.setdefault(name, {})
-                into[part] = into.get(part, frozenset()) | members
-    return out
-
-
-def test_every_closed_member_appears_in_a_stored_sample(placed):
-    """...or is listed in ``format_members.NOT_IN_A_SAMPLE``, which only comes down, or in
-    ``format_members.RETIRED``, which no sample can hold: today's code writes none of it.
-    """
-    held = shapes.derive_set(placed)
-    not_sampled = format_members.NOT_IN_A_SAMPLE
-    excused = _excused()
-    assert closed_members_never_stored(formats.FORMATS, held, excused) == []
-    assert excused_members_a_sample_holds(held, excused) == []
-    # 62 until the file check, run on real experiments, found the eight members of a
-    # patch-matching distill teacher that no sample holds; 58 once the eight that only an
-    # older Detail wrote moved to RETIRED and a node cache's centroid sums came in. From
-    # here it only comes down.
-    assert sum(len(m) for by in not_sampled.values() for m in by.values()) <= 58
-
-
-def parts_only_retired(retired: dict[str, dict[str, frozenset[str]]]) -> list[str]:
-    """Parts ``retired`` names that neither the samples nor today's writers close."""
-    return [
-        f"{name} {part or 'top level'}"
-        for name, by_part in retired.items()
-        for part in by_part
-        if part not in format_members.SAMPLED.get(name, {})
-        and part not in format_members.NOT_IN_A_SAMPLE.get(name, {})
-    ]
-
-
-def test_a_retired_member_extends_a_closed_part_and_never_closes_one():
-    """``RETIRED`` adds members to a part the samples or today's writers close; a part
-    named only there would close a part that today's files leave unchecked."""
-    assert parts_only_retired(format_members.RETIRED) == []
-    planted = {**format_members.RETIRED, "frame_view": {"groups": frozenset({"old"})}}
-    assert parts_only_retired(planted) == ["frame_view groups"]
-
-
 def _blocks(body, part: str) -> list[dict]:
     """The mappings ``part`` (``""``, ``a``, ``a.*``, ``a.b``) names in ``body``."""
     if not part:
@@ -472,9 +393,8 @@ def _blocks(body, part: str) -> list[dict]:
 
 
 #: Members experiments made by a Detail older than the samples hold, by format and part:
-#: found by reading such experiments through the doorway, which refused each one as made by
-#: a newer Detail until ``format_members.RETIRED`` listed it. Written out here, not read
-#: from that table, so dropping one there fails this test.
+#: found by reading such experiments through the doorway while it refused a member it
+#: did not know, which refused each of these as made by a newer Detail.
 OLDER_MEMBERS = {
     "audit_bins": {"": {"stratified_by"}, "bins.*": {"seed"}},
     "comparison": {"location_export": {"remove_thin_parts", "thin_part_scale"}},
@@ -492,7 +412,8 @@ OLDER_MEMBERS = {
 
 def test_a_file_an_older_detail_wrote_reads(placed):
     """Each member an older Detail wrote, planted at its part in a sample file of its
-    format, reads; an unknown one planted beside it is still refused."""
+    format, reads, and so does one nobody has written yet planted beside it: a member
+    this Detail does not know is never why a file is refused."""
     found, _ = shapes.units(placed)
     unplanted = []
     for name, by_part in sorted(OLDER_MEMBERS.items()):
@@ -506,11 +427,9 @@ def test_a_file_an_older_detail_wrote_reads(placed):
                     continue
                 for block in blocks:
                     block.update(dict.fromkeys(members, 1))
-                records.check_body(body, name, placed / unit)
-                blocks[0]["not_a_member"] = 1  # the plant reaches the checked part
-                with pytest.raises(NewerFormatError) as refused:
-                    records.check_body(body, name, placed / unit)
-                assert "not_a_member" in refused.value.detail
+                blocks[0]["not_a_member"] = 1
+                number = records.record_number(placed / unit, name)
+                assert records.check_body(body, name, placed / unit) == number
                 break
             else:
                 unplanted.append(f"{name} {part or 'top level'}")
@@ -519,8 +438,8 @@ def test_a_file_an_older_detail_wrote_reads(placed):
 
 def test_a_patch_matching_teacher_reads(placed):
     """A distill run whose teacher is a patch-matching method stores members the samples'
-    run (a keypoint detect teacher) does not. Real experiments hold them, and a closed
-    part that did not list them refused each such run and its model as made by a newer
+    run (a keypoint detect teacher) does not. Real experiments hold them, and a list of
+    members taken from the samples refused each such run and its model as made by a newer
     Detail. The members are the ones ``keypoint_distill._resolve_patch_teacher`` and
     ``resolve_method`` write."""
     patch_teacher = {
@@ -554,50 +473,6 @@ def test_a_patch_matching_teacher_reads(placed):
         "tracking_runs": {"recording_000": "track_01"},
     }
     records.check_body(body, "model_record", model)
-
-
-def test_a_closed_member_no_sample_holds_is_reported(placed):
-    row = formats.get("frame_view")
-    closed = {"arrays": row.closed["arrays"] | {"confidence"}}
-    planted = {**formats.FORMATS, row.name: dataclasses.replace(row, closed=closed)}
-    held = shapes.derive_set(placed)
-    excused = _excused()
-    assert closed_members_never_stored(planted, held, excused) == [
-        "frame_view arrays: confidence"
-    ]
-    nested = formats.get("recording_record")
-    closed = {**nested.closed, "video": nested.closed["video"] | {"rotation"}}
-    planted = {
-        **formats.FORMATS,
-        nested.name: dataclasses.replace(nested, closed=closed),
-    }
-    assert closed_members_never_stored(planted, held, excused) == [
-        "recording_record video: rotation"
-    ]
-    assert excused_members_a_sample_holds(
-        held, {"recording_record": {"video": frozenset({"files"})}}
-    ) == ["recording_record video: files"]
-
-
-def test_every_part_a_sample_holds_is_named_closed_or_open(placed):
-    """No part is left unchecked by accident: each block of each stored file is in its
-    line's ``closed`` (with every member the samples hold there) or below a part the line
-    names open, is a module's settings (``config_parts``), or is one of
-    ``recording.yaml``'s per-entry lists."""
-    unnamed = []
-    for name, by_key in shapes.derive_set(placed).items():
-        row = formats.get(name)
-        for part, members in shapes.stored_parts(row, by_key).items():
-            listed = row.closed.get(part)
-            if listed is None and part in row.open:
-                continue  # open, with no members of Detail's own
-            if part in format_members.UNCHECKED.get(name, {}):
-                continue  # left unchecked on purpose, with its reason
-            if listed is None:
-                unnamed.append(f"{name} {part or 'top level'}: not named")
-            elif members - listed:
-                unnamed.append(f"{name} {part}: {sorted(members - listed)} not listed")
-    assert unnamed == []
 
 
 def test_a_shaped_file_is_one_the_shape_code_reads(placed):

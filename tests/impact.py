@@ -124,14 +124,6 @@ COUPLED: dict[str, tuple[str, ...]] = {
     ),
     # The two doorways are what every stored file is read and written through, so the
     # tests that read the committed sample sets are theirs too.
-    "detail/core/format_members.py": (
-        "tests/storage/test_formats.py",
-        "tests/storage/test_format_shapes.py",
-        "tests/storage/test_stored_samples.py",
-        "tests/storage/test_record_doorway.py",
-        "tests/storage/test_zarr_seam.py",
-        "tests/storage/test_old_data_reads.py",
-    ),
     "detail/storage/unreadable_items.py": (
         "tests/api/test_unreadable_entries.py",
         "tests/gui/test_unreadable_entries_gui.py",
