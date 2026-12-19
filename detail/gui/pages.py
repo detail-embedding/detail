@@ -2653,9 +2653,6 @@ CHECK_FILES_TOOLTIP = (
     "Nothing is changed."
 )
 
-#: The key of `_experiment_summary` that carries how many items cannot be read.
-UNREADABLE_COUNT = "unreadable"
-
 
 def _experiment_summary(experiment) -> dict[str, str]:
     """Per-section summary strings for the experiment overview (§3.1). Runs OFF the UI
@@ -2694,11 +2691,6 @@ def _experiment_summary(experiment) -> dict[str, str]:
             "runs": " · ".join(run_bits),
             "analysis": f"{len(experiment.analysis_runs)} run(s)",  # off-thread
             "comparisons": f"{len(experiment.comparisons)}",
-            # Every item that cannot be read, of every kind: the overview's one line. The
-            # same small reads as the counts above, with them, and no bar of its own.
-            UNREADABLE_COUNT: str(
-                len(experiment.unreadable_entries(progress=None))  # off-thread
-            ),
         }
 
 
@@ -2752,14 +2744,6 @@ class ExperimentOverviewPage(QWidget):
         form_box = QWidget()
         form_box.setLayout(form)
         layout.addWidget(clamp_width(form_box))
-        # One line when anything in the experiment cannot be read: it covers the kinds
-        # with no row of their own (an export run, an example set, a root store). Filled
-        # with the section counts, off the UI thread; hidden while there is nothing to say.
-        self._unreadable_line = QLabel("")
-        self._unreadable_line.setWordWrap(True)
-        set_label_color(self._unreadable_line, WARN)
-        self._unreadable_line.setVisible(False)
-        layout.addWidget(clamp_width(self._unreadable_line))
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
         self._export_btn = QPushButton("Export experiment…")
@@ -2819,11 +2803,6 @@ class ExperimentOverviewPage(QWidget):
         for kind, label in self._counts.items():
             if kind in summary:
                 label.setText(summary[kind])
-        unreadable = int(summary.get(UNREADABLE_COUNT, 0))
-        self._unreadable_line.setText(
-            unreadable_ui.count_line(unreadable) if unreadable else ""
-        )
-        self._unreadable_line.setVisible(bool(unreadable))
 
     def _on_summary_error(self, _exc) -> None:
         for label in self._counts.values():
@@ -5403,29 +5382,15 @@ class RecordingDetailPage(QWidget):
         runs_table.set_rows(history, ids=list(range(len(records))))
         runs_table.view.doubleClicked.connect(self._open_run_row)
         layout.addWidget(runs_table)
-        # A run that cannot be read is not in the lists above. Reading which ones opens
-        # each run's record and envelope, so it is done off the UI thread and the rows are
-        # added when it returns.
+        # A run whose entry in recording.yaml is refused is not in the lists above; it
+        # gets a row of its own. Only recording.yaml is read for this (files=False):
+        # reading every run's own files here cost several file reads per run on every
+        # open of a recording. A run whose own files cannot be read says so on its page,
+        # and the file check lists them all.
         self._runs_table = runs_table
         self._run_history = history
         self._unreadable_runs: list = []
-        self._unreadable_worker = BackgroundCall(
-            recording.unreadable_runs, receiver=self
-        )
-        self._unreadable_worker.done.connect(self._add_unreadable_runs)
-        self._unreadable_worker.failed.connect(self._unreadable_runs_failed)
-        self._unreadable_worker.start()
-
-    def _unreadable_runs_failed(self, exc: BaseException) -> None:
-        """Say the check failed, in the label above the table: the rows shown are the
-        runs that read, and whether any other could not be read is not known."""
-        entry = unreadable_ui.failure(
-            "recording", self._recording.id, Path(self._recording.dir), exc
-        )
-        self._runs_stale_lbl.setText(
-            unreadable_ui.table_notice("This recording's other runs", entry)
-        )
-        self._runs_stale_lbl.setVisible(True)
+        self._add_unreadable_runs(recording.unreadable_runs(files=False))
 
     def _add_unreadable_runs(self, entries) -> None:
         """A row per run of this recording that cannot be read, after the readable ones."""

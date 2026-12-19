@@ -18,6 +18,13 @@ reads one of these lists from a mapping: not by ``.get("tracking_runs")``, not b
 ``["tracking_runs"]``, and not by ``.get(module.runs_key)``. A mapping that is not a
 recording's record but uses the same key (a keypoint teacher's ``tracking_runs``) is
 listed in ``NOT_A_RECORDING`` with what it is, and an entry that excuses nothing fails.
+
+**Where the scan stops.** It sees a key it can read: a literal, or a name or attribute
+called ``runs_key``. A read through any other variable is not seen; the ones left
+(``Recording._reserve_run`` and ``_set_run_status``, ``data.get(key, [])``) are writers that
+must see every entry. A check that must see every entry (a name already taken, a run that
+depends on something) reads ``recording_store.every_entry``: reading it through
+``run_entries`` is the inverse bug, guarded by ``tests/api/test_unreadable_entries.py``.
 """
 
 from __future__ import annotations

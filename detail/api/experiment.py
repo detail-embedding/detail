@@ -1874,6 +1874,7 @@ class Experiment:
         progress: Callable[[str, float, str], None] | None = None,
         *,
         kinds: Iterable[str] | None = None,
+        files: bool = True,
     ) -> "list[dirscan.UnreadableEntry]":
         """Every item of the experiment that cannot be read, with its reason.
 
@@ -1890,6 +1891,11 @@ class Experiment:
                 ``analysis_run``, ``dataset``, ``model``, ``distill``, ``export_run``,
                 ``comparison``, ``example_set``, ``experiment_store``, ``run_file``.
                 ``None`` is every kind.
+            files: Read every record in each item's folder. ``False`` reads each item's
+                own record and nothing else (the file its listing already reads), so it
+                finds no ``run_file`` entry and no run whose own files are damaged. A
+                page drawn each time something opens passes ``False``; the file check
+                (:meth:`check_files`) and the CLI read everything.
 
         Returns:
             One :class:`~detail.storage.dirscan.UnreadableEntry` per item, by kind.
@@ -1897,7 +1903,9 @@ class Experiment:
         Raises:
             ValueError: An unknown kind.
         """
-        return unreadable_items.unreadable_entries(self._dir, progress, kinds=kinds)
+        return unreadable_items.unreadable_entries(
+            self._dir, progress, kinds=kinds, files=files
+        )
 
     def check_files(
         self,
@@ -4320,12 +4328,14 @@ class Experiment:
         recording.yaml entries) and the experiment-level run record.
 
         Refuses if any per-recording output is still depended on by a downstream
-        run (e.g. tracking built on this detection) — delete those first. Nothing
+        run (e.g. tracking built on this detection) — delete those first — or if this
+        Detail cannot read one of its per-recording runs (a newer Detail's). Nothing
         is removed until the whole run is clear to delete (Tenet 10).
 
         Raises:
             FileNotFoundError: If no such run record exists.
-            ValueError: If the run is still active, or a downstream run depends on it.
+            ValueError: If the run is still active, a downstream run depends on it, or
+                one of its per-recording runs cannot be read.
         """
         record = runs_store.read_run(self._dir, run_id)
         if record.get("status") in ACTIVE_STATUSES:
@@ -4334,11 +4344,15 @@ class Experiment:
         per_recording = record.get("per_recording", {})
 
         blockers = []
+        unreadable = []
         for recording_id, info in per_recording.items():
             stage_run_id = info.get("run_id")
             if stage_run_id is None:
                 continue
             recording = self.get_recording(recording_id)
+            refused = recording._refused_run(module_id, stage_run_id)
+            if refused is not None:
+                unreadable.append(f"  {recording_id}: {stage_run_id}: {refused.reason}")
             for dep_module, dep_run_id in recording.run_dependents(
                 module_id, stage_run_id
             ):
@@ -4346,6 +4360,12 @@ class Experiment:
                     f"  {recording_id}: {dep_module} run {dep_run_id!r} depends on "
                     f"{stage_run_id!r}"
                 )
+        if unreadable:
+            # A newer Detail's run is the user's data: never deleted from here (§3).
+            raise ValueError(
+                f"cannot delete run {run_id!r} — this Detail cannot read some of its "
+                "recordings' runs, and never deletes one:\n" + "\n".join(unreadable)
+            )
         if blockers:
             raise ValueError(
                 f"cannot delete run {run_id!r} — delete its dependents first:\n"

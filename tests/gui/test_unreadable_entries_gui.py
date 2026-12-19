@@ -1,5 +1,6 @@
-"""Where the app shows an item it cannot read: the rail, a recording's run history, the
-experiment overview, a run's page, a launch window, and the item's own page.
+"""Where the app shows an item it cannot read: the rail, a recording's run history, a
+run's page, a launch window, and the item's own page; and that a screen drawn each time
+something opens reads no folder to look for one.
 
 The class, the cases and the API half are in ``tests/api/test_unreadable_entries.py``. This
 file holds the screens, through the real main window, on a copy of the newest stored
@@ -10,6 +11,7 @@ Set ``DETAIL_GUI_SHOTS`` to a folder to keep a picture of each surface as it is 
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 from pathlib import Path
@@ -26,6 +28,7 @@ from detail.gui import sections as gui_sections
 from detail.gui import unreadable as unreadable_ui
 from detail.gui.status_color import MUTED
 from detail.storage import recording as recording_store
+from detail.storage import unreadable_items
 from tests.gui.conftest import drain_until
 from tests.stored_samples import place
 
@@ -179,54 +182,88 @@ def test_every_section_lists_its_own_kinds(
             assert _unreadable_rows(_open_section(qapp, window, other.kind)) == []
 
 
-def test_the_overview_counts_every_unreadable_item(qapp, experiment_dir):
-    (experiment_dir / RECORDING / "detections/det_01/job.json").write_bytes(b"")
-    _raise_number(
-        experiment_dir / RECORDING / "detections/det_02/machine.yaml", "run_machine"
-    )
-    sorted(experiment_dir.glob("exports/*/export_run.yaml"))[0].write_text(
-        "a: [", encoding="utf-8"
-    )
-    (experiment_dir / "stream_presets.yaml").write_text("a: [", encoding="utf-8")
+def test_no_screen_reads_a_folder_to_look_for_damage(qapp, experiment_dir, monkeypatch):
+    """Opening the experiment, every rail section and a recording scans no item's folder.
+
+    Each of those is drawn every time something opens. Reading every record of every item
+    there (``unreadable_entries`` / ``unreadable_runs`` with ``files=True``) cost 108 file
+    reads to open a one-recording experiment and 27 to open a recording with 7 runs, on
+    workspaces kept on a network share. They ask with ``files=False``; the file check is
+    the full sweep.
+    """
+    scanned = []
+    real = unreadable_items.folder_entries
+
+    def spy(experiment_dir, folder, kind, item_id):
+        scanned.append((kind, item_id))
+        return real(experiment_dir, folder, kind, item_id)
+
+    monkeypatch.setattr(unreadable_items, "folder_entries", spy)
     window = _window(qapp, experiment_dir)
     page = window._content.currentWidget()
     assert isinstance(page, gui_pages.ExperimentOverviewPage)
-    drain_until(qapp, lambda: not page._unreadable_line.isHidden())
-    assert page._unreadable_line.text() == (
-        '4 items cannot be read. "Check this experiment\'s files" lists them.'
-    )
-    _shot(window, "overview_line")
+    drain_until(qapp, lambda: page._counts["runs"].text() != "…")
+    for section in gui_sections.sections():
+        if section.children:
+            _open_section(qapp, window, section.kind)
+    window._open_recording("recording_000")
+    qapp.processEvents()
+    assert scanned == [], f"a screen drawn on open scanned {scanned}"
+    # The spy sees a scan when there is one: the full sweep goes through it.
+    Experiment.open(experiment_dir).unreadable_entries()
+    assert scanned != []
 
 
-def test_the_overview_says_nothing_when_everything_reads(qapp, experiment_dir):
+def test_the_overview_has_no_count_of_unreadable_items(qapp, experiment_dir):
+    """Counting them means reading every file of the experiment on every open."""
+    (experiment_dir / "stream_presets.yaml").write_text("a: [", encoding="utf-8")
     window = _window(qapp, experiment_dir)
     page = window._content.currentWidget()
     drain_until(qapp, lambda: page._counts["runs"].text() != "…")
-    assert page._unreadable_line.isHidden()
-    assert page._unreadable_line.text() == ""
+    assert not any("cannot be read" in text for text in _texts(page))
+    _shot(window, "overview")
 
 
-def test_a_recordings_run_history_lists_a_run_it_cannot_read(qapp, experiment_dir):
-    _raise_number(
-        experiment_dir / RECORDING / "embeddings/emb_01/embedding.yaml",
-        "embedding_record",
+PRE_RELEASE = "Made by a pre-release Detail; not supported."
+
+
+@pytest.fixture
+def entry_marker(monkeypatch):
+    """``recording.yaml``'s line with a marker for a pre-release form of an entry (one
+    that names a session): what makes an entry one this Detail cannot use, now that a
+    member it does not know is read past. No line has an entry marker of its own yet."""
+    row = formats.get("recording_record")
+    marker = formats.PreReleaseMarker(
+        number=1,
+        scope="entry",
+        when=(formats.Condition("", "has", "session_id"),),
+        what="it names a session",
     )
+    planted = dataclasses.replace(row, pre_release=(*row.pre_release, marker))
+    monkeypatch.setitem(formats.FORMATS, "recording_record", planted)
+
+
+def test_a_recordings_run_history_lists_a_run_it_cannot_read(
+    qapp, experiment_dir, entry_marker
+):
+    path = experiment_dir / RECORDING / "recording.yaml"
+    _edit(path, lambda body: body["detection_runs"][1].update(session_id="s1"))
     window = _window(qapp, experiment_dir)
     window._open_recording("recording_000")
     page = window._content.currentWidget()
     drain_until(qapp, lambda: bool(page._unreadable_runs))
     model = page._runs_table.view.model()
     rows = [model.index(r, 1).data() for r in range(model.rowCount())]
-    assert rows[-1] == "emb_01 — cannot be read"
-    assert "det_01" in rows
+    assert rows[-1] == "det_02 — cannot be read"
+    assert "det_02" not in rows[:-1] and "det_01" in rows
     last = model.rowCount() - 1
-    assert model.item(last, 1).toolTip().splitlines()[0] == NEWER_RUN
-    assert "number 2; this Detail reads up to 1" in model.item(last, 1).toolTip()
+    assert model.item(last, 1).toolTip().splitlines()[0] == PRE_RELEASE
+    assert "it names a session" in model.item(last, 1).toolTip()
     _shot(page._runs_table, "run_history_row")
     page._open_run_row(model.index(last, 1))
     opened = window._content.currentWidget()
     assert isinstance(opened, gui_pages.UnreadableItemPage)
-    assert _texts(opened)[0] == "emb_01 — cannot be read"
+    assert _texts(opened)[0] == "det_02 — cannot be read"
 
 
 def test_a_run_page_says_which_run_file_cannot_be_read(qapp, experiment_dir):
@@ -301,4 +338,27 @@ def test_a_launch_window_shows_no_note_when_every_recording_reads(qapp, experime
     dialog.show()
     drain_until(qapp, lambda: dialog._recordings.count() > 0)
     assert not dialog._unreadable_note.isVisible()
+    dialog.close()
+
+
+def test_add_stream_refuses_the_name_of_a_stream_it_cannot_read(
+    qapp, experiment_dir, tmp_path, entry_marker
+):
+    """The dialog's own check says what the import would: a stream this Detail cannot read
+    still holds its name and its folder (``tests/api/test_unreadable_entries.py``)."""
+    from detail.gui.streams import AddStreamDialog
+
+    path = experiment_dir / RECORDING / "recording.yaml"
+    _edit(path, lambda body: body["streams"][0].update(session_id="s1"))
+    recording_store.clear_recording_cache()
+    raw = tmp_path / "behavior.csv"
+    shutil.copy(experiment_dir / RECORDING / "streams/scored/raw/behavior.csv", raw)
+    recording = Experiment.open(experiment_dir).get_recording("recording_000")
+    assert "scored" not in [s["name"] for s in recording.streams]
+    dialog = AddStreamDialog(recording)
+    dialog._data.set_path(str(raw))
+    dialog._name.setText("not_taken")
+    assert dialog._problem() is None  # every check before the name's passes
+    dialog._name.setText("scored")
+    assert dialog._problem() == "This recording already has a stream named 'scored'."
     dialog.close()

@@ -14,10 +14,29 @@ the experiment still opens and every listing still returns, the broken item is i
 ``unreadable_entries()`` with its kind, id, path and reason, and nothing else is.
 
 No run is started: the samples are a finished experiment, and the listing only reads.
+
+**Its inverse.** *An action that changes, deletes or overwrites an item this Detail cannot
+read, because the check guarding it looked only at the items it can read.* Leaving a run
+or a stream out of ``run_entries`` is right for a reader and wrong for a check that a name
+is free or that nothing depends on something: in #181's first version, importing a stream
+under the name of one a newer Detail wrote cleared that stream's folder (the name check
+no longer saw it), and an arena that stream's tracking run used could be deleted. Such a
+check reads ``recording_store.every_entry``; an action that deletes a run or a stream
+asks ``recording_store.refused_entry`` before it deletes any file; and
+``update_recording`` refuses a write that changes or drops an entry this Detail cannot
+use, with that entry's own reason, so a writer added later is covered too. The tests
+under *an item that cannot be read is never damaged* hold each.
+
+**A member this Detail does not know is not what makes an entry unusable**
+(``DESIGN_PLAN.md`` §2 *Members this Detail does not know*): such an entry is used. An
+entry this Detail cannot use is one that is not a mapping, or has a pre-release form.
+No line of the table has an entry marker yet, so those tests plant one in a test copy
+of the table (``entry_marker``).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import shutil
 from pathlib import Path
 
@@ -27,6 +46,8 @@ import yaml
 from detail.api.experiment import Experiment
 from detail.core import formats
 from detail.core.errors import NewerFormatError
+from detail.core.errors import PreReleaseFormatError
+from detail.storage import recording as recording_store
 from detail.storage import unreadable_items
 from tests.stored_samples import place
 
@@ -162,6 +183,147 @@ def test_a_rewrite_carries_an_entry_with_an_unknown_member_through(experiment_di
     assert stored["detection_runs"][1]["from_the_future"] == 1
 
 
+# --- an item that cannot be read is never damaged ------------------------------------ #
+
+
+#: The member that gives an entry a pre-release form in these tests.
+OLD_MEMBER = "session_id"
+PRE_RELEASE = "Made by a pre-release Detail; not supported."
+
+
+@pytest.fixture
+def entry_marker(monkeypatch):
+    """``recording.yaml``'s line with a marker for a pre-release form of an entry: one
+    that names a session."""
+    row = formats.get("recording_record")
+    marker = formats.PreReleaseMarker(
+        number=1,
+        scope="entry",
+        when=(formats.Condition("", "has", OLD_MEMBER),),
+        what="it names a session",
+    )
+    planted = dataclasses.replace(row, pre_release=(*row.pre_release, marker))
+    monkeypatch.setitem(formats.FORMATS, "recording_record", planted)
+
+
+def _refuse(
+    experiment_dir: Path, list_name: str, named: str, recording: str = RECORDING
+) -> Path:
+    """Make the ``named`` entry of ``list_name`` one this Detail cannot use (needs
+    ``entry_marker``)."""
+    key = "name" if list_name == "streams" else "id"
+    path = experiment_dir / recording / "recording.yaml"
+
+    def change(body):
+        entry = next(e for e in body[list_name] if e[key] == named)
+        entry[OLD_MEMBER] = "s1"
+
+    _edit(path, change)
+    return path
+
+
+def _files(folder: Path) -> list[str]:
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*"))
+
+
+@pytest.mark.parametrize("name", ["scored", "SCORED"])
+def test_a_new_stream_takes_neither_the_name_nor_the_folder_of_one_that_cannot_be_read(
+    experiment_dir, tmp_path, name, entry_marker
+):
+    _refuse(experiment_dir, "streams", "scored")
+    folder = experiment_dir / RECORDING / "streams/scored"
+    before = _files(folder)
+    raw = tmp_path / "behavior.csv"
+    shutil.copy(folder / "raw/behavior.csv", raw)
+    recording = Experiment.open(experiment_dir).get_recording("recording_000")
+    # Its name check read only the streams it can use: it cleared the folder as a failed
+    # import's leftovers, then found the name taken when it wrote the entry.
+    with pytest.raises(ValueError, match="'scored'"):
+        recording.add_stream(name, raw, "behavior_csv")
+    assert _files(folder) == before
+
+
+def test_an_arena_a_run_that_cannot_be_read_used_is_kept(experiment_dir, entry_marker):
+    body = yaml.safe_load(
+        (experiment_dir / RECORDING / "recording.yaml").read_text(encoding="utf-8-sig")
+    )
+    run = next(t for t in body["tracking_runs"] if t.get("arena_ids"))
+    arena = run["arena_ids"][0]
+    users = [
+        t["id"] for t in body["tracking_runs"] if arena in (t.get("arena_ids") or [])
+    ]
+    for run_id in users:
+        _refuse(experiment_dir, "tracking_runs", run_id)
+    recording = Experiment.open(experiment_dir).get_recording("recording_000")
+    assert recording.arena_dependents(arena) == users
+    with pytest.raises(ValueError, match="used by tracking runs"):
+        recording.delete_arena(arena)
+    assert arena in [a["id"] for a in recording.arenas]
+
+
+def test_a_stream_that_cannot_be_read_is_not_deleted_or_changed(
+    experiment_dir, entry_marker
+):
+    path = _refuse(experiment_dir, "streams", "events")
+    folder = experiment_dir / RECORDING / "streams/events"
+    files, text = _files(folder), path.read_bytes()
+    recording = Experiment.open(experiment_dir).get_recording("recording_000")
+    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
+        recording.delete_stream("events")
+    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
+        recording.set_stream_offset("events", 1_000_000)
+    assert _files(folder) == files and path.read_bytes() == text
+
+
+def test_a_rewrite_that_changes_or_drops_an_entry_that_cannot_be_read_is_refused(
+    experiment_dir, entry_marker
+):
+    path = _refuse(experiment_dir, "detection_runs", "det_02")
+    text = path.read_bytes()
+    recording_dir = experiment_dir / RECORDING
+    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
+        recording_store.set_run_status(
+            recording_dir, "detection_runs", "det_02", "failed"
+        )
+    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
+        recording_store.remove_run_entry(recording_dir, "detection_runs", "det_02")
+    assert path.read_bytes() == text
+    # Adding one is a writer's bug, said where it is written.
+    with pytest.raises(ValueError, match="tracking_runs entry 'x'"):
+        recording_store.update_recording(
+            recording_dir,
+            lambda body: body["tracking_runs"].append({"id": "x", OLD_MEMBER: "s1"}),
+        )
+    assert path.read_bytes() == text
+
+
+def test_a_run_that_cannot_be_read_is_not_deleted(experiment_dir, entry_marker):
+    path = _refuse(experiment_dir, "detection_runs", "det_02")
+    output = experiment_dir / RECORDING / "detections/det_02"
+    files, text = _files(output), path.read_bytes()
+    recording = Experiment.open(experiment_dir).get_recording("recording_000")
+    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
+        recording.delete_run("detection", "det_02")
+    assert _files(output) == files and path.read_bytes() == text
+
+
+def test_a_processing_run_with_a_run_that_cannot_be_read_deletes_nothing(
+    experiment_dir, entry_marker
+):
+    # run_005 made emb_01 in every recording; this Detail cannot read the last one's, so
+    # deleting recording by recording would have deleted the others before finding it.
+    outputs = sorted(experiment_dir.glob("recordings/*/embeddings/emb_01"))
+    assert len(outputs) > 1
+    last = outputs[-1].parent.parent.name
+    _refuse(experiment_dir, "embedding_runs", "emb_01", f"recordings/{last}")
+    held = {folder: _files(folder) for folder in outputs}
+    experiment = Experiment.open(experiment_dir)
+    with pytest.raises(ValueError, match=f"{last}: emb_01: Made by a pre-release"):
+        experiment.delete_run("run_005")
+    assert {folder: _files(folder) for folder in outputs} == held
+    assert (experiment_dir / "runs/run_005/run.yaml").is_file()
+
+
 def test_a_stream_entry_with_an_unknown_member_is_used(experiment_dir):
     path = experiment_dir / RECORDING / "recording.yaml"
     _edit(path, lambda body: body["streams"][0].update(from_the_future=1))
@@ -270,6 +432,41 @@ def test_kinds_limits_the_answer_and_the_reading(experiment_dir, monkeypatch):
     assert set(read) == {"recording_run"}
 
 
+def test_files_false_reads_each_items_own_record_and_nothing_else(
+    experiment_dir, monkeypatch
+):
+    """What a screen drawn on every open asks for: the record its listing already reads."""
+    run_record = sorted(experiment_dir.glob("runs/*/run.yaml"))[0]
+    _raise_number(run_record, "processing_run")
+    (experiment_dir / RECORDING / "detections/det_01/job.json").write_bytes(b"")
+    _raise_number(
+        experiment_dir / RECORDING / "detections/det_02/machine.yaml", "run_machine"
+    )
+    experiment = Experiment.open(experiment_dir)
+    scanned = []
+    monkeypatch.setattr(
+        unreadable_items,
+        "folder_entries",
+        lambda *args: scanned.append(args) or [],
+    )
+    found = experiment.unreadable_entries(files=False)
+    assert [(e.kind, e.id) for e in found] == [("run", run_record.parent.name)]
+    assert scanned == [], "files=False scanned a folder"
+    assert experiment.get_recording("recording_000").unreadable_runs(files=False) == []
+    assert scanned == []
+
+
+def test_files_false_still_lists_a_run_entry_recording_yaml_refuses(
+    experiment_dir, entry_marker
+):
+    _refuse(experiment_dir, "detection_runs", "det_02")
+    experiment = Experiment.open(experiment_dir)
+    recording = experiment.get_recording("recording_000")
+    assert [e.id for e in recording.unreadable_runs(files=False)] == ["det_02"]
+    found = experiment.unreadable_entries(kinds={"recording_run"}, files=False)
+    assert [(e.kind, e.id) for e in found] == [("recording_run", "det_02")]
+
+
 def test_an_unknown_kind_is_refused_naming_the_kinds(experiment_dir):
     with pytest.raises(ValueError, match="unknown kind of item 'recordings'"):
         Experiment.open(experiment_dir).unreadable_entries(kinds={"recordings"})
@@ -336,6 +533,8 @@ def test_experiment_status_lists_every_unreadable_item_and_counts_them(experimen
         "  recording_001  cannot be read: This recording was made by a newer Detail. "
         "Update Detail to open it." in out
     )
+    # Once, in the recordings list, not again with the other items.
+    assert out.count("recording_001  cannot be read") == 1
     assert (
         f"  det_01  {RECORDING}/detections/det_01/job.json cannot be read: "
         "the file is empty." in out
@@ -371,6 +570,8 @@ def test_every_list_command_prints_its_unreadable_item(experiment_dir, command, 
     shown = path.relative_to(experiment_dir).as_posix()
     assert f"  {path.parent.name}  {shown} cannot be read: line 1" in out
     assert out.count("cannot be read") == 1
+    # After the readable ones, as `docs/cli.md` says.
+    assert "cannot be read" in out.splitlines()[-1]
 
 
 def test_recording_status_lists_its_unreadable_runs_and_streams(experiment_dir):

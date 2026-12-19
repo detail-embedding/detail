@@ -195,18 +195,25 @@ def update_recording(recording_dir: Path | str, change: Callable[[dict], Any]) -
 
     Raises:
         FileNotFoundError: If ``recording.yaml`` is absent.
-        StoredFormatError: If it is damaged, or was made by a newer Detail.
+        StoredFormatError: If it is damaged, or was made by a newer Detail; or ``change``
+            changed or dropped a run or stream entry this Detail cannot use (that entry's
+            own refusal: the entry is a newer Detail's, and an older one never damages it).
     """
     path = Path(recording_dir) / RECORDING_FILENAME
 
     def checked(body: dict):
-        # An entry the file already held that this Detail cannot use (a pre-release form)
-        # is carried through. One this write adds is a writer bug: say so here, not at
-        # the next read.
+        # An entry the file already held that this Detail cannot use (not a mapping, or a
+        # pre-release form) is carried through unchanged: a change that edits or drops
+        # one is refused with its reason, nothing written. One this write adds is a
+        # writer bug: say so here, not at the next read.
         held = _refused_entries(body)
         returned = change(body)
         after = returned if isinstance(returned, dict) else body
-        for list_name, entry, refused in _refused_entries(after):
+        kept = _refused_entries(after)
+        for list_name, entry, refused in held:
+            if not any(entry == was for name, was, _ in kept if name == list_name):
+                raise refused
+        for list_name, entry, refused in kept:
             if not any(entry == was for name, was, _ in held if name == list_name):
                 raise ValueError(
                     f"{list_name} entry {entry.get('id') or entry.get('name')!r}: "
@@ -341,6 +348,48 @@ def run_entries(recording: Mapping, runs_key: str) -> list[dict]:
         for entry in _list_entries(recording, runs_key)
         if _entry_refusal(entry, runs_key, RECORDING_FILENAME) is None
     ]
+
+
+def every_entry(recording: Mapping, list_name: str) -> list[dict]:
+    """Every entry of ``recording[list_name]``, the ones :func:`run_entries` leaves out
+    included.
+
+    **Only for a check that must not miss one**: a name or an id already taken, or a run
+    that depends on something. An entry this Detail cannot use is still the user's (a
+    newer Detail wrote it), so a new stream must not take its name and its folder, and an
+    arena it names must not be deleted under it. Never use what this returns as a run or a
+    stream: that is :func:`run_entries`.
+
+    Raises:
+        KeyError: ``list_name`` is not one of the lists checked per entry.
+    """
+    return [
+        entry
+        for entry in _list_entries(recording, list_name)
+        if isinstance(entry, dict)
+    ]
+
+
+def refused_entry(
+    recording: Mapping, list_name: str, name: str
+) -> StoredFormatError | None:
+    """Why the entry of ``list_name`` named ``name`` (a stream's ``name``, a run's ``id``)
+    cannot be used, or ``None`` when it can or there is none.
+
+    What an action that would delete or change that entry asks first: an entry this
+    Detail cannot use is a newer Detail's, and an older one never damages it. Raise the
+    answer, or list it. A list the table does not check one entry at a time refuses no
+    entry, as ``records.check_entry`` does not check it.
+    """
+    if list_name not in formats.get("recording_record").entry_lists:
+        return None
+    key = "name" if list_name == STREAMS_LIST else "id"
+    for entry in every_entry(recording, list_name):
+        if entry.get(key) == name:
+            refused = _entry_refusal(entry, list_name, RECORDING_FILENAME)
+            if refused is not None:
+                return refused
+    return None
 
 
 def unreadable_run_entries(

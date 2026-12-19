@@ -61,6 +61,19 @@ ITEM_KINDS: dict[str, tuple[Callable, Callable]] = {
     "example_set": (example_sets.discover_sets, example_sets.set_dir),
 }
 
+#: Kind → the format of the one record its listing reads. With ``files=False`` this is
+#: the only file of the item that is read.
+_OWN_RECORD: dict[str, str] = {
+    "run": "processing_run",
+    "analysis_run": "analysis_run",
+    "dataset": "dataset_record",
+    "model": "model_record",
+    "distill": "distill_run",
+    "export_run": "export_run",
+    "comparison": "comparison",
+    "example_set": "example_set",
+}
+
 #: The kinds a recording's own listing holds.
 _RECORDING_KINDS = ("recording", "recording_run", "stream")
 
@@ -109,6 +122,28 @@ def folder_entries(
         if entry is not None:
             found.append(entry)
     return found
+
+
+def own_record_entries(
+    experiment_dir: Path | str, folder: Path | str, kind: str, item_id: str
+) -> list[dirscan.UnreadableEntry]:
+    """The entry for the item's own record if it cannot be read, and no other file.
+
+    The record is the one file the item's listing reads, read here through the same
+    cache, so after a listing this opens no file for an item that reads.
+    """
+    experiment_dir = Path(experiment_dir)
+    row = formats.get(_OWN_RECORD[kind])
+    place = next(pattern for where, pattern in row.places if where == "experiment")
+    path = Path(folder) / place.rsplit("/", 1)[-1]
+    try:
+        records.read_record(path, row.name, cached=True)
+    except FileNotFoundError:
+        return []
+    except dirscan.REPORTED_RECORD_ERRORS as refused:
+        rel = path.relative_to(experiment_dir).as_posix()
+        return [dirscan.unreadable_entry(kind, item_id, rel, refused)]
+    return []
 
 
 def recording_run_entries(
@@ -183,7 +218,7 @@ def recording_run_file_entries(
 
 
 def _recording_entries(
-    experiment_dir: Path, recording_id: str, descend: bool
+    experiment_dir: Path, recording_id: str, descend: bool, files: bool = True
 ) -> list[dirscan.UnreadableEntry]:
     recording_dir = experiment_store.recording_path(experiment_dir, recording_id)
     path = recording_dir / recording_store.RECORDING_FILENAME
@@ -200,6 +235,10 @@ def _recording_entries(
         ]
     if not descend:
         return []
+    if not files:
+        return recording_store.unreadable_run_entries(
+            recording_dir, recording, experiment_dir
+        )
     return recording_run_entries(experiment_dir, recording_dir, recording)
 
 
@@ -239,6 +278,7 @@ def unreadable_entries(
     progress: Callable[[str, float, str], None] | None = None,
     *,
     kinds: Iterable[str] | None = None,
+    files: bool = True,
 ) -> list[dirscan.UnreadableEntry]:
     """Every item of the experiment that cannot be read.
 
@@ -248,12 +288,18 @@ def unreadable_entries(
         kinds: Limit the answer to these kinds, and the reading to the listings that hold
             them (``{"recording"}`` reads each ``recording.yaml`` and no run folder).
             ``None`` is every kind.
+        files: Read every record in each item's folder (its envelope and run files, and
+            each run folder of a recording). ``False`` reads each item's own record and
+            nothing else, the file its listing already reads: what a page drawn on every
+            open may afford. It then finds no ``run_file`` entry, and a run of a
+            recording only where its entry in ``recording.yaml`` is refused.
 
     Raises:
         ValueError: an unknown kind.
     """
     experiment_dir = Path(experiment_dir)
     wanted = check_kinds(kinds)
+    per_item = folder_entries if files else own_record_entries
     work: list[tuple[str, Callable[[], list[dirscan.UnreadableEntry]]]] = []
     if wanted & {*_RECORDING_KINDS, "run_file"}:
         descend = bool(wanted - {"recording"})
@@ -262,7 +308,7 @@ def unreadable_entries(
                 (
                     recording_id,
                     lambda rid=recording_id: _recording_entries(
-                        experiment_dir, rid, descend
+                        experiment_dir, rid, descend, files
                     ),
                 )
             )
@@ -273,7 +319,7 @@ def unreadable_entries(
             work.append(
                 (
                     item_id,
-                    lambda k=kind, i=item_id, f=folder_of: folder_entries(
+                    lambda k=kind, i=item_id, f=folder_of: per_item(
                         experiment_dir, f(experiment_dir, i), k, i
                     ),
                 )

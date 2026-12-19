@@ -6,7 +6,7 @@ What changed in each labelled release of Detail, newest first. To get a newer re
 
 - **Detail checks every stored file against a table of formats.** A file made by a newer Detail is refused with a message, *This run was made by a newer Detail. Update Detail to open it.*, instead of being misread.
 - **An older copy no longer drops what a newer one added.** When Detail rewrites a file, it keeps the settings it does not know.
-- **One file that cannot be read costs only its recording, run or model.** The rest of the experiment opens, and the item is listed with the reason: in the side list, the run history, the Recordings table, the experiment overview and the CLI's list and status commands. Only `config.yaml` can stop an experiment from opening.
+- **One file that cannot be read costs only its recording, run or model.** The rest of the experiment opens, and the item is listed with the reason: in the side list, the run history, the Recordings table and the CLI's list and status commands. Those lists show what Detail reads anyway to draw them, so opening an experiment stays quick; the file check below reads everything. Only `config.yaml` can stop an experiment from opening.
 - **Check an experiment's files.** `detail experiment check <dir>`, or **Check this experiment's files** on the experiment overview, reads every file and lists any this Detail cannot read. It changes nothing.
 - **[Stored files](reference/stored-files.md)** lists every kind of file Detail writes, and **[Troubleshooting](troubleshooting.md)** says what to do about a file Detail refuses.
 
