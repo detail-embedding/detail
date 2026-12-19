@@ -77,6 +77,20 @@ def test_the_api_reads_everything(placed):
     assert all(count > 0 for count in counts.values()), counts
 
 
+def test_no_item_of_a_set_is_listed_as_unreadable(placed):
+    """Every committed set is a finished experiment this Detail reads whole: if the
+    unreadable-items listing names anything in one, either a reader has started refusing
+    files it wrote, or the listing reads a file its own way."""
+    from detail.api.experiment import Experiment
+
+    with reading.machine_at(placed):
+        for config in sorted(placed.rglob("config.yaml")):
+            if config.parent.parent.name != "workspace":
+                continue
+            entries = Experiment.open(config.parent).unreadable_entries()
+            assert entries == [], [(e.kind, e.id, e.path, e.detail) for e in entries]
+
+
 def test_a_file_no_probe_covers_is_named(placed, tmp_path):
     root = place.place_set(placed.name, tmp_path / "copy")
     stray = root / reading.EXPERIMENT / "analysis" / "new_kind.bin"

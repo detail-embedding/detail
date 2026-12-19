@@ -206,12 +206,14 @@ def tracking_entries(data: dict, tracking_run_id: str) -> tuple[dict, dict]:
     Raises:
         ValueError: the tracking run is not in the record.
     """
-    entry = {r["id"]: r for r in data.get("tracking_runs", [])}.get(tracking_run_id)
+    entry = {
+        r["id"]: r for r in recording_store.run_entries(data, "tracking_runs")
+    }.get(tracking_run_id)
     if entry is None:
         raise ValueError(f"tracking run {tracking_run_id!r} not found in recording")
-    detection_entry = {r["id"]: r for r in data.get("detection_runs", [])}.get(
-        entry["detection_run_id"], {}
-    )
+    detection_entry = {
+        r["id"]: r for r in recording_store.run_entries(data, "detection_runs")
+    }.get(entry["detection_run_id"], {})
     return entry, detection_entry
 
 
@@ -554,7 +556,9 @@ class DetectionPreview:
     def __init__(self, recording_dir: Path | str, run_id: str) -> None:
         self._dir = Path(recording_dir)
         data = recording_store.read_recording(self._dir)
-        entry = {r["id"]: r for r in data.get("detection_runs", [])}.get(run_id)
+        entry = {
+            r["id"]: r for r in recording_store.run_entries(data, "detection_runs")
+        }.get(run_id)
         if entry is None:
             raise ValueError(f"detection run {run_id!r} not found in recording")
         recording_store.raise_on_legacy_downsampling(entry)
@@ -1302,7 +1306,7 @@ class StreamPreview:
 
     def __init__(self, recording_dir: Path | str, name: str) -> None:
         data = recording_store.read_recording(recording_dir)
-        streams = {s["name"]: s for s in data.get("streams", [])}
+        streams = {s["name"]: s for s in recording_store.run_entries(data, "streams")}
         if name not in streams:
             raise ValueError(f"no stream {name!r} in recording")
         self._manifest = streams[name]
@@ -1670,9 +1674,9 @@ class ClipQueryPreview:
         meta = _embedding_meta(recording_dir, embed_run_id)
         data = recording_store.read_recording(recording_dir)
         tracking_run_id = meta["tracking_run_id"]
-        detection_run_id = {r["id"]: r for r in data.get("tracking_runs", [])}[
-            tracking_run_id
-        ]["detection_run_id"]
+        detection_run_id = {
+            r["id"]: r for r in recording_store.run_entries(data, "tracking_runs")
+        }[tracking_run_id]["detection_run_id"]
         preview = InputImagePreview(
             recording_dir, tracking_run_id, meta["renderer_spec"]
         )

@@ -152,10 +152,14 @@ def test_experiment_status_prints_the_rest_and_says_which_cannot_be_read(broken)
     assert result.exit_code == 0, result.output
     assert "recordings: 2" in result.output
     assert "Tank A" in result.output
+    line = next(line for line in result.output.splitlines() if "recording_002" in line)
+    assert line.startswith("  recording_002  ") and line.count("cannot be read") == 1
     assert (
-        "recording_002  (cannot be read: recordings/recording_002/recording.yaml"
-        in result.output
+        "recordings/recording_002/recording.yaml cannot be read: " in line
+        or "made by a newer Detail" in line
     )
+    assert str(broken.dir) not in line  # the file is named from the experiment
+    assert '1 item cannot be read; run "detail experiment check' in result.output
 
 
 # --------------------------------------------------------------------------- #

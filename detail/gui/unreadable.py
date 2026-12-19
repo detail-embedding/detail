@@ -24,6 +24,8 @@ from pathlib import Path
 from PyQt6.QtWidgets import QDialogButtonBox, QLabel
 
 from detail.gui.dialog import Dialog
+from detail.gui.status_color import WARN
+from detail.gui.status_color import set_label_color
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage.dirscan import UnreadableEntry
@@ -79,9 +81,74 @@ def table_notice(what: str, entry: UnreadableEntry) -> str:
     return f"({what} could not be read: {entry.detail})"
 
 
+def item_label(entry: UnreadableEntry) -> str:
+    """``run_004 — cannot be read``: a rail row, a run-history row, the item page's heading."""
+    return f"{entry.id} — {CANNOT_BE_READ}"
+
+
+def tooltip(entry: UnreadableEntry) -> str:
+    """The reason, and on a second line which file and which number or member."""
+    if entry.detail and entry.detail not in entry.reason:
+        return f"{entry.reason}\n{entry.detail}"
+    return entry.reason
+
+
+def run_file_line(entry: UnreadableEntry) -> str:
+    """``machine.yaml: cannot be read — <reason>``, where the file's content would be."""
+    name = entry.path.rsplit("/", 1)[-1]
+    return f"{name}: {CANNOT_BE_READ} — {entry.reason}"
+
+
+def count_line(count: int) -> str:
+    """The experiment overview's line when anything cannot be read."""
+    items = "1 item" if count == 1 else f"{count} items"
+    return f'{items} {CANNOT_BE_READ}. "Check this experiment\'s files" lists them.'
+
+
+def recordings_note(count: int) -> str:
+    """A launch window's note under its recordings list."""
+    recordings = "1 recording" if count == 1 else f"{count} recordings"
+    return f"{recordings} {CANNOT_BE_READ}"
+
+
 def row_label(entry: UnreadableEntry) -> str:
     """``recording_001   (cannot be read)``: the id is all there is, the name is in the file."""
     return f"{entry.id}   ({CANNOT_BE_READ})"
+
+
+class RunFilesNote(QLabel):
+    """On a run's page, a line for each file beside the run's outputs that cannot be read
+    (``machine.yaml``, ``resources.yaml``): ``{file}: cannot be read — {reason}``.
+
+    Such a file costs only itself, so the run is shown as usual and this says what is
+    missing and why, where the file's content would be. ``read`` returns the run's
+    ``run_file`` entries; it opens a few small files, so it runs off the UI thread, and
+    the note stays hidden when there is nothing to say.
+    """
+
+    def __init__(self, read, parent=None) -> None:
+        super().__init__("", parent)
+        self.setWordWrap(True)
+        self.setVisible(False)
+        set_label_color(self, WARN)
+        # Lazily: `gui.workers` is heavier than this module, which Home imports.
+        from detail.gui.workers import BackgroundCall
+
+        self._worker = BackgroundCall(read, receiver=self)
+        self._worker.done.connect(self.show_entries)
+        self._worker.failed.connect(self.show_failure)
+        self._worker.start()
+
+    def show_failure(self, exc: BaseException) -> None:
+        """Say the check itself failed, where its answer would have gone."""
+        self.setText(f"This run's files could not be checked: {exc}")
+        self.setToolTip("")
+        self.setVisible(True)
+
+    def show_entries(self, entries) -> None:
+        self.setText("\n".join(run_file_line(entry) for entry in entries))
+        self.setToolTip("\n".join(tooltip(entry) for entry in entries))
+        self.setVisible(bool(entries))
 
 
 class UnreadableDialog(Dialog):
@@ -105,7 +172,7 @@ class UnreadableDialog(Dialog):
         newer = made_by_newer_detail(unreadable)
         # The short form: the full path is the File line below, not twice. An experiment
         # from a newer Detail gets its whole reason: the sentence, then the number found.
-        reason = QLabel(unreadable.reason if newer else unreadable.detail)
+        reason = QLabel(tooltip(unreadable) if newer else unreadable.detail)
         reason.setWordWrap(True)
         body.addWidget(reason)
         body.addWidget(QLabel(f"File: {self._file}"))

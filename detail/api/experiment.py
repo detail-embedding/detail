@@ -106,6 +106,7 @@ from detail.storage import runs as runs_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
 from detail.storage import stream_presets
+from detail.storage import unreadable_items
 from detail.trainers import import_trainers
 
 if TYPE_CHECKING:
@@ -1868,6 +1869,36 @@ class Experiment:
             .as_posix(),
         )
 
+    def unreadable_entries(
+        self,
+        progress: Callable[[str, float, str], None] | None = None,
+        *,
+        kinds: Iterable[str] | None = None,
+    ) -> "list[dirscan.UnreadableEntry]":
+        """Every item of the experiment that cannot be read, with its reason.
+
+        Only ``config.yaml`` can stop an experiment from opening. Any other file that is
+        damaged, or was made by a newer Detail, costs exactly its item: the listings leave
+        it out, and this returns it (``DESIGN_PLAN.md`` §3 *One unreadable item stays
+        small*). It reads what the listings read and nothing more (each item's record, a
+        run's envelope and run files), writes nothing and starts no reconcile.
+
+        Args:
+            progress: Called ``("Reading records", fraction, item id)`` per item read.
+            kinds: Limit the answer to these kinds and the reading to the listings that
+                hold them: ``recording``, ``recording_run``, ``stream``, ``run``,
+                ``analysis_run``, ``dataset``, ``model``, ``distill``, ``export_run``,
+                ``comparison``, ``example_set``, ``experiment_store``, ``run_file``.
+                ``None`` is every kind.
+
+        Returns:
+            One :class:`~detail.storage.dirscan.UnreadableEntry` per item, by kind.
+
+        Raises:
+            ValueError: An unknown kind.
+        """
+        return unreadable_items.unreadable_entries(self._dir, progress, kinds=kinds)
+
     def create_recording(
         self, recording_id: str, metadata: dict[str, str] | None = None
     ) -> Recording:
@@ -2584,7 +2615,7 @@ class Experiment:
                 # nothing in — calling it a finished import would list every such recording.
                 imported_something = (record.get("video") or {}).get(
                     "files"
-                ) or record.get("streams")
+                ) or recording_store.run_entries(record, "streams")
                 if status == JobStatus.COMPLETE.value and not imported_something:
                     continue
                 runs.append(
@@ -2706,7 +2737,7 @@ class Experiment:
             return 0  # one unreadable recording must not stop the rest (#152)
         changed = 0
         for runs_key, module in modules.items():
-            for entry in data.get(runs_key) or []:
+            for entry in recording_store.run_entries(data, runs_key):
                 if entry.get("status") not in ACTIVE_STATUSES:
                     continue
                 status = self._recording_run_evidence(rdir, module, entry.get("id"))
@@ -2883,7 +2914,7 @@ class Experiment:
         for module in PROCESSING_MODULES.values():
             if getattr(module, "batch", False):
                 continue
-            for entry in data.get(module.runs_key) or []:
+            for entry in recording_store.run_entries(data, module.runs_key):
                 if entry.get("status") in ACTIVE_STATUSES:
                     line = f"  {module.module_id} run {entry.get('id')!r} on this recording"
                     if line not in lines:
@@ -4276,12 +4307,14 @@ class Experiment:
         recording.yaml entries) and the experiment-level run record.
 
         Refuses if any per-recording output is still depended on by a downstream
-        run (e.g. tracking built on this detection) — delete those first. Nothing
+        run (e.g. tracking built on this detection) — delete those first — or if this
+        Detail cannot read one of its per-recording runs (a newer Detail's). Nothing
         is removed until the whole run is clear to delete (Tenet 10).
 
         Raises:
             FileNotFoundError: If no such run record exists.
-            ValueError: If the run is still active, or a downstream run depends on it.
+            ValueError: If the run is still active, a downstream run depends on it, or
+                one of its per-recording runs cannot be read.
         """
         record = runs_store.read_run(self._dir, run_id)
         if record.get("status") in ACTIVE_STATUSES:
@@ -4290,11 +4323,15 @@ class Experiment:
         per_recording = record.get("per_recording", {})
 
         blockers = []
+        unreadable = []
         for recording_id, info in per_recording.items():
             stage_run_id = info.get("run_id")
             if stage_run_id is None:
                 continue
             recording = self.get_recording(recording_id)
+            refused = recording._refused_run(module_id, stage_run_id)
+            if refused is not None:
+                unreadable.append(f"  {recording_id}: {stage_run_id}: {refused.reason}")
             for dep_module, dep_run_id in recording.run_dependents(
                 module_id, stage_run_id
             ):
@@ -4302,6 +4339,12 @@ class Experiment:
                     f"  {recording_id}: {dep_module} run {dep_run_id!r} depends on "
                     f"{stage_run_id!r}"
                 )
+        if unreadable:
+            # A newer Detail's run is the user's data: never deleted from here (§3).
+            raise ValueError(
+                f"cannot delete run {run_id!r} — this Detail cannot read some of its "
+                "recordings' runs, and never deletes one:\n" + "\n".join(unreadable)
+            )
         if blockers:
             raise ValueError(
                 f"cannot delete run {run_id!r} — delete its dependents first:\n"
@@ -4975,14 +5018,26 @@ class Experiment:
 
     @property
     def comparisons(self) -> list:
-        """All saved comparisons in this experiment."""
+        """The saved comparisons of this experiment that can be read.
+
+        One whose record is damaged, or was made by a newer Detail, is left out like any
+        other listing's unreadable row (``dirscan.read_each``) and returned by
+        :meth:`unreadable_entries`: every caller reads each handle's record next, so one
+        unreadable comparison would otherwise stop the list, the page and the rail.
+        """
         from detail.api.comparison import Comparison
         from detail.storage import comparisons as comparisons_store
 
-        return [
-            Comparison(self, cid)
-            for cid in comparisons_store.discover_comparisons(self._dir)
-        ]
+        def read(comparison_id: str) -> dict:
+            comparisons_store.read_comparison_yaml(
+                comparisons_store.comparison_dir(self._dir, comparison_id)
+            )
+            return {"id": comparison_id}
+
+        readable = dirscan.read_each(
+            comparisons_store.discover_comparisons(self._dir), read
+        )
+        return [Comparison(self, record["id"]) for record in readable]
 
     #: Which handle an authored module's runs are reached through (§21). One table rather than a
     #: copy per caller: the GUI, the CLI and the comparison path all need it, and three parallel

@@ -120,9 +120,11 @@ def _part_video(recording_dir: Path, part: dict) -> Path | None:
 def _complete_tracking(data: dict) -> list[tuple[dict, dict]]:
     """``(tracking entry, detection entry)`` for each complete tracking run on a complete
     detection run — what a mask store can be built from."""
-    detections = {r.get("id"): r for r in data.get("detection_runs", [])}
+    detections = {
+        r.get("id"): r for r in recording_store.run_entries(data, "detection_runs")
+    }
     found = []
-    for entry in data.get("tracking_runs", []):
+    for entry in recording_store.run_entries(data, "tracking_runs"):
         if entry.get("status") != "complete":
             continue
         detection = detections.get(entry.get("detection_run_id"))

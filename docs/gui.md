@@ -333,11 +333,26 @@ Open a recording (rail child or table row) for its detail screen.
 
 ### A recording that cannot be read {#an-unreadable-recording}
 
-Each recording's details live in its `recording.yaml`. If that file cannot be read, the recording is a row of its own at the end of the table: its id and *(cannot be read)*, with why when you hover (`recordings/recording_002/recording.yaml cannot be read: line 5, column 1: …`). Double-click it for the full path and an **Open folder** button. The usual causes are a hand edit that broke the file, a sync tool's conflict markers (`<<<<<<<`), a copy cut short, a file written by a newer version of Detail, or a file your account may not read.
+Each recording's details live in its `recording.yaml`. If that file cannot be read, the recording is a row of its own at the end of the table: its id and *(cannot be read)*, with why when you hover (`recordings/recording_002/recording.yaml cannot be read: line 5, column 1: …`). Double-click it to open [its page](#unreadable-items). The usual causes are a hand edit that broke the file, a sync tool's conflict markers (`<<<<<<<`), a copy cut short, a file written by a newer version of Detail, or a file your account may not read.
 
-Nothing was deleted, and the rest of the experiment works as usual. The recording is grayed in every list you pick recordings from, so no run includes it, and it is not in the rail, since it has no page to open. Fix or replace the file, then open the experiment again.
+Nothing was deleted, and the rest of the experiment works as usual. The recording is grayed in every list you pick recordings from, so no run includes it, and a launch window says *1 recording cannot be read* under its list. Fix or replace the file, then open the experiment again.
 
 If a whole list cannot be read, rather than one recording or run in it, the table says so in place of *reading…* (*The analysis runs could not be read: …*), and a folder in the rail shows one grayed line saying why. Open the folder again to read it again.
+
+### Anything else that cannot be read {#unreadable-items}
+
+Only `config.yaml` can stop an experiment from opening. Any other file that is damaged, or was made by a newer version of Detail, costs only the item it belongs to, and the item is still listed:
+
+- **The rail.** Each section lists, after the items it can read, a grayed row for each it cannot: its id, then *cannot be read*. Hover for why. Click it for its page.
+- **A recording's run history.** A run of that recording that cannot be read has the same row at the end of the table. Double-click it for its page.
+- **The experiment overview.** One line under the folder when anything cannot be read: *3 items cannot be read.* It counts every kind, including export runs, example sets and the experiment's own stores, which have no row elsewhere.
+- **A run's page.** A run keeps two small files beside its results, `machine.yaml` and `resources.yaml`. If one cannot be read the run works as usual, and its page names the file and says why it cannot be read.
+
+**The item's page** shows the id, why, the exact file and what in it was refused, and one button, **Show folder**. Nothing on it deletes: a file a newer Detail made is your data, and a damaged one can often be mended by hand.
+
+Nothing elsewhere deletes or replaces it either. **Add stream** refuses the name of a stream that cannot be read, a field of view that an unreadable tracking run used cannot be deleted, and deleting a processing run is refused, with nothing deleted, while one of its recordings' runs cannot be read.
+
+If the reason is *made by a newer Detail*, update Detail on this computer. Otherwise fix or replace the file. Then open the experiment again.
 
 ### Recording detail
 

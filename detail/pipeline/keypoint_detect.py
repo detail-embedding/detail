@@ -736,9 +736,10 @@ class KeypointDetectModule(ProcessingModule):
         detection_run_id = config["detection_run_id"]
         model_id = config["model_id"]
 
-        det_entry = {r["id"]: r for r in recording_data.get("detection_runs", [])}.get(
-            detection_run_id
-        )
+        det_entry = {
+            r["id"]: r
+            for r in recording_store.run_entries(recording_data, "detection_runs")
+        }.get(detection_run_id)
         if det_entry is None:
             raise ValueError(
                 f"detection run {detection_run_id!r} not found in recording "

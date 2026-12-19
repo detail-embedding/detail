@@ -170,6 +170,159 @@ _PARTIAL_STATUS = (
 _PROVENANCE_TYPES = {"provenance.code_sha": "null|str"}
 
 
+#: ``recording.yaml``'s lists that are checked one entry at a time (``entry_scope``): a run
+#: or a stream entry holding a member this Detail does not know costs that run or that
+#: stream, never the recording (``DESIGN_PLAN.md`` §3 *One unreadable item*). The members
+#: are the ones the ``v1.0.0`` samples hold; ``_RECORDING_ENTRIES_RETIRED`` adds the ones only
+#: an older Detail wrote.
+_RECORDING_ENTRIES: dict[str, tuple[str, ...]] = {
+    "detection_runs": (
+        "batch_size",
+        "conf_threshold",
+        "created_at",
+        "every_n_frames",
+        "id",
+        "model_id",
+        "model_variant",
+        "output",
+        "processing_run_id",
+        "prompt_classes",
+        "prompt_fingerprint",
+        "status",
+        "weights_source",
+    ),
+    "tracking_runs": (
+        "arena_ids",
+        "arena_name",
+        "created_at",
+        "detection_run_id",
+        "every_n_frames",
+        "hyperparams",
+        "id",
+        "output",
+        "processing_run_id",
+        "status",
+        "tracker_id",
+    ),
+    "embedding_runs": (
+        "align",
+        "bg_color_scope",
+        "canvas_scope",
+        "channel_order",
+        "constructor",
+        "created_at",
+        "every_n_frames",
+        "facing_camera_ratio",
+        "heading",
+        "heading_cutoff",
+        "heading_definition",
+        "id",
+        "input_size",
+        "keypoint_run_id",
+        "keypoint_track_identity",
+        "max_gap_s",
+        "mirror_hold_s",
+        "model_id",
+        "model_variant",
+        "output",
+        "processing_run_id",
+        "readout",
+        "resize",
+        "status",
+        "track_ids",
+        "tracking_run_id",
+    ),
+    "keypoint_detect_runs": (
+        "backbone_id",
+        "backbone_variant",
+        "created_at",
+        "crop_px",
+        "decode",
+        "detection_run_id",
+        "every_n_frames",
+        "example_set_digest",
+        "example_set_id",
+        "id",
+        "matching",
+        "min_pose_confidence",
+        "model_id",
+        "model_variant",
+        "n_candidates",
+        "output",
+        "processing_run_id",
+        "side_rule",
+        "skeleton_digest",
+        "status",
+        "weights_source",
+    ),
+    "keypoint_track_runs": (
+        "config",
+        "created_at",
+        "detect_run_id",
+        "id",
+        "match",
+        "method",
+        "output",
+        "processing_run_id",
+        "skeleton_digest",
+        "status",
+        "tracking_identity",
+        "tracking_run_id",
+    ),
+    "streams": (
+        "alignment",
+        "clock",
+        "columns",
+        "dtypes",
+        "files",
+        "importer",
+        "metadata",
+        "name",
+        "origin",
+        "raw",
+        "role",
+        "sample_rate_hz",
+        "shape",
+        "type",
+    ),
+}
+
+#: Members only a Detail older than the samples wrote in these entries, as
+#: ``format_members.RETIRED`` is for a closed part (which an entry list is not: its members
+#: cost the entry, not the file). A run holding one was made by an older Detail, so it reads.
+#: Found by reading this machine's experiments; a member found the same way is added here.
+_RECORDING_ENTRIES_RETIRED: dict[str, tuple[str, ...]] = {
+    "detection_runs": (
+        # Per-class confidence thresholds and their fingerprint, retired with
+        # `DetectionJob`'s (#239); the teacher window likewise. Every detection run of an
+        # experiment made before then holds them.
+        "class_conf_thresholds",
+        "class_conf_thresholds_fingerprint",
+        "teacher_window_s",
+        # The run's timing and compute, once copied into its entry; retired from the job
+        # and the run record the same way (`format_members.RETIRED`).
+        "completed_at",
+        "compute",
+        "duration_s",
+        "started_at",
+        "t_end_ns",
+        # Written only by the downsampling stage, removed before the first release. It is
+        # known so that `storage/recording.raise_on_legacy_downsampling` can refuse the run
+        # by name: unknown, it would read as "made by a newer Detail".
+        "downsampling_run_id",
+    ),
+}
+
+
+def _recording_entries() -> dict[str, frozenset[str]]:
+    """``entry_scope``: each list's entry by its part path (``detection_runs[]``)."""
+    return {
+        f"{name}[]": frozenset(members)
+        | frozenset(_RECORDING_ENTRIES_RETIRED.get(name, ()))
+        for name, members in _RECORDING_ENTRIES.items()
+    }
+
+
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
     """Places under an experiment."""
     return tuple(("experiment", pattern) for pattern in patterns)
@@ -333,6 +486,7 @@ _ROWS: tuple[Format, ...] = (
         spec="3",
         rewritten=True,
         open={"streams[].metadata": "an importer's own"},
+        entry_scope=_recording_entries(),
         shapes=_FIRST,
     ),
     Format(

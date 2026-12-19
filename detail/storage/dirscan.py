@@ -91,7 +91,14 @@ def unreadable_entry(
     if isinstance(exc, OSError) and exc.filename:
         reason = f"{exc.filename} cannot be read: {exc.strerror or type(exc).__name__}"
     elif isinstance(exc, StoredFormatError):
-        reason = exc.text  # the sentence, then which file and which number or member
+        # The sentence is the reason; which file and which number or member is the detail.
+        return UnreadableEntry(
+            kind=kind,
+            id=str(item_id),
+            path=path,
+            reason=exc.reason,
+            detail=exc.detail or _detail(exc.reason, path),
+        )
     else:
         reason = str(exc) or type(exc).__name__
     return UnreadableEntry(

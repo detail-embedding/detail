@@ -115,7 +115,12 @@ def _unreadable(
 
 
 def _newer(
-    path: Path | str, row: formats.Format, *, found: int | None = None, member: str = ""
+    path: Path | str,
+    row: formats.Format,
+    *,
+    found: int | None = None,
+    member: str = "",
+    noun: str = "",
 ) -> NewerFormatError:
     shown = display_path(path)
     if member:
@@ -123,7 +128,7 @@ def _newer(
     else:
         detail = f"{shown}: number {found}; this Detail reads up to {row.current}"
     return NewerFormatError(
-        newer_sentence(row.noun),
+        newer_sentence(noun or row.noun),
         path=shown,
         format=row.name,
         found=found,
@@ -544,10 +549,13 @@ def check_keys(
     return {key: value for key, value in data.items() if key not in retired}
 
 
-def check_entry(entry: Mapping, format: str, list_path: str, path: Path | str) -> None:
+def check_entry(
+    entry: Mapping, format: str, list_path: str, path: Path | str, *, noun: str = ""
+) -> None:
     """Check one entry of a list the format checks per entry (``entry_scope``).
 
-    A list the format does not name is not checked.
+    A list the format does not name is not checked. ``noun`` is what the entry is to a
+    person ("run", "stream"), for the sentence; the format's own noun when not given.
 
     Raises:
         NewerFormatError: the entry holds a member this Detail does not know.
@@ -568,4 +576,4 @@ def check_entry(entry: Mapping, format: str, list_path: str, path: Path | str) -
         return
     for name in entry:
         if name not in members:
-            raise _newer(path, row, member=f"{list_path}.{name}")
+            raise _newer(path, row, member=f"{list_path}.{name}", noun=noun)

@@ -47,12 +47,6 @@ _SHAPES = (
     "build; the doorways and the file check call it next (#178, #182)"
 )
 
-_DOORWAY = (
-    "part of the record doorway (DESIGN_PLAN.md §2), tested in "
-    "tests/storage/test_record_doorway.py; its callers are the use-time checks (#179), "
-    "the experiment's number (#180) and the file check (#182)"
-)
-
 _NUMBER = (
     "the experiment's number (DESIGN_PLAN.md §3): no feature raises it yet, so nothing in "
     "detail/ calls it; the first row of formats.EXPERIMENT_FEATURES adds the call, and the "
@@ -62,7 +56,6 @@ _NUMBER = (
 _ORPHANS_WITH_REASONS = {
     "job_features": _NUMBER,
     "require_number": _NUMBER,
-    "check_entry": _DOORWAY,
     "derive_shape": _SHAPES,
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
