@@ -5876,16 +5876,25 @@ reads every file.
 
 **Unreadable items.**
 
-- `Experiment.unreadable_entries(progress=None, *, kinds=None) -> list[UnreadableEntry]`: every
+- `Experiment.unreadable_entries(progress=None, *, kinds=None, files=True) -> list[UnreadableEntry]`: every
   item that cannot be read (recordings; each recording's runs, with the run's own record, envelope
   and run files; experiment-level records; the experiment's stores). It reads what the listings
   read and nothing more, writes nothing, and reads records through the storage listings, never
   through a property that reconciles. `kinds` limits it to the kinds named and the listings that
   hold them; `None` is every kind; an unknown kind raises `ValueError`. Progress is one stage,
   `Reading records`, with the fraction of items read and the item's id as the detail; it is called
-  off the UI thread.
-- `Recording.unreadable_runs() -> list[UnreadableEntry]`: the `recording_run` entries of one
-  recording, including a run-list entry `check_entry` refused.
+  off the UI thread. With `files=False` it reads each item's own record and nothing else (the one
+  file the item's listing reads, through the same cache): no envelope, no run file, no run folder
+  of a recording. It then returns no `run_file` entry, and a `recording_run` only where the entry
+  in `recording.yaml` is refused.
+- `Recording.unreadable_runs(*, files=True) -> list[UnreadableEntry]`: the `recording_run`
+  entries of one recording, including a run-list entry `check_entry` refused. With
+  `files=False` it reads `recording.yaml` and nothing else, and returns only the run-list
+  entries that are refused. **A page drawn each time an item opens reads no file to look for
+  damage.** The recording page passes `files=False`: reading every run's record, envelope and
+  run files there cost 27 file reads for 7 runs on each open of a recording. A run whose own
+  files cannot be read says so on its own page, which reads that one folder, and the file
+  check lists every one.
 - The listings return the readable records as before. A recording or run that cannot be read is
   not offered by a launch form or by `api/run_spec.py`'s groups; a run whose only entries are
   `run_file` entries is offered.
@@ -5895,11 +5904,16 @@ reads every file.
   (`<id>  <file> cannot be read: <why>` for a damaged file, whose reason already says so; a
   `run_file` entry: `<id>  <file> cannot be read: <reason>`). `experiment status` adds `N items
   cannot be read; run "detail experiment check <dir>" for details.` The exit status is unchanged.
-- **GUI.** Each section of the project rail lists, after its readable children, a row per
-  unreadable entry of its kinds, `{id} — cannot be read`, muted, with the reason as its tooltip. A
-  recording's run history has the same row per `recording_run` entry. The experiment overview
-  shows one line when any entry exists: `{n} items cannot be read. "Check this experiment's files"
-  lists them.` A run's page shows `{file}: cannot be read — {reason}` for each `run_file` entry,
+- **GUI.** **A screen drawn each time something opens reads no file to look for damage**: it
+  reports only what the files it already reads show. Reading every record of every item on each
+  open cost 108 file reads to open a one-recording experiment and 27 to open a recording with 7
+  runs, growing with both, on workspaces kept on a network share. So: each section of the
+  project rail lists, after its readable children, a row per item of its kinds whose own record
+  cannot be read (`unreadable_entries(kinds=..., files=False)`), `{id} — cannot be read`, muted,
+  with the reason as its tooltip. A recording's run history has the same row per run whose entry
+  in `recording.yaml` is refused (`unreadable_runs(files=False)`). The experiment overview has no
+  count of unreadable items; its `Check this experiment's files` button is the full sweep. A
+  run's page reads its own folder, and shows `{file}: cannot be read — {reason}` for each `run_file` entry,
   where the file's content would be. A row opens `UnreadableItemPage`: the id, the reason, the
   detail line in the monospace face, the file's path, and one button, `Show folder`. Nothing on it
   deletes. The launch windows note `1 recording cannot be read` under the recordings list.

@@ -257,6 +257,40 @@ def test_kinds_limits_the_answer_and_the_reading(experiment_dir, monkeypatch):
     assert set(read) == {"recording_run"}
 
 
+def test_files_false_reads_each_items_own_record_and_nothing_else(
+    experiment_dir, monkeypatch
+):
+    """What a screen drawn on every open asks for: the record its listing already reads."""
+    run_record = sorted(experiment_dir.glob("runs/*/run.yaml"))[0]
+    _raise_number(run_record, "processing_run")
+    (experiment_dir / RECORDING / "detections/det_01/job.json").write_bytes(b"")
+    _raise_number(
+        experiment_dir / RECORDING / "detections/det_02/machine.yaml", "run_machine"
+    )
+    experiment = Experiment.open(experiment_dir)
+    scanned = []
+    monkeypatch.setattr(
+        unreadable_items,
+        "folder_entries",
+        lambda *args: scanned.append(args) or [],
+    )
+    found = experiment.unreadable_entries(files=False)
+    assert [(e.kind, e.id) for e in found] == [("run", run_record.parent.name)]
+    assert scanned == [], "files=False scanned a folder"
+    assert experiment.get_recording("recording_000").unreadable_runs(files=False) == []
+    assert scanned == []
+
+
+def test_files_false_still_lists_a_run_entry_recording_yaml_refuses(experiment_dir):
+    path = experiment_dir / RECORDING / "recording.yaml"
+    _edit(path, lambda body: body["detection_runs"][1].update(from_the_future=1))
+    experiment = Experiment.open(experiment_dir)
+    recording = experiment.get_recording("recording_000")
+    assert [e.id for e in recording.unreadable_runs(files=False)] == ["det_02"]
+    found = experiment.unreadable_entries(kinds={"recording_run"}, files=False)
+    assert [(e.kind, e.id) for e in found] == [("recording_run", "det_02")]
+
+
 def test_an_unknown_kind_is_refused_naming_the_kinds(experiment_dir):
     with pytest.raises(ValueError, match="unknown kind of item 'recordings'"):
         Experiment.open(experiment_dir).unreadable_entries(kinds={"recordings"})
