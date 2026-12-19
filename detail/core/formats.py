@@ -4,7 +4,9 @@ Every copy of Detail in a lab reads the same experiment, so what a writer writes
 copies older and newer than itself. This module is the one place that says, for each kind of
 file: where it lives, which format number it carries (or that it carries none yet), which code
 writes and reads it, which of its parts hold someone else's members, and every shape it has
-had. The saved shape of each :class:`ShapeChange` is
+had. It does not list the members a file may hold: a reader reads past a member it does not
+know and a rewrite keeps it, and a change an older reader would misread raises the format's
+number (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*). The saved shape of each :class:`ShapeChange` is
 ``tests/stored_samples/shapes/<format>/<number>.<revision>.json``, generated from a stored
 sample set and never written by hand.
 
@@ -19,13 +21,10 @@ imported here.
 
 from __future__ import annotations
 
-import dataclasses
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
-
-from detail.core import format_members
 
 #: The roots a place is written from.
 ROOTS = (
@@ -99,10 +98,13 @@ class Format:
     cache: bool = False
     in_run_folder: bool = False
     remainder: bool = False
+    # A part whose member names are someone else's (a user's columns, ids), with whose:
+    # a saved shape does not list them.
     open: Mapping[str, str] = field(default_factory=dict)
-    closed: Mapping[str, frozenset[str]] = field(default_factory=dict)
-    config_parts: Mapping[str, str] = field(default_factory=dict)
-    entry_scope: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # Members of an open part that are Detail's own, which its saved shape does list.
+    named: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # Lists read one entry at a time, so an entry with a pre-release form costs only itself.
+    entry_lists: tuple[str, ...] = ()
     dims: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     # A column, or a record member by its dotted path, to its type: "str", "null|str".
     column_types: Mapping[str, str] = field(default_factory=dict)
@@ -170,137 +172,18 @@ _PARTIAL_STATUS = (
 _PROVENANCE_TYPES = {"provenance.code_sha": "null|str"}
 
 
-#: ``recording.yaml``'s lists that are checked one entry at a time (``entry_scope``): a run
-#: or a stream entry holding a member this Detail does not know costs that run or that
-#: stream, never the recording (``DESIGN_PLAN.md`` §3 *One unreadable item*). The members
-#: are the ones the ``v1.0.0`` samples hold; ``_RECORDING_ENTRIES_NOT_IN_A_SAMPLE`` adds the
-#: ones today's code writes that no sample holds.
-_RECORDING_ENTRIES: dict[str, tuple[str, ...]] = {
-    "detection_runs": (
-        "batch_size",
-        "conf_threshold",
-        "created_at",
-        "every_n_frames",
-        "id",
-        "model_id",
-        "model_variant",
-        "output",
-        "processing_run_id",
-        "prompt_classes",
-        "prompt_fingerprint",
-        "status",
-        "weights_source",
-    ),
-    "tracking_runs": (
-        "arena_ids",
-        "arena_name",
-        "created_at",
-        "detection_run_id",
-        "every_n_frames",
-        "hyperparams",
-        "id",
-        "output",
-        "processing_run_id",
-        "status",
-        "tracker_id",
-    ),
-    "embedding_runs": (
-        "align",
-        "bg_color_scope",
-        "canvas_scope",
-        "channel_order",
-        "constructor",
-        "created_at",
-        "every_n_frames",
-        "facing_camera_ratio",
-        "heading",
-        "heading_cutoff",
-        "heading_definition",
-        "id",
-        "input_size",
-        "keypoint_run_id",
-        "keypoint_track_identity",
-        "max_gap_s",
-        "mirror_hold_s",
-        "model_id",
-        "model_variant",
-        "output",
-        "processing_run_id",
-        "readout",
-        "resize",
-        "status",
-        "track_ids",
-        "tracking_run_id",
-    ),
-    "keypoint_detect_runs": (
-        "backbone_id",
-        "backbone_variant",
-        "created_at",
-        "crop_px",
-        "decode",
-        "detection_run_id",
-        "every_n_frames",
-        "example_set_digest",
-        "example_set_id",
-        "id",
-        "matching",
-        "min_pose_confidence",
-        "model_id",
-        "model_variant",
-        "n_candidates",
-        "output",
-        "processing_run_id",
-        "side_rule",
-        "skeleton_digest",
-        "status",
-        "weights_source",
-    ),
-    "keypoint_track_runs": (
-        "config",
-        "created_at",
-        "detect_run_id",
-        "id",
-        "match",
-        "method",
-        "output",
-        "processing_run_id",
-        "skeleton_digest",
-        "status",
-        "tracking_identity",
-        "tracking_run_id",
-    ),
-    "streams": (
-        "alignment",
-        "clock",
-        "columns",
-        "dtypes",
-        "files",
-        "importer",
-        "metadata",
-        "name",
-        "origin",
-        "raw",
-        "role",
-        "sample_rate_hz",
-        "shape",
-        "type",
-    ),
-}
-
-_RECORDING_ENTRIES_NOT_IN_A_SAMPLE: dict[str, tuple[str, ...]] = {
-    # Written only by the downsampling stage, removed before the first release. It is
-    # known so that `storage/recording.raise_on_legacy_downsampling` can refuse the run by
-    # name: unknown, it would read as "made by a newer Detail".
-    "detection_runs": ("downsampling_run_id",),
-}
-
-
-def _recording_entries() -> dict[str, frozenset[str]]:
-    return {
-        name: frozenset(members)
-        | frozenset(_RECORDING_ENTRIES_NOT_IN_A_SAMPLE.get(name, ()))
-        for name, members in _RECORDING_ENTRIES.items()
-    }
+#: ``recording.yaml``'s lists that are read one entry at a time
+#: (``storage/recording.run_entries``): a run or a stream entry with a pre-release form
+#: costs that run or that stream, never the recording (``DESIGN_PLAN.md`` §3 *One
+#: unreadable item*).
+_RECORDING_ENTRY_LISTS: tuple[str, ...] = (
+    "detection_runs",
+    "tracking_runs",
+    "embedding_runs",
+    "keypoint_detect_runs",
+    "keypoint_track_runs",
+    "streams",
+)
 
 
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
@@ -349,7 +232,7 @@ _ROWS: tuple[Format, ...] = (
         spec="11",
         rewritten=True,
         open={"columns": "the user's own columns"},
-        closed={"columns": frozenset({"recording_id"})},
+        named={"columns": frozenset({"recording_id"})},
         shapes=_FIRST,
     ),
     Format(
@@ -466,7 +349,7 @@ _ROWS: tuple[Format, ...] = (
         spec="3",
         rewritten=True,
         open={"streams[].metadata": "an importer's own"},
-        entry_scope=_recording_entries(),
+        entry_lists=_RECORDING_ENTRY_LISTS,
         shapes=_FIRST,
     ),
     Format(
@@ -537,7 +420,7 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         in_run_folder=True,
         open={
-            "job": "a job's own, closed by its typed reader",
+            "job": "a job's own, read by its typed reader",
             "progress.metrics": "keyed by metric name",
         },
         column_types={
@@ -843,7 +726,6 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         in_run_folder=True,
         open={"per_recording": "keyed by recording id"},
-        config_parts={"config": "module_id"},
         shapes=_FIRST,
     ),
     Format(
@@ -884,7 +766,6 @@ _ROWS: tuple[Format, ...] = (
             "provenance.recordings.*.videos": "keyed by video part",
             "tracking_run_ids": "keyed by recording id",
         },
-        config_parts={"params": "module_id"},
         column_types=_PROVENANCE_TYPES,
         shapes=_FIRST,
     ),
@@ -980,7 +861,7 @@ _ROWS: tuple[Format, ...] = (
         cache=True,
         in_run_folder=True,
         open={"arrays": "one array per source label, named by the run"},
-        closed={"arrays": frozenset({"t_ns", "observed", "instance_id"})},
+        named={"arrays": frozenset({"t_ns", "observed", "instance_id"})},
         shapes=_FIRST,
     ),
     Format(
@@ -1510,16 +1391,7 @@ _ROWS: tuple[Format, ...] = (
 )
 
 
-def _with_members(row: Format) -> Format:
-    """``row`` with its closed parts' members (``core/format_members.py``); a member list
-    written on the row itself is kept."""
-    listed = format_members.closed(row.name)
-    if not listed:
-        return row
-    return dataclasses.replace(row, closed={**listed, **row.closed})
-
-
-FORMATS: dict[str, Format] = {row.name: _with_members(row) for row in _ROWS}
+FORMATS: dict[str, Format] = {row.name: row for row in _ROWS}
 
 _STATUS = "status adopted by a reconcile"
 

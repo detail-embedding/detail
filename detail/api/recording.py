@@ -2363,9 +2363,10 @@ class Recording:
     def unreadable_runs(self) -> list[dirscan.UnreadableEntry]:
         """This recording's runs that cannot be read, with the reason for each.
 
-        A run whose entry in ``recording.yaml`` holds a member this Detail does not know,
-        or whose record or envelope is damaged or was made by a newer Detail, is left out
-        of ``detection_runs`` and its siblings and returned here (kind ``recording_run``).
+        A run whose entry in ``recording.yaml`` has a pre-release form, or whose record
+        or envelope is damaged or carries a higher number than this Detail reads, is left
+        out of ``detection_runs`` and its siblings and returned here (kind
+        ``recording_run``).
         Reads each run's record and envelope; writes nothing.
         """
         found = unreadable_items.recording_run_entries(

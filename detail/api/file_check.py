@@ -176,22 +176,7 @@ def _read_record(path: Path, row: formats.Format) -> tuple[int | None, Mapping]:
         # settings belong to a type that is gone, so there is nothing to read them with.
         if is_job_type(job.get("type")):
             job_from_dict(dict(job))
-    if row.name in _RUN_RECORDS:
-        _check_settings(body, row.name, path)
     return _number(body, row), body
-
-
-def _check_settings(body: Mapping, format: str, path: Path) -> None:
-    """A run's stored settings against its module, the way "Start from" restores them.
-
-    A run of a module this Detail no longer has is still a readable record: its settings
-    belong to a module that is gone, so there is nothing to check them against.
-    """
-    runners = _runner_modules()
-    key = next(iter(formats.get(format).config_parts.values()), None)
-    if key is None or runners.settings_module(format, body.get(key)) is None:
-        return
-    runners.check_stored_settings(body, format, path)
 
 
 def _runner_modules():

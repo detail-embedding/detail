@@ -33,8 +33,6 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from detail.configs.clustering_legacy import LEGACY_FLOOR_KEYS
-from detail.core import records
 from detail.core import run_selection
 from detail.core.installed import is_importable
 from detail.core.progress import PhaseClock, ThrottledProgress
@@ -109,13 +107,8 @@ class TemporalClusteringJob:
             "created_at": self.created_at,
         }
 
-    #: Keys only older jobs hold (the size floor, `configs/clustering_legacy.py`); accepted,
-    #: never written.
-    RETIRED_KEYS = frozenset(LEGACY_FLOOR_KEYS)
-
     @classmethod
     def from_dict(cls, data: dict) -> "TemporalClusteringJob":
-        records.check_keys(data, cls)
         return cls(
             job_id=str(data["job_id"]),
             source_recording_ids=list(data.get("source_recording_ids") or []),

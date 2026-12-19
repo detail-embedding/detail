@@ -7,15 +7,11 @@ its module. Both the executor (parent) and the worker (subprocess) populate this
 registry by importing the modules named in ``DETAIL_RUNNER_MODULES``.
 """
 
-import dataclasses
 import importlib
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from pathlib import Path
 
-from detail.core import formats
-from detail.core import records
 from detail.core.dataclasses import (
     JobStatus,
     register_job_type,
@@ -97,13 +93,6 @@ class ProcessingModule(ABC):
     # The pydantic config model (§6.5) — feeds the docs parameter reference; None
     # until the module is migrated off a dict config.
     config_model: type | None = None
-    # The keys a stored ``config`` holds that the config model does not: today's models are
-    # subset models, and a prompt, a compute target or a resolved track list sits beside
-    # them (`DESIGN_PLAN.md` §2 *Closed and open parts*). Declared, so a key this Detail
-    # does not know can be told from one it does. ``RETIRED_KEYS`` names keys only older
-    # runs hold.
-    config_keys_outside_model: frozenset[str] = frozenset()
-    RETIRED_KEYS: frozenset[str] = frozenset()
     # Run identity (§6.5 "Upstream run specs"): the record keys whose values define
     # this run's spec, and the (upstream_module_id, record_ref_field) its lineage
     # recurses through. A module that roots at the recording's video (detection) has
@@ -134,20 +123,6 @@ class ProcessingModule(ABC):
     # a transform fit across all selected recordings. The per-recording hooks below are then
     # unused; ``BatchProcessingModule`` supplies ``validate_batch`` / ``run_batch``.
     batch: bool = False
-
-    def stored_config_members(self) -> frozenset[str]:
-        """Every key a stored ``config`` of this module may hold (``run.yaml``).
-
-        The config model's fields, the keys declared outside it, the batch keys
-        ``<module>_spec`` of the lineage parent and each auxiliary input, and the retired
-        keys. ``records.check_config`` checks a stored config against it when the settings
-        are used ("Start from", a retry, the file check).
-        """
-        model = self.config_model
-        members = set(model.model_fields) if model is not None else set()
-        refs = ([self.lineage_ref] if self.lineage_ref else []) + list(self.aux_refs)
-        members.update(f"{module_id}_spec" for module_id, _field in refs)
-        return frozenset(members | self.config_keys_outside_model | self.RETIRED_KEYS)
 
     @abstractmethod
     def validate(self, recording_dir, recording_data: dict, config: dict) -> dict:
@@ -360,43 +335,6 @@ def _check_id_free(module_id: str) -> None:
 JOB_ONLY_KEYS = ("job_id", "created_at")
 
 
-def settings_module(format: str, module_id: object):
-    """The registered module that closes a run record's settings, or ``None``.
-
-    ``format`` is the record's line in the table of formats: a processing run's settings
-    are closed by a processing module, an analysis run's by an analysis module.
-    """
-    registry = PROCESSING_MODULES if format == "processing_run" else ANALYSIS_MODULES
-    return registry.get(module_id)
-
-
-def check_stored_settings(record: Mapping, format: str, path: Path | str) -> None:
-    """Check a run record's stored settings against its module, because they are about
-    to be used ("Start from", a retry, the file check). A listing or a status never calls
-    this: a run a newer Detail made stays listed and readable.
-
-    Raises:
-        ValueError: The record names a module this Detail has not registered; nothing of
-            its settings is read.
-        NewerFormatError: The settings hold one this Detail does not know, named.
-    """
-    for part, key in formats.get(format).config_parts.items():
-        module_id = record.get(key)
-        module = settings_module(format, module_id)
-        if module is None:
-            raise ValueError(
-                f"unknown module_id {module_id!r} for run {record.get('id')!r}; "
-                "this Detail has no such module"
-            )
-        records.check_config(
-            record.get(part) or {},
-            module.stored_config_members(),
-            format,
-            path,
-            part=part,
-        )
-
-
 def job_params(job) -> dict:
     """A run record's ``params``, derived from the job rather than hand-listed.
 
@@ -465,20 +403,6 @@ class AnalysisModule(ABC):
     # decides "does this run have something to show" by listing status strings goes stale the
     # day a module adds a lifecycle, and nothing fails when it does.
     mutable: bool = False
-
-    # The keys a stored ``params`` holds that are not fields of the job (none today:
-    # ``job_params`` derives the record's ``params`` from the job).
-    config_keys_outside_model: frozenset[str] = frozenset()
-
-    def stored_config_members(self) -> frozenset[str]:
-        """Every key a stored ``params`` of this module may hold (``analysis.yaml``): the
-        job's fields apart from its identity (``job_params``), the keys declared outside
-        it, and the keys only older runs hold (the job class's ``RETIRED_KEYS``)."""
-        fields = {field.name for field in dataclasses.fields(self.job_class)}
-        retired = getattr(self.job_class, "RETIRED_KEYS", frozenset())
-        return frozenset(
-            (fields - set(JOB_ONLY_KEYS)) | self.config_keys_outside_model | retired
-        )
 
     @abstractmethod
     def validate(self, experiment_dir, config: dict) -> dict:

@@ -200,8 +200,9 @@ def update_recording(recording_dir: Path | str, change: Callable[[dict], Any]) -
     path = Path(recording_dir) / RECORDING_FILENAME
 
     def checked(body: dict):
-        # An entry the file already held that this Detail cannot use is carried through.
-        # One this write adds is a writer bug: say so here, not at the next read.
+        # An entry the file already held that this Detail cannot use (a pre-release form)
+        # is carried through. One this write adds is a writer bug: say so here, not at
+        # the next read.
         held = _refused_entries(body)
         returned = change(body)
         after = returned if isinstance(returned, dict) else body
@@ -209,8 +210,7 @@ def update_recording(recording_dir: Path | str, change: Callable[[dict], Any]) -
             if not any(entry == was for name, was, _ in held if name == list_name):
                 raise ValueError(
                     f"{list_name} entry {entry.get('id') or entry.get('name')!r}: "
-                    f"{refused.detail}; a new member is recorded in core/formats.py "
-                    "(skill change-a-stored-format)"
+                    f"{refused.detail}"
                 )
         return returned
 
@@ -286,10 +286,10 @@ def set_import_status(
         owner_file.release(owner)
 
 
-#: ``recording.yaml``'s run lists, in the order the stages run: the lists of the table's
-#: ``entry_scope`` other than ``streams``.
+#: ``recording.yaml``'s run lists, in the order the stages run: the table's
+#: ``entry_lists`` other than ``streams``.
 RUN_LISTS: tuple[str, ...] = tuple(
-    name for name in formats.get("recording_record").entry_scope if name != STREAMS_LIST
+    name for name in formats.get("recording_record").entry_lists if name != STREAMS_LIST
 )
 
 
@@ -298,13 +298,7 @@ def _entry_refusal(entry: object, list_name: str, path: Path | str):
     if not isinstance(entry, dict):
         return ValueError(f"{list_name}: an entry is not a mapping")
     try:
-        records.check_entry(
-            entry,
-            "recording_record",
-            list_name,
-            path,
-            noun="stream" if list_name == STREAMS_LIST else "run",
-        )
+        records.check_entry(entry, "recording_record", path)
     except StoredFormatError as refused:
         return refused
     return None
@@ -313,7 +307,7 @@ def _entry_refusal(entry: object, list_name: str, path: Path | str):
 def _refused_entries(recording: Mapping) -> list[tuple[str, dict, StoredFormatError]]:
     """``(list, entry, why)`` for each mapping entry of a per-entry list that is refused."""
     found = []
-    for list_name in formats.get("recording_record").entry_scope:
+    for list_name in formats.get("recording_record").entry_lists:
         for entry in _list_entries(recording, list_name):
             refused = _entry_refusal(entry, list_name, RECORDING_FILENAME)
             if isinstance(refused, StoredFormatError):
@@ -322,7 +316,7 @@ def _refused_entries(recording: Mapping) -> list[tuple[str, dict, StoredFormatEr
 
 
 def _list_entries(recording: Mapping, list_name: str) -> list:
-    if list_name not in formats.get("recording_record").entry_scope:
+    if list_name not in formats.get("recording_record").entry_lists:
         raise KeyError(f"{list_name!r} is not a per-entry list of recording.yaml")
     held = recording.get(list_name)
     return held if isinstance(held, list) else []
@@ -333,10 +327,11 @@ def run_entries(recording: Mapping, runs_key: str) -> list[dict]:
 
     **The one reader of a recording's run lists** (and, with ``"streams"``, of its
     streams: ``storage/streams.list_streams``). Each entry is checked on its own
-    (``records.check_entry``): one holding a member this Detail does not know, written by
-    a newer Detail, is left out, and the recording and its other runs still read. It is
-    not lost: :func:`unreadable_run_entries` lists it with its reason, and a rewrite
-    carries it through unchanged (``update_recording``).
+    (``records.check_entry``): one that is not a mapping, or has a pre-release form, is
+    left out, and the recording and its other runs still read. It is not lost:
+    :func:`unreadable_run_entries` lists it with its reason, and a rewrite carries it
+    through unchanged (``update_recording``). A member this Detail does not know is no
+    reason to leave an entry out: it is read past and kept.
 
     Raises:
         KeyError: ``runs_key`` is not one of the lists checked per entry.
@@ -360,7 +355,7 @@ def unreadable_run_entries(
     except ValueError:
         shown = path.as_posix()
     found = []
-    for list_name in formats.get("recording_record").entry_scope:
+    for list_name in formats.get("recording_record").entry_lists:
         kind = "stream" if list_name == STREAMS_LIST else "recording_run"
         key = "name" if list_name == STREAMS_LIST else "id"
         for index, entry in enumerate(_list_entries(recording, list_name)):

@@ -59,8 +59,8 @@ class StoredFormatError(UserInputError):
 
 
 class NewerFormatError(StoredFormatError):
-    """The file was made by a newer Detail: a higher number, or a member or setting this
-    Detail does not know in a part where every member matters."""
+    """The file was made by a newer Detail: it carries a higher number than this Detail
+    reads. A member this Detail does not know is never the reason."""
 
 
 class PreReleaseFormatError(StoredFormatError):

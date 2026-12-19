@@ -84,7 +84,6 @@ from detail.executor.local import (
 from detail.executor.runners import (
     ANALYSIS_MODULES,
     PROCESSING_MODULES,
-    check_stored_settings,
     import_runner_modules,
     job_params,
 )
@@ -3138,13 +3137,6 @@ class Experiment:
                 f"unknown module_id {module_id!r} for run {run_id!r}; "
                 f"available: {sorted(PROCESSING_MODULES)}"
             )
-        # The stored settings are about to be used: one this Detail does not know would
-        # be dropped by the config model and the retry would run with the older default.
-        check_stored_settings(
-            record,
-            "processing_run",
-            runs_store.run_dir(self._dir, run_id) / runs_store.RUN_FILENAME,
-        )
         per_recording = dict(record.get("per_recording") or {})
         pending = [
             sid
