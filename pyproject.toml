@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "detail"
-version = "0.1.0"
+version = "1.0.0"
 description = "Segmentation, tracking, and embedding pipeline for behavioral video."
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
