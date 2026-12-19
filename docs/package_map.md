@@ -53,9 +53,6 @@ detail/
 │   │                     # of stored file (where, number, writer, readers, open parts, every
 │   │                     # shape it has had), match(), and MAY_WRITE_IN_RUN; imports nothing
 │   │                     # from detail
-│   ├── formats_docs.py   # the *Stored files* reference page, written from the table by
-│   │                     # scripts/gen_docs_formats.py; a shape's first release is worked
-│   │                     # out from git through buildinfo.py, never typed
 │   ├── atomic.py         # replace / retry_on_lock / file_lock — the seam every
 │   │                     # concurrently-read experiment file is written through
 │   ├── utils.py          # resolve_device, resolve_track_id, t_ns conv, polygon_at_frame

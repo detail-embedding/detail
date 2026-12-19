@@ -94,42 +94,6 @@ def test_history_is_the_first_parent_line_newest_first(checkout):
     assert [entry.subject for entry in buildinfo.history(limit=1)] == [subjects[0]]
 
 
-def test_first_label_containing_is_the_earliest_release_that_holds_a_commit(checkout):
-    """The *Stored files* page works out each shape's first release from this."""
-    assert buildinfo.latest_label() is None
-    _commit(checkout, "shape.json", "a shape")
-    first = _git(checkout, "rev-parse", "HEAD")
-    assert buildinfo.commit_adding("shape.json") == first
-    assert buildinfo.commit_adding("never_added.json") is None
-    assert buildinfo.first_label_containing(first) is None
-    _git(checkout, "tag", "v1.0.0")
-    _commit(checkout, "later.json", "a later shape")
-    later = _git(checkout, "rev-parse", "HEAD")
-    _git(checkout, "tag", "v1.1.0")
-    _git(checkout, "tag", "v1.10.0")
-    _git(checkout, "tag", "not-a-release")
-    assert buildinfo.first_label_containing(first) == "v1.0.0"
-    assert buildinfo.first_label_containing(later) == "v1.1.0"
-    assert buildinfo.latest_label() == "v1.10.0"  # by version, not by spelling
-    _commit(checkout, "unreleased.json", "not in a label yet")
-    assert buildinfo.first_label_containing(_git(checkout, "rev-parse", "HEAD")) is None
-    assert buildinfo.in_checkout()
-
-
-def test_the_label_lookups_answer_none_outside_a_checkout(tmp_path, monkeypatch):
-    from detail.core import formats_docs
-
-    monkeypatch.setattr(buildinfo, "source_root", lambda: tmp_path)
-    assert not buildinfo.in_checkout()
-    assert buildinfo.first_label_containing("abc") is None
-    assert buildinfo.latest_label() is None
-    assert buildinfo.commit_adding("x.json") is None
-    assert (
-        formats_docs.first_release("x.json", in_checkout=buildinfo.in_checkout)
-        == "unknown"
-    )
-
-
 def test_outside_a_git_checkout_the_facts_are_unknown_not_an_error(
     tmp_path, monkeypatch
 ):
