@@ -326,8 +326,8 @@ def test_a_rebuild_writes_the_same_cache_again(fitted_codebook):
 # --- runs written with a size floor (legacy) -------------------------------------------
 
 #: The arrays a node cache held before every clip was listed: written literally, as that
-#: writer named them, so a closed list that leaves one out refuses this cache as made by a
-#: newer Detail instead of asking for a rebuild.
+#: writer named them, so a check of a store's arrays that leaves one out would refuse this
+#: cache as made by a newer Detail instead of asking for a rebuild.
 OLD_CACHE_ARRAYS = (
     "list_kind",
     "list_node",

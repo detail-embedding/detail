@@ -456,13 +456,13 @@ class StorageLocation:
 Every kind of file Detail stores has one line in a table in code, and every YAML, JSON and zarr
 file Detail owns is read and written through one of two doorways that take the file's format
 number from that table. This subsection is the specification of the table, of what a format's
-shape is, of the doorways, of which parts of a file are closed, of the errors and their messages,
+shape is, of the doorways, of the members this Detail does not know, of the errors and their messages,
 and of the rule a rewrite follows. §3 *Old data* holds the rules for numbers; §28 holds the tests.
 
 #### The table of formats (`core/formats.py`)
 
-`core/formats.py` imports nothing from `detail` but `core/errors.py`, so any module, `core/`
-included, can import it. Writers and readers are named by dotted strings and never imported.
+`core/formats.py` imports nothing from `detail`, so any module, `core/` included, can import it.
+Writers and readers are named by dotted strings and never imported.
 
 ```python
 @dataclass(frozen=True)
@@ -919,6 +919,13 @@ entry and key the file held, unchanged, including those this Detail does not kno
 it would refuse for use, and never fails because of one. So an older copy that sets a status,
 renames a recording or adds a run entry never removes what a newer copy added. A writer never
 rebuilds a rewritten file from what it knows. Guard: `tests/storage/test_rewrite_keeps_unknown.py`.
+
+**Not yet true of three writers**, which rebuild their file from their own state and keep only
+what that state holds: an analysis run's `query.yaml` (`query_runs.write_query_state`), a
+temporal clustering run's state (`temporal_runs.write_temporal_state`), and a processing run's
+`run.yaml` when the run that launched it writes it (`RunOrchestrator._write_record`). A member a
+newer Detail added to one of these is lost when an older copy rewrites it. Making them keep it
+is a later change.
 
 #### What the app may write into a run folder, and the experiment's features
 
@@ -1793,8 +1800,10 @@ that apply these rules and the messages are §2 *Stored formats*; the tests are 
 8. **A rewritten file changes only by adding.** A file that is changed after it is first written
    (`recording.yaml`, a run's status) gains entries and keys; a rewrite never removes or renames
    what the file held.
-9. **An older copy keeps what it does not know.** Every rewrite goes through `update_record` (§2),
-   which writes back unknown entries and keys unchanged and never changes the file's number.
+9. **An older copy keeps what it does not know.** Every rewrite goes through `update_record` (§2;
+   three writers that rebuild their file are the exception listed there),
+   which writes back unknown entries and keys unchanged and keeps the file's number. Only the call
+   that raises the experiment's number passes a new one (`number=`, for `experiment_config` only).
 10. **A rewritten file that needs a higher number** cannot get one from a rewrite, since older
     copies would then lose the whole file. The change is made as a new file beside it, or as an
     experiment feature (below).
@@ -12603,7 +12612,7 @@ a committed set.
 | `tests/storage/test_zarr_seam.py` (guard) | no `open_group(` without `format=`, no module writing `attrs["schema_version"]`; a higher number refused, a missing one read as 1, no group refused, an older store refused for append |
 | `tests/storage/test_format_numbers.py` (guard) | no module-level `SCHEMA_VERSION` and no literal format number outside the doorways |
 | `tests/storage/test_rewrite_keeps_unknown.py` | a rewrite of `recording.yaml`, `storage.yaml` and `config.yaml` by a copy that does not know a member writes it back unchanged; a planted rewrite that rebuilds the mapping fails |
-| `tests/storage/test_cache_compat.py` | a cache entry one number above current reads as missing (previews), stale with its reason (node cache) or pending (frame view) |
+| `tests/storage/test_cache_compat.py` | a cache entry one number above current reads as missing (previews), missing with its reason (node cache) or pending (frame view) |
 | `tests/core/test_unknown_settings.py` (guard), `tests/api/test_unknown_settings_at_use.py` | every stored dataclass reads a mapping holding a key it has no field for; a run holding an unknown setting is listed, offered by "Start from" and retried |
 | `tests/api/test_experiment_number.py`, `tests/storage/test_experiment_features.py`, `tests/core/test_stored_features.py` | `require_number` and its lock; every feature row complete, with a test that raises it |
 | `tests/api/test_unreadable_entries.py`, `tests/gui/test_unreadable_entries_gui.py` | one unreadable item at a time: the experiment opens, every reconcile completes, the item is listed with its reason on every surface |

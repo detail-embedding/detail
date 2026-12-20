@@ -4,10 +4,10 @@
 past the check that says which entries this Detail can use.* ``recording.yaml`` holds five
 run lists and ``streams``. Each entry is checked on its own
 (``storage/recording.run_entries``, ``DESIGN_PLAN.md`` §3 *One unreadable item stays
-small*): one a newer Detail wrote with a member this Detail does not know costs that run
+small*): one this Detail cannot use (not a mapping, or a pre-release form) costs that run
 or that stream, and is listed as unreadable. A reader that does
 ``recording.get("tracking_runs", [])`` gets the refused entry with the rest and uses it,
-dropping the member it does not know, which is the silent misread the check exists to stop.
+which is the silent misread the check exists to stop.
 
 **How it hid.** About fifty places in thirteen modules read these lists from the mapping.
 Every one of them is correct on every file this Detail wrote, so no behavioural test can

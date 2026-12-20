@@ -12,8 +12,8 @@ wrong with its file, so "fix or replace the file" would be advice to break it: i
 the sentence and its dialog says to update Detail. :func:`made_by_newer_detail` tells it apart
 by the error's text, the constant `storage.experiment.NEWER_DETAIL`, because an
 ``UnreadableEntry`` keeps the message and not the exception. The stored-format checks (#178)
-replace that test with the error's type and give every other kind of file a sentence of its
-own; any other per-cause wording belongs with them and with the troubleshooting page (#183).
+give every other kind of file a sentence of its own; any other per-cause wording belongs with
+them and with the troubleshooting page (#183).
 """
 
 import contextlib
@@ -87,7 +87,7 @@ def item_label(entry: UnreadableEntry) -> str:
 
 
 def tooltip(entry: UnreadableEntry) -> str:
-    """The reason, and on a second line which file and which number or member."""
+    """The reason, and on a second line which file, and what in it."""
     if entry.detail and entry.detail not in entry.reason:
         return f"{entry.reason}\n{entry.detail}"
     return entry.reason

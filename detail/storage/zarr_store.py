@@ -94,9 +94,8 @@ def _check(root, row: formats.Format, path: Path) -> int:
 def open_unchecked(path: Path | str):
     """The zarr group at ``path``, read-only and not checked against any format.
 
-    For code that describes a store instead of using it (``storage/format_shapes.py``, the
-    file check): a store with an array its format does not name is what such code is
-    there to report. Everything else opens through :func:`open_group`.
+    For code that describes a store instead of using it (``storage/format_shapes.py``,
+    which derives a store's shape). Everything else opens through :func:`open_group`.
     """
     store = RetryingLocalStore(Path(path), read_only=True)
     return atomic.retry_on_lock(lambda: zarr.open_group(store=store, mode="r"))

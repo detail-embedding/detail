@@ -272,8 +272,7 @@ def parse_record(path: Path | str, format: str) -> dict:
     """The mapping the record at ``path`` holds, parsed and not checked.
 
     For code that describes a file instead of using it: the shape a file has
-    (``storage/format_shapes.py``) and the file check. Everything else reads with
-    :func:`read_record`.
+    (``storage/format_shapes.py``). Everything else reads with :func:`read_record`.
 
     Raises:
         FileNotFoundError, UnreadableFileError: as :func:`read_record`.
