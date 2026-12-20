@@ -38,11 +38,10 @@ class LeafTables:
     run_end_ns: np.ndarray  # (U,) int64
     run_leaf: np.ndarray  # (U,) int32
     separation: np.ndarray  # (N,) float32, NaN on leaves
-    #: Each run's mean frame-normalized position, NaN where unknown. ``None`` only for a cache
-    #: written before these columns existed (read back as all-NaN).
+    #: Each run's mean frame-normalized position, NaN where unknown.
     run_cx: np.ndarray | None = None  # (U,) float32
     run_cy: np.ndarray | None = None  # (U,) float32
-    #: Members per run. ``None`` for a cache written before clips were listed from runs.
+    #: Members per run.
     run_rows: np.ndarray | None = None  # (U,) int32
     #: The run's last member's own end (inclusive, the §19 convention an instance ends on),
     #: where ``run_end_ns`` is the end of the time the run covers.

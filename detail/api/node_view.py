@@ -237,13 +237,8 @@ class NodeView:
         Compares the fit shard's **name and size** only. Its modification time is recorded but
         not compared: copying or syncing an experiment rewrites every file time, and flagging
         every run's clips after a copy would teach users to ignore the warning. A cache built
-        before clips were listed from leaf runs (no ``run_rows``) is reported too: its nodes
-        still open, but their clips have no minimum length or typicality until it is rebuilt.
-        So is a bout method's cache built under rule 1 (``storage/node_cache.RULES``), whose runs
-        each ended a bout's span too late. A frame method's rule-1 cache is not: a frame starts
-        where it ends, so the two rules give it the same runs, and flagging every such run would
-        teach users to ignore the banner. (Every bout method's clips are unjoined, ``join``
-        false, and every frame method's joined.)
+        before clips were listed from leaf runs, or under rule 1 (``storage/node_cache.RULES``),
+        only a pre-release Detail built: it is refused when opened and reads as missing.
         """
         built = self._cache.built_from
         for key, what in (("fit", "fit file"), ("fit_size", "fit size")):
@@ -252,16 +247,6 @@ class NodeView:
                     f"the {what} is {current[key]!r} now but the clips were built from "
                     f"{built[key]!r}"
                 )
-        if self._cache.leaves.run_rows is None:
-            return (
-                "the clips were built before every clip of every cluster was listed, so they "
-                "have no typicality order"
-            )
-        if int(built.get(store.RULES_KEY, 1)) < 2 and not self.clip_rule["join"]:
-            return (
-                "the clusters' times were built when a bout's time was counted from its end, so "
-                "each bout ran on past its end"
-            )
         return None
 
     @classmethod

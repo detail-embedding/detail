@@ -10,10 +10,10 @@ chunk write rides out a network share's transient replace. ``schema_version`` is
 ``built_from`` says what the cache was computed from (the fit, and the ``RULES`` it was computed
 under), and a reader compares it rather than trusting a stale cache; ``clips`` says how the run's clips are cut and scored.
 
-**Older caches still read.** A cache written while the cache held per-node member lists and
-thumbnails (``list_*`` / ``thumb_*`` arrays, a ``min_cluster_s`` floor and a ``pictured`` attr)
-reads with those ignored, and without the per-run sums its clips need (``run_rows`` …): the
-reader reports it as needing a rebuild rather than guessing (``NodeView.stale_reason``).
+**A cache only a pre-release Detail built** (per-node member lists and thumbnails, a
+``min_cluster_s`` floor, a ``pictured`` attr, no ``clips`` attr or ``built_from`` rules below
+2) is refused by its line's markers and, like a cache a newer Detail built, reads as missing,
+so the surface offers the rebuild.
 """
 
 import dataclasses
@@ -26,6 +26,7 @@ import numpy as np
 from detail.analysis.node_cache import LeafTables
 from detail.core import atomic
 from detail.core.errors import NewerFormatError
+from detail.core.errors import PreReleaseFormatError
 from detail.storage import zarr_store
 
 #: Why a cache a newer Detail built is not read.
@@ -34,8 +35,9 @@ DIRNAME = "node_cache.zarr"
 BUILT_FROM_ATTR = "built_from"
 #: The ``built_from`` key naming the rules the cache's figures were computed under, and the
 #: current rules. Bumped when a rule changes what an existing array holds (a correction, not an
-#: added column), so a cache computed under the old rule reads as stale and is rebuilt rather
-#: than trusted (``NodeView.stale_reason``). A cache without the key was built under rule 1.
+#: added column), so a cache computed under the old rule is rebuilt rather than trusted. Only a
+#: pre-release Detail built a cache under rule 1 or without the key: the line's markers refuse
+#: it. A later bump adds its check to ``NodeView.stale_reason``.
 #:
 #: - 1: the first rules.
 #: - 2: a leaf run ends where its last member's covered time ends, ``start + time``. Rule 1 added
@@ -159,11 +161,12 @@ def write_node_cache(run_dir: Path | str, cache: NodeCache) -> Path:
 
 
 def _open_cache(run_dir: Path | str):
-    """The cache's root group, read-only; a cache a newer Detail built reads as absent.
+    """The cache's root group, read-only; a cache a newer or a pre-release Detail built reads
+    as absent.
 
     Raises:
         FileNotFoundError: the run has no node cache (it predates §22's, or its build
-            failed), or a newer Detail built it (the message says so).
+            failed), or a newer or a pre-release Detail built it (the message says so).
         UnreadableFileError: the store's metadata is damaged.
     """
     path = cache_path(run_dir)
@@ -171,11 +174,12 @@ def _open_cache(run_dir: Path | str):
         raise FileNotFoundError(f"no node cache at {path}")
     try:
         return zarr_store.open_group(path, mode="r", format="node_cache")
-    except NewerFormatError:
-        # A cache is rebuilt, never refused: a newer entry reads as a missing one, and
-        # the surface offers the rebuild it offers a run with no cache.
+    except (NewerFormatError, PreReleaseFormatError) as refused:
+        # A cache is rebuilt, never refused: a newer or a pre-release entry reads as a
+        # missing one, and the surface offers the rebuild it offers a run with no cache.
+        why = NEWER_CACHE if isinstance(refused, NewerFormatError) else str(refused)
         raise FileNotFoundError(
-            f"no node cache this Detail can read at {path}: {NEWER_CACHE} "
+            f"no node cache this Detail can read at {path}: {why} "
             "Rebuild the node cache."
         ) from None
 
@@ -195,23 +199,24 @@ def read_node_cache(run_dir: Path | str) -> NodeCache:
     """Read the whole cache into memory.
 
     Raises:
-        FileNotFoundError: the run has no node cache (it predates §22's, or its build failed).
+        FileNotFoundError: the run has no node cache (it predates §22's, or its build
+            failed), or one that lacks an array every cache holds (a pre-release one the
+            markers did not tell apart, or a damaged one): rebuilt, never guessed at.
         UnreadableFileError: the store's metadata is damaged.
     """
     root = _open_cache(run_dir)
 
     def read(name: str) -> np.ndarray:
+        if name not in root:
+            raise FileNotFoundError(
+                f"no node cache this Detail can read at {cache_path(run_dir)}: it has "
+                f"no {name}. Rebuild the node cache."
+            )
         return np.asarray(root[name][:])
 
     def optional(name: str) -> np.ndarray | None:
-        """An array added after the first caches were written, or ``None`` (additive)."""
+        """An array only some scorings write, or ``None``."""
         return np.asarray(root[name][:]) if name in root else None
-
-    def read_positions(name: str, length: int) -> np.ndarray:
-        """A position column, or all-NaN for a cache written before it existed (additive)."""
-        if name in root:
-            return np.asarray(root[name][:], dtype=np.float32)
-        return np.full(length, np.nan, dtype=np.float32)
 
     leaves = LeafTables(
         recording_ids=tuple(str(v) for v in read("recording_ids")),
@@ -226,13 +231,12 @@ def read_node_cache(run_dir: Path | str) -> NodeCache:
         run_leaf=read("run_leaf"),
         separation=read("separation"),
     )
-    runs = len(leaves.run_leaf)
     leaves = dataclasses.replace(
         leaves,
-        run_cx=read_positions("run_cx", runs),
-        run_cy=read_positions("run_cy", runs),
-        run_rows=optional("run_rows"),
-        run_last_ns=optional("run_last_ns"),
+        run_cx=read("run_cx").astype(np.float32),
+        run_cy=read("run_cy").astype(np.float32),
+        run_rows=read("run_rows"),
+        run_last_ns=read("run_last_ns"),
         run_dist_sum=optional("run_dist_sum"),
         run_vec_sum=optional("run_vec_sum"),
         leaf_vec_sum=optional("leaf_vec_sum"),
