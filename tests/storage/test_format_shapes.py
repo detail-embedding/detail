@@ -56,10 +56,13 @@ def derived(placed):
 
 
 def test_the_saved_shapes_are_the_newest_sets(derived):
+    # A format's newest change names the set it was first built in. A later set adds a
+    # change only for the formats it changed; every other format still names its own
+    # set, and its saved shape must still be what the newest set's files hold.
     for name, by_key in derived.items():
         change = shapes.newest(formats.get(name))
         if (name, change.number, change.revision) not in shapes.NO_SAMPLE_YET:
-            assert change.sample_set == NEWEST, name
+            assert change.sample_set in place.set_names(), name
         assert shapes.load(name, change) == by_key, (
             f"{name}: the saved shape is not the shape of {NEWEST}'s files. Saved shapes "
             "are generated (scripts/build_stored_samples.py --save-shapes), never edited"
