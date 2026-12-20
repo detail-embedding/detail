@@ -1,0 +1,159 @@
+{
+  "format": "behavior_output_manifest",
+  "number": 1,
+  "revision": 2,
+  "shapes": {
+    "behavior_output.yaml": {
+      "members": {
+        "audited": "bool",
+        "behavior_types": {
+          "map": "str"
+        },
+        "label_paths": {
+          "map": {
+            "list": "str"
+          }
+        },
+        "label_space": "str",
+        "method": {
+          "members": {
+            "cutoffs": {
+              "map": "float"
+            },
+            "method_id": "str",
+            "min_match_s": "float",
+            "n_assigned_bouts": "int",
+            "n_codebook_rows": "int",
+            "n_fit_bouts": "int",
+            "n_labeled_rows": "int",
+            "params": {
+              "map": {
+                "any_of": [
+                  "float",
+                  "int",
+                  "null",
+                  "str"
+                ]
+              }
+            }
+          },
+          "optional": [
+            "cutoffs",
+            "min_match_s",
+            "n_assigned_bouts",
+            "n_codebook_rows",
+            "n_fit_bouts",
+            "n_labeled_rows"
+          ]
+        },
+        "names": {
+          "map": {
+            "list": "str"
+          }
+        },
+        "origin": "str",
+        "overlap": "str",
+        "producer": {
+          "members": {
+            "module_id": "str",
+            "run_id": "str"
+          },
+          "optional": []
+        },
+        "provenance": {
+          "members": {
+            "code_sha": {
+              "any_of": [
+                "null",
+                "str"
+              ]
+            },
+            "environment": {
+              "map": "str"
+            },
+            "recordings": {
+              "map": {
+                "members": {
+                  "labels_hash": "str",
+                  "members": {
+                    "map": {
+                      "members": {
+                        "detection": {
+                          "members": {
+                            "id": "str",
+                            "model_id": "str",
+                            "weights_source": "str"
+                          },
+                          "optional": []
+                        },
+                        "embedding": {
+                          "members": {
+                            "constructor": "str",
+                            "id": "str",
+                            "input_size": "null",
+                            "model_id": "str",
+                            "model_variant": "str",
+                            "readout": "null"
+                          },
+                          "optional": []
+                        },
+                        "tracking": {
+                          "members": {
+                            "detection_run_id": "str",
+                            "id": "str",
+                            "tracker_id": "str"
+                          },
+                          "optional": []
+                        },
+                        "video": {
+                          "list": {
+                            "any_of": [
+                              "null",
+                              "str"
+                            ]
+                          }
+                        }
+                      },
+                      "optional": []
+                    }
+                  },
+                  "videos": {
+                    "map": {
+                      "members": {
+                        "mtime_ns": "int",
+                        "sha256_ends": "str",
+                        "size": "int"
+                      },
+                      "optional": []
+                    }
+                  }
+                },
+                "optional": []
+              }
+            }
+          },
+          "optional": [
+            "code_sha",
+            "environment",
+            "recordings"
+          ]
+        },
+        "schema_version": "int",
+        "score": {
+          "members": {
+            "direction": "str",
+            "meaning": "str"
+          },
+          "optional": []
+        },
+        "vocabulary": {
+          "list": "str"
+        }
+      },
+      "optional": [
+        "label_paths",
+        "score"
+      ]
+    }
+  }
+}
