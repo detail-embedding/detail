@@ -214,7 +214,6 @@ detail/
 │   ├── tracking.py             # tracking job runner
 │   ├── prompt_test.py          # prompt-test (synchronous, in-process — §8)
 │   ├── render_preview.py       # render-preview (synchronous, in-process — §14)
-│   ├── kinematics_backfill.py  # §14's kinematics sibling for a run made before it existed
 │   ├── dataset_export.py, training.py, labeling.py    # §12
 │   ├── _dataset_common.py      # §12: what every YOLO dataset source shares below the labels —
 │   │                           # frame reading, train/val split, image + label writing

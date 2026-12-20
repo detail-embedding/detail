@@ -17,7 +17,7 @@ rendering invariants. This is the procedure for building and testing one.
   `ProgressEvent`s. The CLI renders them through `tqdm` (`_stream_progress`), the GUI through a
   progress bar off the same events.
 - **Synchronous API methods that do real work** — `Recording.add_video_part`'s import + timestamp
-  generation, `Recording.backfill_kinematics` — take a `progress` callback and report through it.
+  generation, `Recording.build_preview` — take a `progress` callback and report through it.
   Not being an executor job does not make an operation instantaneous.
 - **Every caller drives that callback.** A CLI command wires it to a bar (`_StageProgress` for the
   `(stage, fraction, detail)` shape, `_stream_progress` for `ProgressEvent`s); the GUI wires it to

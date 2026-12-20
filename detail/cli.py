@@ -1614,44 +1614,6 @@ def _build_preview_after_import(proj: Experiment, sess, experiment_dir: Path) ->
     )
 
 
-@recording.command("backfill-kinematics")
-@_EXPERIMENT_OPT
-@_RECORDING_OPT
-@click.option(
-    "--embedding", "embed_run_id", required=True, help="Embedding run (emb_NN)."
-)
-@click.option(
-    "--overwrite",
-    is_flag=True,
-    help="Rewrite parts that already have kinematics, instead of skipping them.",
-)
-def recording_backfill_kinematics(
-    experiment_dir: Path, recording_id: str, embed_run_id: str, overwrite: bool
-) -> None:
-    """Write per-frame geometry for an embedding run made before it was captured.
-
-    Every run from now on records where the subject was on each embedded frame. A run
-    from before that has none, so nothing downstream can say *where* a behavior happened. This
-    regenerates it from the detection zarr, which still holds every mask and box — no GPU, no
-    model, no video decode. Minutes on a long recording.
-    """
-    proj = _open_experiment(experiment_dir)
-    sess = _recording(proj, recording_id)
-    bar = _StageProgress()
-    try:
-        written = sess.backfill_kinematics(
-            embed_run_id, progress=bar, overwrite=overwrite
-        )
-    except ValueError as e:
-        raise click.ClickException(str(e))
-    finally:
-        bar.close()
-    if written == 0:
-        click.echo(f"{recording_id}/{embed_run_id}: already complete, nothing to do")
-        return
-    click.echo(f"{recording_id}/{embed_run_id}: wrote kinematics for {written} part(s)")
-
-
 @recording.command("verify")
 @_EXPERIMENT_OPT
 @_RECORDING_OPT

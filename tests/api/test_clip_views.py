@@ -182,7 +182,8 @@ def test_without_keypoints_or_kinematics_there_is_no_trail_and_the_note_says_so(
     recording = walking(tmp_path, keypoints=False, kinematics=False)
     plain, traced = _walked(recording), _walked(recording, trail=True)
     np.testing.assert_array_equal(traced.frame, plain.frame)
-    assert "backfill-kinematics" in traced.trail_note
+    assert "no kinematics" in traced.trail_note
+    assert "no trail to draw" in traced.trail_note
 
 
 def _whiteness_lost(masks, y, x):

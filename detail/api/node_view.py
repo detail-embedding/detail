@@ -415,7 +415,8 @@ class NodeView:
         return counts.sum(axis=(0, 1))
 
     def has_positions(self) -> bool:
-        """Whether this run recorded any positions at all (a run before kinematics has none)."""
+        """Whether this run recorded any positions at all (none when its embedding runs
+        recorded no kinematics)."""
         return bool(self._cache.leaves.leaf_rec_pos.any())
 
     # --- clips ---------------------------------------------------------------------------

@@ -223,12 +223,11 @@ class BehaviorOutput:
     instances can then ask where they happened without knowing there is a second file.
 
     **``None`` and ``{}`` are different answers, and a surface must be able to act on the
-    difference.** ``None`` means the file was never written — the run predates §14's
-    ``kinematics/`` and ``recording backfill-kinematics`` fills it in. ``{}`` means features were
-    computed and there was nothing to place. Only the first is actionable, and collapsing the two
-    is how a user ends up adjusting a setting that was never the problem: the same class as
-    ``human_label=None`` meaning both "judged unclear" and "never looked at"
-    (``tests/storage/test_behavior_audit.py``).
+    difference.** ``None`` means the file was never written — none of the run's embedding runs
+    had §14 ``kinematics/`` for the animals it analyzed. ``{}`` means features were computed and
+    there was nothing to place. Collapsing the two is how a user ends up adjusting a setting
+    that was never the problem: the same class as ``human_label=None`` meaning both "judged
+    unclear" and "never looked at" (``tests/storage/test_behavior_audit.py``).
     """
 
     manifest: dict
@@ -642,11 +641,11 @@ def read_example_ids(run_dir: Path | str) -> set[str] | None:
 def read_instance_features(run_dir: Path | str) -> dict | None:
     """``{instance_id: (cx_norm, cy_norm)}``, or ``None`` when the file was never written.
 
-    **Absent is a state, not an error** — and not the same state as empty. An artifact written
-    before features existed has no file at all, and a caller renders that ("this run predates
-    position capture", fixed by ``recording backfill-kinematics``) rather than failing. A file
-    that exists with no rows means the producer looked and found nothing to place, which is not
-    actionable and needs a different sentence.
+    **Absent is a state, not an error** — and not the same state as empty. A producer whose
+    embedding runs had no kinematics for any unit it analyzed writes no file at all, and a
+    caller renders that ("this run has no recorded positions") rather than failing. A file
+    that exists with no rows means the producer looked and found nothing to place, which needs a
+    different sentence.
 
     Returning ``{}`` for both is what this signature used to do, and it made the two
     indistinguishable at every reader — the recorded class in

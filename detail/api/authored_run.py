@@ -1419,9 +1419,9 @@ class AuthoredRun(AnalysisRun):
         silently hid the map: pose clustering shipped without the spatial map the other
         clustering pages had, and nothing anywhere said so.
 
-        ``None`` is the actionable state — the run predates §14's ``kinematics/`` and
-        ``recording backfill-kinematics`` fills it in. ``{}`` means there were positions but
-        none landed in a cluster, which needs no action and no sentence.
+        ``None`` means the run has no positions at all: none of its embedding runs had §14
+        ``kinematics/`` for the animals it analyzed, so the surface says so. ``{}`` means there
+        were positions but none landed in a cluster, which needs no sentence.
 
         Grouped here rather than in the widget because it is a fact about this run's artifact,
         not about how a panel is laid out (§22: the method answers, the surface renders).

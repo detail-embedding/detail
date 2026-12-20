@@ -774,9 +774,8 @@ def test_an_unknown_position_is_an_empty_cell_not_the_string_nan(tmp_path):
 
 
 def test_absent_features_and_empty_features_are_different_answers(tmp_path):
-    """An artifact written before features existed has **no file**; one whose producer found
-    nothing to place has an **empty file**. Only the first is actionable — `recording
-    backfill-kinematics` fixes it — so a reader has to be able to tell them apart.
+    """An artifact whose producer had no kinematics to read has **no file**; one whose producer
+    found nothing to place has an **empty file**. A reader has to be able to tell them apart.
 
     They used to share one encoding (`{}` for both), which is the recorded class in
     `test_behavior_audit.py`: every number stayed right while the surface adjusted a setting

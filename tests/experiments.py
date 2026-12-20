@@ -255,8 +255,8 @@ def write_embedding_run(
         with EmbeddingPartWriter(store, output_dim=int(emb.shape[1])) as writer:
             for i in rows:
                 writer.add_row(int(frame_idx[i]), int(t_ns[i]), 0, emb[i])
-        # §14's kinematics sibling, only when a test asks for it: a run made before
-        # kinematics existed has none, and that is the state most fixtures should be in.
+        # §14's kinematics sibling, only when a test asks for it: most tests read no
+        # position, and a run without kinematics is a state every reader handles.
         if cx is not None:
             from detail.storage.zarr_io import (
                 KinematicsPartWriter,

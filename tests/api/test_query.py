@@ -91,8 +91,8 @@ def _searched(
 ):
     """An experiment with a completed Query search over `recordings`. Returns (exp, run).
 
-    ``cx`` writes §14 kinematics alongside the embeddings — off by default, because a run made
-    before kinematics existed has none and that is the state most of these fixtures reproduce.
+    ``cx`` writes §14 kinematics alongside the embeddings — off by default, because most of these
+    tests read no position, and a run without kinematics is a state every reader handles.
     ``n_rows`` is for a test that needs few candidates (an audit pool it can exhaust) more than
     a confident motif: a shorter fixture forms fewer noise peaks.
     """
@@ -1277,8 +1277,8 @@ def test_a_run_writes_where_each_instance_happened(tmp_path):
 
 
 def test_a_run_without_kinematics_reports_features_absent_not_empty(tmp_path):
-    """Absent and empty are different answers and only one is actionable: no file means the
-    run predates §14's kinematics and `recording backfill-kinematics` fills it in.
+    """Absent and empty are different answers: no file means none of the run's embedding runs
+    had §14 kinematics for the animals it searched.
 
     Asserted through ``artifact()`` rather than the raw reader, because that is what every
     surface actually holds — the GUI band and `instance_positions` both read this field.

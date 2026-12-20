@@ -896,15 +896,15 @@ def test_a_fit_writes_where_each_instance_happened(
 def test_a_fit_over_an_embedding_without_kinematics_writes_no_features(
     experiment_dir, recording_dir, make_embedding_run
 ):
-    """Absent, not empty. A run whose embedding predates §14's kinematics has no position to
-    report, and that is fixable by backfilling — an empty file would say the opposite.
+    """Absent, not empty. A run whose embedding has no §14 kinematics has no position to
+    report — an empty file would say it looked and found nothing to place.
     """
     from detail.storage import behavior_output as bo
 
     proj, run = _fitted_run(experiment_dir, recording_dir, make_embedding_run)
     run_dir = analysis_store.analysis_dir(proj.dir, run.id)
     assert not (run_dir / bo.FEATURES_FILENAME).exists()
-    # `None`, not `{}`: absent and empty are different answers and only absent is actionable
-    # (`recording backfill-kinematics`). Sharing one encoding is what hid the difference from
-    # every reader — the recorded class in tests/storage/test_behavior_audit.py.
+    # `None`, not `{}`: absent and empty are different answers. Sharing one encoding is what
+    # hid the difference from every reader — the recorded class in
+    # tests/storage/test_behavior_audit.py.
     assert bo.read_instance_features(run_dir) is None

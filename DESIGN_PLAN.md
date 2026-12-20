@@ -5162,9 +5162,8 @@ kinematics/part_001.zarr/
 writes a parallel artifact alongside it, never into it. The measured reason is in
 `api/run_preview.py::load_track_timeline` — a long track's embedding column is hundreds of MB and
 slow to read, against the small columns beside it. "Where was the animal" must not load a
-wall of floats. It also means a backfill writes a small new file rather than rewriting the
-embeddings, and the keypoint stages (§26) write their own per-frame layer beside this one, joined
-on `(track_id, t_ns)`, without touching either.
+wall of floats. It also means the keypoint stages (§26) write their own per-frame layer beside
+this one, joined on `(track_id, t_ns)`, without touching either.
 
 **Everything is normalized**, matching the detection zarr's `bbox` convention, so a value is
 comparable across recordings of different resolutions. Absolute pixels are recoverable by multiplying by the frame size; the reverse is not
@@ -5179,9 +5178,10 @@ therefore the worst possible filler.
 quantity `render_preview._Candidate` computes, and the reason this is captured here rather than
 reconstructed from `det_row` later.
 
-**Optional on read.** A run made before this existed has no `kinematics/`, which readers treat as
-absent rather than as an error; `detail recording backfill-kinematics` regenerates it from the
-detection zarr without a GPU or a model.
+**Written with every part, absent only where no row was.** The embed pass opens a part's
+`kinematics/` store beside its embedding store, so every part a run wrote has both. A track the
+run wrote no rows for (an empty track, or a run stopped before reaching it) has no kinematics
+rows either, which readers treat as absent rather than as an error.
 
 ---
 
@@ -6574,9 +6574,9 @@ never by editing the analytics layer.
 
 **It is a derived, additionally-written artifact.** A producing module keeps its native output
 (Query's `query.yaml`, `search/` shards and `background.npz`; temporal clustering's
-`temporal_clustering.yaml` and `fit/`) exactly as it is and writes the behavior output beside it. Nothing migrates; a run predating the artifact simply lacks it, and can be backfilled
-from what it does have. That is also the escape hatch if the schema changes: regenerate, don't
-migrate.
+`temporal_clustering.yaml` and `fit/`) exactly as it is and writes the behavior output beside it.
+Nothing migrates. The artifact can always be rebuilt from the native output, and that is also the
+escape hatch if the schema changes: regenerate, don't migrate.
 
 ### The shape is already the behavior stream's
 
@@ -6748,9 +6748,9 @@ frame's *representative* detection rather than the OR-merged subject, so a posit
 it is wrong across a multi-part video and biased toward the largest mask fragment — plausibly,
 with nothing failing.
 
-**Absent and empty are different states.** No file means the artifact predates features, and
-`recording backfill-kinematics` is what fixes it. An empty file means features were computed and
-there was nothing to say. A reader distinguishes them; only the first is actionable.
+**Absent and empty are different states.** No file means none of the run's embedding runs had
+§14 kinematics for the units it analyzed, so there was nothing to read. An empty file means
+features were computed and there was nothing to say. A reader distinguishes them.
 
 ### `coverage.csv` — absence is not zero
 
@@ -9343,8 +9343,8 @@ one-picture player every other surface embeds. Both choices are remembered (`cli
   code an aligned embedding turns its inputs by. Units are px or mm (`pixels_per_mm`), never a
   body-size unit of the window's own. The strips run at the **embedding cadence** (`lcm` of the
   tracking cadence and `every_n_frames`), with NaN breaks and an untracked lane where the track has
-  no row: what the method saw. No sidecar → `curves == []` and a note naming
-  `detail recording backfill-kinematics`; nothing is recomputed from RLE. A row is a `Curve` (name,
+  no row: what the method saw. No sidecar → `curves == []` and a note saying the embedding run
+  has no kinematics for the animal; nothing is recomputed from RLE. A row is a `Curve` (name,
   label, unit, `signed` / `floor_zero`), so the widget names no curve — `tests/gui/test_clip_strips_scan.py`
   fails if it does.
 
@@ -9413,9 +9413,9 @@ after which every clip starts together again. The clock is the footage's rate up
 - **The crop is fixed per clip** (`crop_box` over `ClipQueryPreview.clip_boxes`, the animal's
   boxes read off the detection rows in blocks), so a tile never jitters.
 - **Ownership and order.** A `ClusterMontage` is one export's: its decode contexts, per-clip
-  reads and threads (`core.cpu.thread_workers()`, the rule the embedding worker and the
-  kinematics backfill each had a copy of) are its own, and `close()` shuts the pool and drops
-  them, so a finished export holds nothing. It keeps no rendered tiles between exports: within
+  reads and threads (`core.cpu.thread_workers()`, the rule the embedding worker's render pool
+  had its own copy of) are its own, and `close()` shuts the pool and drops them, so a finished
+  export holds nothing. It keeps no rendered tiles between exports: within
   one export a frame sampled twice in a row is drawn once (`_export_tile`'s `held`). **Drawing
   before `prepare()` raises** (`RuntimeError`, "call prepare() before drawing") rather than
   preparing from inside a pool task — the port this replaced did, a nested blocking `pool.map`

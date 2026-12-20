@@ -4,9 +4,9 @@
 — decode, render, forward, write — so the GPU waited for the CPU and the CPU for the GPU
 (#874), idle most of the time. The fix had already been written twice, as a
 deque of futures a bounded window ahead of an in-order consumer: the embedding worker's mask-only
-branch and the kinematics backfill, each spelled out in its own module. CLAUDE.md: two copies of a
-shape can be tolerated; the third is when it becomes one mechanism. These two functions are that
-mechanism.
+branch and the kinematics backfill (since removed), each spelled out in its own module.
+CLAUDE.md: two copies of a shape can be tolerated; the third is when it becomes one mechanism.
+These two functions are that mechanism.
 
 - :func:`background_iter` runs a *sequential* producer (one forward video walk, Tenet 11) on its
   own thread into a bounded queue.

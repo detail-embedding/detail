@@ -171,8 +171,9 @@ def load_track_kinematics(
     :func:`load_track_trajectory`, without loading the embedding column beside it.
     ``frame_idx`` stays part-local; :func:`iter_track_kinematics` is the per-part form.
 
-    **``None``, not an exception.** A run made before kinematics existed simply has none, which is
-    a state a caller renders ("re-run embedding, or backfill") rather than an error.
+    **``None``, not an exception.** A run that embedded no frame of this track (an empty track,
+    or a run stopped before it wrote one) has none, which is a state a caller renders rather
+    than an error.
     """
     parts = iter_track_kinematics(recording_dir, embed_run_id, track_id)
     if not parts:

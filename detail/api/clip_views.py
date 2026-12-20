@@ -301,8 +301,8 @@ def trail_note(frame: ClipFrame, settings: ClipViewSettings) -> str | None:
             "last half second, on the footage."
         )
     return (
-        "This run has no keypoints and no kinematics, so there is no trail to draw: run "
-        "`detail recording backfill-kinematics` for a centre trail."
+        "This run has no keypoints, and its embedding run has no kinematics for this "
+        "animal, so there is no trail to draw."
     )
 
 

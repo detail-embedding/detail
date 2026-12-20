@@ -347,11 +347,11 @@ def test_the_strips_read_the_clips_window_under_the_slider(qapp, tmp_path):
     popup.close()
 
 
-def test_without_a_sidecar_the_strips_say_how_to_get_one(qapp, tmp_path):
+def test_without_a_sidecar_the_strips_say_so(qapp, tmp_path):
     popup, player = _with_strips(qapp, two_animals(tmp_path))
     strips = player.strips()
     assert strips.names() == []
-    assert "backfill-kinematics" in strips.describe(10, 3)
+    assert "no kinematics" in strips.describe(10, 3)
     popup.close()
 
 

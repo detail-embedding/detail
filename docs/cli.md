@@ -1950,10 +1950,9 @@ vocabulary's path is just its label. `coverage.csv` gives `observed_ns` per
 `(recording_id, subject)`, which is the denominator for any rate you compute: video duration is
 not recording duration is not tracked time.
 
-The two position columns are **absent** on a run made before Detail recorded per-frame geometry.
-`detail recording backfill-kinematics --experiment <dir> --recording <id> --embedding <emb_NN>`
-fills it in and the next export has them. Present but **blank** is a different answer: that bout
-had no frame we could place.
+The two position columns are **absent** when the analysis run has no positions to give: none of
+its embedding runs recorded where the animals it analyzed were. Present but **blank** is a
+different answer: that bout had no frame we could place.
 
 `<recording>_tracks.csv`: a row per frame per track: `frame_idx` (numbered across the whole
 recording, not per video part), `t_ns`, `object_id`, then the bounding box and the mask centroid

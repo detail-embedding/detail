@@ -58,8 +58,8 @@ def _write_embeddings(
         for i in range(n_rows):
             w.add_row(i, i * PERIOD, 0, emb[i])
     # §14's kinematics sibling, only when a test asks for it — mirroring `make_embedding_run`.
-    # A run made before kinematics existed has none, and that is the state most of this
-    # module's fixtures should reproduce.
+    # Most of this module's tests read no position, and a run without kinematics is a state
+    # every reader handles.
     if cx is not None:
         from detail.storage.zarr_io import KinematicsPartWriter, kinematics_part_path
 

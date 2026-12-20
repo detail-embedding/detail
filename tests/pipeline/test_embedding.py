@@ -523,6 +523,36 @@ def test_embedding_runner(tmp_path):
     assert meta["status"] == "complete"
 
 
+def test_a_fragmented_frame_reports_the_union_not_the_representative(tmp_path):
+    """The finding that put geometry in the embed pass rather than downstream of `det_row`.
+
+    Two detections of one subject on one frame — the detector split the animal — are OR-merged
+    into one silhouette, and `det_row` records only the highest-confidence of them. Geometry
+    taken from that row describes the larger fragment and calls it the animal.
+
+    The fixture has to give the two rows **different boxes**, or the union and the
+    representative are the same number and this passes without testing anything.
+    """
+    recording_dir = _setup(
+        tmp_path,
+        object_ids=[0, 0],
+        frames=[0, 0],  # both detections on frame 0
+        boxes=[(0.10, 0.20, 0.30, 0.40), (0.50, 0.60, 0.80, 0.90)],
+    )
+    run_dir = recording_dir / "embeddings" / "emb_01"
+    run_dir.mkdir(parents=True)
+    with _registered_embedder():
+        embedding.run(_job(), run_dir, progress_cb=lambda e: None, stop_event=None)
+
+    kin = PartZarrReader(
+        kinematics_part_path(run_dir / "track_0" / "part_001.zarr"), "kinematics_part"
+    ).read()
+    assert len(kin["frame_idx"]) == 1, "the two rows must merge into one embedded frame"
+    assert kin["bbox_norm"][0].tolist() == pytest.approx([0.10, 0.20, 0.80, 0.90])
+    # Neither detection's own box — which is the whole point.
+    assert kin["bbox_norm"][0].tolist() != pytest.approx([0.10, 0.20, 0.30, 0.40])
+
+
 def test_embedding_unknown_model_raises(tmp_path):
     recording_dir = _setup(tmp_path, object_ids=[0, 0])
     run_dir = recording_dir / "embeddings" / "emb_01"

@@ -10,10 +10,10 @@ How it hid: nothing checks prose against the parser. ``tests/test_help.py`` and
 spelled wrong in a fenced block is invisible to both, and the strict docs build only
 resolves links. Four examples were wrong at once and one of them had been wrong since
 the command was written: ``--reference <alias>`` (the flag takes no value; the alias
-belongs to ``--video-root``), ``backfill-kinematics <emb_NN>`` (no positional exists and
-three options are required), ``export attach``/``cancel`` without the required
-``--experiment``, and ``add-stream --preset`` without ``--importer`` — which was a bug in
-the decorator, not in the prose, and is fixed rather than documented around.
+belongs to ``--video-root``), ``backfill-kinematics <emb_NN>`` (a command since removed:
+no positional existed and three options were required), ``export attach``/``cancel``
+without the required ``--experiment``, and ``add-stream --preset`` without ``--importer`` —
+which was a bug in the decorator, not in the prose, and is fixed rather than documented around.
 
 The rule: a ``detail`` line inside a fenced block in ``docs/cli.md`` parses. This runs
 ``parse_args`` only — no command body executes, nothing is written, and no experiment is
