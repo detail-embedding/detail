@@ -11,6 +11,7 @@ from detail.gui.modules._heading import (
     HeadingDefinitionDialog,
     HeadingPicker,
 )  # noqa: E402
+from tests import experiments  # noqa: E402
 
 
 @pytest.fixture
@@ -78,19 +79,32 @@ class _Recording:
     def __init__(self, rid="s1"):
         self.id = rid
         self.tracking_runs = [
-            {"id": "track_01", "status": "complete", "detection_run_id": "det_01"}
+            experiments.run_entry(
+                "tracking",
+                "track_01",
+                detection_run_id="det_01",
+                tracker_id="anchor_tracker",
+            )
         ]
         self.keypoint_detect_runs = [
-            {"id": "kd_01", "status": "complete", "model_id": "dinov3_match"}
+            experiments.run_entry(
+                "keypoint_detect",
+                "kd_01",
+                detection_run_id="det_01",
+                model_id="dinov3_match",
+            )
         ]
         self.keypoint_track_runs = [
-            {
-                "id": "kt_01",
-                "status": "complete",
-                "detect_run_id": "kd_01",
-                "method": "temporal_decode",
-                "config": {"despike": True},
-            }
+            experiments.run_entry(
+                "keypoint_track",
+                "kt_01",
+                detect_run_id="kd_01",
+                tracking_run_id="track_01",
+                tracking_identity="x",
+                match={"min_inside": 0.5, "mask_grow": 0.05},
+                method="temporal_decode",
+                config={"despike": True},
+            )
         ]
 
     def track_ids(self, run_id):

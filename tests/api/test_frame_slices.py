@@ -11,7 +11,6 @@ import pytest
 import yaml
 
 from detail.api import frame_slices
-from detail.pipeline import kinematics_backfill
 from detail.storage import recording as recording_store
 from detail.storage.zarr_io import KinematicsPartWriter, kinematics_part_path
 
@@ -116,6 +115,7 @@ def test_frame_idx_is_made_global_from_each_parts_timestamp_map(processed_record
     data["video"]["files"].append(
         {
             "index": 1,
+            "id": "part_002",
             "file": "video/part_002.mp4",
             "timestamps": {"generated": second, "user": None, "active": "generated"},
         }
@@ -132,37 +132,6 @@ def test_frame_idx_is_made_global_from_each_parts_timestamp_map(processed_record
 
     np.testing.assert_array_equal(got.frame_idx, [0, 2, 5, 7])
     np.testing.assert_array_equal(got.t_ns, [0, 2000, 0, 2000])
-
-
-def test_a_backfilled_sidecar_agrees_with_the_detection_store(processed_recording):
-    """The same track read by both loaders: identical frames and boxes (the union box, in
-    pixels), and a position within a pixel — the mask's centre of mass against the box's
-    centre, on a filled square."""
-    it = processed_recording
-    moving = [
-        (f, 0, (0.1 + 0.05 * f, 0.1, 0.5 + 0.05 * f, 0.5), it.square(4, 20, 4 + 2 * f, 20 + 2 * f))
-        for f in range(5)
-    ]  # fmt: skip
-    recording = it.add_recording("recording_002", detections=moving, object_ids=[0] * 5)
-    sdir = recording.dir
-    write_embedding_run(
-        sdir, np.zeros((5, 4), np.float32), list(range(5)), np.arange(5) * 1000,
-        tracking_run_id="track_01",
-    )  # fmt: skip
-    assert kinematics_backfill.backfill_run(sdir, EMB) == 1
-
-    from_store = frame_slices.from_tracking(
-        sdir, tracking_run_id="track_01", track_id=0
-    )
-    from_sidecar = frame_slices.from_kinematics(sdir, embed_run_id=EMB, track_id=0)
-
-    np.testing.assert_array_equal(from_sidecar.frame_idx, from_store.frame_idx)
-    np.testing.assert_allclose(from_sidecar.bbox, from_store.bbox, atol=1e-6)
-    np.testing.assert_allclose(from_sidecar.position, from_store.position, atol=1.0)
-    assert from_sidecar.area is not None and (from_sidecar.area > 0).all()
-    assert (
-        from_store.area is None
-    )  # the store loader leaves the mass-centre inputs unset
 
 
 def test_a_record_without_a_frame_size_is_refused_rather_than_guessed(

@@ -730,6 +730,7 @@ def processed_recording(tmp_path):
                 "files": [
                     {
                         "index": 0,
+                        "id": "part_001",
                         "file": "video/part_001.mp4",
                         "timestamps": {
                             "generated": rel,
@@ -740,9 +741,17 @@ def processed_recording(tmp_path):
                 ],
             }
             # keypoint_detect hangs off a detection run (§26), so the recording lists it.
-            data["detection_runs"] = [{"id": "det_01", "status": "complete"}]
+            experiments = _load_experiments()
+            data["detection_runs"] = [
+                experiments.run_entry("detection", "det_01", model_id="sam3")
+            ]
             data["tracking_runs"] = [
-                {"id": "track_01", "status": "complete", "detection_run_id": "det_01"}
+                experiments.run_entry(
+                    "tracking",
+                    "track_01",
+                    detection_run_id="det_01",
+                    tracker_id="anchor_tracker",
+                )
             ]
             recording_store.write_recording(sdir, data)
 

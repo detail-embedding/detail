@@ -1063,17 +1063,10 @@ def tree_arrays(tree: "ClusterTree") -> dict[str, np.ndarray]:
     }
 
 
-def tree_from_arrays(data) -> "ClusterTree | None":
-    """Read back what ``tree_arrays`` wrote, or ``None`` for a shard written before it existed.
-
-    ``None`` rather than a raise: fits made before the tree was stored are on disk in real
-    experiments, and the caller rebuilds. Keyed on one name so a half-written shard cannot be
-    mistaken for a whole one.
-    """
+def tree_from_arrays(data) -> "ClusterTree":
+    """Read back what ``tree_arrays`` wrote."""
     from detail.core.dataclasses import ClusterTree
 
-    if "tree_children" not in data:
-        return None
     return ClusterTree(
         children=np.asarray(data["tree_children"], dtype=np.int32).reshape(-1, 2),
         height=np.asarray(data["tree_height"], dtype=np.float64),

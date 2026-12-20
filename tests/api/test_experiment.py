@@ -187,6 +187,7 @@ def _video_recording(experiment, sid, n_frames=10, w=32, h=24, fps=30.0):
         "files": [
             {
                 "index": 0,
+                "id": "part_001",
                 "file": "video/part_001.mp4",
                 "timestamps": {
                     "generated": "video/timestamps/generated/part_001.csv",
@@ -468,6 +469,7 @@ def _spec_det(rid, **over):
         "conf_threshold": 0.25,
         "prompt_fingerprint": "fp",
         "prompt_classes": ["mouse"],
+        "every_n_frames": 1,
         **over,
     }
 

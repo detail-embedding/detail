@@ -1575,8 +1575,8 @@ class _MeasuresView(QWidget):
         if placements is None:
             self._map_band.setVisible(True)
             self._map.show_unavailable(
-                "This run has no recorded positions — it was made before position capture. "
-                "Run `detail recording backfill-kinematics` and re-open the run to fill it in."
+                "This run has no recorded positions: its embedding runs have no kinematics "
+                "for the animals it searched."
             )
             return
         # An absence is not the claim "it happens nowhere": no box when nothing landed.

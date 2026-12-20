@@ -6,8 +6,8 @@ of the detection store.** The sidecar already holds every embedded frame's mask 
 so the clip window reads what the embed pass wrote rather than decoding RLE masks a second time;
 speed is `analysis.descriptors.step_curve` over the centroid — the one step rule, shared with the
 research dynamics panels so the two cannot drift about what "speed" means — divided by the row's
-own time step. A run from before the sidecar existed has none: the curves come back empty with a
-note naming `backfill-kinematics`, and nothing here computes a substitute.
+own time step. A track the embedding run wrote no rows for has no sidecar: the curves come back
+empty with a note saying so, and nothing here computes a substitute.
 
 **At the embedding's cadence, which is the cadence the clustering saw.** A row is an embedded
 frame; frames between rows are not samples, and frames with no row at all (before the track was
@@ -111,10 +111,7 @@ def read_clip_curves(
             window=(first, last),
             frames=np.empty(0, dtype=np.int64),
             t_ns=np.empty(0, dtype=np.int64),
-            note=(
-                f"no kinematics for {embed_run_id}: run `detail recording "
-                "backfill-kinematics` (Recording.backfill_kinematics) to write them"
-            ),
+            note=f"no kinematics for this animal in {embed_run_id}",
         )
 
     scale, unit = (1.0 / float(pixels_per_mm), "mm") if pixels_per_mm else (1.0, "px")

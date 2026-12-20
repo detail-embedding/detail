@@ -12,6 +12,7 @@ from detail.gui.modules.analysis_location import (
     EVERY_FRAME_TEXT,
     _LocationExportConfig,
 )
+from tests import experiments
 from tests.api.test_keypoint_export import keypoint_runs  # noqa: F401 — a fixture
 
 
@@ -69,7 +70,15 @@ def test_keypoints_are_optional_and_their_settings_are_emitted_when_chosen(
     _it, recording = keypoint_runs
     data = recording_store.read_recording(recording.dir)
     data.setdefault("keypoint_track_runs", []).append(
-        {"id": "kt_01", "status": "complete", "detect_run_id": "kd_01"}
+        experiments.run_entry(
+            "keypoint_track",
+            "kt_01",
+            detect_run_id="kd_01",
+            tracking_run_id="track_01",
+            tracking_identity="x",
+            match={"min_inside": 0.5, "mask_grow": 0.05},
+            method="despike_smooth",
+        )
     )
     recording_store.write_recording(recording.dir, data)
     form = _LocationExportConfig()
@@ -84,7 +93,4 @@ def test_keypoints_are_optional_and_their_settings_are_emitted_when_chosen(
     from detail.api import run_spec
 
     data = recording_store.read_recording(recording.dir)
-    assert (
-        run_spec.resolve_spec_in_recording(data, "keypoint_track", spec, recording.dir)
-        == "kt_01"
-    )
+    assert run_spec.resolve_spec_in_recording(data, "keypoint_track", spec) == "kt_01"

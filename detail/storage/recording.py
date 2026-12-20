@@ -653,13 +653,10 @@ def video_files(recording: dict) -> list[dict]:
 def part_stem(part: dict) -> str:
     """A part's stable identifier — used for zarr/progress-file names and run records.
 
-    Reference-in-place parts have no recording-relative ``file``, so every part written now
-    carries an explicit ``id``; a legacy copied part falls back to its ``file`` stem.
+    An explicit ``id`` on every part, because a reference-in-place part has no
+    recording-relative ``file`` to take one from.
     """
-    stem = part.get("id")
-    if stem:
-        return stem
-    return Path(part["file"]).stem
+    return part["id"]
 
 
 def resolve_part_video_path(

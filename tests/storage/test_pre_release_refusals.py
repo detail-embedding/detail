@@ -272,6 +272,7 @@ _STATE = {
     "labels": {"L1": "rearing"},
     "node_labels": {"9": "L1"},
     "resolved_names": {"L1": "rearing"},
+    "clip_edits": [],
 }
 
 

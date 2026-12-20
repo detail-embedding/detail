@@ -939,7 +939,14 @@ def test_a_sampled_view_plays_only_when_its_positions_form_a_sequence(qapp, tmp_
     change wired the derivation into the wrong class entirely and every helper test still passed.
     """
     from detail.gui.tools.quick_segment import _SampledFrames
+    from detail.tools import quick_segment as engine
 
+    # Every sampled run saves each part's timestamp map.
+    (tmp_path / engine.TIMESTAMPS_DIRNAME).mkdir()
+    np.save(
+        tmp_path / engine.TIMESTAMPS_DIRNAME / "part_000.npy",
+        np.arange(9001, dtype=np.int64) * 33_333_333,
+    )
     even = _SampledFrames(
         tmp_path,
         {"fps": 30.0, "sampled_frames": _entries([0, 30, 60]), "prompts": []},

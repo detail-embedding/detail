@@ -15,8 +15,8 @@ descriptor code: the second loader was added without anything above it changing.
 embeddings, when asked), so the four mass-centre descriptors report `NaN` from it and a surface
 shows them as unavailable rather than blank — an RLE decode per frame is exactly what the sidecar
 exists to avoid repeating. `from_kinematics` carries the mask centroid and area too, at the
-embedding's cadence, which is the cadence the clustering saw. A run from before the sidecar
-existed has none: the loader says so with `None`, and `Recording.backfill_kinematics` writes it.
+embedding's cadence, which is the cadence the clustering saw. A track the embedding run wrote no
+rows for has no sidecar, and the loader says so with `None`.
 
 **One clock, one frame space.** Both loaders give ``t_ns`` from the recording's own clock and
 ``frame_idx`` counted across the whole recording. A part's timestamp map already holds

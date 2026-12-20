@@ -7,8 +7,7 @@ second consumer and the failure modes are data loss rather than a wrong answer.
 **The class: an append-only file that trusts its last byte.** A crash mid-row leaves the file
 without a final newline. The next ``open(path, "a")`` then glues a new row onto the half row,
 and a reader that *stopped* at the first row of the wrong width hid every decision written
-after it — a clip review that read "0 of 8 reviewed" however often Finish was pressed, and a
-``migrate`` that then rewrote the file from that read and dropped the rest for good. The
+after it — a clip review that read "0 of 8 reviewed" however often Finish was pressed. The
 docstrings promised a crash costs "at most the row being written". The old test here wrote its
 torn row *with* a newline and never appended after it, which is why it passed. The rule: an
 append cuts a torn tail back first, and a read skips a bad row instead of stopping
@@ -16,9 +15,7 @@ append cuts a torn tail back first, and a read skips a bad row instead of stoppi
 """
 
 import csv
-from unittest.mock import patch
 
-from detail.core import atomic
 from detail.storage.append_log import AppendLog
 
 COLUMNS = ["id", "value", "note"]
@@ -68,7 +65,6 @@ def test_rows_written_under_an_older_header_keep_their_values(tmp_path):
     one and the old rows silently take the wrong values. The width identifies the shape.
     """
     # A file that already drifted mid-run: narrow header, a narrow row, then a wide one.
-    # Read without appending first, so the migration is not what is under test here.
     path = tmp_path / "log.csv"
     with open(path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -80,16 +76,21 @@ def test_rows_written_under_an_older_header_keep_their_values(tmp_path):
     assert rows[1] == {"id": "b", "value": "2", "note": "second"}
 
 
-def test_appending_migrates_the_header(tmp_path):
+def test_appending_to_an_older_log_leaves_its_header_and_rows_alone(tmp_path):
+    """A column is added by reading each row against its own width, never by a rewrite: the
+    file a human's decisions are in is only ever appended to."""
     path = tmp_path / "log.csv"
     with open(path, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(["id", "value"])
         writer.writerow(["a", 1])
+    before = path.read_bytes()
     AppendLog(path, COLUMNS).append(["b", 2, "second"])
-    assert path.read_text(encoding="utf-8-sig").splitlines()[0] == "id,value,note"
-    # the row that predated the column is kept, with the column blank rather than dropped
-    assert AppendLog(path, COLUMNS).rows()[0] == {"id": "a", "value": "1", "note": ""}
+    assert path.read_bytes().startswith(before)
+    assert AppendLog(path, COLUMNS).rows() == [
+        {"id": "a", "value": "1"},
+        {"id": "b", "value": "2", "note": "second"},
+    ]
 
 
 def test_a_header_with_an_unknown_extra_column_still_reads_and_appends(tmp_path):
@@ -103,69 +104,12 @@ def test_a_header_with_an_unknown_extra_column_still_reads_and_appends(tmp_path)
     assert [r["id"] for r in AppendLog(path, COLUMNS).rows()] == ["a", "b"]
 
 
-def test_migrating_a_current_log_does_not_rewrite_it(tmp_path):
-    """Guard the guard: migration must be a no-op once the header matches, or every append
-    rewrites the whole file and the append-only guarantee — the reason this exists — is gone.
-    """
-    log = _log(tmp_path)
-    log.append(["a", 1, "first"])
-    before = log.path.stat().st_mtime_ns
-
-    log.migrate()
-
-    assert log.path.stat().st_mtime_ns == before, "rewrote an already-current log"
-
-
-def test_migration_is_atomic_no_tmp_left(tmp_path):
-    path = tmp_path / "log.csv"
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        csv.writer(f).writerow(["id", "value"])
-    AppendLog(path, COLUMNS).append(["b", 2, "second"])
-    assert not list(tmp_path.glob("*.tmp"))
-
-
-def test_migration_never_exposes_a_partial_file_to_a_reader(tmp_path):
-    """What "atomic" actually has to mean, which the no-leftover-tmp check above does not test.
-
-    A truncating in-place rewrite leaves no `.tmp` either, and passes that check while a reader
-    landing mid-rewrite sees a half-written file — or an empty one. So this reads the log from
-    inside the rewrite: `os.replace` is what makes that read see the whole old file, and a
-    plain `open(path, "w")` is what makes it see nothing.
-    """
-    path = tmp_path / "log.csv"
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(["id", "value"])
-        writer.writerow(["a", 1])
-    log = AppendLog(path, COLUMNS)
-
-    seen = {}
-    real_replace = atomic.replace
-
-    def peek(src, dst):
-        # the instant before the swap, a concurrent reader must still see the old log whole
-        seen["during"] = AppendLog(path, COLUMNS).read()
-        return real_replace(src, dst)
-
-    with patch.object(atomic, "replace", peek):
-        log.append(["b", 2, "second"])
-
-    header, rows = seen["during"]
-    assert header == [
-        "id",
-        "value",
-    ], "a reader mid-migration saw a torn or empty header"
-    assert [row["id"] for row in rows] == ["a"]
-    assert [row["id"] for row in log.rows()] == ["a", "b"]
-
-
 def test_a_zero_byte_log_still_gets_its_header(tmp_path):
     """The crash this class advertises surviving, which it did not.
 
     `open(path, "a")` creates the file before the header reaches disk, so a crash in that
     window leaves a 0-byte file that *exists*. Keying "is this new" on existence then skipped
-    the header, wrote a bare data row, and left `read` to eat that row as the header — and the
-    next append's `migrate` rewrote the file under the real columns and dropped it for good.
+    the header, wrote a bare data row, and left `read` to eat that row as the header.
 
     Unrecomputable primary data (a human's decision), lost silently, in precisely the crash the
     module's docstring says costs at most the row being written.
@@ -217,20 +161,6 @@ def test_a_torn_header_is_rewritten_as_a_new_file(tmp_path):
     log.append(["a", 1, "first"])
     assert log.path.read_text(encoding="utf-8-sig").splitlines()[0] == "id,value,note"
     assert [r["id"] for r in log.rows()] == ["a"]
-
-
-def test_rows_after_a_torn_row_survive_a_migration(tmp_path):
-    """``migrate`` rewrites the file from ``read``: a read that stopped at the torn row made the
-    migration drop every later decision for good."""
-    path = tmp_path / "log.csv"
-    narrow = AppendLog(path, ["id", "value"])
-    narrow.append(["a", 1])
-    _tear(narrow, "b,")
-    narrow.append(["c", 3])
-    AppendLog(path, COLUMNS).append(["d", 4, "fourth"])
-    rows = AppendLog(path, COLUMNS).rows()
-    assert [r["id"] for r in rows] == ["a", "c", "d"]
-    assert path.read_text(encoding="utf-8-sig").splitlines()[0] == "id,value,note"
 
 
 def test_a_row_glued_onto_a_torn_one_does_not_hide_the_rest(tmp_path):

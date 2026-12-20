@@ -94,8 +94,7 @@ _COMPUTED_RECIPE_KEYS = {
     "keypoint_track_identity": "the keypoint track run's spec identity (method, skeleton "
     "digest, example-set digest, settings), resolved at validate time; never its id",
     "channel_order": "the pixel order the model was handed, fixed by the code rather than "
-    "configured; runs before the channel-order fix embedded BGR and record nothing (read as "
-    "bgr), so they must stay incomparable with RGB runs",
+    "configured; recorded on every run so a run in another order never pools with it",
 }
 
 
@@ -219,10 +218,10 @@ def test_every_keypoint_track_knob_is_identity_or_declared_not_to_be():
 def test_the_channel_order_is_part_of_the_recipe_identity(constructor):
     """Not a config knob — the code fixed it — but it changed every image the model saw.
 
-    Runs before the channel-order fix embedded BGR frames and record nothing; a run after it
-    records ``channel_order: rgb``. If the key were not compared, an old and a new run of the
-    same recipe would pool into one space whose two halves disagree about what red is. Both
-    branches of the comparability key: the named-recipe one and the pinned-spec one.
+    Every run records ``channel_order: rgb``. If the key were not compared, a run in another
+    order and an RGB run of the same recipe would pool into one space whose two halves
+    disagree about what red is. Both branches of the comparability key: the named-recipe one
+    and the pinned-spec one.
     """
     from detail.api.run_preview import _RECIPE_KEYS, _comparability_key
     from detail.pipeline.embedding import CHANNEL_ORDER
@@ -234,11 +233,13 @@ def test_the_channel_order_is_part_of_the_recipe_identity(constructor):
         "model_id": "dinov3_vit",
         "model_variant": "vit_large",
         "renderer_spec": [{"type": "crop_to_bbox"}],
+        "canvas_scope": "per_recording",
     }
     new = {**old, "channel_order": CHANNEL_ORDER}
-    explicit_old = {**old, "channel_order": "bgr"}
     assert _comparability_key(old) != _comparability_key(new)
-    assert _comparability_key(old) == _comparability_key(explicit_old)
+    assert _comparability_key(new) != _comparability_key(
+        {**old, "channel_order": "bgr"}
+    )
 
 
 def test_a_new_run_records_its_channel_order_where_comparisons_read_it():

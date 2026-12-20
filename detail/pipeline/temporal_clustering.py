@@ -90,9 +90,16 @@ class TemporalClusteringJob:
     embed_run_ids: dict[str, str] = field(default_factory=dict)
 
     def embed_run_for(self, recording_id: str) -> str:
-        """``recording_id``'s own embedding run — ``embed_run_ids`` when recorded, else the
-        single ``embed_run_id`` a run from before the map meant in every recording."""
-        return run_selection.require_run_for_recording(self, recording_id)
+        """``recording_id``'s own embedding run, from ``embed_run_ids``.
+
+        Raises:
+            KeyError: the run read no embedding in ``recording_id``.
+        """
+        # The map alone: every clustering run a released Detail made records one, so the
+        # single id is never read in its place.
+        return run_selection.require_run_for_recording(
+            {"embed_run_ids": self.embed_run_ids}, recording_id
+        )
 
     def to_dict(self) -> dict:
         return {
@@ -405,10 +412,6 @@ class TemporalClusteringModule(AnalysisModule):
     def validate(self, experiment_dir, config: dict) -> dict:
         from detail.configs.temporal_clustering import TemporalClusteringConfig
 
-        from detail.configs.clustering_legacy import drop_legacy_floor
-
-        # A run started from one saved with a size floor carries its key; it means nothing now.
-        config = drop_legacy_floor(config)
         experiment_dir = Path(experiment_dir)
         model = TemporalClusteringConfig.model_validate(config)
         recordings = list(model.source_recording_ids)

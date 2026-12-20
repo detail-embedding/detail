@@ -203,8 +203,8 @@ pixels, or in mm on a recording with a [distance calibration](concepts.md#distan
 and under them a gray lane marking the frames where the animal has no tracked row. Each is
 scaled to the window, and the number at the right end is the value at the playhead; hover a
 strip for its value and unit there. The strips follow the embedding's own frame cadence, so a
-run that embedded every third frame has a point every third frame. An embedding made before
-kinematics were kept shows no strips and says to run `detail recording backfill-kinematics`.
+run that embedded every third frame has a point every third frame. If the embedding run has no
+kinematics for the clip's animal, there are no strips, and the window says so.
 
 **Trail** draws where the clip's animal has just been, over the last half second: each keypoint's
 path, in that point's own color (blue for a left point, vermillion for a right one, green on the

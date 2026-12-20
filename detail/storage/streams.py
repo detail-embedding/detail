@@ -251,18 +251,17 @@ def stream_offset_ns(manifest: dict) -> int:
     return int((manifest.get("alignment") or {}).get("offset_ns", 0) or 0)
 
 
-def check_offset_allowed(name: str, clock: str | None, offset_ns: int) -> None:
+def check_offset_allowed(name: str, clock: str, offset_ns: int) -> None:
     """Refuse an alignment offset for a stream already on the video's clock (Section 3).
 
     The one gate every alignment door calls (import, ``set_stream_offset``). A
     ``video_frames``/``video_seconds`` stream is anchored at import; an offset stored on one
     is ignored by scoring but drawn by the preview, so the two disagree with nothing to say
-    so. A legacy manifest with no ``clock`` is an external-clock stream.
+    so.
 
     Raises:
         UserInputError: If ``offset_ns`` is non-zero and ``clock`` is video-anchored.
     """
-    clock = clock or "stream_seconds"
     if offset_ns and not clocks.needs_alignment(clock):
         raise UserInputError(
             f"stream {name!r} is on the {clock!r} clock, which is already the video's own, "
@@ -287,7 +286,7 @@ def set_stream_offset(recording_dir: Path | str, name: str, offset_ns: int) -> N
         match = next((s for s in streams if s.get("name") == name), None)
         if match is None:
             raise ValueError(f"unknown stream {name!r}")
-        check_offset_allowed(name, match.get("clock"), int(offset_ns))
+        check_offset_allowed(name, match["clock"], int(offset_ns))
         match.setdefault("alignment", {})["offset_ns"] = int(offset_ns)
         match["alignment"]["active"] = "offset"
 

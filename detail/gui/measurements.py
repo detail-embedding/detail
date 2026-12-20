@@ -339,8 +339,8 @@ class MeasurementsPanel(QWidget):
             self._more.hide()
             self._back.hide()
             self._note.setText(
-                f"No measurements for this {self._unit_noun}. Its run was made before position "
-                "capture — run `detail recording backfill-kinematics` and re-open it."
+                f"No measurements for this {self._unit_noun}: nothing in its run could be "
+                "measured."
             )
             self._note.show()
             return

@@ -1145,18 +1145,17 @@ class DistillOrchestrator:
         if self._kind == "keypoints":
             # The teacher is finished keypoint detect runs, or the patch method resolved
             # and copied at launch (§12 *Distill keypoints*); its config was resolved then.
-            teacher = cfg.get("teacher") or {}
-            if teacher.get("kind") == "model":
+            teacher = cfg["teacher"]
+            if teacher["kind"] == "model":
                 run = self._experiment.keypoint_dataset(
                     name=cfg["name"], teacher=teacher, **cfg["keypoint_dataset"]
                 )
             else:
-                # The tracking runs resolved at launch, replayed (a record from before
-                # §26's 2026-10-21 revision has none and resolves them now).
+                # The tracking runs resolved at launch, replayed.
                 run = self._experiment.keypoint_dataset(
                     name=cfg["name"],
                     detect_runs=teacher["detect_runs"],
-                    tracking=teacher.get("tracking_runs"),
+                    tracking=teacher["tracking_runs"],
                     **cfg["keypoint_dataset"],
                 )
         else:
@@ -1170,8 +1169,7 @@ class DistillOrchestrator:
                 logit_threshold=lab["logit_threshold"],
                 min_contour_area=lab["min_contour_area"],
                 val_split=lab["val_split"],
-                # A distill recorded before the field existed labelled with no background.
-                background_share=lab.get("background_share", 0.0),
+                background_share=lab["background_share"],
                 # A distill recorded before the field existed had no negative prompt.
                 negative_prompt=lab.get("negative_prompt"),
                 compute=ComputeTarget.from_dict(cfg["label_compute"]),

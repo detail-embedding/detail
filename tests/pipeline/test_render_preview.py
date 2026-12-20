@@ -62,6 +62,7 @@ def _seed_recording_with_run(recording_dir: Path, object_ids: list[int]) -> None
         "files": [
             {
                 "index": 0,
+                "id": "part_001",
                 "file": "video/part_001.mp4",
                 "timestamps": {
                     "generated": "video/timestamps/generated/part_001.csv",

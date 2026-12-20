@@ -398,16 +398,15 @@ order. Append, when the run has kinematics:
 
 `cx_norm, cy_norm, mask_area_norm, bbox_x1, bbox_y1, bbox_x2, bbox_y2`
 
-(`bbox_norm`'s four values, union xyxy, normalized.) A run that predates kinematics gets **no
+(`bbox_norm`'s four values, union xyxy, normalized.) A run with no kinematics gets **no
 columns at all**, not blank ones — the three-state rule `_instance_row` already follows: an absent
 header says the export could not know, a blank cell says "we looked and there was nothing", and
 collapsing the two is the `human_label=None` class. A recording whose kinematics part is missing
-while others have one is refused for that recording with the `detail recording backfill-kinematics`
-hint, never written with a ragged header.
+while others have one is refused for that recording, never written with a ragged header.
 
 - The estimator grows by the columns' bytes; `docs/cli.md`'s column list for `vectors` moves in the
   same change.
-- Guards: the three states (with, predating, one recording missing) on the existing `vectors`
+- Guards: the three states (with, without, one recording missing) on the existing `vectors`
   fixture; the rows join back to `embeddings.npy` by `row` with kinematics in the same order.
 
 ### 12.2 `crops` — the subject at chosen frames, as images

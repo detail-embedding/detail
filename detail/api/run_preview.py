@@ -52,32 +52,17 @@ _RECIPE_KEYS = (
     "input_size",
     "every_n_frames",
     # §14 egocentric alignment: a turned picture is a different picture, and the keypoint
-    # track run's *identity* (never its id) says which axis turned it. Defaulted for runs
-    # written before alignment existed, which embedded the image as cropped.
+    # track run's *identity* (never its id) says which axis turned it.
     "align",
     "heading_definition",
     "max_gap_s",
     "mirror_hold_s",
     "facing_camera_ratio",
     "keypoint_track_identity",
-    # The order the model was handed the pixels in. Runs before the channel-order fix rendered
-    # and embedded BGR frames — a red subject reached the model as blue — and record nothing,
-    # which reads as "bgr" (``_recipe_value``), so they never pool with an RGB run.
+    # The order the model was handed the pixels in. Compared as recorded: a run that records
+    # none is never read as one that does, so it never pools with an RGB run.
     "channel_order",
 )
-
-#: What a run recorded before the channel-order fix is read as: BGR frames reached the model.
-_CHANNEL_ORDER_BEFORE_THE_FIX = "bgr"
-
-#: What a run recorded before alignment existed is read as: unaligned, with the defaults.
-_ALIGNMENT_DEFAULTS = {
-    "align": "none",
-    "heading_definition": None,
-    "max_gap_s": 0.5,
-    "mirror_hold_s": 1.0,
-    "facing_camera_ratio": 0.5,
-    "keypoint_track_identity": None,
-}
 
 # renderer_spec parameters a constructor derives from the data, and the scope field that
 # says whether each was resolved per recording (may differ) or once across the selection
@@ -85,9 +70,8 @@ _ALIGNMENT_DEFAULTS = {
 #
 # The max-contrast background is deliberately absent. A multi-recording run resolves it once
 # for the whole selection, so it is compared verbatim on every step that carries it — the
-# mask, the canvas fill, and the fill alignment's turn copies. Runs recorded before that, which
-# say ``bg_color_scope: per_recording``, compare by the colour they actually resolved: the same
-# colour is the same image, and two colours are a recording cue the encoder was shown.
+# mask, the canvas fill, and the fill alignment's turn copies: the same colour is the same
+# image, and two colours are a recording cue the encoder was shown.
 _DERIVED_PARAMS = {
     ("center_in_square", "size"): "canvas_scope",
 }
@@ -115,11 +99,10 @@ def _spec_without_per_recording(spec, scopes: dict) -> tuple:
 
 
 def _scopes(meta: dict) -> dict:
-    """The run's derived-parameter scopes that bear on comparability. A run written before
-    the scopes existed resolved its canvas per recording, which is what absence means.
-    ``bg_color_scope`` is not read: the background is compared by value (``_DERIVED_PARAMS``).
+    """The run's derived-parameter scopes that bear on comparability. ``bg_color_scope`` is
+    not read: the background is compared by value (``_DERIVED_PARAMS``).
     """
-    return {"canvas_scope": meta.get("canvas_scope", "per_recording")}
+    return {"canvas_scope": meta["canvas_scope"]}
 
 
 def _embedding_meta(recording_dir: Path, embed_run_id: str) -> dict:
@@ -171,8 +154,9 @@ def load_track_kinematics(
     :func:`load_track_trajectory`, without loading the embedding column beside it.
     ``frame_idx`` stays part-local; :func:`iter_track_kinematics` is the per-part form.
 
-    **``None``, not an exception.** A run made before kinematics existed simply has none, which is
-    a state a caller renders ("re-run embedding, or backfill") rather than an error.
+    **``None``, not an exception.** A run that embedded no frame of this track (an empty track,
+    or a run stopped before it wrote one) has none, which is a state a caller renders rather
+    than an error.
     """
     parts = iter_track_kinematics(recording_dir, embed_run_id, track_id)
     if not parts:
@@ -419,22 +403,13 @@ def _comparability_key(meta: dict) -> tuple:
 
 
 def _recipe_value(meta: dict, key: str):
-    """A recipe field, defaulting the ones a run may not record.
+    """A recipe field, defaulting the one a run does not record.
 
     ``embedding.yaml`` does not write ``every_n_frames``, and a run that has none used every
     frame, so it must compare equal to an explicit 1 rather than to ``None``.
     """
     if key == "every_n_frames":
         return int(meta.get(key) or 1)
-    if key == "channel_order":
-        return meta.get(key) or _CHANNEL_ORDER_BEFORE_THE_FIX
-    if key in _ALIGNMENT_DEFAULTS:
-        value = meta.get(key)
-        if value is None:
-            return _ALIGNMENT_DEFAULTS[key]
-        if key == "align" and value == "none":
-            return "none"
-        return value
     return meta.get(key)
 
 

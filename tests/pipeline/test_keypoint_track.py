@@ -40,6 +40,7 @@ from detail.storage.keypoint_zarr import (
     KeypointAssignmentPartReader,
     KeypointTrackPartReader,
 )
+from tests import experiments
 from tests.pipeline.test_keypoint_detect import SKELETON
 from tests.pipeline.test_keypoint_detect import _config as _detect_config
 from tests.pipeline.test_keypoint_detect import _run as _detect_run
@@ -222,8 +223,12 @@ def detect_runs(tracked):  # noqa: F811 — the imported fixture
     _detect_run(it, recording, _detect_config(model_id="fake_pose"), run_id="kd_02")
     data = recording_store.read_recording(recording.dir)
     data["keypoint_detect_runs"] = [
-        {"id": "kd_01", "status": "complete", "model_id": "fake_kp", "output": "x"},
-        {"id": "kd_02", "status": "complete", "model_id": "fake_pose", "output": "y"},
+        experiments.run_entry(
+            "keypoint_detect", "kd_01", detection_run_id="det_01", model_id="fake_kp"
+        ),
+        experiments.run_entry(
+            "keypoint_detect", "kd_02", detection_run_id="det_01", model_id="fake_pose"
+        ),
     ]
     recording_store.write_recording(recording.dir, data)
     return it, recording
@@ -250,7 +255,13 @@ def _config(detect_run_id="kd_01", **overrides) -> dict:
 def _add_tracking_run(recording, run_id, detection_run_id, status="complete"):
     data = recording_store.read_recording(recording.dir)
     data["tracking_runs"].append(
-        {"id": run_id, "status": status, "detection_run_id": detection_run_id}
+        experiments.run_entry(
+            "tracking",
+            run_id,
+            status,
+            detection_run_id=detection_run_id,
+            tracker_id="anchor_tracker",
+        )
     )
     recording_store.write_recording(recording.dir, data)
 

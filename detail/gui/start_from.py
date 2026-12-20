@@ -1,8 +1,8 @@
 """The **Start from** row — begin a run at defaults, a shipped baseline, or a previous run.
 
-Every launch form is a set of knobs a user has to fill in from nothing, every time. `PR #295`
-made each form able to *take a configuration back* (`ConfigWidget.load_config`) and left the
-question of where one comes from; this is that surface, and it is the only one — the Refine
+Every launch form is a set of knobs a user has to fill in from nothing, every time. Each form
+can *take a configuration back* (`ConfigWidget.load_config`), which leaves the question of
+where one comes from; this is that surface, and it is the only one — the Refine
 button it replaces reached 2 of 9 analysis modules and no processing module at all, because it
 was gated on a run being non-mutable.
 
@@ -14,10 +14,10 @@ Three sources, in the order a person looks for them:
 - **Previous runs** — newest first. A run id is minted sequentially, so descending id is
   recency and costs no extra read.
 
-A run recorded before `#295` carries no settings. It is offered **disabled, with the reason**
-rather than hidden: "Grey out, don't hide" (gui_design.md §3.1) — a user who made that run and cannot
-find it in this list would reasonably conclude the list is broken, where the truth is that the
-run predates the tool recording what it was launched with.
+A run that stopped before its settings were saved has none. It is offered **disabled, with the
+reason** rather than hidden: "Grey out, don't hide" (gui_design.md §3.1) — a user who made that
+run and cannot find it in this list would reasonably conclude the list is broken, where the
+truth is that the run has no saved settings to start from.
 
 The payload rides in `itemData`; the label is display only. That is the `apply_availability` /
 `selected_model_id` lesson one surface over — once a label carries a summary, `currentText()`
@@ -39,7 +39,7 @@ from detail.configs.describe import (
 #: What the first item says, and what a form opens on.
 DEFAULTS_LABEL = "Defaults"
 
-#: Shown on a run that recorded no settings — every analysis run made before `#295`, and the
+#: Shown on a run that has no saved settings (it stopped before they were written), and the
 #: reason the item is there at all rather than quietly missing.
 NO_SETTINGS = "no settings recorded"
 

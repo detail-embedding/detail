@@ -280,22 +280,21 @@ def write_instance_features(
     keyed like ``analyzed_t_ns`` and for the same reason: it is the producer that knows, and a
     future producer with a per-recording embed run needs no new signature.
 
-    **A run whose embedding predates ``kinematics/`` writes an empty file, not no file.** The
-    difference matters to a reader: no file is "this artifact is older than features", an empty
-    one is "features were computed and there was nothing to say", and only the first is fixable
-    by ``recording backfill-kinematics``.
+    **No file when no unit has kinematics; an empty file when they were read and placed nothing.**
+    The difference matters to a reader: no file is "this run has no recorded positions", an empty
+    one is "features were computed and there was nothing to say".
 
     With ``carry``, a row already on disk is kept for any instance whose ``instance_id`` it has —
     the id hashes the unit and the span, so the same id is the same stretch of the same subject —
     and only a recording holding a new instance has its kinematics read. A row with no position is
-    computed again, so a unit backfilled since the last write fills in on its next edit, as it did
-    when every edit recomputed every position.
+    computed again rather than carried, so an edit writes what a full write would, as it did when
+    every edit recomputed every position.
     """
     from detail.analysis import positions as positions_lib
     from detail.api.run_preview import load_track_kinematics
     from detail.storage import behavior_output
 
-    # Carrying needs a file to carry from. Without one the run either predates kinematics or has
+    # Carrying needs a file to carry from. Without one the run either had no kinematics or has
     # never been written, and whether to write `{}` or nothing depends on whether *any* unit has
     # kinematics — which only reading them all can say, so that case takes the full path.
     previous = behavior_output.read_instance_features(run_dir) if carry else None

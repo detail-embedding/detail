@@ -72,13 +72,10 @@ from detail.transforms.renderer import MaskRenderer
 # ThrottledProgress helper (a worker.join(timeout) loop is already incremental).
 _PROGRESS_POLL_INTERVAL_S = PROGRESS_INTERVAL_S
 # The max-contrast background is resolved once per run (``resolve_shared_config``), never per
-# recording. Still recorded on every run: runs made before that say ``per_recording``, and a
-# cross-run consumer must not pool the two procedures as one representation.
+# recording, and recorded on every run.
 BG_COLOR_SCOPE = "shared"
-# The channel order of every image the renderer is handed and the model receives. Recorded on
-# every run because runs made before it was fixed rendered and embedded BGR frames (a red
-# subject reached the model in the blue channel); an absent key reads as "bgr", so the two are
-# never compared as one representation (``api/run_preview._RECIPE_KEYS``).
+# The channel order of every image the renderer is handed and the model receives, recorded on
+# every run and compared as a recipe key (``api/run_preview._RECIPE_KEYS``).
 CHANNEL_ORDER = "rgb"
 
 
@@ -1254,8 +1251,7 @@ def _write_embedding_yaml(
         "renderer_spec": job.renderer_spec,
         "batch_size": job.batch_size,
         "compute": job.compute.to_dict(),
-        # §14 alignment: always written, so an unaligned run says so rather than being
-        # read as "written before alignment existed".
+        # §14 alignment: always written, so an unaligned run says so.
         "align": job.align,
         "keypoint_run_id": job.keypoint_run_id,
         "heading_definition": job.heading_definition,
@@ -1431,7 +1427,7 @@ def _resolve_alignment(
     config["heading_definition"] = {"front": checked["front"], "back": checked["back"]}
     config["heading_cutoff"] = _heading_cutoff(track_run, detect)
     config["keypoint_track_identity"] = run_spec.spec_of(
-        recording_data, "keypoint_track", entry, recording_dir
+        recording_data, "keypoint_track", entry
     )
     config["max_gap_s"] = float(config.get("max_gap_s", 0.5))
     config["mirror_hold_s"] = float(config.get("mirror_hold_s", 1.0))
@@ -1466,8 +1462,7 @@ class EmbeddingModule(ProcessingModule):
 
     module_id = "embedding"
     # §14 alignment joins the identity: the mode, the resolved heading definition, the three
-    # settings, and the keypoint track run's *identity* (never its id). The defaults make a
-    # record written before alignment existed compare equal to an explicit ``none``.
+    # settings, and the keypoint track run's *identity* (never its id).
     identity_fields = (
         "model_id",
         "model_variant",
@@ -1480,15 +1475,6 @@ class EmbeddingModule(ProcessingModule):
         "facing_camera_ratio",
         "keypoint_track_identity",
     )
-    identity_defaults = {
-        "every_n_frames": 1,
-        "align": "none",
-        "heading_definition": None,
-        "max_gap_s": 0.5,
-        "mirror_hold_s": 1.0,
-        "facing_camera_ratio": 0.5,
-        "keypoint_track_identity": None,
-    }
     lineage_ref = ("tracking", "tracking_run_id")
     # Embedding's one second input (§6.5 *auxiliary inputs*): the keypoint track run an
     # aligned run reads its heading from. Resolved per recording like the upstream spec.
@@ -1770,8 +1756,7 @@ class EmbeddingModule(ProcessingModule):
             # ``shared``-vs-``per_recording`` mismatch invisible to the held-constant check.
             "canvas_scope": config.get("canvas_scope", "per_recording"),
             "bg_color_scope": BG_COLOR_SCOPE,
-            # What order the model was handed the pixels in: a run before the fix says nothing
-            # and reads as "bgr" (``run_preview._RECIPE_KEYS``).
+            # What order the model was handed the pixels in (``run_preview._RECIPE_KEYS``).
             "channel_order": CHANNEL_ORDER,
             "track_ids": list(config["track_ids"]),
         }

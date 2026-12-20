@@ -226,11 +226,7 @@ class KeypointDatasetJob:
       detect records). ``compute`` is where it runs.
 
     Either way the instances are unassigned until §26 *Assignment*'s function gives them to the
-    subjects of ``tracking_runs[recording_id]`` with ``match`` (``{min_inside, mask_grow}``;
-    a job written before it was recorded takes the defaults).
-
-    An old job may carry ``track_runs`` (the retired keypoint-track teacher); it is read as
-    ``kind: keypoint_track`` so its record still opens, and is never run again.
+    subjects of ``tracking_runs[recording_id]`` with ``match`` (``{min_inside, mask_grow}``).
     """
 
     job_id: str
@@ -266,19 +262,11 @@ class KeypointDatasetJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "KeypointDatasetJob":
-        teacher = dict(d.get("teacher") or {})
-        if not teacher:  # a job written before the teacher field: the track-run teacher
-            teacher = {
-                "kind": "keypoint_track",
-                "track_runs": {
-                    str(k): str(v) for k, v in (d.get("track_runs") or {}).items()
-                },
-            }
         return cls(
             job_id=d["job_id"],
             dataset_id=d["dataset_id"],
             name=d["name"],
-            teacher=teacher,
+            teacher=dict(d["teacher"]),
             n_frames=int(d["n_frames"]),
             val_split=float(d["val_split"]),
             score_cutoff=float(d["score_cutoff"]),

@@ -241,25 +241,6 @@ def test_the_navigation_folds_to_its_strip_and_stays_folded(tmp_path, monkeypatc
     again.close()
 
 
-def test_an_old_hidden_navigation_comes_back_shut(tmp_path, monkeypatch):
-    """`window/nav_hidden` and `window/nav_width` from the build with the ‹ / › button carry
-    into the one scheme once, and are removed."""
-    QSettings().setValue("window/nav_hidden", True)
-    QSettings().setValue("window/nav_width", 210)
-    width, height = _a_size_this_screen_can_hold()
-    window = _window(tmp_path, monkeypatch)
-    window.show()
-    window.resize(width, height)
-    window._switch_mode("tools")
-    QApplication.processEvents()
-    assert window.nav_hidden()
-    assert QSettings().value("window/nav_hidden") is None
-    window._split.toggle(0)
-    QApplication.processEvents()
-    assert abs(window._split.sizes()[0] - 210) <= 2
-    window.close()
-
-
 def test_a_mode_without_a_rail_shows_no_strip(tmp_path, monkeypatch):
     window = _window(tmp_path, monkeypatch)
     window._switch_mode("home")

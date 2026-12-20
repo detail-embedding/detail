@@ -6,9 +6,9 @@ deleted run or a separate launch moves, so the same settings routinely sit under
 in different recordings. A run therefore records its selection as a per-recording map,
 ``<ref>s`` beside the single ``<ref>``, which is set only when every recording's id agrees.
 
-A run recorded before the map existed carries the single id alone, and it meant that id in
-every recording. :func:`run_for_recording` answers both shapes, so a reader never has to know
-which one it holds.
+A query searches one embedding run, so it records the single id alone, and it means that id in
+every recording. :func:`run_for_recording` answers both shapes, so a reader shared by query and
+clustering runs never has to know which one it holds.
 """
 
 from collections.abc import Mapping
@@ -26,9 +26,9 @@ def run_for_recording(
     """``recording_id``'s own upstream run in ``source`` — a job, a state, a record's
     ``params`` or a ``data_sources()`` dict alike.
 
-    The per-recording map (``<ref_field>s``) wins; a source without one is a run recorded
-    before it existed, whose single ``ref_field`` meant that id in every recording. ``None``
-    when the source names no run for this recording.
+    The per-recording map (``<ref_field>s``) wins; a source without one (a query) means its
+    single ``ref_field`` in every recording. ``None`` when the source names no run for this
+    recording.
     """
     if isinstance(source, Mapping):
         run_ids, run_id = source.get(f"{ref_field}s"), source.get(ref_field)

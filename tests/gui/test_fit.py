@@ -240,7 +240,9 @@ def _with_video(recording) -> None:
     from detail.storage import recording as recording_store
 
     data = recording_store.read_recording(recording.dir)
-    data["video"] = {"files": [{"index": 0, "file": "video/part_001.mp4"}]}
+    data["video"] = {
+        "files": [{"index": 0, "id": "part_001", "file": "video/part_001.mp4"}]
+    }
     recording_store.write_recording(recording.dir, data)
 
 

@@ -118,6 +118,7 @@ def _setup(tmp_path):
             "files": [
                 {
                     "index": 0,
+                    "id": "part_001",
                     "file": "video/part_001.mp4",
                     "timestamps": {
                         "generated": "video/timestamps/generated/part_001.csv",
@@ -136,7 +137,7 @@ def _prompt():
 
 
 def _part_dict():
-    return {"index": 0, "file": "video/part_001.mp4"}
+    return {"index": 0, "id": "part_001", "file": "video/part_001.mp4"}
 
 
 # --- happy path ------------------------------------------------------------ #

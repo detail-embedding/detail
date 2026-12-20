@@ -61,7 +61,10 @@ def test_clip_edits_survive_a_write_and_read_with_schema_version_first(tmp_path)
     assert list(back.clip_edits[0]) == list(ce.EDIT_FIELDS)
 
 
-def test_a_state_written_before_clip_edits_reads_as_none(tmp_path):
+def test_a_state_with_no_clip_edits_reads_as_none(tmp_path):
+    """Kept on purpose when the pre-release fallbacks were removed (#186): a clustering run
+    fitted before the release and still in use holds no ``clip_edits``, and must open with
+    none rather than raise ``KeyError``."""
     temporal_runs.write_temporal_state(tmp_path, _state())
     record = temporal_runs.read_state_dict(tmp_path)
     record.pop("clip_edits")

@@ -6,26 +6,23 @@ different discipline from everything else in ``storage/``: **appended** with ``f
 whole-file rewrite can cost every decision in the file, while a crash during an append costs
 at most the row being written, and even that row is tolerated on read.
 
-Three things a naive append-only CSV gets wrong, all learned the hard way and all handled
+Two things a naive append-only CSV gets wrong, both learned the hard way and both handled
 here:
 
 - **A torn row is the file's tail until something is appended after it.** A crash mid-row
   leaves no newline, so the next ``open(path, "a")`` glues the next row onto the half row, and
-  a reader that stops at the first bad row then hides every later decision — for good, once a
-  ``migrate`` rewrites the file from that read. So an append first cuts the torn tail back to
-  the end of the last complete row (:func:`complete_length`), and a read skips a bad row in the
-  middle (a file torn before this rule existed) instead of stopping, and ignores an
-  unterminated last row however many fields it parses to: a row cut inside an open quote
-  parses as a whole row.
+  a reader that stops at the first bad row then hides every later decision. So an append first
+  cuts the torn tail back to the end of the last complete row (:func:`complete_length`), and a
+  read skips a bad row in the middle (a file torn before this rule existed) instead of
+  stopping, and ignores an unterminated last row however many fields it parses to: a row cut
+  inside an open quote parses as a whole row.
 
 - **The header is written once, at creation**, so a log started under an older column set
   keeps its narrow header forever while later appends carry the full width. ``csv.DictReader``
   maps by *position* against one header, so on a mixed-width file every field past the missing
   column shifts by one. Reading each row against the columns it was actually written under
-  undoes that; ``migrate`` normalizes the file so it stops happening. A real annotation run on
-  disk had 12 decisions unreadable this way.
-- **Migration must not turn every append into a rewrite.** It is a no-op once the header is
-  current, or the append-only guarantee is gone and each new decision risks the whole file.
+  undoes that, and is how a column is added: the file is never rewritten. A real annotation run
+  on disk had 12 decisions unreadable this way.
 
 Lifted from ``storage/annotation_runs.py``, which is where all of the above was first paid
 for. A module that hand-rolls this is the bug (§21).
@@ -37,14 +34,12 @@ import os
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
-from detail.core import atomic
-
 
 class AppendLog:
     """An append-only CSV at ``path`` whose current schema is ``columns``.
 
     Binds the two together because every operation needs both: the width identifies a row's
-    shape, and the column list is what a migrated file is normalized to.
+    shape, and the column list is a new file's header.
     """
 
     def __init__(self, path: Path | str, columns: Sequence[str]):
@@ -55,14 +50,13 @@ class AppendLog:
         """Append one row, creating the file with a header if it is new.
 
         Durable per row (``flush`` + ``fsync``), so a crash loses at most this row and never
-        an earlier one. A file whose header predates a column is normalized first.
+        an earlier one.
 
         "New" is decided on **content, not existence**. ``open(path, "a")`` creates the file
         before the header is written, so a crash in that window leaves a 0-byte file that
         exists — and keying on existence then skipped the header, wrote a bare data row, and
-        left ``read`` to consume that row *as* the header. The next append called ``migrate``,
-        which rewrote the file under the real columns and dropped the row-turned-header for
-        good. That is a human decision lost to the exact crash this class advertises surviving.
+        left ``read`` to consume that row *as* the header: a human decision lost to the exact
+        crash this class advertises surviving.
         """
         self.append_many([values])
 
@@ -79,8 +73,6 @@ class AppendLog:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         drop_torn_tail(self.path)
         is_new = not self.path.exists() or self.path.stat().st_size == 0
-        if not is_new:
-            self.migrate()
         with open(self.path, "a", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             if is_new:
@@ -121,29 +113,6 @@ class AppendLog:
     def rows(self) -> list[dict]:
         """Just the rows — the common case."""
         return self.read()[1]
-
-    def migrate(self) -> None:
-        """Rewrite the file under the current ``columns`` if its header predates them.
-
-        **A no-op when the header already matches**, which is what keeps an append an append:
-        migrating on every write would rewrite the whole file each time and put every stored
-        decision at risk of the next crash.
-
-        Safe against the append-only guarantee because the rewrite is atomic (tmp +
-        ``os.replace``): a reader sees the whole old file or the whole new one.
-        """
-        header, rows = self.read()
-        if not header or header == self.columns:
-            return
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        with open(tmp, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            writer.writerow(self.columns)
-            for row in rows:
-                writer.writerow([row.get(name, "") or "" for name in self.columns])
-            f.flush()
-            os.fsync(f.fileno())
-        atomic.replace(tmp, self.path)
 
     def _row_columns(self, n_fields: int, header: Sequence[str]) -> list[str] | None:
         """Which column set a data row of ``n_fields`` was written under, or ``None``.

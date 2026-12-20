@@ -285,9 +285,8 @@ def test_the_sample_rows_are_where_the_sample_came_from():
     recording's sign.
 
     One recording is tiny, so its two-row minimum sample is out of proportion to the other's —
-    the case an evenly spaced guess over the pooled rows (how a shard without ``sample_rows`` is
-    read back) gets wrong. At a proportional sample the guess happens to land right, and a test
-    built on one would pass either way."""
+    the case an evenly spaced guess over the pooled rows gets wrong. At a proportional sample the
+    guess happens to land right, and a test built on one would pass either way."""
     method = _method()
     short_features, short_t = _trajectory(kinds=2, hold=15, repeats=1, seed=1)
     long_features, long_t = _trajectory(repeats=8, seed=2)

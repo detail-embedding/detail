@@ -79,16 +79,13 @@ def detector_params_rows(params: dict, t_ns, feat_stride: int = 1) -> dict:
     ``t_ns`` is the subject's timestamps, so the same seconds becomes a different index count at a
     different cadence — the whole point. Indices are in *feature* space, which steps by
     ``feat_stride``, and every duration resolves to at least 1 so a short window never rounds away
-    to nothing. A params dict carrying no ``*_ns`` key (a record written before the conversion)
-    passes through unchanged.
+    to nothing.
     """
     out = {k: v for k, v in params.items() if k not in _DURATION_PARAMS}
     for ns_key, row_key in _DURATION_TO_ROWS.items():
         if ns_key in params:
             rows = clip_core.band_rows(t_ns, int(params[ns_key]))
             out[row_key] = max(1, int(round(rows / max(1, int(feat_stride)))))
-        elif row_key in params:
-            out[row_key] = params[row_key]  # legacy record: already rows
     return out
 
 

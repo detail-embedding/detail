@@ -397,43 +397,6 @@ def test_a_cache_with_centroid_sums_reads(cached, tmp_path):
     assert after.leaves.leaf_vec_sum.shape == (len(before.leaves.leaf_members), 4)
 
 
-def test_legacy_floor_keys_are_dropped_on_read(fitted_temporal):
-    """The one helper: a state with ``cache_floor_s`` reads and writes back without it, and a run
-    started from params carrying ``min_cluster_s`` validates to a config without it."""
-    from detail.configs.clustering_legacy import drop_legacy_floor
-    from detail.core.dataclasses import job_from_dict
-    from detail.executor import rundir
-    from detail.executor.runners import ANALYSIS_MODULES
-
-    proj, run_id = fitted_temporal
-    run_dir = analysis_store.analysis_dir(proj.dir, run_id)
-    path = run_dir / "temporal_clustering.yaml"
-    data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
-    data["cache_floor_s"] = 11.8
-    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-    state = temporal_runs.read_temporal_state(run_dir)
-    assert not hasattr(state, "cache_floor_s")
-    temporal_runs.write_temporal_state(run_dir, state)
-    assert "cache_floor_s" not in path.read_text(encoding="utf-8-sig")
-
-    params = dict(analysis_store.read_analysis_yaml(run_dir)["params"])
-    seeded = {
-        **params,
-        "source_recording_ids": list(state.source_recording_ids),
-        "min_cluster_s": 30.0,
-    }
-    validated = ANALYSIS_MODULES["temporal_clustering"].validate(proj.dir, seeded)
-    assert "min_cluster_s" not in validated
-    # A worker reads the job before any of that: the floor is a key the job class has no
-    # field for, and it is read past.
-    job = rundir.read_envelope(run_dir)["job"]
-    assert job_from_dict({**job, "min_cluster_s": 30.0}).job_id == job["job_id"]
-    assert drop_legacy_floor({"min_cluster_s": 1, "cache_floor_s": 2, "keep": 3}) == {
-        "keep": 3
-    }
-    assert drop_legacy_floor(None) == {}
-
-
 # --- positions for runs and clips; filters ------------------------------------------------
 
 

@@ -117,18 +117,14 @@ def test_a_differing_background_is_not_comparable(two_runs):
         run_preview.validate_comparability(pairs)
 
 
-@pytest.mark.parametrize("old_scope", ["per_recording", None])
-def test_an_older_runs_background_scope_does_not_decide(old_scope):
-    """A run recorded before the background was always shared still says ``per_recording``
-    (or nothing). Its colour is what matters: the same colour is the same image."""
+def test_the_recorded_background_scope_does_not_decide():
+    """The key reads the background colour, never the recorded scope: the same colour is the
+    same image."""
     from detail.api.run_preview import _comparability_key
 
     new = _built(_meta_shape(CTOR, "none"), 700, BLUE)
     old = _built(_meta_shape(CTOR, "none"), 1000, BLUE)
-    if old_scope is None:
-        del old["bg_color_scope"]
-    else:
-        old["bg_color_scope"] = old_scope
+    old["bg_color_scope"] = "per_recording"
     assert _comparability_key(new) == _comparability_key(old)
 
 
@@ -214,9 +210,7 @@ def test_a_shared_canvas_must_match(constructor, align):
 def test_a_differing_background_never_compares_equal(
     constructor, align, recorded_scope
 ):
-    """Whatever scope the run recorded: runs on disk from before the background was always
-    shared say ``per_recording``, and that is exactly where a relaxed check would hide.
-    """
+    """Whatever scope the run recorded, a differing background is a differing image."""
     from detail.api.run_preview import _comparability_key
 
     meta = {**_meta_shape(constructor, align), "bg_color_scope": recorded_scope}
@@ -242,31 +236,6 @@ def test_real_mismatches_still_blocked(two_runs, second):
     """Relaxing the derived values must not relax the recipe identity itself."""
     with pytest.raises(ValueError, match="not comparable"):
         run_preview.validate_comparability(two_runs(second=second))
-
-
-def test_missing_scope_fields_read_as_per_recording(experiment_dir, make_embedding_run):
-    """A run written before the scopes existed resolved everything per recording."""
-    import yaml
-
-    pairs = []
-    for i, name in enumerate(("s1", "s2")):
-        path = _recording(experiment_dir, name)
-        run_dir = make_embedding_run(
-            path,
-            *_traj(np.random.default_rng(i), 12),
-            constructor=CTOR,
-            input_size=384,
-            renderer_spec=_spec(700 + i * 300),
-        )
-        meta = yaml.safe_load(
-            (run_dir / "embedding.yaml").read_text(encoding="utf-8-sig")
-        )
-        del meta["canvas_scope"], meta["bg_color_scope"]
-        (run_dir / "embedding.yaml").write_text(
-            yaml.dump(meta, sort_keys=False), encoding="utf-8"
-        )
-        pairs.append((path, "emb_01"))
-    assert run_preview.validate_comparability(pairs)["model_id"]
 
 
 def test_pinned_spec_runs_keep_strict_equality(experiment_dir, make_embedding_run):
@@ -304,18 +273,50 @@ def test_pinned_spec_never_matches_a_constructor_run(
         run_preview.validate_comparability(pairs)
 
 
-# --- temporal stacking is part of the recipe identity --------------------------------- #
-def _meta(**over):
-    base = {
-        "status": "complete",
-        "constructor": "full_frame",
-        "model_id": "m",
-        "model_variant": "v",
-        "readout": None,
-        "input_size": 384,
-        "renderer_spec": [{"type": "resize", "size": 384}],
-        "canvas_scope": "per_recording",
-        "bg_color_scope": "per_recording",
-    }
-    base.update(over)
-    return base
+def _channel_order_pair(experiment_dir, make_embedding_run, constructor, orders, names):
+    """Two runs of one recipe in two recordings, differing only in the channel order each
+    records (``None``: the record holds none)."""
+    pairs = []
+    for i, (name, order) in enumerate(zip(names, orders)):
+        path = _recording(experiment_dir, name)
+        make_embedding_run(
+            path,
+            *_traj(np.random.default_rng(i), 12),
+            constructor=constructor,
+            input_size=384,
+            renderer_spec=_spec(700),
+            channel_order=order,
+        )
+        pairs.append((path, "emb_01"))
+    return pairs
+
+
+@pytest.mark.parametrize("recorded", ["rgb", "bgr"])
+@pytest.mark.parametrize("constructor", [CTOR, None], ids=["named", "pinned"])
+def test_a_run_with_no_channel_order_never_pools_with_one_that_records_it(
+    experiment_dir, make_embedding_run, constructor, recorded
+):
+    """An absent ``channel_order`` is compared as absent, never read as an order.
+
+    Every run since the first release records ``rgb``. Reading a missing key as ``rgb`` would
+    pool a run whose pixels may have reached the model in another order with RGB runs;
+    reading it as ``bgr`` was the default for runs before the channel-order fix, which no
+    release wrote. Both branches of the comparability key: a named recipe and a pinned spec.
+    """
+    same = _channel_order_pair(
+        experiment_dir,
+        make_embedding_run,
+        constructor,
+        (recorded, recorded),
+        ("s3", "s4"),
+    )
+    assert run_preview.validate_comparability(same)["model_id"] == "dinov3_vit"
+    pairs = _channel_order_pair(
+        experiment_dir,
+        make_embedding_run,
+        constructor,
+        (None, recorded),
+        ("s1", "s2"),
+    )
+    with pytest.raises(ValueError, match="not comparable"):
+        run_preview.validate_comparability(pairs)

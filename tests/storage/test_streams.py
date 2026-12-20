@@ -15,6 +15,7 @@ def _manifest(name="medpc", offset_ns=0):
         "shape": "event",
         "columns": COLUMNS,
         "importer": "medpc",
+        "clock": "stream_seconds",
         "alignment": {"offset_ns": offset_ns, "active": "offset"},
         "raw": [],
         "files": [{"index": 0, "file": f"streams/{name}/canonical/part_001.csv"}],

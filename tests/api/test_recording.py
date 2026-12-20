@@ -961,6 +961,7 @@ def _add_video(recording):
         "files": [
             {
                 "index": 0,
+                "id": "part_001",
                 "file": "video/part_001.mp4",
                 "timestamps": {
                     "generated": "video/timestamps/generated/part_001.csv",
@@ -2299,6 +2300,8 @@ def test_the_keypoint_run_lists_are_read_off_the_live_recording(tmp_path):
             "id": "kt_01",
             "status": "complete",
             "detect_run_id": "kd_01",
+            "tracking_identity": "x",
+            "match": {"min_inside": 0.5, "mask_grow": 0.05},
             "method": "temporal_decode",
             "config": {"despike": True},
         }

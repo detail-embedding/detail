@@ -32,9 +32,6 @@ from detail.storage import recording as recording_store
 # A lineage that bottoms out at the recording's video (detection has no upstream run).
 ROOT_SPEC = {"root": True}
 
-# job.json → recovered identity, memoized per run dir (immutable once complete).
-_LEGACY_CACHE: dict[str, dict] = {}
-
 
 def _processing_module(module_id: str):
     """The registered ``ProcessingModule`` for ``module_id`` (importing the runner
@@ -82,36 +79,21 @@ def _is_root(spec) -> bool:
 # --------------------------------------------------------------------------- #
 # Building a spec from a run record
 # --------------------------------------------------------------------------- #
-def spec_of(
-    recording_data: dict, module_id: str, record: dict, recording_dir=None
-) -> dict:
+def spec_of(recording_data: dict, module_id: str, record: dict) -> dict:
     """The full-lineage spec of one run ``record`` in ``recording_data`` (§6.5).
 
-    ``recording_dir`` enables the legacy fallback: for a record written before an
-    identity field was recorded (``prompt_fingerprint`` / ``hyperparams``), the value
-    is recovered from that run's ``job.json``; unrecoverable → a per-run sentinel that
-    never merges. New records need no fallback and pass ``recording_dir=None`` freely.
+    Every run record holds each of its module's ``identity_fields``
+    (``extra_record_fields`` writes them all).
     """
     module = _processing_module(module_id)
-    identity = {}
-    defaults = module.identity_defaults
-    for field in module.identity_fields:
-        if field in record:
-            identity[field] = record[field]
-        elif field in defaults:
-            # The field's absence has one honest reading (see ``identity_defaults``), so a
-            # record written before it existed compares equal to one that states it.
-            identity[field] = defaults[field]
-        else:
-            identity[field] = _recover_field(module, field, record, recording_dir)
     return {
         "module": module_id,
-        "identity": identity,
-        "parent": _parent_spec(module, recording_data, record, recording_dir),
+        "identity": {field: record[field] for field in module.identity_fields},
+        "parent": _parent_spec(module, recording_data, record),
     }
 
 
-def _parent_spec(module, recording_data: dict, record: dict, recording_dir) -> dict:
+def _parent_spec(module, recording_data: dict, record: dict) -> dict:
     """The spec of ``record``'s lineage parent, or a root/missing sentinel."""
     if module.lineage_ref is None:
         return dict(ROOT_SPEC)
@@ -130,50 +112,7 @@ def _parent_spec(module, recording_data: dict, record: dict, recording_dir) -> d
     )
     if up_rec is None:
         return {"missing": f"{up_mod}:{up_id}"}
-    return spec_of(recording_data, up_mod, up_rec, recording_dir)
-
-
-def _recover_field(module, field: str, record: dict, recording_dir) -> object:
-    """A legacy record's missing identity value — from ``job.json`` if reachable, else
-    a per-run sentinel (a safe false-split; never a false-merge)."""
-    if recording_dir is not None:
-        recovered = _legacy_identity(module, record, recording_dir)
-        if field in recovered:
-            return recovered[field]
-    # The sentinel must be unique per *recording*, not just per run id: two recordings each
-    # hold a first-of-its-kind run at the same ordinal (``det_01``), so keying on the id
-    # alone would collapse two genuinely-different legacy runs into one spec across
-    # recordings — a false-merge, the dangerous direction. Include the recording so it can
-    # only ever false-*split* (safe). Not persisted (only legacy on-the-fly grouping
-    # reaches this), so no absolute path lands in an experiment file.
-    recording_key = Path(recording_dir).name if recording_dir is not None else "?"
-    return f"__unresolved__:{field}:{recording_key}:{record.get('id')}"
-
-
-def _legacy_identity(module, record: dict, recording_dir) -> dict:
-    """Identity fields recovered from a run's ``job.json`` (best-effort, memoized)."""
-    output = record.get("output")
-    if not output:
-        return {}
-    run_dir = Path(recording_dir) / output
-    cache_key = str(run_dir)
-    if cache_key not in _LEGACY_CACHE:
-        from detail.executor import rundir
-
-        try:
-            job = rundir.read_job(run_dir)
-            recovered = module.recompute_identity_from_job(job)
-        except (FileNotFoundError, KeyError, ValueError, OSError, TypeError):
-            recovered = {}
-        _LEGACY_CACHE[cache_key] = recovered
-    return _LEGACY_CACHE[cache_key]
-
-
-def clear_legacy_cache() -> None:
-    """Drop the memoized ``job.json`` legacy-identity recoveries (tests; an experiment
-    switch). Keys are unique run-dir paths, so this only bounds growth over a
-    long-lived process — it never changes a result."""
-    _LEGACY_CACHE.clear()
+    return spec_of(recording_data, up_mod, up_rec)
 
 
 # --------------------------------------------------------------------------- #
@@ -297,26 +236,23 @@ def group_specs(
     same-spec tie within a recording). Does *not* require a spec common to all recordings;
     that is what lets a batch cover recordings whose runs were split across launches.
     """
-    entries = (
-        (sess.id, _recording_run_data(sess), getattr(sess, "dir", None))
-        for sess in recordings
-    )
+    entries = ((sess.id, _recording_run_data(sess)) for sess in recordings)
     return _group(entries, module_id, model_names)
 
 
 def _group(entries, module_id: str, model_names: dict | None = None) -> list[dict]:
-    """:func:`group_specs` over ``(recording_id, recording_data, recording_dir)`` triples —
-    the shape both a GUI holding Recordings and a ``validate()`` holding only the experiment
-    directory can produce. Each group also carries ``runs``, ``{recording_id: run_id}``.
+    """:func:`group_specs` over ``(recording_id, recording_data)`` pairs — the shape both a
+    GUI holding Recordings and a ``validate()`` holding only the experiment directory can
+    produce. Each group also carries ``runs``, ``{recording_id: run_id}``.
     """
     module = _processing_module(module_id)
     groups: dict[tuple, dict] = {}
-    for recording_id, data, recording_dir in entries:
+    for recording_id, data in entries:
         newest: dict[tuple, tuple] = {}  # key -> (spec, created_at, run_id)
         for record in recording_store.run_entries(data, module.runs_key):
             if record.get("status") != "complete":
                 continue
-            spec = spec_of(data, module_id, record, recording_dir)
+            spec = spec_of(data, module_id, record)
             key = freeze_spec(spec)
             created = record.get("created_at") or ""
             if key not in newest or created > newest[key][1]:
@@ -338,7 +274,7 @@ def _group(entries, module_id: str, model_names: dict | None = None) -> list[dic
 
 
 def resolve_spec_in_recording(
-    recording_data: dict, module_id: str, spec: dict, recording_dir=None
+    recording_data: dict, module_id: str, spec: dict
 ) -> str | None:
     """This recording's own complete ``module_id`` run id matching ``spec`` (newest on a
     tie), or ``None`` if the recording has no matching run."""
@@ -349,10 +285,7 @@ def resolve_spec_in_recording(
     for record in recording_store.run_entries(recording_data, module.runs_key):
         if record.get("status") != "complete":
             continue
-        if (
-            freeze_spec(spec_of(recording_data, module_id, record, recording_dir))
-            == target
-        ):
+        if freeze_spec(spec_of(recording_data, module_id, record)) == target:
             created = record.get("created_at") or ""
             if best_created is None or created > best_created:
                 best_created, best_id = created, record.get("id")
@@ -363,9 +296,7 @@ def resolve_spec_for_recording(recording, module_id: str, spec: dict) -> str | N
     """Resolve ``spec`` to ``recording``'s own run id — the GUI convenience for callers
     holding a Recording (reads its record properties) rather than a recording_data dict.
     """
-    return resolve_spec_in_recording(
-        _recording_run_data(recording), module_id, spec, getattr(recording, "dir", None)
-    )
+    return resolve_spec_in_recording(_recording_run_data(recording), module_id, spec)
 
 
 def spec_from_run(recording, module_id: str, run_id: str) -> dict:
@@ -389,7 +320,7 @@ def spec_from_run(recording, module_id: str, run_id: str) -> dict:
     if record is None:
         run_ref = getattr(recording, "id", recording)
         raise ValueError(f"recording {run_ref!r} has no {module_id} run {run_id!r}")
-    return spec_of(data, module_id, record, getattr(recording, "dir", None))
+    return spec_of(data, module_id, record)
 
 
 def resolve_analysis_selection(
@@ -443,8 +374,8 @@ def resolve_analysis_selection(
         return _resolve_across_specs(entries, up_mod, specs)
     if spec is not None:
         mapping = {}
-        for sid, data, recording_dir in entries:
-            found = resolve_spec_in_recording(data, up_mod, spec, recording_dir)
+        for sid, data, _recording_dir in entries:
+            found = resolve_spec_in_recording(data, up_mod, spec)
             if found is None:
                 raise ValueError(
                     f"recording {sid!r} has no complete {up_mod} run with the selected "
@@ -467,7 +398,8 @@ def resolve_analysis_selection(
                     f"{record.get('status')!r}, not complete"
                 )
         return {sid: run_id for sid in recording_ids}
-    return _default_selection(_group(entries, up_mod), up_mod, recording_ids)
+    pairs = ((sid, data) for sid, data, _recording_dir in entries)
+    return _default_selection(_group(pairs, up_mod), up_mod, recording_ids)
 
 
 def _resolve_across_specs(entries, up_mod: str, specs: list[dict]) -> dict[str, str]:
@@ -484,11 +416,11 @@ def _resolve_across_specs(entries, up_mod: str, specs: list[dict]) -> dict[str, 
     for spec in specs:
         unique.setdefault(freeze_spec(spec), spec)
     mapping: dict[str, str] = {}
-    for sid, data, recording_dir in entries:
+    for sid, data, _recording_dir in entries:
         found = [
             (spec, run_id)
             for spec in unique.values()
-            if (run_id := resolve_spec_in_recording(data, up_mod, spec, recording_dir))
+            if (run_id := resolve_spec_in_recording(data, up_mod, spec))
         ]
         if not found:
             labels = "; ".join(spec_label(s) for s in unique.values())
@@ -572,9 +504,7 @@ def resolve_into_config(
         if _is_root(spec):
             config[ref_field] = None
             continue
-        resolved = resolve_spec_in_recording(
-            recording_data, up_mod, spec, recording_dir
-        )
+        resolved = resolve_spec_in_recording(recording_data, up_mod, spec)
         if resolved is None:
             raise ValueError(
                 f"no complete {up_mod} run matching the selected spec in recording "

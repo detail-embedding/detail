@@ -70,7 +70,7 @@ _SEGMENT_CONFIG = {
     "pool": "mean",
     "feat_stride": 1,
     "detector": "novelty",
-    "detector_params": {"percentile": 90.0, "min_size": 4},
+    "detector_params": {"percentile": 90.0, "min_size_ns": 80_000_000},
     "max_gap_ns": None,  # derive from this recording's cadence
 }
 
