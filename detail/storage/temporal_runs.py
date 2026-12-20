@@ -199,7 +199,10 @@ class TemporalClusteringState:
             resolved_paths={
                 str(k): str(v) for k, v in (data.get("resolved_paths") or {}).items()
             },
-            clip_edits=clip_edits_store.latest(data["clip_edits"]),
+            # Kept, not a pre-release refusal: a clustering run fitted before the release, and
+            # still in use, holds no list, and no clip edits is what that means. Its next edit
+            # writes the field.
+            clip_edits=clip_edits_store.latest(data.get("clip_edits") or []),
         )
 
 
