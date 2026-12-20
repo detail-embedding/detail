@@ -59,7 +59,6 @@ from detail import help as help_mod
 from detail import surfaces
 from detail.api import active as api_active
 from detail.api import exporters as api_exporters
-from detail.api import run_spec
 from detail.api import tools as api_tools
 from detail.api.experiment import Experiment
 from detail.api.exporters import ExportSubject
@@ -1296,7 +1295,6 @@ class MainWindow(QMainWindow):
         # it never affects correctness.
         read_cache.clear_read_cache()
         recording_store.clear_recording_cache()
-        run_spec.clear_legacy_cache()
         self._experiment = experiment
         experiment.reconcile_imports()  # imports whose process is gone → settled (§3, #54)
         experiment.reconcile_runs()  # orphaned runs → real on-disk status (§15)

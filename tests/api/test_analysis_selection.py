@@ -467,7 +467,7 @@ def _spec(experiment_dir, recording_id, module_id, run_id) -> dict:
     record = next(
         r for r in data[PROCESSING_MODULES[module_id].runs_key] if r["id"] == run_id
     )
-    return run_spec.spec_of(data, module_id, record, rec)
+    return run_spec.spec_of(data, module_id, record)
 
 
 def _groups(experiment_dir, module_id) -> list[dict]:

@@ -70,6 +70,7 @@ def _config(**over):
             "logit_threshold": 0.5,
             "min_contour_area": 100,
             "val_split": 0.15,
+            "background_share": 0.1,
         },
         "training": {"epochs": 5, "batch_size": 2, "imgsz": 64, "patience": 5},
         "label_compute": _compute(),

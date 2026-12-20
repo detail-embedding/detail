@@ -72,6 +72,7 @@ from detail.storage.zarr_io import (  # noqa: E402
     EmbeddingPartWriter,
 )
 from detail.trackers.anchor_tracker import AnchorTracker  # noqa: E402
+from tests import experiments  # noqa: E402
 
 # --------------------------------------------------------------------------- #
 # kinds — what a walked widget is, for the purpose of a requirement
@@ -978,12 +979,7 @@ def an_experiment_with_completed_runs(tmp_path):
     _append_run(
         sdir,
         "detection_runs",
-        {
-            "id": "det_01",
-            "status": "complete",
-            "output": "detections/det_01/",
-            "model_id": "sam3",
-        },
+        experiments.run_entry("detection", "det_01", model_id="sam3"),
     )
 
     # tracking track_01 (real AnchorTracker over det_01)
@@ -1004,14 +1000,12 @@ def an_experiment_with_completed_runs(tmp_path):
     _append_run(
         sdir,
         "tracking_runs",
-        {
-            "id": "track_01",
-            "status": "complete",
-            "output": "tracking/track_01/",
-            "detection_run_id": "det_01",
-            "tracker_id": "anchor_tracker",
-            "arena_ids": [],
-        },
+        experiments.run_entry(
+            "tracking",
+            "track_01",
+            detection_run_id="det_01",
+            tracker_id="anchor_tracker",
+        ),
     )
 
     # embedding emb_01 (synthesized: one track, a few rows)
@@ -1031,6 +1025,9 @@ def an_experiment_with_completed_runs(tmp_path):
                 "constructor": "full_frame",
                 "output_dim": 8,
                 "track_ids": [0],
+                "canvas_scope": "per_recording",
+                "bg_color_scope": "shared",
+                "channel_order": "rgb",
                 "renderer_spec": [{"type": "init_binary_mask"}],
                 "status": "complete",
             },
@@ -1041,12 +1038,14 @@ def an_experiment_with_completed_runs(tmp_path):
     _append_run(
         sdir,
         "embedding_runs",
-        {
-            "id": "emb_01",
-            "status": "complete",
-            "output": "embeddings/emb_01/",
-            "tracking_run_id": "track_01",
-        },
+        experiments.run_entry(
+            "embedding",
+            "emb_01",
+            tracking_run_id="track_01",
+            model_id="dinov3_convnext_base",
+            constructor="full_frame",
+            track_ids=[0],
+        ),
     )
 
     # experiment-level run records — one per module (what RunDetailPage reads)

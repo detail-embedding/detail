@@ -469,6 +469,7 @@ def _spec_det(rid, **over):
         "conf_threshold": 0.25,
         "prompt_fingerprint": "fp",
         "prompt_classes": ["mouse"],
+        "every_n_frames": 1,
         **over,
     }
 

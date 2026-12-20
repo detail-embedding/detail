@@ -1,5 +1,5 @@
 """Run-spec identity (§6.5 "Upstream run specs"): equivalence, distinctness,
-normalization, grouping, per-recording resolution, and the legacy job.json fallback."""
+normalization, grouping and per-recording resolution."""
 
 import json
 import types
@@ -9,24 +9,17 @@ import pytest
 from detail.api import run_spec
 from detail.api._runner_modules import PIPELINE_RUNNERS
 from detail.core.dataclasses import (
-    ComputeTarget,
-    DetectionJob,
     Prompt,
     PromptTarget,
     TextCue,
-    TrackingJob,
 )
-from detail.executor import rundir
 from detail.executor.runners import PROCESSING_MODULES, import_runner_modules
-from detail.pipeline.detection import prompt_classes, prompt_fingerprint
+from detail.pipeline.detection import prompt_fingerprint
 
 
 @pytest.fixture(autouse=True)
 def _runner_modules():
     import_runner_modules(PIPELINE_RUNNERS)
-    run_spec._LEGACY_CACHE.clear()
-    yield
-    run_spec._LEGACY_CACHE.clear()
 
 
 def _det(rid, **over):
@@ -41,6 +34,7 @@ def _det(rid, **over):
         "conf_threshold": 0.25,
         "prompt_fingerprint": "abc123",
         "prompt_classes": ["mouse"],
+        "every_n_frames": 1,
     }
     record.update(over)
     return record
@@ -60,15 +54,14 @@ def _track(rid, detection_run_id="det_01", **over):
             "iou_threshold": 0.5,
             "max_missed_frames": 5,
         },
+        "every_n_frames": 1,
     }
     record.update(over)
     return record
 
 
-def _key(recording_data, module_id, record, recording_dir=None):
-    return run_spec.freeze_spec(
-        run_spec.spec_of(recording_data, module_id, record, recording_dir)
-    )
+def _key(recording_data, module_id, record):
+    return run_spec.freeze_spec(run_spec.spec_of(recording_data, module_id, record))
 
 
 # --------------------------------------------------------------------------- #
@@ -286,7 +279,7 @@ def test_detection_roots_at_the_video():
     own every_n_frames — so its lineage parent is the root sentinel."""
     module = PROCESSING_MODULES["detection"]
     assert module.lineage_ref is None
-    spec = run_spec.spec_of({}, "detection", {"id": "det_01", "model_id": "sam3"})
+    spec = run_spec.spec_of({}, "detection", _det("det_01"))
     assert spec["parent"] == run_spec.ROOT_SPEC
 
 
@@ -320,7 +313,7 @@ def test_spec_label_includes_lineage():
 
 
 # --------------------------------------------------------------------------- #
-# Drift guard + legacy fallback
+# Drift guard
 # --------------------------------------------------------------------------- #
 def test_identity_fields_are_recorded():
     """Every declared identity field (and the lineage ref field) is actually written
@@ -345,121 +338,6 @@ def test_identity_fields_are_recorded():
             assert (
                 ref_field in record
             ), f"{module_id}.{ref_field} (lineage) not recorded"
-
-
-def test_legacy_hyperparams_recovered_from_job_json(tmp_path):
-    sdir = tmp_path / "s1"
-    run_dir = sdir / "tracking" / "track_01"
-    run_dir.mkdir(parents=True)
-    hp = {"conf_threshold": 0.5, "iou_threshold": 0.5, "max_missed_frames": 5}
-    rundir.init_run_dir(
-        run_dir,
-        TrackingJob(
-            job_id="track_01",
-            recording_id="s1",
-            track_id="track_01",
-            detection_run_id="det_01",
-            tracker_id="anchor_tracker",
-            hyperparams=hp,
-            arena_ids=[],
-            created_at="2026-01-01T00:00",
-        ),
-    )
-    # A legacy tracking record: no `hyperparams` key (written before it was recorded).
-    legacy = {
-        "id": "track_01",
-        "status": "complete",
-        "output": "tracking/track_01/",
-        "created_at": "2026-01-01T00:00",
-        "detection_run_id": "det_01",
-        "tracker_id": "anchor_tracker",
-        "arena_ids": [],
-    }
-    data = {"detection_runs": [_det("det_01")], "tracking_runs": [legacy]}
-    legacy_key = _key(data, "tracking", legacy, sdir)
-    modern_key = _key(
-        {"detection_runs": [_det("det_01")]}, "tracking", _track("t9", hyperparams=hp)
-    )
-    assert legacy_key == modern_key
-
-
-def test_legacy_unrecoverable_field_never_merges(tmp_path):
-    sdir = tmp_path / "s1"  # no job.json written -> unrecoverable
-    legacy_a = {
-        "id": "track_01",
-        "status": "complete",
-        "output": "tracking/track_01/",
-        "detection_run_id": "det_01",
-        "tracker_id": "anchor_tracker",
-        "arena_ids": [],
-    }
-    legacy_b = dict(legacy_a, id="track_02", output="tracking/track_02/")
-    data = {"detection_runs": [_det("det_01")]}
-    # Two legacy runs missing the same field must not collapse together.
-    assert _key(data, "tracking", legacy_a, sdir) != _key(
-        data, "tracking", legacy_b, sdir
-    )
-
-
-def test_legacy_detection_fingerprint_recovered_from_job_json(tmp_path):
-    sdir = tmp_path / "s1"
-    run_dir = sdir / "detections" / "det_01"
-    run_dir.mkdir(parents=True)
-    prompt = Prompt(targets=[PromptTarget("mouse", TextCue("mouse"))])
-    rundir.init_run_dir(
-        run_dir,
-        DetectionJob(
-            job_id="det_01",
-            recording_id="s1",
-            model_id="sam3",
-            prompt=prompt,
-            conf_threshold=0.25,
-            compute=ComputeTarget("cpu", None, None, None),
-            created_at="2026-01-01T00:00",
-            model_variant="large",
-            weights_source="pretrained",
-        ),
-    )
-    # A legacy detection record: no prompt_fingerprint / prompt_classes (written before
-    # they were recorded) — both are recovered from the run's job.json.
-    legacy = {
-        "id": "det_01",
-        "status": "complete",
-        "output": "detections/det_01/",
-        "created_at": "2026-01-01T00:00",
-        "model_id": "sam3",
-        "model_variant": "large",
-        "weights_source": "pretrained",
-        "conf_threshold": 0.25,
-    }
-    legacy_key = _key({"detection_runs": [legacy]}, "detection", legacy, sdir)
-    modern = _det(
-        "det_02",
-        prompt_fingerprint=prompt_fingerprint(prompt),
-        prompt_classes=prompt_classes(prompt),
-    )
-    modern_key = _key({"detection_runs": [modern]}, "detection", modern)
-    assert legacy_key == modern_key
-
-
-def test_legacy_unrecoverable_detection_never_merges_across_recordings(tmp_path):
-    # Two recordings each hold a first-of-its-kind legacy detection at the same ordinal
-    # (det_01) with no readable job.json. Keyed on the run id alone they would merge
-    # across recordings — the dangerous false-merge; the recording-scoped sentinel splits
-    # them so each stays its own kind (a safe false-split).
-    legacy = {
-        "id": "det_01",
-        "status": "complete",
-        "output": "detections/det_01/",
-        "model_id": "sam3",
-        "model_variant": "large",
-        "weights_source": "pretrained",
-        "conf_threshold": 0.25,
-    }
-    data = {"detection_runs": [legacy]}
-    assert _key(data, "detection", legacy, tmp_path / "s1") != _key(
-        data, "detection", legacy, tmp_path / "s2"
-    )
 
 
 # --- model id vs model name in labels (§11) --------------------------------- #
@@ -529,8 +407,6 @@ def test_resolve_upstream_spec_resolves_an_auxiliary_input_too():
         "id": "kd_02",
         "status": "complete",
         "model_id": "dinov3_match",
-        # every identity field present: a missing one is recovered to a per-run sentinel
-        # that never merges, which is the legacy fallback, not what this test is about
         **{f: "x" for f in PROCESSING_MODULES["keypoint_detect"].identity_fields},
     }
     data = {

@@ -13,6 +13,7 @@ from detail.gui import keypoint_distill as kd_gui  # noqa: F401 — sync_busy pa
 from detail.gui import run_units
 from detail.gui.run_units import DONE, QUEUED, RUNNING
 from detail.storage import distill_runs as distill_store
+from detail.storage import recording as recording_store
 from tests.pipeline.test_keypoint_dataset import (  # noqa: F401 — fixtures
     patch_teacher,
     taught,
@@ -335,6 +336,12 @@ def test_the_patch_method_is_the_default_teacher_and_holds_distill_until_complet
 ):
     it, _recording, set_id, _seen = patch_teacher
     proj = it.experiment
+    # The fixture's two recordings each carry a tracking run; recording_001's is given other
+    # settings, so the two are two choices.
+    first = proj.get_recording("recording_001")
+    data = recording_store.read_recording(first.dir)
+    data["tracking_runs"][0]["hyperparams"] = {"conf_threshold": 0.9}
+    recording_store.write_recording(first.dir, data)
     captured = {}
     monkeypatch.setattr(
         proj, "distill_keypoints", lambda *a, **k: captured.update(args=a, **k) or "run"
@@ -347,8 +354,7 @@ def test_the_patch_method_is_the_default_teacher_and_holds_distill_until_complet
     assert form.teacher_kind() == "model", "the patch method needs no keypoint runs"
     assert form._examples.isVisibleTo(dialog) and not form._runs.isVisibleTo(dialog)
     form._method.setCurrentIndex(form._method.findData("fake_learner"))
-    # The fixture's two recordings each carry their own tracking run; choose the one that
-    # covers the recording the example set and the tracked boxes live on.
+    # Choose the one that covers the recording the example set and the tracked boxes live on.
     index = next(
         i
         for i, group in enumerate(form._tracking._groups)

@@ -4296,7 +4296,7 @@ def _det_rec(rid, **over):
         "id": rid, "status": "complete", "output": f"detections/{rid}/", "created_at": "t",
         "model_id": "sam3", "model_variant": "large", "weights_source": "pretrained",
         "conf_threshold": 0.25, "prompt_fingerprint": "fp", "prompt_classes": ["mouse"],
-        **over,
+        "every_n_frames": 1, **over,
     }  # fmt: skip
 
 

@@ -288,7 +288,7 @@ def write_embedding_run(
         "track_ids": [track_id],
         "canvas_scope": canvas_scope,
         "bg_color_scope": bg_color_scope,
-        # A run made today; pass None for one from before the channel-order fix (read "bgr").
+        # A run made today; pass None for a record that holds no channel order.
         **({} if channel_order is None else {"channel_order": channel_order}),
         "renderer_spec": renderer_spec or {"steps": ["silhouette"]},
         "status": status,
@@ -298,6 +298,21 @@ def write_embedding_run(
     )
     _index_in_recording(Path(recording_dir), embed_run_id, meta, track_id)
     return run_dir
+
+
+def run_entry(module_id: str, run_id: str, status: str = "complete", **config) -> dict:
+    """A ``recording.yaml`` run entry as the stage writes one: the module's own ``run_record``,
+    so it holds every identity field a run spec reads (§6.5). ``config`` is what that
+    module's ``extra_record_fields`` needs, for example ``model_id=`` for detection or
+    ``detection_run_id=`` and ``tracker_id=`` for tracking.
+    """
+    from detail.executor.runners import PROCESSING_MODULES, import_runner_modules
+
+    if module_id not in PROCESSING_MODULES:
+        from detail.api._runner_modules import PIPELINE_RUNNERS
+
+        import_runner_modules(PIPELINE_RUNNERS)
+    return PROCESSING_MODULES[module_id].run_record(run_id, config, status)
 
 
 def _index_in_recording(recording_dir, embed_run_id, meta, track_id) -> None:

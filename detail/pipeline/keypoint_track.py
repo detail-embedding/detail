@@ -568,7 +568,7 @@ class KeypointTrackModule(ProcessingModule):
         from detail.api import run_spec
 
         config["tracking_identity"] = run_spec.spec_of(
-            recording_data, "tracking", tracking, recording_dir
+            recording_data, "tracking", tracking
         )
         config["match_min_inside"] = float(model.match_min_inside)
         config["match_mask_grow"] = float(model.match_mask_grow)

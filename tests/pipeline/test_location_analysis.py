@@ -68,6 +68,7 @@ def _add_tracked_recording(experiment, sid, *, complete=True):
             "conf_threshold": 0.25,
             "prompt_fingerprint": "fp",
             "prompt_classes": ["mouse"],
+            "every_n_frames": 1,
         }
     ]
     data["tracking_runs"] = [
@@ -82,6 +83,7 @@ def _add_tracked_recording(experiment, sid, *, complete=True):
                 "iou_threshold": 0.5,
                 "max_missed_frames": 5,
             },
+            "every_n_frames": 1,
         }
     ]
     recording_store.write_recording(sdir, data)
@@ -209,7 +211,7 @@ def test_location_validate_resolves_tracking_spec_to_divergent_ordinals(tmp_path
         return {
             "id": rid, "status": "complete", "output": f"tracking/{rid}/", "created_at": "t",
             "tracker_id": "anchor_tracker", "arena_ids": [], "hyperparams": {"conf_threshold": 0.5},
-            **over,
+            "every_n_frames": 1, **over,
         }  # fmt: skip
 
     proj = Experiment.create("p", tmp_path)

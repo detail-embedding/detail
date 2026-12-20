@@ -91,11 +91,7 @@ class TrackingModule(ProcessingModule):
     # so no user can reach that resume, and `partial` would promise it (#28).
     resumes = False
     identity_fields = ("tracker_id", "arena_ids", "hyperparams", "every_n_frames")
-    identity_defaults = {"every_n_frames": 1}
     lineage_ref = ("detection", "detection_run_id")
-
-    def recompute_identity_from_job(self, job) -> dict:
-        return {"hyperparams": dict(job.hyperparams)}
 
     def runner(self, job, run_dir, progress_cb, stop_event) -> None:
         run(job, run_dir, progress_cb, stop_event)

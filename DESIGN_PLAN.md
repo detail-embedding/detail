@@ -1940,9 +1940,7 @@ it inherits the upstream cadence.
 
 **Identity.** `every_n_frames` is in each module's `identity_fields` (two runs at different cadence
 are different specs, and the upstream picker labels them `· every Nth frame`) and in embedding's
-recipe keys, so runs at different cadence are never judged comparable. It is also in
-`identity_defaults` — absent from a record written before this existed, it reads as `1`, which is
-what those runs did.
+recipe keys, so runs at different cadence are never judged comparable.
 
 **Trackers age at the run's cadence.** `max_missed_frames` / `max_missed` count frames the run
 *processed*, so the trackers step `frame_walk(groups, every_n_frames)` rather than every integer.
@@ -2571,7 +2569,6 @@ class ProcessingModule(ABC):
     progress_event_class: type | None = None     # the stage's ProgressEvent, registered with the job
     config_model: type[BaseModel] | None = None  # the pydantic config model (§6.5, below)
     identity_fields: tuple[str, ...] = ()        # record keys that define the run's spec (*Upstream run specs*)
-    identity_defaults: dict[str, object] = {}    # what an identity field means on a record that predates it
     lineage_ref: tuple[str, str] | None = None   # (upstream module_id, record field) lineage recurses through
     aux_refs: tuple[tuple[str, str], ...] = ()   # other inputs a run may read beside its lineage parent (§26)
     offered_after: tuple[str, ...] | None = None # stages whose finished run offers this one next in the GUI;
@@ -2601,8 +2598,6 @@ class ProcessingModule(ABC):
         per-recording validate loop. Default: config unchanged."""
     def recording_parallelism(self) -> int:
         """Recordings run at once in one processing run. Default 1; no module overrides it (§15)."""
-    def recompute_identity_from_job(self, job) -> dict:
-        """Derived identity fields recovered from the job for a record written before them."""
     def resolve_upstream_spec(self, recording_dir, recording_data: dict, config: dict) -> dict:
         """A batch `<upstream>_spec` resolved to this recording's own upstream run id."""
 
@@ -2752,11 +2747,11 @@ Two runs are interchangeable iff their specs are equal. `api/run_spec.py::freeze
 | keypoint_detect (§26) | `model_id, model_variant, weights_source, backbone_id, backbone_variant, skeleton_digest, example_set_digest, n_candidates, every_n_frames, crop_px, decode, side_rule, matching` (the matching constants as one dict), `min_pose_confidence` | `("detection","detection_run_id")` | compute, batch size and the display cut-off are not identity |
 | keypoint_track (§26) | `tracking_identity` (the tracking run's spec, never its id — ids restart per recording, §6.5 *auxiliary inputs*), `match` (`min_inside`, `mask_grow`), `method`, `config` (every field of the method's config, filter constants and decode cut-off included); the detect run's identity by lineage | `("keypoint_detect","detect_run_id")` | the display cut-off is not identity |
 
-`every_n_frames` is identity on detection, tracking, embedding and keypoint_detect (§4): the same config at a different cadence is a different output. The first three carry `identity_defaults = {"every_n_frames": 1}`, which is how a record written before the field existed reads — without it those runs would false-*split* from equivalent ones written since; embedding's also defaults its alignment fields (`align: "none"` and the rest) for the same reason. keypoint_detect arrived after the field and needs none.
+`every_n_frames` is identity on detection, tracking, embedding and keypoint_detect (§4): the same config at a different cadence is a different output.
 
 `lineage_ref` is distinct from `upstream`: detection's `upstream` is `"video"` (eligibility) and it has no lineage parent at all. These live as class attributes on `ProcessingModule` (record keys diverge from config-model field names — prompt/weights_source/hyperparams are enriched, not modelled — so they are **not** derived from config metadata). An **analysis** module declares `selects = (upstream_module, config_ref_field)` — explicit, since the ref field is not always `{module}_run_id` (`query` and `temporal_clustering` select an embedding run by `embed_run_id`); analysis reuses the processing-module spec machinery for whatever it selects.
 
-**Storage: derived on the fly** — no persisted hash, no migration; specs recompute from records. A **legacy** record (written before the two record additions) recovers the missing field from its `job.json` via `ProcessingModule.recompute_identity_from_job` (detection → `prompt_fingerprint`, tracking → `hyperparams`); unrecoverable → a per-run sentinel that only ever *false-splits* (safe), never false-merges. `freeze_spec`'s **false-merge is the dangerous direction** — when unsure whether a field affects output, include it.
+**Storage: derived on the fly** — no persisted hash, no migration; specs recompute from records. Every run record holds each of its module's `identity_fields` (`extra_record_fields` writes them all; `tests/api/test_run_spec.py::test_identity_fields_are_recorded`), so a spec reads them directly and never fills one in. `freeze_spec`'s **false-merge is the dangerous direction** — when unsure whether a field affects output, include it.
 
 **Resolution — three sites, two mechanisms.** The batch config carries `<upstream>_spec` (JSON), not a per-recording id; the **stored** run-record config keeps the spec so the detached coordinator re-resolves per recording.
 
@@ -4110,8 +4105,7 @@ resume / attach and the run page; only the stage bodies differ.
   unsmoothed, and nothing runs on the accelerator while labelling. **Both teachers are
   raw**; a track run's smoothing is not taught ("I don't like the asymmetry … one is smoothed and the
   other isn't"). The dialog asks which (the patch method first: it needs no keypoint runs); the
-  record carries `teacher: {kind: "model" | "keypoint_detect", …}`, and an older record's
-  `track_runs` reads as `kind: keypoint_track`, never re-run. The model teacher differs from the
+  record carries `teacher: {kind: "model" | "keypoint_detect", …}`. The model teacher differs from the
   detect-run teacher only in where the label stage reads its points. **The score cut-off is the
   user's choice, made in Test cut-off…** before launch (below), and the label stage keeps the
   teacher's raw output (`teacher.npz` beside `dataset.yaml`: per used frame and track, the points,
@@ -4809,8 +4803,7 @@ recording's `validate` bakes that one color in. A
 color resolved per recording is a cue that identifies the recording in every frame the
 encoder sees, so it is never what a cross-recording comparison wants. A single-recording
 run resolves it from that recording, which is the same thing over a selection of one.
-`embedding.yaml` records `bg_color_scope: "shared"` on every new run; a run written
-before this records `per_recording`, or nothing, and is read by the color it resolved.
+`embedding.yaml` records `bg_color_scope: "shared"` on every run.
 
 The API path (`run_embedding` with an explicit `renderer_spec`) bypasses both and
 records the spec verbatim.
@@ -4826,8 +4819,7 @@ every step that carries it (`apply_mask`, `center_in_square`, and the `align_rot
 fill alignment copies), whatever `bg_color_scope` a run recorded: the same color is the
 same image, and two colors are a recording cue. A run with no named `constructor` has no
 recipe identity to compare, so it keeps strict whole-`renderer_spec` equality. Both
-scopes are recorded in `embedding.yaml` and the job; an absent `canvas_scope` (a run
-written before it existed) reads as `per_recording`, which is what it was.
+scopes are recorded in `embedding.yaml` and the job.
 
 **Render at the model's input size (not the canvas).** `resolve_renderer_spec`
 appends a final `resize` to the embedding model's `EmbeddingModel.input_size`
@@ -5196,10 +5188,9 @@ the GUI form and the Model manager's suggested install all read the same two dec
 **Channel order.** cv2 decodes BGR; `RenderContext.frame` and every embedding model read RGB.
 `DetectionMaskDataset` converts each frame once, as it is read (`core/visualize.bgr_to_rgb`),
 so the worker and the in-process path, and every model behind them, see RGB; the max-contrast
-background is computed and stored in RGB. Runs made before this embedded BGR frames — a red
-subject reached the model in the blue channel — and record no `channel_order`; it reads as
-`"bgr"`, a recipe key (`api/run_preview._RECIPE_KEYS`),
-so query, clustering and evaluation refuse to pool them with RGB runs.
+background is computed and stored in RGB. Every run records `channel_order: "rgb"`, a recipe
+key (`api/run_preview._RECIPE_KEYS`) compared as recorded, so query, clustering and evaluation
+never pool a run in another order, or one that records none, with RGB runs.
 
 ```yaml
 schema_version: 1
@@ -5214,8 +5205,8 @@ input_size: null            # the model input edge in px (null = the model's own
 output_dim: 1024
 track_ids: [0]
 canvas_scope: "per_recording"   # what a *_centered recipe sizes its canvas over
-bg_color_scope: "shared"   # the background colour: always one per run (a run before that says per_recording)
-channel_order: "rgb"       # the pixel order the model was handed; absent on a run before the fix = "bgr"
+bg_color_scope: "shared"   # the background colour: always one per run
+channel_order: "rgb"       # the pixel order the model was handed
 renderer_spec:              # the resolved spec — reproduces the run by itself; colours are RGB
   - type: "crop_to_bbox"
   - type: "apply_mask"

@@ -174,9 +174,7 @@ class LocationExportModule(AnalysisModule):
             recording_dir = experiment_store.recording_path(experiment_dir, sid)
             data = recording_store.read_recording(recording_dir)
             run_id = (
-                run_spec.resolve_spec_in_recording(
-                    data, "keypoint_track", spec, recording_dir
-                )
+                run_spec.resolve_spec_in_recording(data, "keypoint_track", spec)
                 if spec is not None
                 else literal
             )

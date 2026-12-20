@@ -19,7 +19,7 @@ neighbours were.
 
 **The rule.** Convert once, where the frame is read (``core.visualize.bgr_to_rgb`` in
 ``_iter_with_frames``); compute and store the background in RGB; record ``channel_order`` on
-every run so a run from before the fix (no key, read as ``"bgr"``) never pools with one after.
+every run, a recipe key, so a run in another order never pools with an RGB one.
 """
 
 import contextlib
@@ -55,6 +55,7 @@ from detail.storage.zarr_io import (
 )
 from detail.transforms import basic as _basic  # noqa: F401 — registers transforms
 from detail.transforms.renderer import MaskRenderer
+from tests import experiments
 
 H, W, D = 16, 20, 8
 RENDERER = [
@@ -1716,18 +1717,20 @@ def _keypoint_runs(recording_dir, rows, *, tracking_run_id="track_01", cutoff=0.
     data["video"]["resolution"] = [W, H]
     data["video"]["fps_actual"] = 30.0
     data["detection_runs"] = [
-        {"id": "det_01", "status": "complete", "downsampling_run_id": None}
+        experiments.run_entry("detection", "det_01", model_id="sam3")
     ]
     data["tracking_runs"] = [
-        {"id": "track_01", "status": "complete", "detection_run_id": "det_01"}
+        experiments.run_entry(
+            "tracking",
+            "track_01",
+            detection_run_id="det_01",
+            tracker_id="anchor_tracker",
+        )
     ]
     data["keypoint_detect_runs"] = [
-        {
-            "id": "kd_01",
-            "status": "complete",
-            "model_id": "fake_kp",
-            "detection_run_id": "det_01",
-        }
+        experiments.run_entry(
+            "keypoint_detect", "kd_01", model_id="fake_kp", detection_run_id="det_01"
+        )
     ]
     data["keypoint_track_runs"] = [
         {
@@ -1742,7 +1745,7 @@ def _keypoint_runs(recording_dir, rows, *, tracking_run_id="track_01", cutoff=0.
     ]
     # the tracking run reaches the track run's identity as its spec, never its id
     data["keypoint_track_runs"][0]["tracking_identity"] = run_spec.spec_of(
-        data, "tracking", data["tracking_runs"][0], recording_dir
+        data, "tracking", data["tracking_runs"][0]
     )
     (recording_dir / "recording.yaml").write_text(
         yaml.dump(data, sort_keys=False), encoding="utf-8"

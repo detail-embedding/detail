@@ -9,6 +9,7 @@ from detail.core.registries import TRACKERS  # noqa: E402
 from detail.gui.launch import _eligible  # noqa: E402
 from detail.gui.workers import BackgroundCall, StageProgressWorker  # noqa: E402
 from detail.storage import recording as recording_store  # noqa: E402
+from tests import experiments  # noqa: E402
 
 
 class _SyncBackgroundCall(BackgroundCall):
@@ -135,7 +136,7 @@ def test_tracking_config_widget(qapp):
 
     class _S:
         id = "s1"
-        detection_runs = [{"id": "det_01", "status": "complete"}]
+        detection_runs = [experiments.run_entry("detection", "det_01", model_id="sam3")]
         arenas = [{"id": "arena_001", "name": "rig A camera"}]
 
     widget.on_recordings_changed([_S(), _S()])
@@ -298,7 +299,11 @@ def test_tracking_conf_below_detection_warns(qapp):
 
     class _S:
         id = "s1"
-        detection_runs = [{"id": "det_01", "status": "complete", "conf_threshold": 0.5}]
+        detection_runs = [
+            experiments.run_entry(
+                "detection", "det_01", model_id="sam3", conf_threshold=0.5
+            )
+        ]
         arenas = []
 
     widget = _TrackingConfig()
@@ -318,7 +323,11 @@ def test_tracking_secondary_conf_below_detection_warns(qapp):
 
     class _S:
         id = "s1"
-        detection_runs = [{"id": "det_01", "status": "complete", "conf_threshold": 0.5}]
+        detection_runs = [
+            experiments.run_entry(
+                "detection", "det_01", model_id="sam3", conf_threshold=0.5
+            )
+        ]
         arenas = []
 
     widget = _TrackingConfig()
@@ -342,7 +351,14 @@ def test_embedding_config_widget(qapp):
 
     class _S:
         id = "s1"
-        tracking_runs = [{"id": "track_01", "status": "complete"}]
+        tracking_runs = [
+            experiments.run_entry(
+                "tracking",
+                "track_01",
+                detection_run_id="det_01",
+                tracker_id="anchor_tracker",
+            )
+        ]
 
         def track_ids(self, run_id):
             return [0, 1, 2]
@@ -778,10 +794,9 @@ def test_covered_recording_ids_across_pickers(qapp):
     from detail.gui.modules.detection import _DetectionConfig
     from detail.gui.modules.embedding import _EmbeddingConfig
 
-    trk = {
-        "id": "track_01", "status": "complete",
-        "tracker_id": "anchor_tracker", "arena_ids": [], "hyperparams": {},
-    }  # fmt: skip
+    trk = experiments.run_entry(
+        "tracking", "track_01", detection_run_id="det_01", tracker_id="anchor_tracker"
+    )
 
     class _S:
         video_fps = 30.0  # the detection form reads it for its stride note
@@ -823,7 +838,14 @@ def test_embedding_resolve_apply_split(qapp):
 
     class _S:
         id = "s1"
-        tracking_runs = [{"id": "track_01", "status": "complete"}]
+        tracking_runs = [
+            experiments.run_entry(
+                "tracking",
+                "track_01",
+                detection_run_id="det_01",
+                tracker_id="anchor_tracker",
+            )
+        ]
 
         def track_ids(self, run_id):
             return [0, 1, 2]
@@ -966,13 +988,9 @@ class _DetectedAt4:
     video_fps = 30.0
     arenas: list = []
     detection_runs = [
-        {
-            "id": "det_01",
-            "status": "complete",
-            "model_id": "sam3",
-            "conf_threshold": 0.5,
-            "every_n_frames": 4,
-        }
+        experiments.run_entry(
+            "detection", "det_01", model_id="sam3", conf_threshold=0.5, every_n_frames=4
+        )
     ]
 
 
@@ -1309,7 +1327,9 @@ def test_the_field_of_view_picker_offers_names_not_ids(qapp):
     class _R:
         def __init__(self, rid, arenas):
             self.id = rid
-            self.detection_runs = [{"id": "det_01", "status": "complete"}]
+            self.detection_runs = [
+                experiments.run_entry("detection", "det_01", model_id="sam3")
+            ]
             self.arenas = arenas
 
     # the cohort whose ids do not line up: one recording kept an old arena, so its copy of
@@ -1346,7 +1366,9 @@ def test_a_recording_without_the_chosen_field_of_view_is_narrowed_out(qapp):
     class _R:
         def __init__(self, rid, arenas):
             self.id = rid
-            self.detection_runs = [{"id": "det_01", "status": "complete"}]
+            self.detection_runs = [
+                experiments.run_entry("detection", "det_01", model_id="sam3")
+            ]
             self.arenas = arenas
 
     widget = _TrackingConfig()
@@ -1373,7 +1395,7 @@ def test_the_field_of_view_selection_survives_start_from_a_previous_run(qapp):
 
     class _R:
         id = "s1"
-        detection_runs = [{"id": "det_01", "status": "complete"}]
+        detection_runs = [experiments.run_entry("detection", "det_01", model_id="sam3")]
         arenas = [{"id": "arena_002", "name": "rig A camera"}]
 
     widget = _TrackingConfig()

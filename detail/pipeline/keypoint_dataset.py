@@ -160,12 +160,11 @@ def _complete_frames(recording_dir: Path, tracking_run_id: str) -> dict[str, set
 
 
 def _match(teacher: dict) -> dict:
-    """The assignment's settings (§26 *Assignment*) the teacher was resolved with; a job
-    written before they were recorded takes the defaults they were then."""
-    match = dict(teacher.get("match") or {})
+    """The assignment's settings (§26 *Assignment*) the teacher was resolved with."""
+    match = teacher["match"]
     return {
-        "min_inside": float(match.get("min_inside", pose_match.DEFAULT_MIN_INSIDE)),
-        "mask_grow": float(match.get("mask_grow", pose_match.DEFAULT_MASK_GROW)),
+        "min_inside": float(match["min_inside"]),
+        "mask_grow": float(match["mask_grow"]),
     }
 
 
@@ -201,8 +200,8 @@ def _gather(experiment_root: Path, job: KeypointDatasetJob, progress=None) -> di
     skeleton: Skeleton | None = None
     sources: dict[str, dict] = {}
     excluded = {"audit": 0, "unassigned": 0, "no_instance": 0}
-    runs = job.teacher.get("detect_runs") or {}
-    tracking_runs = job.teacher.get("tracking_runs") or {}
+    runs = job.teacher["detect_runs"]
+    tracking_runs = job.teacher["tracking_runs"]
     for i, (recording_id, detect_run_id) in enumerate(runs.items()):
         _reading(progress, i, len(runs), recording_id)
         recording_dir = experiment_store.recording_path(experiment_root, recording_id)
@@ -214,13 +213,7 @@ def _gather(experiment_root: Path, job: KeypointDatasetJob, progress=None) -> di
                 f"keypoint detect run {detect_run_id!r} of {recording_id!r} has a different "
                 "skeleton from the others; a dataset teaches one skeleton"
             )
-        tracking_run_id = tracking_runs.get(recording_id)
-        if not tracking_run_id:
-            raise ValueError(
-                f"the teacher names no tracking run for {recording_id!r}: a detect run's "
-                "instances belong to no subject until they are assigned to a tracking "
-                "run's subjects; resolve the teacher again"
-            )
+        tracking_run_id = tracking_runs[recording_id]
         frames, complete = _tracked_frames(recording_dir, tracking_run_id)
         placed = {
             part_id: set(np.unique(run.reader(part_id).column("frame_idx")[:]).tolist())
@@ -868,7 +861,7 @@ def _source_record(job: KeypointDatasetJob, sources: dict) -> dict:
         "detect_runs": {r: s["detect_run_id"] for r, s in sources.items()},
         # the subjects each detect run's instances were assigned to (§26 *Assignment*)
         "tracking_runs": {r: s["tracking_run_id"] for r, s in sources.items()},
-        "match": _match(job.teacher or {}),
+        "match": _match(job.teacher),
         "example_sets": {
             r: {
                 "id": s["example_set"]["id"],
