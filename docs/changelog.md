@@ -2,6 +2,12 @@
 
 What changed in each labelled release of Detail, newest first. To get a newer release, see [Launch and update](user-guides/launch-and-update.md).
 
+## v1.1.1
+
+- **Files that only a test version of Detail made are refused.** Some kinds of file were written only by test versions from before v1.0.0, and Detail read each through code of its own, some of which could misread it. Each is now refused with one sentence, *Made by a pre-release Detail; not supported.*, wherever the item is listed and by `detail experiment check`. They are: an experiment folder with `sessions/` and no `recordings/`, a run made on downsampled video, keypoint runs in the per-track layout, an embedding run made with temporal stacking or derived from another run, a clustering run whose names were stored before labels had ids, and a stream with no shape. A node cache from before every cluster listed its clips reads as missing, so **Rebuild clips** makes a new one.
+- **`detail recording backfill-kinematics` is removed.** Every embedding run since v1.0.0 saves its kinematics, so the command only served test versions' runs.
+- Nothing about an experiment made by v1.0.0 or later changes.
+
 ## v1.1.0
 
 - **Detail checks every stored file against a table of formats.** A file made by a newer Detail is refused with a message, *This run was made by a newer Detail. Update Detail to open it.*, instead of being misread.

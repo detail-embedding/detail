@@ -1367,7 +1367,8 @@ codec that will not play, a mask format the reader can no longer read):
    change; it describes the layout.
 3. **Keep reading what still reads.** If old entries are still correct to show (a cosmetic
    change), leave them and let new builds use the new rule; only a wrong picture forces a
-   rebuild. The node cache's *older caches still read* is the model (§22).
+   rebuild. The node cache is the model: one built under older `RULES` still opens, and its
+   banner offers **Rebuild clips** (§22).
 4. **Tell the user once, before the bar starts**: what is being rebuilt, why, and roughly how
    long (the figures above per hour of video), on the GUI's preview status line and in
    `detail cache previews build`'s output; and in the PR body and release note, so someone
@@ -1397,7 +1398,7 @@ reason (*Old data*, below).
 | video preview cache (§3) | machine-local, `preview_cache_dir()` | the GUI queue, `cache previews build` | minutes per hour of video per computer (above); hours on a big experiment | the key inputs above; silently mixed by an encode-parameter change | Compatibility contract above; pinned by `tests/storage/test_cache_compat.py` |
 | node cache (§22) | `<run>/node_cache.zarr` | **Rebuild clips**, `--rebuild-cache` | seconds per run; no video decode | a `built_from` mismatch, including `RULES` (`NodeView.stale_reason`) | Allowed when deliberate: bump `storage/node_cache.RULES` with a line in its list, so the INTERPRET banner says why and **Rebuild clips** fixes it. `RULES = 2` (a bout's run ended one span late, `8d9afd6a`) is the worked example: stale only for the bout methods it changed, `schema_version` kept at 1 because the arrays kept their names and meaning. Pinned in the same guard |
 | model weights | `model_cache_dir()` (`~/.cache/detail/models/`) | `install()` (Configuration, `detail model install`) | a download of GBs (SAM 3 and DINOv3 are multi-GB each) | a changed `hf_files` manifest, repo id or revision, or cache-dir resolution: `is_installed()` turns false | Change a manifest only for a new or corrected model; the run path never re-downloads (Hard Rules, *Model weights*) |
-| run outputs: detections, tracking, embeddings, analysis results | inside the experiment | re-running the stage | GPU hours on a big experiment, and the user's own decisions (labels, audits) attached to the run | **nothing**: not a cache | A schema change keeps old runs readable (an old column read as absent, a reader that branches on what the store has); never a "re-run to upgrade". Two formats from before the first release are the exceptions, refused with a message that says to re-run: a keypoint run in the per-track layout (§26) and a run made on the removed downsampled video (§4) |
+| run outputs: detections, tracking, embeddings, analysis results | inside the experiment | re-running the stage | GPU hours on a big experiment, and the user's own decisions (labels, audits) attached to the run | **nothing**: not a cache | A schema change keeps old runs readable (an old column read as absent, a reader that branches on what the store has); never a "re-run to upgrade". The one exception is a form only a Detail from before the first public release (2026-11-11) wrote: no public user can have one, so it is refused with *Made by a pre-release Detail; not supported.* rather than read. Each such form is a pre-release marker on its line of the table of formats (§2 *Stored formats*), among them a keypoint run in the per-track layout (§26) and a run made on the removed downsampled video (§4) |
 
 
 ### Frame timestamp maps
@@ -1563,7 +1564,7 @@ rules here is exactly the drift the config channel exists to remove.
 
 `shape` replaced the legacy `type` (`sampled` / `events`), which the manifest still carries. A
 stream written before `shape` existed carries only `type`; only a pre-release Detail wrote one,
-and its entry is refused (#185). An importer that gives no shape gets the one its `type` stands
+and its entry is refused (a pre-release marker, §2 *Stored formats*). An importer that gives no shape gets the one its `type` stands
 for (`storage/streams.py::shape_for_type`). New shapes are added as new `shape` values without
 changing the schema.
 
@@ -1803,6 +1804,8 @@ that apply these rules and the messages are §2 *Stored formats*; the tests are 
 4. **A writer writes the current number.** The one exception is `config.yaml` (below).
 5. **A reader reads every number up to its format's current one**, each by the path written for
    it, and never rewrites the file to do so. There is no upgrade step and no "re-run to upgrade".
+   The one exception is a form only a pre-release Detail wrote: a pre-release marker refuses it
+   (§2 *Stored formats*; §3 *Expensive derived data*, the run-outputs row).
 6. **A higher number is refused** with the newer-Detail sentence, and nothing else is: a member
    or a setting this Detail does not know is read past and kept (§2 *Members this Detail does not
    know*). An addition that must not be ignored raises the number (rule 3).
@@ -1905,8 +1908,9 @@ from removing data by the version that made it. Where each surface shows the ent
 ## 4. Frame cadence (`every_n_frames`)
 
 > Replaced the downsampling stage (a §4 processing module that transcoded a second copy of
-> the video). Removed 2026-08; a one-time migration script clears the old artifacts and a
-> permanent guard refuses any run record still carrying a `downsampling_run_id`.
+> the video). Removed 2026-08, before the first public release. A run entry or job still carrying
+> a `downsampling_run_id` is refused at the doorway as made by a pre-release Detail (markers on
+> `recording_record`'s and `job_envelope`'s lines, §2 *Stored formats*); no stage checks for it.
 
 A run processes every Nth frame of the recording's video. `every_n_frames` is a config field on
 **detection**, **tracking**, **embedding** and **keypoint detection** (§26); `1` (the default) is
@@ -4598,7 +4602,6 @@ Tracking runs are the authoritative and exclusive source of identity. The detect
 | Detection run exists in the recording | Error |
 | Detection run `status: "complete"` | Error |
 | Detection run's output still on disk (`recording_store.require_run_output`) | Error — run detection again, or delete that run |
-| Detection run not made on the removed downsampled video (§4) | Error — re-run detection |
 | `every_n_frames` not finer than, and a whole multiple of, the detection run's (`resolve_downstream_every_n`, §4) | Error — names the reachable strides |
 | `tracker_id` present in TRACKERS registry | Error — list available trackers |
 | `tracker.validate_hyperparams()` passes | Error with field-level detail |
@@ -5386,7 +5389,7 @@ heading-leakage check (can a kNN recover heading from the embedding).
 | Check | Action on failure |
 |-------|-------------------|
 | Tracking run exists in the recording, `status: "complete"` | Error |
-| Its detection run is in the recording and was not made on the removed downsampled video (§4) | Error |
+| Its detection run is in the recording | Error |
 | `every_n_frames` not finer than, and a whole multiple of, the tracking run's (`resolve_downstream_every_n`, §4) | Error — names the reachable strides |
 | The source videos pass the integrity check (`video_integrity.validate_source_videos`, §3) | Error |
 | The tracking run's output still on disk (`recording_store.require_run_output`) | Error |
@@ -6813,7 +6816,7 @@ adds `label_paths` — parallel to `names`, one path per label — gives its `un
 label an entry with no name in both (`unlabelled: []`: the fact §23's `unnamed_labels` condition
 reads, so `unnamed_time` is measured on every clustering run), writes no `score` (a cluster
 assignment has no confidence), declares `overlap: exclusive`, and its `method` carries
-`method_id`, `params`, `granularity` and the method's own fit-summary counts.
+`method_id`, `params` and the method's own fit-summary counts.
 
 **`score.direction` is not optional.** A producer's native score may be a confidence (Query's,
 higher is better) or a **distance** (ascending best-first, as the windowed matchers of
@@ -8265,8 +8268,7 @@ prevent.
 
 **The module says what a snapshot *was*; the surface never assumes.** `snapshot_interpretation`
 returns the columns, the cells and the one-line headline, and the table, the banner and
-`analysis snapshots` all render whatever comes back. Clustering answers with its labels (a run
-written before §22 dropped the granularity also shows the one it had), Query with its behaviors and their cutoffs. Hardcoding clustering's shape is what made a
+`analysis snapshots` all render whatever comes back. Clustering answers with its labels Query with its behaviors and their cutoffs. Hardcoding clustering's shape is what made a
 fully calibrated Query run read `Clusters — · Named 0 · unnamed` — wrong information rather than
 missing information, on a run that was completely interpreted, with nothing failing because a blank
 cell is a plausible cell.
@@ -8502,8 +8504,8 @@ label on a coarse node covers everything under it, a label on a finer node insid
 specific, and the rest is unlabelled. The knob remained as a second, competing way to pick what to
 look at, and the screen built around it was reported as too busy and too slow. Users land on the
 screen to find behaviors and label them, and the unit they reason about is a cluster, which is a
-node. So the node is the unit, and the cut is gone. A run written before this still reads
-(*Runs written with a granularity*, below).
+node. So the node is the unit, and the cut is gone. A run written with a granularity was made by a
+pre-release Detail and is refused (*Runs written with a granularity*, below).
 
 ### The method protocols
 
@@ -8596,8 +8598,7 @@ an older shard carries. **`instances_at` is kept**: old runs were written throug
 through it, as `instances_for(fit, tree.leaf_nodes_at(g), params)` relabelled to cluster ids, and the
 *Old and new agree* guard below needs it to hold the two together. **`granularity: GranularitySpec`
 is kept too**, still a required attribute of both protocols and declared by both methods (each also
-has `granularity_of(fit)`); nothing on the screen reads it, and the manifest's `method` block still
-records the state's `granularity` for a run written with one.
+has `granularity_of(fit)`); nothing on the screen reads it, and nothing writes it to a run.
 
 ### Labels, and the three label states
 
@@ -9692,12 +9693,16 @@ the tab's **Rebuild clips**) recomputes the whole cache from the fit, reading th
 trajectories again only for a `centroid`-scored method (none is registered today); it is not an authored edit, so it is allowed on a finished run and refused on
 a snapshot view.
 
-**Caches and runs from before every node listed its clips still open.** Such a cache held per-node
+**A cache from before every node listed its clips reads as missing.** Such a cache held per-node
 member lists and JPEG thumbnails for nodes above a size floor (`list_*` / `thumb_*` arrays, a
-`min_cluster_s` attr, a `pictured` attr) and no per-run sums. Those arrays and attrs are ignored on
-read; the cache reads with `run_rows` and its siblings absent, every node still lists clips (one per
-leaf run, no minimum length, no typicality), and `stale_reason` says the cache predates
-typicality, so INTERPRET offers **Rebuild clips**. The floor's run keys, `min_cluster_s` in launch
+`min_cluster_s` attr, a `pictured` attr) and no per-run sums, and only a pre-release Detail wrote
+one. The pre-release markers on `node_cache`'s line (§2 *Stored formats*) match it, and one built
+under the first run-end rule (`built_from.rules` 1): the reader raises `FileNotFoundError` with
+*Made by a pre-release Detail; not supported.* as the reason, so INTERPRET offers **Rebuild
+clips**, as for a cache a newer Detail built. Every array the release wrote (`run_rows`,
+`run_last_ns`, `run_cx`, `run_cy`) is required; the sums only one scoring writes stay optional.
+A cache under older `RULES` that is not pre-release still opens, and `stale_reason` says why it
+should be rebuilt. The floor's run keys, `min_cluster_s` in launch
 configs and params and `cache_floor_s` in state, are dropped on read by one helper
 (`configs/clustering_legacy.drop_legacy_floor`): in each state's `from_dict` and in each module's
 `validate`, so a run started from an old one launches without it. The columns added under the
@@ -9728,13 +9733,15 @@ method's distance scale.
 
 ### Runs written with a granularity
 
-A run written before this redesign carries `state.granularity` and possibly `names_by_granularity`.
-**It still opens.** Its names fold onto nodes as labels (*Labels, and the three label states*), so
-the new screen shows them. Its
-old snapshots keep the artifact they pinned. On the first label edit, the live run is reprojected the
-new way (label-driven, unlabelled as one bucket), and that edit's `history.jsonl` entry records the
-migration (`migrated_names`, how many per-granularity names moved onto nodes, and `folded`, what
-the fold changed in words; `authored_run.reresolve_labels`). A run with no node cache opens to one action: **Build the node cache**, with progress.
+Only a pre-release Detail wrote a clustering state that has a `granularity`, `names_by_granularity`,
+flat `names`, or names stored per node with no label ids. Each is a pre-release marker on
+`temporal_state`'s line (§2 *Stored formats*), so such a run is refused with *Made by a pre-release
+Detail; not supported.* rather than having its names moved onto other clusters. The writer no
+longer writes `granularity` or `names_by_granularity` (`temporal_state` shape 1.2). A snapshot keeps
+the state it was taken from, and every snapshot a released Detail wrote holds `resolved_names`, the
+only place its names are read from (`authored_run.label_interpretation`).
+
+A run with no node cache opens to one action: **Build the node cache**, with progress.
 
 ### Progress and loading
 
@@ -10027,7 +10034,8 @@ both are authored runs, so §21's two required behaviors apply: the result view 
 - **The three label states round-trip** through the artifact: noise, unlabelled and labelled come
   back distinguishable. Measures report unlabelled time as `unnamed_time`; `noise_time` is
   deliberately absent until a producer emits noise (§23, *The measures*).
-- **Runs written with a granularity still open**, and their snapshots still read as pinned.
+- **Runs written with a granularity are refused** as pre-release
+  (`tests/storage/test_pre_release_refusals.py`), and the writer no longer writes either field.
 - **Label leakage** (`tests/cluster_methods/test_registry.py::test_no_label_can_reach_a_method`):
   no method signature has a parameter a label could enter through. Discovery is unsupervised, so
   this must hold trivially, and it is exactly the kind of
@@ -11176,8 +11184,8 @@ editing the table locally and accidentally committing it.
 > writes the assignment beside the detect rows as tracking does beside detections, and then runs
 > the method's own cleanup per subject. Patch matching crops around each **detection** rather than
 > each tracked subject; the student runs on the whole frame and keeps every pose at or above
-> `min_pose_confidence`. Runs in the per-track layout are refused with a re-run message (§26
-> landed 2026-10-09). Multi-animal object tracking is not part of this revision: the surfaced
+> `min_pose_confidence`. Runs in the per-track layout are refused as made by a pre-release Detail
+> (§26 landed 2026-10-09). Multi-animal object tracking is not part of this revision: the surfaced
 > trackers still hold one subject, and nothing here assumes one.
 
 A **keypoint run** places named body points on the animals in each frame — the nose, the ears,
@@ -11673,8 +11681,10 @@ yaml; a reader checks both and fails on a mismatch. `C` = the model's `n_candida
 `instance_row`, from a detection row by `detection_row`. `frame_idx` counts within its part and is
 kept for display. A video part is its **`part_id`** everywhere (`part_001`, the file stem §3 and
 the other pipelines use), never a position in a sorted list, which changes meaning when a part is
-added. A store without `layout: "instances"` is the earlier per-track layout and is **refused** with
-"re-run keypoint detection", never read through a second path.
+added. A detect store without `layout: "instances"` is the earlier per-track layout, which only a
+pre-release Detail wrote: it is **refused** with "Made by a pre-release Detail; not supported."
+(markers on the detect part's, detect record's, track record's and job's lines, §2 *Stored
+formats*), never read through a second path.
 
 Sizes: ~1 KB per instance for detect at K = 12, C = 5;
 ~0.2 KB per frame for track. Raw output is written once and **never rewritten**: changing a filter,
@@ -12081,7 +12091,6 @@ still read, and the distill's rule that audit frames never build a student stays
 |---|---|
 | Detection run `status: "complete"` | Error |
 | Detection run's output still on disk (`recording_store.require_run_output`) | Error |
-| Detection run not made on the removed downsampled video (§4) | Error — re-run detection |
 | The source videos pass the integrity check (`video_integrity.validate_source_videos`, §3) | Error |
 | `model_id` in `KEYPOINT_MODELS` or a catalog record with `role: keypoints` | Error — list available methods |
 | `min_pose_confidence` in [0, 1], and set only for a method that `reports_confidence` | Error — name the method |
@@ -12101,7 +12110,7 @@ skeleton; `candidates` present iff `n_candidates > 1`.
 
 | Check | Action on failure |
 |---|---|
-| Detect run `status: "complete"` or stopped with coverage; its skeleton readable; its parts in the `instances` layout | Error — a per-track run says "re-run keypoint detection" |
+| Detect run `status: "complete"` or stopped with coverage; its skeleton readable; its parts in the `instances` layout | Error — a per-track run is refused as made by a pre-release Detail |
 | Tracking run `status: "complete"` and on the detect run's detection run; with none given, exactly one such run | Error — name the runs to choose between |
 | `match_min_inside` in (0, 1]; `match_mask_grow` ≥ 0 | Error with the field |
 | `method` registered; `needs_candidates` satisfied by the detect run's `n_candidates` | Error — name a method that fits |
