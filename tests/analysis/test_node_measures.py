@@ -68,7 +68,13 @@ def synthetic_view(recording_ids=("r1", "r2")):
         run_leaf=np.array(run_leaf, dtype=np.int32),
         separation=np.array([np.nan] * 4 + [0.4, 0.3, 0.2], dtype=np.float32),
     )
-    cache = store.NodeCache(leaves=tables, built_from={"fit": "fit.npz", "fit_size": 1})
+    # Today's rules and the default clip rule, as every cache on disk holds them: a cache
+    # without either is a pre-release one, and is refused when it is read back.
+    cache = store.NodeCache(
+        leaves=tables,
+        built_from={"fit": "fit.npz", "fit_size": 1, store.RULES_KEY: store.RULES},
+        clips={"kind": "none", "min_members": 1, "join": True},
+    )
     return NodeView(cache, tree)
 
 

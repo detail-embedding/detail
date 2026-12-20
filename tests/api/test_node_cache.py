@@ -842,6 +842,26 @@ def _rewrite_under_rule_one(run_dir) -> None:
     )
 
 
+def test_a_cache_under_older_rules_is_stale_and_a_rebuild_fixes_it(
+    fitted_temporal, monkeypatch
+):
+    """The next correction to what a cache holds bumps ``RULES``: a cache built under the
+    rules before it reports why it is out of date (the banner and **Rebuild clips** read
+    ``view.stale``), and a rebuild records the new rules."""
+    experiment, run_id = fitted_temporal
+    run = experiment.temporal_clustering_run(run_id)
+    assert run.node_view().stale is None
+
+    monkeypatch.setattr(store, "RULES", store.RULES + 1)
+    run = experiment.temporal_clustering_run(run_id)
+    assert "older rules" in run.node_view().stale
+    run.rebuild_node_cache()
+    assert store.read_node_cache(run._run_dir()).built_from[store.RULES_KEY] == (
+        store.RULES
+    )
+    assert run.node_view().stale is None
+
+
 def test_a_cache_from_the_old_run_end_rule_reads_as_missing_and_a_rebuild_fixes_it(
     fitted_temporal,
 ):

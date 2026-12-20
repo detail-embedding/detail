@@ -74,27 +74,6 @@ def label_interpretation(record: dict) -> SnapshotInterpretation:
     )
 
 
-def cluster_nodes(tree, labels, granularity: int):
-    """Each cluster id at ``granularity`` mapped to the tree node it *is*.
-
-    The join between the two id spaces, and it is one scatter: every item carries the node its leaf
-    sits at when the tree is cut, and a cluster is exactly the items sharing one such node, so
-    reading the node off any member is well defined. ``parent_map`` is the same trick one level
-    down, and this reuses it rather than re-deriving it.
-
-    Written for both clustering modules (pose clustering is since removed; its saved runs still
-    read through this) because the join is a property of the tree, not of what the method
-    clustered — ``labels`` and ``leaf_of_row`` share an index space for all of them (sampled rows
-    for the pose methods, clustered bouts for ``dtw_finch``).
-    """
-    import numpy as np
-
-    from detail.analysis import segmentation
-
-    per_item = tree.leaf_nodes_at(int(granularity))[tree.leaf_of_row]
-    return segmentation.parent_map(np.asarray(labels), per_item)
-
-
 def name_path(tree, node: int, node_names: dict) -> list[str]:
     """The names on ``node`` and every named branch above it, **outermost first**.
 

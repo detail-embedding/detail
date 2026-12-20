@@ -313,6 +313,6 @@ def test_todays_clustering_state_writes_neither_old_field(tmp_path):
     state = temporal_runs.TemporalClusteringState.from_dict(dict(_STATE))
     temporal_runs.write_temporal_state(tmp_path, state)
     written = yaml.safe_load(
-        (tmp_path / temporal_runs.TEMPORAL_FILENAME).read_text(encoding="utf-8")
+        (tmp_path / temporal_runs.TEMPORAL_FILENAME).read_text(encoding="utf-8-sig")
     )
     assert "granularity" not in written and "names_by_granularity" not in written

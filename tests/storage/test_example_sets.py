@@ -216,7 +216,12 @@ def _list_in_a_run(
     run_dir.mkdir(parents=True)
     (run_dir / "detect.yaml").write_text(
         yaml.dump(
-            {"schema_version": 1, "id": run_id, "example_set": {"id": set_id}},
+            {
+                "schema_version": 1,
+                "id": run_id,
+                "detection_run_id": "det_01",
+                "example_set": {"id": set_id},
+            },
             sort_keys=False,
         ),
         encoding="utf-8",

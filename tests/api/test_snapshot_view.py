@@ -364,11 +364,10 @@ def test_each_module_summarizes_a_snapshot_in_its_own_terms(authored_cohort):
     authored_cohort.name({"c01": "rearing"})
     snapshot_id = clustering.pin(reason="finish")
     summary = clustering.snapshot_interpretation(clustering.snapshot(snapshot_id))
-    # §22: a clustering snapshot is the labels it carried. This cohort's state was written
-    # with a granularity, which the headline still states because the snapshot froze it.
+    # §22: a clustering snapshot is the labels it carried.
     assert summary.columns == ("Labels", "Vocabulary")
     assert summary.cells == ("1", "rearing")
-    assert "taken at 4 clusters" in summary.headline
+    assert summary.headline == "1 label · rearing"
 
     # The scan's own shape, against the state that used to render as blank.
     state = QueryState(

@@ -334,10 +334,17 @@ ZARR_FORMATS = sorted(
 )
 
 
+#: The attributes a store of these formats must hold so that none of the line's
+#: pre-release markers does (``core/formats.py``, #185): without them the store is the form
+#: only a pre-release Detail wrote, and is refused for that.
+TODAYS = {"node_cache": {"clips": {"kind": "medoid"}, "built_from": {"rules": 2}}}
+
+
 @pytest.mark.parametrize("format", ZARR_FORMATS)
 def test_a_store_with_members_this_detail_does_not_know_opens(tmp_path, format):
     path = tmp_path / "store.zarr"
     root = zarr_store.open_group(path, mode="w", format=format)
+    root.attrs.update(TODAYS.get(format, {}))
     root.create_array("zz_later", shape=(0,), chunks=(10,), dtype="int32")
     root.create_group("zz_group").create_array(
         "inside", shape=(0,), chunks=(10,), dtype="int32"

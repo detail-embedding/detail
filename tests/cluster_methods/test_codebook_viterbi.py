@@ -185,14 +185,16 @@ def test_changing_granularity_re_labels_without_re_decoding(fitted):
 
 
 def _largest_cluster_node(method, fit, granularity):
-    """The biggest cluster at ``granularity``, and its node of the tree."""
-    from detail.api import authored_run
+    """The biggest cluster at ``granularity``, and its node of the tree: every item carries
+    the node its leaf sits at when the tree is cut there, and a cluster is the items sharing
+    one such node."""
+    from detail.analysis import segmentation
 
     labels = fit.row_labels_at(granularity)
     cluster = int(np.bincount(labels).argmax())
-    nodes = authored_run.cluster_nodes(
-        method.hierarchy_of(fit), fit.labels_at(granularity), granularity
-    )
+    tree = method.hierarchy_of(fit)
+    per_item = tree.leaf_nodes_at(int(granularity))[tree.leaf_of_row]
+    nodes = segmentation.parent_map(np.asarray(fit.labels_at(granularity)), per_item)
     return cluster, int(nodes[cluster])
 
 

@@ -37,7 +37,7 @@ BUILT_FROM_ATTR = "built_from"
 #: current rules. Bumped when a rule changes what an existing array holds (a correction, not an
 #: added column), so a cache computed under the old rule is rebuilt rather than trusted. Only a
 #: pre-release Detail built a cache under rule 1 or without the key: the line's markers refuse
-#: it. A later bump adds its check to ``NodeView.stale_reason``.
+#: it. A cache under any later rule older than this reads as stale (``NodeView.stale_reason``).
 #:
 #: - 1: the first rules.
 #: - 2: a leaf run ends where its last member's covered time ends, ``start + time``. Rule 1 added
@@ -58,7 +58,8 @@ class NodeCache:
 
     leaves: LeafTables
     built_from: dict
-    #: How clips are cut and scored (``CLIPS_ATTR``); empty for a cache from before clips.
+    #: How clips are cut and scored (``CLIPS_ATTR``). Every cache on disk records it; one
+    #: without it is a pre-release cache, refused when it is opened.
     clips: dict = dataclasses.field(default_factory=dict)
 
 
@@ -78,7 +79,20 @@ def has_node_cache(run_dir: Path | str) -> bool:
 
 
 def write_node_cache(run_dir: Path | str, cache: NodeCache) -> Path:
-    """Write the whole cache, staged beside it and swapped in."""
+    """Write the whole cache, staged beside it and swapped in.
+
+    Raises:
+        ValueError: the cache lacks ``run_rows`` or ``run_last_ns``, which every cache
+            holds: the reader takes a cache without them as missing, so writing one would
+            only make a cache that is rebuilt on its first read.
+    """
+    missing = [
+        name
+        for name in ("run_rows", "run_last_ns")
+        if getattr(cache.leaves, name) is None
+    ]
+    if missing:
+        raise ValueError(f"a node cache always holds {' and '.join(missing)}")
     path = cache_path(run_dir)
     staged = path.with_name(path.name + ".tmp")
     shutil.rmtree(staged, ignore_errors=True)
@@ -121,18 +135,14 @@ def write_node_cache(run_dir: Path | str, cache: NodeCache) -> Path:
         if name in ("run_cx", "run_cy"):
             data = _positions_or_nan(data, runs)
         root.create_array(name, data=data, chunks=(_RUN_CHUNK,))
-    if t.run_rows is not None:
-        root.create_array(
-            "run_rows",
-            data=np.asarray(t.run_rows, dtype=np.int32),
-            chunks=(_RUN_CHUNK,),
-        )
-    if t.run_last_ns is not None:
-        root.create_array(
-            "run_last_ns",
-            data=np.asarray(t.run_last_ns, dtype=np.int64),
-            chunks=(_RUN_CHUNK,),
-        )
+    root.create_array(
+        "run_rows", data=np.asarray(t.run_rows, dtype=np.int32), chunks=(_RUN_CHUNK,)
+    )
+    root.create_array(
+        "run_last_ns",
+        data=np.asarray(t.run_last_ns, dtype=np.int64),
+        chunks=(_RUN_CHUNK,),
+    )
     if t.run_dist_sum is not None:
         root.create_array(
             "run_dist_sum",

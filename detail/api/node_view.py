@@ -238,7 +238,9 @@ class NodeView:
         not compared: copying or syncing an experiment rewrites every file time, and flagging
         every run's clips after a copy would teach users to ignore the warning. A cache built
         before clips were listed from leaf runs, or under rule 1 (``storage/node_cache.RULES``),
-        only a pre-release Detail built: it is refused when opened and reads as missing.
+        only a pre-release Detail built: it is refused when opened and reads as missing. A cache
+        built under rules older than today's, once a later correction bumps them, is reported
+        here.
         """
         built = self._cache.built_from
         for key, what in (("fit", "fit file"), ("fit_size", "fit size")):
@@ -247,6 +249,11 @@ class NodeView:
                     f"the {what} is {current[key]!r} now but the clips were built from "
                     f"{built[key]!r}"
                 )
+        if int(built.get(store.RULES_KEY, store.RULES)) < store.RULES:
+            return (
+                "the clips were built under older rules than this Detail's, so the "
+                "clusters' times may be off until they are rebuilt"
+            )
         return None
 
     @classmethod
