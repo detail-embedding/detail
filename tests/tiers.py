@@ -131,6 +131,12 @@ FILE_TIER = {
     # the app on it: seconds per set, and one more set with every change of format.
     "tests/storage/test_old_data_reads.py": "slow",
     "tests/storage/test_old_results_unchanged.py": "slow",
+    # The same, and most of their tests copy the set's experiment to break one file of it
+    # (measured with -n 8 on 32 cores: 98 s, 93 s, 37 s and 33 s of test time).
+    "tests/api/test_unreadable_entries.py": "slow",
+    "tests/api/test_check_files.py": "slow",
+    "tests/test_cli_experiment_check.py": "slow",
+    "tests/storage/test_format_shapes.py": "slow",
     "tests/storage/test_export.py": "slow",
     "tests/storage/test_manifest.py": "slow",
     "tests/storage/test_video.py": "slow",
