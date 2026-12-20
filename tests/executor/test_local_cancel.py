@@ -5,14 +5,28 @@ These cover the bug behind the GUI cancel feature: a run launched then orphaned
 terminal status, no live handle.
 """
 
+import contextlib
 import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 
+import pytest
+
+from detail.core.dataclasses import ComputeTarget
+from detail.core.dataclasses import DetectionJob
+from detail.core.dataclasses import Prompt
+from detail.core.dataclasses import PromptTarget
+from detail.core.dataclasses import TextCue
 from detail.executor import local as local_mod
 from detail.executor import rundir
-from detail.executor.local import _alive, _is_our_worker, cancel_run_dir
+from detail.executor.local import LocalExecutor
+from detail.executor.local import _alive
+from detail.executor.local import _is_our_worker
+from detail.executor.local import cancel_run_dir
+from detail.executor.runners import JOB_RUNNERS
+from detail.executor.runners import register_runner
 
 
 def _envelope(run_dir, **extra):
@@ -107,3 +121,90 @@ def test_cancel_does_not_kill_a_recycled_pid(tmp_path):
     finally:
         other.kill()
         other.wait(timeout=5)
+
+
+# --- a worker this process spawned is stoppable without its envelope (#260) ------ #
+#: A stand-in worker: it ignores the cancel flag (as a blocking SAM 3 or training call does)
+#: and carries its run dir in argv, as the real one does.
+_BLOCKING = "import time; time.sleep(60)"
+
+
+@contextlib.contextmanager
+def _stand_in_submits(tmp_path, monkeypatch):
+    """`LocalExecutor.submit` with a registered job type whose worker is ``_BLOCKING``.
+
+    Yields the executor and the list of ``Popen``s it spawned, so a test can ask the process
+    itself whether it is still alive.
+    """
+    spawned = []
+
+    def own_child(proc):
+        spawned.append(proc)
+        return real_own_child(proc)
+
+    real_own_child = local_mod._own_child
+    monkeypatch.setattr(local_mod, "_own_child", own_child)
+    monkeypatch.setattr(
+        local_mod.child_python,
+        "module_command",
+        lambda _module, run_dir: [sys.executable, "-c", _BLOCKING, run_dir],
+    )
+    prior = JOB_RUNNERS.get("detection")
+    register_runner(
+        "detection", run_dir_for=lambda root, job: Path(root) / "runs" / job.job_id
+    )(lambda *_a: None)
+    try:
+        yield LocalExecutor(tmp_path, poll_interval=0.02), spawned
+    finally:
+        for proc in spawned:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+        if prior is not None:
+            JOB_RUNNERS["detection"] = prior
+        else:
+            JOB_RUNNERS.pop("detection", None)
+
+
+def _detection_job():
+    return DetectionJob(
+        job_id="det_01",
+        recording_id="recording_001",
+        model_id="sam3",
+        prompt=Prompt(targets=[PromptTarget("mouse", TextCue("mouse"))]),
+        conf_threshold=0.5,
+        compute=ComputeTarget("cpu", None, None, None),
+        created_at="2026-01-01T00:00:00Z",
+    )
+
+
+def test_cancel_stops_its_own_worker_when_job_json_is_gone(tmp_path, monkeypatch):
+    """The incident's cancel: the worker's pid was only in ``job.json``, which had vanished,
+    so ``cancel_run_dir`` raised ``FileNotFoundError`` before it killed anything. The
+    executor that spawned the worker holds its ``Popen`` and needs no envelope to find it.
+    """
+    with _stand_in_submits(tmp_path, monkeypatch) as (executor, spawned):
+        job_id = executor.submit(_detection_job())
+        (tmp_path / "runs" / job_id / "job.json").unlink()
+
+        executor.cancel(job_id)
+
+        (worker,) = spawned
+        worker.wait(timeout=10)  # TimeoutExpired: it is still running
+        assert rundir.cancel_requested(tmp_path / "runs" / job_id)
+
+
+def test_a_submit_that_fails_after_spawning_stops_the_worker(tmp_path, monkeypatch):
+    """``submit`` records the pid after the worker started. If that write raises, no handle
+    is returned, so nothing could ever stop the worker: the submit stops it itself."""
+    monkeypatch.setattr(
+        local_mod.rundir,
+        "set_pid",
+        lambda *_a: (_ for _ in ()).throw(PermissionError(5, "Access is denied")),
+    )
+    with _stand_in_submits(tmp_path, monkeypatch) as (executor, spawned):
+        with pytest.raises(PermissionError):
+            executor.submit(_detection_job())
+
+        (worker,) = spawned
+        worker.wait(timeout=10)

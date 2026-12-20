@@ -393,7 +393,9 @@ def request_stop(run_dir: Path | str) -> None:
     rundir.request_stop(Path(run_dir))
 
 
-def cancel_run_dir(run_dir: Path | str, grace_s: float = 3.0) -> None:
+def cancel_run_dir(
+    run_dir: Path | str, grace_s: float = 3.0, *, pid: int | None = None
+) -> None:
     """Cancel a run by its directory alone — no live handle needed, so it works
     from a fresh process after the GUI restarted (the orphan case).
 
@@ -402,15 +404,25 @@ def cancel_run_dir(run_dir: Path | str, grace_s: float = 3.0) -> None:
     if it's still alive (a blocking training call ignores the flag), kill the
     worker's process group (SIGTERM, then SIGKILL). Writes ``cancelled`` only if
     the worker didn't already land a terminal status (preserves a clean partial).
+
+    ``pid`` is for the process that spawned the worker (:meth:`LocalExecutor.cancel`), which
+    knows it without reading the envelope. Then a worker whose ``job.json`` cannot be read is
+    still stopped, where the envelope's pid would raise before killing anything (#260), and
+    there is no reuse to guard against: the pid of a child this process has not reaped cannot
+    be recycled, and once it is reaped :func:`_alive` says so. The envelope still gets
+    ``cancelled`` if it can be read.
     """
     run_dir = Path(run_dir)
     rundir.request_cancel(run_dir)
-    pid = rundir.read_pid(run_dir)
-    # Don't signal a recycled pid that is no longer our worker (PID reuse guard).
-    killable = pid is not None and _is_our_worker(pid, run_dir)
+    if pid is None:
+        pid = rundir.read_pid(run_dir)
+        # Don't signal a recycled pid that is no longer our worker (PID reuse guard).
+        killable = pid is not None and _is_our_worker(pid, run_dir)
+    else:
+        killable = True
     deadline = time.monotonic() + max(grace_s, 0.0)
     while time.monotonic() < deadline:
-        if not killable or not _alive(pid) or rundir.read_status(run_dir) in _TERMINAL:
+        if not killable or not _alive(pid) or _status_or_none(run_dir) in _TERMINAL:
             break
         time.sleep(0.1)
     if killable and _alive(pid):
@@ -420,8 +432,18 @@ def cancel_run_dir(run_dir: Path | str, grace_s: float = 3.0) -> None:
             time.sleep(0.1)
         if _alive(pid):
             _kill_tree(pid, force=True)
-    if rundir.read_status(run_dir) not in _TERMINAL:
+    status = _status_or_none(run_dir)
+    if status is not None and status not in _TERMINAL:
         rundir.set_status(run_dir, JobStatus.CANCELLED, error="cancelled by user")
+
+
+def _status_or_none(run_dir: Path) -> JobStatus | None:
+    """The envelope's status, or ``None`` when it cannot be read: a cancel stops the worker
+    whatever its envelope says, so an unreadable one must not stop the cancel first."""
+    try:
+        return rundir.read_status(run_dir)
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 class LocalExecutor(Executor):
@@ -461,7 +483,16 @@ class LocalExecutor(Executor):
                 **new_process_group_kwargs(),
             )
         _own_child(proc)
-        rundir.set_pid(run_dir, proc.pid)  # so a later/restarted cancel can find it
+        try:
+            rundir.set_pid(run_dir, proc.pid)  # so a later/restarted cancel can find it
+        except BaseException:
+            # No handle leaves this call, so nothing else could ever stop this worker (#260).
+            _kill_tree(proc.pid, force=True)
+            try:
+                proc.wait(timeout=_REAP_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                pass  # unreapable; the caller's error is the one to report
+            raise
         self._runs[job.job_id] = run_dir
         self._procs[job.job_id] = proc
         return job.job_id
@@ -476,7 +507,8 @@ class LocalExecutor(Executor):
         return rundir.read_envelope(self._runs[job_id]).get("error")
 
     def cancel(self, job_id: str) -> None:
-        cancel_run_dir(self._runs[job_id])
+        proc = self._procs.get(job_id)
+        cancel_run_dir(self._runs[job_id], pid=None if proc is None else proc.pid)
 
     def stream_progress(self, job_id: str) -> Iterator[ProgressEvent]:
         run_dir = self._runs[job_id]
