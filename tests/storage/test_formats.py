@@ -18,6 +18,10 @@ model's width, 384, as part of the format, and the test of the npz reader had be
 against the same wrong name. So every such key must show in the saved shape: an open part
 as open, a named axis by its name, a stated type as that type.
 
+**A pre-release marker that cannot act** is the same class again: a misspelled test or
+scope makes a condition the doorway cannot evaluate, which holds for no file, so the marker
+refuses nothing; a marker with no condition refuses every file of its number.
+
 No test here builds samples or reads a sample set; the saved shapes are read as files.
 """
 
@@ -59,7 +63,47 @@ def problems(table: dict[str, formats.Format]) -> list[str]:
         for key in row.entry_lists:
             if not key.isidentifier():
                 out.append(f"{name}: entry_lists {key!r} is not a list's key")
+        for marker in row.pre_release:
+            out += marker_problems(row, marker)
         out += shape_problems(row)
+    return out
+
+
+def marker_problems(row: formats.Format, marker: formats.PreReleaseMarker) -> list[str]:
+    """What would make a pre-release marker refuse nothing, or every file of its number.
+
+    A condition the doorway cannot evaluate holds for no file, so a misspelled test or
+    scope refuses nothing and nothing says so.
+    """
+    out: list[str] = []
+    if row.kind not in (*formats.RECORD_KINDS, "zarr"):
+        out.append(
+            f"{row.name}: a marker on a {row.kind} line, which no doorway checks"
+        )
+    if marker.scope not in ("file", "entry"):
+        out.append(f"{row.name}: a marker of unknown scope {marker.scope!r}")
+    if marker.scope == "entry" and not row.entry_lists:
+        out.append(f"{row.name}: an entry marker on a line with no entry_lists")
+    if not 1 <= marker.number <= row.current:
+        out.append(f"{row.name}: a marker for number {marker.number}, not on this line")
+    if not marker.when:
+        out.append(f"{row.name}: a marker with no condition refuses every file")
+    if not marker.what:
+        out.append(f"{row.name}: a marker that does not say which form it is")
+    lists = {f"{name}[]" for name in (*row.entry_lists, "*")}
+    for condition in marker.when:
+        if condition.test not in formats.CONDITION_TESTS:
+            out.append(f"{row.name}: a condition of unknown test {condition.test!r}")
+        if condition.part == formats.FOLDER_PART:
+            if row.kind not in formats.RECORD_KINDS or marker.scope != "file":
+                out.append(f"{row.name}: a folder condition off a record file")
+            if condition.test not in ("has", "lacks"):
+                out.append(f"{row.name}: a folder condition tests has or lacks only")
+        elif marker.scope == "entry" and condition.part.split(".")[0] not in lists:
+            out.append(
+                f"{row.name}: an entry condition on {condition.part!r}, which names "
+                "none of the line's entry_lists"
+            )
     return out
 
 
@@ -98,6 +142,19 @@ def shape_problems(row: formats.Format) -> list[str]:
     return out
 
 
+def _marker(*, test="has", when=None, **changes) -> formats.PreReleaseMarker:
+    """A well-formed marker for ``track_record``, with one thing changed."""
+    marker = formats.PreReleaseMarker(
+        number=1,
+        scope="file",
+        when=(formats.Condition("", test, "old_key"),),
+        what="it holds old_key",
+    )
+    if when is not None:
+        changes["when"] = when
+    return dataclasses.replace(marker, **changes)
+
+
 def planted(**changes) -> dict[str, formats.Format]:
     """The real table with one line changed."""
     row = dataclasses.replace(formats.get("track_record"), **changes)
@@ -120,6 +177,36 @@ def test_every_line_is_well_formed():
         ({"entry_lists": ("runs[]",)}, "is not a list's key"),
         ({"places": (("laptop", "x.yaml"),)}, "unknown root"),
         ({"shapes": ()}, "no shape recorded"),
+        ({"pre_release": (_marker(test="present"),)}, "unknown test 'present'"),
+        ({"pre_release": (_marker(scope="files"),)}, "unknown scope 'files'"),
+        ({"pre_release": (_marker(scope="entry"),)}, "no entry_lists"),
+        ({"pre_release": (_marker(number=2),)}, "number 2, not on this line"),
+        ({"pre_release": (_marker(when=()),)}, "refuses every file"),
+        ({"pre_release": (_marker(what=""),)}, "does not say which form"),
+        (
+            {
+                "kind": "zarr",
+                "pre_release": (
+                    _marker(when=(formats.Condition("<folder>", "has", "old"),)),
+                ),
+            },
+            "a folder condition off a record file",
+        ),
+        (
+            {
+                "pre_release": (
+                    _marker(when=(formats.Condition("<folder>", "set", "old"),)),
+                ),
+            },
+            "tests has or lacks only",
+        ),
+        (
+            {
+                "entry_lists": ("runs",),
+                "pre_release": (_marker(scope="entry"),),
+            },
+            "names none of the line's entry_lists",
+        ),
         (
             {
                 "shapes": (

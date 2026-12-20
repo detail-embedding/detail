@@ -65,12 +65,25 @@ class ShapeChange:
     sample_set: str = ""
 
 
+#: What a marker's condition can test of a member: that it is there, that it is not, that
+#: it holds one value, or that it holds a value that says something (not null, and not an
+#: empty list, mapping or text), for a key a later writer still writes, as ``null``.
+CONDITION_TESTS = ("has", "lacks", "equals", "set")
+
+#: The part that is the folder a record file is in, for a form told apart by what lies
+#: beside the file (an experiment's ``sessions/``); its member is a folder name or a glob,
+#: and its tests are ``has`` and ``lacks``. A zarr group is never tested this way: its
+#: check reads nothing beyond the group's own ``zarr.json``, whose attributes are its
+#: part ``""``.
+FOLDER_PART = "<folder>"
+
+
 @dataclass(frozen=True)
 class Condition:
     """One test a pre-release marker makes of a file or an entry."""
 
     part: str
-    test: str  # "has" | "lacks" | "equals"
+    test: str  # one of CONDITION_TESTS
     member: str
     value: object = None
 
@@ -180,6 +193,21 @@ _PARTIAL_STATUS = (
 _PROVENANCE_TYPES = {"provenance.code_sha": "null|str"}
 
 
+def _old(what: str, *when: Condition, scope: str = "file") -> PreReleaseMarker:
+    """A form only a Detail from before the first release (2026-11-11) wrote, at number
+    1. The rows and how each was checked against the release are #185's."""
+    return PreReleaseMarker(number=1, scope=scope, when=when, what=what)
+
+
+_C = Condition
+_PER_TRACK_DETECT = (
+    "a keypoint detect run in the per-track layout, from before 2026-10-21"
+)
+_PER_TRACK_TRACK = "a keypoint track run made from a per-track keypoint detect run"
+_DOWNSAMPLED = "a run made on downsampled video, a stage removed before the release"
+_OLD_NODE_CACHE = "a node cache from before every node listed its clips"
+
+
 #: ``recording.yaml``'s lists that are read one entry at a time
 #: (``storage/recording.run_entries``): a run or a stream entry with a pre-release form
 #: costs that run or that stream, never the recording (``DESIGN_PLAN.md`` §3 *One
@@ -225,6 +253,14 @@ _ROWS: tuple[Format, ...] = (
                 "(EXPERIMENT_FEATURES). The file's own shape is the same as at 1.",
                 raises=True,
                 old_meaning="1: no such feature is stored anywhere in the experiment",
+            ),
+        ),
+        pre_release=(
+            _old(
+                "a sessions/ folder and no recordings/, from before recordings were "
+                "called that",
+                _C(FOLDER_PART, "has", "sessions"),
+                _C(FOLDER_PART, "lacks", "recordings"),
             ),
         ),
     ),
@@ -359,6 +395,19 @@ _ROWS: tuple[Format, ...] = (
         open={"streams[].metadata": "an importer's own"},
         entry_lists=_RECORDING_ENTRY_LISTS,
         shapes=_FIRST,
+        pre_release=(
+            _old(
+                _DOWNSAMPLED,
+                _C("detection_runs[]", "set", "downsampling_run_id"),
+                scope="entry",
+            ),
+            _old(
+                "a stream with a type and no shape, from before streams had shapes",
+                _C("streams[]", "has", "type"),
+                _C("streams[]", "lacks", "shape"),
+                scope="entry",
+            ),
+        ),
     ),
     Format(
         "video_part",
@@ -437,6 +486,19 @@ _ROWS: tuple[Format, ...] = (
             "parts[].gpu": "int|null",
         },
         shapes=_FIRST,
+        pre_release=(
+            _old(_DOWNSAMPLED, _C("job", "set", "downsampling_run_id")),
+            _old(
+                _PER_TRACK_DETECT,
+                _C("job", "equals", "type", "keypoint_detect"),
+                _C("job", "lacks", "detection_run_id"),
+            ),
+            _old(
+                _PER_TRACK_TRACK,
+                _C("job", "equals", "type", "keypoint_track"),
+                _C("job", "lacks", "tracking_run_id"),
+            ),
+        ),
     ),
     Format(
         "part_progress",
@@ -613,6 +675,13 @@ _ROWS: tuple[Format, ...] = (
                 sample_set=_SET,
             ),
         ),
+        pre_release=(
+            _old(
+                "an embedding run made with temporal stacking",
+                _C("", "has", "temporal_stack_s"),
+            ),
+            _old("a derived embedding run", _C("", "has", "derived_basis_digest")),
+        ),
     ),
     Format(
         "embedding_part",
@@ -662,6 +731,10 @@ _ROWS: tuple[Format, ...] = (
         in_run_folder=True,
         open={"coverage": "keyed by video part", "resolved": "a method's own"},
         shapes=_FIRST,
+        pre_release=(
+            _old(_PER_TRACK_DETECT, _C("", "lacks", "detection_run_id")),
+            _old(_PER_TRACK_DETECT, _C(FOLDER_PART, "has", "track_*")),
+        ),
     ),
     Format(
         "keypoint_detect_part",
@@ -681,6 +754,13 @@ _ROWS: tuple[Format, ...] = (
             "candidate_scores": ("K", "C"),
         },
         shapes=_FIRST,
+        pre_release=(
+            _old(
+                _PER_TRACK_DETECT,
+                _C("", "has", "skeleton_names"),
+                _C("", "lacks", "layout"),
+            ),
+        ),
     ),
     Format(
         "keypoint_track_record",
@@ -698,6 +778,7 @@ _ROWS: tuple[Format, ...] = (
             "coverage.*": "keyed by video part",
         },
         shapes=_FIRST,
+        pre_release=(_old(_PER_TRACK_TRACK, _C("", "lacks", "tracking_run_id")),),
     ),
     Format(
         "keypoint_track_assignment",
@@ -990,6 +1071,25 @@ _ROWS: tuple[Format, ...] = (
             "resolved_paths": "keyed by label id",
         },
         shapes=_FIRST,
+        pre_release=(
+            _old(
+                "names stored per node, from before labels had ids",
+                _C("", "lacks", "labels"),
+                _C("", "lacks", "node_labels"),
+            ),
+            _old(
+                "names stored per cluster count, from before labels had ids",
+                _C("", "set", "names_by_granularity"),
+            ),
+            _old(
+                "names stored at one cluster count, from before labels had ids",
+                _C("", "set", "granularity"),
+            ),
+            _old(
+                "names stored at one cluster count, from before labels had ids",
+                _C("", "set", "names"),
+            ),
+        ),
     ),
     Format(
         "temporal_fit",
@@ -1019,6 +1119,14 @@ _ROWS: tuple[Format, ...] = (
         in_run_folder=True,
         dims={"leaf_rec_pos": ("R", "16", "16"), "leaf_rec_time_ns": ("R",)},
         shapes=_FIRST,
+        pre_release=(
+            _old(_OLD_NODE_CACHE, _C("", "has", "pictured")),
+            _old(_OLD_NODE_CACHE, _C("", "has", "min_cluster_s")),
+            _old(_OLD_NODE_CACHE, _C("", "lacks", "clips")),
+            _old(_OLD_NODE_CACHE, _C("", "lacks", "built_from")),
+            _old(_OLD_NODE_CACHE, _C("built_from", "lacks", "rules")),
+            _old(_OLD_NODE_CACHE, _C("built_from", "equals", "rules", 1)),
+        ),
     ),
     Format(
         "snapshot",

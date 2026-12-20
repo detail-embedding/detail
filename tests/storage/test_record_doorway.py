@@ -574,17 +574,21 @@ def test_an_entry_marker_refuses_the_entry_and_nothing_else(tmp_path, planted):
             formats.PreReleaseMarker(
                 number=1,
                 scope="entry",
-                when=(formats.Condition("", "has", "session_id"),),
+                when=(formats.Condition("recordings[]", "has", "session_id"),),
                 what="it names a session",
             ),
         ),
     )
     formats.FORMATS["processing_run"] = row  # the fixture's setitem restores it
     path = _run(tmp_path, {"schema_version": 2, "id": "r"})
-    records.check_entry({"id": "a", "later": 1}, "processing_run", path)
+    records.check_entry({"id": "a", "later": 1}, "processing_run", path, "recordings")
     with pytest.raises(PreReleaseFormatError) as refused:
-        records.check_entry({"id": "a", "session_id": "s"}, "processing_run", path)
+        records.check_entry(
+            {"id": "a", "session_id": "s"}, "processing_run", path, "recordings"
+        )
     assert refused.value.detail == "run.yaml: it names a session"
+    # the marker names its list: the same entry in another list is read
+    records.check_entry({"id": "a", "session_id": "s"}, "processing_run", path, "other")
 
 
 # --------------------------------------------------------------------------- #

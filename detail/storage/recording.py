@@ -320,7 +320,7 @@ def _entry_refusal(entry: object, list_name: str, path: Path | str):
     if not isinstance(entry, dict):
         return ValueError(f"{list_name}: an entry is not a mapping")
     try:
-        records.check_entry(entry, "recording_record", path)
+        records.check_entry(entry, "recording_record", path, list_name)
     except StoredFormatError as refused:
         return refused
     return None

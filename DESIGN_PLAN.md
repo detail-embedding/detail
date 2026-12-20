@@ -477,7 +477,7 @@ class ShapeChange:
 @dataclass(frozen=True)
 class Condition:
     part: str               # a part path (below); "" is the top level
-    test: str               # "has" | "lacks" | "equals"
+    test: str               # "has" | "lacks" | "equals" | "set" (not null, and not empty)
     member: str             # the member, array or attribute the test is about
     value: object = None    # for "equals"
 

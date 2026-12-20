@@ -210,7 +210,7 @@ def entry_marker(monkeypatch):
     marker = formats.PreReleaseMarker(
         number=1,
         scope="entry",
-        when=(formats.Condition("", "has", OLD_MEMBER),),
+        when=(formats.Condition("*[]", "has", OLD_MEMBER),),
         what="it names a session",
     )
     planted = dataclasses.replace(row, pre_release=(*row.pre_release, marker))
