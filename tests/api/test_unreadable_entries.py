@@ -550,8 +550,11 @@ def test_it_writes_nothing(experiment_dir):
             if p.is_file()
         }
 
+    # Opened first: holding the experiment writes its lock folder, which is the open's
+    # doing, not the listing's.
+    experiment = Experiment.open(experiment_dir)
     before = state()
-    Experiment.open(experiment_dir).unreadable_entries()
+    experiment.unreadable_entries()
     assert state() == before
 
 

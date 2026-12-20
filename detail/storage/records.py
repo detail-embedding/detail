@@ -26,6 +26,7 @@ from detail.storage import read_cache
 __all__ = [
     "check_body",
     "check_entry",
+    "create_record_exclusive",
     "display_path",
     "newer_sentence",
     "parse_record",
@@ -70,6 +71,14 @@ def write_record(
     """Write ``body`` to ``path`` as ``format`` (``core.records.write_record``)."""
     path = Path(path)
     _core.write_record(path, format, body, number=number, permissions=permissions)
+    read_cache.forget_document(path)
+
+
+def create_record_exclusive(path: Path | str, format: str, body: Mapping) -> None:
+    """Create the record at ``path`` only if no file is there
+    (``core.records.create_record_exclusive``)."""
+    path = Path(path)
+    _core.create_record_exclusive(path, format, body)
     read_cache.forget_document(path)
 
 

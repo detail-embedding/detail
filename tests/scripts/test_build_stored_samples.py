@@ -62,6 +62,24 @@ def test_the_build_refuses_to_isolate_after_detail_is_imported(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+def test_the_build_names_a_fixed_computer():
+    """The experiment lock writes the computer's id and name into each experiment it
+    opens; a set built with the builder's own would name that computer
+    (DESIGN_PLAN.md §6). The build sets the two variables the lock reads."""
+    import inspect
+
+    from detail.storage import experiment_lock
+
+    assert set(build.SAMPLE_COMPUTER_ENV) == {
+        experiment_lock.COMPUTER_ID_ENV,
+        experiment_lock.COMPUTER_NAME_ENV,
+    }
+    assert all(build.SAMPLE_COMPUTER_ENV.values())
+    assert "os.environ.update(SAMPLE_COMPUTER_ENV)" in inspect.getsource(
+        build.isolate_machine
+    )
+
+
 def test_logs_and_other_folders_stay_out_of_a_set(tmp_path):
     _write(tmp_path, "workspace/samples/config.yaml", "schema_version: 1\n")
     _write(tmp_path, "workspace/samples/runs/run_001/worker.log", "text\n")

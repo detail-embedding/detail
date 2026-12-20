@@ -294,6 +294,14 @@ def step(step_id: str) -> Callable:
 # --------------------------------------------------------------------------- #
 # The isolated machine
 # --------------------------------------------------------------------------- #
+#: The computer every sample set is built on, as the experiment lock's files name it: the
+#: lock module's two environment variables (``storage/experiment_lock.py``).
+SAMPLE_COMPUTER_ENV = {
+    "DETAIL_COMPUTER_ID": "5a3b1e5a3b1e",
+    "DETAIL_COMPUTER_NAME": "sample-builder",
+}
+
+
 def isolate_machine(out: Path, models: str) -> None:
     """Point every machine folder at ``out`` before ``detail`` is imported.
 
@@ -313,6 +321,9 @@ def isolate_machine(out: Path, models: str) -> None:
     os.environ["DETAIL_CONFIG_DIR"] = str(config_dir)
     os.environ["DETAIL_MODEL_DIR"] = str(machine / "models")
     os.environ["DETAIL_PREVIEW_DIR"] = str(machine / "previews")
+    # The experiment lock names the computer in its files (DESIGN_PLAN.md §6): a fixed id
+    # and name, so no sample names the computer that built it.
+    os.environ.update(SAMPLE_COMPUTER_ENV)
     (config_dir / "storage.yaml").write_text(
         "schema_version: 1\n"
         "storage:\n"

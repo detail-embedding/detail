@@ -38,13 +38,15 @@ from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 
-import yaml
-
 from detail.core import atomic
+from detail.core.errors import StoredFormatError
+from detail.storage import records
 
 LOCK_DIRNAME = ".detail_lock"
 LOCK_FILENAME = "lock.yaml"
-SCHEMA_VERSION = 1
+#: The two files' lines in the table of formats (``core/formats.py``).
+_LOCK_FORMAT = "experiment_lock"
+_HOLDER_FORMAT = "experiment_lock_holder"
 
 #: How often a process rewrites its holder file.
 LOCK_REFRESH_S = 30
@@ -304,6 +306,10 @@ def force_wait_text(computer: str, seconds_left: float) -> str:
 # --------------------------------------------------------------------------- #
 # the files
 # --------------------------------------------------------------------------- #
+class _TakenMeanwhile(Exception):
+    """``lock.yaml`` changed hands between the read and the rewrite of ``released``."""
+
+
 class _Unreadable(Exception):
     """``lock.yaml`` exists but is empty or cannot be parsed."""
 
@@ -340,34 +346,14 @@ def _read_lock_file(path: Path) -> dict | None:
         _Unreadable: The file is empty, is not a mapping, or lacks ``computer_id`` / ``token``.
     """
     try:
-        text = atomic.read_text(path)
+        record = records.read_record(path, _LOCK_FORMAT)
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, StoredFormatError) as exc:
         raise _Unreadable(str(exc)) from exc
-    try:
-        record = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise _Unreadable(str(exc)) from exc
-    if (
-        not isinstance(record, dict)
-        or not record.get("computer_id")
-        or not record.get("token")
-    ):
+    if not record.get("computer_id") or not record.get("token"):
         raise _Unreadable("not a lock record")
     return record
-
-
-def _dump(record: dict) -> bytes:
-    ordered = {"schema_version": record.get("schema_version", SCHEMA_VERSION)}
-    ordered.update((k, v) for k, v in record.items() if k != "schema_version")
-    return yaml.safe_dump(ordered, sort_keys=False).encode("utf-8")
-
-
-def _write_atomic(path: Path, record: dict) -> None:
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    tmp.write_bytes(_dump(record))
-    atomic.replace(tmp, path)
 
 
 def _create_lock(experiment_dir: Path, cid: str, name: str) -> str:
@@ -379,18 +365,13 @@ def _create_lock(experiment_dir: Path, cid: str, name: str) -> str:
     lock_dir(experiment_dir).mkdir(exist_ok=True)
     token = secrets.token_hex(16)
     record = {
-        "schema_version": SCHEMA_VERSION,
         "computer": name,
         "computer_id": cid,
         "token": token,
         "since": _now_iso(),
         "released": False,
     }
-    fd = os.open(_lock_path(experiment_dir), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(_dump(record))
-        handle.flush()
-        os.fsync(handle.fileno())
+    records.create_record_exclusive(_lock_path(experiment_dir), _LOCK_FORMAT, record)
     return token
 
 
@@ -406,8 +387,16 @@ def _set_released(experiment_dir: Path, token: str, released: bool) -> None:
         return
     if bool(record.get("released")) == released:
         return
-    record["released"] = released
-    _write_atomic(path, record)
+
+    def change(held: dict) -> None:
+        if held.get("token") != token:
+            raise _TakenMeanwhile  # taken over since the read: write nothing
+        held["released"] = released
+
+    try:
+        records.update_record(path, _LOCK_FORMAT, change)
+    except (_TakenMeanwhile, FileNotFoundError, OSError, StoredFormatError):
+        return
 
 
 def _process_started_iso(pid: int) -> str:
@@ -423,14 +412,10 @@ def _process_started_iso(pid: int) -> str:
 def _write_holder(experiment_dir: Path, cid: str, kind: str) -> None:
     """Write this process's holder file whole; its modification time is the sign of life."""
     pid = os.getpid()
-    _write_atomic(
+    records.write_record(
         _holder_path(experiment_dir, cid, pid),
-        {
-            "schema_version": SCHEMA_VERSION,
-            "pid": pid,
-            "kind": kind,
-            "started": _process_started_iso(pid),
-        },
+        _HOLDER_FORMAT,
+        {"pid": pid, "kind": kind, "started": _process_started_iso(pid)},
     )
 
 
@@ -452,10 +437,9 @@ def _moved_locks(experiment_dir: Path) -> list[Path]:
 
 def _read_holder_file(path: Path) -> dict:
     try:
-        record = yaml.safe_load(atomic.read_text(path))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return records.read_record(path, _HOLDER_FORMAT)
+    except (OSError, StoredFormatError):
         return {}
-    return record if isinstance(record, dict) else {}
 
 
 def _holder_gone(path: Path) -> bool:

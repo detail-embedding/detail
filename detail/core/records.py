@@ -375,6 +375,31 @@ def write_record(
     _dump(path, formats.get(format), _numbered(body, format, number), permissions)
 
 
+def create_record_exclusive(path: Path | str, format: str, body: Mapping) -> None:
+    """Create the record at ``path`` as ``format``, only if no file is there.
+
+    An exclusive create, which the file system grants to exactly one process: for a record
+    two computers may race to create (the experiment lock's ``lock.yaml``,
+    ``DESIGN_PLAN.md`` §6). The text is dumped before the file is created, so a value that
+    is not plain data leaves no file; it is flushed to disk before this returns.
+
+    Raises:
+        FileExistsError: a file is already at ``path``.
+        ValueError: ``format`` is not a YAML record.
+        yaml.representer.RepresenterError: ``body`` holds a value that is not plain data.
+    """
+    path = Path(path)
+    if formats.get(format).kind != "yaml":
+        raise ValueError(f"{format} is not a YAML record")
+    data = yaml.safe_dump(_numbered(body, format), sort_keys=False).encode("utf-8")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 def record_text(format: str, body: Mapping) -> str:
     """The YAML text :func:`write_record` writes for ``body``, for a record that is not a
     file of its own: the manifest written into an experiment archive."""

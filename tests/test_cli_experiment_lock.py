@@ -72,10 +72,27 @@ def _opens(command) -> set[str]:
     return found
 
 
+#: Read-only commands that read the experiment's folder without opening it, and why. They
+#: are in ``READ_ONLY_COMMANDS`` and open through neither.
+READ_WITHOUT_OPENING = {
+    "experiment check": (
+        "reads every file through the file check, so it also works on an experiment this "
+        "Detail refuses to open (DESIGN_PLAN.md §15, The file check)"
+    ),
+}
+
+
 def _problems(commands) -> list[str]:
     out = []
     for path, command in commands:
         opens = _opens(command)
+        if path in READ_WITHOUT_OPENING:
+            if opens or path not in cli.READ_ONLY_COMMANDS:
+                out.append(
+                    f"{path}: reads without opening, so it opens nothing and is in "
+                    "READ_ONLY_COMMANDS"
+                )
+            continue
         if path in cli.OPENS_NOTHING:
             if opens:
                 out.append(
@@ -199,6 +216,11 @@ def test_the_sweep_catches_a_command_that_opens_another_way():
     def listed_but_holds(experiment_dir):
         cli._open_experiment(experiment_dir)
 
+    @click.command()
+    @click.argument("experiment_dir")
+    def check_that_holds(experiment_dir):
+        cli._open_experiment(experiment_dir)
+
     def _try_open(experiment_dir):
         return experiment_dir
 
@@ -213,15 +235,17 @@ def test_the_sweep_catches_a_command_that_opens_another_way():
             ("probe reader", unlisted_reader),
             ("experiment status", listed_but_holds),
             ("probe lookalike", lookalike),
+            ("experiment check", check_that_holds),
         ]
     )
-    assert len(problems) == 4
+    assert len(problems) == 5
     assert "probe bare: takes --experiment and opens through neither" in problems[0]
     assert problems[1].startswith("probe reader: uses _read_experiment only if")
     assert problems[2].startswith("experiment status: uses _read_experiment only if")
     assert (
         "probe lookalike: takes --experiment and opens through neither" in problems[3]
     )
+    assert problems[4].startswith("experiment check: reads without opening")
 
 
 def test_the_keypoint_commands_open_through_the_cli_opens():
@@ -288,9 +312,11 @@ def _lock_stamps(experiment_dir: Path) -> dict[str, int]:
 
 
 def _invoke(path: str, experiment_dir: Path, *extra: str):
-    return CliRunner().invoke(
-        main, [*path.split(), "--experiment", str(experiment_dir), *extra]
-    )
+    if path in READ_WITHOUT_OPENING:  # takes the folder as an argument, not an option
+        where = [str(experiment_dir)]
+    else:
+        where = ["--experiment", str(experiment_dir)]
+    return CliRunner().invoke(main, [*path.split(), *where, *extra])
 
 
 @pytest.mark.parametrize("path", cli.READ_ONLY_COMMANDS)

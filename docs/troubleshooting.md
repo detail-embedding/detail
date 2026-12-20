@@ -20,3 +20,19 @@ One file of that item is damaged, or a newer Detail made it. The rest of the exp
 
 - *Made by a newer Detail*: update Detail on this computer.
 - *Cannot be read*, with a line number: the file is damaged. Restore it from a backup, or delete the item and make it again.
+
+## This experiment is in use on another computer {#in-use}
+
+An experiment is open on one computer at a time, so that two computers never write to it at once. The message names the computer that has it and since when.
+
+- Close Detail on that computer. The experiment is free a few minutes after the last Detail window, command or run there ends.
+- If that computer crashed or was turned off, the message says the experiment was *left open* there. Take it over: answer **Open here** in the app, or run `detail experiment take-over --experiment <experiment folder>`.
+- If Detail is still running there and nobody can close it (a laptop left open somewhere, say), **Take over anyway** in the app, or `detail experiment take-over --force`, takes it from that computer. Its runs stop, and Detail waits about 40 seconds before it writes anything.
+
+**Everyone who shares a drive updates together.** A copy of Detail installed before this protection does not know about it: it neither refuses nor is refused, so two computers could write to the same experiment at once. Update Detail on every computer that opens experiments on the drive.
+
+## Detail cannot tell which computer this is {#which-computer}
+
+Detail tells computers apart by an id the operating system keeps (`/etc/machine-id` on Linux, the hardware id on a Mac, the machine GUID on Windows). Without one it will not open an experiment, because it could not tell whether another computer has it.
+
+This happens mostly in a container or a stripped-down Linux system with no `/etc/machine-id`. Either create one (`systemd-machine-id-setup`, or mount the host's `/etc/machine-id` into the container), or give each computer its own id in the environment: `DETAIL_COMPUTER_ID=<12 hex characters, different on each computer>`.

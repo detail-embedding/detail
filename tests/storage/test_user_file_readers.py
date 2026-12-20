@@ -63,11 +63,6 @@ YAML_ALLOWED: dict[str, tuple[int, str]] = {
         "with the number check (tests/storage/test_record_doorway.py holds that scan)",
     ),
     "configs/baselines.py": (1, "baselines shipped inside the package"),
-    "storage/experiment_lock.py": (
-        2,
-        "the lock's two files, which DETAIL writes; one it cannot read is a state of the "
-        "lock (being opened), not a user's mistake",
-    ),
     "trainers/ultralytics_yolo.py": (3, "files the trainer and Ultralytics write"),
 }
 
