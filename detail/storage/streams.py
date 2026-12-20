@@ -204,11 +204,10 @@ def append_stream_to_recording_yaml(recording_dir: Path | str, manifest: dict) -
     name = manifest["name"]
 
     def change(data: dict) -> None:
-        existing = list(data.get("streams", []))
-        if any(entry.get("name") == name for entry in existing):
+        taken = recording_store.every_entry(data, recording_store.STREAMS_LIST)
+        if any(entry.get("name") == name for entry in taken):
             raise ValueError(f"stream name {name!r} already exists in recording")
-        existing.append(manifest)
-        data["streams"] = existing
+        data["streams"] = [*data.get("streams", []), manifest]
 
     recording_store.update_recording(recording_dir, change)
 
@@ -285,7 +284,7 @@ def set_stream_offset(recording_dir: Path | str, name: str, offset_ns: int) -> N
     """
 
     def change(data: dict) -> None:
-        streams = data.get("streams", [])
+        streams = recording_store.every_entry(data, recording_store.STREAMS_LIST)
         match = next((s for s in streams if s.get("name") == name), None)
         if match is None:
             raise ValueError(f"unknown stream {name!r}")

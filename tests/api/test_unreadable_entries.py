@@ -30,6 +30,12 @@ never damaged* hold each.
 because of which version made it. A delete of a run or a stream names the entry it
 removes (``update_recording(removing=...)``), and goes ahead whatever made it.
 
+**A writer walks past an entry it cannot use.** A writer that looks through a run list or
+``streams[]`` for the entry it changes (a status, the next id, a stream's offset) walks
+``recording_store.every_entry``. One that called ``entry.get`` on every entry stopped at
+one that is not a mapping, and the reconcile every open runs is such a writer: a run still
+marked active beside one kept the experiment from opening.
+
 **A member this Detail does not know is not what makes an entry unusable**
 (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*): such an entry is used. An
 entry this Detail cannot use is one that is not a mapping, or has a pre-release form.
@@ -51,6 +57,7 @@ from detail.core import formats
 from detail.core.errors import NewerFormatError
 from detail.core.errors import PreReleaseFormatError
 from detail.storage import recording as recording_store
+from detail.storage import streams as streams_store
 from detail.storage import unreadable_items
 from tests.stored_samples import place
 
@@ -361,6 +368,44 @@ def test_a_stream_entry_that_is_not_a_mapping_costs_that_stream_only(experiment_
     recording = experiment.get_recording("recording_000")
     assert "scored" not in [s["name"] for s in recording.streams]
     assert recording.detection_runs
+
+
+def test_an_entry_that_is_not_a_mapping_stops_no_writer(experiment_dir):
+    """A writer that walks a run list or ``streams[]`` itself (to set a status, take the
+    next id, add a stream or set an offset) passes over an entry that is not a mapping
+    and writes it back: the entry costs itself only. The reconcile every open runs is
+    one of them, so a run still marked active beside such an entry stopped the
+    experiment from opening."""
+    path = experiment_dir / RECORDING / "recording.yaml"
+    lists = (*recording_store.RUN_LISTS, recording_store.STREAMS_LIST)
+
+    def tear(body: dict) -> None:
+        for name in lists:
+            body.setdefault(name, []).insert(0, "torn")
+        body["detection_runs"][1]["status"] = "running"  # det_01; its job ended
+
+    _edit(path, tear)
+    experiment = Experiment.open(experiment_dir)
+    assert experiment.reconcile_recording_runs() == 1
+    recording = experiment.get_recording("recording_000")
+    recording_store.set_run_status(recording.dir, "tracking_runs", "track_01", "failed")
+    added = recording._reserve_run(
+        "tracking_runs", "track", lambda run_id: {"id": run_id, "status": "pending"}
+    )
+    streams_store.append_stream_to_recording_yaml(
+        recording.dir, {"name": "added", "clock": "stream_seconds"}
+    )
+    streams_store.set_stream_offset(recording.dir, "events", 5)
+
+    stored = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    assert [stored[name][0] for name in lists] == ["torn"] * len(lists)
+    det_01 = stored["detection_runs"][1]
+    assert (det_01["id"], det_01["status"]) == ("det_01", "complete")
+    tracking = {e["id"]: e["status"] for e in stored["tracking_runs"][1:]}
+    assert tracking["track_01"] == "failed" and tracking[added] == "pending"
+    streams = {s["name"]: s for s in stored["streams"][1:]}
+    assert "added" in streams
+    assert streams["events"]["alignment"]["offset_ns"] == 5
 
 
 def test_an_unknown_member_inside_a_streams_metadata_is_the_importers_own(

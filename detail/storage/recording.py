@@ -477,12 +477,12 @@ def set_run_status(
 ) -> bool:
     """Set the ``run_id`` entry's ``status`` in ``recording.yaml[runs_key]``. Returns
     whether an entry was updated."""
-    runs = read_recording(recording_dir).get(runs_key, [])
+    runs = every_entry(read_recording(recording_dir), runs_key)
     if all(entry.get("id") != run_id for entry in runs):
         return False
 
     def change(recording: dict) -> None:
-        for entry in recording.get(runs_key, []):
+        for entry in every_entry(recording, runs_key):
             if entry.get("id") == run_id:
                 entry["status"] = status
 

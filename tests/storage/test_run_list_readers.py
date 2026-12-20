@@ -20,11 +20,14 @@ recording's record but uses the same key (a keypoint teacher's ``tracking_runs``
 listed in ``NOT_A_RECORDING`` with what it is, and an entry that excuses nothing fails.
 
 **Where the scan stops.** It sees a key it can read: a literal, or a name or attribute
-called ``runs_key``. A read through any other variable is not seen; the ones left
-(``Recording._reserve_run`` and ``_set_run_status``, ``data.get(key, [])``) are writers that
-must see every entry. A check that must see every entry (a name already taken, a run that
-depends on something) reads ``recording_store.every_entry``: reading it through
-``run_entries`` is the inverse bug, guarded by ``tests/api/test_unreadable_entries.py``.
+called ``runs_key``. A read through any other variable is not seen. A check that must see
+every entry (a name already taken, a run that depends on something) reads
+``recording_store.every_entry``: reading it through ``run_entries`` is the inverse bug,
+guarded by ``tests/api/test_unreadable_entries.py``. So does a writer that walks a list to
+find the entry it changes (``Recording._reserve_run`` and ``_set_run_status``,
+``set_run_status``, the stream writers): ``every_entry`` passes over an entry that is not
+a mapping, where a bare ``entry.get`` on one stopped the reconcile every open runs
+(``test_an_entry_that_is_not_a_mapping_stops_no_writer``).
 """
 
 from __future__ import annotations

@@ -3130,7 +3130,7 @@ class Recording:
         """
         with recording_store.recording_lock(self.dir):
             data = recording_store.read_recording(self.dir)
-            run_id = self._next_run_id(data.get(key, []), prefix)
+            run_id = self._next_run_id(recording_store.every_entry(data, key), prefix)
             data.setdefault(key, []).append(make_record(run_id))
             recording_store.write_recording(self.dir, data)
         return run_id
@@ -3138,7 +3138,7 @@ class Recording:
     def _set_run_status(self, key: str, run_id: str, status: str) -> None:
         with recording_store.recording_lock(self.dir):
             data = recording_store.read_recording(self.dir)
-            for run in data.get(key, []):
+            for run in recording_store.every_entry(data, key):
                 if run.get("id") == run_id:
                     run["status"] = status
             recording_store.write_recording(self.dir, data)
