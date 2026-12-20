@@ -202,8 +202,10 @@ def read_each(
     ``ValueError`` (``JSONDecodeError`` and ``UnicodeDecodeError`` are both), and a record
     deleted between the scan and the read is ``FileNotFoundError``. An empty file parses to
     ``None`` rather than raising, so a record that is not a mapping is left out too. A
-    permission error still raises. Each skip is logged with the id, so the missing row can
-    be traced to its file.
+    permission error still raises. Each skip is logged with the id, at INFO: every surface
+    lists an item it cannot read on its own line (``DESIGN_PLAN.md`` §15 *Unreadable
+    items*), and with nothing configuring logging a warning is printed to stderr too, which
+    said the reason a second time above that line.
 
     A lookup of one record by id is not a listing and keeps raising: the caller asked for
     that record, and an absent answer would be a wrong one.
@@ -215,12 +217,12 @@ def read_each(
         try:
             record = read(record_id)
         except errors as exc:
-            _log.warning("skipping unreadable record %s: %s", record_id, exc)
+            _log.info("skipping unreadable record %s: %s", record_id, exc)
             if skipped is not None:
                 skipped.append(unreadable_entry(kind, record_id, path(record_id), exc))
             continue
         if not isinstance(record, dict):
-            _log.warning("skipping record %s: not a mapping", record_id)
+            _log.info("skipping record %s: not a mapping", record_id)
             if skipped is not None:
                 skipped.append(
                     unreadable_entry(
@@ -245,7 +247,8 @@ def list_each(
     the row is still there to show (`UnreadableEntry`). Unlike :func:`read_each` the item need
     not be a mapping — ``read`` may build an object (a ``Recording``) whose constructor reads
     its file. The catch holds the read and nothing else, and a permission error is left out
-    with the rest, because the listing reports it.
+    with the rest, because the listing reports it. The skip is logged at INFO, as
+    :func:`read_each` says why.
     """
     items: list[T] = []
     unreadable: list[UnreadableEntry] = []
@@ -253,7 +256,7 @@ def list_each(
         try:
             item = read(item_id)
         except REPORTED_RECORD_ERRORS as exc:
-            _log.warning("listing %s %s as unreadable: %s", kind, item_id, exc)
+            _log.info("listing %s %s as unreadable: %s", kind, item_id, exc)
             unreadable.append(unreadable_entry(kind, item_id, path_of(item_id), exc))
             continue
         items.append(item)

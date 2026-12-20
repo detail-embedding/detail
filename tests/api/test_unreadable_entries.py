@@ -46,6 +46,7 @@ of the table (``entry_marker``).
 from __future__ import annotations
 
 import dataclasses
+import logging
 import shutil
 from pathlib import Path
 
@@ -581,7 +582,9 @@ def _cli(*args: str):
     return result.output
 
 
-def test_experiment_status_lists_every_unreadable_item_and_counts_them(experiment_dir):
+def test_experiment_status_lists_every_unreadable_item_and_counts_them(
+    experiment_dir, caplog
+):
     (experiment_dir / RECORDING / "detections/det_01/job.json").write_bytes(b"")
     _raise_number(
         experiment_dir / RECORDING / "detections/det_02/machine.yaml", "run_machine"
@@ -609,6 +612,9 @@ def test_experiment_status_lists_every_unreadable_item_and_counts_them(experimen
         f'4 items cannot be read; run "detail experiment check {experiment_dir}" '
         "for details." in out
     )
+    # Nor a second time on stderr (`test_every_list_command_prints_its_unreadable_item`).
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [m for m in warned if "newer Detail" in m or "cannot be read" in m]
 
 
 def test_experiment_status_says_nothing_extra_when_everything_reads(experiment_dir):
@@ -627,13 +633,20 @@ def test_experiment_status_says_nothing_extra_when_everything_reads(experiment_d
         (("comparison", "list"), "comparisons/*/comparison.yaml"),
     ],
 )
-def test_every_list_command_prints_its_unreadable_item(experiment_dir, command, record):
+def test_every_list_command_prints_its_unreadable_item(
+    experiment_dir, command, record, caplog
+):
     path = sorted(experiment_dir.glob(record))[0]
     path.write_text("a: [", encoding="utf-8")
     out = _cli(*command, "--experiment", str(experiment_dir))
     shown = path.relative_to(experiment_dir).as_posix()
     assert f"  {path.parent.name}  {shown} cannot be read: line 1" in out
     assert out.count("cannot be read") == 1
+    # Nothing configures logging, so Python prints a warning to stderr: the listing's
+    # own skip logged at WARNING put the reason on a second line above the item's.
+    # (Under pytest a capture handler takes it, so `out` cannot show that.)
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [m for m in warned if "cannot be read" in m], warned
     # After the readable ones, as `docs/cli.md` says.
     assert "cannot be read" in out.splitlines()[-1]
 
