@@ -5717,7 +5717,7 @@ class RecordingDetailPage(QWidget):
             rows = []
             for s in streams:
                 offset_s = (s.get("alignment") or {}).get("offset_ns", 0) / 1e9
-                kind = s.get("role") or s.get("shape") or s.get("type", "")
+                kind = s.get("role") or s["shape"]
                 rows.append(
                     (
                         s["name"],
