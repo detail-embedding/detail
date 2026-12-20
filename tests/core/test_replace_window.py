@@ -96,7 +96,7 @@ def test_a_replace_drvfs_refuses_is_retried_and_lands(tmp_path, monkeypatch):
     atomic.replace(src, dst)
 
     assert remaining["n"] == 0
-    assert dst.read_text(encoding="utf-8") == "new"
+    assert dst.read_text(encoding="utf-8-sig") == "new"
     assert not src.exists()
 
 

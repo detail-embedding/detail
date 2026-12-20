@@ -206,7 +206,7 @@ def name_can_vanish_during_replace(path: Path | str) -> bool:
 @functools.cache
 def _mount_table() -> tuple[tuple[str, bool], ...]:
     try:
-        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as f:
+        with open("/proc/self/mountinfo", encoding="utf-8-sig", errors="replace") as f:
             return parse_mountinfo(f.read())
     except OSError:
         return ()
