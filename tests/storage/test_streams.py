@@ -12,6 +12,7 @@ def _manifest(name="medpc", offset_ns=0):
     return {
         "name": name,
         "type": "events",
+        "shape": "event",
         "columns": COLUMNS,
         "importer": "medpc",
         "alignment": {"offset_ns": offset_ns, "active": "offset"},
@@ -209,11 +210,11 @@ def test_write_canonical_is_atomic(recording_dir):
     assert (out_dir / streams_store.CANONICAL_FILENAME).is_file()
 
 
-def test_stream_shape_prefers_shape_then_type():
+def test_an_importer_type_stands_for_a_shape():
     assert streams_store.stream_shape({"shape": "interval"}) == "interval"
-    assert streams_store.stream_shape({"type": "events"}) == "event"
-    assert streams_store.stream_shape({"type": "sampled"}) == "continuous"
-    assert streams_store.stream_shape({}) == "event"
+    assert streams_store.shape_for_type("events") == "event"
+    assert streams_store.shape_for_type("sampled") == "continuous"
+    assert streams_store.shape_for_type("") == "event"
 
 
 def test_streams_by_role(recording_dir):

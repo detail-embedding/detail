@@ -6,8 +6,8 @@ can answer "what is this called" without a fit in hand. Derived state with more 
 how two files come to disagree, and this one disagrees *plausibly*: the run still opens and the
 labels are the ones from before the last edit.
 
-So every label edit goes through one door, ``LabelOperations._label_edit``, which folds an older
-state, applies the change, refuses it if ``check_labels`` would, and recomputes the resolution. Two
+So every label edit goes through one door, ``LabelOperations._label_edit``, which applies the
+change, refuses it if ``check_labels`` would, and recomputes the resolution. Two
 guards: the behavioural ones drive each kind of edit and recompute from the authority (``labels`` +
 ``node_labels`` and the fit's tree); the source scan holds that every label edit uses the door and
 that neither module grows its own copy — a fix applied to one copy and not the other is the normal
@@ -238,45 +238,9 @@ def test_a_second_label_with_an_existing_name_is_refused(authored_cohort):
         run.rename_label(run.create_label("grooming"), "rearing")
 
 
-def test_the_legacy_map_is_folded_onto_nodes_by_the_next_edit(authored_cohort):
-    """A run written under the per-granularity model keeps its names, now as labels on nodes."""
-    cohort = authored_cohort
-    state = cohort.read_state()
-    state.resolved_names = {}
-    state.labels, state.node_labels = {}, {}
-    state.names_by_granularity = {str(state.granularity): {"0": "rearing"}}
-    cohort.write_state(state)
-
-    run = cohort.run()
-    assert run.state().name_of(0) == "rearing", "read back before anything is folded"
-
-    run.name_nodes({})  # the next edit, whatever it is
-    after = run.state()
-    assert after.names_by_granularity == {}, "the legacy map is emptied once folded"
-    assert list(after.node_names.values()) == [
-        "rearing"
-    ], "the name now lives on a node"
-    assert after.resolved_names == _expected(run)[0]
-
-
-def test_per_node_names_from_before_labels_had_ids_read_as_one_label_per_name():
-    """Fit-free, so a snapshot of an older run still opens: each distinct name is one label."""
-    from detail.storage import temporal_runs
-
-    state = temporal_runs.TemporalClusteringState.from_dict(
-        {
-            "method": "dtw_finch",
-            "track_id": 0,
-            "embed_run_id": "emb_01",
-            "node_names": {"9": "rearing", "12": "grooming", "14": "rearing"},
-        }
-    )
-    assert state.labels == {"L1": "rearing", "L2": "grooming"}
-    assert state.node_labels == {"9": "L1", "12": "L2", "14": "L1"}
-
-
-def test_a_legacy_name_under_two_parents_is_split_by_the_next_edit(authored_cohort):
-    """The fold, which has the tree, repairs what the fit-free read could not see."""
+def test_a_name_under_two_parents_is_split_by_the_next_edit(authored_cohort):
+    """The parent rule, which needs the tree, runs on every edit: one name used under two
+    different parents becomes two labels."""
     cohort = authored_cohort
     run = cohort.run()
     tree = run._tree()
@@ -291,48 +255,6 @@ def test_a_legacy_name_under_two_parents_is_split_by_the_next_edit(authored_coho
     after = run.state()
     assert sorted(after.labels.values()) == ["climb", "corner", "corner (2)"]
     assert after.node_names[str(inner)] != after.node_names[str(right)]
-
-
-def _legacy(cohort):
-    """Rewrite the cohort's state the way a run from before labels lived on nodes stored it."""
-    state = cohort.read_state()
-    state.resolved_names = {}
-    state.labels, state.node_labels = {}, {}
-    state.names_by_granularity = {str(state.granularity): {"0": "rearing"}}
-    cohort.write_state(state)
-
-
-def test_a_legacy_runs_names_show_on_read_without_writing_anything(authored_cohort):
-    """Review finding: such a run opened unlabelled in INTERPRET and ``--tree`` until its first
-    edit. ``node_labels`` folds on a copy, so every surface shows the names, and reading writes
-    nothing."""
-    _legacy(authored_cohort)
-    path = authored_cohort.state_path()
-    before = path.read_bytes()
-    run = authored_cohort.run()
-    labels = run.node_names()
-    assert list(labels.values()) == ["rearing"], "the legacy name, on its node"
-    assert path.read_bytes() == before, "reading folded nothing on disk"
-    run.name_nodes({})
-    assert run.node_names() == labels, "the same node the edit folds it onto"
-
-
-def test_the_first_edit_on_a_legacy_run_records_the_migration(authored_cohort):
-    """§22: the fold is its own fact in the history, once."""
-    import json
-
-    _legacy(authored_cohort)
-    run = authored_cohort.run()
-    run.name_nodes({})
-    run.name_nodes({})
-    history = authored_cohort.history_path()
-    entries = [
-        json.loads(line)
-        for line in history.read_text(encoding="utf-8-sig").splitlines()
-        if line
-    ]
-    migrated = [e for e in entries if "migrated_names" in e]
-    assert len(migrated) == 1 and migrated[0]["migrated_names"] == 1
 
 
 @pytest.mark.parametrize("module", MODULES)
@@ -366,8 +288,8 @@ def _methods(source: str, cls: str) -> dict:
 
 
 def test_every_label_edit_goes_through_the_one_door():
-    """The source half: every label edit calls ``_label_edit``, and the door itself folds,
-    checks and recomputes the resolution."""
+    """The source half: every label edit calls ``_label_edit``, and the door itself
+    resolves, checks and recomputes the resolution."""
     methods = _methods(
         pathlib.Path("detail/api/authored_run.py").read_text(encoding="utf-8-sig"),
         "LabelOperations",

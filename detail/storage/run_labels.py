@@ -70,40 +70,16 @@ def node_names(labels: dict[str, str], node_labels: dict[str, str]) -> dict[str,
     }
 
 
-def from_node_names(names: dict) -> tuple[dict[str, str], dict[str, str]]:
-    """``(labels, node_labels)`` for a state written before labels had ids.
-
-    One label per distinct name, in the order its first node appears (node id order), so the same
-    file always mints the same ids. Fit-free, so it cannot tell a name used under two different
-    parents from one used under one; the next edit, which has the tree, splits those
-    (``authored_run.reresolve_labels``). A snapshot is never edited, and it does not need to be:
-    its paths come from the artifact it froze.
-    """
-    labels: dict[str, str] = {}
-    node_labels: dict[str, str] = {}
-    for node in sorted(names, key=lambda key: int(key) if str(key).isdigit() else 0):
-        name = str(names[node] or "").strip()
-        if not name:
-            continue
-        label = find(labels, name)
-        if label is None:
-            label = mint(labels)
-            labels[label] = name
-        node_labels[str(node)] = label
-    return labels, node_labels
-
-
 def read(data: dict) -> tuple[dict[str, str], dict[str, str]]:
-    """``(labels, node_labels)`` from a stored state, whichever generation wrote it."""
-    if "labels" in data or "node_labels" in data:
-        labels = {str(k): str(v) for k, v in (data.get("labels") or {}).items()}
-        node_labels = {
-            str(k): str(v)
-            for k, v in (data.get("node_labels") or {}).items()
-            if str(v) in labels
-        }
-        return labels, node_labels
-    return from_node_names(data.get("node_names") or {})
+    """``(labels, node_labels)`` from a stored state. A state from before labels had ids is a
+    pre-release form, refused when its file is read."""
+    labels = {str(k): str(v) for k, v in (data.get("labels") or {}).items()}
+    node_labels = {
+        str(k): str(v)
+        for k, v in (data.get("node_labels") or {}).items()
+        if str(v) in labels
+    }
+    return labels, node_labels
 
 
 #: How a labelled node stands to the cluster a difference screen kept (§22): it *is* the kept

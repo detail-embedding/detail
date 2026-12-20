@@ -50,7 +50,6 @@ def _add_run(exp, run_id):
             track_id=0,
             method="dtw_finch",
             source_recording_ids=["r1", "r2"],
-            granularity=4,
         ),
     )
     instances, coverage = [], []

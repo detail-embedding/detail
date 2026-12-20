@@ -80,7 +80,6 @@ def run_render_preview(
     detection_dir = recording_dir / "detections" / track_meta["detection_run_id"]
     det_envelope = rundir.read_envelope(detection_dir)
     frame_h, frame_w = det_envelope["mask_resolution"]
-    recording_store.raise_on_legacy_downsampling(det_envelope.get("job"))
 
     requested = set(int(t) for t in job.track_ids)
     candidates = _collect_candidates(

@@ -205,11 +205,14 @@ def test_a_shard_written_before_the_tree_still_opens(method_id, fits, tmp_path):
 
 
 def _node_of_cluster(method, fit, granularity: int) -> dict[int, int]:
-    """Each cluster id at ``granularity`` mapped to its tree node, via the module's own join."""
-    from detail.api import authored_run
+    """Each cluster id at ``granularity`` mapped to its tree node: every item carries the
+    node its leaf sits at when the tree is cut there, and a cluster is the items sharing one
+    such node."""
+    from detail.analysis import segmentation
 
-    labels = fit.labels_at(granularity)
-    nodes = authored_run.cluster_nodes(method.hierarchy_of(fit), labels, granularity)
+    tree = method.hierarchy_of(fit)
+    per_item = tree.leaf_nodes_at(int(granularity))[tree.leaf_of_row]
+    nodes = segmentation.parent_map(np.asarray(fit.labels_at(granularity)), per_item)
     return {cluster: int(node) for cluster, node in enumerate(nodes)}
 
 

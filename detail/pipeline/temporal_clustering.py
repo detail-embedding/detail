@@ -362,7 +362,6 @@ def _manifest(run_id: str, record: dict, state, method, fit=None) -> dict:
         "method": {
             "method_id": state.method,
             "params": dict(state.method_params),
-            "granularity": state.granularity,
             **counts,
         },
         "provenance": record.get("provenance") or {},
@@ -558,7 +557,6 @@ class TemporalClusteringModule(AnalysisModule):
             method=job.method,
             method_params=dict(job.method_params),
             source_recording_ids=list(job.source_recording_ids),
-            granularity=None,
         )
         temporal_runs.write_temporal_state(run_dir, state)
         append_history(run_dir, {"op": "fit", "method": job.method})

@@ -21,8 +21,9 @@ from detail.core.errors import UserInputError
 from detail.storage import clocks
 from detail.storage import recording as recording_store
 
-# Legacy ``type`` (events/sampled) → the ``shape`` axis (Section 3). Streams written
-# before ``shape`` existed carry only ``type``; readers default through this.
+# An importer's ``type`` (events/sampled) → the ``shape`` axis (Section 3), for an importer
+# that gives no shape of its own. Every stream is written with its shape; one that carries
+# only a ``type`` is a pre-release form, refused when ``recording.yaml`` is read.
 _TYPE_TO_SHAPE = {"events": "event", "sampled": "continuous"}
 
 # Where a ``behavior``-role stream's labels came from (§19). ``ground_truth`` is a human
@@ -161,15 +162,13 @@ def count_canonical_rows(recording_dir: Path | str, name: str) -> int:
 
 
 def stream_shape(manifest: dict) -> str:
-    """The stream's ``shape`` (event/interval/continuous), Section 3.
+    """The stream's ``shape`` (event/interval/continuous), Section 3."""
+    return manifest["shape"]
 
-    Reads the ``shape`` key; falls back to mapping a legacy ``type`` for streams
-    written before ``shape`` existed.
-    """
-    shape = manifest.get("shape")
-    if shape:
-        return shape
-    return _TYPE_TO_SHAPE.get(manifest.get("type", ""), "event")
+
+def shape_for_type(stream_type: str) -> str:
+    """The ``shape`` an importer's ``type`` stands for, for an importer that gives none."""
+    return _TYPE_TO_SHAPE.get(stream_type, "event")
 
 
 def stream_origin(manifest: dict) -> str:

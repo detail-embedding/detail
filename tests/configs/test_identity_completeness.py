@@ -81,20 +81,14 @@ def test_the_recipe_check_would_catch_a_missing_key(monkeypatch):
 # retire the runs made with it: they are on disk recording a value, they were computed
 # differently, and dropping the key would make them compare as interchangeable with runs that
 # were not — a false *merge*, which is the one direction a comparability check must never fail in.
-_RETIRED_RECIPE_KEYS = {
-    "temporal_stack_s": "temporal stacking was removed after measuring worse (14/96 configs "
-    "improved, mean -0.094 AMI); the emb_03 runs on disk still record 0.2 and must stay "
-    "incomparable with single-frame runs",
-}
+# None today: the one knob retired so far, ``temporal_stack_s``, went before the first
+# release, so a run that records it is refused as a pre-release form (#185) instead.
+_RETIRED_RECIPE_KEYS: dict[str, str] = {}
 
 
-# Not every recipe key is a user knob. A derived run's basis was *computed* by the derive
-# module (since removed), not configured — it has no EmbeddingConfig field and never will, and
-# it is recipe identity because two runs can agree on every configured field and still hold
-# different transforms.
+# Not every recipe key is a user knob: some are resolved or fixed by the code, not
+# configured, and have no EmbeddingConfig field.
 _COMPUTED_RECIPE_KEYS = {
-    "derived_basis_digest": "content hash of the fitted transform, written by derive_run; two "
-    "derived runs can carry an identical provenance tag over different bases",
     "heading_definition": "the resolved {front, back} sets copied from the named definition "
     "at validate time (§14); the name is the knob, the sets are the identity",
     "keypoint_track_identity": "the keypoint track run's spec identity (method, skeleton "

@@ -486,7 +486,6 @@ def _mean_mask_color_rgb(
     detection_dir = recording_dir / "detections" / track_meta["detection_run_id"]
     env = rundir.read_envelope(detection_dir)
     frame_h, frame_w = env["mask_resolution"]
-    recording_store.raise_on_legacy_downsampling(env.get("job"))
     files = recording_store.video_files(data)
     requested = {int(t) for t in track_ids}
     candidates = _collect_candidates(
@@ -599,12 +598,10 @@ def _detection_run_entry(recording_data: dict, detection_run_id: str) -> dict:
     """The detection run's ``recording.yaml`` record — the source of its cadence.
 
     Embedding reads the same source frames detection saw, so its own ``every_n_frames``
-    is validated against this run's (§4). Refuses a run from the removed downsampling
-    stage, whose rows index a video that no longer exists.
+    is validated against this run's (§4).
     """
     for run in recording_store.run_entries(recording_data, "detection_runs"):
         if run["id"] == detection_run_id:
-            recording_store.raise_on_legacy_downsampling(run)
             return run
     raise ValueError(
         f"detection_run_id {detection_run_id!r} not found in recording.yaml"

@@ -477,7 +477,9 @@ class ShapeChange:
 @dataclass(frozen=True)
 class Condition:
     part: str               # a part path (below); "" is the top level
-    test: str               # "has" | "lacks" | "equals"
+    test: str               # "has" | "lacks" | "equals" | "set" (not null, and not empty)
+                            # part "<folder>": the folder a record file is in (has, lacks a
+                            # folder name or glob); a zarr group's part "" is its attributes
     member: str             # the member, array or attribute the test is about
     value: object = None    # for "equals"
 
@@ -777,7 +779,8 @@ def known_keys(data: Mapping, owner: type, *, known: Iterable[str] | None = None
 - **`record_text`** returns the YAML text `write_record` would write, for a record that is not
   a file of its own: the manifest packed into an experiment archive.
 - **`check_entry`** applies the line's markers of scope "entry" to one entry of a list named in
-  its `entry_lists`.
+  its `entry_lists`. A condition's part is a path from the top of the file, as a file marker's
+  is, so it names the list it is about (`streams[]`) and holds for no other list's entries.
 - **`known_keys`** returns a stored mapping without the keys its typed reader has no field for,
   so `cls(**data)` never stops on one.
 
@@ -1558,9 +1561,10 @@ rules here is exactly the drift the config channel exists to remove.
 | `event` | Sparse named timestamps | key presses, stimulus delivery |
 | `interval` | Labelled spans with a start and an end | behavior annotations |
 
-`shape` replaced the legacy `type` (`sampled` / `events`), which the manifest still carries; a
-stream written before `shape` existed reads its shape from `type`
-(`storage/streams.py::stream_shape`). New shapes are added as new `shape` values without
+`shape` replaced the legacy `type` (`sampled` / `events`), which the manifest still carries. A
+stream written before `shape` existed carries only `type`; only a pre-release Detail wrote one,
+and its entry is refused (#185). An importer that gives no shape gets the one its `type` stands
+for (`storage/streams.py::shape_for_type`). New shapes are added as new `shape` values without
 changing the schema.
 
 ### Canonical stream format

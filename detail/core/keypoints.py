@@ -127,15 +127,10 @@ class KeypointDetectJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "KeypointDetectJob":
-        d = dict(d)
-        if "detection_run_id" not in d:
-            raise ValueError(
-                f"keypoint detect job {d.get('job_id')!r} ran on a tracking run (the per-track "
-                "layout before 2026-10-21); re-run keypoint detection"
-            )
-        # After the pre-release refusal above, so an old job is told to re-run. A key this
-        # class has no field for is dropped (``records.known_keys``).
-        d = records.known_keys(d, cls)
+        # A job from the per-track layout (no ``detection_run_id``) is refused as a
+        # pre-release form where ``job.json`` is read. A key this class has no field for is
+        # dropped (``records.known_keys``).
+        d = records.known_keys(dict(d), cls)
         d["compute"] = ComputeTarget.from_dict(d["compute"])
         return cls(**d)
 
@@ -197,13 +192,9 @@ class KeypointTrackJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "KeypointTrackJob":
-        if "tracking_run_id" not in d:
-            raise ValueError(
-                f"keypoint track job {d.get('job_id')!r} was made from a per-track detect run "
-                "(before 2026-10-21); re-run keypoint detection, then keypoint track"
-            )
-        # After the pre-release refusal above, so an old job is told to re-run. A key this
-        # class has no field for is dropped (``records.known_keys``).
+        # A job made from a per-track detect run (no ``tracking_run_id``) is refused as a
+        # pre-release form where ``job.json`` is read. A key this class has no field for is
+        # dropped (``records.known_keys``).
         return cls(**records.known_keys(d, cls))
 
 

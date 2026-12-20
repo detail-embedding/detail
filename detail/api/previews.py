@@ -130,8 +130,6 @@ def _complete_tracking(data: dict) -> list[tuple[dict, dict]]:
         detection = detections.get(entry.get("detection_run_id"))
         if detection is None or detection.get("status") != "complete":
             continue
-        if detection.get("downsampling_run_id"):
-            continue  # legacy frame space (§4); its rows do not index this video
         found.append((entry, detection))
     return found
 
