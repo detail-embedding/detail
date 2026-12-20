@@ -4,7 +4,7 @@ from detail.core import atomic
 from tests.module_clock import patch_module_time
 
 
-def test_retry_on_lock_succeeds_after_transient_error(monkeypatch):
+def test_retry_on_lock_succeeds_after_transient_error(tmp_path, monkeypatch):
     patch_module_time(monkeypatch, atomic, sleep=lambda _s: None)
     calls = {"n": 0}
 
@@ -14,11 +14,11 @@ def test_retry_on_lock_succeeds_after_transient_error(monkeypatch):
             raise PermissionError(13, "locked")
         return "ok"
 
-    assert atomic.retry_on_lock(flaky) == "ok"
+    assert atomic.retry_on_lock(flaky, path=tmp_path) == "ok"
     assert calls["n"] == 3
 
 
-def test_retry_on_lock_reraises_after_exhausting(monkeypatch):
+def test_retry_on_lock_reraises_after_exhausting(tmp_path, monkeypatch):
     patch_module_time(monkeypatch, atomic, sleep=lambda _s: None)
     calls = {"n": 0}
 
@@ -27,18 +27,18 @@ def test_retry_on_lock_reraises_after_exhausting(monkeypatch):
         raise PermissionError(13, "locked")
 
     with pytest.raises(PermissionError):
-        atomic.retry_on_lock(always_locked)
+        atomic.retry_on_lock(always_locked, path=tmp_path)
     assert calls["n"] == atomic.RETRY_ATTEMPTS
 
 
-def test_retry_on_lock_does_not_swallow_other_errors(monkeypatch):
+def test_retry_on_lock_does_not_swallow_other_errors(tmp_path, monkeypatch):
     patch_module_time(monkeypatch, atomic, sleep=lambda _s: None)
 
     def boom():
         raise ValueError("not a lock")
 
     with pytest.raises(ValueError, match="not a lock"):
-        atomic.retry_on_lock(boom)
+        atomic.retry_on_lock(boom, path=tmp_path)
 
 
 def test_replace_moves_file(tmp_path):

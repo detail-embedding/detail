@@ -27,6 +27,8 @@ from collections.abc import Callable, Hashable
 from collections.abc import Iterator
 from pathlib import Path
 
+from detail.core import atomic
+
 _LOCK = threading.Lock()
 _CACHE: dict[Hashable, tuple[int, object]] = {}
 _DOCUMENTS: dict[str, tuple[tuple[int, int], object]] = {}
@@ -174,7 +176,10 @@ def cached_document(path: Path, parse: Callable[[], object]) -> object:
     Inside :func:`pinned` a hit is returned without the ``stat`` — see there for when that is
     the right trade and why it is thread-local.
 
-    A missing file, or a ``parse`` that raises, propagates without caching.
+    A missing file, or a ``parse`` that raises, propagates without caching. The ``stat`` is
+    retried as the read is (``core.atomic.retry_on_lock``): on a WSL drvfs mount a record a
+    worker is replacing has no name for a moment, and a bare ``stat`` there would report a
+    missing file the read behind it would have waited out (#257).
     """
     # abspath, not resolve: normalizes a relative vs absolute spelling of the same file
     # (the signature keeps it correct either way; this bounds duplicate entries) without
@@ -185,7 +190,7 @@ def cached_document(path: Path, parse: Callable[[], object]) -> object:
             hit = _DOCUMENTS.get(key)
         if hit is not None:
             return copy.deepcopy(hit[1])  # the stat is what the pin skips
-    stamp = path.stat()
+    stamp = atomic.retry_on_lock(path.stat, path=path)
     signature = (stamp.st_mtime_ns, stamp.st_size)
     with _LOCK:
         hit = _DOCUMENTS.get(key)
