@@ -340,6 +340,15 @@ def test_the_experiments_method_gives_the_same_report(experiment_dir):
     assert through.files == direct.files and through.ok == direct.ok
 
 
+def test_the_lock_folder_is_left_out(experiment_dir):
+    """It names one computer at one moment and is not part of the experiment
+    (DESIGN_PLAN.md §6); opening the experiment writes it."""
+    Experiment.open(experiment_dir)
+    assert (experiment_dir / ".detail_lock" / "lock.yaml").is_file()
+    report = file_check.check_experiment_files(experiment_dir)
+    assert not [r.path for r in report.files if r.path.startswith(".detail_lock")]
+
+
 def test_report_text(experiment_dir):
     _raise_number(experiment_dir / EMBEDDING, "embedding_record")
     (experiment_dir / "analysis/an_01/analysis.yaml").write_text(

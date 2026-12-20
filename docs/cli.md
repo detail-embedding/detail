@@ -210,7 +210,7 @@ Error: This experiment is in use on lab-ws-3 since 14:02. Close Detail there fir
 
 These commands only read, so they work while another computer has the experiment:
 
-- `experiment status`, `experiment list-stream-presets`, `experiment list-headings`
+- `experiment status`, `experiment check`, `experiment list-stream-presets`, `experiment list-headings`
 - `recording status`, `recording verify`
 - `process list`, `process status`
 - `dataset list`, `dataset status`

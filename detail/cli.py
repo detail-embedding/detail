@@ -160,11 +160,13 @@ def _classes_from_specs(class_specs: tuple[str, ...]) -> list[LabelingClass]:
 
 #: The commands that only read, as ``"group command"``. Each opens through
 #: :func:`_read_experiment`, so it takes nothing, writes nothing, and works while another
-#: computer holds the experiment (DESIGN_PLAN §15). Every other command that opens an
+#: computer holds the experiment (DESIGN_PLAN §15); ``experiment check`` reads the folder
+#: without opening it, so it also works on one this Detail refuses. Every other command that opens an
 #: experiment holds it, the ``attach`` commands included: their backstops write.
 #: ``tests/test_cli_experiment_lock.py`` checks this tuple against the commands themselves.
 READ_ONLY_COMMANDS: tuple[str, ...] = (
     "experiment status",
+    "experiment check",
     "experiment list-stream-presets",
     "experiment list-headings",
     "recording status",

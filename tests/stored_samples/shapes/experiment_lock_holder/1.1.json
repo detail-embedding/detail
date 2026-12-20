@@ -1,0 +1,15 @@
+{
+  "format": "experiment_lock_holder",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "holder_{computer}_{pid}.yaml": {
+      "map": {
+        "any_of": [
+          "int",
+          "str"
+        ]
+      }
+    }
+  }
+}

@@ -2615,7 +2615,7 @@ How they are created and rewritten:
 - `lock.yaml` is **first created with an exclusive create** (`os.open(path, O_CREAT | O_EXCL | O_WRONLY)`), which the file system grants to exactly one process.
 - `released` is changed with a **rewrite that keeps unknown keys**: read, change the one key, write a unique temporary name, `core.atomic.replace`.
 - A **holder file is rewritten whole, only by its own process** (unique temporary name, `core.atomic.replace`). Its modification time is the sign of life: nothing inside it changes between refreshes.
-- When the record doorway (`core/records.py`, the Doorway feature) is on the branch, the same four operations go through `read_record`, `write_record`, `update_record` and `create_record_exclusive`, and the two files become rows of the table of formats.
+- All four go through the record doorway (`storage/records.py`): `create_record_exclusive` for the first `lock.yaml`, `update_record` for `released`, `write_record` for a holder file, `read_record` for both. The two files are lines of the table of formats, `experiment_lock` and `experiment_lock_holder` (yaml, number 1, every part open, rewritten). Their number never goes up: every part is open, so a newer copy only adds keys. A file the doorway refuses reads as an unreadable lock (a `lock.yaml` being written) or no holder. No committed sample set holds them yet: the only set was built before the lock, and the next set holds them (`tests/stored_samples/shapes.py`, `NO_SAMPLE_YET`). A set is zipped while the build still holds its experiment, so the build runs as the test suite's stand-in computer (`SAMPLE_COMPUTER_ENV` in `scripts/build_stored_samples.py`): a placed set is then an experiment this computer left open with an older Detail, which the suite opens as its own. Named as any other computer, it would be in use there, and every test that opens a placed set would be refused.
 
 #### The computer id
 
@@ -2796,7 +2796,7 @@ Listings (`Experiment.list_all`, `api/active.list_active`), `read_holder`, `Expe
 #### Export, import, and older copies
 
 - The experiment export never packs `.detail_lock/` (`storage/export.py`, the skipped folders of `_included_sizes`), and `import_experiment` ignores one in an archive and places none. A lock names one computer at one moment; it is not part of the experiment.
-- The check command and the rewrite test leave the folder out, once the Doorway feature brings them.
+- The file check (`api/file_check.py`) leaves the folder out. The rewrite test reads only run folders, so it never sees it.
 - **Copies of Detail installed before the lock do not know it and are not refused by it.** Everyone who shares a drive updates together; the release notes and the troubleshooting page say so.
 
 #### The checks
@@ -6226,12 +6226,12 @@ except ExperimentLeftOpenError as exc:       # the other computer stopped withou
 - **A command that writes or launches opens through `_open_experiment`**: `Experiment.open`, then the reconciles as today. It turns `ExperimentInUseError` and `ComputerIdError` into one `Error:` line.
 - **A read-only command opens through `_read_experiment`**: `Experiment.open(dir, read_only=True)`, no reconcile. It works while another computer holds the experiment. These are listed in `READ_ONLY_COMMANDS`, exactly:
 
-  `experiment status`, `experiment list-stream-presets`, `experiment list-headings`, `recording status`, `recording verify`, `process list`, `process status`, `dataset list`, `dataset status`, `train list`, `train status`, `distill list`, `distill status`, `analysis list`, `analysis status`, `analysis audit`, `analysis snapshots`, `comparison list`, `export list`, `notes show`, `keypoints examples list`, `keypoints examples show`.
+  `experiment status`, `experiment check`, `experiment list-stream-presets`, `experiment list-headings`, `recording status`, `recording verify`, `process list`, `process status`, `dataset list`, `dataset status`, `train list`, `train status`, `distill list`, `distill status`, `analysis list`, `analysis status`, `analysis audit`, `analysis snapshots`, `comparison list`, `export list`, `notes show`, `keypoints examples list`, `keypoints examples show`.
 
   A read-only command settles nothing, so it shows each record as it was last settled, with one exception that writes nothing either: `analysis status` and `analysis list` show an analysis run as settling it against its job envelope would leave it (`Experiment.analysis_record_as_settled`, the rule of `reconciled_status`), so a run whose job failed is never shown as open or running. Whether a worker still marked running is alive is judged from its pid, by the computer that holds the experiment (§6).
 
-  Every other command that opens an experiment holds it, the `attach` commands included (their backstops write). `model check` and `model install` take `--experiment`, ignore it and open nothing. `detail experiment check` joins the list when the Doorway feature brings it.
-- A guard sweeps the click tree: every command that takes `--experiment` opens through one of the two, and `_read_experiment` is used by exactly the commands of `READ_ONLY_COMMANDS`.
+  Every other command that opens an experiment holds it, the `attach` commands included (their backstops write). `model check` and `model install` take `--experiment`, ignore it and open nothing. `detail experiment check` is on the list but opens nothing: it reads the folder through the file check, so it also works on an experiment this Detail refuses to open.
+- A guard sweeps the click tree: every command that takes `--experiment` opens through one of the two, and `_read_experiment` is used by exactly the commands of `READ_ONLY_COMMANDS`, except `experiment check`, which opens nothing.
 - `USER_ERRORS` gains `ExperimentInUseError` and `ComputerIdError` by name, so a refusal raised anywhere in a command prints one `Error:` line and no traceback.
 - A command whose hold is lost prints the *Taken over* text and exits with status 1 (its `on_hold_lost` handler, §6).
 - **`detail experiment take-over --experiment DIR [--force] [--yes]`** takes over an experiment another computer left open. It shows the left-open text and asks with `click.confirm` (`--yes` skips the question), then calls `Experiment.open(dir, take_over=True)`. A lock that is fresh again is refused with the *In use* text and a line naming `--force`; an experiment that is free or this computer's is simply opened, and the command says so.

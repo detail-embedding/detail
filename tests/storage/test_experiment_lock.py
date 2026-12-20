@@ -189,6 +189,56 @@ def test_left_open_is_refused_then_taken_over_on_request(exp):
     assert el.held_here(exp)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "schema_version: 2\ncomputer_id: abc\ntoken: t\n",  # a number this Detail does not read
+        "[computer_id, token]\n",  # not a mapping
+    ],
+)
+def test_a_lock_file_the_doorway_refuses_reads_as_unreadable(exp, text):
+    el.lock_dir(exp).mkdir()
+    el._lock_path(exp).write_text(text, encoding="utf-8")
+    assert el.read_holder(exp).state == "unreadable"
+
+
+def test_the_lock_files_are_read_and_written_through_the_doorway(exp):
+    """Both files carry their format's number first, and a rewrite of ``released`` keeps
+    a key this copy of Detail does not know."""
+    el.hold(exp)
+    lock_text = el._lock_path(exp).read_text(encoding="utf-8-sig")
+    holder = el._holder_path(exp, HERE, os.getpid())
+    assert lock_text.startswith("schema_version: 1\n")
+    assert holder.read_text(encoding="utf-8-sig").startswith("schema_version: 1\n")
+    record = yaml.safe_load(lock_text)
+    el._lock_path(exp).write_text(
+        yaml.safe_dump({**record, "added_by_a_newer_copy": {"x": 1}}, sort_keys=False),
+        encoding="utf-8",
+    )
+    el._set_released(exp, record["token"], True)
+    after = yaml.safe_load(el._lock_path(exp).read_text(encoding="utf-8-sig"))
+    assert after["released"] is True
+    assert after["added_by_a_newer_copy"] == {"x": 1}
+
+
+@pytest.mark.parametrize(
+    "token, released",
+    [("not-this-files-token", True), (None, False)],
+    ids=["another-holds-token", "already-so"],
+)
+def test_setting_released_writes_nothing_unless_it_changes_this_holds_lock(
+    exp, token, released
+):
+    """A rewrite of ``released`` is for the hold the file still names, and only when it
+    changes something: a lock taken over since (another token) is the taker's."""
+    held = _other_holds(exp)
+    path = el._lock_path(exp)
+    _age(path, 60)
+    before = (path.read_bytes(), path.stat().st_mtime_ns)
+    el._set_released(exp, token or held, released)
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+
 def test_an_empty_lock_file_is_being_opened(exp, monkeypatch):
     el.lock_dir(exp).mkdir()
     el._lock_path(exp).write_bytes(b"")

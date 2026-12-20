@@ -52,6 +52,7 @@ from detail.core.errors import StoredFormatError
 from detail.core.errors import UnreadableFileError
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
+from detail.storage import experiment_lock
 from detail.storage import format_shapes
 from detail.storage import records
 from detail.storage import unreadable_items
@@ -304,7 +305,12 @@ def _units(
 
 
 def _walk(root: Path) -> Iterable[str]:
-    for folder, _dirs, names in os.walk(root):
+    """Every file under ``root``, but none in the lock folder: it names one computer at one
+    moment and is not part of the experiment (``DESIGN_PLAN.md`` §6, *Export, import, and
+    older copies*), and it changes while Detail runs anywhere on the drive."""
+    for folder, dirs, names in os.walk(root):
+        if Path(folder) == root and experiment_lock.LOCK_DIRNAME in dirs:
+            dirs.remove(experiment_lock.LOCK_DIRNAME)
         for name in names:
             yield (Path(folder) / name).relative_to(root).as_posix()
 

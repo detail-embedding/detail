@@ -332,17 +332,23 @@ def test_every_shape_change_has_its_saved_shape_and_its_set():
     assert saved_shape_gaps(formats.FORMATS) == []
 
 
-def test_the_one_shape_no_set_holds_is_the_experiments_number_2(placed):
-    """The exception is one named line, and it goes when a set holds an experiment at 2."""
-    assert list(shapes.NO_SAMPLE_YET) == [("experiment_config", 2, 1)]
+def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
+    """The exceptions are named lines, and each goes when a set holds its file: the
+    experiment at 2, and the experiment lock's two files, which no set built before the
+    lock holds."""
+    assert sorted(shapes.NO_SAMPLE_YET) == [
+        ("experiment_config", 2, 1),
+        ("experiment_lock", 1, 1),
+        ("experiment_lock_holder", 1, 1),
+    ]
+    found = shapes.units(placed)[0]
     for name, number, _revision in shapes.NO_SAMPLE_YET:
         row = formats.get(name)
         held = {
             records.record_number(placed / unit, name)
-            for unit, match in shapes.units(placed)[0].items()
+            for unit, match in found.items()
             if match.format.name == name
         }
-        assert held, f"no file of {name} in this set"
         assert number not in held, (
             f"a set holds {name} at {number}: name the set on its ShapeChange and "
             "remove the line from NO_SAMPLE_YET"
