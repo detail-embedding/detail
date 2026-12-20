@@ -195,24 +195,24 @@ def test_a_path_takes_its_nearest_mount():
 def test_a_zarr_write_drvfs_refuses_is_retried_on_a_drvfs_root(tmp_path, monkeypatch):
     # zarr's own tmp.replace fails the same way and unlinks its temp, so the store must
     # retry the whole write or the metadata it was rewriting is simply gone.
-    group = zarr_store.open_group(tmp_path / "g.zarr", mode="w")
+    group = zarr_store.open_group(tmp_path / "g.zarr", mode="w", format="node_cache")
     monkeypatch.setattr(atomic, "name_can_vanish_during_replace", lambda _p: True)
     remaining = _refuse_zarr_json_puts(monkeypatch, times=2)
 
-    group.attrs["schema_version"] = 1
+    group.attrs["rewritten"] = True
 
     assert remaining["n"] == 0
-    reopened = zarr_store.open_group(tmp_path / "g.zarr", mode="r")
-    assert reopened.attrs["schema_version"] == 1
+    reopened = zarr_store.open_group(tmp_path / "g.zarr", mode="r", format="node_cache")
+    assert reopened.attrs["rewritten"] is True
 
 
 def test_a_zarr_write_off_drvfs_is_not_retried_on_a_missing_file(tmp_path, monkeypatch):
-    group = zarr_store.open_group(tmp_path / "g.zarr", mode="w")
+    group = zarr_store.open_group(tmp_path / "g.zarr", mode="w", format="node_cache")
     monkeypatch.setattr(atomic, "name_can_vanish_during_replace", lambda _p: False)
     remaining = _refuse_zarr_json_puts(monkeypatch, times=1)
 
     with pytest.raises(FileNotFoundError):
-        group.attrs["schema_version"] = 1
+        group.attrs["rewritten"] = True
     assert remaining["n"] == 0
 
 

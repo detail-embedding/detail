@@ -78,8 +78,7 @@ def test_jobs_round_trip_and_an_old_job_is_refused():
 def test_detect_yaml_is_written_at_start_and_completed_at_the_end(tmp_path):
     run_dir = keypoint_runs.detect_run_dir(tmp_path / "recording_001", "kd_01")
     record = keypoint_runs.detect_record(_job(), "4b7e")
-    assert list(record)[:5] == [
-        "schema_version",  # Tenet 7
+    assert list(record)[:4] == [
         "id",
         "created_at",
         "detection_run_id",
@@ -107,8 +106,6 @@ def test_detect_yaml_is_written_at_start_and_completed_at_the_end(tmp_path):
     assert keypoint_runs.detect_record(_job(min_pose_confidence=0.25), "x")[
         "min_pose_confidence"
     ] == pytest.approx(0.25)
-    with pytest.raises(ValueError, match="schema_version must be the first key"):
-        keypoint_runs.write_yaml(run_dir / "x.yaml", {"id": 1, "schema_version": 1})
 
 
 def _instances(frame: int, n: int) -> FrameResult:
@@ -172,7 +169,7 @@ def test_track_yaml_and_reader(tmp_path):
     recording_dir = tmp_path / "recording_001"
     run_dir = keypoint_runs.track_run_dir(recording_dir, "kt_01")
     record = keypoint_runs.track_record(_track_job(), "4b7e")
-    assert list(record)[0] == "schema_version"
+    assert "schema_version" not in record  # the record doorway writes it
     assert record["tracking_run_id"] == "track_01"
     assert record["match"] == {"min_inside": 0.5, "mask_grow": 0.05}
     keypoint_runs.write_track_yaml(run_dir, record)

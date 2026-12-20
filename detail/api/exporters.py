@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from numbers import Integral
 from pathlib import Path
 
+from detail.core.errors import UnreadableFileError
 from detail.core.errors import UserInputError
 
 #: What a target may be narrowed to. `None` scope always means the whole subject.
@@ -627,7 +628,6 @@ MANIFEST_NAME = "export.yaml"
 PARAMS_NAME = "params.csv"
 #: The subject's own notes (`storage/notes.py`), copied in when it has any.
 NOTES_NAME = "notes.md"
-SCHEMA_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -1045,15 +1045,15 @@ def _relative(dest: Path, path: Path) -> str:
 
 def read_manifest(dest: Path | str) -> dict | None:
     """The manifest a previous export left in ``dest``, or ``None`` if there is none."""
-    import yaml
-
-    from detail.core import atomic
+    from detail.storage import records
 
     path = Path(dest) / MANIFEST_NAME
     if not path.exists():
         return None
-    loaded = yaml.safe_load(atomic.read_text(path))
-    return loaded if isinstance(loaded, dict) else None
+    try:
+        return records.read_record(path, "export_manifest")
+    except UnreadableFileError:
+        return None  # not a record an export wrote: nothing here is known to be ours
 
 
 def _params_for(subject: ExportSubject) -> dict:
@@ -1124,12 +1124,7 @@ def _write_manifest(
     """
     from datetime import datetime, timezone
 
-    import yaml
-
-    from detail.core import atomic
-
     manifest = {
-        "schema_version": SCHEMA_VERSION,
         "targets": [t.id for t in targets],
         "subject_kind": subject.kind,
         "subject_id": subject.id,
@@ -1148,7 +1143,6 @@ def _write_manifest(
         manifest["outcomes"] = [o.to_dict() for o in outcomes]
     if empty_reason:
         manifest["empty"] = empty_reason
-    tmp = dest / f"{MANIFEST_NAME}.tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        yaml.dump(manifest, handle, sort_keys=False)
-    atomic.replace(tmp, dest / MANIFEST_NAME)
+    from detail.storage import records
+
+    records.write_record(dest / MANIFEST_NAME, "export_manifest", manifest)

@@ -20,10 +20,10 @@ existing ones.
 from pathlib import Path
 
 from detail.core.errors import UserInputError
+from detail.storage import records
 from detail.storage.user_yaml import read_user_yaml
 from detail.storage.user_yaml import refuse_unknown_keys
 
-SCHEMA_VERSION = 1
 _KEYS = ("schema_version", "labels")
 _ENTRY_KEYS = ("file", "covered_behaviors")
 
@@ -44,11 +44,7 @@ def load_labels_manifest(path: Path | str) -> dict:
         raise UserInputError(
             f"{path}: labels manifest must be a mapping with a 'labels' mapping"
         )
-    if data.get("schema_version") != SCHEMA_VERSION:
-        raise UserInputError(
-            f"labels manifest schema_version must be {SCHEMA_VERSION}, got "
-            f"{data.get('schema_version')!r}"
-        )
+    records.check_body(data, "labels_manifest", path)
     refuse_unknown_keys(data, _KEYS, path, "a labels manifest")
     return data
 

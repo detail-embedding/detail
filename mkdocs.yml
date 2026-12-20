@@ -206,3 +206,5 @@ nav:
       - Python API: reference/api.md
       - Manifest: reference/manifest.md
       - GUI requirements: reference/gui-requirements.md
+      - Stored files: stored-files.md
+      - Troubleshooting: troubleshooting.md

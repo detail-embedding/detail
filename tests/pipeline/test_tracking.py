@@ -69,9 +69,9 @@ def test_runner_dispatches_to_tracker(tmp_path):
     run_dir.mkdir(parents=True)
     tracking.run(_tracking_job(), run_dir, progress_cb=lambda e: None, stop_event=None)
     assert (run_dir / "track.yaml").exists()
-    assign = PartZarrReader(run_dir / "assignments" / "part_001.zarr").read()[
-        "object_id"
-    ]
+    assign = PartZarrReader(
+        run_dir / "assignments" / "part_001.zarr", "track_assignment"
+    ).read()["object_id"]
     assert assign.tolist() == [0, 0, 0, 0]
 
 
@@ -170,9 +170,9 @@ def test_tracking_end_to_end_via_local_executor(tmp_path):
 
     track_dir = tmp_path / "recordings" / "recording_001" / "tracking" / "track_01"
     assert (track_dir / "track.yaml").exists()
-    assign = PartZarrReader(track_dir / "assignments" / "part_001.zarr").read()[
-        "object_id"
-    ]
+    assign = PartZarrReader(
+        track_dir / "assignments" / "part_001.zarr", "track_assignment"
+    ).read()["object_id"]
     assert assign.tolist() == [0, 0, 0, 0]
 
 
@@ -244,7 +244,7 @@ def test_no_arena_multipart_uses_true_part_length_for_global_frames(
     )
     tracking.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
 
-    tracks = PartZarrReader(run_dir / "tracks.zarr").read()
+    tracks = PartZarrReader(run_dir / "tracks.zarr", "track_summary").read()
     assert int(max(tracks["last_frame"])) == 7
     assert int(min(tracks["first_frame"])) == 0
 
@@ -309,7 +309,9 @@ def test_single_subject_tracker_ages_at_the_run_cadence(tmp_path):
     IoUSingleTracker().track(job, det_dir, out_dir, progress_cb=None, stop_event=None)
 
     detections = DetectionPartReader(det_dir / "part_001.zarr").read()
-    assigned = PartZarrReader(out_dir / "assignments" / "part_001.zarr").read()
+    assigned = PartZarrReader(
+        out_dir / "assignments" / "part_001.zarr", "track_assignment"
+    ).read()
     followed = {
         tuple(round(float(v), 2) for v in box)
         for box, oid in zip(detections["bbox"], assigned["object_id"])
@@ -335,7 +337,9 @@ def test_tracker_stride_ignores_rows_off_its_cadence(tmp_path):
     AnchorTracker().track(job, det_dir, out_dir, progress_cb=None, stop_event=None)
 
     frame_idx = DetectionPartReader(det_dir / "part_001.zarr").column("frame_idx")[:]
-    assigned = PartZarrReader(out_dir / "assignments" / "part_001.zarr").read()
+    assigned = PartZarrReader(
+        out_dir / "assignments" / "part_001.zarr", "track_assignment"
+    ).read()
     linked = {
         int(f) for f, oid in zip(frame_idx, assigned["object_id"]) if int(oid) >= 0
     }

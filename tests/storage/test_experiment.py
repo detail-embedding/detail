@@ -1,6 +1,7 @@
 import pytest
 import yaml
 
+from detail.core.errors import UnreadableFileError
 from detail.storage import experiment
 
 
@@ -47,20 +48,34 @@ def test_read_config_missing_raises(tmp_path):
         experiment.read_config(tmp_path)
 
 
-@pytest.mark.parametrize("found", [0, -1, "2", 1.5, None])
+@pytest.mark.parametrize("found", [0, -1, "2", 1.5, True])
 def test_read_config_wrong_schema_version_raises(tmp_path, found):
     """A number that is not one a Detail ever wrote keeps the message naming the file."""
     config = {"schema_version": found, "name": "p"}
-    if found is None:
-        del config["schema_version"]
     (tmp_path / "config.yaml").write_text(yaml.dump(config), encoding="utf-8")
     with pytest.raises(
-        ValueError, match=r"config\.yaml schema_version is .*expected 1"
+        UnreadableFileError,
+        match=r"config\.yaml cannot be read: schema_version is .*, not a whole number",
     ):
         experiment.read_config(tmp_path)
 
 
-@pytest.mark.parametrize("found", [2, 7])
+def test_read_config_without_a_number_reads_as_number_1(tmp_path):
+    """A missing number is 1 everywhere (``DESIGN_PLAN.md`` §3 *Old data*)."""
+    (tmp_path / "config.yaml").write_text("name: p\n", encoding="utf-8")
+    assert experiment.read_config(tmp_path) == {"name": "p"}
+
+
+def test_an_experiment_at_2_opens(tmp_path):
+    """This Detail reads 1 and 2: 2 means the experiment holds a feature that an older
+    copy would misread (``DESIGN_PLAN.md`` §3 *The experiment's number*)."""
+    (tmp_path / "config.yaml").write_text(
+        yaml.dump({"schema_version": 2, "name": "p"}, sort_keys=False), encoding="utf-8"
+    )
+    assert experiment.read_config(tmp_path) == {"schema_version": 2, "name": "p"}
+
+
+@pytest.mark.parametrize("found", [3, 7])
 def test_read_config_from_a_newer_detail_says_so_in_two_lines(tmp_path, found):
     """The sentence a card has room for, then the number found and the number read."""
     from detail.core.errors import UserInputError
@@ -70,17 +85,17 @@ def test_read_config_from_a_newer_detail_says_so_in_two_lines(tmp_path, found):
     )
     with pytest.raises(UserInputError) as raised:
         experiment.read_config(tmp_path)
-    assert str(raised.value).splitlines() == [
+    assert raised.value.text.splitlines() == [
         "This experiment was made by a newer Detail. Update Detail to open it.",
-        f"config.yaml: number {found}; this Detail reads up to 1",
+        f"config.yaml: number {found}; this Detail reads up to 2",
     ]
-    assert str(raised.value).splitlines()[0] == experiment.NEWER_DETAIL
+    assert str(raised.value) == experiment.NEWER_DETAIL
 
 
 def test_a_newer_experiment_is_not_cached_as_readable(tmp_path):
     """The refusal comes on every read, and the file reads again once its number is 1."""
     path = tmp_path / "config.yaml"
-    path.write_text(yaml.dump({"schema_version": 2, "name": "p"}), encoding="utf-8")
+    path.write_text(yaml.dump({"schema_version": 3, "name": "p"}), encoding="utf-8")
     for _ in range(2):
         with pytest.raises(ValueError, match="newer Detail"):
             experiment.read_config(tmp_path)
@@ -122,7 +137,7 @@ def test_a_failed_write_config_leaves_the_old_file_and_no_temp(tmp_path, monkeyp
     def exhausted(_src, _dst):
         raise PermissionError(13, "The process cannot access the file")
 
-    monkeypatch.setattr(experiment.atomic, "replace", exhausted)
+    monkeypatch.setattr("detail.core.records.atomic.replace", exhausted)
     with pytest.raises(PermissionError):
         experiment.write_config(tmp_path, {"name": "after"})
 

@@ -75,7 +75,7 @@ def _resolve_runs(
         data = recording_store.read_recording(recording.dir)
         complete = [
             str(r["id"])
-            for r in data.get(field, [])
+            for r in recording_store.run_entries(data, field)
             if str(r.get("status", "complete")) == "complete"
         ]
         name = names.get(recording.id, recording.id)
@@ -150,7 +150,7 @@ def _tracking_on(data: dict, detection_run_id: str) -> list[str]:
     """The complete tracking runs of a recording built on one detection run."""
     return [
         str(r["id"])
-        for r in data.get("tracking_runs", [])
+        for r in recording_store.run_entries(data, "tracking_runs")
         if str(r.get("status", "complete")) == "complete"
         and str(r.get("detection_run_id")) == str(detection_run_id)
     ]

@@ -42,6 +42,7 @@ from detail.gui.start_from import (
     unrestored_settings,
 )
 from detail.gui.status_color import WARN, set_label_color
+from detail.gui import unreadable as unreadable_ui
 from detail.gui.modules.registry import (
     ANALYSIS_GUI_MODULES,
     GUI_MODULES,
@@ -239,6 +240,23 @@ def _mark_config_baseline(config: ConfigWidget | None) -> None:
         return
     for section in config.findChildren(AdvancedSection):
         section.snapshot()
+
+
+def _unreadable_note() -> QLabel:
+    """The line under a launch window's recordings list that says how many recordings
+    cannot be read; hidden while every one reads."""
+    note = QLabel("")
+    set_label_color(note, WARN)
+    note.setVisible(False)
+    return note
+
+
+def _say_unreadable(note: QLabel, unreadable) -> None:
+    """Fill the note from the listing the rows were built from: the recordings whose
+    ``recording.yaml`` cannot be read are greyed in the list, and counted here."""
+    note.setText(unreadable_ui.recordings_note(len(unreadable)) if unreadable else "")
+    note.setToolTip("\n".join(unreadable_ui.tooltip(entry) for entry in unreadable))
+    note.setVisible(bool(unreadable))
 
 
 def _start_from_note() -> QLabel:
@@ -480,6 +498,8 @@ class LaunchRunDialog(Dialog):
         layout.addWidget(
             self._recordings
         )  # sized to its rows by `fit_list_height`, once they are known
+        self._unreadable_note = _unreadable_note()
+        layout.addWidget(self._unreadable_note)
         buttons = QHBoxLayout()
         self._select_all = QPushButton("Select all")
         self._select_all.clicked.connect(self._select_all_recordings)
@@ -588,6 +608,7 @@ class LaunchRunDialog(Dialog):
             for item in add_unreadable_rows(self._recordings, listing.unreadable):
                 item.setData(_ELIGIBLE_ROLE, False)
             self._recording_ids += [e.id for e in listing.unreadable]
+            _say_unreadable(self._unreadable_note, listing.unreadable)
         self._recordings.blockSignals(False)
         fit_list_height(self._recordings)
         self._rebuild_config()
@@ -772,6 +793,8 @@ class LaunchAnalysisDialog(Dialog):
         self._recordings = QListWidget()
         self._recordings.itemChanged.connect(self._on_selection_changed)
         layout.addWidget(self._recordings)
+        self._unreadable_note = _unreadable_note()
+        layout.addWidget(self._unreadable_note)
         buttons = QHBoxLayout()
         self._select_all = QPushButton("Select all")
         self._select_all.clicked.connect(self._select_all_recordings)
@@ -857,6 +880,7 @@ class LaunchAnalysisDialog(Dialog):
             # After the readable rows, so a row's position still indexes `_recording_ids`.
             add_unreadable_rows(self._recordings, listing.unreadable)
             self._recording_ids += [e.id for e in listing.unreadable]
+            _say_unreadable(self._unreadable_note, listing.unreadable)
         self._recordings.blockSignals(False)
         # Measured on the reported dialog: a `QListWidget` reports a constant 192px hint
         # whatever its row count — the same number as the table class — so one recording held

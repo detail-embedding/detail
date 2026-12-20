@@ -540,7 +540,8 @@ class KeypointTrackModule(ProcessingModule):
         recording_dir = Path(recording_dir)
         detect_run_id = config["detect_run_id"]
         entry = {
-            r["id"]: r for r in recording_data.get("keypoint_detect_runs", [])
+            r["id"]: r
+            for r in recording_store.run_entries(recording_data, "keypoint_detect_runs")
         }.get(detect_run_id)
         if entry is None:
             raise ValueError(
@@ -661,7 +662,7 @@ def _resolve_tracking_run(
     """The tracking run whose subjects the poses go to: the one named, or **the one**
     complete run on the detect run's detection run. Several are refused, naming them —
     "the first" would make the same command assign differently tomorrow (Tenet 9)."""
-    runs = list(recording_data.get("tracking_runs", []))
+    runs = list(recording_store.run_entries(recording_data, "tracking_runs"))
     detection_run_id = detect.detection_run_id
     if tracking_run_id is not None:
         entry = next((r for r in runs if r.get("id") == tracking_run_id), None)

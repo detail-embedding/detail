@@ -113,7 +113,7 @@ def finished_detect_runs(experiment) -> list[dict]:
     with read_cache.pinned():
         for recording in experiment.recording_listing().items:  # off-thread
             data = recording_store.read_recording(recording.dir)
-            for run in data.get("keypoint_detect_runs", []):
+            for run in recording_store.run_entries(data, "keypoint_detect_runs"):
                 if str(run.get("status", "complete")) != "complete":
                     continue
                 rows.append(

@@ -48,9 +48,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 
-from detail.core import atomic
 from detail.core import subject
 from detail.core.examples import ExampleFrame, ExampleSet
 from detail.core.progress import ThrottledProgress
@@ -59,6 +57,7 @@ from detail.executor import rundir
 from detail.storage import example_sets
 from detail.storage import experiment as experiment_store
 from detail.storage import recording as recording_store
+from detail.storage import records
 from detail.storage.video import read_frame_at
 from detail.storage.zarr_io import DetectionPartReader, PartZarrReader
 
@@ -162,7 +161,7 @@ def tracked_frame(
         raise ValueError(
             f"no tracking run {tracking_run_id!r} in recording {recording_dir.name!r}"
         )
-    track_meta = yaml.safe_load(atomic.read_text(meta_path))
+    track_meta = records.read_record(meta_path, "track_record")
     det_path = (
         recording_dir
         / "detections"
@@ -177,7 +176,9 @@ def tracked_frame(
     if rows.size == 0:
         return None
     lo, hi = int(rows[0]), int(rows[-1]) + 1  # a frame's rows are contiguous
-    object_id = np.asarray(PartZarrReader(assignment_path).column("object_id")[lo:hi])
+    object_id = np.asarray(
+        PartZarrReader(assignment_path, "track_assignment").column("object_id")[lo:hi]
+    )
     window = {
         "frame_idx": np.full(hi - lo, int(frame_idx)),
         "bbox": np.asarray(det.column("bbox")[lo:hi]),
@@ -209,7 +210,7 @@ def _tracked_rows(
         raise ValueError(
             f"no tracking run {tracking_run_id!r} in recording {recording_dir.name!r}"
         )
-    track_meta = yaml.safe_load(atomic.read_text(meta_path))
+    track_meta = records.read_record(meta_path, "track_record")
     detection_dir = recording_dir / "detections" / track_meta["detection_run_id"]
     out = []
     for det_path in sorted(detection_dir.glob("part_*.zarr")):
@@ -217,7 +218,9 @@ def _tracked_rows(
         if not assignment_path.is_dir():
             continue
         det = _part_columns(DetectionPartReader(det_path))
-        object_id = np.asarray(PartZarrReader(assignment_path).read()["object_id"])
+        object_id = np.asarray(
+            PartZarrReader(assignment_path, "track_assignment").read()["object_id"]
+        )
         present = sorted({int(t) for t in object_id if int(t) >= 0})
         for track_id in present if track_ids is None else track_ids:
             for item in subject_frames(det, object_id, int(track_id), 1):

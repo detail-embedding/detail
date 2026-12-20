@@ -1,0 +1,35 @@
+{
+  "format": "preview_frames",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "frames.zarr": {
+      "arrays": {
+        "src_frame": {
+          "chunks": [
+            100000
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        }
+      },
+      "attrs": {
+        "members": {
+          "codec": "str",
+          "fps": "int",
+          "height": "int",
+          "n_source_frames": "int",
+          "schema_version": "int",
+          "source_height": "int",
+          "source_width": "int",
+          "width": "int"
+        },
+        "optional": []
+      },
+      "groups": {},
+      "open_arrays": null
+    }
+  }
+}

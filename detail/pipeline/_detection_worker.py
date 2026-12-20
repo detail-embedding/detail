@@ -19,7 +19,6 @@ worker failing doesn't crash the pool.
 """
 
 import functools
-import json
 import os
 import time
 from pathlib import Path
@@ -28,12 +27,13 @@ import cv2
 import numpy as np
 from pycocotools import mask as mask_utils
 
-from detail.core import atomic
 from detail.core import lookahead
 from detail.core import progress as core_progress
 from detail.core.dataclasses import Prompt
+from detail.core.errors import UnreadableFileError
 from detail.core.protocols import DetectionModel
 from detail.storage import recording as recording_store
+from detail.storage import records
 from detail.storage import video as video_store
 from detail.storage.zarr_io import DetectionPartWriter
 
@@ -440,15 +440,11 @@ def _write_progress_json(
     that produced #289 one level up: the fragility was understood at the read and not at the
     write.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(
-        json.dumps(
-            {"frames_done": frames_done, "frames_total": frames_total, "status": status}
-        ),
-        encoding="utf-8",
+    records.write_record(
+        path,
+        "part_progress",
+        {"frames_done": frames_done, "frames_total": frames_total, "status": status},
     )
-    atomic.replace(tmp, path)
 
 
 def read_progress_json(path: Path) -> dict | None:
@@ -456,6 +452,6 @@ def read_progress_json(path: Path) -> dict | None:
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8-sig"))
-    except (FileNotFoundError, json.JSONDecodeError, PermissionError):
+        return records.read_record(path, "part_progress")
+    except (FileNotFoundError, UnreadableFileError, PermissionError):
         return None

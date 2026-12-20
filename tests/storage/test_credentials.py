@@ -47,7 +47,7 @@ def test_none_when_nothing_available(cred_paths, monkeypatch):
 
 def test_non_mapping_file_raises(cred_paths):
     _write_file(cred_paths, "just a string\n")
-    with pytest.raises(ValueError, match="must contain a mapping"):
+    with pytest.raises(ValueError, match="the top level is not a mapping"):
         credentials.get_hf_token()
 
 

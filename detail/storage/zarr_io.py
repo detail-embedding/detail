@@ -19,8 +19,6 @@ import numpy as np
 
 from detail.storage import zarr_store
 
-SCHEMA_VERSION = 1
-
 # Column spec: (name, dtype, chunks, extra_shape). extra_shape is the trailing
 # per-row shape (e.g. (4,) for bbox); () for scalar columns.
 _DETECTION_COLUMNS = (
@@ -85,7 +83,11 @@ class PartZarrWriter:
     """
 
     def __init__(
-        self, path: Path | str, columns: tuple, buffer_size: int = 10000
+        self,
+        path: Path | str,
+        columns: tuple,
+        format: str,
+        buffer_size: int = 10000,
     ) -> None:
         self._path = Path(path)
         self._columns = columns
@@ -94,7 +96,7 @@ class PartZarrWriter:
         self._buffers: dict[str, list] = {name: [] for name in self._names}
         self._n_buffered = 0
         self._last_boundary = None
-        self._root = zarr_store.open_group(self._path, mode="a")
+        self._root = zarr_store.open_group(self._path, mode="a", format=format)
         if self._names[0] not in self._root:
             self._init_columns(columns)
         else:
@@ -137,8 +139,7 @@ class PartZarrWriter:
         self._last_boundary = boundary_key
 
     def _init_columns(self, columns: tuple) -> None:
-        """Write the schema attr and create each column array on a fresh store."""
-        self._root.attrs["schema_version"] = SCHEMA_VERSION
+        """Create each column array on a fresh store (the zarr doorway wrote its number)."""
         for name, dtype, chunks, extra in columns:
             self._root.create_array(name, shape=(0, *extra), chunks=chunks, dtype=dtype)
 
@@ -167,7 +168,7 @@ class DetectionPartWriter(PartZarrWriter):
     """Detection part zarr (Section 9). Detection-indexed: flushes on frame boundaries."""
 
     def __init__(self, path: Path | str, buffer_size: int = 10000) -> None:
-        super().__init__(path, _DETECTION_COLUMNS, buffer_size)
+        super().__init__(path, _DETECTION_COLUMNS, "detection_part", buffer_size)
 
     def add_row(
         self,
@@ -198,7 +199,7 @@ class AssignmentPartWriter(PartZarrWriter):
     """Tracking assignment zarr (Section 13): object_id parallel to the detection rows."""
 
     def __init__(self, path: Path | str, buffer_size: int = 10000) -> None:
-        super().__init__(path, _ASSIGNMENT_COLUMNS, buffer_size)
+        super().__init__(path, _ASSIGNMENT_COLUMNS, "track_assignment", buffer_size)
 
     def add_object_id(self, object_id: int) -> None:
         """Append the track id for the next detection row (-1 = unassigned)."""
@@ -240,7 +241,7 @@ class EmbeddingPartWriter(PartZarrWriter):
         if aligned:
             columns = columns + ALIGNMENT_COLUMNS
         self.aligned = bool(aligned)
-        super().__init__(path, columns, buffer_size)
+        super().__init__(path, columns, "embedding_part", buffer_size)
 
     def add_row(
         self,
@@ -305,7 +306,7 @@ class KinematicsPartWriter(PartZarrWriter):
     """
 
     def __init__(self, path: Path | str, buffer_size: int = 10000) -> None:
-        super().__init__(path, _KINEMATICS_COLUMNS, buffer_size)
+        super().__init__(path, _KINEMATICS_COLUMNS, "kinematics_part", buffer_size)
 
     def add_row(
         self,
@@ -333,7 +334,7 @@ class TracksSummaryWriter(PartZarrWriter):
     """Track summary zarr (Section 13): one row per track, written once at run end."""
 
     def __init__(self, path: Path | str, buffer_size: int = 10000) -> None:
-        super().__init__(path, _TRACKS_COLUMNS, buffer_size)
+        super().__init__(path, _TRACKS_COLUMNS, "track_summary", buffer_size)
 
     def add_track(
         self,
@@ -359,14 +360,25 @@ class TracksSummaryWriter(PartZarrWriter):
 
 
 class PartZarrReader:
-    """Read access to any per-part zarr store."""
+    """Read access to a per-part zarr store of one format.
 
-    def __init__(self, path: Path | str) -> None:
-        self._root = zarr_store.open_group(path, mode="r")
+    ``format`` names the store's line in the table of formats (``core/formats.py``); a
+    typed subclass fixes its own in ``FORMAT``.
+    """
+
+    FORMAT = ""
+
+    def __init__(self, path: Path | str, format: str = "") -> None:
+        format = format or self.FORMAT
+        if not format:
+            raise TypeError(
+                "PartZarrReader(path, format) needs the format of the store it reads"
+            )
+        self._root = zarr_store.open_group(path, mode="r", format=format)
 
     @property
     def schema_version(self) -> int:
-        return self._root.attrs["schema_version"]
+        return self._root.attrs.get("schema_version", 1)
 
     @property
     def column_names(self) -> tuple[str, ...]:
@@ -388,6 +400,8 @@ class PartZarrReader:
 
 class DetectionPartReader(PartZarrReader):
     """Reader for the detection part zarr, with the frame-based resume primitive."""
+
+    FORMAT = "detection_part"
 
     @property
     def last_frame_idx(self) -> int | None:

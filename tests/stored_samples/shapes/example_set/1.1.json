@@ -1,0 +1,79 @@
+{
+  "format": "example_set",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "examples.yaml": {
+      "map": {
+        "any_of": [
+          "int",
+          {
+            "list": {
+              "members": {
+                "bbox": {
+                  "list": "float"
+                },
+                "frame_idx": "int",
+                "image": "str",
+                "marks": {
+                  "list": {
+                    "members": {
+                      "kind": "str",
+                      "target": "str",
+                      "visible": "bool",
+                      "x": "float",
+                      "y": "float"
+                    },
+                    "optional": []
+                  }
+                },
+                "part_id": "str",
+                "recording_id": "str",
+                "sampled_by": "str",
+                "t_ns": "int",
+                "track_id": "int",
+                "tracking_run_id": "str"
+              },
+              "optional": [
+                "sampled_by"
+              ]
+            }
+          },
+          {
+            "members": {
+              "digest": "str",
+              "edges": {
+                "list": {
+                  "list": "str"
+                }
+              },
+              "id": "str",
+              "layout": {
+                "list": {
+                  "list": "float"
+                }
+              },
+              "name": "str",
+              "names": {
+                "list": "str"
+              },
+              "pairs": {
+                "list": "empty"
+              }
+            },
+            "optional": [
+              "digest",
+              "edges",
+              "id",
+              "layout",
+              "name",
+              "names",
+              "pairs"
+            ]
+          },
+          "str"
+        ]
+      }
+    }
+  }
+}

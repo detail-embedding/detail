@@ -33,17 +33,16 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-import yaml
 
 from detail.core import atomic
 from detail.core.errors import UserInputError
 from detail.core.progress import ThrottledProgress
 from detail.storage import experiment as experiment_store
 from detail.storage import integrity
+from detail.storage import records
 from detail.storage import video_roots
 from detail.storage.user_yaml import parse_user_yaml
 
-SCHEMA_VERSION = 1
 MANIFEST_NAME = "export.yaml"
 _ROOT = "experiment"  # the experiment tree lives under this prefix inside the archive
 _VIDEO_SUFFIXES = {".mp4", ".avi", ".mov", ".mkv"}
@@ -286,7 +285,7 @@ def _is_export_archive(path: Path) -> bool:
         return False
     try:
         read_manifest(path)
-    except (OSError, ValueError, tarfile.TarError, yaml.YAMLError):
+    except (OSError, ValueError, tarfile.TarError):
         return False
     return True
 
@@ -721,7 +720,6 @@ def export_experiment(
         signatures=hashed,
     )
     manifest = {
-        "schema_version": SCHEMA_VERSION,
         "id": experiment_dir.name,
         "name": config.get("name", experiment_dir.name),
         "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -737,7 +735,7 @@ def export_experiment(
         "n_files": len(included),
         "payload_sha256": payload_sha256,
     }
-    blob = yaml.dump(manifest, sort_keys=False).encode("utf-8")
+    blob = records.record_text("archive_manifest", manifest).encode("utf-8")
     packing = _Meter(bar, pack_cost, len(included))
     bar.phase(STAGE_PACKING, packing.detail())
     dest.parent.mkdir(parents=True, exist_ok=True)  # every check above has passed
@@ -748,7 +746,12 @@ def export_experiment(
             info = tarfile.TarInfo(MANIFEST_NAME)
             info.size = len(blob)
             tar.addfile(info, io.BytesIO(blob))
-            for rel in included:
+            # `config.yaml` first, so an import can refuse an experiment a newer Detail made
+            # as soon as it starts reading, instead of after extracting everything else.
+            config_first = sorted(
+                included, key=lambda rel: rel != experiment_store.CONFIG_FILENAME
+            )
+            for rel in config_first:
                 with open(experiment_dir / rel, "rb") as handle:
                     _refuse_if_changed(rel, hashed[rel], _signature(handle))
                     # From the open handle, so the header's size is the one just compared.
@@ -844,7 +847,7 @@ def read_manifest(archive: Path | str) -> dict:
         raise _not_an_export(
             archive, f"its manifest's id is {data['id']!r}, not a name"
         )
-    version = data.get("schema_version", SCHEMA_VERSION)
+    version = data.get("schema_version", 1)
     if not isinstance(version, int) or isinstance(version, bool):
         raise _not_an_export(
             archive, f"its manifest's schema_version is {version!r}, not a number"
@@ -1144,11 +1147,7 @@ def import_experiment(
     bar = _Bar(progress)
     bar.phase(STAGE_READING, "the archive's manifest")
     manifest = read_manifest(archive)
-    version = manifest.get("schema_version", SCHEMA_VERSION)
-    if version > SCHEMA_VERSION:
-        raise ValueError(
-            f"export schema_version {version} is newer than supported {SCHEMA_VERSION}"
-        )
+    records.check_body(manifest, "archive_manifest", archive)
     dest_root = Path(dest_root)
     dest = import_target(dest_root, manifest, name)
     experiment_id = dest.name
@@ -1182,6 +1181,12 @@ def import_experiment(
                     # abs/traversal) per member.
                     for member in tar:
                         tar.extract(member, staging, filter="data")
+                        if member.name == f"{_ROOT}/{experiment_store.CONFIG_FILENAME}":
+                            # Refused here, before the rest is extracted and long before
+                            # anything is placed. An export packs this file first.
+                            records.read_record(
+                                staging / member.name, "experiment_config"
+                            )
                         if member.isfile() and member.name.startswith(f"{_ROOT}/"):
                             extracting.done()
             except (tarfile.ReadError, EOFError, zlib.error) as exc:

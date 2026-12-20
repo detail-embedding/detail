@@ -621,10 +621,12 @@ def test_processing_progress_serializer_round_trip():
 def test_runs_store_progress_round_trip(tmp_path):
     proj = Experiment.create("p", tmp_path)
     assert runs_store.read_progress(proj.dir, "run_001") is None  # absent yet
-    runs_store.write_progress(proj.dir, "run_001", {"recordings_done": 2, "x": [1, 2]})
+    runs_store.write_progress(
+        proj.dir, "run_001", {"recordings_done": 2, "recordings_total": 5}
+    )
     assert runs_store.read_progress(proj.dir, "run_001") == {
         "recordings_done": 2,
-        "x": [1, 2],
+        "recordings_total": 5,
     }
     assert runs_store.read_coordinator_pid(proj.dir, "run_001") is None
     runs_store.set_coordinator_pid(proj.dir, "run_001", 4321)

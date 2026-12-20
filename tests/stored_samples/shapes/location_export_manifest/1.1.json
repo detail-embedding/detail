@@ -1,0 +1,73 @@
+{
+  "format": "location_export_manifest",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "locations.yaml": {
+      "members": {
+        "body_axis": "str",
+        "columns": {
+          "members": {
+            "keypoints": {
+              "list": "str"
+            },
+            "point_relations": {
+              "list": "str"
+            },
+            "roi_relations": {
+              "list": "str"
+            },
+            "tracks": {
+              "list": "str"
+            }
+          },
+          "optional": [
+            "keypoints"
+          ]
+        },
+        "detection_run_id": "str",
+        "every_n_frames": "int",
+        "files": {
+          "members": {
+            "keypoints": "str",
+            "point_relations": "str",
+            "roi_relations": "str",
+            "tracks": "str"
+          },
+          "optional": [
+            "keypoints"
+          ]
+        },
+        "keypoint_cutoff": "null",
+        "keypoint_names": {
+          "list": "str"
+        },
+        "keypoint_run_id": "str",
+        "mask_resolution": {
+          "list": "int"
+        },
+        "pixels_per_mm": "float",
+        "point_ids": {
+          "list": "str"
+        },
+        "remove_thin_parts": "bool",
+        "roi_ids": {
+          "list": "str"
+        },
+        "sample_fps": "null",
+        "schema_version": "int",
+        "tracking_run_id": "str",
+        "video_resolution": {
+          "list": "int"
+        }
+      },
+      "optional": [
+        "body_axis",
+        "keypoint_cutoff",
+        "keypoint_names",
+        "keypoint_run_id",
+        "remove_thin_parts"
+      ]
+    }
+  }
+}

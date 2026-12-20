@@ -33,15 +33,14 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 
-from detail.core import atomic
 from detail.core.rle import RunMask
 from detail.models.patch_match.view import body_scale
 from detail.pipeline.subject_frames import _mask_size
 from detail.pipeline.subject_frames import _part_columns
 from detail.pipeline.subject_frames import subject_frames
 from detail.storage import recording as recording_store
+from detail.storage import records
 from detail.storage.zarr_io import DetectionPartReader, PartZarrReader
 
 DEFAULT_MIN_INSIDE = 0.5
@@ -267,7 +266,9 @@ def frame_subjects(
     frame_wh = _frame_wh(recording_dir)
     mask_size = _mask_size(detection_dir)
     det = _part_columns(DetectionPartReader(det_path))
-    object_id = np.asarray(PartZarrReader(assignment_path).column("object_id")[:])
+    object_id = np.asarray(
+        PartZarrReader(assignment_path, "track_assignment").column("object_id")[:]
+    )
     by_frame: dict[int, tuple[int, dict[int, SubjectOnFrame]]] = {}
     for track_id in sorted({int(t) for t in object_id.tolist() if int(t) >= 0}):
         for item in subject_frames(det, object_id, track_id, every_n_frames):
@@ -362,7 +363,7 @@ def _detection_dir(recording_dir: Path, tracking_run_id: str) -> Path:
         raise ValueError(
             f"no tracking run {tracking_run_id!r} in recording {recording_dir.name!r}"
         )
-    track_meta = yaml.safe_load(atomic.read_text(meta_path))
+    track_meta = records.read_record(meta_path, "track_record")
     return recording_dir / "detections" / track_meta["detection_run_id"]
 
 

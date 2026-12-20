@@ -330,7 +330,9 @@ def example_instance_ids(behaviors, instances) -> set[str]:
 
 def write_query_state(run_dir: Path | str, state: QueryState) -> Path:
     """Write ``query.yaml`` atomically. No status, no counters (§21)."""
-    return state_yaml.write_state_yaml(query_yaml_path(run_dir), state.to_dict())
+    return state_yaml.write_state_yaml(
+        query_yaml_path(run_dir), state.to_dict(), "query_state"
+    )
 
 
 def read_query_state(run_dir: Path | str) -> QueryState:
@@ -339,7 +341,9 @@ def read_query_state(run_dir: Path | str) -> QueryState:
     Raises:
         FileNotFoundError: If the run carries no authored state.
     """
-    return QueryState.from_dict(state_yaml.read_state_yaml(query_yaml_path(run_dir)))
+    return QueryState.from_dict(
+        state_yaml.read_state_yaml(query_yaml_path(run_dir), "query_state")
+    )
 
 
 def has_query_state(run_dir: Path | str) -> bool:

@@ -1,0 +1,28 @@
+{
+  "format": "track_assignment",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{part}.zarr": {
+      "arrays": {
+        "object_id": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        }
+      },
+      "attrs": {
+        "members": {
+          "schema_version": "int"
+        },
+        "optional": []
+      },
+      "groups": {},
+      "open_arrays": null
+    }
+  }
+}

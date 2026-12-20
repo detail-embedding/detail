@@ -26,12 +26,17 @@ user's old experiment.
   hand for the first set (every zarr string array, every HDF5 string and attribute, every
   ``.npz`` member, every PDF stream): no path in any, and each holds numbers, masks or
   pictures, not records a machine path goes into.
+- **Samples coverage**: every file of every set matches exactly one line of the table of
+  formats (``core/formats.py``); every saved shape has its ``ShapeChange`` and every
+  ``ShapeChange`` its saved shape and a set holding a file of it. So a line nobody can
+  show a file for, and a file no line describes, both fail here.
 
 No test here builds samples or starts an executor run.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 import zipfile
@@ -39,8 +44,12 @@ import zipfile
 import pytest
 import yaml
 
+from detail.core import formats
+from detail.storage import format_shapes
+from detail.storage import records
 from scripts import build_stored_samples as build
 from tests.stored_samples import place
+from tests.stored_samples import shapes
 
 #: A drive path or a home folder: what an absolute path on some computer looks like. The
 #: placeholder is the one root a set's paths may start from.
@@ -273,3 +282,239 @@ def test_a_path_inside_an_archive_is_found(tmp_path, suffix):
         f"exports/samples{suffix}!export.yaml:3: an absolute path: "
         "videos: /home/someone/videos"
     ]
+
+
+# --------------------------------------------------------------------------- #
+# Samples coverage: the sets and the table of formats describe the same files.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(scope="module", params=SETS)
+def placed(request, tmp_path_factory):
+    """One set, placed once for this module's read-only tests."""
+    return place.place_set(
+        request.param, tmp_path_factory.mktemp("set") / request.param
+    )
+
+
+def test_every_file_matches_exactly_one_line(placed):
+    _, unplaced = shapes.units(placed)
+    assert unplaced == [], (
+        "files the table of formats does not place exactly once; every kind of file "
+        "Detail writes has one line in core/formats.py"
+    )
+
+
+def saved_shape_gaps(table: dict[str, formats.Format]) -> list[str]:
+    """Shape changes with no saved shape or no set, and saved shapes with no change."""
+    out = []
+    expected = set()
+    for name, row in table.items():
+        for change in row.shapes:
+            path = shapes.shape_path(name, change)
+            expected.add(path)
+            if not path.is_file():
+                out.append(f"{name} {change.number}.{change.revision}: no saved shape")
+            if (name, change.number, change.revision) in shapes.NO_SAMPLE_YET:
+                continue  # named, with its reason; no set holds it yet
+            if change.sample_set not in SETS:
+                out.append(
+                    f"{name} {change.number}.{change.revision}: its sample set "
+                    f"{change.sample_set!r} is not a committed set"
+                )
+    for path in sorted(shapes.SHAPES_DIR.glob("*/*.json")):
+        if path not in expected:
+            out.append(f"{path.parent.name}/{path.name}: no ShapeChange has this shape")
+    return out
+
+
+def test_every_shape_change_has_its_saved_shape_and_its_set():
+    assert saved_shape_gaps(formats.FORMATS) == []
+
+
+def test_the_one_shape_no_set_holds_is_the_experiments_number_2(placed):
+    """The exception is one named line, and it goes when a set holds an experiment at 2."""
+    assert list(shapes.NO_SAMPLE_YET) == [("experiment_config", 2, 1)]
+    for name, number, _revision in shapes.NO_SAMPLE_YET:
+        row = formats.get(name)
+        held = {
+            records.record_number(placed / unit, name)
+            for unit, match in shapes.units(placed)[0].items()
+            if match.format.name == name
+        }
+        assert held, f"no file of {name} in this set"
+        assert number not in held, (
+            f"a set holds {name} at {number}: name the set on its ShapeChange and "
+            "remove the line from NO_SAMPLE_YET"
+        )
+        assert row.current == number
+
+
+def test_a_shape_change_with_no_saved_shape_is_reported():
+    row = formats.get("track_record")
+    added = formats.ShapeChange(
+        1, 2, "a planted change", raises=False, sample_set="v9.9.9"
+    )
+    planted = {
+        **formats.FORMATS,
+        row.name: dataclasses.replace(row, shapes=(*row.shapes, added)),
+    }
+    assert saved_shape_gaps(planted) == [
+        "track_record 1.2: no saved shape",
+        "track_record 1.2: its sample set 'v9.9.9' is not a committed set",
+    ]
+    without = {
+        name: row for name, row in formats.FORMATS.items() if name != "comparison"
+    }
+    assert saved_shape_gaps(without) == [
+        "comparison/1.1.json: no ShapeChange has this shape"
+    ]
+
+
+def test_every_shape_change_has_a_file_in_its_set(placed):
+    held = set(shapes.derive_set(placed))
+    wanted = {
+        name
+        for name, row in formats.FORMATS.items()
+        if any(change.sample_set == placed.name for change in row.shapes)
+    }
+    assert (
+        wanted - held == set()
+    ), "shape changes whose set holds no file of that format"
+
+
+def _blocks(body, part: str) -> list[dict]:
+    """The mappings ``part`` (``""``, ``a``, ``a.*``, ``a.b``) names in ``body``."""
+    if not part:
+        return [body] if isinstance(body, dict) else []
+    head, _, rest = part.partition(".")
+    children = list(body.values()) if head == "*" else [body.get(head)]
+    return [block for child in children if child for block in _blocks(child, rest)]
+
+
+#: Members experiments made by a Detail older than the samples hold, by format and part:
+#: found by reading such experiments through the doorway while it refused a member it
+#: did not know, which refused each of these as made by a newer Detail.
+OLDER_MEMBERS = {
+    "audit_bins": {"": {"stratified_by"}, "bins.*": {"seed"}},
+    "comparison": {"location_export": {"remove_thin_parts", "thin_part_scale"}},
+    "job_envelope": {"": {"completed_at", "started_at"}},
+    "location_export_manifest": {"": {"thin_part_opening_px", "thin_part_scale"}},
+    "processing_run": {
+        "": {"compute", "duration_s", "parallelism"},
+        "per_recording.*": {"compute", "duration_s"},
+    },
+    "run_progress": {"": {"live"}},
+    "snapshot": {"state": {"cache_floor_s"}},
+    "temporal_state": {"": {"cache_floor_s"}},
+}
+
+
+def test_a_file_an_older_detail_wrote_reads(placed):
+    """Each member an older Detail wrote, planted at its part in a sample file of its
+    format, reads, and so does one nobody has written yet planted beside it: a member
+    this Detail does not know is never why a file is refused."""
+    found, _ = shapes.units(placed)
+    unplanted = []
+    for name, by_part in sorted(OLDER_MEMBERS.items()):
+        row = formats.get(name)
+        paths = sorted(unit for unit, match in found.items() if match.format is row)
+        for part, members in sorted(by_part.items()):
+            for unit in paths:
+                body = records.parse_record(placed / unit, name)
+                blocks = _blocks(body, part)
+                if not blocks:
+                    continue
+                for block in blocks:
+                    block.update(dict.fromkeys(members, 1))
+                blocks[0]["not_a_member"] = 1
+                number = records.record_number(placed / unit, name)
+                assert records.check_body(body, name, placed / unit) == number
+                break
+            else:
+                unplanted.append(f"{name} {part or 'top level'}")
+    assert unplanted == [], "no sample file holds these parts to plant into"
+
+
+#: Members of ``recording.yaml``'s run entries an older Detail wrote. All but the last
+#: were found in every detection run of a real experiment made before #239, each run
+#: refused as made by a newer Detail while an entry's members were checked against a list.
+OLDER_ENTRY_MEMBERS = {
+    "detection_runs": {
+        "class_conf_thresholds",
+        "class_conf_thresholds_fingerprint",
+        "completed_at",
+        "compute",
+        "duration_s",
+        "started_at",
+        "t_end_ns",
+        "teacher_window_s",
+        "downsampling_run_id",
+    },
+}
+
+
+def test_a_run_entry_an_older_detail_wrote_reads(placed):
+    """Each member an older Detail wrote, planted in every entry of its list, leaves the
+    entry usable, and so does one nobody has written yet planted beside it."""
+    from detail.storage import recording as recording_store
+
+    path = sorted(placed.rglob("recordings/*/recording.yaml"))[0]
+    body = records.parse_record(path, "recording_record")
+    for list_name, members in sorted(OLDER_ENTRY_MEMBERS.items()):
+        entries = body[list_name]
+        assert len(entries) > 1, f"{path} has too few {list_name} to plant into"
+        for entry in entries:
+            entry.update(dict.fromkeys(members, 1))
+        entries[0]["not_a_member"] = 1
+        assert recording_store.run_entries(body, list_name) == entries
+
+
+def test_a_patch_matching_teacher_reads(placed):
+    """A distill run whose teacher is a patch-matching method stores members the samples'
+    run (a keypoint detect teacher) does not. Real experiments hold them, and a list of
+    members taken from the samples refused each such run and its model as made by a newer
+    Detail. The members are the ones ``keypoint_distill._resolve_patch_teacher`` and
+    ``resolve_method`` write."""
+    patch_teacher = {
+        "kind": "model",
+        "model_id": "dinov3_match",
+        "model_variant": "vit_large",
+        "settings": {"crop_px": 448, "decode": "skeleton", "side_rule": "off"},
+        "example_set": {"id": "ex_01", "digest": "b70427597a649c67"},
+        "skeleton": {"names": ["head", "tail"], "edges": [[0, 1]]},
+        "skeleton_ref": None,
+        "tracking_runs": {"recording_000": "track_01"},
+        "match": {"mask_grow": 0.05, "min_inside": 0.5},
+        "compute": {"backend": "cuda", "device_indices": [0]},
+    }
+    run = sorted(placed.rglob("distill/*/distill.yaml"))[0]
+    body = records.parse_record(run, "distill_run")
+    body["config"]["teacher"] = patch_teacher
+    records.check_body(body, "distill_run", run)
+    model = next(
+        path
+        for path in sorted(placed.rglob("models/*/model.yaml"))
+        if "teacher" in records.parse_record(path, "model_record")
+    )
+    body = records.parse_record(model, "model_record")
+    body["teacher"] = {
+        "kind": "model",
+        "distill_run_id": "distill_002",
+        "dataset_id": "dataset_002",
+        "model_id": "dinov3_match",
+        "example_set": {"id": "ex_01", "digest": "b70427597a649c67"},
+        "tracking_runs": {"recording_000": "track_01"},
+    }
+    records.check_body(body, "model_record", model)
+
+
+def test_a_shaped_file_is_one_the_shape_code_reads(placed):
+    found, _ = shapes.units(placed)
+    unread = [
+        unit
+        for unit, match in found.items()
+        if match.format.kind in formats.UNSHAPED_KINDS
+        and format_shapes.has_shape(placed / unit, match.format)
+    ]
+    assert unread == []

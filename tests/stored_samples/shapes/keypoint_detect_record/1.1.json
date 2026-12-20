@@ -1,0 +1,217 @@
+{
+  "format": "keypoint_detect_record",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "detect.yaml": {
+      "members": {
+        "backbone": {
+          "any_of": [
+            {
+              "members": {
+                "id": "str",
+                "variant": "str"
+              },
+              "optional": []
+            },
+            "null"
+          ]
+        },
+        "batch_size": "int",
+        "compute": {
+          "members": {
+            "backend": "str",
+            "cloud_instance": "null",
+            "cloud_provider": "null",
+            "device_indices": "null"
+          },
+          "optional": []
+        },
+        "coverage": {
+          "map": {
+            "members": {
+              "frames": "int",
+              "frames_with_instance": "int",
+              "instances": "int"
+            },
+            "optional": []
+          }
+        },
+        "created_at": "str",
+        "crop_px": {
+          "any_of": [
+            "int",
+            "null"
+          ]
+        },
+        "decode": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
+        "detection_run_id": "str",
+        "every_n_frames": "int",
+        "example_set": {
+          "any_of": [
+            {
+              "members": {
+                "digest": "str",
+                "frames": {
+                  "list": "str"
+                },
+                "id": "str",
+                "marks": {
+                  "list": {
+                    "members": {
+                      "bbox": {
+                        "list": "float"
+                      },
+                      "frame_idx": "int",
+                      "image": "str",
+                      "marks": {
+                        "list": {
+                          "members": {
+                            "kind": "str",
+                            "target": "str",
+                            "visible": "bool",
+                            "x": "float",
+                            "y": "float"
+                          },
+                          "optional": []
+                        }
+                      },
+                      "part_id": "str",
+                      "recording_id": "str",
+                      "sampled_by": "str",
+                      "t_ns": "int",
+                      "track_id": "int",
+                      "tracking_run_id": "str"
+                    },
+                    "optional": [
+                      "sampled_by"
+                    ]
+                  }
+                },
+                "name": "str"
+              },
+              "optional": []
+            },
+            "null"
+          ]
+        },
+        "id": "str",
+        "matching": {
+          "any_of": [
+            {
+              "members": {
+                "len_floor": "float",
+                "len_tol": "float",
+                "refine_tau": "float",
+                "side_penalty": "float",
+                "skel_tau": "float",
+                "topk": "int",
+                "topk_wide": "int"
+              },
+              "optional": []
+            },
+            "null"
+          ]
+        },
+        "min_pose_confidence": {
+          "any_of": [
+            "float",
+            "null"
+          ]
+        },
+        "model_id": "str",
+        "model_variant": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
+        "n_candidates": "int",
+        "resolved": {
+          "map": {
+            "members": {
+              "len_floor": "float",
+              "len_tol": "float",
+              "refine_tau": "float",
+              "side_penalty": "float",
+              "skel_tau": "float",
+              "topk": "int",
+              "topk_wide": "int"
+            },
+            "optional": [
+              "len_floor",
+              "len_tol",
+              "refine_tau",
+              "side_penalty",
+              "skel_tau",
+              "topk",
+              "topk_wide"
+            ]
+          }
+        },
+        "schema_version": "int",
+        "side_rule": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
+        "skeleton": {
+          "members": {
+            "edges": {
+              "list": {
+                "list": "str"
+              }
+            },
+            "layout": {
+              "list": {
+                "list": "float"
+              }
+            },
+            "names": {
+              "list": "str"
+            },
+            "pairs": {
+              "list": "empty"
+            }
+          },
+          "optional": []
+        },
+        "skeleton_digest": "str",
+        "skeleton_ref": {
+          "any_of": [
+            {
+              "members": {
+                "digest": "str",
+                "id": "str",
+                "name": "str"
+              },
+              "optional": []
+            },
+            "null"
+          ]
+        },
+        "timing": {
+          "members": {
+            "frames": "int",
+            "frames_per_s": "float",
+            "seconds": "float"
+          },
+          "optional": []
+        },
+        "weights_source": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        }
+      },
+      "optional": []
+    }
+  }
+}

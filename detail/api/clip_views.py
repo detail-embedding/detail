@@ -857,7 +857,7 @@ class ClipPoints:
         run_dir, _every = self._mirror
         series = {}
         for part in sorted((run_dir / f"track_{track_id}").glob("part_*.zarr")):
-            reader = PartZarrReader(part)
+            reader = PartZarrReader(part, "embedding_part")
             frames = np.asarray(reader.column("frame_idx")[:], dtype=np.int64)
             flag = np.asarray(reader.column("align_mirrored")[:], dtype=np.float64)
             order = np.argsort(frames, kind="stable")

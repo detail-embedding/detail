@@ -309,7 +309,7 @@ Each card's still and counts are read on their own. If one experiment's cannot b
 - **Import experiment**: pick a `.tar` archive from [`experiment export`](cli.md#moving-experiments-between-machines) or the Export dialog's **Experiment bundle**. A same-id collision asks whether to replace, and first lists what replacing deletes that the archive does not bring back: video files (how many and their size) and datasets when the archive has none, export records, and earlier archives saved in the experiment folder. A bar shows how far the import has got (extracting, then verifying the archive against its checksum, then finding video used in place) and the time left, and **Cancel** stops it with nothing placed; an experiment it was going to replace is left as it was. Video used in place is looked for in the folder the exporting computer kept it in; recordings whose video still isn't found are named when the import finishes. A file at the recorded path that is a different video counts as not found.
 - **Double-click a card** to open its project view.
 
-An experiment whose `config.yaml` cannot be read has a card of its own, after the others: its folder name, *cannot be read*, and why (`config.yaml is not valid YAML (line 4, column 1) …`). Double-click it for the full path and an **Open folder** button. Nothing was deleted, and the other experiments open as usual; fix or replace the file, and the experiment is back the next time Home lists it. One made by a later release of Detail says *This experiment was made by a newer Detail. Update Detail to open it.* instead: its file is not damaged, so leave it as it is and update Detail on this computer. Either way, the experiment is left out of the experiments **＋ Distill new model** offers.
+An experiment whose `config.yaml` cannot be read has a card of its own, after the others: its folder name, *cannot be read*, and why (`config.yaml cannot be read: line 4, column 1: …`). Double-click it for the full path and an **Open folder** button. Nothing was deleted, and the other experiments open as usual; fix or replace the file, and the experiment is back the next time Home lists it. One made by a later release of Detail says *This experiment was made by a newer Detail. Update Detail to open it.* instead: its file is not damaged, so leave it as it is and update Detail on this computer. Either way, the experiment is left out of the experiments **＋ Distill new model** offers.
 
 ## Experiment overview {#experiment}
 
@@ -333,11 +333,32 @@ Open a recording (rail child or table row) for its detail screen.
 
 ### A recording that cannot be read {#an-unreadable-recording}
 
-Each recording's details live in its `recording.yaml`. If that file cannot be read, the recording is a row of its own at the end of the table: its id and *(cannot be read)*, with why when you hover (`recordings/recording_002/recording.yaml is not valid YAML (line 5, column 1) …`). Double-click it for the full path and an **Open folder** button. The usual causes are a hand edit that broke the file, a sync tool's conflict markers (`<<<<<<<`), a copy cut short, a file written by a newer version of Detail, or a file your account may not read.
+Each recording's details live in its `recording.yaml`. If that file cannot be read, the recording is a row of its own at the end of the table: its id and *(cannot be read)*, with why when you hover (`recordings/recording_002/recording.yaml cannot be read: line 5, column 1: …`). Double-click it to open [its page](#unreadable-items). The usual causes are a hand edit that broke the file, a sync tool's conflict markers (`<<<<<<<`), a copy cut short, a file written by a newer version of Detail, or a file your account may not read.
 
-Nothing was deleted, and the rest of the experiment works as usual. The recording is grayed in every list you pick recordings from, so no run includes it, and it is not in the rail, since it has no page to open. Fix or replace the file, then open the experiment again.
+Nothing was deleted, and the rest of the experiment works as usual. The recording is grayed in every list you pick recordings from, so no run includes it, and a launch window says *1 recording cannot be read* under its list. Fix or replace the file, then open the experiment again.
 
 If a whole list cannot be read, rather than one recording or run in it, the table says so in place of *reading…* (*The analysis runs could not be read: …*), and a folder in the rail shows one grayed line saying why. Open the folder again to read it again.
+
+### Anything else that cannot be read {#unreadable-items}
+
+Only `config.yaml` can stop an experiment from opening. Any other file that is damaged, or was made by a newer version of Detail, costs only the item it belongs to, and the item is still listed:
+
+- **The rail.** Each section lists, after the items it can read, a grayed row for each whose own record cannot be read: its id, then *cannot be read*. Hover for why. Click it for its page.
+- **A recording's run history.** A run whose entry in the recording's own file cannot be read has the same row at the end of the table. Double-click it for its page. A run whose entry reads but whose own files are damaged is listed as usual: its page says which file, and [the file check](#file-check) lists every one. Opening a recording does not read each run's files to look.
+- **The file check.** The lists above show only what Detail reads anyway to draw them, so opening an experiment or a recording stays quick. To look at every file, including export runs, example sets, the experiment's own stores and the small files beside each run, run [`detail experiment check`](#file-check) in a terminal.
+- **A run's page.** A run keeps two small files beside its results, `machine.yaml` and `resources.yaml`. If one cannot be read the run works as usual, and its page names the file and says why it cannot be read.
+
+**The item's page** shows the id, why, the exact file and what in it was refused, and one button, **Show folder**. Nothing on it deletes: a file a newer Detail made is your data, and a damaged one can often be mended by hand.
+
+Nothing elsewhere replaces it either. **Add stream** refuses the name of a stream that cannot be read, and a field of view that an unreadable tracking run used cannot be deleted. Deleting a processing run, a run or a stream still works when it holds something this Detail cannot read: it is removed with the rest.
+
+If the reason is *made by a newer Detail*, update Detail on this computer. Otherwise fix or replace the file. Then open the experiment again.
+
+### Checking an experiment's files {#file-check}
+
+`detail experiment check <experiment folder>`, run in a terminal, reads every record, table and array of the experiment and lists any that this version of Detail cannot read ([Using the CLI](cli.md)). Nothing is changed: no file is written, renamed or deleted. Its output is plain text, to paste into a bug report. The app has no button for it.
+
+Files you put in the experiment yourself are listed as *not a Detail file* and are never a problem.
 
 ### Recording detail
 

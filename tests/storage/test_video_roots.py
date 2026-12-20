@@ -153,7 +153,8 @@ def test_a_failed_write_leaves_no_temp_file(isolated_storage, tmp_path, monkeypa
     # Patched on `roots`, which is where the write now lives — `video_roots` is the video-shaped
     # door onto it. Point of use, as the mocking rule says; the point moved.
     monkeypatch.setattr(
-        roots.atomic, "replace", lambda *a: (_ for _ in ()).throw(OSError("boom"))
+        "detail.core.records.atomic.replace",
+        lambda *a: (_ for _ in ()).throw(OSError("boom")),
     )
     with pytest.raises(OSError):
         video_roots.register_video_root("rig", folder)

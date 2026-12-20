@@ -1,0 +1,24 @@
+{
+  "format": "recordings_table",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "metadata.csv": {
+      "columns": {
+        "members": {
+          "recording_id": "str"
+        },
+        "optional": []
+      },
+      "open_columns": {
+        "any_of": [
+          "empty",
+          "str"
+        ]
+      },
+      "order": [
+        "recording_id"
+      ]
+    }
+  }
+}

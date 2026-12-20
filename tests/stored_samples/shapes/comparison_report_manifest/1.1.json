@@ -1,0 +1,67 @@
+{
+  "format": "comparison_report_manifest",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "manifest.json": {
+      "members": {
+        "aggregate_to": {
+          "list": "empty"
+        },
+        "artifacts": {
+          "map": "str"
+        },
+        "comparison": "str",
+        "figure_theme": "str",
+        "group_by": {
+          "list": "str"
+        },
+        "provenance": {
+          "members": {
+            "code_sha": {
+              "any_of": [
+                "null",
+                "str"
+              ]
+            },
+            "environment": {
+              "map": "str"
+            },
+            "recordings": {
+              "map": {
+                "members": {
+                  "labels_hash": "str",
+                  "members": {
+                    "map": "empty"
+                  },
+                  "videos": {
+                    "map": {
+                      "members": {
+                        "mtime_ns": "int",
+                        "sha256_ends": "str",
+                        "size": "int"
+                      },
+                      "optional": []
+                    }
+                  }
+                },
+                "optional": []
+              }
+            },
+            "source": {
+              "members": {
+                "content_hash": "str",
+                "run_id": "str",
+                "snapshot_id": "null"
+              },
+              "optional": []
+            }
+          },
+          "optional": []
+        },
+        "source_run_id": "str"
+      },
+      "optional": []
+    }
+  }
+}
