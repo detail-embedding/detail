@@ -920,12 +920,20 @@ it would refuse for use, and never fails because of one. So an older copy that s
 renames a recording or adds a run entry never removes what a newer copy added. A writer never
 rebuilds a rewritten file from what it knows. Guard: `tests/storage/test_rewrite_keeps_unknown.py`.
 
-**Not yet true of three writers**, which rebuild their file from their own state and keep only
-what that state holds: an analysis run's `query.yaml` (`query_runs.write_query_state`), a
-temporal clustering run's state (`temporal_runs.write_temporal_state`), and a processing run's
-`run.yaml` when the run that launched it writes it (`RunOrchestrator._write_record`). A member a
-newer Detail added to one of these is lost when an older copy rewrites it. Making them keep it
-is a later change.
+**Not yet true of the writers below**, which rebuild what they write from their own state and
+keep only what that state holds. A member a newer Detail added there is lost when an older copy
+rewrites it. Making them keep it is a later change.
+
+| writer | what it rebuilds | when |
+|---|---|---|
+| `query_runs.write_query_state` | an analysis run's `query.yaml` | every authored edit |
+| `temporal_runs.write_temporal_state` | a temporal clustering run's state | every authored edit |
+| `RunOrchestrator._write_record` | a processing run's `run.yaml` | while its run runs, and again on a retry (`Experiment.retry_run`), however long after |
+| `behavior_output.write_behavior_output` | `behavior_output.yaml` | every authored edit and rebuild: it is a view of the run's state |
+| `spatial.replace_defs` | each entry of `recording.yaml`'s `rois` and `points` | the region manager's *Save all* |
+| `ExampleSet.to_dict` | the `skeleton` block of `examples.yaml` | every save of an example set |
+| a distill's register stage (`api/keypoint_distill.py`) | the student `model.yaml`'s `teacher` block | that stage, and again on a resume |
+| `Recording.relink_video_part` | a video part's `source` | relinking a moved video |
 
 #### What the app may write into a run folder, and the experiment's features
 
@@ -1801,7 +1809,7 @@ that apply these rules and the messages are §2 *Stored formats*; the tests are 
    (`recording.yaml`, a run's status) gains entries and keys; a rewrite never removes or renames
    what the file held.
 9. **An older copy keeps what it does not know.** Every rewrite goes through `update_record` (§2;
-   three writers that rebuild their file are the exception listed there),
+   the writers that rebuild what they write are the exceptions listed there),
    which writes back unknown entries and keys unchanged and keeps the file's number. Only the call
    that raises the experiment's number passes a new one (`number=`, for `experiment_config` only).
 10. **A rewritten file that needs a higher number** cannot get one from a rewrite, since older
