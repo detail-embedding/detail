@@ -21,7 +21,9 @@ replace (``atomic.name_can_vanish_during_replace``), and ``retry_on_lock`` takes
 ``path`` as a required argument so no caller can leave that question unasked.
 
 **The sweep** (``grep -rn "retry_on_lock\\|except PermissionError\\|JOB_FILENAME).is_file\\|
-PROGRESS_FILENAME" detail``):
+PROGRESS_FILENAME" detail``, then every ``.stat()`` and ``is_file()`` in front of a read of a
+record a background writer replaces: ``grep -rn "cached=True\\|cached_document\\|path.stat()"
+detail/storage``):
 
 - ``core/atomic.py`` ``replace`` — fixed (source-exists check); ``read_text``, ``_flush_to_disk``,
   ``staged_dir`` — fixed (``path=``).
@@ -41,6 +43,26 @@ PROGRESS_FILENAME" detail``):
   detection run's envelope, which no worker is rewriting.
 - ``core/progress.py`` ``best_effort`` — its warning no longer claims "the run is unaffected",
   which it cannot know; ``api/experiment.py``'s two "stream stopped early" warnings likewise.
+- ``storage/read_cache.py`` ``cached_document`` — fixed: it keys every cached record read
+  (``run.yaml``, ``analysis.yaml``, ``distill.yaml``, ``dataset.yaml``, ``model.yaml``,
+  ``export_run.yaml``, ``config.yaml``) on a ``stat`` taken before the read, and that ``stat``
+  raised in the window the read behind it would have waited out. ``storage/recording.py``
+  ``read_recording`` keeps its own stat-keyed cache of ``recording.yaml``: fixed the same way.
+- ``storage/distill_runs.py`` ``read_run``, ``storage/datasets.py`` ``read_dataset_yaml``,
+  ``storage/models.py`` ``read_model_yaml`` — fixed: each asked ``is_file()`` before reading a
+  record its worker rewrites (``DistillRun.progress``, behind ``detail distill run``, polls
+  ``distill.yaml``), and now reads and renames the ``FileNotFoundError``, as ``runs.read_run``
+  already did.
+- ``read_cache.cached_read`` — deliberately not: a missing stamp computes uncached, and the
+  compute's own read retries. ``storage/state_yaml.py`` ``read_state_yaml``,
+  ``storage/comparisons.py``, ``storage/example_sets.py`` — deliberately not: authored state
+  and example sets are written by the process that reads them, and a comparison's record
+  once, at the end of its run. ``runs`` / ``distill_runs`` ``read_coordinator_pid`` —
+  deliberately not: written once, at spawn. ``Experiment._require_analysis_run`` —
+  deliberately not: it answers a person's request for a handle once, not a poll, and reading
+  instead would change how a newer run's record is refused. ``Experiment.modified_at`` —
+  deliberately not: only a person's edit replaces ``config.yaml``, and a miss there costs a
+  thumbnail redraw.
 """
 
 import errno
@@ -53,6 +75,12 @@ import zarr.storage._local as zarr_local
 from detail.core import atomic
 from detail.core.dataclasses import DetectionProgressEvent, JobStatus
 from detail.executor import rundir
+from detail.storage import analysis_runs
+from detail.storage import datasets
+from detail.storage import distill_runs
+from detail.storage import models
+from detail.storage import recording
+from detail.storage import runs
 from detail.storage import zarr_store
 from tests.executor.test_rundir import _detection_job
 from tests.module_clock import patch_module_time
@@ -169,6 +197,70 @@ def test_a_missing_file_off_drvfs_raises_without_waiting(tmp_path, monkeypatch):
     assert (
         sleeps == []
     ), "a missing file off drvfs waited for a window that cannot occur"
+
+
+# Each record a background writer replaces while another process reads it, by the file's
+# name: (write it, read it), both given one folder. Every reader here caches on the file's
+# stat, and four of them used to ask `is_file()` first; neither went through the retry.
+_RACED_RECORDS = {
+    "run.yaml": (
+        lambda d: runs.write_run(d, "run_001", {"id": "run_001", "status": "running"}),
+        lambda d: runs.read_run(d, "run_001"),
+    ),
+    "analysis.yaml": (
+        lambda d: analysis_runs.write_analysis_yaml(d, {"status": "running"}),
+        analysis_runs.read_analysis_yaml,
+    ),
+    "distill.yaml": (
+        lambda d: distill_runs.write_run(d, "distill_001", {"status": "running"}),
+        lambda d: distill_runs.read_run(d, "distill_001"),
+    ),
+    "dataset.yaml": (
+        lambda d: datasets.write_dataset_yaml(d, {"status": "labeling"}),
+        datasets.read_dataset_yaml,
+    ),
+    "model.yaml": (
+        lambda d: models.write_model_yaml(d, {"status": "training"}),
+        models.read_model_yaml,
+    ),
+    "recording.yaml": (
+        lambda d: recording.write_recording(d, {"id": "recording_001"}),
+        recording.read_recording,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_RACED_RECORDS))
+def test_a_record_read_during_the_window_on_drvfs_waits_for_the_file(
+    name, tmp_path, monkeypatch
+):
+    # The incident's own command polls distill.yaml while the coordinator rewrites it; a
+    # stat or an `is_file()` taken in the window must wait as the read itself does.
+    write, read = _RACED_RECORDS[name]
+    monkeypatch.setattr(atomic, "name_can_vanish_during_replace", lambda _p: True)
+    landed = []
+
+    def writer_lands_its_replace(_s):
+        if not landed:
+            landed.append(True)
+            write(tmp_path)
+
+    patch_module_time(monkeypatch, atomic, sleep=writer_lands_its_replace)
+
+    assert read(tmp_path)
+    assert landed, f"{name} was read without meeting the window"
+
+
+@pytest.mark.parametrize("name", sorted(_RACED_RECORDS))
+def test_a_missing_record_off_drvfs_raises_without_waiting(name, tmp_path, monkeypatch):
+    _write, read = _RACED_RECORDS[name]
+    monkeypatch.setattr(atomic, "name_can_vanish_during_replace", lambda _p: False)
+    sleeps = []
+    patch_module_time(monkeypatch, atomic, sleep=sleeps.append)
+
+    with pytest.raises(FileNotFoundError, match=name.replace(".", r"\.")):
+        read(tmp_path)
+    assert sleeps == [], f"a missing {name} off drvfs waited"
 
 
 def test_the_mount_table_recognises_drvfs_and_rejects_other_9p():

@@ -52,9 +52,10 @@ def write_dataset_yaml(dataset_dir: Path | str, record: dict) -> None:
 
 def read_dataset_yaml(dataset_dir: Path | str) -> dict:
     path = Path(dataset_dir) / DATASET_FILENAME
-    if not path.is_file():
-        raise FileNotFoundError(f"no {DATASET_FILENAME} in {dataset_dir}")
-    return records.read_record(path, "dataset_record", cached=True)
+    try:
+        return records.read_record(path, "dataset_record", cached=True)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"no {DATASET_FILENAME} in {dataset_dir}") from None
 
 
 def set_dataset_status(
