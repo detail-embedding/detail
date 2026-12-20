@@ -89,7 +89,11 @@ def best_effort(what: str):
     ``update_payload`` share a writer and deliberately do not.
 
     The failure is logged at WARNING rather than swallowed silently: a share that can *never* be
-    written leaves a bar frozen, and the log is the only thing that says why.
+    written leaves a bar frozen, and the log is the only thing that says why. The warning says
+    the work goes on, not that the run is unaffected: it cannot know that. On a WSL drvfs mount
+    (#257) a failed replace had already removed the file it was replacing, so the run *was*
+    affected, while every warning said it was not. ``core.atomic.replace`` now retries that
+    window; the wording stays modest for whatever the retry cannot ride out.
     """
 
     def decorate(fn):
@@ -100,7 +104,8 @@ def best_effort(what: str):
                 return fn(*args, **kwargs)
             except Exception as exc:  # noqa: BLE001
                 _log.warning(
-                    "could not publish %s (%s: %s) — the run is unaffected",
+                    "could not publish %s (%s: %s); the work goes on and the next "
+                    "update tries again",
                     what,
                     type(exc).__name__,
                     exc,

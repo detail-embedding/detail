@@ -9,11 +9,35 @@ process polls it (``job.json``, ``run.yaml``, ``analysis.yaml``, ``recording.yam
 the per-worker progress files) is exposed on *both* sides — so both the replace and
 the read must retry. A short bounded retry rides out the sub-millisecond window;
 POSIX ``rename`` never enters it, so this is a no-op there.
+
+**A Windows drive mounted in WSL (drvfs, ``/mnt/c``, ``/mnt/d``) shows the same window
+as a missing file** (#257). Its server carries out a replace by removing the destination
+first; while a reader holds the destination open the name is left delete-pending, so the
+rename fails with ``FileNotFoundError`` (ENOENT) — never ``PermissionError`` — and the old
+file is already gone. Retried a few milliseconds later, once the reader has closed it,
+the same rename succeeds. A reader that opens during that window gets ENOENT too. Measured
+on a 9p drvfs mount with two readers polling: 297 of 300 replaces failed this way, every
+one succeeded on its first retry (5–27 ms later), and readers saw ENOENT for up to 74 ms.
+Without the retry the writer's caller deleted its temp file, so ``job.json`` stayed gone,
+every later progress write failed, and the coordinator failed the run.
+
+The two sides tell that window from a real missing file differently:
+
+- :func:`replace` can ask its own source. A rename whose source still exists and whose
+  destination folder exists has no missing file to report, so ENOENT there is the window,
+  on any mount.
+- A read cannot tell "replaced this instant" from "never written", and many callers rely
+  on a prompt ``FileNotFoundError`` for the second. So :func:`retry_on_lock` retries ENOENT
+  only for a ``path`` on a mount where a name can vanish during a replace
+  (:func:`name_can_vanish_during_replace`); everywhere else a missing file raises at once.
 """
 
 import contextlib
+import functools
 import os
+import re
 import shutil
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
@@ -24,23 +48,62 @@ RETRY_DELAY_S = 0.01
 _LOCK_POLL_S = 0.005
 
 
-def retry_on_lock(operation):
+def retry_on_lock(operation, *, path: Path | str):
     """Run ``operation`` (a no-arg callable) and return its result, retrying the
-    transient ``PermissionError`` a concurrent ``os.replace`` provokes on Windows.
-    Re-raises once the attempts are exhausted (a genuine permission error still
-    surfaces, just after the bounded wait)."""
+    transient error a concurrent ``os.replace`` of ``path`` provokes.
+
+    That is ``PermissionError`` everywhere (Windows), and ``FileNotFoundError`` when ``path``
+    is on a mount where a replace removes the name first (WSL drvfs, #257). ``path`` is
+    required, not optional: it is the file the operation races on, and only it can say
+    whether a missing file may be that window rather than a real absence.
+
+    Re-raises once the attempts are exhausted (a genuine permission error, or a file that
+    really is missing on such a mount, still surfaces, just after the bounded wait).
+    """
+    return _retry(operation, lambda exc: is_transient(exc, path))
+
+
+def _retry(operation, transient: Callable[[OSError], bool]):
     for attempt in range(RETRY_ATTEMPTS):
         try:
             return operation()
-        except PermissionError:
-            if attempt == RETRY_ATTEMPTS - 1:
+        except OSError as exc:
+            if attempt == RETRY_ATTEMPTS - 1 or not transient(exc):
                 raise
             time.sleep(RETRY_DELAY_S)
 
 
+def is_transient(exc: OSError, path: Path | str) -> bool:
+    """Whether ``exc`` from an operation on ``path`` is the replace window that
+    :func:`retry_on_lock` retries, for a caller that runs its own retry loop."""
+    if isinstance(exc, PermissionError):
+        return True
+    return isinstance(exc, FileNotFoundError) and name_can_vanish_during_replace(path)
+
+
+def _replace_window(exc: OSError, src: Path | str, dst: Path | str) -> bool:
+    """Whether a failed ``os.replace(src, dst)`` is the transient window, not a real error.
+
+    ``FileNotFoundError`` with the source still in place and the destination's folder
+    present names nothing that is missing: it is drvfs refusing the delete-pending
+    destination (module docstring), whatever mount reports it.
+    """
+    if isinstance(exc, PermissionError):
+        return True
+    return (
+        isinstance(exc, FileNotFoundError)
+        and os.path.lexists(src)
+        and os.path.isdir(os.path.dirname(os.path.abspath(dst)))
+    )
+
+
 def replace(src: Path | str, dst: Path | str) -> None:
-    """``os.replace(src, dst)`` with the Windows concurrent-access retry, after making
-    ``src``'s contents durable.
+    """``os.replace(src, dst)`` with the concurrent-access retry, after making ``src``'s
+    contents durable.
+
+    The retry covers a ``PermissionError`` (Windows) and a ``FileNotFoundError`` while
+    ``src`` still exists (WSL drvfs, #257): there the destination is already removed when
+    the rename fails, so giving up would leave no file at all.
 
     **The flush is what makes the swap safe to crash through.** A rename is journaled
     as metadata; the bytes written to ``src`` may still be in the OS cache. Lose power
@@ -58,7 +121,7 @@ def replace(src: Path | str, dst: Path | str) -> None:
     """
     if not os.path.isdir(src):
         _flush_to_disk(src)
-    retry_on_lock(lambda: os.replace(src, dst))
+    _retry(lambda: os.replace(src, dst), lambda exc: _replace_window(exc, src, dst))
 
 
 @contextlib.contextmanager
@@ -91,7 +154,7 @@ def staged_dir(dest: Path | str) -> Iterator[Path]:
         yield stage
         if dest.exists():
             raise FileExistsError(f"{dest} already exists; nothing was moved over it")
-        retry_on_lock(lambda: os.rename(stage, dest))
+        retry_on_lock(lambda: os.rename(stage, dest), path=dest)
         moved = True
     finally:
         shutil.rmtree(holder, ignore_errors=True)
@@ -105,7 +168,7 @@ def staged_dir(dest: Path | str) -> Iterator[Path]:
 def _flush_to_disk(path: Path | str) -> None:
     """``fsync`` a closed file by path (``FlushFileBuffers`` on Windows, which needs a
     handle opened for writing)."""
-    fd = retry_on_lock(lambda: os.open(path, os.O_RDWR))
+    fd = retry_on_lock(lambda: os.open(path, os.O_RDWR), path=path)
     try:
         os.fsync(fd)
     finally:
@@ -123,8 +186,64 @@ def read_text(path: Path | str) -> str:
     raise ``UnicodeDecodeError`` instead, from the reader of every ``recording.yaml``.
     ``utf-8-sig`` on the read side, per the encoding rule; ``replace`` above is the
     write-side twin.
+
+    On a WSL drvfs mount a missing file is retried for the bounded wait before it raises,
+    because there a reader can find no file for a moment while a writer replaces it (#257).
     """
-    return retry_on_lock(lambda: Path(path).read_text(encoding="utf-8-sig"))
+    return retry_on_lock(lambda: Path(path).read_text(encoding="utf-8-sig"), path=path)
+
+
+def name_can_vanish_during_replace(path: Path | str) -> bool:
+    """Whether ``path`` is on a mount where a replace removes the name before it moves the
+    new file in, so a reader can find no file at all for a moment: a Windows drive mounted
+    in WSL (drvfs). Only Linux has such mounts; the mount table is read once per process.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    return _on_drvfs(os.path.realpath(path), _mount_table())
+
+
+@functools.cache
+def _mount_table() -> tuple[tuple[str, bool], ...]:
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as f:
+            return parse_mountinfo(f.read())
+    except OSError:
+        return ()
+
+
+def parse_mountinfo(text: str) -> tuple[tuple[str, bool], ...]:
+    """``(mount point, is drvfs)`` for each line of ``/proc/self/mountinfo``.
+
+    drvfs is the WSL 1 filesystem type ``drvfs``, or WSL 2's 9p mount whose options name
+    ``aname=drvfs`` (``/mnt/c``). Only the 9p form has been measured (#257).
+    """
+    table = []
+    for line in text.splitlines():
+        fields = line.split()
+        if "-" not in fields[6:]:
+            continue
+        sep = fields.index("-", 6)
+        fstype = fields[sep + 1] if len(fields) > sep + 1 else ""
+        options = fields[sep + 3] if len(fields) > sep + 3 else ""
+        drvfs = fstype == "drvfs" or "aname=drvfs" in options.split(";")[0].split(",")
+        table.append((_unescape_mount_point(fields[4]), drvfs))
+    return tuple(table)
+
+
+def _unescape_mount_point(field: str) -> str:
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def _on_drvfs(path: str, table: tuple[tuple[str, bool], ...]) -> bool:
+    """Whether the longest mount point containing ``path`` is drvfs (a mount nested
+    inside a drvfs one is its own filesystem)."""
+    best, drvfs = "", False
+    for point, is_drvfs in table:
+        inside = path == point or path.startswith(point.rstrip("/") + "/")
+        if inside and len(point) >= len(best):
+            best, drvfs = point, is_drvfs
+    return drvfs
 
 
 # An atomic write keeps a *reader* from seeing a torn file; it does nothing for two writers
