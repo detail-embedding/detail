@@ -190,7 +190,8 @@ def test_cancel_stops_its_own_worker_when_job_json_is_gone(tmp_path, monkeypatch
         executor.cancel(job_id)
 
         (worker,) = spawned
-        worker.wait(timeout=10)  # TimeoutExpired: it is still running
+        # TimeoutExpired: it is still running. Zero: it ended on its own, not by the cancel.
+        assert worker.wait(timeout=10) != 0
         assert rundir.cancel_requested(tmp_path / "runs" / job_id)
 
 
@@ -207,4 +208,5 @@ def test_a_submit_that_fails_after_spawning_stops_the_worker(tmp_path, monkeypat
             executor.submit(_detection_job())
 
         (worker,) = spawned
-        worker.wait(timeout=10)
+        # TimeoutExpired: it is still running. Zero: it ended on its own, not by the submit.
+        assert worker.wait(timeout=10) != 0

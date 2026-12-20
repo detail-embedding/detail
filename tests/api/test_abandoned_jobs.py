@@ -30,6 +30,17 @@ and ``_stop_live_jobs`` for a processing run's recordings, all through
 failed ``wait()`` on a finished job cancels nothing (#289's
 ``test_a_failing_wait_does_not_take_down_the_run`` still holds).
 
+The same holds one step earlier, before the driver has the handle: whatever starts a job hands
+its handle back once the worker is running, and nothing it reads or writes after that may raise
+instead. ``Recording.run`` read the new job's status back from ``job.json`` (#257's read) and
+wrote it into ``recording.yaml`` after the submit; either one raising left the worker running
+with no handle, and the processing driver recorded the recording ``failed`` and launched the
+next one beside it. That adoption is now ``_RecordedRun._adopt_status``, which cannot raise and
+which ``wait()`` repeats. Every other method that submits a job returns its handle on the next
+line (swept: ``Experiment.generate_dataset``, ``label_dataset``, ``train_model``,
+``resume_training``, ``run_export``, ``run_analysis``, and ``keypoint_distill``'s
+``keypoint_dataset``).
+
 **Where it stops.** The ``register`` stage runs inside the coordinator and has no job. A
 batch processing module runs inside the coordinator too. Launching a coordinator
 (``spawn_coordinator``) hands back a process that drives its own run to a terminal status. A
@@ -41,15 +52,20 @@ This is #289's neighbour, not its regression: #289 kept a *bookkeeping* error fr
 ``wait()``. Here the error is in ``wait()`` itself, or anywhere else on the way out.
 """
 
+import types
+
 import pytest
 
 from detail.api import experiment as experiment_api
-from detail.api.experiment import Experiment, RunOrchestrator
+from detail.api.experiment import Experiment
+from detail.api.experiment import RunOrchestrator
 from detail.api.recording import Recording
 from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.utils import default_compute
 from detail.executor import distill_coordinator
+from detail.executor.runners import PROCESSING_MODULES
 from detail.storage import distill_runs as distill_store
+from detail.storage import recording as recording_store
 from detail.storage import runs as runs_store
 
 #: What the coordinator's ``wait()`` raised in the incident.
@@ -284,6 +300,26 @@ def test_an_interrupted_processing_run_stops_its_live_jobs(tmp_path, monkeypatch
     assert record["status"] == "cancelled"
 
 
+def test_an_interrupt_after_a_job_finished_leaves_its_outcome_alone(
+    tmp_path, monkeypatch
+):
+    """The interrupt lands after the job ended (its last progress read, say): the recording
+    completed, and its entry must not carry an error saying it was stopped."""
+
+    class _InterruptedAfterFinishing(_Job):
+        def progress(self):
+            raise KeyboardInterrupt
+
+    job = _InterruptedAfterFinishing("det_01")
+    experiment, orchestrator = _orchestrator(tmp_path, monkeypatch, job)
+
+    with pytest.raises(KeyboardInterrupt):
+        orchestrator.run()
+
+    assert not job.cancelled
+    assert _entry(experiment) == {"run_id": "det_01", "status": "complete"}
+
+
 def test_a_job_that_already_ended_is_not_stopped(tmp_path, monkeypatch):
     """``wait()`` can fail on a job that finished (its last read, not its work): stopping
     it then would write ``cancelled`` over a recording that completed."""
@@ -295,3 +331,39 @@ def test_a_job_that_already_ended_is_not_stopped(tmp_path, monkeypatch):
 
     assert not job.cancelled
     assert _entry(experiment)["status"] == "complete"
+
+
+def test_a_started_job_is_handed_back_when_its_first_status_read_fails(
+    tmp_path, monkeypatch
+):
+    """``Recording.run`` submits the job, then reads its status back into
+    ``recording.yaml``. That read is the ``job.json`` read #257 lost; raised from there, the
+    worker was already running and no handle left ``run()``, so the driver recorded the
+    recording ``failed`` and launched the next one beside it, with nothing able to stop it.
+    """
+    experiment = Experiment.create("p", tmp_path)
+    recording = experiment.create_recording("recording_001")
+    module = PROCESSING_MODULES["detection"]
+    monkeypatch.setattr(module, "validate", lambda _dir, _data, config: config)
+    monkeypatch.setattr(module, "extra_record_fields", lambda _config: {})
+    monkeypatch.setattr(
+        module,
+        "build_job",
+        lambda _rec, run_id, _config: types.SimpleNamespace(job_id=run_id),
+    )
+
+    def submit_whose_envelope_is_gone(executor, job):
+        executor._runs[job.job_id] = tmp_path / "gone" / job.job_id
+        return job.job_id
+
+    monkeypatch.setattr(
+        "detail.api.recording.LocalExecutor.submit", submit_whose_envelope_is_gone
+    )
+
+    run = recording.run("detection", {})
+
+    (entry,) = recording_store.read_recording(recording.dir)[module.runs_key]
+    assert run.id == entry["id"]
+    assert (
+        entry["status"] in ACTIVE_STATUSES
+    ), "the job was started: its record stays active for wait() or reconcile to settle"

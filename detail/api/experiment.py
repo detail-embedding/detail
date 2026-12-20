@@ -716,12 +716,12 @@ class RunOrchestrator:
             live = dict(self._live)
         for sid, run in live.items():
             _stop_abandoned_job(run, f"the job for {sid}")
-            entry = {
-                "run_id": run.id,
-                "status": _run_status(run),
-                "error": f"stopped with its run's coordinator ({type(exc).__name__}: "
-                f"{exc})",
-            }
+            entry = {"run_id": run.id, "status": _run_status(run)}
+            # A job that finished before the exception keeps its outcome, with no error.
+            if entry["status"] != "complete":
+                entry["error"] = (
+                    f"stopped with its run's coordinator ({type(exc).__name__}: {exc})"
+                )
             with self._lock:
                 self._live.pop(sid, None)
                 self._per_recording[sid] = entry
