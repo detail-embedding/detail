@@ -16,6 +16,7 @@ import pytest
 
 from detail.core.dataclasses import ComputeTarget
 from detail.core.dataclasses import DetectionJob
+from detail.core.dataclasses import JobStatus
 from detail.core.dataclasses import Prompt
 from detail.core.dataclasses import PromptTarget
 from detail.core.dataclasses import TextCue
@@ -123,15 +124,43 @@ def test_cancel_does_not_kill_a_recycled_pid(tmp_path):
         other.wait(timeout=5)
 
 
-# --- a worker this process spawned is stoppable without its envelope (#260) ------ #
+# --- a worker this process spawned is followed and stopped without its envelope (#260) #
 #: A stand-in worker: it ignores the cancel flag (as a blocking SAM 3 or training call does)
 #: and carries its run dir in argv, as the real one does.
 _BLOCKING = "import time; time.sleep(60)"
 
+#: A stand-in worker whose ``job.json`` cannot be read for half a second mid-run, as when a
+#: replace on a Windows drive opened from WSL outlasts the read's retry (#257), and which
+#: then finishes. It starts on the test's ``go``, once ``submit`` has recorded its pid. A
+#: delete or replace is retried: Windows refuses both while the follower has the file open.
+_ENVELOPE_GONE_THEN_COMPLETE = """
+import json, os, sys, time
+from pathlib import Path
+
+def retried(operation):
+    for _ in range(500):
+        try:
+            return operation()
+        except PermissionError:
+            time.sleep(0.01)
+    return operation()
+
+run = Path(sys.argv[1])
+job = run / "job.json"
+while not (run / "go").exists():
+    time.sleep(0.01)
+envelope = json.loads(retried(lambda: job.read_text(encoding="utf-8-sig")))
+retried(job.unlink)
+time.sleep(0.5)
+envelope["status"] = "complete"
+(run / "job.json.tmp").write_text(json.dumps(envelope), encoding="utf-8")
+retried(lambda: os.replace(run / "job.json.tmp", job))
+"""
+
 
 @contextlib.contextmanager
-def _stand_in_submits(tmp_path, monkeypatch):
-    """`LocalExecutor.submit` with a registered job type whose worker is ``_BLOCKING``.
+def _stand_in_submits(tmp_path, monkeypatch, worker: str = _BLOCKING):
+    """`LocalExecutor.submit` with a registered job type whose worker runs ``worker``.
 
     Yields the executor and the list of ``Popen``s it spawned, so a test can ask the process
     itself whether it is still alive.
@@ -147,7 +176,7 @@ def _stand_in_submits(tmp_path, monkeypatch):
     monkeypatch.setattr(
         local_mod.child_python,
         "module_command",
-        lambda _module, run_dir: [sys.executable, "-c", _BLOCKING, run_dir],
+        lambda _module, run_dir: [sys.executable, "-c", worker, run_dir],
     )
     prior = JOB_RUNNERS.get("detection")
     register_runner(
@@ -210,3 +239,24 @@ def test_a_submit_that_fails_after_spawning_stops_the_worker(tmp_path, monkeypat
         (worker,) = spawned
         # TimeoutExpired: it is still running. Zero: it ended on its own, not by the submit.
         assert worker.wait(timeout=10) != 0
+
+
+def test_a_wait_follows_its_own_worker_through_an_unreadable_envelope(
+    tmp_path, monkeypatch
+):
+    """A read of ``job.json`` that fails while the worker is fine says nothing about the job.
+    The executor that spawned the worker watches it through its ``Popen``, so its wait goes
+    on to the job's end. It read the pid from the envelope on every poll, outside the poll's
+    own guard, and used it only without a ``Popen``: the first failed read ended the wait on a
+    healthy job, and a driver that cannot wait stops the job (#260)."""
+    with _stand_in_submits(tmp_path, monkeypatch, _ENVELOPE_GONE_THEN_COMPLETE) as (
+        executor,
+        _spawned,
+    ):
+        job_id = executor.submit(_detection_job())
+        (tmp_path / "runs" / job_id / "go").touch()
+
+        for _ in executor.stream_progress(job_id):
+            pass
+
+        assert executor.status(job_id) == JobStatus.COMPLETE

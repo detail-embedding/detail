@@ -560,8 +560,14 @@ class LocalExecutor(Executor):
             # Guarded on `pid is not None`: a coordinator-backed durable run records no
             # worker pid at all (only `submit` calls `set_pid`), so an absent pid means
             # "nothing to conclude from", not "dead".
-            pid = rundir.read_pid(run_dir)
-            if proc is None and pid is not None and not pid_alive(pid):
+            #
+            # Read only without a Popen, the one case that uses it. Read on every poll, it
+            # was the read outside the guard above, so one failed read of a healthy worker's
+            # envelope ended the wait, and a driver that cannot wait stops its job (#260).
+            # Here it may still raise: with no Popen, a pid this loop cannot read leaves it
+            # nothing that could ever end it.
+            pid = None if proc is not None else rundir.read_pid(run_dir)
+            if pid is not None and not pid_alive(pid):
                 if not worker_alive(run_dir):
                     if rundir.read_status(run_dir) not in _TERMINAL:
                         rundir.set_status(

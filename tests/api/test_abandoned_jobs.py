@@ -20,7 +20,10 @@ of 5,000 frames, on a GPU whose memory the CPU shares, until it was killed by ha
 cancel would not have stopped it then: ``cancel_run_dir`` found the worker's pid in the
 ``job.json`` that was gone. The process-level half of the fix, a cancel that stops a worker
 this process spawned without reading its envelope, is guarded in
-``tests/executor/test_local_cancel.py``.
+``tests/executor/test_local_cancel.py``, and so is the half that keeps a healthy job from being
+stopped at all: the wait on a worker this process spawned watches its ``Popen`` and goes on
+through a failed read of its envelope. It used to read the pid from the envelope on every
+poll, outside the poll's guard, and that read is what raised in the incident.
 
 **The rule.** A driver that leaves a job's loop for any reason but the job ending stops the
 job, and records the status it stopped with, before anything writes the run's terminal status:
