@@ -149,6 +149,23 @@ def test_a_damaged_zarr_store_is_one_unreadable_row(experiment_dir):
     assert [(r.path, r.status) for r in rows] == [(rel, "unreadable")]
 
 
+def test_damaged_data_is_one_unreadable_row_each_and_the_check_goes_on(experiment_dir):
+    """An ``.npz`` that is not a zip, a zarr chunk that does not decompress and a
+    zero-filled CSV (what a power cut leaves) each crashed the check with a traceback.
+    """
+    npz = sorted(experiment_dir.glob("analysis/*/background.npz"))[0]
+    npz.write_bytes(b"not a zip")
+    store = sorted(experiment_dir.glob(f"{RECORDING}/embeddings/*/track_0/*.zarr"))[0]
+    chunk = next(p for p in sorted(store.rglob("c/*")) if p.is_file())
+    chunk.write_bytes(b"\x00" * 64)
+    table = sorted(experiment_dir.glob("analysis/*/*/point_relations.csv"))[0]
+    table.write_bytes(b"\x00" * (200 * 1024))
+    rows = _by_path(file_check.check_experiment_files(experiment_dir, deep=True))
+    for damaged in (npz, store, table):
+        rel = damaged.relative_to(experiment_dir).as_posix()
+        assert rows[rel].status == "unreadable", (rel, rows[rel])
+
+
 def test_an_unknown_setting_in_a_runs_stored_settings_is_read(experiment_dir):
     """A member this Detail does not know is not why a file is reported
     (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*)."""

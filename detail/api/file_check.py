@@ -28,10 +28,13 @@ listed and is never a problem.
 
 from __future__ import annotations
 
+import csv
 import dataclasses
 import importlib
 import os
 import time
+import zipfile
+import zlib
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
@@ -235,6 +238,22 @@ def _arrays(group) -> Iterable[tuple[str, object]]:
             yield name, member
 
 
+#: What damaged data raises from the readers below besides the doorways' own errors: an
+#: ``.npz`` that is not a zip, a compressed zarr chunk that does not decompress (its codec
+#: raises ``RuntimeError``), a file cut short, a CSV field past the csv module's limit (a
+#: zero-filled file), and an OS error such as EIO or a folder where a file should be. Each
+#: is that file's problem: reported on its line, and the check goes on. ``KeyError`` and
+#: ``TypeError`` are not here: from the check's own code they are bugs, not damage.
+_DAMAGED_DATA_ERRORS = (
+    OSError,
+    EOFError,
+    zipfile.BadZipFile,
+    zlib.error,
+    csv.Error,
+    RuntimeError,
+)
+
+
 def _read_unit(root: Path, unit: _Unit, deep: bool) -> tuple[FileResult, Mapping]:
     """Read one unit; the record's body is returned for the feature detectors."""
     row = unit.format
@@ -252,7 +271,7 @@ def _read_unit(root: Path, unit: _Unit, deep: bool) -> tuple[FileResult, Mapping
             format_shapes.derive_shape(path, row)
         else:
             return FileResult(unit.rel, row.name, None, LISTED, "", ""), {}
-    except dirscan.REPORTED_RECORD_ERRORS as refused:
+    except dirscan.REPORTED_RECORD_ERRORS + _DAMAGED_DATA_ERRORS as refused:
         return _refusal(unit.rel, row, refused), {}
     return FileResult(unit.rel, row.name, number, OK, "", ""), body
 
