@@ -572,9 +572,7 @@ def test_write_is_atomic_no_tmp_left(tmp_path):
 
 def test_a_crash_mid_manifest_leaves_the_previous_artifact_intact(tmp_path):
     _write(tmp_path)
-    with patch(
-        "detail.storage.behavior_output.yaml.dump", side_effect=RuntimeError("boom")
-    ):
+    with patch("detail.core.records.yaml.safe_dump", side_effect=RuntimeError("boom")):
         with pytest.raises(RuntimeError):
             _write(tmp_path, manifest=_manifest(vocabulary=["rearing"]))
     assert bo.read_behavior_output(tmp_path).manifest["schema_version"] == 1

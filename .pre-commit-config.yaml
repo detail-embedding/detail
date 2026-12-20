@@ -42,7 +42,13 @@ repos:
       # video, a model checkpoint or a zarr store committed by accident is caught.
       - id: check-added-large-files
         args: [--maxkb=2100]
-        exclude: ^paper/
+        exclude: ^(paper/|tests/stored_samples/)
+      # A stored sample set is one zip of every kind of file Detail writes (DESIGN_PLAN.md §28).
+      # The build script refuses a set over 8 MB; this is that limit, with room for rounding.
+      - id: check-added-large-files
+        name: check for added large files (tests/stored_samples/, a set's limit)
+        args: [--maxkb=8200]
+        files: ^tests/stored_samples/
       # paper/ commits its figures, and some are big (paper/README.md "What is committed"): its
       # limit is GitHub's, which refuses a push with a file of 100 MiB or more.
       - id: check-added-large-files

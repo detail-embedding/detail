@@ -22,15 +22,12 @@ abstraction"* and its aliases *"an internal detail — the user picks a video, n
 
 import os
 import time
-import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-import yaml
 
-from detail.core import atomic
 from detail.storage import locations
-from detail.storage import read_cache
+from detail.storage import records
 
 _LOCK_ATTEMPTS = 500
 _LOCK_RETRY_S = 0.01
@@ -186,20 +183,8 @@ def _stale(lock: Path) -> bool:
 
 
 def _write(data: dict) -> None:
-    """Atomic write, with a temp name **unique to this writer**.
-
-    The house idiom is a fixed sibling ``*.tmp`` (CLAUDE.md), which is right where one process
-    rewrites a file others only read. This file is different: parallel workers write it at once,
-    and on a shared temp name the second ``os.replace`` finds the first has already moved it —
-    ``FileNotFoundError`` mid-import.
-    """
-    locations.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    path = locations.STORAGE_PATH
-    tmp = path.parent / f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as handle:
-            yaml.dump(data, handle, sort_keys=False)
-        atomic.replace(tmp, path)
-        read_cache.forget_document(path)
-    finally:
-        tmp.unlink(missing_ok=True)  # a failed replace must not leave litter behind
+    """Write what ``register_root`` read and changed, through the record doorway: a rewrite
+    that keeps the file's number, under a temp name of this writer's own (parallel workers
+    write this file at once, and on a shared temp name the second replace finds the first
+    has already moved it: ``FileNotFoundError`` mid-import)."""
+    records.save_record(locations.STORAGE_PATH, "machine_storage", data)

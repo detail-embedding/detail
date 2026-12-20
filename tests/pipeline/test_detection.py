@@ -167,7 +167,7 @@ def test_detection_runner_writes_zarr_and_payload(tmp_path):
     with _registered_model():
         detection.run(_job(), run_dir, progress_cb=lambda e: None, stop_event=None)
 
-    data = PartZarrReader(run_dir / "part_001.zarr").read()
+    data = PartZarrReader(run_dir / "part_001.zarr", "detection_part").read()
     assert data["frame_idx"].tolist() == list(range(n_frames))
     assert data["t_ns"].tolist() == [i * 1000 for i in range(n_frames)]
     assert data["detection_idx"].tolist() == [0] * n_frames
@@ -275,7 +275,7 @@ def test_detection_conf_threshold_filters(tmp_path):
     with _registered_model():
         detection.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
 
-    assert PartZarrReader(run_dir / "part_001.zarr").n_rows == 0
+    assert PartZarrReader(run_dir / "part_001.zarr", "detection_part").n_rows == 0
 
 
 def test_detection_unknown_model_raises(tmp_path):
@@ -305,7 +305,7 @@ def test_detection_stride_writes_only_the_frames_it_processed(tmp_path):
     with _registered_model():
         detection.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
 
-    data = PartZarrReader(run_dir / "part_001.zarr").read()
+    data = PartZarrReader(run_dir / "part_001.zarr", "detection_part").read()
     assert data["frame_idx"].tolist() == [0, 2, 4]
     assert data["t_ns"].tolist() == [0, 2000, 4000]
 
@@ -320,7 +320,7 @@ def test_detection_stride_1_is_every_frame(tmp_path):
     with _registered_model():
         detection.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
 
-    data = PartZarrReader(run_dir / "part_001.zarr").read()
+    data = PartZarrReader(run_dir / "part_001.zarr", "detection_part").read()
     assert data["frame_idx"].tolist() == [0, 1, 2, 3, 4]
 
 
@@ -512,7 +512,7 @@ def test_multi_gpu_writes_per_part_zarrs(tmp_path, monkeypatch):
     for part_id in ("part_001.zarr", "part_002.zarr"):
         zarr_path = run_dir / part_id
         assert zarr_path.is_dir()
-        rows = PartZarrReader(zarr_path).read()
+        rows = PartZarrReader(zarr_path, "detection_part").read()
         assert rows["frame_idx"].shape[0] > 0
         assert rows["class_name"].shape[0] == rows["frame_idx"].shape[0]
 
@@ -763,8 +763,10 @@ def test_multi_gpu_real_spawn_pool(tmp_path, monkeypatch):
     assert len(env["parts"]) == 2
     assert all(p["status"] == "complete" for p in env["parts"])
     # both per-part zarrs readable + populated
-    assert PartZarrReader(run_dir / "part_001.zarr").n_rows == n_frames
-    assert PartZarrReader(run_dir / "part_002.zarr").n_rows == n2
+    assert (
+        PartZarrReader(run_dir / "part_001.zarr", "detection_part").n_rows == n_frames
+    )
+    assert PartZarrReader(run_dir / "part_002.zarr", "detection_part").n_rows == n2
 
 
 def test_multi_gpu_stop_event_marks_run_failed(tmp_path, monkeypatch):
@@ -1002,7 +1004,7 @@ def test_detection_batched_end_to_end(tmp_path):
     rundir.init_run_dir(run_dir, job)
     with _registered_model():
         detection.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
-    rows = PartZarrReader(run_dir / "part_001.zarr").read()
+    rows = PartZarrReader(run_dir / "part_001.zarr", "detection_part").read()
     assert rows["frame_idx"].shape[0] == n_frames  # one detection/frame at batch_size=4
     assert rows["t_ns"].tolist() == [i * 1000 for i in range(n_frames)]
 

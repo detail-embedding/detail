@@ -353,6 +353,49 @@ def model_readiness(model_id: str, variant: str | None = None) -> ModelReadiness
     return _model(model_id, variant).readiness()
 
 
+def model_check(model_id: str, variant: str | None = None) -> ModelReadiness:
+    """``model_readiness``, then the model's backend imported for real.
+
+    What ``detail model check`` and the Model manager's **Check access** ask.
+
+    ``readiness()`` asks only whether the backend is installed, which is cheap enough for
+    every pre-flight. A package can be installed and still fail to import: torch 2.16 left
+    SAM 3 installed and broken, and readiness said ready (#211). So a ready built-in model
+    that names a ``backend_check`` also runs that check in a fresh interpreter, and a
+    failure there is ``backend_import_failed`` with the import error as its message. It
+    takes seconds (the import loads the backend), so only the explicit check pays it.
+
+    Args:
+        model_id: A built-in or imported model id.
+        variant: The size to answer for (the model's default when omitted).
+
+    Returns:
+        The readiness, not ready when the backend check fails.
+
+    Raises:
+        ValueError: ``model_id`` is not a known model.
+    """
+    from detail.api import checks as api_checks
+    from detail.core.dataclasses import CheckStatus
+
+    readiness = model_readiness(model_id, variant)
+    if not readiness.ready or model_id in imported_store.discover():
+        return readiness
+    check_id = _model(model_id, variant).backend_check
+    if check_id is None:
+        return readiness
+    result = api_checks.run_check(check_id, isolated=True)
+    if result.status != CheckStatus.FAIL:
+        return readiness
+    return ModelReadiness(
+        ready=False,
+        reason="backend_import_failed",
+        message=result.detail,
+        action_url=readiness.action_url,
+        repo_id=readiness.repo_id,
+    )
+
+
 def install_model(
     model_id: str,
     progress_cb: Callable[[InstallProgress], None] | None = None,

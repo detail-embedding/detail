@@ -108,6 +108,44 @@ DOCS_ONLY = frozenset(
 #: excusing nothing. Keep this short — it is the hand-maintained part, and every line in it
 #: is a line that can go stale.
 COUPLED: dict[str, tuple[str, ...]] = {
+    # The table of formats and the shape code are read by the tests over the stored
+    # samples, which sit under tests/storage/ and tests/gui/, not under tests/core/.
+    "detail/core/formats.py": (
+        "tests/storage/test_formats.py",
+        "tests/storage/test_format_shapes.py",
+        "tests/storage/test_stored_samples.py",
+        "tests/storage/test_old_data_reads.py",
+        "tests/storage/test_old_results_unchanged.py",
+        "tests/gui/test_old_results_unchanged_gui.py",
+    ),
+    "detail/storage/format_shapes.py": (
+        "tests/storage/test_stored_samples.py",
+        "tests/storage/test_old_data_reads.py",
+    ),
+    # The two doorways are what every stored file is read and written through, so the
+    # tests that read the committed sample sets are theirs too.
+    "detail/storage/unreadable_items.py": (
+        "tests/api/test_unreadable_entries.py",
+        "tests/gui/test_unreadable_entries_gui.py",
+        "tests/storage/test_old_data_reads.py",
+    ),
+    "detail/core/records.py": (
+        "tests/storage/test_record_doorway.py",
+        "tests/storage/test_rewrite_keeps_unknown.py",
+        "tests/storage/test_old_data_reads.py",
+        "tests/storage/test_old_results_unchanged.py",
+    ),
+    "detail/storage/records.py": (
+        "tests/storage/test_record_doorway.py",
+        "tests/storage/test_rewrite_keeps_unknown.py",
+        "tests/storage/test_old_data_reads.py",
+        "tests/storage/test_old_results_unchanged.py",
+    ),
+    "detail/storage/zarr_store.py": (
+        "tests/storage/test_cache_compat.py",
+        "tests/storage/test_old_data_reads.py",
+        "tests/storage/test_old_results_unchanged.py",
+    ),
     # The shared frame widget is embedded by surfaces that are edited at different times,
     # and CLAUDE.md's "a widget shared by two pages" class is exactly the failure where a
     # change reaches one embedder and not the other. The mirror finds test_scrubber.py.
@@ -125,6 +163,27 @@ COUPLED: dict[str, tuple[str, ...]] = {
         "tests/pipeline/test_keypoint_dataset.py",
         "tests/api/test_exporters.py",
     ),
+}
+
+_STORED_SAMPLE_TESTS = (
+    "tests/scripts/test_build_stored_samples.py",
+    "tests/storage/test_stored_samples.py",
+    "tests/storage/test_old_data_reads.py",
+    "tests/storage/test_old_results_unchanged.py",
+    "tests/gui/test_old_results_unchanged_gui.py",
+    "tests/storage/test_formats.py",
+    "tests/storage/test_format_shapes.py",
+)
+
+#: Path (or folder prefix) outside ``detail/`` -> the tests that read it. Without an entry
+#: such a path means the whole suite, which is right for a file whose readers are unknown.
+#: These are known: the stored sample sets, their helpers and the script that builds them
+#: are read by the old-data tests and by nothing else (``DESIGN_PLAN.md`` section 28).
+OUTSIDE: dict[str, tuple[str, ...]] = {
+    "tests/stored_samples/": _STORED_SAMPLE_TESTS,
+    "scripts/build_stored_samples.py": _STORED_SAMPLE_TESTS,
+    "scripts/stored_samples_standins.py": _STORED_SAMPLE_TESTS,
+    "scripts/check_stored_samples.py": _STORED_SAMPLE_TESTS,
 }
 
 
@@ -216,6 +275,10 @@ def select(changed: Iterable[str], *, guards: bool = True) -> list[str] | None:
 
     for rel in changed:
         if _matches(rel, DOCS_ONLY):
+            continue
+        outside = [tests for path, tests in OUTSIDE.items() if rel.startswith(path)]
+        if outside:
+            selected.update(t for tests in outside for t in tests if t in known)
             continue
         if rel.startswith("tests/"):
             # A changed test runs itself. One that is not collected — a helper, a fixture

@@ -488,7 +488,7 @@ def test_embedding_runner(tmp_path):
     with _registered_embedder():
         embedding.run(_job(), run_dir, progress_cb=lambda e: None, stop_event=None)
 
-    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
     assert emb["embedding"].shape == (3, D)
     assert emb["det_row"].tolist() == [0, 1, 3]
     assert emb["frame_idx"].tolist() == [0, 1, 3]
@@ -498,7 +498,7 @@ def test_embedding_runner(tmp_path):
     # rather than in its own test because "the sibling exists" and "the sibling is aligned with
     # the embedding it describes" are the same property, and only a real run shows it.
     kin = PartZarrReader(
-        kinematics_part_path(run_dir / "track_0" / "part_001.zarr")
+        kinematics_part_path(run_dir / "track_0" / "part_001.zarr"), "kinematics_part"
     ).read()
     assert kin["frame_idx"].tolist() == emb["frame_idx"].tolist()
     assert kin["t_ns"].tolist() == emb["t_ns"].tolist()
@@ -561,7 +561,7 @@ def test_progress_frames_total_counts_unique_frames_not_rows(tmp_path):
         embedding.run(_job(), run_dir, progress_cb=events.append, stop_event=None)
     assert all(e.frames_total == 2 for e in events)  # unique frames, not 3 rows
     assert events[-1].frames_done == 2  # both unique frames embedded
-    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
     assert emb["frame_idx"].tolist() == [0, 1]  # one embedding row per frame
 
 
@@ -600,7 +600,7 @@ def test_batch_size_larger_than_rows(tmp_path):
             _job(batch_size=10), run_dir, progress_cb=lambda e: None, stop_event=None
         )
 
-    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
     assert emb["embedding"].shape == (3, D)
     assert emb["det_row"].tolist() == [0, 1, 2]
 
@@ -616,7 +616,7 @@ def test_batch_size_one(tmp_path):
             _job(batch_size=1), run_dir, progress_cb=lambda e: None, stop_event=None
         )
 
-    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
     assert emb["embedding"].shape == (4, D)
     assert emb["det_row"].tolist() == [0, 1, 2, 3]
 
@@ -632,7 +632,7 @@ def test_batch_size_aligned_to_rows(tmp_path):
             _job(batch_size=2), run_dir, progress_cb=lambda e: None, stop_event=None
         )
 
-    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
     assert emb["embedding"].shape == (6, D)
     assert emb["det_row"].tolist() == list(range(6))
 
@@ -648,7 +648,7 @@ def test_batch_with_remainder(tmp_path):
             _job(batch_size=2), run_dir, progress_cb=lambda e: None, stop_event=None
         )
 
-    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
     assert emb["embedding"].shape == (5, D)
     assert emb["frame_idx"].tolist() == [0, 1, 2, 3, 4]
 
@@ -675,7 +675,7 @@ def test_empty_track_writes_empty_zarr(tmp_path):
     finally:
         EMBEDDING_MODELS.pop("counting_embedder", None)
 
-    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
     assert emb["embedding"].shape == (0, D)
     assert emb["det_row"].tolist() == []
     assert calls == []  # zero embed_batch invocations on an empty track
@@ -691,7 +691,7 @@ def test_sparse_track_skips_gap_frames(tmp_path):
     with _registered_embedder():
         embedding.run(_job(), run_dir, progress_cb=lambda e: None, stop_event=None)
 
-    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
     assert emb["det_row"].tolist() == [0, 2, 4]
     assert emb["frame_idx"].tolist() == [0, 2, 4]
 
@@ -707,7 +707,9 @@ def test_per_frame_vs_batched_agree(tmp_path):
     job1.embedding_run_id = "emb_per_frame"
     with _registered_embedder():
         embedding.run(job1, run_dir1, progress_cb=lambda e: None, stop_event=None)
-    per_frame = PartZarrReader(run_dir1 / "track_0" / "part_001.zarr").read()
+    per_frame = PartZarrReader(
+        run_dir1 / "track_0" / "part_001.zarr", "embedding_part"
+    ).read()
 
     # batch_size=4
     run_dir4 = recording_dir / "embeddings" / "emb_batched"
@@ -716,7 +718,9 @@ def test_per_frame_vs_batched_agree(tmp_path):
     job4.embedding_run_id = "emb_batched"
     with _registered_embedder():
         embedding.run(job4, run_dir4, progress_cb=lambda e: None, stop_event=None)
-    batched = PartZarrReader(run_dir4 / "track_0" / "part_001.zarr").read()
+    batched = PartZarrReader(
+        run_dir4 / "track_0" / "part_001.zarr", "embedding_part"
+    ).read()
 
     np.testing.assert_array_equal(per_frame["embedding"], batched["embedding"])
     assert per_frame["det_row"].tolist() == batched["det_row"].tolist()
@@ -1334,8 +1338,12 @@ def test_multi_gpu_writes_per_unit_zarrs(tmp_path, monkeypatch):
             stop_event=None,
         )
 
-    emb1 = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
-    emb2 = PartZarrReader(run_dir / "track_0" / "part_002.zarr").read()
+    emb1 = PartZarrReader(
+        run_dir / "track_0" / "part_001.zarr", "embedding_part"
+    ).read()
+    emb2 = PartZarrReader(
+        run_dir / "track_0" / "part_002.zarr", "embedding_part"
+    ).read()
     assert emb1["embedding"].shape == (3, D)
     assert emb2["embedding"].shape == (2, D)
     assert emb1["det_row"].tolist() == [0, 1, 2]
@@ -1350,10 +1358,10 @@ def test_multi_gpu_writes_per_unit_zarrs(tmp_path, monkeypatch):
     # embed pass avoids that lookup existing at all; this asserts the shape that keeps it so, and
     # fails if the sibling ever becomes one flat file or drifts out of alignment.
     kin1 = PartZarrReader(
-        kinematics_part_path(run_dir / "track_0" / "part_001.zarr")
+        kinematics_part_path(run_dir / "track_0" / "part_001.zarr"), "kinematics_part"
     ).read()
     kin2 = PartZarrReader(
-        kinematics_part_path(run_dir / "track_0" / "part_002.zarr")
+        kinematics_part_path(run_dir / "track_0" / "part_002.zarr"), "kinematics_part"
     ).read()
     assert kin1["frame_idx"].tolist() == emb1["frame_idx"].tolist()
     assert kin2["frame_idx"].tolist() == emb2["frame_idx"].tolist()
@@ -1495,7 +1503,7 @@ def test_multi_gpu_unit_per_track_part(tmp_path, monkeypatch):
     for tid in (0, 1):
         for pidx in (1, 2):
             emb = PartZarrReader(
-                run_dir / f"track_{tid}" / f"part_{pidx:03d}.zarr"
+                run_dir / f"track_{tid}" / f"part_{pidx:03d}.zarr", "embedding_part"
             ).read()
             assert emb["embedding"].shape == (expected[tid], D)
 
@@ -1586,8 +1594,8 @@ def test_multi_gpu_real_spawn_pool(tmp_path, monkeypatch):
         EMBEDDING_MODELS.pop("fake_cuda_embedder", None)
 
     # Both per-(track, part) zarrs got populated by the spawn workers.
-    e1 = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
-    e2 = PartZarrReader(run_dir / "track_0" / "part_002.zarr").read()
+    e1 = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
+    e2 = PartZarrReader(run_dir / "track_0" / "part_002.zarr", "embedding_part").read()
     assert e1["embedding"].shape == (3, 8)
     assert e2["embedding"].shape == (2, 8)
     meta = yaml.safe_load((run_dir / "embedding.yaml").read_text(encoding="utf-8-sig"))
@@ -1792,7 +1800,7 @@ def test_an_aligned_run_turns_the_crop_records_the_heading_and_drops_frames_with
         run_dir = recording_dir / "embeddings" / "emb_01"
         run_dir.mkdir(parents=True)
         embedding.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
-    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
     assert emb["frame_idx"].tolist() == [0, 1]  # frame 3: no heading within the gap
     assert emb["heading_deg"].tolist() == pytest.approx([0.0, 0.0])
     assert (
@@ -1840,7 +1848,7 @@ def test_an_unaligned_run_is_what_it_was_and_clears_every_alignment_field(
     run_dir.mkdir(parents=True)
     with _registered_embedder():
         embedding.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
-    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
     assert emb["frame_idx"].tolist() == [0, 1, 3] and "heading_deg" not in emb
     meta = yaml.safe_load((run_dir / "embedding.yaml").read_text(encoding="utf-8-sig"))
     assert meta["align"] == "none" and meta["heading_coverage"] == {}
@@ -1856,7 +1864,7 @@ def test_mirror_flips_a_subject_facing_left(aligned_recording):
         run_dir = recording_dir / "embeddings" / "emb_03"
         run_dir.mkdir(parents=True)
         embedding.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
-    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+    emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr", "embedding_part").read()
     assert emb["frame_idx"].tolist() == [0, 1, 3]
     assert emb["align_mirrored"].tolist() == [
         True,
@@ -1889,7 +1897,9 @@ def test_an_aligned_run_on_two_gpus_is_the_run_on_one(
             run_dir = recording_dir / "embeddings" / run_id
             run_dir.mkdir(parents=True)
             embedding.run(job, run_dir, progress_cb=lambda e: None, stop_event=None)
-            emb = PartZarrReader(run_dir / "track_0" / "part_001.zarr").read()
+            emb = PartZarrReader(
+                run_dir / "track_0" / "part_001.zarr", "embedding_part"
+            ).read()
             columns[run_id] = {
                 key: emb[key].tolist()
                 for key in ("frame_idx", "heading_deg", "align_mirrored")
@@ -2041,7 +2051,7 @@ def _turned_canvas_decoding_every_mask(recording_dir, settings) -> int:
         if s != body_axis.SOURCE_NONE
     }
     det = PartZarrReader(
-        recording_dir / "detections" / "det_01" / "part_001.zarr"
+        recording_dir / "detections" / "det_01" / "part_001.zarr", "detection_part"
     ).read()
     union: dict[int, np.ndarray] = {}
     for f, counts in zip(det["frame_idx"].tolist(), det["mask_rle"].tolist()):

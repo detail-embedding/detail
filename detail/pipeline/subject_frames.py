@@ -48,9 +48,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 
-from detail.core import atomic
 from detail.core import subject
 from detail.core.examples import ExampleFrame, ExampleSet
 from detail.core.progress import ThrottledProgress
@@ -59,6 +57,7 @@ from detail.executor import rundir
 from detail.storage import example_sets
 from detail.storage import experiment as experiment_store
 from detail.storage import recording as recording_store
+from detail.storage import records
 from detail.storage.video import read_frame_at
 from detail.storage.zarr_io import DetectionPartReader, PartZarrReader
 
@@ -162,7 +161,7 @@ def tracked_frame(
         raise ValueError(
             f"no tracking run {tracking_run_id!r} in recording {recording_dir.name!r}"
         )
-    track_meta = yaml.safe_load(atomic.read_text(meta_path))
+    track_meta = records.read_record(meta_path, "track_record")
     det_path = (
         recording_dir
         / "detections"
@@ -177,7 +176,9 @@ def tracked_frame(
     if rows.size == 0:
         return None
     lo, hi = int(rows[0]), int(rows[-1]) + 1  # a frame's rows are contiguous
-    object_id = np.asarray(PartZarrReader(assignment_path).column("object_id")[lo:hi])
+    object_id = np.asarray(
+        PartZarrReader(assignment_path, "track_assignment").column("object_id")[lo:hi]
+    )
     window = {
         "frame_idx": np.full(hi - lo, int(frame_idx)),
         "bbox": np.asarray(det.column("bbox")[lo:hi]),
@@ -209,7 +210,7 @@ def _tracked_rows(
         raise ValueError(
             f"no tracking run {tracking_run_id!r} in recording {recording_dir.name!r}"
         )
-    track_meta = yaml.safe_load(atomic.read_text(meta_path))
+    track_meta = records.read_record(meta_path, "track_record")
     detection_dir = recording_dir / "detections" / track_meta["detection_run_id"]
     out = []
     for det_path in sorted(detection_dir.glob("part_*.zarr")):
@@ -217,7 +218,9 @@ def _tracked_rows(
         if not assignment_path.is_dir():
             continue
         det = _part_columns(DetectionPartReader(det_path))
-        object_id = np.asarray(PartZarrReader(assignment_path).read()["object_id"])
+        object_id = np.asarray(
+            PartZarrReader(assignment_path, "track_assignment").read()["object_id"]
+        )
         present = sorted({int(t) for t in object_id if int(t) >= 0})
         for track_id in present if track_ids is None else track_ids:
             for item in subject_frames(det, object_id, int(track_id), 1):
@@ -872,12 +875,21 @@ def installed_backbone() -> str | None:
 
     if not (is_importable("torch") and is_importable("transformers")):
         return None
-    from detail.models.dinov3 import DINOv3ViT
-
+    backbone = _backbone_class()
     for variant in BACKBONES:
-        if DINOv3ViT(variant=variant).is_installed():
+        if backbone(variant=variant).is_installed():
             return variant
     return None
+
+
+def _backbone_class() -> type:
+    """DINOv3 ViT as ``EMBEDDING_MODELS`` holds it, never by its class's name, so a model
+    registered in its place (the stored samples' stand-in, ``DESIGN_PLAN.md`` §28) is the
+    one used."""
+    from detail.core.registries import EMBEDDING_MODELS
+    from detail.models import dinov3 as _registers_dinov3  # noqa: F401
+
+    return EMBEDDING_MODELS["dinov3_vit"]
 
 
 def subject_crop(rgb: np.ndarray, bbox, pad: float = CROP_PAD) -> np.ndarray:
@@ -907,10 +919,9 @@ def embed_subjects(
     """``(N, D)`` unit vectors: each subject's DINOv3 ViT embedding of its padded square
     crop (``subject_crop``), the backbone the patch-matching method is built on."""
     from detail.core.utils import default_compute, resolve_device
-    from detail.models.dinov3 import DINOv3ViT
     from detail.models.session import release_dropped_model
 
-    model = DINOv3ViT(variant=variant)
+    model = _backbone_class()(variant=variant)
     if device is None:
         backends = model.supported_backends
         device = resolve_device(default_compute(backends), backends)

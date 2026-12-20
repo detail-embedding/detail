@@ -42,7 +42,23 @@ _EXTRA_CALLER_ROOTS = ()
 
 # Each entry is a claim about why this function is uncalled. Three honest categories; none of
 # them is "we don't know", which is what the guard exists to stop accumulating.
+_SHAPES = (
+    "called by tests/stored_samples/shapes.py, which the samples check and "
+    "scripts/build_stored_samples.py --save-shapes use to compare and merge saved shapes; "
+    "the file check calls only derive_shape and has_shape, and no reader compares shapes"
+)
+
+_NUMBER = (
+    "the experiment's number (DESIGN_PLAN.md §3): no feature raises it yet, so nothing in "
+    "detail/ calls it; the first row of formats.EXPERIMENT_FEATURES adds the call, and the "
+    "file check (#182) calls the detector"
+)
+
 _ORPHANS_WITH_REASONS = {
+    "job_features": _NUMBER,
+    "require_number": _NUMBER,
+    "merge_shapes": _SHAPES,
+    "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",
     "smooth_min_run": "called by evaluation drivers kept outside this repository",
     "compute_metrics": "called by evaluation drivers kept outside this repository",
@@ -120,7 +136,6 @@ _ORPHANS_WITH_REASONS = {
     "next_analysis_id": "same, one registry over: superseded by reserve_analysis_id after two "
     "concurrent analysis runs took the same an_NN and the second overwrote the first",
     # --- public API offered for scripting, correct and delegating --------------------- #
-    "run_check": "declared in api/checks.__all__ as public onboarding API",
     "readiness_signals": "the §1 onboarding readiness entry point, public API",
     "run_recording_checks": "per-recording integrity checks; api/checks.py:62 says they are "
     "'surfaced separately via run_recording_checks', and that surface is not built yet",

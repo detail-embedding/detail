@@ -16,10 +16,12 @@ polygon editor — use the GUI) and render-preview (interactive — use the GUI)
 
 import csv
 import errno
+import json
 import math
 import os
 import subprocess
 import sys
+import time
 import textwrap
 import threading
 from pathlib import Path
@@ -73,6 +75,7 @@ from detail.core.dataclasses import (
     PromptTarget,
     TextCue,
 )
+from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
 from detail.core.ids import sorted_by_id
 from detail.core.protocols import ModelNotReadyError
@@ -189,14 +192,23 @@ READ_ONLY_COMMANDS: tuple[str, ...] = (
 OPENS_NOTHING: tuple[str, ...] = ("model check", "model install")
 
 
+def _could_not_open(experiment_dir: Path, e: Exception) -> click.ClickException:
+    """The one ``Error:`` line for an experiment that cannot be opened, read-only or not.
+
+    A refused stored file says its sentence and its detail line (``StoredFormatError.text``).
+    """
+    said = e.text if isinstance(e, StoredFormatError) else e
+    return click.ClickException(
+        f"could not open experiment at {experiment_dir}: {said}"
+    )
+
+
 def _read_experiment(experiment_dir: Path) -> Experiment:
     """Open an experiment to read it: takes nothing, writes nothing, reconciles nothing."""
     try:
         return Experiment.open(experiment_dir, read_only=True)
     except (FileNotFoundError, ValueError) as e:
-        raise click.ClickException(
-            f"could not open experiment at {experiment_dir}: {e}"
-        )
+        raise _could_not_open(experiment_dir, e)
 
 
 def _open_experiment(experiment_dir: Path) -> Experiment:
@@ -204,9 +216,7 @@ def _open_experiment(experiment_dir: Path) -> Experiment:
     try:
         experiment = Experiment.open(experiment_dir)
     except (FileNotFoundError, ValueError) as e:
-        raise click.ClickException(
-            f"could not open experiment at {experiment_dir}: {e}"
-        )
+        raise _could_not_open(experiment_dir, e)
     except (ExperimentInUseError, ComputerIdError) as e:
         # Another computer has it, or this one has no id: the refusal says what to do.
         raise click.ClickException(str(e))
@@ -980,7 +990,8 @@ class _ConsoleSafeGroup(click.Group):
         try:
             return super().invoke(ctx)
         except USER_ERRORS as exc:
-            raise click.ClickException(str(exc)) from exc
+            said = exc.text if isinstance(exc, StoredFormatError) else str(exc)
+            raise click.ClickException(said) from exc
         except OSError as exc:
             message = user_os_error_message(exc)
             if message is None:
@@ -1117,6 +1128,39 @@ _FORCE_HINT = (
 )
 
 
+def _unreadable_line(entry) -> str:
+    """``<id>  cannot be read: <reason>``; a file beside a run's outputs names the file."""
+    if entry.kind == "run_file":
+        name = entry.path.rsplit("/", 1)[-1]
+        return f"  {entry.id}  {name} cannot be read: {entry.reason}"
+    if "cannot be read" in entry.reason:
+        # A damaged file's reason already says so. Its detail is the same line with the
+        # file named from the experiment, not by the full path an OS error carries.
+        return f"  {entry.id}  {entry.detail}"
+    return f"  {entry.id}  cannot be read: {entry.reason}"
+
+
+def _read_unreadable(proj, *kinds: str) -> list:
+    """The items of ``kinds`` that cannot be read (every kind when none is named), read
+    before a listing prints so that it can say "(none)" only when there is nothing."""
+    bar = _LateStageProgress()
+    try:
+        return proj.unreadable_entries(progress=bar, kinds=kinds or None)
+    finally:
+        bar.close()
+
+
+def _echo_unreadable(entries) -> None:
+    """Print one line per item that cannot be read, after the readable ones a listing
+    printed.
+
+    A listing leaves out what it cannot read; without these lines the item would simply
+    be missing (``DESIGN_PLAN.md`` §15 *Unreadable items*). The exit status is unchanged.
+    """
+    for entry in entries:
+        click.echo(_unreadable_line(entry))
+
+
 @experiment.command("status")
 @_EXPERIMENT_OPT
 def experiment_status(experiment_dir: Path) -> None:
@@ -1131,8 +1175,7 @@ def experiment_status(experiment_dir: Path) -> None:
     click.echo(f"recordings: {len(readable) + len(unreadable)}")
     for recording_id in sorted_by_id([*readable, *unreadable]):
         if recording_id in unreadable:
-            entry = unreadable[recording_id]
-            click.echo(f"  {recording_id}  (cannot be read: {entry.detail})")
+            click.echo(_unreadable_line(unreadable[recording_id]))
             continue
         sess = readable[recording_id]
         runs = (
@@ -1141,6 +1184,79 @@ def experiment_status(experiment_dir: Path) -> None:
             f"emb={len(sess.embedding_runs)}"
         )
         click.echo(f"  {sess.name}  ({runs})")  # the name is the handle (§11)
+    # Everything else that cannot be read (a run, a dataset, a file beside a run's
+    # outputs), one line each; the recordings are already in the list above.
+    others = [entry for entry in _read_unreadable(proj) if entry.kind != "recording"]
+    _echo_unreadable(others)
+    count = len(others) + len(unreadable)
+    if count:
+        items = "1 item" if count == 1 else f"{count} items"
+        click.echo(
+            f'{items} cannot be read; run "detail experiment check {experiment_dir}" '
+            "for details."
+        )
+
+
+@experiment.command("check")
+@click.argument(
+    "experiment_dir",
+    type=UserPath(exists=True, file_okay=False, path_type=Path),
+)
+@click.option(
+    "--deep",
+    is_flag=True,
+    help="Also read every chunk of every array (slow on a large experiment).",
+)
+@click.option(
+    "--all",
+    "all_files",
+    is_flag=True,
+    help="List every file, not only the ones that cannot be read.",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the report as one JSON object and nothing else.",
+)
+def experiment_check(
+    experiment_dir: Path, deep: bool, all_files: bool, as_json: bool
+) -> None:
+    """Read every record, table and array of an experiment and list any this Detail
+    cannot read.
+
+    Nothing is changed: no file is written, renamed or deleted. It does not open the
+    experiment, so it works on one this Detail refuses to open. Videos, images and logs
+    are listed and not opened. Exit status 0 when no file is unreadable, 1 otherwise.
+    """
+    from detail.api import file_check
+
+    bar = _StageProgress()
+    last = {"stage": "", "at": 0.0}
+
+    def paced(stage: str, fraction: float, detail: str) -> None:
+        # One report per file is thousands of redraws; a stage change and the end are
+        # always drawn, the rest at most twenty times a second.
+        now = time.monotonic()
+        if stage == last["stage"] and fraction < 1.0 and now - last["at"] < 0.05:
+            return
+        last.update(stage=stage, at=now)
+        bar(stage, fraction, detail)
+
+    try:
+        report = file_check.check_experiment_files(
+            experiment_dir, progress=paced, deep=deep
+        )
+    except FileNotFoundError as e:
+        raise click.ClickException(str(e))
+    finally:
+        bar.close()
+    if as_json:
+        click.echo(json.dumps(report.as_mapping(), indent=2))
+    else:
+        click.echo(file_check.report_text(report, all_files=all_files))
+    if not report.ok:
+        raise SystemExit(1)
 
 
 @experiment.command("import-metadata")
@@ -1459,6 +1575,31 @@ class _StageProgress:
         if self._bar is not None:
             self._bar.close()
             self._bar = None
+
+
+class _LateStageProgress(_StageProgress):
+    """A bar that appears only once the work has taken ``AFTER_S``, and leaves no line.
+
+    For a read that is usually instant and occasionally slow (every record of a large
+    experiment on a network share): a bar drawn and erased on every ``list`` command would
+    be noise, and no bar on the slow one would look like a hang.
+    """
+
+    AFTER_S = 1.0
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._started = time.monotonic()
+
+    def __call__(self, stage: str, fraction: float, detail: str) -> None:
+        if self._bar is None:
+            if time.monotonic() - self._started < self.AFTER_S:
+                return
+            self._bar = tqdm.tqdm(
+                total=100, desc=stage, dynamic_ncols=True, file=sys.stderr, leave=False
+            )
+            self._stage = stage
+        super().__call__(stage, fraction, detail)
 
 
 def _import_with_progress(proj, specs) -> list[tuple[str, str]]:
@@ -2550,6 +2691,11 @@ def recording_status(experiment_dir: Path, recording_id: str) -> None:
         click.echo(f"  tracking : {r['id']} status={r.get('status')}")
     for r in sess.embedding_runs:
         click.echo(f"  embedding: {r['id']} status={r.get('status')}")
+    from detail.storage import unreadable_items
+
+    # A run or stream of this recording that cannot be read is in none of the lists above.
+    for entry in unreadable_items.recording_run_entries(proj.dir, sess.dir, data):
+        click.echo(_unreadable_line(entry))
 
 
 @recording.command("export-spatial")
@@ -3924,7 +4070,8 @@ def process_list(experiment_dir: Path) -> None:
     """List the experiment's processing runs (run_NNN)."""
     proj = _read_experiment(experiment_dir)
     runs = proj.processing_runs
-    if not runs:
+    unreadable = _read_unreadable(proj, "run")
+    if not runs and not unreadable:
         click.echo("(no processing runs)")
         return
     for r in runs:
@@ -3933,6 +4080,7 @@ def process_list(experiment_dir: Path) -> None:
             f"  {str(r.get('id')):10s} module={str(r.get('module_id')):10s} "
             f"status={str(r.get('status')):10s} recordings={n}"
         )
+    _echo_unreadable(unreadable)
 
 
 @process.command("status")
@@ -3947,6 +4095,10 @@ def process_status(run_id: str, experiment_dir: Path) -> None:
     click.echo(f"  status: {record.get('status')}")
     for sid, info in (record.get("per_recording") or {}).items():
         click.echo(f"  {sid}: run={info.get('run_id')} status={info.get('status')}")
+    from detail.storage import unreadable_items
+
+    for entry in unreadable_items.run_file_entries(proj.dir, "run", run_id, record):
+        click.echo(_unreadable_line(entry))
 
 
 @process.command("attach")
@@ -4220,7 +4372,8 @@ def dataset_list(experiment_dir: Path) -> None:
     """List the experiment's training datasets."""
     proj = _read_experiment(experiment_dir)
     datasets = proj.datasets
-    if not datasets:
+    unreadable = _read_unreadable(proj, "dataset")
+    if not datasets and not unreadable:
         click.echo("(no datasets)")
         return
     for d in datasets:
@@ -4228,6 +4381,7 @@ def dataset_list(experiment_dir: Path) -> None:
             f"  {d.id:10s} {d.name:20s} status={d.status:10s} "
             f"train={d.n_train} val={d.n_val}"
         )
+    _echo_unreadable(unreadable)
 
 
 @dataset.command("status")
@@ -4458,7 +4612,8 @@ def train_list(experiment_dir: Path) -> None:
     """List the experiment's trained models."""
     proj = _read_experiment(experiment_dir)
     models = proj.models
-    if not models:
+    unreadable = _read_unreadable(proj, "model")
+    if not models and not unreadable:
         click.echo("(no trained models)")
         return
     for m in models:
@@ -4466,6 +4621,7 @@ def train_list(experiment_dir: Path) -> None:
             f"  {m.id:10s} {m.name:20s} status={m.status:10s} "
             f"trainer={m.trainer_id} dataset={m.dataset_id}"
         )
+    _echo_unreadable(unreadable)
 
 
 @train.command("status")
@@ -4769,7 +4925,8 @@ def distill_list(experiment_dir: Path) -> None:
     """List the experiment's distill runs (distill_NNN)."""
     proj = _read_experiment(experiment_dir)
     runs = proj.distill_runs
-    if not runs:
+    unreadable = _read_unreadable(proj, "distill")
+    if not runs and not unreadable:
         click.echo("(no distill runs)")
         return
     for r in runs:
@@ -4780,6 +4937,7 @@ def distill_list(experiment_dir: Path) -> None:
             f"label={(stages.get('label') or {}).get('status')} "
             f"train={(stages.get('train') or {}).get('status')}"
         )
+    _echo_unreadable(unreadable)
 
 
 @distill.command("status")
@@ -4902,11 +5060,15 @@ def model() -> None:
 def model_check(
     model_id: str, variant: str | None, experiment_dir: Path | None
 ) -> None:
-    """Print readiness reason + action URL for a model."""
+    """Print readiness reason + action URL for a model.
+
+    For SAM 3 it also imports the backend in a fresh Python, so an installed package that
+    fails to import reports reason=backend_import_failed rather than ready.
+    """
     from detail.api import models as api_models
 
     try:
-        r = api_models.model_readiness(model_id, variant)
+        r = api_models.model_check(model_id, variant)
     except ValueError as e:
         raise click.ClickException(str(e))
     label = f"{model_id}/{variant}" if variant else model_id
@@ -5510,7 +5672,8 @@ def analysis_list(experiment_dir: Path) -> None:
     """List the experiment's analysis runs (an_NN)."""
     proj = _read_experiment(experiment_dir)
     runs = proj.analysis_runs
-    if not runs:
+    unreadable = _read_unreadable(proj, "analysis_run")
+    if not runs and not unreadable:
         click.echo("(no analysis runs)")
         return
     for r in runs:
@@ -5521,6 +5684,7 @@ def analysis_list(experiment_dir: Path) -> None:
             f"  {r.id:8s} module={r.module_id:16s} status={status:10s} "
             f"recordings={len(r.recording_ids)}"
         )
+    _echo_unreadable(unreadable)
 
 
 def _echo_setting(name: str, value, indent: str, mark: str = "") -> None:
@@ -8161,7 +8325,8 @@ def comparison_list(experiment_dir) -> None:
     """List the experiment's comparisons (cmp_NN)."""
     proj = _read_experiment(experiment_dir)
     comps = proj.comparisons
-    if not comps:
+    unreadable = _read_unreadable(proj, "comparison")
+    if not comps and not unreadable:
         click.echo("(no comparisons)")
         return
     for comp in comps:
@@ -8178,6 +8343,7 @@ def comparison_list(experiment_dir) -> None:
                 else ""
             )
         )
+    _echo_unreadable(unreadable)
 
 
 @comparison.command("delete")

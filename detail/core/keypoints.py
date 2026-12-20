@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from detail.core import records
 from detail.core.dataclasses import ComputeTarget
 
 
@@ -132,6 +133,9 @@ class KeypointDetectJob:
                 f"keypoint detect job {d.get('job_id')!r} ran on a tracking run (the per-track "
                 "layout before 2026-10-21); re-run keypoint detection"
             )
+        # After the pre-release refusal above, so an old job is told to re-run. A key this
+        # class has no field for is dropped (``records.known_keys``).
+        d = records.known_keys(d, cls)
         d["compute"] = ComputeTarget.from_dict(d["compute"])
         return cls(**d)
 
@@ -198,7 +202,9 @@ class KeypointTrackJob:
                 f"keypoint track job {d.get('job_id')!r} was made from a per-track detect run "
                 "(before 2026-10-21); re-run keypoint detection, then keypoint track"
             )
-        return cls(**d)
+        # After the pre-release refusal above, so an old job is told to re-run. A key this
+        # class has no field for is dropped (``records.known_keys``).
+        return cls(**records.known_keys(d, cls))
 
 
 @dataclass

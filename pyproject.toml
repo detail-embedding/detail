@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "detail"
-version = "0.1.0"
+version = "1.1.0"
 description = "Segmentation, tracking, and embedding pipeline for behavioral video."
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
@@ -48,8 +48,16 @@ Documentation = "https://detail-embedding.github.io/detail/"
 Issues = "https://github.com/detail-embedding/detail/issues"
 
 [project.optional-dependencies]
+# torch is capped below 2.16 because torch 2.16 removed `torch.jit.script` and SAM 3
+# decorates with it on its import path (sam3/model/box_ops.py), so `import sam3` fails
+# (#211). SAM 3 is installed `--no-deps`, which drops its own torch requirement, so the cap
+# has to be detail's. It is on this extra, not on `sam3`, so that every install that asks
+# the project for torch is capped: `.[torch]` alone resolved torch 2.16 while the cap sat on
+# `sam3`, and `-r pyproject.toml --extra sam3` (the Windows SAM 3 setup step) replaced a
+# CUDA torch with PyPI's CPU build. The PyTorch reinstall commands the app prints read
+# the cap from here (core/installed.py). Guard: tests/gui/test_cuda_doctor_torch_bound.py.
 torch = [
-    "torch",
+    "torch<2.16",
     "torchvision",
     "huggingface_hub",
     # transformers 5.x requires torch ≥ 2.7 (uses torch.float8_e8m0fnu);
@@ -70,6 +78,7 @@ yolo = ["ultralytics>=8.4,<8.5"]                # lazy backend
 # decord publishes no macOS wheel, so on a Mac it made the whole documented install command
 # unresolvable; SAM3 cannot run on a Mac anyway (CUDA only), so the extra skips it there and
 # the one command works everywhere. Guard: tests/checks/test_commands.py.
+# The torch version SAM 3 can import under is capped on the `torch` extra above (#211).
 sam3 = ["einops", "decord; sys_platform != 'darwin'", "iopath", "timm", "ftfy"]
 # numba (pulled by umap-learn) is floored at >=0.60 so the resolver can't backtrack
 # to numba 0.53.1 — the only release whose metadata claims numpy>=2 with no upper cap —

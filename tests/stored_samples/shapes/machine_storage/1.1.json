@@ -1,0 +1,35 @@
+{
+  "format": "machine_storage",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "storage.yaml": {
+      "map": {
+        "any_of": [
+          "int",
+          {
+            "members": {
+              "default": {
+                "members": {
+                  "root": "str"
+                },
+                "optional": []
+              },
+              "exports": "str",
+              "inputs": "str",
+              "sample_videos": "str",
+              "videos": "str"
+            },
+            "optional": [
+              "default",
+              "exports",
+              "inputs",
+              "sample_videos",
+              "videos"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

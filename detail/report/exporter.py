@@ -6,8 +6,10 @@ per-module exporter registry for benchmarks (§18) too, removed with them
 (``docs/removed_capabilities.md``).
 """
 
-import json
 from pathlib import Path
+
+from detail.core.errors import UnreadableFileError
+from detail.storage import records
 
 
 def previous_artifacts(manifest_path: Path) -> set[str]:
@@ -19,8 +21,8 @@ def previous_artifacts(manifest_path: Path) -> set[str]:
     if not manifest_path.is_file():
         return set()
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-    except json.JSONDecodeError:
+        manifest = records.read_record(manifest_path, "comparison_report_manifest")
+    except UnreadableFileError:
         # A truncated manifest cannot say what was ours, so nothing is.
         return set()
     artifacts = manifest.get("artifacts")

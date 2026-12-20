@@ -16,6 +16,7 @@ import platform
 import sys
 from pathlib import Path
 
+import detail
 from detail.core import buildinfo
 from detail.storage import experiment as experiment_store
 from detail.storage import recording as recording_store
@@ -36,12 +37,9 @@ def environment() -> dict:
         env["numpy"] = numpy.__version__
     except Exception:  # numpy absent is not a provenance failure
         pass
-    try:
-        from importlib.metadata import version
-
-        env["detail"] = version("detail")
-    except Exception:
-        pass
+    # Not `importlib.metadata.version("detail")`: that is what the last `pip install` recorded,
+    # and a `git pull` moves the code without touching it.
+    env["detail"] = detail.__version__
     return env
 
 
@@ -90,12 +88,17 @@ def embedding_lineage(recording_record: dict, embed_run_id: str) -> dict:
     Raises:
         ValueError: the embedding run is not in the recording record.
     """
-    emb = _find(recording_record.get("embedding_runs"), embed_run_id)
+    emb = _find(
+        recording_store.run_entries(recording_record, "embedding_runs"), embed_run_id
+    )
     if emb is None:
         raise ValueError(f"embedding run {embed_run_id!r} not in recording record")
-    track = _find(recording_record.get("tracking_runs"), emb.get("tracking_run_id"))
+    track = _find(
+        recording_store.run_entries(recording_record, "tracking_runs"),
+        emb.get("tracking_run_id"),
+    )
     det = _find(
-        recording_record.get("detection_runs"),
+        recording_store.run_entries(recording_record, "detection_runs"),
         (track or {}).get("detection_run_id"),
     )
     video = recording_record.get("video", {})

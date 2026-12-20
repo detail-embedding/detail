@@ -115,6 +115,36 @@ def test_experiment_status_missing_experiment(tmp_path):
     assert result.exit_code != 0
 
 
+def test_experiment_status_on_a_newer_experiment_says_to_update(tmp_path):
+    """An experiment whose config.yaml number is above the one this Detail reads: the
+    sentence, the number found, and a non-zero exit. Python raises the same."""
+    from detail.api.experiment import Experiment
+    from detail.core.errors import UserInputError
+    from detail.storage import experiment as experiment_store
+
+    r = _runner()
+    r.invoke(main, ["experiment", "create", "p1", "--dir", str(tmp_path)])
+    pdir = tmp_path / "p1"
+    config = pdir / "config.yaml"
+    config.write_text(
+        config.read_text(encoding="utf-8-sig").replace(
+            "schema_version: 1", "schema_version: 3"
+        ),
+        encoding="utf-8",
+    )
+
+    result = r.invoke(main, ["experiment", "status", "--experiment", str(pdir)])
+
+    assert result.exit_code != 0
+    assert (
+        f"Error: could not open experiment at {pdir}: {experiment_store.NEWER_DETAIL}"
+        in result.output
+    )
+    assert "config.yaml: number 3; this Detail reads up to 2" in result.output
+    with pytest.raises(UserInputError, match="made by a newer Detail"):
+        Experiment.open(pdir)
+
+
 # --- recording create / add-video / status ----------------------------------- #
 def test_recording_create(tmp_path):
     r = _runner()

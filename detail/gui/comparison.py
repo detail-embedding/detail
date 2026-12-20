@@ -58,7 +58,6 @@ from detail.storage import location_export
 from detail.analysis.measures import MEASURES
 from detail.configs.comparison import ComparisonConfig
 from detail.configs.windows import WindowSpec
-from detail.core import atomic
 from detail.gui import sizing
 from detail.gui import status_color
 from detail.gui.dialog import Dialog
@@ -100,6 +99,7 @@ from detail.gui.tables import row_id
 from detail.gui.workers import StageProgressWorker
 from detail.storage import behavior_output
 from detail.storage import metadata as metadata_store
+from detail.storage import records
 
 
 def _stages() -> tuple[str, ...]:
@@ -814,8 +814,6 @@ class ComparisonLaunchDialog(Dialog):
         Manifest only — `read_behavior_output` parses both artifact CSVs, which is far too much
         to pay on the UI thread for a picker.
         """
-        import yaml
-
         run_id = self.source_run_id()
         if not run_id:
             return None
@@ -828,8 +826,8 @@ class ComparisonLaunchDialog(Dialog):
         if not path.is_file():
             return None
         try:
-            return yaml.safe_load(atomic.read_text(path)) or {}
-        except (OSError, yaml.YAMLError):
+            return records.read_record(path, "behavior_output_manifest")
+        except (OSError, ValueError):
             return None
 
     # -- what is in each column ------------------------------------------------ #

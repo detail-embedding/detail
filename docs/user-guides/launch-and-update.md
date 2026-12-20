@@ -153,3 +153,43 @@ Then [launch Detail](#launch-detail) again.
 
 !!! success "Done"
     `git pull` says `Already up to date.`, or the reinstall finishes and the prompt comes back.
+
+## Going back one version
+
+Use this when a new release misbehaves and you want the one before it.
+
+1. Close Detail.
+2. In a terminal, in the Detail folder, list the releases:
+
+    ```
+    git tag --list "v*"
+    ```
+
+3. Move to the earlier one, for example `v1.0.0`:
+
+    ```
+    git checkout v1.0.0
+    ```
+
+4. Reinstall, so the libraries match that release. On Windows:
+
+    ```
+    uv pip install -e ".[yolo,torch,gui,analysis,sam3]" --torch-backend=auto
+    ```
+
+    On macOS or Linux, switch the environment on first (`source .venv/bin/activate`), then:
+
+    ```
+    uv pip install -e ".[yolo,torch,gui,analysis,sam3]"
+    ```
+
+5. [Launch Detail](#launch-detail) again.
+
+**An experiment a newer Detail has used may then be refused.** If it stored something the
+earlier release would misread, the earlier release will not open it and says *This experiment
+was made by a newer Detail. Update Detail to open it.* Nothing in the experiment is changed or
+lost: [update Detail](#update-detail) and it opens again. Experiments that never used such a
+feature open in both releases. [Troubleshooting](../troubleshooting.md#newer-detail) says how to
+list the files the earlier release cannot read.
+
+To return to the newest release: `git checkout main`, then [update Detail](#update-detail).

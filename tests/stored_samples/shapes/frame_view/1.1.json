@@ -1,0 +1,55 @@
+{
+  "format": "frame_view",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{view}.zarr": {
+      "arrays": {
+        "instance_id": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "string",
+          "shape": [
+            "N"
+          ]
+        },
+        "observed": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "bool",
+          "shape": [
+            "N"
+          ]
+        },
+        "t_ns": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        }
+      },
+      "attrs": {
+        "members": {
+          "built_from": "str",
+          "schema_version": "int"
+        },
+        "optional": []
+      },
+      "groups": {},
+      "open_arrays": {
+        "chunks": [
+          10000
+        ],
+        "dtype": "int32",
+        "shape": [
+          "N"
+        ]
+      }
+    }
+  }
+}

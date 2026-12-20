@@ -30,7 +30,31 @@ answer assigned to a name nobody reads, a local helper that returns a bool witho
 annotation, or a ``.wait(timeout)`` on a receiver whose name says neither *worker* nor *thread* —
 ``.wait`` is also ``Popen.wait`` (raises on timeout), ``threading.Event.wait`` (the release gates
 inside fake workers, whose timeout is the worker's escape hatch rather than the test's check) and
-``run.wait()`` (no timeout). Indexed in ``docs/recorded_classes.md``.
+``run.wait()`` (no timeout).
+
+**A second class, guarded here: a join on a worker that deleted itself.** ``run_busy``,
+``run_progress`` and other GUI workers connect a thread's ``finished`` to its ``deleteLater``. A
+test that takes the reference and then pumps the loop (``waits.until``, ``drain_until`` and
+``QTest.qWait`` all deliver deferred deletes) can be left holding a wrapper whose C++ side is
+gone, and ``QThread.wait`` on it raises ``RuntimeError: wrapped C/C++ object … has been
+deleted``, which reads as a failure of the work. ``test_tools``'s
+``test_a_newer_threshold_stops_the_draw_it_supersedes`` failed that way once in CI, when the
+superseded draw ended before the newer one landed; slowing the newer draw by half a second made it
+fail every time on ``main``. It is the test side of the app's *Python state outliving the Qt
+object it was going to touch* (``lifetime.alive``). ``waits.finished`` takes a deleted thread as
+finished (Qt aborts the process rather than delete a running ``QThread``) and still fails on a
+live one that does not end.
+
+**Where that fix stops.** It is in the one join helper, so no caller changes. A direct
+``.wait()``, ``.isRunning()`` or ``.isFinished()`` on a self-deleting worker after a pump would
+still raise; a sweep found none. ``test_preview_jobs`` reads ``isFinished()`` straight after a
+``shutdown`` that blocks without pumping, and the ``drain_until`` waits on ``isFinished()`` /
+``isRunning()`` in ``test_behavior_query`` and ``test_run_units`` are on workers that never
+delete themselves. App code asks ``alive()`` first (``Dialog.reject``,
+``busy._cancel_superseded``, ``workers._release``) or, in ``preview_jobs``, drops its reference
+when the result is delivered, which is queued ahead of the deletion.
+
+Both classes are indexed in ``docs/recorded_classes.md``.
 """
 
 import ast
@@ -40,6 +64,7 @@ import pytest
 
 pytest.importorskip("PyQt6")
 
+from tests import waits  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
 from tests.gui.conftest import pump_for  # noqa: E402
 
@@ -216,3 +241,44 @@ def test_pump_for_runs_the_loop_and_waits_on_nothing(qapp):
     QTimer.singleShot(0, lambda: fired.append(1))
     pump_for(qapp, 30)
     assert fired == [1]
+
+
+def test_a_worker_that_finished_and_deleted_itself_counts_as_finished(qapp):
+    """`busy.run_busy` and `run_progress` connect a worker's `finished` to its `deleteLater`. A
+    test that pumps the loop before joining the worker may hold a deleted wrapper; `finished`
+    takes that as done instead of raising `RuntimeError` from `wait`."""
+    from PyQt6 import sip
+    from PyQt6.QtCore import QThread
+
+    class Brief(QThread):
+        def run(self):
+            return
+
+    worker = Brief()
+    worker.finished.connect(worker.deleteLater)
+    worker.start()
+    waits.until(qapp, lambda: sip.isdeleted(worker), "the worker to delete itself")
+    waits.finished(worker, "the worker that already ended")
+
+
+def test_a_thread_still_running_is_still_reported(qapp):
+    """The deleted-worker case is not a way past the check: a live thread that does not end
+    still fails, naming what it was doing."""
+    import threading
+
+    from PyQt6.QtCore import QThread
+
+    gate = threading.Event()
+
+    class Held(QThread):
+        def run(self):
+            gate.wait(30)
+
+    worker = Held()
+    worker.start()
+    try:
+        with pytest.raises(AssertionError, match="the held worker did not finish"):
+            waits.finished(worker, "the held worker", timeout_ms=50)
+    finally:
+        gate.set()
+        assert worker.wait(30_000)

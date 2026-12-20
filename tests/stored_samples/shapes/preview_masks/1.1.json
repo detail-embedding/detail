@@ -1,0 +1,64 @@
+{
+  "format": "preview_masks",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{masks}.zarr": {
+      "arrays": {
+        "bbox": {
+          "chunks": [
+            10000,
+            4
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N",
+            4
+          ]
+        },
+        "mask_rle": {
+          "chunks": [
+            1000
+          ],
+          "dtype": "string",
+          "shape": [
+            "N"
+          ]
+        },
+        "object_id": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "proxy_frame": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        }
+      },
+      "attrs": {
+        "members": {
+          "built_from": "str",
+          "detection_run_id": "str",
+          "height": "int",
+          "n_proxy_frames": "int",
+          "proxy_key": "str",
+          "schema_version": "int",
+          "tracking_run_id": "str",
+          "width": "int"
+        },
+        "optional": []
+      },
+      "groups": {},
+      "open_arrays": null
+    }
+  }
+}

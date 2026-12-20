@@ -17,7 +17,7 @@ def test_write_dataset_yaml_atomic_keeps_original_on_crash(tmp_path):
     ddir = tmp_path / "dataset_001"
     ddir.mkdir()
     datasets_store.write_dataset_yaml(ddir, {"id": "dataset_001", "status": "complete"})
-    with patch("detail.storage.datasets.yaml.dump", side_effect=RuntimeError("boom")):
+    with patch("detail.core.records.yaml.safe_dump", side_effect=RuntimeError("boom")):
         with pytest.raises(RuntimeError):
             datasets_store.write_dataset_yaml(
                 ddir, {"id": "dataset_001", "status": "running"}
@@ -29,7 +29,7 @@ def test_write_model_yaml_atomic_keeps_original_on_crash(tmp_path):
     mdir = tmp_path / "model_001"
     mdir.mkdir()
     models_store.write_model_yaml(mdir, {"id": "model_001", "status": "complete"})
-    with patch("detail.storage.models.yaml.dump", side_effect=RuntimeError("boom")):
+    with patch("detail.core.records.yaml.safe_dump", side_effect=RuntimeError("boom")):
         with pytest.raises(RuntimeError):
             models_store.write_model_yaml(
                 mdir, {"id": "model_001", "status": "running"}
@@ -40,7 +40,7 @@ def test_write_model_yaml_atomic_keeps_original_on_crash(tmp_path):
 def test_write_track_yaml_atomic_keeps_original_on_crash(tmp_path):
     path = tmp_path / "track.yaml"
     tracker_common.write_track_yaml(path, {"schema_version": 1, "status": "complete"})
-    with patch("detail.trackers._common.yaml.dump", side_effect=RuntimeError("boom")):
+    with patch("detail.core.records.yaml.safe_dump", side_effect=RuntimeError("boom")):
         with pytest.raises(RuntimeError):
             tracker_common.write_track_yaml(
                 path, {"schema_version": 1, "status": "running"}

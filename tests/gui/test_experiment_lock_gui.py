@@ -143,7 +143,8 @@ def _doors(window, theirs):
     """Every way into an experiment that is not the active one."""
     for kind in sorted(gui_app._EXPERIMENT_NODE_KINDS):
         yield f"rail:{kind}", lambda k=kind: window._navigate(_item(k, theirs))
-    for kind in sorted(gui_app._EXPERIMENT_ITEM_KINDS):
+    item_kinds = gui_app._EXPERIMENT_ITEM_KINDS | gui_app._EXPERIMENT_UNREADABLE_KINDS
+    for kind in sorted(item_kinds):
         yield f"rail:{kind}", lambda k=kind: window._navigate(
             _item(k, (theirs, "some_id"))
         )
@@ -158,7 +159,7 @@ def test_every_door_into_a_refused_experiment_leaves_the_screen_as_it_was(
     window, mine, theirs, boxes
 ):
     doors = list(_doors(window, theirs))
-    assert len(doors) == 17, [name for name, _go in doors]
+    assert len(doors) == 18, [name for name, _go in doors]
     for name, go in doors:
         before = _on_screen(window)
         shown = len(boxes.built)
@@ -171,7 +172,7 @@ def test_every_door_into_a_refused_experiment_leaves_the_screen_as_it_was(
 
 def test_the_navigation_kinds_are_the_ones_whose_branch_shows_an_experiment():
     """Guard the sweep above: `_navigate` takes the experiment for exactly the kinds that
-    show one. A kind added to the dispatcher but not to the two sets would show its page
+    show one. A kind added to the dispatcher but not to the three sets would show its page
     without taking the experiment."""
     import inspect
 
@@ -180,8 +181,16 @@ def test_the_navigation_kinds_are_the_ones_whose_branch_shows_an_experiment():
     for line in source.splitlines():
         line = line.strip()
         if line.startswith(("if kind ==", "elif kind ==")):
-            kinds.add(line.split('"')[1])
-    experiment_kinds = gui_app._EXPERIMENT_NODE_KINDS | gui_app._EXPERIMENT_ITEM_KINDS
+            compared = line.split("==", 1)[1].strip().rstrip(":")
+            if compared.startswith("gui_sections."):
+                kinds.add(getattr(gui_app.gui_sections, compared.split(".", 1)[1]))
+            else:
+                kinds.add(compared.strip('"'))
+    experiment_kinds = (
+        gui_app._EXPERIMENT_NODE_KINDS
+        | gui_app._EXPERIMENT_ITEM_KINDS
+        | gui_app._EXPERIMENT_UNREADABLE_KINDS
+    )
     assert kinds - experiment_kinds == {"tool", "tool_run"}, kinds - experiment_kinds
     assert experiment_kinds <= kinds
 

@@ -1,0 +1,26 @@
+{
+  "format": "track_handoff",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "part_handoff.json": {
+      "members": {
+        "parts_completed": "int",
+        "schema_version": "int",
+        "state": {
+          "map": {
+            "any_of": [
+              "float",
+              "int",
+              {
+                "list": "float"
+              },
+              "str"
+            ]
+          }
+        }
+      },
+      "optional": []
+    }
+  }
+}

@@ -130,6 +130,16 @@ FILE_TIER = {
     "tests/pipeline/test_labeling.py": "slow",
     "tests/pipeline/test_prompt_test.py": "slow",
     "tests/pipeline/test_render_preview.py": "slow",
+    # Each places a stored sample set (~2,700 files unzipped) and reads all of it, or uses
+    # the app on it: seconds per set, and one more set with every change of format.
+    "tests/storage/test_old_data_reads.py": "slow",
+    "tests/storage/test_old_results_unchanged.py": "slow",
+    # The same, and most of their tests copy the set's experiment to break one file of it
+    # (measured with -n 8 on 32 cores: 98 s, 93 s, 37 s and 33 s of test time).
+    "tests/api/test_unreadable_entries.py": "slow",
+    "tests/api/test_check_files.py": "slow",
+    "tests/test_cli_experiment_check.py": "slow",
+    "tests/storage/test_format_shapes.py": "slow",
     "tests/storage/test_export.py": "slow",
     "tests/storage/test_manifest.py": "slow",
     "tests/storage/test_video.py": "slow",
@@ -163,6 +173,7 @@ FILE_TIER = {
     "tests/gui/test_launch_refusals.py": "unit",
     "tests/gui/test_advanced_rebuild.py": "unit",
     "tests/gui/test_cuda_doctor.py": "unit",
+    "tests/gui/test_cuda_doctor_torch_bound.py": "unit",
     "tests/gui/test_readiness_guide.py": "unit",
     "tests/gui/test_import_cycles.py": "unit",
     "tests/gui/test_table_width.py": "unit",
@@ -201,6 +212,25 @@ FILE_TIER = {
 #: nothing.
 GUARD_FILES = frozenset(
     {
+        # The stored samples' build plan names every registered module, tracker, importer,
+        # method, tool, trainer, input image, export target and kind of note.
+        "tests/storage/test_stored_samples.py",
+        # Every line of the table of formats is well formed: its writer and readers
+        # exist, no path is claimed twice, every number has its shape.
+        "tests/storage/test_formats.py",
+        # Every record is parsed and dumped by the record doorway, which checks and
+        # writes the format's number; every record format's refusals, in words.
+        "tests/storage/test_record_doorway.py",
+        # No module holds its own copy of a format's number.
+        "tests/storage/test_format_numbers.py",
+        # No typed reader drops or stops on a setting it does not know; every module
+        # names its stored settings.
+        "tests/core/test_unknown_settings.py",
+        # No module reads a recording's run lists or streams past the per-entry check.
+        "tests/storage/test_run_list_readers.py",
+        # The Release notes page opens with Detail's version number, and the number's three
+        # hand-kept copies agree (#246).
+        "tests/test_release_notes.py",
         # --- source scans over detail/ ------------------------------------------- #
         "tests/storage/test_path_serialization.py",
         # No design-plan section note ("§16") in text a user reads.
@@ -271,6 +301,9 @@ GUARD_FILES = frozenset(
         # job: the cost model is invisible to every behavioural test.
         "tests/storage/test_dirscan.py",
         "tests/models/test_no_implicit_network.py",
+        # A model built by naming its class, which a replacement registered under its id
+        # (the stored samples' stand-ins) never reaches.
+        "tests/models/test_models_reached_by_registry.py",
         # A detector distilled with a negative prompt never reports that class, on every
         # path that builds one; a site that forgot the ids would put the cable back silently.
         "tests/models/test_negative_classes.py",
@@ -312,6 +345,9 @@ GUARD_FILES = frozenset(
         # The suite lock and progress dir resolve to one place per machine on every branch;
         # a split lock serialises nothing and fails nothing (2026-10-23).
         "tests/scripts/test_machine_dir.py",
+        # A pytest run a test starts has a temp folder of its own; one in the shared folder
+        # deletes an old full suite's when it exits, past the per-test limit (#250).
+        "tests/scripts/test_inner_pytest_temp.py",
         # --- CLI output survives the locale it lands in --------------------------- #
         "tests/test_console.py",
         # --- registry / capability parity ----------------------------------------- #
@@ -448,6 +484,10 @@ GUARD_FILES = frozenset(
         "tests/analysis/test_measures_docs.py",
         "tests/transforms/test_constructor_docs.py",
         "tests/checks/test_commands.py",
+        # An installed backend that fails to import must not read as ready (#211).
+        "tests/checks/test_backend_import.py",
+        # A PyTorch reinstall the app offers keeps the torch bounds pyproject declares.
+        "tests/gui/test_cuda_doctor_torch_bound.py",
         # --- progress / ETA truth -------------------------------------------------- #
         "tests/pipeline/test_progress_truth.py",
         # --- this table's own guard ------------------------------------------------- #
@@ -475,6 +515,8 @@ _HEAVY_CALLS = {
     "LocalExecutor": "drives the real executor",
     "ProcessPoolExecutor": "spawns a process pool",
     "multiprocessing.Process": "spawns a process",
+    # Its only use is the context's own `Process` / `Pool`, which this match cannot see.
+    "multiprocessing.get_context": "spawns a process",
     "cv2.VideoWriter": "encodes video",
 }
 
@@ -518,6 +560,10 @@ UNIT_EXEMPTIONS = {
     "the liveness probe is only wrong against a real process, so nothing smaller tests it; "
     "no workload. 4.7 s for the file on Windows (three PowerShell CIM lookups ~0.6 s each, "
     "two repo-wide AST scans ~1 s each)",
+    "tests/api/test_experiment_number.py": "two spawned interpreters write config.yaml at "
+    "once, no workload: a lost update needs two processes, and the guard of the "
+    "experiment's number belongs where it runs at every stage. 0.7 s for that test, 1.4 s "
+    "for the file on Windows",
     "tests/api/test_recording_identity.py": "cv2.VideoWriter writes 16x16 stub clips so a "
     "recording has a video part at all — 0.4 s for the file, no decode, no pipeline",
     "tests/models/test_dinov3.py": "torch is imported to build tiny fake tensors for the "

@@ -314,10 +314,9 @@ class ExampleSet:
         return _digest(content)
 
     def to_dict(self, image_hashes: dict[str, str] | None = None) -> dict:
-        """The YAML body, ``schema_version`` first (Tenet 7); ``digest`` when the storage
+        """The YAML body (the record doorway adds its number); ``digest`` when the storage
         layer passes the image hashes."""
         out: dict = {
-            "schema_version": 1,
             "id": self.id,
             "name": self.name,
             "purpose": self.purpose,

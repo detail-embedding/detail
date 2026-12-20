@@ -7,9 +7,13 @@ table and the rail went empty with nothing said. A listing now returns what it c
 it opens :class:`UnreadableDialog`, which says which file, why, that nothing was deleted, and
 offers the folder it is in.
 
-**No advice per cause here.** Telling a syntax error from a file made by a newer Detail would
-mean reading the error's text, and the stored-format checks (#178) give every refusal a reason
-of its own; the per-cause wording belongs with them and with the troubleshooting page (#183).
+**One cause has wording of its own: an experiment made by a newer Detail** (#174). Nothing is
+wrong with its file, so "fix or replace the file" would be advice to break it: its card shows
+the sentence and its dialog says to update Detail. :func:`made_by_newer_detail` tells it apart
+by the error's text, the constant `storage.experiment.NEWER_DETAIL`, because an
+``UnreadableEntry`` keeps the message and not the exception. The stored-format checks (#178)
+give every other kind of file a sentence of its own; any other per-cause wording belongs with
+them and with the troubleshooting page (#183).
 """
 
 import contextlib
@@ -20,7 +24,10 @@ from pathlib import Path
 from PyQt6.QtWidgets import QDialogButtonBox, QLabel
 
 from detail.gui.dialog import Dialog
+from detail.gui.status_color import WARN
+from detail.gui.status_color import set_label_color
 from detail.storage import dirscan
+from detail.storage import experiment as experiment_store
 from detail.storage.dirscan import UnreadableEntry
 
 #: What a row or card says in place of the name it could not read.
@@ -45,12 +52,21 @@ def failure(kind: str, item_id: str, root: Path, exc: BaseException) -> Unreadab
     return replace(entry, detail=entry.detail.replace(f"{root}{os.sep}", ""))
 
 
+def made_by_newer_detail(entry: UnreadableEntry) -> bool:
+    """Whether ``entry`` is an experiment this Detail refused as made by a newer one (#174)."""
+    return experiment_store.NEWER_DETAIL in entry.reason
+
+
 def failure_line(entry: UnreadableEntry) -> str:
     """``cannot be read: <why>`` — the line a card shows in place of what it lost.
 
     A refused permission is already worded ``<file> cannot be read: Permission denied``
-    (`dirscan.unreadable_entry`), and says it once.
+    (`dirscan.unreadable_entry`), and says it once. An experiment made by a newer Detail
+    shows the sentence alone: it says what is wrong and what to do, and the file and the
+    number it holds are the reason's second line, which the tooltip and the dialog show.
     """
+    if made_by_newer_detail(entry):
+        return experiment_store.NEWER_DETAIL
     if CANNOT_BE_READ in entry.detail:
         return entry.detail
     return f"{CANNOT_BE_READ}: {entry.detail}"
@@ -65,9 +81,68 @@ def table_notice(what: str, entry: UnreadableEntry) -> str:
     return f"({what} could not be read: {entry.detail})"
 
 
+def item_label(entry: UnreadableEntry) -> str:
+    """``run_004 — cannot be read``: a rail row, a run-history row, the item page's heading."""
+    return f"{entry.id} — {CANNOT_BE_READ}"
+
+
+def tooltip(entry: UnreadableEntry) -> str:
+    """The reason, and on a second line which file, and what in it."""
+    if entry.detail and entry.detail not in entry.reason:
+        return f"{entry.reason}\n{entry.detail}"
+    return entry.reason
+
+
+def run_file_line(entry: UnreadableEntry) -> str:
+    """``machine.yaml: cannot be read — <reason>``, where the file's content would be."""
+    name = entry.path.rsplit("/", 1)[-1]
+    return f"{name}: {CANNOT_BE_READ} — {entry.reason}"
+
+
+def recordings_note(count: int) -> str:
+    """A launch window's note under its recordings list."""
+    recordings = "1 recording" if count == 1 else f"{count} recordings"
+    return f"{recordings} {CANNOT_BE_READ}"
+
+
 def row_label(entry: UnreadableEntry) -> str:
     """``recording_001   (cannot be read)``: the id is all there is, the name is in the file."""
     return f"{entry.id}   ({CANNOT_BE_READ})"
+
+
+class RunFilesNote(QLabel):
+    """On a run's page, a line for each file beside the run's outputs that cannot be read
+    (``machine.yaml``, ``resources.yaml``): ``{file}: cannot be read — {reason}``.
+
+    Such a file costs only itself, so the run is shown as usual and this says what is
+    missing and why, where the file's content would be. ``read`` returns the run's
+    ``run_file`` entries; it opens a few small files, so it runs off the UI thread, and
+    the note stays hidden when there is nothing to say.
+    """
+
+    def __init__(self, read, parent=None) -> None:
+        super().__init__("", parent)
+        self.setWordWrap(True)
+        self.setVisible(False)
+        set_label_color(self, WARN)
+        # Lazily: `gui.workers` is heavier than this module, which Home imports.
+        from detail.gui.workers import BackgroundCall
+
+        self._worker = BackgroundCall(read, receiver=self)
+        self._worker.done.connect(self.show_entries)
+        self._worker.failed.connect(self.show_failure)
+        self._worker.start()
+
+    def show_failure(self, exc: BaseException) -> None:
+        """Say the check itself failed, where its answer would have gone."""
+        self.setText(f"This run's files could not be checked: {exc}")
+        self.setToolTip("")
+        self.setVisible(True)
+
+    def show_entries(self, entries) -> None:
+        self.setText("\n".join(run_file_line(entry) for entry in entries))
+        self.setToolTip("\n".join(tooltip(entry) for entry in entries))
+        self.setVisible(bool(entries))
 
 
 class UnreadableDialog(Dialog):
@@ -88,8 +163,10 @@ class UnreadableDialog(Dialog):
         font.setBold(True)
         heading.setFont(font)
         body.addWidget(heading)
-        # The short form: the full path is the File line below, not twice.
-        reason = QLabel(unreadable.detail)
+        newer = made_by_newer_detail(unreadable)
+        # The short form: the full path is the File line below, not twice. An experiment
+        # from a newer Detail gets its whole reason: the sentence, then the number found.
+        reason = QLabel(tooltip(unreadable) if newer else unreadable.detail)
         reason.setWordWrap(True)
         body.addWidget(reason)
         body.addWidget(QLabel(f"File: {self._file}"))
@@ -98,9 +175,13 @@ class UnreadableDialog(Dialog):
             if unreadable.kind == "experiment"
             else "The rest of the experiment is not affected."
         )
+        # Nothing is wrong with a newer experiment's file, so "fix or replace" would be
+        # advice to break it.
+        remedy = (
+            "Update Detail on this computer" if newer else "Fix or replace the file"
+        )
         note = QLabel(
-            f"Nothing was deleted. {after} Fix or replace the file, then open the "
-            "experiment again."
+            f"Nothing was deleted. {after} {remedy}, then open the experiment again."
         )
         note.setWordWrap(True)
         body.addWidget(note)

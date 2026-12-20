@@ -1,0 +1,57 @@
+{
+  "format": "activity_log",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "activity.csv": {
+      "columns": {
+        "members": {
+          "done": "int",
+          "elapsed_s": "float",
+          "eta_run_s": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "eta_unit_s": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "phase": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "total": "int",
+          "ts": "str",
+          "unit": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "unit_index": "int",
+          "unit_total": "int"
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "ts",
+        "elapsed_s",
+        "unit",
+        "unit_index",
+        "unit_total",
+        "phase",
+        "done",
+        "total",
+        "eta_unit_s",
+        "eta_run_s"
+      ]
+    }
+  }
+}

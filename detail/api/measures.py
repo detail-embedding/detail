@@ -17,18 +17,16 @@ nothing and can be asked of the same run any number of times.
 from collections.abc import Callable
 from pathlib import Path
 
-import yaml
-
 from detail.analysis import measures as measures_lib
 from detail.configs.windows import WindowSpec
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import behavior_output
 from detail.storage import frame_view
+from detail.storage import records
 
 MEASURES_FILENAME = "measures.csv"
 FRAMES_FILENAME = "frames.csv"
 MANIFEST_FILENAME = "measures.yaml"
-SCHEMA_VERSION = 1
 
 #: The per-frame CSV's columns. `source_label` is the producer's own id and `label` the name a
 #: person gave it -- both, because a cluster has an id before it has a name and may never get one.
@@ -138,18 +136,15 @@ class Measures:
         self._write_frames(run_dir, out / FRAMES_FILENAME, progress=progress)
         report("expanding frames", 1.0, "")
 
-        (out / MANIFEST_FILENAME).write_text(
-            yaml.dump(
-                {
-                    "schema_version": SCHEMA_VERSION,
-                    "run_id": self.id,
-                    "windows": spec.model_dump(),
-                    "measures": measures,
-                    "files": [MEASURES_FILENAME, FRAMES_FILENAME],
-                },
-                sort_keys=False,
-            ),
-            encoding="utf-8",
+        records.write_record(
+            out / MANIFEST_FILENAME,
+            "measures_manifest",
+            {
+                "run_id": self.id,
+                "windows": spec.model_dump(),
+                "measures": measures,
+                "files": [MEASURES_FILENAME, FRAMES_FILENAME],
+            },
         )
         return out
 

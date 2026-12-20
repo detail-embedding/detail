@@ -22,16 +22,14 @@ freed id above them could be.
 """
 
 import logging
-import os
 import re
-import uuid
 from collections.abc import Iterable
 from pathlib import Path
 
-import yaml
 
 from detail.core import atomic
 from detail.storage import dirscan
+from detail.storage import records
 
 _log = logging.getLogger(__name__)
 
@@ -51,24 +49,17 @@ def _numbers(stem: str, names: Iterable[str]) -> list[int]:
 def _read_marks(home: Path) -> dict:
     path = home / MARK_FILENAME
     try:
-        data = yaml.safe_load(atomic.read_text(path))
+        return records.read_record(path, "id_marks", empty_ok=True)
     except FileNotFoundError:
         return {}
-    except (ValueError, yaml.YAMLError) as exc:
+    except ValueError as exc:
         _log.warning("ignoring unreadable id mark %s: %s", path, exc)
         return {}
-    return data if isinstance(data, dict) else {}
 
 
 def _write_marks(home: Path, marks: dict) -> None:
     path = home / MARK_FILENAME
-    tmp = home / f"{MARK_FILENAME}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as handle:
-            yaml.dump(marks, handle, sort_keys=True)
-        atomic.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    records.write_record(path, "id_marks", dict(sorted(marks.items())))
 
 
 def _first(marks: dict, stem: str, names: Iterable[str], start: int) -> int:

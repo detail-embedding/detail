@@ -996,6 +996,7 @@ def _record_bins(run_dir, edges: dict, fixed_at: str) -> None:
                 for label, label_edges in edges.items()
             },
         },
+        "audit_bins",
     )
 
 

@@ -1,0 +1,206 @@
+{
+  "format": "model_record",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "model.yaml": {
+      "members": {
+        "base_model": "str",
+        "classes": {
+          "list": {
+            "members": {
+              "id": "int",
+              "name": "str"
+            },
+            "optional": []
+          }
+        },
+        "created_at": "str",
+        "dataset_id": "str",
+        "description": "str",
+        "hyperparams": {
+          "map": "int"
+        },
+        "id": "str",
+        "made_by": "str",
+        "metrics": {
+          "map": {
+            "any_of": [
+              "float",
+              "int"
+            ]
+          }
+        },
+        "model_family": "str",
+        "name": "str",
+        "negative_classes": {
+          "list": {
+            "members": {
+              "id": "int",
+              "name": "str"
+            },
+            "optional": []
+          }
+        },
+        "notes": "str",
+        "preview": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
+        "provenance": {
+          "members": {
+            "base_model": "str",
+            "distilled_at": "str",
+            "hyperparams": {
+              "map": "int"
+            },
+            "metrics": {
+              "map": {
+                "any_of": [
+                  "float",
+                  "int"
+                ]
+              }
+            },
+            "source_dataset_id": "str",
+            "source_experiments": {
+              "list": {
+                "members": {
+                  "id": "str",
+                  "name": "str"
+                },
+                "optional": []
+              }
+            },
+            "trained_with": {
+              "members": {
+                "args": {
+                  "map": {
+                    "any_of": [
+                      "bool",
+                      "int",
+                      "str"
+                    ]
+                  }
+                },
+                "backend": "str",
+                "version": {
+                  "any_of": [
+                    "null",
+                    "str"
+                  ]
+                }
+              },
+              "optional": []
+            },
+            "trainer_id": "str"
+          },
+          "optional": []
+        },
+        "role": "str",
+        "schema_version": "int",
+        "skeleton": {
+          "members": {
+            "edges": {
+              "list": {
+                "list": "str"
+              }
+            },
+            "layout": {
+              "list": {
+                "list": "float"
+              }
+            },
+            "names": {
+              "list": "str"
+            },
+            "pairs": {
+              "list": "empty"
+            }
+          },
+          "optional": []
+        },
+        "skeleton_ref": {
+          "members": {
+            "digest": "str",
+            "id": "str",
+            "name": "str"
+          },
+          "optional": []
+        },
+        "source": "str",
+        "status": "str",
+        "task": "str",
+        "teacher": {
+          "members": {
+            "dataset_id": "str",
+            "detect_runs": {
+              "map": "str"
+            },
+            "distill_run_id": "str",
+            "kind": "str",
+            "tracking_runs": {
+              "map": "str"
+            }
+          },
+          "optional": []
+        },
+        "trained_with": {
+          "members": {
+            "args": {
+              "map": {
+                "any_of": [
+                  "bool",
+                  "int",
+                  "str"
+                ]
+              }
+            },
+            "backend": "str",
+            "version": {
+              "any_of": [
+                "null",
+                "str"
+              ]
+            }
+          },
+          "optional": []
+        },
+        "trainer_id": "str",
+        "weights": {
+          "members": {
+            "best": "str",
+            "last": "str"
+          },
+          "optional": [
+            "last"
+          ]
+        },
+        "weights_sha256": "str"
+      },
+      "optional": [
+        "base_model",
+        "created_at",
+        "dataset_id",
+        "description",
+        "hyperparams",
+        "made_by",
+        "metrics",
+        "negative_classes",
+        "notes",
+        "provenance",
+        "role",
+        "skeleton",
+        "skeleton_ref",
+        "source",
+        "task",
+        "teacher",
+        "trained_with",
+        "trainer_id",
+        "weights_sha256"
+      ]
+    }
+  }
+}

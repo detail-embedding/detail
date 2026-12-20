@@ -1441,3 +1441,63 @@ def test_no_machine_id_shows_its_text_alone(qapp, tmp_path, monkeypatch):
 def test_a_bug_keeps_its_type_in_the_message(qapp, tmp_path, monkeypatch):
     shown = _launch_failing_with(qapp, tmp_path, monkeypatch, KeyError("frames"))
     assert [message for _title, message in shown] == ["KeyError: 'frames'"]
+
+
+# --------------------------------------------------------------------------- #
+# a launch that the experiment's number refuses (DESIGN_PLAN.md §3)
+# --------------------------------------------------------------------------- #
+# `require_number` raises `NewerFormatError` when `config.yaml` is already above what
+# this Detail reads. It is a ValueError, so the launch failure path shows its text alone:
+# the one sentence, no path, no traceback, and the window stays open.
+NEWER_EXPERIMENT = (
+    "This experiment was made by a newer Detail. Update Detail to open it."
+)
+
+
+def _newer_experiment_error():
+    from detail.core.errors import NewerFormatError
+
+    return NewerFormatError(
+        NEWER_EXPERIMENT,
+        path="config.yaml",
+        format="experiment_config",
+        found=3,
+        supported=2,
+        detail="config.yaml: number 3; this Detail reads up to 2",
+    )
+
+
+def test_a_processing_launch_refused_by_the_number_shows_the_sentence_alone(
+    qapp, tmp_path, monkeypatch
+):
+    shown = _launch_failing_with(qapp, tmp_path, monkeypatch, _newer_experiment_error())
+    assert [message for _title, message in shown] == [NEWER_EXPERIMENT]
+
+
+def test_an_analysis_launch_refused_by_the_number_shows_the_sentence_alone(
+    qapp, tmp_path, monkeypatch
+):
+    from PyQt6.QtWidgets import QMessageBox
+
+    from detail.gui import launch
+    from detail.gui.launch import LaunchAnalysisDialog
+
+    monkeypatch.setattr(launch, "BackgroundCall", _SyncBackgroundCall)
+    monkeypatch.setattr(launch, "StageProgressWorker", _SyncStageProgressWorker)
+    dialog = LaunchAnalysisDialog(_experiment_with_mixed_recordings(tmp_path))
+    monkeypatch.setattr(dialog, "_selected_recordings", lambda: ["recording_001"])
+    dialog._config.covered_recording_ids = lambda: None
+    dialog._config.validation_error = lambda: None
+    dialog._config.config = lambda: {}
+
+    def _refused(self, module_id, config):
+        raise _newer_experiment_error()
+
+    monkeypatch.setattr(type(dialog._experiment), "run_analysis", _refused)
+    shown = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: shown.append(a[-1]))
+    accepted = []
+    monkeypatch.setattr(dialog, "accept", lambda: accepted.append(True))
+    dialog._run()
+    assert shown == [NEWER_EXPERIMENT]
+    assert accepted == [] and dialog._ok_button.isEnabled()

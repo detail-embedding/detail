@@ -1,0 +1,43 @@
+{
+  "format": "run_progress",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "progress.json": {
+      "members": {
+        "current_recording": "str",
+        "elapsed_s": "float",
+        "eta_s": {
+          "any_of": [
+            "float",
+            "null"
+          ]
+        },
+        "inner": "null",
+        "inner_fraction": "float",
+        "message": "str",
+        "overall_fraction": "float",
+        "phase": "str",
+        "recordings_at_start": "int",
+        "recordings_done": "int",
+        "recordings_total": "int",
+        "stage_count": "int",
+        "stage_index": "int"
+      },
+      "optional": [
+        "current_recording",
+        "eta_s",
+        "inner",
+        "inner_fraction",
+        "message",
+        "overall_fraction",
+        "phase",
+        "recordings_at_start",
+        "recordings_done",
+        "recordings_total",
+        "stage_count",
+        "stage_index"
+      ]
+    }
+  }
+}

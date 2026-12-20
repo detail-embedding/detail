@@ -1,0 +1,16 @@
+{
+  "format": "experiment_config",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "config.yaml": {
+      "members": {
+        "created_at": "str",
+        "name": "str",
+        "next_recording_index": "int",
+        "schema_version": "int"
+      },
+      "optional": []
+    }
+  }
+}

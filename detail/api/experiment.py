@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 
+from detail.api import file_check
 from detail.api import models as api_models
 from detail.api import spatial_categories
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
@@ -57,6 +58,7 @@ from detail.core.dataclasses import (
     processing_progress_to_dict,
     reconciled_status,
 )
+from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
 from detail.core.ids import sorted_by_id
 from detail.core.progress import remaining_seconds
@@ -105,6 +107,7 @@ from detail.storage import runs as runs_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
 from detail.storage import stream_presets
+from detail.storage import unreadable_items
 from detail.trainers import import_trainers
 
 if TYPE_CHECKING:
@@ -1979,6 +1982,64 @@ class Experiment:
             .as_posix(),
         )
 
+    def unreadable_entries(
+        self,
+        progress: Callable[[str, float, str], None] | None = None,
+        *,
+        kinds: Iterable[str] | None = None,
+        files: bool = True,
+    ) -> "list[dirscan.UnreadableEntry]":
+        """Every item of the experiment that cannot be read, with its reason.
+
+        Only ``config.yaml`` can stop an experiment from opening. Any other file that is
+        damaged, or was made by a newer Detail, costs exactly its item: the listings leave
+        it out, and this returns it (``DESIGN_PLAN.md`` §3 *One unreadable item stays
+        small*). It reads what the listings read and nothing more (each item's record, a
+        run's envelope and run files), writes nothing and starts no reconcile.
+
+        Args:
+            progress: Called ``("Reading records", fraction, item id)`` per item read.
+            kinds: Limit the answer to these kinds and the reading to the listings that
+                hold them: ``recording``, ``recording_run``, ``stream``, ``run``,
+                ``analysis_run``, ``dataset``, ``model``, ``distill``, ``export_run``,
+                ``comparison``, ``example_set``, ``experiment_store``, ``run_file``.
+                ``None`` is every kind.
+            files: Read every record in each item's folder. ``False`` reads each item's
+                own record and nothing else (the file its listing already reads), so it
+                finds no ``run_file`` entry and no run whose own files are damaged. A
+                page drawn each time something opens passes ``False``; the file check
+                (:meth:`check_files`) and the CLI read everything.
+
+        Returns:
+            One :class:`~detail.storage.dirscan.UnreadableEntry` per item, by kind.
+
+        Raises:
+            ValueError: An unknown kind.
+        """
+        return unreadable_items.unreadable_entries(
+            self._dir, progress, kinds=kinds, files=files
+        )
+
+    def check_files(
+        self,
+        progress: Callable[[str, float, str], None] | None = None,
+        *,
+        deep: bool = False,
+    ) -> "file_check.FileCheckReport":
+        """Read every file of this experiment through its reader and report any this
+        Detail cannot read; write nothing (``api/file_check.py``).
+
+        Args:
+            progress: Called ``(stage, fraction, detail)``: ``"Listing files"``, then
+                ``"Reading"`` with the fraction of bytes read and the file being read.
+                Raising ``OperationCancelled`` from it stops the check.
+            deep: Also read every chunk of every array (slow on a large experiment).
+
+        Returns:
+            The report: every file found, and what reading it gave.
+        """
+        return file_check.check_experiment_files(self._dir, progress, deep=deep)
+
     def create_recording(
         self, recording_id: str, metadata: dict[str, str] | None = None
     ) -> Recording:
@@ -2695,7 +2756,7 @@ class Experiment:
                 # nothing in — calling it a finished import would list every such recording.
                 imported_something = (record.get("video") or {}).get(
                     "files"
-                ) or record.get("streams")
+                ) or recording_store.run_entries(record, "streams")
                 if status == JobStatus.COMPLETE.value and not imported_something:
                     continue
                 runs.append(
@@ -2821,7 +2882,7 @@ class Experiment:
             return 0  # one unreadable recording must not stop the rest (#152)
         changed = 0
         for runs_key, module in modules.items():
-            for entry in data.get(runs_key) or []:
+            for entry in recording_store.run_entries(data, runs_key):
                 if entry.get("status") not in ACTIVE_STATUSES:
                     continue
                 status = self._recording_run_evidence(rdir, module, entry.get("id"))
@@ -3000,7 +3061,7 @@ class Experiment:
         for module in PROCESSING_MODULES.values():
             if getattr(module, "batch", False):
                 continue
-            for entry in data.get(module.runs_key) or []:
+            for entry in recording_store.run_entries(data, module.runs_key):
                 if entry.get("status") in ACTIVE_STATUSES:
                     line = f"  {module.module_id} run {entry.get('id')!r} on this recording"
                     if line not in lines:
@@ -4298,6 +4359,8 @@ class Experiment:
             job = rundir.read_job(
                 mdir
             )  # the original TrainingJob (run_dir = models/<id>/)
+        except StoredFormatError:
+            raise  # a newer Detail's job: say so, not "no recorded training job"
         except (FileNotFoundError, KeyError, ValueError) as exc:
             raise ValueError(
                 f"model {model_id!r} has no recorded training job to resume ({exc})"
@@ -4394,12 +4457,14 @@ class Experiment:
         recording.yaml entries) and the experiment-level run record.
 
         Refuses if any per-recording output is still depended on by a downstream
-        run (e.g. tracking built on this detection) — delete those first. Nothing
+        run (e.g. tracking built on this detection) — delete those first — or if this
+        Detail cannot read one of its per-recording runs (a newer Detail's). Nothing
         is removed until the whole run is clear to delete (Tenet 10).
 
         Raises:
             FileNotFoundError: If no such run record exists.
             ValueError: If the run is still active, or a downstream run depends on it.
+                A per-recording run this Detail cannot read does not stop the delete.
         """
         record = runs_store.read_run(self._dir, run_id)
         if record.get("status") in ACTIVE_STATUSES:
@@ -5121,14 +5186,26 @@ class Experiment:
 
     @property
     def comparisons(self) -> list:
-        """All saved comparisons in this experiment."""
+        """The saved comparisons of this experiment that can be read.
+
+        One whose record is damaged, or was made by a newer Detail, is left out like any
+        other listing's unreadable row (``dirscan.read_each``) and returned by
+        :meth:`unreadable_entries`: every caller reads each handle's record next, so one
+        unreadable comparison would otherwise stop the list, the page and the rail.
+        """
         from detail.api.comparison import Comparison
         from detail.storage import comparisons as comparisons_store
 
-        return [
-            Comparison(self, cid)
-            for cid in comparisons_store.discover_comparisons(self._dir)
-        ]
+        def read(comparison_id: str) -> dict:
+            comparisons_store.read_comparison_yaml(
+                comparisons_store.comparison_dir(self._dir, comparison_id)
+            )
+            return {"id": comparison_id}
+
+        readable = dirscan.read_each(
+            comparisons_store.discover_comparisons(self._dir), read
+        )
+        return [Comparison(self, record["id"]) for record in readable]
 
     #: Which handle an authored module's runs are reached through (§21). One table rather than a
     #: copy per caller: the GUI, the CLI and the comparison path all need it, and three parallel

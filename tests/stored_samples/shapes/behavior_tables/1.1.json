@@ -1,0 +1,76 @@
+{
+  "format": "behavior_tables",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "coverage.csv": {
+      "columns": {
+        "members": {
+          "end_t_ns": "int",
+          "n_observed": "int",
+          "observed_ns": "int",
+          "recording_id": "str",
+          "start_t_ns": "int",
+          "subject": "int"
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "recording_id",
+        "subject",
+        "start_t_ns",
+        "end_t_ns",
+        "observed_ns",
+        "n_observed"
+      ]
+    },
+    "instances.csv": {
+      "columns": {
+        "members": {
+          "end_frame": "int",
+          "end_t_ns": "int",
+          "instance_id": "str",
+          "label": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "label_path": {
+            "any_of": [
+              "empty",
+              "str"
+            ]
+          },
+          "recording_id": "str",
+          "score": {
+            "any_of": [
+              "empty",
+              "float"
+            ]
+          },
+          "source_label": "str",
+          "start_frame": "int",
+          "subject": "int",
+          "t_ns": "int"
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "recording_id",
+        "subject",
+        "t_ns",
+        "end_t_ns",
+        "start_frame",
+        "end_frame",
+        "label",
+        "label_path",
+        "source_label",
+        "instance_id",
+        "score"
+      ]
+    }
+  }
+}

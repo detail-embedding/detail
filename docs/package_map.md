@@ -44,6 +44,13 @@ detail/
 │   │                     # MODEL_REGISTRIES makes the three model dicts one model-id namespace
 │   ├── errors.py         # UserInputError: an ordinary input mistake, shown by the CLI root
 │   │                     # as one `Error:` line (cli.USER_ERRORS) and by GUI dialogs
+│   ├── records.py        # the record doorway (DESIGN_PLAN §2): read_record / write_record /
+│   │                     # update_record for every YAML and JSON file Detail owns; checks and
+│   │                     # writes the format's number. Reached as storage/records.py
+│   ├── formats.py        # the table of formats (DESIGN_PLAN §2 Stored formats): one line per kind
+│   │                     # of stored file (where, number, writer, readers, open parts, every
+│   │                     # shape it has had), match(), and MAY_WRITE_IN_RUN; imports nothing
+│   │                     # from detail
 │   ├── atomic.py         # replace / retry_on_lock / file_lock — the seam every
 │   │                     # concurrently-read experiment file is written through
 │   ├── utils.py          # resolve_device, resolve_track_id, t_ns conv, polygon_at_frame
@@ -55,7 +62,9 @@ detail/
 │   ├── hostinfo.py       # this machine: the performance report's machine block, machine.yaml,
 │   │                     # `detail doctor`'s System section; the one NVIDIA driver reader (NVML)
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
-│   │                     # miss so an editable install made with the app open is seen
+│   │                     # miss so an editable install made with the app open is seen;
+│   │                     # torch_reinstall_command: the one PyTorch reinstall, with the
+│   │                     # torch bounds the checkout's pyproject.toml declares
 │   ├── child_python.py   # module_command / module_env: the one way a child Python that imports
 │   │                     # detail is started, so it imports this install's package wherever
 │   │                     # Detail was started from
@@ -68,6 +77,8 @@ detail/
 │   │                     # recording
 │   ├── chart_theme.py    # THE chart design: both themes' colours, type, weights (pure data)
 │   ├── color_checks.py   # the palette checks (OKLab, CVD simulation, contrast) the tests run
+│   ├── stored_features.py # job_features: which experiment features (formats.EXPERIMENT_FEATURES)
+│   │                     # a stored body holds; pure, no I/O. Empty until a feature adds its case
 │   ├── skeleton.py       # §26: Skeleton (names, edges, symmetry pairs), its digest, the presets
 │   ├── examples.py       # §26: ExampleMark / ExampleFrame / ExampleSet — the marks a method
 │   │                     # learns from, and (purpose: audit) the frames that score one
@@ -117,12 +128,19 @@ detail/
 │   ├── locations.py      # this machine's folders (§2); read_storage() is the sole reader of
 │   │                     # storage.yaml — one parse per change on disk, a stat per lookup
 │   ├── roots.py          # the alias maps in storage.yaml; register_root is its only writer
-│   ├── dirscan.py        # one enumeration per listing, instead of a stat per field
+│   ├── dirscan.py        # one enumeration per listing, instead of a stat per field;
+│   │                     # Listing / UnreadableEntry: what a listing read and what it could not
+│   ├── unreadable_items.py # every item of an experiment that cannot be read, by kind
+│   │                     # (Experiment.unreadable_entries); reads what the listings read,
+│   │                     # finds each file's format in the table, writes nothing
+│   ├── records.py        # the record doorway's storage face: core/records.py plus the cached
+│   │                     # read and save_record (create, or rewrite keeping the file's number)
 │   ├── user_yaml.py      # THE reader for YAML a user hands in or edits: a mistake is a
 │   │                     # UserInputError naming the file and line (#33)
 │   ├── id_allocator.py   # §3: every never-reused `<stem>_<n>` id (a high-water mark beside each family)
 │   ├── video_roots.py    # storage.yaml's `video_roots:` alias map (reference-in-place video)
-│   ├── zarr_store.py     # the retrying LocalStore every zarr group is opened through
+│   ├── zarr_store.py     # the zarr doorway: open_group(path, mode=, format=) on the retrying
+│   │                     # LocalStore; checks a group's number and writes it on a new one
 │   ├── zarr_io.py        # detection/tracking/embedding/kinematics zarr writers and readers
 │   ├── keypoint_zarr.py  # §26: the detect part (one row per pose instance, no subject: points, scores,
 │   │                     # candidates, detection_row, extras/), the track's assignment part
@@ -139,6 +157,7 @@ detail/
 │   ├── state_yaml.py     # the shared authored-run state writer (§21, §20)
 │   ├── activity.py       # runs/<id>/activity.csv — the durable per-run activity log
 │   ├── behavior_output.py# the §19 shared artifact: instances.csv + coverage.csv + behavior_output.yaml
+│   ├── format_shapes.py  # the shape of a stored file (§2): derive_shape, merge_shapes, shape_matches
 │   ├── frame_view.py     # §19's per-frame expansion (frames/<recording>__<subject>.zarr); §23's denominator
 │   ├── node_cache.py     # §22's node cache (<run>/node_cache.zarr): the ONE writer and reader,
 │   │                     # staged + swapped; leaf tables and per-run sums (no floor, no thumbnails;
@@ -285,6 +304,9 @@ detail/
 │   └── renderer.py       # MaskRenderer (pipeline of MaskTransforms)
 ├── api/                  # Tenet 2's boundary: the GUI and CLI are surfaces over this.
 │   ├── experiment.py        # Experiment class (+ run_processing batch; delete / delete_recording / delete_run)
+│   ├── file_check.py        # the file check: reads every record, table and array of an
+│   │                        # experiment, lists the files it does not open, writes nothing,
+│   │                        # reports (FileCheckReport); report_text is the one renderer
 │   ├── recording.py        # Recording class (+ generic run(module_id, config); typed wrappers;
 │   │                     # run_keypoint_detect / run_keypoint_track)
 │   ├── run_spec.py       # §6.5 run identity: spec-based upstream selection with full lineage
@@ -355,6 +377,8 @@ detail/
 │   │                     # family: QueryRun (§20), TemporalClusteringRun (§22), a run's
 │   │                     # behavior artifact as numbers (§23), comparisons (§24)
 │   └── _runner_modules.py# shared PIPELINE_RUNNERS list (Experiment + Recording use it)
+│                         # (the base modules, then any named in DETAIL_EXTRA_RUNNER_MODULES:
+│                         # the seam the stored samples build registers its stand-in models through)
 ├── cli.py                # click-based CLI; entry point `detail` (or `python -m detail`)
 ├── cli_paths.py          # UserPath: the one path type for every CLI path option (expands `~`)
 ├── cli_compute.py        # --backend / --device for every command; left out, the stage picks
@@ -523,6 +547,14 @@ detail/
                           # (registry.py: ToolUI + register_tool_ui; quick_segment.py)
 ```
 
+The stored samples are built outside the package, by two scripts (`DESIGN_PLAN.md` §28):
+`scripts/build_stored_samples.py` runs every module through the public API in an isolated
+machine folder and zips the result as a set, and `scripts/stored_samples_standins.py` holds the
+deterministic stand-in models a build registers in place of the real ones. Nothing in `detail/`
+names either. `scripts/check_stored_samples.py` builds a fresh sample and fails when a file's
+shape is not the one saved for its format in `core/formats.py`; it is the CI job
+`stored-samples`, and never runs inside the test run.
+
 Tests mirror this layout under `tests/`:
 ```
 tests/
@@ -546,6 +578,13 @@ tests/
 ├── trackers/             # trackers/*.py
 ├── transforms/           # transforms/*.py
 ├── scripts/              # scripts/*.py
+├── stored_samples/       # the stored sample sets (DESIGN_PLAN §28): <set>.zip + <set>.yaml, frozen;
+│                         # place.py (place_set: unzip a set for a test), probes.py (one reader
+│                         # per kind of file, through Detail's own readers), reading.py (read
+│                         # or use a placed set through the API, editing nothing), may_write.py
+│                         # (comparing two snapshots against core/formats.py::MAY_WRITE_IN_RUN),
+│                         # roots.py (which root each file of a set is under), shapes.py and
+│                         # shapes/<format>/<number>.<revision>.json (the saved shapes, generated)
 ├── gui/                  # gui/*.py — the largest directory here, and where most guards live
 └── api/                  # api/*.py
 ```

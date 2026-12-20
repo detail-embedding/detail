@@ -38,7 +38,7 @@ class BuildInfo:
     local_changes: bool = False
 
     def label(self) -> str:
-        """One line for the top bar: ``v0.1.0 · 2026-09-20 · 033eef0``."""
+        """One line for the top bar: ``v1.0.0 · 2026-12-18 · 99a0378``."""
         return self.labels()[0]
 
     def labels(self) -> list[str]:
