@@ -534,7 +534,6 @@ class DetectionPreview:
         }.get(run_id)
         if entry is None:
             raise ValueError(f"detection run {run_id!r} not found in recording")
-        recording_store.raise_on_legacy_downsampling(entry)
         self._parts = _build_parts(
             self._dir, data, run_id, int(entry.get("every_n_frames") or 1)
         )
@@ -876,7 +875,6 @@ class TrackingPreview(DetectionPreview):
         data = recording_store.read_recording(self._dir)
         entry, detection_entry = tracking_entries(data, run_id)
         assignment_dir = self._dir / "tracking" / run_id / "assignments"
-        recording_store.raise_on_legacy_downsampling(detection_entry)
         self._parts = _build_parts(
             self._dir,
             data,
