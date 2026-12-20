@@ -2515,10 +2515,14 @@ class Recording:
         except Exception:
             self._set_run_status(module.runs_key, run_id, JobStatus.FAILED.value)
             raise
-        self._set_run_status(module.runs_key, run_id, executor.status(run_id).value)
-        return _RecordedRun(
+        handle = _RecordedRun(
             ExecutorRunHandle(executor, run_id), self, run_id, module.runs_key
         )
+        # The worker is running from here on, and this handle is the only thing that can stop
+        # it: a raised read or write about the job would leave it running with no handle (#260).
+        # The record stays PENDING if this fails; `wait()` adopts the status again at the end.
+        handle._adopt_status()
+        return handle
 
     def run_render_preview(
         self,

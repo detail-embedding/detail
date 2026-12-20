@@ -50,9 +50,10 @@ def write_model_yaml(model_dir: Path | str, record: dict) -> None:
 
 def read_model_yaml(model_dir: Path | str) -> dict:
     path = Path(model_dir) / MODEL_FILENAME
-    if not path.is_file():
-        raise FileNotFoundError(f"no {MODEL_FILENAME} in {model_dir}")
-    return records.read_record(path, "model_record", cached=True)
+    try:
+        return records.read_record(path, "model_record", cached=True)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"no {MODEL_FILENAME} in {model_dir}") from None
 
 
 def set_model_status(

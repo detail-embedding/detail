@@ -231,6 +231,8 @@ GUARD_FILES = frozenset(
         # The Release notes page opens with Detail's version number, and the number's three
         # hand-kept copies agree (#246).
         "tests/test_release_notes.py",
+        # A replace a mount refuses as a missing file (WSL drvfs) is retried, not lost (#257).
+        "tests/core/test_replace_window.py",
         # --- source scans over detail/ ------------------------------------------- #
         "tests/storage/test_path_serialization.py",
         # No design-plan section note ("§16") in text a user reads.
