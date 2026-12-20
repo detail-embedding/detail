@@ -39,7 +39,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Recording Structure | Approved |
 | Storage Abstraction | Approved; **not built** beyond local paths. `storage/locations.py` resolves the `default` alias's local `root`, `model_cache` and `preview_cache`, plus the `video_roots` / `export_roots` aliases; the `StorageLocation` abstraction (`video_uri` / `fs_store`), cloud aliases (`type: s3` / `gdrive`), `volume_label` and zarr sharding are design only. |
 | Model Abstraction | Approved |
-| Executor / Cloud Compute | Approved. **Being built (#187):** *The experiment lock* and `local.start_detached` (§6): one computer works on an experiment at a time. |
+| Executor / Cloud Compute | Approved. **Built (#187):** *The experiment lock* and `local.start_detached` (§6): one computer works on an experiment at a time. |
 | Detection Jobs | Approved |
 | Detection Outputs | Approved |
 | Spatial Definitions | Approved |
@@ -47,7 +47,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Custom Model Training | Approved |
 | Tracking | Approved |
 | Embedding Generation | Approved |
-| Python API and CLI | Approved. **Being built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, read_only=)`, `Experiment.force_take_over`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. |
+| Python API and CLI | Approved. **Built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, read_only=)`, `Experiment.force_take_over`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. |
 | Processing Modules (§6.5) | Approved |
 | Module Families & Analysis Modules (§16) | **Implemented.** Three modules in `ANALYSIS_MODULES`: `location_export`, `query`, `temporal_clustering`. `query` / `temporal_clustering` pool across the cohort. A fourth, `query_eval` (retrieval scored against a behavior stream, §3), has since been removed, and with it the only module that joined a stream. |
 | Annotation Import/Export (§17) | **COCO masks export built** — the `masks` export target on a detection run (`api/export_targets.py`), through the export backbone. Not built: MOTS / MOT for tracked runs, the `with_frames` bundle, and import (Phase 2). |
@@ -2534,8 +2534,6 @@ The report's per-phase table (`activity.phase_timings`) charges each phase until
 
 ### `local.start_detached` — the one way a detached Detail process starts
 
-*Being built (#187). Until it lands, `spawn_coordinator` and `LocalExecutor.submit` each call `subprocess.Popen` themselves.*
-
 A detached process is one that outlives whatever launched it: a run's coordinator, and the worker of a single job. Both start through one function in `executor/local.py`, so every one of them is told which experiment it works in:
 
 ```python
@@ -2564,8 +2562,6 @@ def start_detached(
 **`DETAIL_EXPERIMENT_DIR` tells every detached process its experiment.** The worker reads it in `main`, before `run_job`: it calls `set_process_kind("worker")` and, when the variable is set, holds that experiment (`experiment_lock.hold`). A worker started by hand without the variable holds nothing. So a single job that outlives the app (a training, an analysis, an export) keeps the lock fresh by itself, and the app's clean stop does not free an experiment that is still being written.
 
 ### The experiment lock
-
-*Being built (#187).*
 
 Several people can share one data folder. **An experiment is open on one computer at a time.** Any number of Detail processes on that computer may use it together (the app, a command, a script, a run's coordinator and its workers). A process on another computer is refused until the first computer lets go, is seen to have stopped, or has the experiment taken from it by force, after a warning that lists what will be stopped there.
 
@@ -5740,9 +5736,11 @@ class Experiment:
         """Creates experiment directory structure and config.yaml."""
 
     @classmethod
-    def open(cls, experiment_dir: Path | str) -> "Experiment":
+    def open(
+        cls, experiment_dir: Path | str, *, take_over: bool = False, read_only: bool = False
+    ) -> "Experiment":
         """Loads an existing experiment. Discovers recordings by scanning recordings/.
-        Gains take_over= and read_only= with the experiment lock (below, being built)."""
+        take_over= and read_only= are the experiment lock's (below)."""
 
     @property
     def recordings(self) -> list["Recording"]: ...
@@ -6160,7 +6158,7 @@ Pure functions, no class hierarchy: there is no state to share between calls. Ca
 
 ### The experiment lock in the API and the CLI
 
-*Being built (#187).* The mechanism, the files, the timings and the message texts are §6, *The experiment lock*. This section is what a caller sees.
+The mechanism, the files, the timings and the message texts are §6, *The experiment lock*. This section is what a caller sees.
 
 **`require_experiment_lock(self.dir)` is the one call every launch makes first, before anything is written.** A launch on a computer that does not hold the experiment is refused with the text of the state found, and nothing is written. Because the check is in the launch path and not in the open, a launch from a bare `Experiment(dir)` is held like one from `Experiment.open`. It guards:
 
