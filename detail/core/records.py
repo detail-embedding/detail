@@ -300,6 +300,13 @@ def _dump(
     The temp file's name is this writer's own: a shared ``<name>.tmp`` lets one writer's
     replace take another's file. ``permissions`` are set on the temp file, so the file is
     never in place with wider ones.
+
+    YAML is dumped as the doorway reads it: plain data only (``safe_dump``). A value the
+    reader would refuse (a tuple, a numpy number, an enum) stops the write here, with
+    the file left as it was, instead of writing a file that no later read can open.
+
+    Raises:
+        yaml.representer.RepresenterError: ``body`` holds a value that is not plain data.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
@@ -308,7 +315,7 @@ def _dump(
             if path.suffix == ".json":
                 json.dump(body, handle)
             else:
-                yaml.dump(dict(body), handle, sort_keys=False)
+                yaml.safe_dump(dict(body), handle, sort_keys=False)
         if permissions is not None:
             os.chmod(tmp, permissions)
         atomic.replace(tmp, path)
@@ -371,7 +378,7 @@ def write_record(
 def record_text(format: str, body: Mapping) -> str:
     """The YAML text :func:`write_record` writes for ``body``, for a record that is not a
     file of its own: the manifest written into an experiment archive."""
-    return yaml.dump(_numbered(body, format), sort_keys=False)
+    return yaml.safe_dump(_numbered(body, format), sort_keys=False)
 
 
 def update_record(

@@ -16,7 +16,8 @@ Nothing is wrong at the line where either is written.
 - For every record format: a file one number above current is refused with its noun's
   sentence and the detail line; a missing number reads as 1; an empty, a zero-filled, a
   non-UTF-8 and a non-mapping file are each refused in words; the number is written first
-  and replaces one in the body; a failed write leaves no temp file.
+  and replaces one in the body; a failed write leaves no temp file; a value the reader
+  would refuse (an enum, a path) stops the write instead of making the file unreadable.
 - A member this Detail does not know is read, and written, in every record format
   (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*): the number is what refuses
   a file. A member check planted back into the doorway is caught.
@@ -36,6 +37,7 @@ import yaml
 
 from detail.core import formats
 from detail.core import records
+from detail.core.dataclasses import JobStatus
 from detail.core.errors import NewerFormatError
 from detail.core.errors import PreReleaseFormatError
 from detail.core.errors import StoredFormatError
@@ -383,6 +385,23 @@ def test_a_failed_write_leaves_the_old_file_and_no_temp(tmp_path, format, monkey
         records.update_record(path, format, lambda body: body.update(status="after"))
     assert sorted(p.name for p in tmp_path.iterdir()) == [path.name]
     assert records.read_record(path, format)["status"] == "before"
+
+
+@pytest.mark.parametrize("value", [JobStatus.COMPLETE, pathlib.PurePosixPath("a/b")])
+def test_a_value_the_reader_would_refuse_is_never_written(tmp_path, value):
+    """``yaml.dump`` wrote an enum or a path with a Python tag, which the doorway's
+    reader (a SafeLoader) then refused: one wrong value made the whole file unreadable
+    after a write that said nothing. The write stops instead, and the file is kept."""
+    path = _path(tmp_path, "processing_run")
+    records.write_record(path, "processing_run", {"status": "before"})
+    with pytest.raises(yaml.representer.RepresenterError):
+        records.write_record(path, "processing_run", {"status": value})
+    with pytest.raises(yaml.representer.RepresenterError):
+        records.update_record(path, "processing_run", lambda b: b.update(status=value))
+    with pytest.raises(yaml.representer.RepresenterError):
+        records.record_text("processing_run", {"status": value})
+    assert sorted(p.name for p in tmp_path.iterdir()) == [path.name]
+    assert records.read_record(path, "processing_run")["status"] == "before"
 
 
 def test_only_the_experiments_number_may_be_given(tmp_path):
