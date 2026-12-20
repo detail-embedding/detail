@@ -2128,11 +2128,11 @@ For a script that must run the same way on every machine, pass `--backend`.
   interrupted attempt's log survives the resume that reuses the directory. This is the
   first file to attach to a bug report; it is not echoed to your terminal, where it
   would interleave with the progress bar and vanish when the window closes.
-- **A run missing from a list** may have a record that can't be read. If the machine lost
+- **A run listed as `cannot be read`** has a record Detail can't read. If the machine lost
   power or crashed while writing it, the record can be left empty or full of zero bytes.
-  Lists (in the app and here) leave that run out, so the rest still opens, and print
-  `skipping unreadable record <run id>` to the terminal. The run can't be recovered from
-  that record: move its folder out of the experiment.
+  Lists (in the app and here) show that run after the others, with the reason, so the rest
+  still opens; `detail experiment check` names every such file. The run can't be recovered
+  from that record: move its folder out of the experiment.
 - **An import whose command was closed by force** (not Ctrl-C) leaves its recordings
   `queued` or `importing`. The next `detail` command, or the app when it opens the
   experiment, marks them `cancelled`; an import still going in another terminal is left
