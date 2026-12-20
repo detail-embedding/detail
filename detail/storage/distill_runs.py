@@ -56,11 +56,12 @@ def read_run(experiment_dir: Path | str, run_id: str) -> dict:
         FileNotFoundError: If the run record is absent.
     """
     path = run_dir(experiment_dir, run_id) / DISTILL_FILENAME
-    if not path.is_file():
+    try:
+        return records.read_record(path, "distill_run", cached=True)
+    except FileNotFoundError:
         raise FileNotFoundError(
             f"no {DISTILL_FILENAME} for distill run {run_id!r} in {experiment_dir}"
-        )
-    return records.read_record(path, "distill_run", cached=True)
+        ) from None
 
 
 def delete_run(experiment_dir: Path | str, run_id: str) -> None:

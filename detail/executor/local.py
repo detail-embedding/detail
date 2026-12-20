@@ -337,9 +337,13 @@ def live_process_pid(run_dir: Path | str) -> int | None:
     re-submit path with no reconcile behind it.
     """
     run_dir = Path(run_dir)
-    if not (run_dir / rundir.JOB_FILENAME).is_file():
+    # A read, not an `is_file()` check: on a WSL drvfs mount job.json is missing for a
+    # moment each time the worker replaces it (#257), and only the read retries that.
+    try:
+        status = rundir.read_status(run_dir)
+    except FileNotFoundError:
         return None
-    if rundir.read_status(run_dir) in _TERMINAL:
+    if status in _TERMINAL:
         return None  # it reported its outcome; a lingering interpreter is not work
     return rundir.read_pid(run_dir) if worker_alive(run_dir) else None
 

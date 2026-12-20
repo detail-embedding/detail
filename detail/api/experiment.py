@@ -744,7 +744,8 @@ class RunOrchestrator:
                 )
         except Exception as exc:  # noqa: BLE001 — reporting on the work, not the work
             _log.warning(
-                "progress stream for %s stopped early (%s: %s) — the run is unaffected",
+                "progress stream for %s stopped early (%s: %s); the run goes on "
+                "without live progress",
                 sid,
                 type(exc).__name__,
                 exc,
@@ -1388,7 +1389,8 @@ class DistillOrchestrator:
                 report(event)
         except Exception as exc:  # noqa: BLE001 — reporting on the work, not the work
             _log.warning(
-                "%s progress stream stopped early (%s: %s) — the stage is unaffected",
+                "%s progress stream stopped early (%s: %s); the stage goes on "
+                "without live progress",
                 phase,
                 type(exc).__name__,
                 exc,
