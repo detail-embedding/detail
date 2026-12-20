@@ -770,7 +770,9 @@ def run(job: EmbeddingJob, run_dir, progress_cb, stop_event) -> None:
     detection_dir = recording_dir / "detections" / detection_run_id
     frame_h, frame_w = rundir.read_envelope(detection_dir)["mask_resolution"]
 
-    _detection_run_entry(recording_data, detection_run_id)  # refuses a legacy ds run
+    # The run must still be listed. One made on downsampled video is refused above, where
+    # its job.json is read (a pre-release form, ``core/formats.py``).
+    _detection_run_entry(recording_data, detection_run_id)
     source_files = recording_store.video_files(recording_data)
 
     model_cls = EMBEDDING_MODELS.get(job.model_id)

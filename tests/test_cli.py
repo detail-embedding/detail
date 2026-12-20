@@ -1818,6 +1818,14 @@ def test_recording_add_stream_timeseries_csv(tmp_path):
     entry = exp.get_recording("r1").streams[0]
     assert entry["shape"] == "continuous"
     assert entry["clock"] == "stream_seconds"
+    # `recording status` names a stream with no role by its shape, never by the importer's
+    # `type` (here "sampled"): a stream with a type and no shape is a pre-release form.
+    assert entry["type"] == "sampled" and not entry.get("role")
+    status = r.invoke(
+        main, ["recording", "status", "--experiment", str(exp.dir), "--recording", "r1"]
+    )
+    assert status.exit_code == 0, status.output
+    assert "  stream  : hr (continuous) offset=0.000s" in status.output
 
 
 def test_recording_add_stream_maps_columns_and_sets_the_offset(tmp_path):

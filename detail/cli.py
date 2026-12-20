@@ -2495,7 +2495,7 @@ def recording_status(experiment_dir: Path, recording_id: str) -> None:
         offset_ns = (s.get("alignment") or {}).get("offset_ns", 0)
         click.echo(
             f"  stream  : {s['name']} "
-            f"({s.get('role') or s.get('shape') or s.get('type', '')}) "
+            f"({s.get('role') or s['shape']}) "
             f"offset={offset_ns / 1e9:.3f}s"
         )
     for r in sess.detection_runs:
@@ -6830,7 +6830,7 @@ def _echo_tree(run) -> None:
         raise click.ClickException(
             "this run has no node cache yet; build one with --rebuild-cache"
         )
-    names = run.node_names()  # legacy names folded on read
+    names = run.node_names()
     origins = run.state().label_origins
     rows: list[tuple[int, int]] = []
     level = [view.root]

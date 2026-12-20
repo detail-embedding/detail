@@ -1040,9 +1040,7 @@ class NodeInterpretTab(QWidget):
         self._finish_blocker = loaded["blocker"]
         view = loaded["view"]
         self._view = view
-        self._names = dict(
-            loaded["labels"]
-        )  # legacy names folded on read (`node_names`)
+        self._names = dict(loaded["labels"])
         self._origins = {
             str(k): dict(v) for k, v in (self._state.label_origins or {}).items()
         }
