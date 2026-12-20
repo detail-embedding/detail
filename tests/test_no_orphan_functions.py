@@ -43,8 +43,9 @@ _EXTRA_CALLER_ROOTS = ()
 # Each entry is a claim about why this function is uncalled. Three honest categories; none of
 # them is "we don't know", which is what the guard exists to stop accumulating.
 _SHAPES = (
-    "called by tests/stored_samples/shapes.py for the samples check and the sample "
-    "build; the doorways and the file check call it next (#178, #182)"
+    "called by tests/stored_samples/shapes.py, which the samples check and "
+    "scripts/build_stored_samples.py --save-shapes use to compare and merge saved shapes; "
+    "the file check calls only derive_shape and has_shape, and no reader compares shapes"
 )
 
 _NUMBER = (
