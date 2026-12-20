@@ -71,7 +71,7 @@ def read_set(experiment_dir: Path | str, set_id: str) -> ExampleSet:
             f"no example set {set_id!r} in this experiment; it has "
             f"{discover_sets(experiment_dir) or 'none'}"
         )
-    return ExampleSet.from_dict(records.read_record(path, "example_set"))
+    return ExampleSet.from_dict(records.read_record(path, "example_set", cached=True))
 
 
 def list_sets(
@@ -82,7 +82,9 @@ def list_sets(
     found = dirscan.read_each(
         discover_sets(experiment_dir),
         lambda set_id: records.read_record(
-            set_dir(experiment_dir, set_id) / EXAMPLES_FILENAME, "example_set"
+            set_dir(experiment_dir, set_id) / EXAMPLES_FILENAME,
+            "example_set",
+            cached=True,
         ),
     )
     sets = [ExampleSet.from_dict(r) for r in found]

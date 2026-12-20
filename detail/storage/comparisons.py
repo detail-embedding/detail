@@ -64,7 +64,7 @@ def read_comparison_yaml(comparison_dir: Path | str) -> dict:
     path = Path(comparison_dir) / COMPARISON_FILENAME
     if not path.is_file():
         raise FileNotFoundError(f"no {COMPARISON_FILENAME} in {comparison_dir}")
-    return records.read_record(path, "comparison")
+    return records.read_record(path, "comparison", cached=True)
 
 
 def delete_comparison(experiment_dir: Path | str, comparison_id: str) -> None:

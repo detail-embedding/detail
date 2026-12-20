@@ -60,7 +60,7 @@ def read_run(experiment_dir: Path | str, run_id: str) -> dict:
         raise FileNotFoundError(
             f"no {DISTILL_FILENAME} for distill run {run_id!r} in {experiment_dir}"
         )
-    return records.read_record(path, "distill_run")
+    return records.read_record(path, "distill_run", cached=True)
 
 
 def delete_run(experiment_dir: Path | str, run_id: str) -> None:

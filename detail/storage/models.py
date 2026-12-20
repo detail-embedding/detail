@@ -52,7 +52,7 @@ def read_model_yaml(model_dir: Path | str) -> dict:
     path = Path(model_dir) / MODEL_FILENAME
     if not path.is_file():
         raise FileNotFoundError(f"no {MODEL_FILENAME} in {model_dir}")
-    return records.read_record(path, "model_record")
+    return records.read_record(path, "model_record", cached=True)
 
 
 def set_model_status(
