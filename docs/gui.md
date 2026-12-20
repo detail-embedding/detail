@@ -350,7 +350,7 @@ Only `config.yaml` can stop an experiment from opening. Any other file that is d
 
 **The item's page** shows the id, why, the exact file and what in it was refused, and one button, **Show folder**. Nothing on it deletes: a file a newer Detail made is your data, and a damaged one can often be mended by hand.
 
-Nothing elsewhere deletes or replaces it either. **Add stream** refuses the name of a stream that cannot be read, a field of view that an unreadable tracking run used cannot be deleted, and deleting a processing run is refused, with nothing deleted, while one of its recordings' runs cannot be read.
+Nothing elsewhere replaces it either. **Add stream** refuses the name of a stream that cannot be read, and a field of view that an unreadable tracking run used cannot be deleted. Deleting a processing run, a run or a stream still works when it holds something this Detail cannot read: it is removed with the rest.
 
 If the reason is *made by a newer Detail*, update Detail on this computer. Otherwise fix or replace the file. Then open the experiment again.
 

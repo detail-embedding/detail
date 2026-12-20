@@ -21,11 +21,14 @@ or a stream out of ``run_entries`` is right for a reader and wrong for a check t
 is free or that nothing depends on something: in #181's first version, importing a stream
 under the name of one a newer Detail wrote cleared that stream's folder (the name check
 no longer saw it), and an arena that stream's tracking run used could be deleted. Such a
-check reads ``recording_store.every_entry``; an action that deletes a run or a stream
-asks ``recording_store.refused_entry`` before it deletes any file; and
-``update_recording`` refuses a write that changes or drops an entry this Detail cannot
-use, with that entry's own reason, so a writer added later is covered too. The tests
-under *an item that cannot be read is never damaged* hold each.
+check reads ``recording_store.every_entry``; and ``update_recording`` refuses a write
+that changes or drops an entry this Detail cannot use, with that entry's own reason, so
+a writer added later is covered too. The tests under *an item that cannot be read is
+never damaged* hold each.
+
+**Deleting is the exception** (decided 2026-12-19): nobody is kept from removing data
+because of which version made it. A delete of a run or a stream names the entry it
+removes (``update_recording(removing=...)``), and goes ahead whatever made it.
 
 **A member this Detail does not know is not what makes an entry unusable**
 (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*): such an entry is used. An
@@ -261,7 +264,7 @@ def test_an_arena_a_run_that_cannot_be_read_used_is_kept(experiment_dir, entry_m
     assert arena in [a["id"] for a in recording.arenas]
 
 
-def test_a_stream_that_cannot_be_read_is_not_deleted_or_changed(
+def test_a_stream_that_cannot_be_read_is_not_changed_but_can_be_deleted(
     experiment_dir, entry_marker
 ):
     path = _refuse(experiment_dir, "streams", "events")
@@ -269,10 +272,16 @@ def test_a_stream_that_cannot_be_read_is_not_deleted_or_changed(
     files, text = _files(folder), path.read_bytes()
     recording = Experiment.open(experiment_dir).get_recording("recording_000")
     with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
-        recording.delete_stream("events")
-    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
         recording.set_stream_offset("events", 1_000_000)
     assert _files(folder) == files and path.read_bytes() == text
+    recording.delete_stream("events")
+    assert not folder.exists()
+    assert "events" not in [
+        entry.get("name")
+        for entry in recording_store.every_entry(
+            recording_store.read_recording(experiment_dir / RECORDING), "streams"
+        )
+    ]
 
 
 def test_a_rewrite_that_changes_or_drops_an_entry_that_cannot_be_read_is_refused(
@@ -285,8 +294,15 @@ def test_a_rewrite_that_changes_or_drops_an_entry_that_cannot_be_read_is_refused
         recording_store.set_run_status(
             recording_dir, "detection_runs", "det_02", "failed"
         )
+    # A drop the write does not name as its delete: a writer that rebuilt the list
+    # from the entries it can use.
     with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
-        recording_store.remove_run_entry(recording_dir, "detection_runs", "det_02")
+        recording_store.update_recording(
+            recording_dir,
+            lambda body: body.update(
+                detection_runs=recording_store.run_entries(body, "detection_runs")
+            ),
+        )
     assert path.read_bytes() == text
     # Adding one is a writer's bug, said where it is written.
     with pytest.raises(ValueError, match="tracking_runs entry 'x'"):
@@ -297,31 +313,34 @@ def test_a_rewrite_that_changes_or_drops_an_entry_that_cannot_be_read_is_refused
     assert path.read_bytes() == text
 
 
-def test_a_run_that_cannot_be_read_is_not_deleted(experiment_dir, entry_marker):
+def test_a_run_that_cannot_be_read_can_be_deleted(experiment_dir, entry_marker):
     path = _refuse(experiment_dir, "detection_runs", "det_02")
     output = experiment_dir / RECORDING / "detections/det_02"
-    files, text = _files(output), path.read_bytes()
+    assert output.is_dir()
     recording = Experiment.open(experiment_dir).get_recording("recording_000")
-    with pytest.raises(PreReleaseFormatError, match=PRE_RELEASE):
-        recording.delete_run("detection", "det_02")
-    assert _files(output) == files and path.read_bytes() == text
+    recording.delete_run("detection", "det_02")
+    assert not output.exists()
+    assert "det_02" not in [
+        entry.get("id")
+        for entry in recording_store.every_entry(
+            recording_store.read_recording(experiment_dir / RECORDING),
+            "detection_runs",
+        )
+    ]
 
 
-def test_a_processing_run_with_a_run_that_cannot_be_read_deletes_nothing(
+def test_a_processing_run_with_a_run_that_cannot_be_read_deletes_all_of_them(
     experiment_dir, entry_marker
 ):
-    # run_005 made emb_01 in every recording; this Detail cannot read the last one's, so
-    # deleting recording by recording would have deleted the others before finding it.
+    # run_005 made emb_01 in every recording; this Detail cannot read the last one's.
     outputs = sorted(experiment_dir.glob("recordings/*/embeddings/emb_01"))
     assert len(outputs) > 1
     last = outputs[-1].parent.parent.name
     _refuse(experiment_dir, "embedding_runs", "emb_01", f"recordings/{last}")
-    held = {folder: _files(folder) for folder in outputs}
     experiment = Experiment.open(experiment_dir)
-    with pytest.raises(ValueError, match=f"{last}: emb_01: Made by a pre-release"):
-        experiment.delete_run("run_005")
-    assert {folder: _files(folder) for folder in outputs} == held
-    assert (experiment_dir / "runs/run_005/run.yaml").is_file()
+    experiment.delete_run("run_005")
+    assert [folder for folder in outputs if folder.exists()] == []
+    assert not (experiment_dir / "runs/run_005").exists()
 
 
 def test_a_stream_entry_with_an_unknown_member_is_used(experiment_dir):

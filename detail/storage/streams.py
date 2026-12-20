@@ -225,27 +225,22 @@ def list_streams(recording_dir: Path | str) -> list[dict]:
 
 
 def delete_stream(recording_dir: Path | str, name: str) -> None:
-    """Remove a stream's directory + its recording.yaml entry (idempotent).
-
-    Raises:
-        StoredFormatError: the stream is one this Detail cannot use (a newer Detail's):
-            nothing is deleted.
-    """
-    refused = recording_store.refused_entry(
-        recording_store.read_recording(recording_dir),
-        recording_store.STREAMS_LIST,
-        name,
-    )
-    if refused is not None:
-        raise refused
+    """Remove a stream's directory + its recording.yaml entry (idempotent), one this
+    Detail cannot read included: a delete never waits on the version that made it."""
     sdir = stream_dir(recording_dir, name)
     if sdir.is_dir():
         shutil.rmtree(sdir)
 
     def change(data: dict) -> None:
-        data["streams"] = [s for s in data.get("streams", []) if s.get("name") != name]
+        data["streams"] = [
+            s
+            for s in data.get("streams", [])
+            if not (isinstance(s, dict) and s.get("name") == name)
+        ]
 
-    recording_store.update_recording(recording_dir, change)
+    recording_store.update_recording(
+        recording_dir, change, removing=(recording_store.STREAMS_LIST, name)
+    )
 
 
 def stream_offset_ns(manifest: dict) -> int:

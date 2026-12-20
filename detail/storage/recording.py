@@ -182,7 +182,12 @@ def write_recording(recording_dir: Path | str, recording: dict) -> None:
         _RECORDING_CACHE.pop(_cache_key(recording_dir), None)
 
 
-def update_recording(recording_dir: Path | str, change: Callable[[dict], Any]) -> dict:
+def update_recording(
+    recording_dir: Path | str,
+    change: Callable[[dict], Any],
+    *,
+    removing: tuple[str, str] | None = None,
+) -> dict:
     """Read ``recording.yaml``, let ``change`` edit it, and write it back.
 
     The read-modify-write of the record (``records.update_record``): it keeps the file's
@@ -190,23 +195,33 @@ def update_recording(recording_dir: Path | str, change: Callable[[dict], Any]) -
     refuse a record for what a *use* of it would refuse. A caller that races another
     writer holds :func:`recording_lock`.
 
+    Args:
+        removing: ``(list name, entry name)`` of the one entry this write deletes on
+            purpose (a run's ``id``, a stream's ``name``). It may be dropped even when
+            this Detail cannot use it: a delete never waits on the version that made the
+            entry.
+
     Returns:
         The mapping written.
 
     Raises:
         FileNotFoundError: If ``recording.yaml`` is absent.
         StoredFormatError: If it is damaged, or was made by a newer Detail; or ``change``
-            changed or dropped a run or stream entry this Detail cannot use (that entry's
-            own refusal: the entry is a newer Detail's, and an older one never damages it).
+            changed, or dropped without naming it in ``removing``, a run or stream entry
+            this Detail cannot use (that entry's own refusal).
     """
     path = Path(recording_dir) / RECORDING_FILENAME
 
     def checked(body: dict):
         # An entry the file already held that this Detail cannot use (not a mapping, or a
-        # pre-release form) is carried through unchanged: a change that edits or drops
-        # one is refused with its reason, nothing written. One this write adds is a
-        # writer bug: say so here, not at the next read.
-        held = _refused_entries(body)
+        # pre-release form) is carried through unchanged: a change that edits it, or
+        # drops it without saying so in `removing`, is refused with its reason, nothing
+        # written. One this write adds is a writer bug: say so here, not at the next read.
+        held = [
+            item
+            for item in _refused_entries(body)
+            if removing is None or not _is_entry(item[1], *removing)
+        ]
         returned = change(body)
         after = returned if isinstance(returned, dict) else body
         kept = _refused_entries(after)
@@ -370,26 +385,11 @@ def every_entry(recording: Mapping, list_name: str) -> list[dict]:
     ]
 
 
-def refused_entry(
-    recording: Mapping, list_name: str, name: str
-) -> StoredFormatError | None:
-    """Why the entry of ``list_name`` named ``name`` (a stream's ``name``, a run's ``id``)
-    cannot be used, or ``None`` when it can or there is none.
-
-    What an action that would delete or change that entry asks first: an entry this
-    Detail cannot use is a newer Detail's, and an older one never damages it. Raise the
-    answer, or list it. A list the table does not check one entry at a time refuses no
-    entry, as ``records.check_entry`` does not check it.
-    """
-    if list_name not in formats.get("recording_record").entry_lists:
-        return None
+def _is_entry(entry: object, list_name: str, name: str) -> bool:
+    """Whether ``entry`` of ``list_name`` is the one called ``name`` (a stream's
+    ``name``, a run's ``id``). An entry that is not a mapping is none of them."""
     key = "name" if list_name == STREAMS_LIST else "id"
-    for entry in every_entry(recording, list_name):
-        if entry.get(key) == name:
-            refused = _entry_refusal(entry, list_name, RECORDING_FILENAME)
-            if refused is not None:
-                return refused
-    return None
+    return isinstance(entry, dict) and entry.get(key) == name
 
 
 def unreadable_run_entries(
@@ -427,18 +427,18 @@ def run_entry_count(recording: Mapping) -> int:
 
 
 def remove_run_entry(recording_dir: Path | str, runs_key: str, run_id: str) -> bool:
-    """Drop the ``run_id`` entry from ``recording.yaml[runs_key]``. Returns whether
-    an entry was removed."""
+    """Drop the ``run_id`` entry from ``recording.yaml[runs_key]``, one this Detail
+    cannot use included. Returns whether an entry was removed."""
     runs = read_recording(recording_dir).get(runs_key, [])
-    if all(r.get("id") != run_id for r in runs):
+    if not any(_is_entry(r, runs_key, run_id) for r in runs):
         return False
 
     def change(recording: dict) -> None:
         recording[runs_key] = [
-            r for r in recording.get(runs_key, []) if r.get("id") != run_id
+            r for r in recording.get(runs_key, []) if not _is_entry(r, runs_key, run_id)
         ]
 
-    update_recording(recording_dir, change)
+    update_recording(recording_dir, change, removing=(runs_key, run_id))
     return True
 
 

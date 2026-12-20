@@ -859,11 +859,11 @@ from the ones `named` says are Detail's own.
   mapping or has a pre-release form (`check_entry`) is left out, costs that run or that stream and
   not the recording, and is listed as unreadable (§3 *Old data*). No other module reads them from
   the mapping (`tests/storage/test_run_list_readers.py`). A rewrite carries such an entry through
-  unchanged; a write that would change or drop one raises that entry's own refusal, and one that
-  would add one is a `ValueError` (`update_recording`). A check that must not miss an entry (a
-  stream name already taken, an arena or a run that a run depends on) reads
-  `every_entry(recording, list)` instead, and an action that deletes a run or a stream asks
-  `refused_entry(recording, list, name)` before it deletes any file.
+  unchanged; a write that would change one, or drop one it does not name as its delete, raises
+  that entry's own refusal, and one that would add one is a `ValueError` (`update_recording`). A
+  check that must not miss an entry (a stream name already taken, an arena or a run that a run
+  depends on) reads `every_entry(recording, list)` instead. Deleting a run or a stream removes it
+  whatever made it: the delete names the entry (`update_recording(removing=...)`).
 - **Typed readers drop a key they have no field for.** Every `from_dict` of a stored dataclass
   that builds its class with `cls(**data)` builds from `records.known_keys(data, cls)`, so a key a
   newer Detail added, or one only an older Detail wrote, never stops it with a `TypeError`. A
@@ -1871,11 +1871,12 @@ entry in `recording.yaml` is refused), `example_set`, `experiment_store` and `ru
 `storage/unreadable_items.py` builds the list; it finds each file's format in the table of
 formats, so a new kind of record is covered when its line is added.
 
-Every reconcile skips an item it cannot read and goes on. No action deletes, changes or takes the
-place of an unreadable item: a file a newer Detail made is the user's data. A new stream cannot
-take its name (or, on macOS and Windows, a name differing only by case), an arena an unreadable
-tracking run used cannot be deleted, and deleting a processing run is refused, before anything is
-deleted, when one of its recordings' runs cannot be read. Where each surface shows the entries is
+Every reconcile skips an item it cannot read and goes on. No action changes or takes the place of
+an unreadable item: a file a newer Detail made is the user's data. A new stream cannot take its
+name (or, on macOS and Windows, a name differing only by case), and an arena an unreadable
+tracking run used cannot be deleted. **Deleting is the exception:** a user who deletes a run, a
+stream or a processing run removes it even when this Detail cannot read it, so nobody is kept
+from removing data by the version that made it. Where each surface shows the entries is
 §15 *Unreadable items and the file check*.
 
 ---

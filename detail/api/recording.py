@@ -32,7 +32,6 @@ from detail.core.dataclasses import (
     RenderPreviewResult,
     TextCue,
 )
-from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
 from detail.core.protocols import ModelNotReadyError
 from detail.core.registries import STREAM_CONSUMERS, STREAM_IMPORTERS, TRANSFORMS
@@ -2442,27 +2441,13 @@ class Recording:
             if entry.get(ref_field) == run_id
         ]
 
-    def _refused_run(self, module_id: str, run_id: str) -> StoredFormatError | None:
-        """Why the ``module_id`` run ``run_id`` cannot be read here, or ``None``."""
-        return recording_store.refused_entry(
-            recording_store.read_recording(self.dir),
-            _module_owning_output(module_id).runs_key,
-            run_id,
-        )
-
     def delete_run(self, module_id: str, run_id: str) -> None:
         """Remove a per-recording run's output directory + its recording.yaml entry.
 
         The caller must ensure nothing depends on it (see ``run_dependents``).
-        Idempotent: a missing directory or entry is skipped.
-
-        Raises:
-            StoredFormatError: the run is one this Detail cannot read (a newer Detail's):
-                nothing is deleted.
+        Idempotent: a missing directory or entry is skipped. A run this Detail cannot
+        read is deleted too: a delete never waits on the version that made it.
         """
-        refused = self._refused_run(module_id, run_id)
-        if refused is not None:
-            raise refused
         module = _module_owning_output(module_id)
         out_dir = self.dir / module.output_path(run_id).rstrip("/")
         if out_dir.is_dir():

@@ -4334,8 +4334,8 @@ class Experiment:
 
         Raises:
             FileNotFoundError: If no such run record exists.
-            ValueError: If the run is still active, a downstream run depends on it, or
-                one of its per-recording runs cannot be read.
+            ValueError: If the run is still active, or a downstream run depends on it.
+                A per-recording run this Detail cannot read does not stop the delete.
         """
         record = runs_store.read_run(self._dir, run_id)
         if record.get("status") in ACTIVE_STATUSES:
@@ -4344,15 +4344,11 @@ class Experiment:
         per_recording = record.get("per_recording", {})
 
         blockers = []
-        unreadable = []
         for recording_id, info in per_recording.items():
             stage_run_id = info.get("run_id")
             if stage_run_id is None:
                 continue
             recording = self.get_recording(recording_id)
-            refused = recording._refused_run(module_id, stage_run_id)
-            if refused is not None:
-                unreadable.append(f"  {recording_id}: {stage_run_id}: {refused.reason}")
             for dep_module, dep_run_id in recording.run_dependents(
                 module_id, stage_run_id
             ):
@@ -4360,12 +4356,6 @@ class Experiment:
                     f"  {recording_id}: {dep_module} run {dep_run_id!r} depends on "
                     f"{stage_run_id!r}"
                 )
-        if unreadable:
-            # A newer Detail's run is the user's data: never deleted from here (§3).
-            raise ValueError(
-                f"cannot delete run {run_id!r} — this Detail cannot read some of its "
-                "recordings' runs, and never deletes one:\n" + "\n".join(unreadable)
-            )
         if blockers:
             raise ValueError(
                 f"cannot delete run {run_id!r} — delete its dependents first:\n"
