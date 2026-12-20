@@ -319,31 +319,3 @@ def _meta(**over):
     }
     base.update(over)
     return base
-
-
-def test_runs_differing_only_in_temporal_stack_are_not_comparable():
-    """It changes what the encoder was shown — three frames' greyscale in the colour channels
-    versus one frame — so a cosine comparison across the two is meaningless."""
-    from detail.api.run_preview import _comparability_key
-
-    plain = _comparability_key(_meta(temporal_stack_s=0.0))
-    stacked = _comparability_key(_meta(temporal_stack_s=0.2))
-    assert plain != stacked
-
-
-def test_a_run_recorded_before_stacking_matches_an_explicit_zero():
-    """Old runs have no key and used the single-frame input; they must not all become
-    incomparable with new runs for the sake of a missing field."""
-    from detail.api.run_preview import _comparability_key
-
-    legacy = _meta()
-    legacy.pop("temporal_stack_s", None)
-    assert _comparability_key(legacy) == _comparability_key(_meta(temporal_stack_s=0.0))
-
-
-def test_the_same_stack_stays_comparable():
-    from detail.api.run_preview import _comparability_key
-
-    assert _comparability_key(_meta(temporal_stack_s=0.2)) == _comparability_key(
-        _meta(temporal_stack_s=0.2)
-    )

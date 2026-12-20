@@ -1725,8 +1725,7 @@ class Recording:
             manifest = {
                 "name": name,
                 "type": result.type,
-                "shape": result.shape
-                or streams_store.stream_shape({"type": result.type}),
+                "shape": result.shape or streams_store.shape_for_type(result.type),
                 "role": instance.role,
                 "clock": resolved_clock,
                 "columns": result.columns,

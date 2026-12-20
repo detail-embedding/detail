@@ -42,31 +42,15 @@ _COMPARABILITY_KEYS = ("renderer_spec", "model_id", "model_variant")
 # from each recording's own data. Two runs of the same named constructor, model and input
 # resolution are comparable even when a per_recording-scoped parameter resolved differently
 # (§14) — that difference is a deliberate per-recording normalization, not a mismatch.
-# ``temporal_stack_s`` is a **retired** knob kept here on purpose. Temporal stacking built each
-# input from three frames' greyscale in the colour channels; it was measured worse and
-# removed from EmbeddingConfig. But runs
-# made with it are still on disk recording ``temporal_stack_s: 0.2``, and they were shown
-# something different from a single-frame run. Dropping the key would make those runs compare as
-# interchangeable with plain ones and let a clustering run pool two incompatible spaces silently —
-# exactly the failure the key was added to prevent. No new run writes it; every new run reads as
-# 0.0 and is comparable with every other. See _recipe_value and tests/api/test_comparability_scope.
+# A run made with temporal stacking or by the derive module, both removed before the first
+# release, is refused as a pre-release form when its record is read (``core/formats.py``).
 _RECIPE_KEYS = (
     "constructor",
     "model_id",
     "model_variant",
     "readout",
     "input_size",
-    "temporal_stack_s",
     "every_n_frames",
-    # A derived run's transform is fitted across a *set* of recordings, and the tag records
-    # only the transform and its parameters — so two derived runs can carry byte-identical
-    # provenance and hold different bases. ``_basis_digest`` was added to make that visible;
-    # not checking it here left it visible and unread. Measured on the sweep: deriving
-    # drop_top per recording gave one run id two different bases (0224086f / 15d8cce3), each
-    # recording centred on its own mean, and every cross-recording comparison downstream
-    # silently measured part of that basis gap instead of behavior. Absent on a run written
-    # before the field existed, which matches every other such run.
-    "derived_basis_digest",
     # §14 egocentric alignment: a turned picture is a different picture, and the keypoint
     # track run's *identity* (never its id) says which axis turned it. Defaulted for runs
     # written before alignment existed, which embedded the image as cropped.
@@ -418,17 +402,10 @@ def _comparability_key(meta: dict) -> tuple:
     pins ``renderer_spec`` verbatim and has no recipe identity to compare); otherwise the
     recipe identity, the canvas scope, and the spec with a per_recording canvas masked out.
     The leading flag keeps a pinned-spec run from ever matching a constructor run.
-
-    The fitted basis leads **both** branches: a derived run's transform is not described by
-    its recipe or its spec — two runs can agree on every other field and still hold different
-    bases — so checking it only on the constructor branch would leave the raw-API path, which
-    is where derived runs of pinned-spec sources land, unguarded.
     """
-    basis = meta.get("derived_basis_digest")
     if meta.get("constructor") is None:
         return (
             True,
-            basis,
             _recipe_value(meta, "channel_order"),
             tuple(_hashable(meta.get(k)) for k in _COMPARABILITY_KEYS),
         )
@@ -442,15 +419,11 @@ def _comparability_key(meta: dict) -> tuple:
 
 
 def _recipe_value(meta: dict, key: str):
-    """A recipe field, defaulting the two that post-date the first runs.
+    """A recipe field, defaulting the ones a run may not record.
 
-    A run recorded before temporal stacking (or before ``every_n_frames``) existed has no key and
-    used the single-frame, every-frame input, so it must compare equal to an explicit 0.0 / 1
-    rather than to ``None`` — otherwise every old run becomes incomparable with every new one for
-    no real reason.
+    ``embedding.yaml`` does not write ``every_n_frames``, and a run that has none used every
+    frame, so it must compare equal to an explicit 1 rather than to ``None``.
     """
-    if key == "temporal_stack_s":
-        return float(meta.get(key) or 0.0)
     if key == "every_n_frames":
         return int(meta.get(key) or 1)
     if key == "channel_order":
@@ -1332,7 +1305,7 @@ class StreamPreview:
 
     @property
     def shape(self) -> str:
-        """Temporal shape — event/interval/continuous (Section 3; legacy ``type`` fallback)."""
+        """Temporal shape — event/interval/continuous (Section 3)."""
         return streams_store.stream_shape(self._manifest)
 
     @property

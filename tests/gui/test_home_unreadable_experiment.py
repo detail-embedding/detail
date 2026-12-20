@@ -21,6 +21,8 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 
 from detail.api.experiment import Experiment
+from detail.core import records
+from detail.core.errors import PreReleaseFormatError
 from detail.gui import unreadable as unreadable_ui
 from detail.storage import experiment as experiment_store
 from detail.storage import locations
@@ -116,16 +118,14 @@ def test_a_pre_release_folder_does_not_stop_home(qapp, workspace):
     (legacy / "config.yaml").write_text(
         "schema_version: 1\nname: old_layout\n", encoding="utf-8"
     )
-    with pytest.raises(ValueError, match="legacy 'sessions/' layout") as raised:
+    with pytest.raises(PreReleaseFormatError) as raised:
         experiment_store.read_config(legacy)
-    from detail.core.errors import UserInputError
-
-    assert not isinstance(raised.value, UserInputError)
+    assert str(raised.value) == records.PRE_RELEASE
 
     page = _home(qapp, [])
 
     assert [card._experiment.name for card in page._cards] == ["healthy"]
     (card,) = page._unreadable_cards
     assert card._entry.id == "old_layout"
-    assert "legacy 'sessions/' layout" in card._entry.reason
+    assert records.PRE_RELEASE in card._entry.reason
     assert any("1 recording" in text for text in _texts(page._cards[0]))
