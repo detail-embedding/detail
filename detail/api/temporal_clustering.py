@@ -164,9 +164,7 @@ class TemporalClusteringRun(
 
     def _reresolve(self, state) -> dict:
         """Recompute the label resolution; see ``authored_run.reresolve_labels``."""
-        return authored.reresolve_labels(
-            state, self._tree(), self._load_fit().labels_at
-        )
+        return authored.reresolve_labels(state, self._tree())
 
     def hierarchy(self):
         """This fit's merge tree — the :class:`ClusterTree` a surface draws (§22).

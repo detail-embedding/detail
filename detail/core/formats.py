@@ -185,6 +185,23 @@ _AS = "analysis/{run}/snapshots/{snapshot}"
 _FIRST = (
     ShapeChange(1, 1, "The shape at the first release.", raises=False, sample_set=_SET),
 )
+#: The set #184 (the pre-release clean-up) carries: what changed after v1.1.0.
+_SET_V111 = "v1.1.1"
+#: A clustering state, its snapshots and its artifact stopped writing the cluster count a
+#: pre-release run was read at, and the names it stored per count (#185). Every released run
+#: holds `granularity: null` and `names_by_granularity: {}`, which an older reader takes as
+#: absent, so the number stays.
+_NO_GRANULARITY = (
+    *_FIRST,
+    ShapeChange(
+        1,
+        2,
+        "No `granularity` and no `names_by_granularity`: only a pre-release Detail set them.",
+        raises=False,
+        old_meaning="`granularity: null` and `names_by_granularity: {}`, which say nothing",
+        sample_set=_SET_V111,
+    ),
+)
 _PARTIAL_STATUS = (
     "`partial`, written on a stopped run before the fix, reads as not complete"
 )
@@ -485,7 +502,20 @@ _ROWS: tuple[Format, ...] = (
             # more than one; null where it ran in one process.
             "parts[].gpu": "int|null",
         },
-        shapes=_FIRST,
+        shapes=(
+            *_FIRST,
+            ShapeChange(
+                1,
+                2,
+                "Every run's job.json keeps its `pid`: the launcher's write of it and the "
+                "worker's first status write could each drop the other's field (fixed in "
+                "v1.1.0).",
+                raises=False,
+                old_meaning="a job.json without `pid` reads as a run whose worker was never "
+                "recorded",
+                sample_set=_SET_V111,
+            ),
+        ),
         pre_release=(
             _old(_DOWNSAMPLED, _C("job", "set", "downsampling_run_id")),
             _old(
@@ -908,7 +938,7 @@ _ROWS: tuple[Format, ...] = (
             "provenance.recordings.*.videos": "keyed by video part",
         },
         column_types=_PROVENANCE_TYPES,
-        shapes=_FIRST,
+        shapes=_NO_GRANULARITY,
     ),
     Format(
         "behavior_tables",
@@ -1065,12 +1095,11 @@ _ROWS: tuple[Format, ...] = (
             "labels": "keyed by label id",
             "membership_changed_at": "keyed by label id",
             "method_params": "a method's own",
-            "names_by_granularity": "keyed by granularity",
             "node_labels": "keyed by node id",
             "resolved_names": "keyed by label id",
             "resolved_paths": "keyed by label id",
         },
-        shapes=_FIRST,
+        shapes=_NO_GRANULARITY,
         pre_release=(
             _old(
                 "names stored per node, from before labels had ids",
@@ -1144,13 +1173,12 @@ _ROWS: tuple[Format, ...] = (
             "state.labels": "keyed by label id",
             "state.membership_changed_at": "keyed by label id",
             "state.method_params": "a method's own",
-            "state.names_by_granularity": "keyed by granularity",
             "state.node_labels": "keyed by node id",
             "state.resolved_names": "keyed by label id",
             "state.resolved_paths": "keyed by label id",
         },
         column_types={"code_sha": "null|str"},
-        shapes=_FIRST,
+        shapes=_NO_GRANULARITY,
     ),
     # ---- comparisons, datasets, models, distill, exports --------------------------- #
     Format(

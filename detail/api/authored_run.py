@@ -56,25 +56,17 @@ def label_interpretation(record: dict) -> SnapshotInterpretation:
     """A clustering snapshot summarized: how many labels it carried, and what they were (§22).
 
     Shared because the pose and temporal versions are identical. A snapshot is frozen and has no
-    fit behind it, so it answers from what it stored, newest generation first: the resolution,
-    then the per-granularity map, then the flat map that predates both. A snapshot taken before
-    §22 dropped the granularity also says which setting it was taken at, because that is part of
-    what it froze.
+    fit behind it, so it answers from the resolution it stored. Every snapshot a released Detail
+    took stores one (``resolved_names``); a snapshot pinned without a run's state stores none and
+    has no labels.
     """
     state = record.get("state") or {}
-    names = state.get("resolved_names")
-    if names is None:
-        names = (state.get("names_by_granularity") or {}).get(
-            str(state.get("granularity"))
-        )
-    if names is None:
-        names = state.get("names") or {}
-    names = {str(k): str(v) for k, v in names.items() if v}
+    names = {
+        str(k): str(v) for k, v in (state.get("resolved_names") or {}).items() if v
+    }
     vocabulary = snapshots_store.vocabulary(names)
     labels = len(set(names.values()))
     headline = f"{labels} label{'s' if labels != 1 else ''} · {vocabulary}"
-    if state.get("granularity") is not None:
-        headline += f" · taken at {state['granularity']} clusters"
     return SnapshotInterpretation(
         columns=("Labels", "Vocabulary"),
         cells=(str(labels), vocabulary),
@@ -363,57 +355,18 @@ def label_resolution(tree, labels: dict, node_labels: dict) -> tuple[dict, dict]
     return names, paths
 
 
-def fold_legacy_names(state, tree, labels_at) -> int:
-    """Move a pre-node state's names (``names_by_granularity``) onto the nodes they were given at,
-    as labels. Returns how many names moved.
-
-    Pure over ``state``: :func:`reresolve_labels` calls it on every edit, and
-    ``NodeCacheMixin.node_labels`` calls it on a *copy* so a run written before labels lived on
-    nodes shows its names on open, not only after its first edit. A name that already exists joins
-    that label (``run_labels.find``), as it would typed today.
-    """
-    from detail.storage import run_labels
-
-    moved = 0
-    for setting, names in state.names_by_granularity.items():
-        if setting in (None, "None") or not names:
-            continue
-        nodes = cluster_nodes(tree, labels_at(int(setting)), int(setting))
-        for cluster_id, name in names.items():
-            if name and int(cluster_id) < len(nodes):
-                label = run_labels.find(state.labels, str(name))
-                if label is None:
-                    label = run_labels.mint(state.labels)
-                    state.labels[label] = str(name)
-                state.node_labels[str(int(nodes[int(cluster_id)]))] = label
-                moved += 1
-    state.names_by_granularity = {}
-    return moved
-
-
-def reresolve_labels(state, tree, labels_at) -> dict:
-    """Recompute ``resolved_names`` / ``resolved_paths``, folding older states first.
+def reresolve_labels(state, tree) -> dict:
+    """Recompute ``resolved_names`` / ``resolved_paths``, after the parent rule.
 
     Called by every edit of both clustering modules, because the resolution is derived and a derived
-    value with more than one writer is the thing that goes quietly stale. Returns what the fold
-    changed for the edit's ``history.jsonl`` entry — ``folded`` (in words) and ``migrated_names``
-    (how many per-granularity names moved onto nodes) — empty once a state is current.
-
-    Two older shapes fold here, because both need the tree:
-
-    - ``names_by_granularity`` (cluster id → name per setting) goes onto the nodes it was given at
-      (``labels_at`` is the fit's own).
-    - A state from before labels had ids reads as one label per distinct name
-      (``run_labels.from_node_names``), which the parent rule can break: one name used under two
-      different parents becomes "name" and "name (2)", and a cluster labelled the same as a branch
-      above it loses the redundant label.
+    value with more than one writer is the thing that goes quietly stale. Returns what the parent
+    rule changed for the edit's ``history.jsonl`` entry, ``folded`` (in words), empty when it
+    changed nothing: one name used under two different parents becomes "name" and "name (2)",
+    and a cluster labelled the same as a branch above it loses the redundant label.
     """
     from detail.storage import run_labels
 
     notes: list[str] = []
-    moved = (
-        fold_legacy_names(state, tree, labels_at) if state.names_by_granularity else 0
-    )
     for node, label in sorted(state.node_labels.items(), key=lambda kv: int(kv[0])):
         if parent_label(tree, int(node), state.node_labels) == label:
             del state.node_labels[node]
@@ -444,8 +397,6 @@ def reresolve_labels(state, tree, labels_at) -> dict:
     info: dict = {}
     if notes:
         info["folded"] = notes
-    if moved:
-        info["migrated_names"] = moved
     return info
 
 
@@ -572,10 +523,9 @@ class LabelOperations:
     """The label edits a clustering run takes (§22), shared so pose and temporal cannot drift.
 
     A label is a stored thing clusters point at (``storage/run_labels.py``). Every edit here goes
-    through ``_label_edit``: fold an older state, apply the change, then refuse it if the labels it
-    leaves could not be reported unambiguously (``check_labels``) — before anything is written.
-    Folding first matters: a state from before labels had ids is repaired by the fold, while an
-    *edit* that would break the rule is refused, never quietly repaired.
+    through ``_label_edit``: resolve the stored labels, apply the change, then refuse it if the
+    labels it leaves could not be reported unambiguously (``check_labels``) — before anything is
+    written. An *edit* that would break the rule is refused, never quietly repaired.
 
     The host supplies ``_edit``, ``_tree`` and ``_reresolve``.
     """

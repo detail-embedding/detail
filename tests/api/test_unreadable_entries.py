@@ -135,6 +135,18 @@ def test_a_newer_run_record_costs_that_run(experiment_dir):
     assert "number 2; this Detail reads up to 1" in entry.detail
 
 
+def test_a_pre_release_run_record_costs_that_run(experiment_dir):
+    """An embedding run made with temporal stacking, which only a pre-release Detail made
+    (#185): listed with the sentence, and everything else reads."""
+    record = experiment_dir / RECORDING / "embeddings/emb_01/embedding.yaml"
+    _edit(record, lambda body: body.update(temporal_stack_s=0.2))
+    experiment = _everything_else_reads(experiment_dir)
+    entry = _only(experiment.unreadable_entries())
+    assert (entry.kind, entry.id) == ("recording_run", "emb_01")
+    assert entry.reason == "Made by a pre-release Detail; not supported."
+    assert "temporal stacking" in entry.detail
+
+
 def test_an_unknown_member_in_an_analysis_record_is_read_past(experiment_dir):
     """A member this Detail does not know is never why an item is unreadable
     (``DESIGN_PLAN.md`` §2 *Members this Detail does not know*)."""

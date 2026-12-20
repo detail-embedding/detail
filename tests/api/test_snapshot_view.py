@@ -54,7 +54,6 @@ def test_the_view_reports_the_interpretation_as_pinned(authored_cohort):
     view = cohort.run().view(snapshot_id)
 
     assert view.state().names == {"c01": "rearing"}
-    assert view.state().granularity == 4
     assert cohort.run().state().names == {"c01": "grooming", "c02": "still"}
 
 
@@ -440,11 +439,8 @@ def test_every_modules_view_diverges_from_its_live_run(
         assert cohort.module_id == module_id
         snapshot_id, pinned, live = cohort.pin_then_change()
         view = cohort.run().view(snapshot_id)
-        assert (view.state().granularity, dict(view.state().names)) == pinned
-        assert (
-            cohort.run().state().granularity,
-            dict(cohort.run().state().names),
-        ) == live
+        assert dict(view.state().names) == pinned
+        assert dict(cohort.run().state().names) == live
     else:
         pytest.skip(
             f"{module_id} has no cheap fixture here; covered by its own GUI tests"

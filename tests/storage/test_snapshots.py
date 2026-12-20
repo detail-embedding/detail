@@ -141,12 +141,12 @@ def test_the_record_says_why_it_exists_and_what_produced_it(tmp_path):
     sid = snapshots.pin(
         tmp_path,
         reason="comparison",
-        state={"granularity": 12, "names": {"c01": "rearing"}},
+        state={"resolved_names": {"c01": "rearing"}},
         code_sha="abc1234",
     )
     record = snapshots.read_snapshot(tmp_path, sid)
     assert record["reason"] == "comparison"
-    assert record["state"]["granularity"] == 12
+    assert record["state"]["resolved_names"] == {"c01": "rearing"}
     assert record["code_sha"] == "abc1234"
     assert record["parent"] is None
     assert record["content_hash"] == snapshots.artifact_hash(tmp_path)
