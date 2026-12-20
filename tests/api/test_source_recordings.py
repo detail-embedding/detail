@@ -13,10 +13,8 @@ Data-driven over the config's ``source`` choices, so a source added later fails 
 it says what it covers.
 """
 
-import dataclasses
 import typing
 
-import numpy as np
 import pytest
 
 from detail.api import comparison as api
@@ -58,15 +56,10 @@ def _nodes(tmp_path, monkeypatch):
     exp = _cohort(tmp_path, CROSSOVER)
     _add_outside(exp)
     run_dir = analysis_runs.analysis_dir(exp.dir, "an_01")
-    cache = synthetic_view(recording_ids=("r1", "r2", "r3", "r4", "r5", "r6"))._cache
-    runs = len(cache.leaves.run_leaf)
-    # Every cache on disk holds each run's member count and last member's end.
-    leaves = dataclasses.replace(
-        cache.leaves,
-        run_rows=np.ones(runs, dtype=np.int32),
-        run_last_ns=cache.leaves.run_end_ns,
+    node_store.write_node_cache(
+        run_dir,
+        synthetic_view(recording_ids=("r1", "r2", "r3", "r4", "r5", "r6"))._cache,
     )
-    node_store.write_node_cache(run_dir, dataclasses.replace(cache, leaves=leaves))
     # The run's view of the cache, built over the recordings the cache on disk holds.
     monkeypatch.setattr(
         api,

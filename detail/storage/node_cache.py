@@ -79,20 +79,7 @@ def has_node_cache(run_dir: Path | str) -> bool:
 
 
 def write_node_cache(run_dir: Path | str, cache: NodeCache) -> Path:
-    """Write the whole cache, staged beside it and swapped in.
-
-    Raises:
-        ValueError: the cache lacks ``run_rows`` or ``run_last_ns``, which every cache
-            holds: the reader takes a cache without them as missing, so writing one would
-            only make a cache that is rebuilt on its first read.
-    """
-    missing = [
-        name
-        for name in ("run_rows", "run_last_ns")
-        if getattr(cache.leaves, name) is None
-    ]
-    if missing:
-        raise ValueError(f"a node cache always holds {' and '.join(missing)}")
+    """Write the whole cache, staged beside it and swapped in."""
     path = cache_path(run_dir)
     staged = path.with_name(path.name + ".tmp")
     shutil.rmtree(staged, ignore_errors=True)
@@ -240,13 +227,10 @@ def read_node_cache(run_dir: Path | str) -> NodeCache:
         run_end_ns=read("run_end_ns"),
         run_leaf=read("run_leaf"),
         separation=read("separation"),
-    )
-    leaves = dataclasses.replace(
-        leaves,
-        run_cx=read("run_cx").astype(np.float32),
-        run_cy=read("run_cy").astype(np.float32),
         run_rows=read("run_rows"),
         run_last_ns=read("run_last_ns"),
+        run_cx=read("run_cx").astype(np.float32),
+        run_cy=read("run_cy").astype(np.float32),
         run_dist_sum=optional("run_dist_sum"),
         run_vec_sum=optional("run_vec_sum"),
         leaf_vec_sum=optional("leaf_vec_sum"),

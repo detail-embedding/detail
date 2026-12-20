@@ -67,6 +67,8 @@ def synthetic_view(recording_ids=("r1", "r2")):
         run_end_ns=np.array(run_end, dtype=np.int64) * NS,
         run_leaf=np.array(run_leaf, dtype=np.int32),
         separation=np.array([np.nan] * 4 + [0.4, 0.3, 0.2], dtype=np.float32),
+        run_rows=np.ones(len(run_leaf), dtype=np.int32),
+        run_last_ns=np.array(run_end, dtype=np.int64) * NS,
     )
     # Today's rules and the default clip rule, as every cache on disk holds them: a cache
     # without either is a pre-release one, and is refused when it is read back.
