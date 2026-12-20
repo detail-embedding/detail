@@ -4,9 +4,9 @@ The **detect** part is instance-indexed with no subject, the shape a detection p
 row per pose instance, rows in frame order, none for a frame with no instance, any number for a
 frame with several. Its writer flushes only on frame boundaries (``boundary_key=frame_idx``, as
 ``DetectionPartWriter.add_row``), so the store always ends on a whole frame, even after a stop
-or a crash. Its attrs carry ``layout: "instances"``; a store without it is the per-track
-layout from before 2026-10-21 and is refused (``LegacyKeypointLayoutError``), never read
-through a second path.
+or a crash. Its attrs carry ``layout: "instances"``; a store with ``skeleton_names`` and no
+``layout`` is the per-track layout from before 2026-10-21, refused as a pre-release form when
+it is opened (its line's marker in ``core/formats.py``).
 
 The **track** run writes ``assignments/<part>.zarr`` parallel to the detect rows, then one
 per-(subject, part) store in embedding's layout. Every writer follows the zarr v3 idiom (§9):
@@ -30,18 +30,6 @@ ROW_CHUNK = 10000
 EXTRAS_PREFIX = "extras/"
 #: The detect part's ``layout`` attr since 2026-10-21; its absence marks the per-track layout.
 INSTANCES_LAYOUT = "instances"
-
-
-class LegacyKeypointLayoutError(ValueError):
-    """A keypoint run written in the per-track layout (before 2026-10-21): refused, with the
-    one thing to do about it."""
-
-
-def legacy_message(what: str) -> str:
-    return (
-        f"{what} was written in the per-track layout used before 2026-10-21 and cannot be "
-        "read; re-run keypoint detection on the detection run"
-    )
 
 
 def extras_spec(result: FrameResult) -> dict[str, tuple[str, tuple[int, ...]]]:
@@ -91,12 +79,6 @@ def detect_columns(
     return tuple(cols)
 
 
-def is_legacy_store(path: Path | str) -> bool:
-    """A finished store written before the ``layout`` attr: skeleton recorded, no layout."""
-    attrs = PartZarrReader(path, "keypoint_detect_part")._root.attrs
-    return "skeleton_names" in attrs and attrs.get("layout") != INSTANCES_LAYOUT
-
-
 def _check_skeleton_attr(root, path, skeleton_names: tuple[str, ...]) -> None:
     if tuple(root.attrs["skeleton_names"]) != skeleton_names:
         raise ValueError(
@@ -120,8 +102,6 @@ class KeypointDetectPartWriter(PartZarrWriter):
         self.n_candidates = int(n_candidates)
         self.extras = dict(extras or {})
         path = Path(path)
-        if path.is_dir() and is_legacy_store(path):
-            raise LegacyKeypointLayoutError(legacy_message(f"keypoint store {path}"))
         super().__init__(
             path,
             detect_columns(len(self.skeleton_names), self.n_candidates, self.extras),
@@ -170,14 +150,12 @@ class KeypointDetectPartWriter(PartZarrWriter):
 
 class KeypointDetectPartReader(PartZarrReader):
     """Reader for a detect part: the skeleton the rows follow, and every column including
-    the method's ``extras/``. Refuses a store in the per-track layout."""
+    the method's ``extras/``."""
 
     FORMAT = "keypoint_detect_part"
 
     def __init__(self, path: Path | str) -> None:
         super().__init__(path)
-        if self._root.attrs.get("layout") != INSTANCES_LAYOUT:
-            raise LegacyKeypointLayoutError(legacy_message(f"keypoint store {path}"))
 
     @property
     def skeleton_names(self) -> tuple[str, ...]:
