@@ -17,14 +17,12 @@ with ``schema_version`` first, never a central mutable list.
 import shutil
 from pathlib import Path
 
-import yaml
 
-from detail.core import atomic
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 COMPARISON_FILENAME = "comparison.yaml"
 
 
@@ -59,30 +57,14 @@ def write_comparison_yaml(comparison_dir: Path | str, record: dict) -> None:
     """
     cdir = Path(comparison_dir)
     cdir.mkdir(parents=True, exist_ok=True)
-    ordered = {"schema_version": SCHEMA_VERSION}
-    for key, value in record.items():
-        if key != "schema_version":
-            ordered[key] = value
-    path = cdir / COMPARISON_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        yaml.dump(ordered, handle, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(cdir / COMPARISON_FILENAME, "comparison", record)
 
 
 def read_comparison_yaml(comparison_dir: Path | str) -> dict:
     path = Path(comparison_dir) / COMPARISON_FILENAME
     if not path.is_file():
         raise FileNotFoundError(f"no {COMPARISON_FILENAME} in {comparison_dir}")
-    record = yaml.safe_load(atomic.read_text(path))
-    if not isinstance(record, dict):
-        raise ValueError(f"{path} is not a mapping")
-    if record.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(
-            f"{path} schema_version is {record.get('schema_version')!r}, "
-            f"expected {SCHEMA_VERSION}"
-        )
-    return record
+    return records.read_record(path, "comparison", cached=True)
 
 
 def delete_comparison(experiment_dir: Path | str, comparison_id: str) -> None:

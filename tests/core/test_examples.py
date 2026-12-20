@@ -55,10 +55,10 @@ def _set(frames=None, **overrides) -> ExampleSet:
     return ExampleSet(**fields)
 
 
-def test_round_trips_through_json_with_schema_version_first():
+def test_round_trips_through_json():
     s = _set()
     d = s.to_dict(HASHES)
-    assert list(d)[0] == "schema_version" and d["schema_version"] == 1
+    assert "schema_version" not in d  # the record doorway writes the number
     assert d["digest"] == s.digest(HASHES)
     back = ExampleSet.from_dict(json.loads(json.dumps(d)))
     assert back == s

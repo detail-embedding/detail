@@ -24,6 +24,7 @@ from PyQt6.QtCore import (
     pyqtSignal,
 )
 from PyQt6.QtGui import (
+    QBrush,
     QColor,
     QDesktopServices,
     QFont,
@@ -109,6 +110,7 @@ from detail.storage import metadata as metadata_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
 from detail.storage import spatial as spatial_store
+from detail.storage import unreadable_items
 from detail.api import checks as api_checks
 from detail.api import exporters
 from detail.api import tools as api_tools
@@ -3697,10 +3699,12 @@ class ExperimentRecordingsPage(QWidget):
         on_import=None,
         pending_source=None,
         cancel_imports=None,
+        on_open_unreadable=None,
     ):
         super().__init__()
         self._experiment = experiment
         self._on_open = on_open
+        self._on_open_unreadable = on_open_unreadable
         self._on_changed = on_changed  # notify the shell to refresh the nav tree
         self._on_import = on_import  # submit import specs to the app queue (§3)
         self._pending_source = pending_source  # sid -> queued source path (in-memory)
@@ -3856,7 +3860,7 @@ class ExperimentRecordingsPage(QWidget):
             if entry is None:
                 continue
             for column in range(model.columnCount()):
-                model.item(row, column).setToolTip(entry.detail)
+                model.item(row, column).setToolTip(unreadable_ui.tooltip(entry))
 
     def refresh(self) -> None:
         """Re-read the recordings table (the shell calls this on import events)."""
@@ -3870,9 +3874,12 @@ class ExperimentRecordingsPage(QWidget):
     def _open_row(self, index) -> None:
         key = row_id(index)
         if key in self._unreadable:
-            unreadable_ui.UnreadableDialog(
-                self._unreadable[key], self._experiment.dir, self
-            ).exec()
+            if self._on_open_unreadable is not None:
+                self._on_open_unreadable(self._unreadable[key])  # the item's page
+            else:
+                unreadable_ui.UnreadableDialog(
+                    self._unreadable[key], self._experiment.dir, self
+                ).exec()
         elif key is not None:
             self._on_open(key)
 
@@ -5166,11 +5173,13 @@ class RecordingDetailPage(QWidget):
         on_deleted=None,
         experiment=None,
         on_open_recording_run=None,
+        on_open_unreadable=None,
     ):
         super().__init__()
         self._recording = recording
         self._on_open_run = on_open_run
         self._on_open_recording_run = on_open_recording_run
+        self._on_open_unreadable = on_open_unreadable
         self._on_deleted = on_deleted
         self._experiment = experiment
         layout = QVBoxLayout(self)
@@ -5327,10 +5336,46 @@ class RecordingDetailPage(QWidget):
         runs_table.set_rows(history, ids=list(range(len(records))))
         runs_table.view.doubleClicked.connect(self._open_run_row)
         layout.addWidget(runs_table)
+        # A run whose entry in recording.yaml is refused is not in the lists above; it
+        # gets a row of its own. Only recording.yaml is read for this (files=False):
+        # reading every run's own files here cost several file reads per run on every
+        # open of a recording. A run whose own files cannot be read says so on its page,
+        # and the file check lists them all.
+        self._runs_table = runs_table
+        self._run_history = history
+        self._unreadable_runs: list = []
+        self._add_unreadable_runs(recording.unreadable_runs(files=False))
+
+    def _add_unreadable_runs(self, entries) -> None:
+        """A row per run of this recording that cannot be read, after the readable ones."""
+        if not entries:
+            return
+        self._unreadable_runs = list(entries)
+        first = len(self._run_history)
+        rows = self._run_history + [
+            ("", unreadable_ui.item_label(entry), "", unreadable_ui.CANNOT_BE_READ)
+            for entry in entries
+        ]
+        self._runs_table.set_rows(rows, ids=list(range(len(rows))))
+        model = self._runs_table.view.model()
+        for row in range(model.rowCount()):
+            key = row_id(model.index(row, 0))
+            if key is None or key < first:
+                continue
+            for column in range(model.columnCount()):
+                item = model.item(row, column)
+                item.setToolTip(unreadable_ui.tooltip(entries[key - first]))
+                item.setForeground(QBrush(MUTED))
 
     def _open_run_row(self, index) -> None:
         key = row_id(index)
         if key is None:
+            return
+        if key >= len(self._run_targets):
+            if self._on_open_unreadable is not None:
+                self._on_open_unreadable(
+                    self._unreadable_runs[key - len(self._run_targets)]
+                )
             return
         target = self._run_targets[key]
         if target and self._on_open_run is not None:
@@ -6399,6 +6444,14 @@ class RunDetailPage(QWidget):
             "Run details", form_holder, key="run_detail.details", open_=False
         )
         self._add(details)
+        experiment_dir, run_id = self._experiment.dir, self._run_id
+        self._add(
+            unreadable_ui.RunFilesNote(
+                lambda: unreadable_items.run_file_entries(
+                    experiment_dir, "run", run_id, record
+                )
+            )
+        )
         # Under Run details, opened from the shell's Notes button; folded, it costs this page
         # nothing, which it needs to fit the window unscrolled (`test_run_page_fits`).
         place_notes(self, self._body, self._experiment, "run", self._run_id)
@@ -6690,6 +6743,14 @@ class RecordingRunDetailPage(QWidget):
         )
         status = record.get("status") if record else None
         layout.addWidget(QLabel(f"Status: {status or '—'}"))
+        experiment_dir = experiment.dir
+        layout.addWidget(
+            unreadable_ui.RunFilesNote(
+                lambda: unreadable_items.recording_run_file_entries(
+                    experiment_dir, recording_id, run_id
+                )
+            )
+        )
         if record is None:
             layout.addWidget(QLabel("(run not found)"))
             layout.addStretch()
@@ -6718,6 +6779,44 @@ class RecordingRunDetailPage(QWidget):
 # --------------------------------------------------------------------------- #
 # Training (fit/train family, §12) — experiment-scoped datasets + models
 # --------------------------------------------------------------------------- #
+class UnreadableItemPage(QWidget):
+    """What an unreadable item's row opens: which item, why, which file, and its folder.
+
+    It is handed the entry and reads nothing. Nothing on it deletes: a file a newer Detail
+    made is the user's data, and a damaged one may still be mended by hand.
+    """
+
+    def __init__(self, entry: "dirscan.UnreadableEntry", experiment_dir: Path):
+        super().__init__()
+        self._file = Path(experiment_dir) / entry.path
+        layout = QVBoxLayout(self)
+        layout.addWidget(_heading(unreadable_ui.item_label(entry)))
+        reason = QLabel(entry.reason)
+        reason.setWordWrap(True)
+        layout.addWidget(reason)
+        if entry.detail and entry.detail not in entry.reason:
+            detail = QLabel(entry.detail)
+            detail.setFont(_mono())
+            detail.setWordWrap(True)
+            layout.addWidget(detail)
+        layout.addWidget(QLabel(f"File: {entry.path}"))
+        note = QLabel(
+            "Nothing was deleted, and the rest of the experiment is not affected."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        row = QHBoxLayout()
+        show = QPushButton("Show folder")
+        show.clicked.connect(self._show_folder)
+        row.addWidget(show)
+        row.addStretch()
+        layout.addLayout(row)
+        layout.addStretch()
+
+    def _show_folder(self) -> None:
+        _open_local_path(self, self._file.parent)
+
+
 class DatasetsPage(QWidget):
     """Datasets index. Open one → ``on_open(dataset_id)``; generate a new dataset
     → ``on_launched(DatasetRun)``."""
@@ -7097,7 +7196,17 @@ class _FitDetailPage(QWidget):
         raise NotImplementedError
 
     def _add_notes(self, kind: str, entry_id: str) -> None:
-        """The entry's Notes box, below its details and above its results (`gui/notes.py`)."""
+        """The entry's Notes box, below its details and above its results (`gui/notes.py`).
+
+        Above it, a line for each file beside the run's outputs that cannot be read."""
+        experiment_dir = self._experiment.dir
+        self._add(
+            unreadable_ui.RunFilesNote(
+                lambda: unreadable_items.run_file_entries(
+                    experiment_dir, kind, entry_id
+                )
+            )
+        )
         place_notes(self, self._body, self._experiment, kind, entry_id)
 
 

@@ -7,6 +7,8 @@ detection_runs, ...) are added by their stages. All paths in recording.yaml are
 relative to the recording directory.
 """
 
+from collections.abc import Callable
+from collections.abc import Mapping
 import contextlib
 import copy
 import csv
@@ -16,20 +18,23 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import numpy as np
-import yaml
 
 from detail.core import atomic
+from detail.core import formats
+from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
+from detail.storage import dirscan
 from detail.storage import experiment
 from detail.storage import owner_file
 from detail.storage import read_cache
+from detail.storage import records
 from detail.storage import video
-from detail.storage.user_yaml import read_user_yaml
 
-SCHEMA_VERSION = 1
 RECORDING_FILENAME = "recording.yaml"
+STREAMS_LIST = "streams"
 #: The importing process's owner file (``storage/owner_file.py``), beside ``recording.yaml``
 #: while its ``import_status`` says the import is going (:data:`ACTIVE_IMPORT_STATUSES`).
 IMPORT_OWNER_FILENAME = "import.pid"
@@ -151,14 +156,7 @@ def read_recording(recording_dir: Path | str) -> dict:
 
 def _parse_recording(path: Path) -> dict:
     """``recording.yaml`` at ``path``, read and validated: the parse the cache guards."""
-    recording = read_user_yaml(path)
-    if not isinstance(recording, dict):
-        raise UserInputError(f"{path} is not a mapping")
-    if recording.get("schema_version") != SCHEMA_VERSION:
-        raise UserInputError(
-            f"{path} schema_version is {recording.get('schema_version')!r}, "
-            f"expected {SCHEMA_VERSION}"
-        )
+    recording = records.read_record(path, "recording_record")
     if not recording.get("id"):
         raise UserInputError(f"{path} has no 'id'")
     return recording
@@ -175,19 +173,76 @@ def write_recording(recording_dir: Path | str, recording: dict) -> None:
     open handle the way POSIX ``rename`` is."""
     if not recording.get("id"):
         raise ValueError("recording must have a non-empty 'id'")
-    ordered = {"schema_version": SCHEMA_VERSION}
-    for key, value in recording.items():
-        if key != "schema_version":
-            ordered[key] = value
-    path = Path(recording_dir) / RECORDING_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(ordered, f, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(
+        Path(recording_dir) / RECORDING_FILENAME, "recording_record", recording
+    )
     # Drop the cache entry so a read right after this write (before the mtime clock
     # necessarily advances) re-reads the just-written file rather than a stale parse.
     with _RECORDING_CACHE_LOCK:
         _RECORDING_CACHE.pop(_cache_key(recording_dir), None)
+
+
+def update_recording(
+    recording_dir: Path | str,
+    change: Callable[[dict], Any],
+    *,
+    removing: tuple[str, str] | None = None,
+) -> dict:
+    """Read ``recording.yaml``, let ``change`` edit it, and write it back.
+
+    The read-modify-write of the record (``records.update_record``): it keeps the file's
+    number and everything the file holds that this Detail does not know, and it does not
+    refuse a record for what a *use* of it would refuse. A caller that races another
+    writer holds :func:`recording_lock`.
+
+    Args:
+        removing: ``(list name, entry name)`` of the one entry this write deletes on
+            purpose (a run's ``id``, a stream's ``name``). It may be dropped even when
+            this Detail cannot use it: a delete never waits on the version that made the
+            entry.
+
+    Returns:
+        The mapping written.
+
+    Raises:
+        FileNotFoundError: If ``recording.yaml`` is absent.
+        StoredFormatError: If it is damaged, or was made by a newer Detail; or ``change``
+            changed, or dropped without naming it in ``removing``, a run or stream entry
+            this Detail cannot use (that entry's own refusal).
+    """
+    path = Path(recording_dir) / RECORDING_FILENAME
+
+    def checked(body: dict):
+        # An entry the file already held that this Detail cannot use (not a mapping, or a
+        # pre-release form) is carried through unchanged: a change that edits it, or
+        # drops it without saying so in `removing`, is refused with its reason, nothing
+        # written. One this write adds is a writer bug: say so here, not at the next read.
+        held = [
+            item
+            for item in _refused_entries(body)
+            if removing is None or not _is_entry(item[1], *removing)
+        ]
+        returned = change(body)
+        after = returned if isinstance(returned, dict) else body
+        kept = _refused_entries(after)
+        for list_name, entry, refused in held:
+            if not any(entry == was for name, was, _ in kept if name == list_name):
+                raise refused
+        for list_name, entry, refused in kept:
+            if not any(entry == was for name, was, _ in held if name == list_name):
+                raise ValueError(
+                    f"{list_name} entry {entry.get('id') or entry.get('name')!r}: "
+                    f"{refused.detail}"
+                )
+        return returned
+
+    try:
+        written = records.update_record(path, "recording_record", checked)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"no {RECORDING_FILENAME} in {recording_dir}") from None
+    with _RECORDING_CACHE_LOCK:
+        _RECORDING_CACHE.pop(_cache_key(recording_dir), None)
+    return written
 
 
 @contextlib.contextmanager
@@ -214,9 +269,7 @@ def set_name(recording_dir: Path | str, name: str) -> None:
     """
     if not name:
         raise ValueError("recording name must be non-empty")
-    recording = read_recording(recording_dir)
-    recording["name"] = name
-    write_recording(recording_dir, recording)
+    update_recording(recording_dir, lambda recording: recording.update(name=name))
 
 
 def import_owner_path(recording_dir: Path | str) -> Path:
@@ -242,27 +295,150 @@ def set_import_status(
     owner = import_owner_path(recording_dir)
     if status in ACTIVE_IMPORT_STATUSES:
         owner_file.claim(owner)
-    recording = read_recording(recording_dir)
-    recording["import_status"] = status
-    if reason is None:
-        recording.pop("import_error", None)
-    else:
-        recording["import_error"] = reason
-    write_recording(recording_dir, recording)
+
+    def change(recording: dict) -> None:
+        recording["import_status"] = status
+        if reason is None:
+            recording.pop("import_error", None)
+        else:
+            recording["import_error"] = reason
+
+    update_recording(recording_dir, change)
     if status not in ACTIVE_IMPORT_STATUSES:
         owner_file.release(owner)
 
 
+#: ``recording.yaml``'s run lists, in the order the stages run: the table's
+#: ``entry_lists`` other than ``streams``.
+RUN_LISTS: tuple[str, ...] = tuple(
+    name for name in formats.get("recording_record").entry_lists if name != STREAMS_LIST
+)
+
+
+def _entry_refusal(entry: object, list_name: str, path: Path | str):
+    """Why ``entry`` of ``list_name`` cannot be used, or ``None`` when it can."""
+    if not isinstance(entry, dict):
+        return ValueError(f"{list_name}: an entry is not a mapping")
+    try:
+        records.check_entry(entry, "recording_record", path)
+    except StoredFormatError as refused:
+        return refused
+    return None
+
+
+def _refused_entries(recording: Mapping) -> list[tuple[str, dict, StoredFormatError]]:
+    """``(list, entry, why)`` for each mapping entry of a per-entry list that is refused."""
+    found = []
+    for list_name in formats.get("recording_record").entry_lists:
+        for entry in _list_entries(recording, list_name):
+            refused = _entry_refusal(entry, list_name, RECORDING_FILENAME)
+            if isinstance(refused, StoredFormatError):
+                found.append((list_name, copy.deepcopy(entry), refused))
+    return found
+
+
+def _list_entries(recording: Mapping, list_name: str) -> list:
+    if list_name not in formats.get("recording_record").entry_lists:
+        raise KeyError(f"{list_name!r} is not a per-entry list of recording.yaml")
+    held = recording.get(list_name)
+    return held if isinstance(held, list) else []
+
+
+def run_entries(recording: Mapping, runs_key: str) -> list[dict]:
+    """The entries of ``recording[runs_key]`` this Detail can use.
+
+    **The one reader of a recording's run lists** (and, with ``"streams"``, of its
+    streams: ``storage/streams.list_streams``). Each entry is checked on its own
+    (``records.check_entry``): one that is not a mapping, or has a pre-release form, is
+    left out, and the recording and its other runs still read. It is not lost:
+    :func:`unreadable_run_entries` lists it with its reason, and a rewrite carries it
+    through unchanged (``update_recording``). A member this Detail does not know is no
+    reason to leave an entry out: it is read past and kept.
+
+    Raises:
+        KeyError: ``runs_key`` is not one of the lists checked per entry.
+    """
+    return [
+        entry
+        for entry in _list_entries(recording, runs_key)
+        if _entry_refusal(entry, runs_key, RECORDING_FILENAME) is None
+    ]
+
+
+def every_entry(recording: Mapping, list_name: str) -> list[dict]:
+    """Every entry of ``recording[list_name]``, the ones :func:`run_entries` leaves out
+    included.
+
+    **Only for a check that must not miss one**: a name or an id already taken, or a run
+    that depends on something. An entry this Detail cannot use is still the user's (a
+    newer Detail wrote it), so a new stream must not take its name and its folder, and an
+    arena it names must not be deleted under it. Never use what this returns as a run or a
+    stream: that is :func:`run_entries`.
+
+    Raises:
+        KeyError: ``list_name`` is not one of the lists checked per entry.
+    """
+    return [
+        entry
+        for entry in _list_entries(recording, list_name)
+        if isinstance(entry, dict)
+    ]
+
+
+def _is_entry(entry: object, list_name: str, name: str) -> bool:
+    """Whether ``entry`` of ``list_name`` is the one called ``name`` (a stream's
+    ``name``, a run's ``id``). An entry that is not a mapping is none of them."""
+    key = "name" if list_name == STREAMS_LIST else "id"
+    return isinstance(entry, dict) and entry.get(key) == name
+
+
+def unreadable_run_entries(
+    recording_dir: Path | str, recording: Mapping, experiment_dir: Path | str
+) -> list[dirscan.UnreadableEntry]:
+    """An entry for each run or stream of ``recording`` that :func:`run_entries` leaves
+    out: kind ``recording_run`` (``stream`` for a stream), the id the entry carries, the
+    reason, and ``recording.yaml``'s path from the experiment."""
+    path = Path(recording_dir) / RECORDING_FILENAME
+    try:
+        shown = path.relative_to(experiment_dir).as_posix()
+    except ValueError:
+        shown = path.as_posix()
+    found = []
+    for list_name in formats.get("recording_record").entry_lists:
+        kind = "stream" if list_name == STREAMS_LIST else "recording_run"
+        key = "name" if list_name == STREAMS_LIST else "id"
+        for index, entry in enumerate(_list_entries(recording, list_name)):
+            refused = _entry_refusal(entry, list_name, path)
+            if refused is None:
+                continue
+            named = entry.get(key) if isinstance(entry, dict) else None
+            found.append(
+                dirscan.unreadable_entry(
+                    kind, str(named or f"{list_name}[{index}]"), shown, refused
+                )
+            )
+    return found
+
+
+def run_entry_count(recording: Mapping) -> int:
+    """How many run entries ``recording`` holds, the ones this Detail cannot use
+    included: what a guard that refuses to change a recording with runs counts."""
+    return sum(len(_list_entries(recording, name)) for name in RUN_LISTS)
+
+
 def remove_run_entry(recording_dir: Path | str, runs_key: str, run_id: str) -> bool:
-    """Drop the ``run_id`` entry from ``recording.yaml[runs_key]``. Returns whether
-    an entry was removed."""
-    recording = read_recording(recording_dir)
-    runs = recording.get(runs_key, [])
-    kept = [r for r in runs if r.get("id") != run_id]
-    if len(kept) == len(runs):
+    """Drop the ``run_id`` entry from ``recording.yaml[runs_key]``, one this Detail
+    cannot use included. Returns whether an entry was removed."""
+    runs = read_recording(recording_dir).get(runs_key, [])
+    if not any(_is_entry(r, runs_key, run_id) for r in runs):
         return False
-    recording[runs_key] = kept
-    write_recording(recording_dir, recording)
+
+    def change(recording: dict) -> None:
+        recording[runs_key] = [
+            r for r in recording.get(runs_key, []) if not _is_entry(r, runs_key, run_id)
+        ]
+
+    update_recording(recording_dir, change, removing=(runs_key, run_id))
     return True
 
 
@@ -301,15 +477,17 @@ def set_run_status(
 ) -> bool:
     """Set the ``run_id`` entry's ``status`` in ``recording.yaml[runs_key]``. Returns
     whether an entry was updated."""
-    recording = read_recording(recording_dir)
-    updated = False
-    for entry in recording.get(runs_key, []):
-        if entry.get("id") == run_id:
-            entry["status"] = status
-            updated = True
-    if updated:
-        write_recording(recording_dir, recording)
-    return updated
+    runs = every_entry(read_recording(recording_dir), runs_key)
+    if all(entry.get("id") != run_id for entry in runs):
+        return False
+
+    def change(recording: dict) -> None:
+        for entry in every_entry(recording, runs_key):
+            if entry.get("id") == run_id:
+                entry["status"] = status
+
+    update_recording(recording_dir, change)
+    return True
 
 
 def reorder_video_parts(recording_dir: Path | str, new_order: list[int]) -> None:
@@ -357,8 +535,7 @@ def reorder_video_parts(recording_dir: Path | str, new_order: list[int]) -> None
         offset_ns += durations_ns[old_idx]
         new_files.append(entry)
 
-    data["video"]["files"] = new_files
-    write_recording(recording_dir, data)
+    update_recording(recording_dir, lambda held: held["video"].update(files=new_files))
 
 
 class TimestampMap:

@@ -14,12 +14,11 @@ from pathlib import Path
 import yaml
 
 from detail.configs.labeling import check_class_numbering
-from detail.core import atomic
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 DATASET_FILENAME = "dataset.yaml"
 
 
@@ -48,20 +47,14 @@ def write_dataset_yaml(dataset_dir: Path | str, record: dict) -> None:
     rewrites this at finalize (and on crash via ``set_dataset_status``) while the GUI reads it, so a
     plain truncating write would let a reader parse an empty file — the atomic-write hard rule.
     """
-    out = {"schema_version": SCHEMA_VERSION}
-    out.update({k: v for k, v in record.items() if k != "schema_version"})
-    path = Path(dataset_dir) / DATASET_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(out, f, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(Path(dataset_dir) / DATASET_FILENAME, "dataset_record", record)
 
 
 def read_dataset_yaml(dataset_dir: Path | str) -> dict:
     path = Path(dataset_dir) / DATASET_FILENAME
     if not path.is_file():
         raise FileNotFoundError(f"no {DATASET_FILENAME} in {dataset_dir}")
-    return yaml.safe_load(atomic.read_text(path))
+    return records.read_record(path, "dataset_record", cached=True)
 
 
 def set_dataset_status(
@@ -72,11 +65,15 @@ def set_dataset_status(
     ``error`` (a failure message) is recorded into the record so readers — the
     GUI detail page in particular — can show why a run failed.
     """
-    record = read_dataset_yaml(dataset_dir)
-    record["status"] = status
-    if error is not None:
-        record["error"] = error
-    write_dataset_yaml(dataset_dir, record)
+
+    def change(record: dict) -> None:
+        record["status"] = status
+        if error is not None:
+            record["error"] = error
+
+    records.update_record(
+        Path(dataset_dir) / DATASET_FILENAME, "dataset_record", change
+    )
 
 
 def delete_dataset(experiment_dir: Path | str, dataset_id: str) -> None:

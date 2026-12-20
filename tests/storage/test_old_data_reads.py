@@ -25,6 +25,7 @@ import pytest
 from tests.stored_samples import place
 from tests.stored_samples import probes
 from tests.stored_samples import reading
+from tests.stored_samples import shapes
 
 SETS = place.set_names()
 
@@ -49,6 +50,15 @@ def test_every_file_has_exactly_one_probe(placed):
     assert twice == {}, "files two probes claim"
 
 
+def test_every_format_in_a_set_has_a_probe(placed):
+    """The table of formats names each file's format, and a probe reads each format."""
+    found, unplaced = shapes.units(placed)
+    assert unplaced == []
+    kinds = {probe.kind for probe in (*probes.PROBES, probes.EXPORT_FILES)}
+    stored = {match.format.name for match in found.values()}
+    assert stored - kinds == set(), "formats with a file in this set and no probe"
+
+
 def test_every_kind_of_file_has_a_sample(placed):
     with_units = set(probes.units_by_kind(placed))
     every = {probe.kind for probe in (*probes.PROBES, probes.EXPORT_FILES)}
@@ -65,6 +75,20 @@ def test_the_api_reads_everything(placed):
     with reading.machine_at(placed):
         counts = reading.read_experiment(placed)
     assert all(count > 0 for count in counts.values()), counts
+
+
+def test_no_item_of_a_set_is_listed_as_unreadable(placed):
+    """Every committed set is a finished experiment this Detail reads whole: if the
+    unreadable-items listing names anything in one, either a reader has started refusing
+    files it wrote, or the listing reads a file its own way."""
+    from detail.api.experiment import Experiment
+
+    with reading.machine_at(placed):
+        for config in sorted(placed.rglob("config.yaml")):
+            if config.parent.parent.name != "workspace":
+                continue
+            entries = Experiment.open(config.parent).unreadable_entries()
+            assert entries == [], [(e.kind, e.id, e.path, e.detail) for e in entries]
 
 
 def test_a_file_no_probe_covers_is_named(placed, tmp_path):

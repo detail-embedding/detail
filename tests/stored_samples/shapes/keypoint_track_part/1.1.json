@@ -1,0 +1,84 @@
+{
+  "format": "keypoint_track_part",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{part}.zarr": {
+      "arrays": {
+        "changed": {
+          "chunks": [
+            10000,
+            "K"
+          ],
+          "dtype": "int8",
+          "shape": [
+            "N",
+            "K"
+          ]
+        },
+        "frame_idx": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "instance_row": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "point_scores": {
+          "chunks": [
+            10000,
+            "K"
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "K"
+          ]
+        },
+        "points": {
+          "chunks": [
+            10000,
+            "K",
+            2
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "K",
+            2
+          ]
+        },
+        "t_ns": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        }
+      },
+      "attrs": {
+        "members": {
+          "schema_version": "int",
+          "skeleton_names": {
+            "list": "str"
+          }
+        },
+        "optional": []
+      },
+      "groups": {},
+      "open_arrays": null
+    }
+  }
+}

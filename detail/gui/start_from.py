@@ -141,7 +141,8 @@ def record_settings(record: dict) -> dict:
 
 
 def _run_item(module_id: str, record: dict) -> tuple[str, dict | None]:
-    """``(label, settings)`` for one previous run, or ``(label, None)`` when it recorded none."""
+    """``(label, settings)`` for one previous run, or ``(label, None)`` when it recorded
+    none."""
     settings = record_settings(record)
     head = record.get("id", "?")
     recordings = record.get("recording_ids") or []

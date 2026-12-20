@@ -163,6 +163,7 @@ def test_the_path_line_names_the_recording(qapp, named_experiment, monkeypatch):
         _open_run=lambda *a: None,
         _on_recording_deleted=lambda *a: None,
         _open_recording_run=lambda *a: None,
+        _open_unreadable=lambda *a: None,
     )
     MainWindow._open_recording(shell, "recording_001")
     # A run page needs a run on disk; what is checked here is the line above it.

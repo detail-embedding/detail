@@ -70,7 +70,10 @@ def _job(track_id="track_01", **hyperparams):
 
 
 def _read(path):
-    return PartZarrReader(path).read()
+    summary = path.name == "tracks.zarr"
+    return PartZarrReader(
+        path, "track_summary" if summary else "track_assignment"
+    ).read()
 
 
 def _assign(out, part="part_001.zarr"):

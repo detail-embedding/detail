@@ -128,7 +128,7 @@ def test_a_name_is_not_checked_against_names_nobody_can_read(broken):
     # honest answer; the display map's id placeholder would have let a duplicate through.
     with pytest.raises((UserInputError, PermissionError)) as caught:
         broken.add_recording("Tank C")
-    assert "recording_002" in str(caught.value)
+    assert "recording_002" in getattr(caught.value, "text", str(caught.value))
     with pytest.raises((UserInputError, PermissionError)):
         broken.get_recording("recording_001").set_name("Tank C")
 
@@ -142,7 +142,7 @@ def test_an_id_still_resolves_and_a_typed_name_is_checked_strictly(broken):
 def test_the_strict_list_still_raises_naming_the_file(broken):
     with pytest.raises((UserInputError, PermissionError)) as caught:
         broken.recordings
-    assert "recording_002" in str(caught.value)
+    assert "recording_002" in getattr(caught.value, "text", str(caught.value))
 
 
 def test_experiment_status_prints_the_rest_and_says_which_cannot_be_read(broken):
@@ -152,10 +152,14 @@ def test_experiment_status_prints_the_rest_and_says_which_cannot_be_read(broken)
     assert result.exit_code == 0, result.output
     assert "recordings: 2" in result.output
     assert "Tank A" in result.output
+    line = next(line for line in result.output.splitlines() if "recording_002" in line)
+    assert line.startswith("  recording_002  ") and line.count("cannot be read") == 1
     assert (
-        "recording_002  (cannot be read: recordings/recording_002/recording.yaml"
-        in result.output
+        "recordings/recording_002/recording.yaml cannot be read: " in line
+        or "made by a newer Detail" in line
     )
+    assert str(broken.dir) not in line  # the file is named from the experiment
+    assert '1 item cannot be read; run "detail experiment check' in result.output
 
 
 # --------------------------------------------------------------------------- #
@@ -175,7 +179,7 @@ def test_one_unreadable_config_costs_its_own_experiment(tmp_path, monkeypatch):
     assert [e.name for e in listing.items] == ["healthy"]
     (entry,) = listing.unreadable
     assert (entry.kind, entry.id, entry.path) == ("experiment", "broken", "config.yaml")
-    assert entry.detail.startswith("config.yaml is not valid YAML"), entry.detail
+    assert entry.detail.startswith("config.yaml cannot be read: line"), entry.detail
 
 
 # --------------------------------------------------------------------------- #

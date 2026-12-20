@@ -1,0 +1,52 @@
+{
+  "format": "render_preview",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{name}": {
+      "files": {
+        "preview.json": {
+          "members": {
+            "n_sample_frames": "int",
+            "renderer_spec": {
+              "list": {
+                "members": {
+                  "size": "int",
+                  "type": "str"
+                },
+                "optional": [
+                  "size"
+                ]
+              }
+            },
+            "sampled_detections": {
+              "list": {
+                "members": {
+                  "det_row": "int",
+                  "frame_idx_requested": "int",
+                  "part_index": "int",
+                  "track_id": "int"
+                },
+                "optional": []
+              }
+            },
+            "seed": "int",
+            "track_colors": {
+              "members": {
+                "0": {
+                  "list": "int"
+                }
+              },
+              "optional": []
+            },
+            "track_ids": {
+              "list": "int"
+            },
+            "tracking_run_id": "str"
+          },
+          "optional": []
+        }
+      }
+    }
+  }
+}

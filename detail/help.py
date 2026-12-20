@@ -90,6 +90,7 @@ PAGE_DOCS: dict[str, HelpTopic] = {
     "analysis_run": HelpTopic("gui", "analysis"),
     "comparisons": HelpTopic("gui", "comparisons"),
     "comparison": HelpTopic("gui", "comparisons"),
+    "unreadable": HelpTopic("gui", "unreadable-items"),
     "tools_group": HelpTopic("gui", "tools"),
     "quick_segment": HelpTopic("gui", "tools"),
     "tool": HelpTopic("gui", "tools"),

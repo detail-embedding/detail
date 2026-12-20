@@ -35,7 +35,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 
 from detail.core import atomic
 from detail.core.examples import PURPOSES, ExampleSet
@@ -45,8 +44,8 @@ from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
 from detail.storage import read_cache
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 EXAMPLES_FILENAME = "examples.yaml"
 FRAMES_DIR = "frames"
 ID_PREFIX = "ex"
@@ -72,7 +71,7 @@ def read_set(experiment_dir: Path | str, set_id: str) -> ExampleSet:
             f"no example set {set_id!r} in this experiment; it has "
             f"{discover_sets(experiment_dir) or 'none'}"
         )
-    return ExampleSet.from_dict(yaml.safe_load(atomic.read_text(path)))
+    return ExampleSet.from_dict(records.read_record(path, "example_set", cached=True))
 
 
 def list_sets(
@@ -80,13 +79,15 @@ def list_sets(
 ) -> list[ExampleSet]:
     """Every readable set, optionally of one ``purpose``; one torn file costs its row, not
     the listing (``dirscan``)."""
-    records = dirscan.read_each(
+    found = dirscan.read_each(
         discover_sets(experiment_dir),
-        lambda set_id: yaml.safe_load(
-            atomic.read_text(set_dir(experiment_dir, set_id) / EXAMPLES_FILENAME)
+        lambda set_id: records.read_record(
+            set_dir(experiment_dir, set_id) / EXAMPLES_FILENAME,
+            "example_set",
+            cached=True,
         ),
     )
-    sets = [ExampleSet.from_dict(r) for r in records]
+    sets = [ExampleSet.from_dict(r) for r in found]
     if purpose is not None:
         sets = [s for s in sets if s.purpose == purpose]
     return sets
@@ -97,11 +98,7 @@ def write_set(experiment_dir: Path | str, example_set: ExampleSet) -> None:
     marks and the images' own hashes, atomically."""
     out = example_set.to_dict(image_hashes=image_hashes(experiment_dir, example_set))
     path = set_dir(experiment_dir, example_set.id) / EXAMPLES_FILENAME
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        yaml.dump(out, handle, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(path, "example_set", out)
 
 
 def _reserve_id(root: Path) -> str:
@@ -229,7 +226,7 @@ def runs_using(experiment_dir: Path | str, set_id: str) -> list[tuple[str, str]]
     out = []
     for recording_dir in dirscan.child_dirs(root):
         for meta in sorted((recording_dir / "keypoint_detect").glob("*/detect.yaml")):
-            data = yaml.safe_load(atomic.read_text(meta)) or {}
+            data = records.read_record(meta, "keypoint_detect_record")
             ref = data.get("example_set") or {}
             if ref.get("id") == set_id:
                 out.append((recording_dir.name, meta.parent.name))

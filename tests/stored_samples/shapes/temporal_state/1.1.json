@@ -1,0 +1,78 @@
+{
+  "format": "temporal_state",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "temporal_clustering.yaml": {
+      "members": {
+        "clip_edits": {
+          "list": {
+            "members": {
+              "at": "str",
+              "end_t_ns": "int",
+              "from_label": "str",
+              "recording_id": "str",
+              "subject": "int",
+              "t_ns": "int",
+              "to_label": "null"
+            },
+            "optional": []
+          }
+        },
+        "embed_run_id": "str",
+        "embed_run_ids": {
+          "map": "str"
+        },
+        "granularity": "null",
+        "label_origins": {
+          "map": {
+            "members": {
+              "column": "str",
+              "comparison": "str",
+              "kept": "str",
+              "relation": "str",
+              "screen": "str",
+              "text": "str"
+            },
+            "optional": []
+          }
+        },
+        "labels": {
+          "map": "str"
+        },
+        "membership_changed_at": {
+          "map": "empty"
+        },
+        "method": "str",
+        "method_params": {
+          "map": {
+            "any_of": [
+              "float",
+              "int",
+              "null",
+              "str"
+            ]
+          }
+        },
+        "names_by_granularity": {
+          "map": "empty"
+        },
+        "node_labels": {
+          "map": "str"
+        },
+        "resolved_names": {
+          "map": "str"
+        },
+        "resolved_paths": {
+          "map": "str"
+        },
+        "schema_version": "int",
+        "source_recording_ids": {
+          "list": "str"
+        },
+        "track_id": "int"
+      },
+      "optional": []
+    }
+  }
+}

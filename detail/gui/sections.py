@@ -39,17 +39,31 @@ class Section:
     title: str
     child_kind: str | None = None
     children: Callable[[object], Sequence[tuple[str, object]]] | None = None
+    #: The kinds of unreadable item this section lists after its readable children
+    #: (``Experiment.unreadable_entries``).
+    unreadable_kinds: tuple[str, ...] = ()
 
     def child_items(self, experiment) -> list[tuple[str, object]]:
         """``(label, child_id)`` pairs for the rail, or empty for a leaf section."""
         return [] if self.children is None else list(self.children(experiment))
 
+    def unreadable_items(self, experiment) -> list:
+        """The section's items whose own record cannot be read, one ``UnreadableEntry``
+        each. Off the UI thread, with the children, and after them: ``files=False`` reads
+        only the record the children's listing just read, through the same cache, so an
+        item that reads costs no file read here."""
+        if not self.unreadable_kinds:
+            return []
+        return experiment.unreadable_entries(  # off-thread (see the docstring)
+            progress=None, kinds=self.unreadable_kinds, files=False
+        )
+
 
 def _recordings(experiment):
     # The name is the handle (§11) — the id is the tool's, opaque, and shown on the
     # recording's own page for when you need to quote it.
-    # Readable recordings only. One that cannot be read has no page to open, so a rail child
-    # would lead nowhere; it is a row on the Recordings page this section opens (#152).
+    # Readable recordings only. One that cannot be read is listed after them
+    # (`Section.unreadable_items`) and opens the unreadable item's page.
     return [
         (r.name, (experiment, r.id))
         for r in experiment.recording_listing().items  # off-thread (see the docstring)
@@ -93,17 +107,20 @@ def _comparisons(experiment):
 
 EXPERIMENT_SECTIONS: tuple[Section, ...] = (
     Section("metadata", "Recording information"),
-    Section("recordings", "Recordings", "recording", _recordings),
+    Section("recordings", "Recordings", "recording", _recordings, ("recording",)),
     # Before the pipeline, in the order the work is done: a dataset and a trained model are
     # what a detection run is given. They were drill-ins off the Model manager until its
     # rework dropped the Trained-models link, leaving the page reachable only by deleting a
     # model — a rail node is a door no page rework can take away.
-    Section("datasets", "Datasets", "dataset", _datasets),
-    Section("models", "Models", "model", _models),
-    Section("runs", "Processing pipeline", "run", _runs),
-    Section("analysis", "Analysis", "analysis_run", _analysis_runs),
-    Section("comparisons", "Comparisons", "comparison", _comparisons),
+    Section("datasets", "Datasets", "dataset", _datasets, ("dataset",)),
+    Section("models", "Models", "model", _models, ("model", "distill")),
+    Section("runs", "Processing pipeline", "run", _runs, ("run",)),
+    Section("analysis", "Analysis", "analysis_run", _analysis_runs, ("analysis_run",)),
+    Section("comparisons", "Comparisons", "comparison", _comparisons, ("comparison",)),
 )
+
+#: The rail kind of a row for an item that cannot be read; its payload is the entry.
+UNREADABLE = "unreadable"
 
 SECTION_KINDS: frozenset[str] = frozenset(s.kind for s in EXPERIMENT_SECTIONS)
 

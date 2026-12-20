@@ -1,0 +1,27 @@
+{
+  "format": "audit_log",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "audit.csv": {
+      "columns": {
+        "members": {
+          "answer": "empty",
+          "drawn_at": "str",
+          "human_label": "str",
+          "instance_id": "str",
+          "score": "float"
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "instance_id",
+        "score",
+        "human_label",
+        "drawn_at",
+        "answer"
+      ]
+    }
+  }
+}

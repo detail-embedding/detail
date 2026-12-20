@@ -18,6 +18,8 @@ from enum import Enum
 
 import numpy as np
 
+from detail.core import records
+
 
 # --------------------------------------------------------------------------- #
 # Job status
@@ -336,7 +338,7 @@ class ComputeTarget:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ComputeTarget":
-        return cls(**d)
+        return cls(**records.known_keys(d, cls))
 
 
 # --------------------------------------------------------------------------- #
@@ -449,7 +451,7 @@ class LabelingClass:
 
     @classmethod
     def from_dict(cls, d: dict) -> "LabelingClass":
-        return cls(**d)
+        return cls(**records.known_keys(d, cls))
 
 
 @dataclass
@@ -886,6 +888,12 @@ def job_from_dict(d: dict) -> Job:
     return cls.from_dict(d)
 
 
+def is_job_type(tag: object) -> bool:
+    """Whether ``tag`` names a job type this Detail has registered. A stored job of a
+    module since removed carries one it does not."""
+    return tag in _JOB_TYPES
+
+
 def job_type_tag(job: Job) -> str:
     """The discriminator tag for a job (e.g. ``DetectionJob`` -> ``"detection"``)."""
     tag = _JOB_TAGS.get(type(job))
@@ -1021,7 +1029,7 @@ def progress_event_from_dict(d: dict) -> ProgressEvent:
     cls = _PROGRESS_EVENT_TYPES.get(tag)
     if cls is None:
         raise ValueError(f"unknown progress event type: {tag!r}")
-    return cls(**d)
+    return cls(**records.known_keys(d, cls))
 
 
 @dataclass

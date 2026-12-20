@@ -305,7 +305,20 @@ def test_a_missing_file_gives_the_defaults_and_is_not_remembered(machine):
 # --------------------------------------------------------------------------- #
 
 _READ_CALLS = frozenset(
-    {"safe_load", "load", "full_load", "unsafe_load", "read_text", "read_bytes", "read"}
+    {
+        "safe_load",
+        "load",
+        "full_load",
+        "unsafe_load",
+        "read_text",
+        "read_bytes",
+        "read",
+        # the record doorway's reads (a rewrite reads what it keeps)
+        "read_record",
+        "parse_record",
+        "update_record",
+        "save_record",
+    }
 )
 _UNCACHED = frozenset({"read_storage_fresh", "_parse_storage"})
 
@@ -316,6 +329,9 @@ ALLOWED = {
     ("detail/storage/locations.py", "read_storage_fresh"): "the uncached read itself",
     ("detail/storage/roots.py", "register_root"): (
         "read-modify-write under the file lock: it must merge into what is on disk"
+    ),
+    ("detail/storage/roots.py", "_write"): (
+        "register_root's write: the record doorway reads the file to keep its number"
     ),
 }
 

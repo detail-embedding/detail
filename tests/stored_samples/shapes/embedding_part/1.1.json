@@ -1,0 +1,87 @@
+{
+  "format": "embedding_part",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{part}.zarr": {
+      "arrays": {
+        "align_mirrored": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "bool",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "det_row": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "embedding": {
+          "chunks": [
+            1000,
+            "D"
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "D"
+          ]
+        },
+        "frame_idx": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "heading_deg": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "heading_source": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int8",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "t_ns": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        }
+      },
+      "attrs": {
+        "members": {
+          "schema_version": "int"
+        },
+        "optional": []
+      },
+      "groups": {},
+      "open_arrays": null
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "format": "timestamp_map",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{part}.csv": {
+      "columns": {
+        "members": {
+          "frame_idx": "int",
+          "t_ns": "int"
+        },
+        "optional": []
+      },
+      "open_columns": null,
+      "order": [
+        "frame_idx",
+        "t_ns"
+      ]
+    }
+  }
+}

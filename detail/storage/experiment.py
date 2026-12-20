@@ -6,21 +6,20 @@ machine-specific config, and no credentials (Tenet 6, Tenet 14). Recordings are
 discovered by scanning `recordings/`, never listed in config.
 """
 
-import os
-import uuid
+import contextlib
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-import yaml
 
 from detail.core import atomic
+from detail.core import formats
 from detail.core.errors import UserInputError
 from detail.storage import dirscan
 from detail.storage import read_cache
-from detail.storage.user_yaml import read_user_yaml
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 CONFIG_FILENAME = "config.yaml"
+CONFIG_LOCK_FILENAME = "config.yaml.lock"
 SUBDIRS = ("recordings", "analysis", "models", "datasets", "runs")
 
 
@@ -50,7 +49,7 @@ def create_experiment(
 #: What every surface says for an experiment whose ``config.yaml`` number is above the one
 #: this Detail reads: a later release raised it when the experiment first used a feature an
 #: older copy would misread.
-NEWER_DETAIL = "This experiment was made by a newer Detail. Update Detail to open it."
+NEWER_DETAIL = records.newer_sentence("experiment")
 
 
 def _refuse_legacy_layout(exp_dir: Path) -> None:
@@ -64,24 +63,7 @@ def _refuse_legacy_layout(exp_dir: Path) -> None:
 
 def _parse_config(exp_dir: Path, path: Path) -> dict:
     _refuse_legacy_layout(exp_dir)
-    config = read_user_yaml(path)
-    if not isinstance(config, dict):
-        raise UserInputError(f"{path} is not a mapping")
-    found = config.get("schema_version")
-    if (
-        isinstance(found, int)
-        and not isinstance(found, bool)
-        and found > SCHEMA_VERSION
-    ):
-        # Two lines: a surface with room for one (a card, a table row) shows the first.
-        raise UserInputError(
-            f"{NEWER_DETAIL}\n"
-            f"{CONFIG_FILENAME}: number {found}; this Detail reads up to {SCHEMA_VERSION}"
-        )
-    if found != SCHEMA_VERSION:
-        raise UserInputError(
-            f"{path} schema_version is {found!r}, expected {SCHEMA_VERSION}"
-        )
+    config = records.read_record(path, "experiment_config")
     if not config.get("name"):
         raise UserInputError(f"{path} has no 'name'")
     return config
@@ -99,10 +81,10 @@ def read_config(experiment_dir: Path | str) -> dict:
 
     Raises:
         FileNotFoundError: If ``config.yaml`` is absent.
-        ValueError: If it is malformed, has the wrong ``schema_version``, or has
-            no ``name``. A ``schema_version`` above the one this Detail reads raises a
-            ``UserInputError`` whose first line is :data:`NEWER_DETAIL` and whose second
-            names the number found and the number read.
+        ValueError: If it is malformed or has no ``name``. A damaged file is an
+            ``UnreadableFileError``; a ``schema_version`` above the one this Detail reads
+            is a ``NewerFormatError`` whose message is :data:`NEWER_DETAIL` and whose
+            ``detail`` names the number found and the number read.
     """
     exp_dir = Path(experiment_dir)
     path = exp_dir / CONFIG_FILENAME
@@ -116,30 +98,87 @@ def read_config(experiment_dir: Path | str) -> dict:
 
 
 def write_config(experiment_dir: Path | str, config: dict) -> None:
-    """Write ``config.yaml`` with ``schema_version`` forced to the literal first key (Tenet 7).
+    """Write ``config.yaml`` through the record doorway: a new file with the format's
+    number first, an existing one keeping the number it carries (``records.save_record``).
 
     Atomic, because it is rewritten while it is read — Home reads it for every experiment
-    card — and with a temp name **unique to this writer**, because it has more than one:
-    ``set_metadata`` from the GUI and ``next_recording_id`` from any process that adds a
-    recording (a CLI import beside the GUI). On a shared ``config.yaml.tmp`` the second
-    ``os.replace`` finds the first already moved it; ``roots._write`` is the same case.
+    card — and with a temp name unique to the writer (the doorway's), because it has more
+    than one: ``set_metadata`` from the GUI and ``next_recording_id`` from any process that
+    adds a recording (a CLI import beside the GUI).
     """
     if not config.get("name"):
         raise ValueError("config must have a non-empty 'name'")
-    ordered = {"schema_version": SCHEMA_VERSION}
-    for key, value in config.items():
-        if key != "schema_version":
-            ordered[key] = value
     path = Path(experiment_dir) / CONFIG_FILENAME
-    tmp = path.parent / f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    if path.is_file():
+        records.save_record(path, "experiment_config", config)  # keeps its number
+    else:
+        # A new experiment is at 1, whatever the highest number this Detail reads: it
+        # holds no feature that raises it (`require_number`).
+        records.write_record(path, "experiment_config", config, number=1)
+
+
+@contextlib.contextmanager
+def _config_lock(experiment_dir: Path | str):
+    """The lock every read-modify-write of ``config.yaml`` holds: without it two of them
+    (a recording added from the CLI beside a rename in the app, or either beside
+    ``require_number``) each write back what they read and one change is lost."""
+    lock = atomic.file_lock(Path(experiment_dir) / CONFIG_LOCK_FILENAME)
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            yaml.dump(ordered, f, sort_keys=False)
-        atomic.replace(tmp, path)
+        lock.__enter__()
+    except PermissionError as error:
+        # Name the experiment, not the lock file beside its config: the folder is what a
+        # person can do something about (a read-only share, another user's files).
+        raise PermissionError(
+            error.errno, error.strerror, str(Path(experiment_dir))
+        ) from error
+    try:
+        yield
     finally:
-        tmp.unlink(
-            missing_ok=True
-        )  # a failed write must not leave litter in the experiment
+        lock.__exit__(None, None, None)
+
+
+def require_number(experiment_dir: Path | str, number: int, feature: str) -> None:
+    """Raise ``config.yaml``'s number to at least ``number``, because ``feature`` is
+    about to be written (``DESIGN_PLAN.md`` §3 *The experiment's number*).
+
+    A copy of Detail older than the one that added ``feature`` would read a file holding
+    it and do the wrong thing without an error. Raising the experiment's number first
+    makes every such copy refuse the experiment whole, with the newer-Detail sentence.
+
+    **Where a launch calls this:** in the launch path every launch goes through, after
+    the launch's full check has passed (a refused launch raises nothing) and before the
+    first run record, job or ``recording.yaml`` entry is written, on every path that
+    writes a run record: a new run, a one-recording run, a retry, "Start from", a
+    labeling or distill launch, the keypoint launches. No launch calls it yet; the first
+    feature in ``formats.EXPERIMENT_FEATURES`` adds the call with its row.
+
+    This is the one write that changes ``config.yaml``'s number. It is a no-op when the
+    number is already there, and the number never goes back, even if the run that needed
+    it is cancelled or deleted. Nothing records which feature raised it: the file check
+    finds the features by reading the files.
+
+    Args:
+        experiment_dir: The experiment.
+        number: The number the feature needs.
+        feature: The feature's id in ``formats.EXPERIMENT_FEATURES``.
+
+    Raises:
+        KeyError: ``feature`` is not in ``EXPERIMENT_FEATURES`` (a code bug).
+        NewerFormatError: ``config.yaml`` is already above what this Detail reads.
+        ValueError: ``number`` is above what this Detail reads (a code bug).
+    """
+    if feature not in formats.EXPERIMENT_FEATURES:
+        raise KeyError(
+            f"{feature!r} is not an experiment feature; add its row to "
+            "core/formats.py::EXPERIMENT_FEATURES"
+        )
+    path = Path(experiment_dir) / CONFIG_FILENAME
+    with _config_lock(experiment_dir):
+        if records.record_number(path, "experiment_config") >= number:
+            return
+        records.update_record(
+            path, "experiment_config", lambda _held: None, number=number
+        )
 
 
 RECORDING_ID_PREFIX = "recording_"
@@ -160,16 +199,22 @@ def next_recording_id(experiment_dir: Path | str) -> str:
     order.
     """
     exp_dir = Path(experiment_dir)
-    config = read_config(exp_dir)
-    index = int(config.get("next_recording_index", 0))
-    existing = set(discover_recordings(exp_dir))
-    while True:
-        recording_id = f"{RECORDING_ID_PREFIX}{index:0{_RECORDING_ID_DIGITS}d}"
-        index += 1
-        if recording_id not in existing:
-            break
-    config["next_recording_index"] = index
-    write_config(exp_dir, config)
+    with _config_lock(exp_dir):
+        # Read under the lock, and from the file: a counter read before another writer's
+        # bump would hand the same id out twice.
+        config = records.read_record(exp_dir / CONFIG_FILENAME, "experiment_config")
+        index = int(config.get("next_recording_index", 0))
+        existing = set(discover_recordings(exp_dir))
+        while True:
+            recording_id = f"{RECORDING_ID_PREFIX}{index:0{_RECORDING_ID_DIGITS}d}"
+            index += 1
+            if recording_id not in existing:
+                break
+        records.update_record(
+            exp_dir / CONFIG_FILENAME,
+            "experiment_config",
+            lambda held: held.update(next_recording_index=index),
+        )
     return recording_id
 
 
@@ -186,14 +231,19 @@ def set_metadata(
     Raises:
         ValueError: If ``name`` is given but empty.
     """
-    config = read_config(experiment_dir)
-    if name is not None:
-        if not name:
-            raise ValueError("experiment name must be non-empty")
-        config["name"] = name
-    if description is not None:
-        config["description"] = description
-    write_config(experiment_dir, config)
+    if name is not None and not name:
+        raise ValueError("experiment name must be non-empty")
+
+    def change(config: dict) -> None:
+        if name is not None:
+            config["name"] = name
+        if description is not None:
+            config["description"] = description
+
+    with _config_lock(experiment_dir):
+        records.update_record(
+            Path(experiment_dir) / CONFIG_FILENAME, "experiment_config", change
+        )
 
 
 def discover_recordings(experiment_dir: Path | str) -> list[str]:

@@ -29,9 +29,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 
-from detail.core import atomic
 from detail.core import subject
 from detail.analysis.geometry import mask_extent
 from detail.analysis.geometry import window_centre_norm
@@ -39,10 +37,9 @@ from detail.configs.location_export import LocationExportConfig
 from detail.core.utils import active_polygon_at_frame
 from detail.executor import rundir
 from detail.storage import recording as recording_store
+from detail.storage import records
 from detail.storage import spatial as spatial_store
 from detail.storage.zarr_io import PartZarrReader
-
-SCHEMA_VERSION = 1
 
 #: The body's columns, after every column an older export has, so a reader that takes
 #: columns by position still finds what it found before.
@@ -360,8 +357,10 @@ def _plan_groups(parts, tracking_dir: Path, offsets: list[int]) -> list[tuple]:
     """
     planned = []
     for part_index, det_part in parts:
-        reader = PartZarrReader(det_part)
-        assign = PartZarrReader(tracking_dir / "assignments" / det_part.name)
+        reader = PartZarrReader(det_part, "detection_part")
+        assign = PartZarrReader(
+            tracking_dir / "assignments" / det_part.name, "track_assignment"
+        )
         object_id = np.asarray(assign.column("object_id"))
         frame_idx = np.asarray(reader.column("frame_idx"))
         t_ns = np.asarray(reader.column("t_ns"))
@@ -418,7 +417,7 @@ def compute_location_tables(
     options = options if options is not None else LocationExportConfig()
     recording_dir = Path(recording.dir)
     tracking_dir = recording_dir / "tracking" / tracking_run_id
-    track_meta = yaml.safe_load(atomic.read_text(tracking_dir / "track.yaml"))
+    track_meta = records.read_record(tracking_dir / "track.yaml", "track_record")
     detection_run_id = track_meta["detection_run_id"]
     detection_dir = recording_dir / "detections" / detection_run_id
     det_env = rundir.read_envelope(detection_dir)
@@ -481,7 +480,7 @@ def compute_location_tables(
             groups = {key: rows for key, rows in groups.items() if key in kept}
             if not groups:
                 continue
-        det = PartZarrReader(det_part).read()
+        det = PartZarrReader(det_part, "detection_part").read()
         t_ns = np.asarray(det["t_ns"])
         bbox = np.asarray(det["bbox"])
         mask_rle = det["mask_rle"]
@@ -592,7 +591,6 @@ def compute_location_tables(
         roi_relations=(ROI_COLUMNS, roi_rows),
         point_relations=(POINT_COLUMNS, point_rows),
         source={
-            "schema_version": SCHEMA_VERSION,
             "tracking_run_id": tracking_run_id,
             "detection_run_id": detection_run_id,
             "every_n_frames": every_n_frames,

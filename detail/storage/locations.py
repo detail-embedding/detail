@@ -18,11 +18,10 @@ file grows by one alias per folder a video is imported from. Guard and write-up:
 import os
 from pathlib import Path
 
-import yaml
 
-from detail.core import atomic
 from detail.storage import dirscan
 from detail.storage import read_cache
+from detail.storage import records
 
 # ``DETAIL_CONFIG_DIR`` relocates this machine's config (storage.yaml, credentials.yaml).
 # Read at import, which is what makes it work for a **spawned worker**: the child imports
@@ -134,4 +133,4 @@ def read_storage_fresh() -> dict:
 
 
 def _parse_storage() -> dict:
-    return yaml.safe_load(atomic.read_text(STORAGE_PATH)) or {}
+    return records.read_record(STORAGE_PATH, "machine_storage", empty_ok=True)

@@ -131,6 +131,12 @@ FILE_TIER = {
     # the app on it: seconds per set, and one more set with every change of format.
     "tests/storage/test_old_data_reads.py": "slow",
     "tests/storage/test_old_results_unchanged.py": "slow",
+    # The same, and most of their tests copy the set's experiment to break one file of it
+    # (measured with -n 8 on 32 cores: 98 s, 93 s, 37 s and 33 s of test time).
+    "tests/api/test_unreadable_entries.py": "slow",
+    "tests/api/test_check_files.py": "slow",
+    "tests/test_cli_experiment_check.py": "slow",
+    "tests/storage/test_format_shapes.py": "slow",
     "tests/storage/test_export.py": "slow",
     "tests/storage/test_manifest.py": "slow",
     "tests/storage/test_video.py": "slow",
@@ -205,6 +211,19 @@ GUARD_FILES = frozenset(
         # The stored samples' build plan names every registered module, tracker, importer,
         # method, tool, trainer, input image, export target and kind of note.
         "tests/storage/test_stored_samples.py",
+        # Every line of the table of formats is well formed: its writer and readers
+        # exist, no path is claimed twice, every number has its shape.
+        "tests/storage/test_formats.py",
+        # Every record is parsed and dumped by the record doorway, which checks and
+        # writes the format's number; every record format's refusals, in words.
+        "tests/storage/test_record_doorway.py",
+        # No module holds its own copy of a format's number.
+        "tests/storage/test_format_numbers.py",
+        # No typed reader drops or stops on a setting it does not know; every module
+        # names its stored settings.
+        "tests/core/test_unknown_settings.py",
+        # No module reads a recording's run lists or streams past the per-entry check.
+        "tests/storage/test_run_list_readers.py",
         # The Release notes page opens with Detail's version number, and the number's three
         # hand-kept copies agree (#246).
         "tests/test_release_notes.py",
@@ -483,6 +502,8 @@ _HEAVY_CALLS = {
     "LocalExecutor": "drives the real executor",
     "ProcessPoolExecutor": "spawns a process pool",
     "multiprocessing.Process": "spawns a process",
+    # Its only use is the context's own `Process` / `Pool`, which this match cannot see.
+    "multiprocessing.get_context": "spawns a process",
     "cv2.VideoWriter": "encodes video",
 }
 
@@ -526,6 +547,10 @@ UNIT_EXEMPTIONS = {
     "the liveness probe is only wrong against a real process, so nothing smaller tests it; "
     "no workload. 4.7 s for the file on Windows (three PowerShell CIM lookups ~0.6 s each, "
     "two repo-wide AST scans ~1 s each)",
+    "tests/api/test_experiment_number.py": "two spawned interpreters write config.yaml at "
+    "once, no workload: a lost update needs two processes, and the guard of the "
+    "experiment's number belongs where it runs at every stage. 0.7 s for that test, 1.4 s "
+    "for the file on Windows",
     "tests/api/test_recording_identity.py": "cv2.VideoWriter writes 16x16 stub clips so a "
     "recording has a video part at all — 0.4 s for the file, no decode, no pipeline",
     "tests/models/test_dinov3.py": "torch is imported to build tiny fake tensors for the "

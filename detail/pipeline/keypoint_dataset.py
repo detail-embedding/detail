@@ -59,6 +59,7 @@ from detail.storage import datasets as datasets_store
 from detail.storage import example_sets
 from detail.storage import experiment as experiment_store
 from detail.storage import recording as recording_store
+from detail.storage import records
 from detail.storage.keypoint_runs import KeypointDetectRun
 from detail.storage.video import read_frame_at
 from detail.core.utils import resolve_device
@@ -140,9 +141,8 @@ def _complete_frames(recording_dir: Path, tracking_run_id: str) -> dict[str, set
     """Per part, the frames on which **every** detection is assigned to a track: an
     unassigned detection is an animal the student would see unlabelled."""
     tracking_dir = recording_dir / "tracking" / tracking_run_id
-    import yaml
 
-    meta = yaml.safe_load(atomic.read_text(tracking_dir / "track.yaml"))
+    meta = records.read_record(tracking_dir / "track.yaml", "track_record")
     detection_dir = recording_dir / "detections" / meta["detection_run_id"]
     out: dict[str, set[int]] = {}
     for det_path in sorted(detection_dir.glob("part_*.zarr")):
@@ -150,7 +150,9 @@ def _complete_frames(recording_dir: Path, tracking_run_id: str) -> dict[str, set
         if not assignment_path.is_dir():
             continue
         frame_idx = np.asarray(DetectionPartReader(det_path).column("frame_idx")[:])
-        object_id = np.asarray(PartZarrReader(assignment_path).read()["object_id"])
+        object_id = np.asarray(
+            PartZarrReader(assignment_path, "track_assignment").read()["object_id"]
+        )
         frames = set(int(f) for f in np.unique(frame_idx))
         frames -= set(int(f) for f in np.unique(frame_idx[object_id < 0]))
         out[det_path.stem] = frames

@@ -1,0 +1,33 @@
+{
+  "format": "track_record",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "track.yaml": {
+      "members": {
+        "arena_ids": {
+          "list": "str"
+        },
+        "created_at": "str",
+        "detection_run_id": "str",
+        "hyperparams": {
+          "map": {
+            "any_of": [
+              "bool",
+              "float",
+              "int"
+            ]
+          }
+        },
+        "id": "str",
+        "n_detections_assigned": "int",
+        "n_detections_unassigned": "int",
+        "n_tracks": "int",
+        "schema_version": "int",
+        "subject_labels": "null",
+        "tracker_id": "str"
+      },
+      "optional": []
+    }
+  }
+}

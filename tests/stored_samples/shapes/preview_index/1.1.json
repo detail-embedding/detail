@@ -1,0 +1,17 @@
+{
+  "format": "preview_index",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "index.json": {
+      "map": {
+        "members": {
+          "key": "str",
+          "mtime_ns": "int",
+          "size": "int"
+        },
+        "optional": []
+      }
+    }
+  }
+}

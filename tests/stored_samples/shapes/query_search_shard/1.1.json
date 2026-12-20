@@ -1,0 +1,39 @@
+{
+  "format": "query_search_shard",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{shard}.npz": {
+      "arrays": {
+        "end": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "peak": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "row_offset": {
+          "dtype": "int64",
+          "shape": []
+        },
+        "score": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "start": {
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        }
+      }
+    }
+  }
+}

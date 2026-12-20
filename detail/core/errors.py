@@ -15,3 +15,62 @@ real programming mistake still prints its traceback, where it can be reported an
 
 class UserInputError(ValueError):
     """An ordinary input mistake: the message names the thing and says how to fix it."""
+
+
+class StoredFormatError(UserInputError):
+    """A stored file this Detail cannot read as its format (``DESIGN_PLAN.md`` §2).
+
+    ``str(exc)`` is the sentence alone, the one line a surface with room for one line
+    shows. ``detail`` is the second line where there is room: which file, and which number
+    or member.
+
+    Attributes:
+        path: The file, relative POSIX from its root where that could be worked out.
+        format: The name of the file's line in the table of formats.
+        reason: The sentence; also ``str(exc)``.
+        found: The number the file carries, when the number is the reason.
+        supported: The highest number this Detail reads, when the number is the reason.
+        detail: The one-line detail, or ``""``.
+    """
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        path: str = "",
+        format: str = "",
+        found: int | None = None,
+        supported: int | None = None,
+        detail: str = "",
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.path = path
+        self.format = format
+        self.found = found
+        self.supported = supported
+        self.detail = detail
+
+    @property
+    def text(self) -> str:
+        """The sentence, and the detail on a second line where there is one: what a
+        surface with room for two lines shows (a dialog, a terminal)."""
+        return f"{self.reason}\n{self.detail}" if self.detail else self.reason
+
+
+class NewerFormatError(StoredFormatError):
+    """The file was made by a newer Detail: it carries a higher number than this Detail
+    reads. A member this Detail does not know is never the reason."""
+
+
+class PreReleaseFormatError(StoredFormatError):
+    """The file has a form written only before the first release."""
+
+
+class UnreadableFileError(StoredFormatError):
+    """The file is damaged: empty, not text, not parseable, or not the kind of file its
+    place says it is."""
+
+
+class OlderFormatAppendError(StoredFormatError):
+    """A store an older Detail started was opened to be grown by this one."""

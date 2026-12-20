@@ -1,0 +1,97 @@
+{
+  "format": "tool_run",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "tool.yaml": {
+      "members": {
+        "compute": {
+          "members": {
+            "backend": "str",
+            "cloud_instance": "null",
+            "cloud_provider": "null",
+            "device_indices": "null"
+          },
+          "optional": []
+        },
+        "config": {
+          "map": {
+            "any_of": [
+              "bool",
+              "int",
+              "str"
+            ]
+          }
+        },
+        "created_at": "str",
+        "id": "str",
+        "label": "str",
+        "model_id": "str",
+        "model_variant": "null",
+        "prompt": {
+          "members": {
+            "targets": {
+              "list": {
+                "members": {
+                  "class_name": "str",
+                  "cue": "str",
+                  "cue_type": "str"
+                },
+                "optional": []
+              }
+            }
+          },
+          "optional": []
+        },
+        "prompts": {
+          "list": {
+            "members": {
+              "targets": {
+                "list": {
+                  "members": {
+                    "class_name": "str",
+                    "cue": "str",
+                    "cue_type": "str"
+                  },
+                  "optional": []
+                }
+              }
+            },
+            "optional": []
+          }
+        },
+        "result": {
+          "map": {
+            "any_of": [
+              "bool",
+              "float",
+              "int",
+              {
+                "list": "int"
+              },
+              {
+                "members": {
+                  "mouse": "int",
+                  "prompt_test": "str"
+                },
+                "optional": [
+                  "mouse",
+                  "prompt_test"
+                ]
+              },
+              "str"
+            ]
+          }
+        },
+        "schema_version": "int",
+        "source_video": "str",
+        "source_videos": {
+          "list": "str"
+        },
+        "status": "str",
+        "tool_id": "str"
+      },
+      "optional": []
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "format": "heading_definitions",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "heading_definitions.yaml": {
+      "members": {
+        "definitions": {
+          "list": {
+            "members": {
+              "back": {
+                "list": "str"
+              },
+              "front": {
+                "list": "str"
+              },
+              "name": "str"
+            },
+            "optional": []
+          }
+        },
+        "schema_version": "int"
+      },
+      "optional": []
+    }
+  }
+}

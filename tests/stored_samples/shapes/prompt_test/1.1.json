@@ -1,0 +1,87 @@
+{
+  "format": "prompt_test",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{test}": {
+      "files": {
+        "test.json": {
+          "members": {
+            "compute": {
+              "members": {
+                "backend": "str",
+                "cloud_instance": "null",
+                "cloud_provider": "null",
+                "device_indices": "null"
+              },
+              "optional": []
+            },
+            "frame_results": {
+              "list": {
+                "members": {
+                  "counts": {
+                    "members": {
+                      "prompt_0": "int",
+                      "prompt_1": "int"
+                    },
+                    "optional": []
+                  },
+                  "frame_idx": "int",
+                  "part_index": "int"
+                },
+                "optional": []
+              }
+            },
+            "min_conf": "float",
+            "model_id": "str",
+            "n_sample_frames": "int",
+            "prompt_colors": {
+              "members": {
+                "prompt_0": {
+                  "list": "int"
+                },
+                "prompt_1": {
+                  "list": "int"
+                }
+              },
+              "optional": []
+            },
+            "prompts": {
+              "list": {
+                "members": {
+                  "label": "str",
+                  "prompt": {
+                    "members": {
+                      "targets": {
+                        "list": {
+                          "members": {
+                            "class_name": "str",
+                            "cue": "str",
+                            "cue_type": "str"
+                          },
+                          "optional": []
+                        }
+                      }
+                    },
+                    "optional": []
+                  }
+                },
+                "optional": []
+              }
+            },
+            "sampled_frames": {
+              "list": {
+                "members": {
+                  "frame_idx_requested": "int",
+                  "part_index": "int"
+                },
+                "optional": []
+              }
+            }
+          },
+          "optional": []
+        }
+      }
+    }
+  }
+}

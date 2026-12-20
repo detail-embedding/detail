@@ -14,13 +14,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-import yaml
 
 from detail.core.errors import UserInputError
 from detail.core.examples import ExampleFrame, ExampleMark, ExampleSet
 from detail.core.skeleton import Skeleton
 from detail.pipeline import subject_frames
 from detail.storage import example_sets as example_store
+from detail.storage import records
 from detail.storage.user_yaml import read_user_yaml
 
 if TYPE_CHECKING:
@@ -343,11 +343,7 @@ def import_example_set(experiment: "Experiment", yaml_path: Path | str) -> Examp
             path.stem,
             library.skeleton_from_file_body(data, path, bare=True),
         )
-    if data.get("schema_version") != example_store.SCHEMA_VERSION:
-        raise ValueError(
-            f"{path} schema_version is {data.get('schema_version')!r}, expected "
-            f"{example_store.SCHEMA_VERSION}"
-        )
+    records.check_body(data, "example_set_file", path)
     data.setdefault("id", "imported")
     data.setdefault("name", path.stem)
     source = _parse_example_set(data, path)
@@ -501,8 +497,6 @@ def export_example_set(
     """
     import shutil
 
-    from detail.core import atomic
-
     current = example_store.read_set(experiment.dir, set_id)
     out = Path(out_dir)
     target = out / example_store.EXAMPLES_FILENAME
@@ -517,10 +511,7 @@ def export_example_set(
     body = current.to_dict(
         image_hashes=example_store.image_hashes(experiment.dir, current)
     )
-    tmp = out / (target.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        yaml.dump(body, handle, sort_keys=False)
-    atomic.replace(tmp, target)
+    records.write_record(target, "example_set_file", body)
     return target
 
 

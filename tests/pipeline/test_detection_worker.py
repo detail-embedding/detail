@@ -172,7 +172,7 @@ def test_run_part_writes_zarr_and_returns_status(tmp_path):
     assert result["dropped_frames"] == []
 
     # zarr is readable and has n_frames rows (one detection per frame)
-    rows = PartZarrReader(out_zarr).read()
+    rows = PartZarrReader(out_zarr, "detection_part").read()
     assert rows["frame_idx"].shape[0] == n_frames
     assert rows["t_ns"].tolist() == [i * 1000 for i in range(n_frames)]
 
@@ -272,7 +272,7 @@ def test_an_edit_list_trimmed_part_is_placed_by_the_frames_it_shows(
 
     assert result["status"] == "complete"
     assert result["dropped_frames"] == []
-    rows = PartZarrReader(run_dir / "part_001.zarr").read()
+    rows = PartZarrReader(run_dir / "part_001.zarr", "detection_part").read()
     assert rows["t_ns"].tolist() == t_ns.tolist()
 
     stale = np.concatenate([np.arange(-5, 0, dtype=np.int64) * 10_000_000, t_ns])
@@ -310,7 +310,7 @@ def test_run_part_batches_frames(tmp_path):
 
     assert result["status"] == "complete"
     assert result["frames_done"] == n_frames
-    rows = PartZarrReader(out_zarr).read()
+    rows = PartZarrReader(out_zarr, "detection_part").read()
     assert rows["frame_idx"].shape[0] == n_frames  # one detection per frame, unchanged
     assert rows["t_ns"].tolist() == [i * 1000 for i in range(n_frames)]
     # genuinely batched: every frame accounted for, in multi-frame calls, fewer
@@ -387,7 +387,7 @@ def test_run_part_low_conf_filtered(tmp_path):
         conf_threshold=0.95,  # above the fake's 0.9
         gpu_idx=None,
     )
-    rows = PartZarrReader(run_dir / "part_001.zarr").read()
+    rows = PartZarrReader(run_dir / "part_001.zarr", "detection_part").read()
     assert rows["frame_idx"].shape[0] == 0
 
 
@@ -616,7 +616,7 @@ def test_run_part_batch_with_zero_detection_frames(tmp_path):
     out_zarr = run_dir / "part_001.zarr"
     result = _run_part(recording_dir, data, out_zarr, _EvenEmptyModel(), batch_size=3)
     assert result["status"] == "complete" and result["frames_done"] == n_frames
-    rows = PartZarrReader(out_zarr).read()
+    rows = PartZarrReader(out_zarr, "detection_part").read()
     assert rows["frame_idx"].tolist() == [
         1,
         3,
@@ -635,7 +635,10 @@ def test_run_part_batch_larger_than_video(tmp_path):
     model = _BatchRecordingModel()
     result = _run_part(recording_dir, data, out_zarr, model, batch_size=100)
     assert result["status"] == "complete" and result["frames_done"] == n_frames
-    assert PartZarrReader(out_zarr).read()["frame_idx"].shape[0] == n_frames
+    assert (
+        PartZarrReader(out_zarr, "detection_part").read()["frame_idx"].shape[0]
+        == n_frames
+    )
     assert model.batch_sizes == [
         n_frames
     ]  # exactly one trailing flush of the whole part
@@ -670,7 +673,7 @@ def test_run_part_stop_mid_batch_frames_done_matches_rows(tmp_path):
         recording_dir, data, out_zarr, _FakeModel(), batch_size=3, stop_flag=stop_flag
     )
     assert result["status"] == "failed"
-    rows = PartZarrReader(out_zarr).read()
+    rows = PartZarrReader(out_zarr, "detection_part").read()
     assert rows["frame_idx"].shape[0] == result["frames_done"]  # no buffered overcount
 
 
@@ -797,7 +800,7 @@ def _serial_rows(video: Path, batch_size: int, stride: int) -> dict:
 
 
 def _assert_rows(path: Path, want: dict) -> None:
-    got = PartZarrReader(path).read()
+    got = PartZarrReader(path, "detection_part").read()
     assert got["frame_idx"].tolist() == want["frame_idx"]
     assert got["t_ns"].tolist() == want["t_ns"]
     assert got["mask_rle"].tolist() == want["mask_rle"]
@@ -860,7 +863,7 @@ def test_a_stop_writes_the_computed_batches_and_counts_only_them(tmp_path):
     )
     assert result["status"] == "failed" and "stop.flag" in result["error"]
     assert model.batches == [3, 3]  # nothing past the batch that saw the flag
-    rows = PartZarrReader(run_dir / "part_001.zarr").read()
+    rows = PartZarrReader(run_dir / "part_001.zarr", "detection_part").read()
     assert rows["frame_idx"].tolist() == [0, 1, 2, 3, 4, 5]
     assert result["frames_done"] == 6
     assert result["dropped_frames"] == []
@@ -885,7 +888,7 @@ def test_a_write_error_fails_the_part_after_the_batches_before_it(
     monkeypatch.setattr(_detection_worker, "_encode_mask", _encode_then_fail)
     with pytest.raises(OSError, match="disk full"):
         _run_stages(recording_dir, data, run_dir / "part_001.zarr", _SplitModel(), 3)
-    rows = PartZarrReader(run_dir / "part_001.zarr").read()
+    rows = PartZarrReader(run_dir / "part_001.zarr", "detection_part").read()
     assert rows["frame_idx"].tolist() == [0, 1, 2, 3, 4, 5]
     assert _stage_threads() == []
 
@@ -933,6 +936,6 @@ def test_a_decode_error_reaches_the_caller_after_the_batches_before_it(tmp_path)
     run_dir.mkdir(parents=True)
     with pytest.raises(video_store.FrameCountMismatchError):
         _run_stages(recording_dir, data, run_dir / "part_001.zarr", _SplitModel(), 3)
-    rows = PartZarrReader(run_dir / "part_001.zarr").read()
+    rows = PartZarrReader(run_dir / "part_001.zarr", "detection_part").read()
     assert rows["frame_idx"].tolist() == list(range(9))
     assert _stage_threads() == []

@@ -1,0 +1,189 @@
+{
+  "format": "node_cache",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "node_cache.zarr": {
+      "arrays": {
+        "leaf_members": {
+          "chunks": [
+            "N"
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "leaf_rec_pos": {
+          "chunks": [
+            "N",
+            "R",
+            16,
+            16
+          ],
+          "dtype": "uint32",
+          "shape": [
+            "N",
+            "R",
+            16,
+            16
+          ]
+        },
+        "leaf_rec_time_ns": {
+          "chunks": [
+            "N",
+            "R"
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N",
+            "R"
+          ]
+        },
+        "leaf_time_ns": {
+          "chunks": [
+            "N"
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "recording_ids": {
+          "chunks": [
+            "N"
+          ],
+          "dtype": "string",
+          "shape": [
+            "N"
+          ]
+        },
+        "run_cx": {
+          "chunks": [
+            65536
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "run_cy": {
+          "chunks": [
+            65536
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "run_dist_sum": {
+          "chunks": [
+            65536
+          ],
+          "dtype": "float64",
+          "shape": [
+            "N"
+          ],
+          "sometimes": true
+        },
+        "run_end_ns": {
+          "chunks": [
+            65536
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "run_last_ns": {
+          "chunks": [
+            65536
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "run_leaf": {
+          "chunks": [
+            65536
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "run_recording": {
+          "chunks": [
+            65536
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "run_rows": {
+          "chunks": [
+            65536
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "run_start_ns": {
+          "chunks": [
+            65536
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "run_subject": {
+          "chunks": [
+            65536
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        },
+        "separation": {
+          "chunks": [
+            "N"
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        }
+      },
+      "attrs": {
+        "members": {
+          "built_from": {
+            "members": {
+              "fit": "str",
+              "fit_mtime_ns": "int",
+              "fit_size": "int",
+              "rules": "int"
+            },
+            "optional": []
+          },
+          "clips": {
+            "members": {
+              "join": "bool",
+              "kind": "str",
+              "min_members": "int"
+            },
+            "optional": []
+          },
+          "schema_version": "int"
+        },
+        "optional": []
+      },
+      "groups": {},
+      "open_arrays": null
+    }
+  }
+}

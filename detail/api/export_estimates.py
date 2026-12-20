@@ -463,7 +463,7 @@ def geometry(subject: ExportSubject, scope: ExportScope, options: dict) -> Estim
 def _rows(paths) -> int:
     from detail.storage.zarr_io import PartZarrReader
 
-    return sum(PartZarrReader(p).n_rows for p in paths)
+    return sum(PartZarrReader(p, "track_assignment").n_rows for p in paths)
 
 
 def masks(subject: ExportSubject, scope: ExportScope, options: dict) -> Estimate:
@@ -474,7 +474,7 @@ def masks(subject: ExportSubject, scope: ExportScope, options: dict) -> Estimate
     rows, lengths = 0, []
     for _rid, run_dir in parts:
         for part in sorted(run_dir.glob("part_*.zarr")):
-            reader = PartZarrReader(part)
+            reader = PartZarrReader(part, "detection_part")
             rows += reader.n_rows
             if reader.n_rows and len(lengths) < 1000:
                 sample = reader.column("mask_rle")[: min(250, reader.n_rows)]
@@ -518,7 +518,7 @@ def vectors(subject: ExportSubject, scope: ExportScope, options: dict) -> Estima
     parts = et._embedding_parts(subject, et._only(scope, options))
     rows, nbytes = 0, 0
     for _rid, _track, path in parts:
-        reader = PartZarrReader(path)
+        reader = PartZarrReader(path, "embedding_part")
         n = reader.n_rows
         if not n:
             continue

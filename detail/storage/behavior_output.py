@@ -36,15 +36,13 @@ import hashlib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-import yaml
 
 from detail.core import atomic
 from detail.core.ids import sorted_by_id
 from detail.storage import clip_review
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
-
-SCHEMA_VERSION = 1
+from detail.storage import records
 
 INSTANCES_FILENAME = "instances.csv"
 COVERAGE_FILENAME = "coverage.csv"
@@ -733,12 +731,9 @@ def write_behavior_output(
         [_coverage_values(row) for row in coverage],
     )
 
-    ordered = {"schema_version": SCHEMA_VERSION}
-    ordered.update(resolved)
-    tmp = run_dir / (MANIFEST_FILENAME + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(ordered, f, sort_keys=False)
-    atomic.replace(tmp, run_dir / MANIFEST_FILENAME)
+    records.save_record(
+        run_dir / MANIFEST_FILENAME, "behavior_output_manifest", resolved
+    )
     return run_dir
 
 
@@ -801,7 +796,7 @@ def read_behavior_output(run_dir: Path | str) -> BehaviorOutput:
     manifest_path = run_dir / MANIFEST_FILENAME
     if not manifest_path.is_file():
         raise FileNotFoundError(f"no {MANIFEST_FILENAME} in {run_dir}")
-    manifest = yaml.safe_load(atomic.read_text(manifest_path)) or {}
+    manifest = records.read_record(manifest_path, "behavior_output_manifest")
     space = manifest.get("label_space")
     if isinstance(space, str):
         manifest["label_space"] = _LABEL_SPACE_SYNONYMS.get(space, space)
