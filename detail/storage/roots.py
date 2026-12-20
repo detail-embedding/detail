@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+from detail.core import atomic
 from detail.storage import locations
 from detail.storage import records
 
@@ -155,7 +156,12 @@ def _exclusive():
     fd = None
     for _ in range(_LOCK_ATTEMPTS):
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            # On Windows a name the last holder unlinked while another process had it
+            # open stays delete-pending, and creating it fails with PermissionError, not
+            # FileExistsError: the shared retry waits that out (#257's class).
+            fd = atomic.retry_on_lock(
+                lambda: os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY), path=lock
+            )
             break
         except FileExistsError:
             if _stale(lock):
@@ -178,8 +184,11 @@ def _stale(lock: Path) -> bool:
     """Whether a lock file is old enough that its holder is presumed dead."""
     try:
         return time.time() - lock.stat().st_mtime > _LOCK_STALE_S
-    except FileNotFoundError:
-        return False  # released while we looked — just retry normally
+    except (FileNotFoundError, PermissionError):
+        # Released while we looked — just retry normally. Windows answers a stat of a name
+        # left delete-pending with PermissionError; a folder that really refuses is
+        # reported by the next create (#257's class).
+        return False
 
 
 def _write(data: dict) -> None:

@@ -23,7 +23,8 @@ replace (``atomic.name_can_vanish_during_replace``), and ``retry_on_lock`` takes
 **The sweep** (``grep -rn "retry_on_lock\\|except PermissionError\\|JOB_FILENAME).is_file\\|
 PROGRESS_FILENAME" detail``, then every ``.stat()`` and ``is_file()`` in front of a read of a
 record a background writer replaces: ``grep -rn "cached=True\\|cached_document\\|path.stat()"
-detail/storage``):
+detail/storage``; then every retry keyed on the *other* errno, which the first grep cannot see:
+``grep -rn "except FileExistsError\\|O_EXCL" detail``):
 
 - ``core/atomic.py`` ``replace`` — fixed (source-exists check); ``read_text``, ``_flush_to_disk``,
   ``staged_dir`` — fixed (``path=``).
@@ -63,11 +64,21 @@ detail/storage``):
   instead would change how a newer run's record is refused. ``Experiment.modified_at`` —
   deliberately not: only a person's edit replaces ``config.yaml``, and a miss there costs a
   thumbnail redraw.
+- ``storage/roots.py`` ``_exclusive`` — fixed: the ``O_EXCL`` create of ``storage.yaml.lock``
+  retried only ``FileExistsError``, and on Windows a name the last holder unlinked while
+  another process had it open is delete-pending, so the create fails with
+  ``PermissionError`` (parallel import parts each register their folder here; the
+  recurring ``test_video_roots`` "flake"). The create now goes through ``retry_on_lock``,
+  and ``_stale``'s ``stat`` of that name takes ``PermissionError`` as "released".
+- ``core/utils.py`` ``new_dir``, ``storage/id_allocator.py`` ``allocate`` — deliberately not:
+  their ``FileExistsError`` moves on to the next name, which is never one being deleted at
+  that moment (the id marks never hand back a deleted id; an export folder is named by time).
 """
 
 import errno
 import json
 import os
+from pathlib import Path
 
 import pytest
 import zarr.storage._local as zarr_local
@@ -78,8 +89,10 @@ from detail.executor import rundir
 from detail.storage import analysis_runs
 from detail.storage import datasets
 from detail.storage import distill_runs
+from detail.storage import locations
 from detail.storage import models
 from detail.storage import recording
+from detail.storage import roots
 from detail.storage import runs
 from detail.storage import zarr_store
 from tests.executor.test_rundir import _detection_job
@@ -261,6 +274,74 @@ def test_a_missing_record_off_drvfs_raises_without_waiting(name, tmp_path, monke
     with pytest.raises(FileNotFoundError, match=name.replace(".", r"\.")):
         read(tmp_path)
     assert sleeps == [], f"a missing {name} off drvfs waited"
+
+
+def _lock_name_refused(tmp_path, monkeypatch, times: int) -> dict:
+    """``os.open`` as Windows answers an ``O_EXCL`` create of a lock name the last holder
+    unlinked while another process still had it open: ``PermissionError``, for the first
+    ``times`` creates of a ``.lock``."""
+    monkeypatch.setattr(locations, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(locations, "STORAGE_PATH", tmp_path / "storage.yaml")
+    real_open = os.open
+    remaining = {"n": times}
+
+    def delete_pending_open(path, flags, *args, **kwargs):
+        if remaining["n"] > 0 and str(path).endswith(".lock"):
+            remaining["n"] -= 1
+            raise PermissionError(errno.EACCES, "Access is denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", delete_pending_open)
+    patch_module_time(monkeypatch, atomic, sleep=lambda _s: None)
+    return remaining
+
+
+def test_a_lock_name_left_delete_pending_is_waited_for(tmp_path, monkeypatch):
+    # The same window on the lock's create: parallel import parts each register their
+    # folder under storage.yaml.lock, and the one that met the name delete-pending failed.
+    remaining = _lock_name_refused(tmp_path, monkeypatch, times=2)
+
+    with roots._exclusive():
+        assert (tmp_path / "storage.yaml.lock").is_file()
+    assert remaining["n"] == 0
+
+
+def test_a_held_lock_released_while_its_age_is_read_is_waited_for(
+    tmp_path, monkeypatch
+):
+    # One step later in the same loop: the lock is held, so the create says it exists and
+    # the age check stats it, and the holder releases it in between. Windows answers that
+    # stat with PermissionError too.
+    monkeypatch.setattr(locations, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(locations, "STORAGE_PATH", tmp_path / "storage.yaml")
+    lock = tmp_path / "storage.yaml.lock"
+    lock.write_text("", encoding="utf-8")
+    real_stat = Path.stat
+    refused = {"n": 1}
+
+    def delete_pending_stat(self, *args, **kwargs):
+        if refused["n"] > 0 and self.name.endswith(".lock"):
+            refused["n"] -= 1
+            lock.unlink()  # the holder's release, which left the name delete-pending
+            raise PermissionError(errno.EACCES, "Access is denied", str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", delete_pending_stat)
+    patch_module_time(monkeypatch, roots, sleep=lambda _s: None)
+
+    with roots._exclusive():
+        assert lock.is_file()
+    assert refused["n"] == 0
+
+
+def test_a_lock_folder_that_refuses_raises_its_permission_error(tmp_path, monkeypatch):
+    # A folder that really refuses is reported as itself, after the bounded wait, not as a
+    # lock another process has held for seconds.
+    _lock_name_refused(tmp_path, monkeypatch, times=10_000)
+
+    with pytest.raises(PermissionError, match="Access is denied"):
+        with roots._exclusive():
+            pass
 
 
 def test_the_mount_table_recognises_drvfs_and_rejects_other_9p():
