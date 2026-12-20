@@ -9699,11 +9699,9 @@ under the first run-end rule (`built_from.rules` 1): the reader raises `FileNotF
 clips**, as for a cache a newer Detail built. Every array the release wrote (`run_rows`,
 `run_last_ns`, `run_cx`, `run_cy`) is required; the sums only one scoring writes stay optional.
 A cache under older `RULES` that is not pre-release still opens, and `stale_reason` says why it
-should be rebuilt. The floor's run keys, `min_cluster_s` in launch
-configs and params and `cache_floor_s` in state, are dropped on read by one helper
-(`configs/clustering_legacy.drop_legacy_floor`): in each state's `from_dict` and in each module's
-`validate`, so a run started from an old one launches without it. The columns added under the
-same `schema_version` (positions, then the per-run sums) are all additive.
+should be rebuilt. The size floor's run keys (`min_cluster_s` in launch configs and params,
+`cache_floor_s` in state) were gone before the first public release, and nothing reads them. The
+columns added under the same `schema_version` (positions, then the per-run sums) are all additive.
 
 **Member time is measured, never frames ÷ fps.** Member time is in seconds, so pose (whose
 members are frames) and temporal (whose members are bouts) mean the same thing by it. A pose member's time is
@@ -10011,8 +10009,9 @@ both are authored runs, so §21's two required behaviors apply: the result view 
 - **Every node's clips are the method's instances of it**: for every node, `NodeView.clips` equals
   `instances_for` with the node as the only group; `codebook_viterbi`'s order equals
   `rank_members`' (`tests/api/test_node_cache.py`, `test_node_members.py`).
-- **Old runs open**: a cache with member lists, thumbnails and a floor, a state with
-  `cache_floor_s` and params with `min_cluster_s` all read, and the keys are dropped on read.
+- **A pre-release cache reads as missing**: a cache with member lists, thumbnails, a floor or the
+  first run-end rule is refused with the pre-release sentence and offers the rebuild
+  (`tests/storage/test_pre_release_refusals.py`, `tests/api/test_node_cache.py`).
 - **Filters are exact**: `match_counts` equals a brute-force count over the members for a region, a
   metadata value, a range and their AND.
 - **Time in session trims and normalises** (`tests/api/test_cluster_filter.py`): recordings of
