@@ -350,6 +350,43 @@ def _run_status(run) -> str:
         return "failed"
 
 
+def _run_error(run) -> str | None:
+    """A job handle's error, or a note that it cannot be read: :func:`_run_status`'s twin, read
+    in the same place and for the same reason."""
+    try:
+        return run.error
+    except Exception as exc:  # noqa: BLE001 — an unreadable reason is still an answer
+        return f"its error could not be read ({type(exc).__name__}: {exc})"
+
+
+def _stop_abandoned_job(run, what: str) -> None:
+    """Stop a job whose driver is leaving before the job ended. Never raises.
+
+    A coordinator that stops following a job, because ``wait()`` raised or anything else took
+    it out of its loop, is the last thing that would ever stop the job: its backstop writes the
+    run's terminal status, reconcile-on-open then skips the run, and the worker goes on with
+    nothing watching it (#260, a labeling worker on the GPU for 9.5 minutes under a ``failed``
+    distill). A job that already ended is left alone, so its own outcome is not overwritten
+    with ``cancelled``; a status that cannot be read is treated as still running.
+
+    It runs on the way out of an exception, so it logs rather than raises: the caller's error
+    is the one to report. ``tests/api/test_abandoned_jobs.py`` is the class.
+    """
+    with contextlib.suppress(Exception):
+        if run.status not in ACTIVE_STATUSES:
+            return
+    try:
+        run.cancel()
+    except Exception as exc:  # noqa: BLE001 — on the way out of the caller's own error
+        _log.warning(
+            "could not stop %s %s (%s: %s): its worker may still be running",
+            what,
+            getattr(run, "id", "?"),
+            type(exc).__name__,
+            exc,
+        )
+
+
 def _base_name(path: str) -> str:
     """The last component of a path written on either platform — a cell pasted from
     Windows Explorer splits on backslashes even when this runs on Linux."""
@@ -479,6 +516,9 @@ class RunOrchestrator:
                     self._orchestrate_serial()  # unchanged path for GPU/serial stages
                 else:
                     self._orchestrate_parallel(k)
+        except BaseException as exc:
+            self._stop_live_jobs(exc)
+            raise
         finally:
             self._finalize(n)
             # The log's end is the run's end, not the last row its throttle kept (#32).
@@ -641,11 +681,15 @@ class RunOrchestrator:
             # Always reached, and never skipped by a bookkeeping error above: `wait` is the
             # only writer of this job's terminal status into its `recording.yaml`, and every
             # downstream gate reads that copy.
-            with contextlib.suppress(Exception):
+            try:
                 run.wait()
+            except Exception:  # noqa: BLE001 — the job's status below is what counts
+                # A job this driver cannot wait for is one it would move on beside, its
+                # worker still on the GPU next to the next recording's (#260).
+                _stop_abandoned_job(run, f"the job for {sid}")
             entry = {"run_id": run.id, "status": _run_status(run)}
             if entry["status"] != "complete":  # surface the worker's reason (D5)
-                entry["error"] = run.error
+                entry["error"] = _run_error(run)
         with self._lock:
             self._live.pop(sid, None)
             self._per_recording[sid] = entry
@@ -657,6 +701,30 @@ class RunOrchestrator:
                     self._done, n, sid, None, self._elapsed(), self._done_at_start
                 )
             )
+
+    def _stop_live_jobs(self, exc: BaseException) -> None:
+        """Stop every recording's job still in flight when ``run()`` is left by an exception,
+        and record how each ended, before ``_finalize`` rolls the run up.
+
+        Without it the backstop in ``executor/coordinator.py`` wrote the run ``failed`` or
+        ``cancelled`` with those workers still running and nothing left to follow them (#260).
+        An interrupt is recorded as a cancel, as that backstop always recorded it.
+        """
+        if isinstance(exc, KeyboardInterrupt):
+            self._cancelled.set()
+        with self._lock:
+            live = dict(self._live)
+        for sid, run in live.items():
+            _stop_abandoned_job(run, f"the job for {sid}")
+            entry = {"run_id": run.id, "status": _run_status(run)}
+            # A job that finished before the exception keeps its outcome, with no error.
+            if entry["status"] != "complete":
+                entry["error"] = (
+                    f"stopped with its run's coordinator ({type(exc).__name__}: {exc})"
+                )
+            with self._lock:
+                self._live.pop(sid, None)
+                self._per_recording[sid] = entry
 
     def _pump(self, run, sid: str, n: int) -> None:
         """Forward a recording's progress to the aggregate bar. Reporting only — never raises.
@@ -1180,7 +1248,6 @@ class DistillOrchestrator:
                 model_id=lab["model_id"],
                 model_variant=lab["model_variant"],
             )
-        self._set_stage("label", "running", dataset_id=run.id)
 
         def report(ev) -> None:
             frac = ev.frames_done / ev.frames_total if ev.frames_total else 0.0
@@ -1188,8 +1255,10 @@ class DistillOrchestrator:
                 "labeling", 0, frac, ev.message or "labeling frames", ev.eta_s
             )
 
-        self._pump(run, report, "labeling")
-        run.wait()
+        with self._following("label", run):
+            self._set_stage("label", "running", dataset_id=run.id)
+            self._pump(run, report, "labeling")
+            run.wait()
         if run.status != JobStatus.COMPLETE.value:
             self._set_stage("label", run.status)
             raise _StageFailed(f"labeling {run.status}: {run.error}")
@@ -1223,15 +1292,16 @@ class DistillOrchestrator:
                 hyperparams=cfg["training"],
                 compute=ComputeTarget.from_dict(cfg["train_compute"]),
             )
-        self._set_stage("train", "running", model_id=run.id)
 
         def report(ev) -> None:
             frac = ev.epoch / ev.total_epochs if ev.total_epochs else 0.0
             message = ev.message or f"epoch {ev.epoch}/{ev.total_epochs}"
             self._emit_fold("training", 1, frac, message, ev.eta_s)
 
-        self._pump(run, report, "training")
-        run.wait()
+        with self._following("train", run):
+            self._set_stage("train", "running", model_id=run.id)
+            self._pump(run, report, "training")
+            run.wait()
         if run.status != JobStatus.COMPLETE.value:
             self._set_stage("train", run.status)
             raise _StageFailed(f"training {run.status}: {run.error}")
@@ -1325,6 +1395,22 @@ class DistillOrchestrator:
                 type(exc).__name__,
                 exc,
             )
+
+    @contextlib.contextmanager
+    def _following(self, name: str, run) -> Iterator[None]:
+        """The stretch in which this driver follows a stage's job, until the job ends.
+
+        Left by an exception, from ``wait()`` (#260: its ``job.json`` had vanished) or anything
+        else, the job is stopped and the stage records how it ended, before the coordinator's
+        backstop records the run. ``run()`` catches only ``_StageFailed``, so nothing on that
+        path held the job: the run was written ``failed`` and the worker labeled on, on the GPU.
+        """
+        try:
+            yield
+        except BaseException:
+            _stop_abandoned_job(run, f"the distill {name} stage")
+            self._set_stage(name, _run_status(run))
+            raise
 
     def _cancel_requested(self) -> bool:
         return distill_store.cancel_requested(self._experiment.dir, self.id)
