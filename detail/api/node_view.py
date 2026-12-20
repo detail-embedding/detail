@@ -450,17 +450,11 @@ class NodeView:
         inside = np.zeros(self._tree.n_leaves, dtype=bool)
         inside[self._leaves[int(node)]] = True
         idx = order[inside[t.run_leaf[order].astype(np.int64)]]
-        if t.run_rows is not None:
-            rows = t.run_rows[idx].astype(np.int64)
-            idx = idx[rows >= int(rule["min_members"])]
+        idx = idx[t.run_rows[idx].astype(np.int64) >= int(rule["min_members"])]
         if not len(idx):
             return _empty_clips(self.recording_ids)
-        members = (
-            np.ones(len(idx), dtype=np.int64)
-            if t.run_rows is None
-            else t.run_rows[idx].astype(np.int64)
-        )
-        end = t.run_end_ns if t.run_last_ns is None else t.run_last_ns
+        members = t.run_rows[idx].astype(np.int64)
+        end = t.run_last_ns
         typicality = np.full(len(idx), np.nan)
         if rule["kind"] == "distance" and t.run_dist_sum is not None:
             typicality = t.run_dist_sum[idx].astype(np.float64) / members
@@ -643,7 +637,7 @@ class NodeView:
         from detail.storage import clip_edits as clip_edits_store
 
         t = self._cache.leaves
-        end = t.run_end_ns if t.run_last_ns is None else t.run_last_ns
+        end = t.run_last_ns
         index = {rid: i for i, rid in enumerate(self.recording_ids)}
         resolved = []
         for edit in clip_edits_store.latest(edits):

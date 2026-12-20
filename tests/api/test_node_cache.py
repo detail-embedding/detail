@@ -242,6 +242,8 @@ def _tiny_view(rec_time: np.ndarray):
         run_end_ns=np.array([10, 20, 5], dtype=np.int64),
         run_leaf=np.array([0, 1, 2], dtype=np.int32),
         separation=np.array([np.nan, np.nan, np.nan, 0.4, 0.2], dtype=np.float32),
+        run_rows=np.ones(3, dtype=np.int32),
+        run_last_ns=np.array([10, 20, 5], dtype=np.int64),
     )
     return NodeView(store.NodeCache(leaves=tables, built_from={}), tree)
 
@@ -286,8 +288,8 @@ def test_the_labels_ethogram_merges_runs_that_land_on_one_label():
 
 def test_touching_runs_stay_two_clips():
     """Node 3 holds leaves 0 and 1, whose runs touch (10 → 10): still two clips, one per action.
-    The root adds leaf 2, in another recording. A legacy table (no ``run_rows``) still lists
-    clips, with no typicality."""
+    The root adds leaf 2, in another recording. A cache with no scoring lists its clips with no
+    typicality."""
     view = _tiny_view(np.ones((3, 2), dtype=np.int64) * 1_000_000)
     clips = view.clips(3)
     assert list(zip(clips.start_ns, clips.end_ns)) == [(0, 10), (10, 20)]

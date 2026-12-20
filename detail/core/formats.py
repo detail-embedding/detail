@@ -225,6 +225,37 @@ _DOWNSAMPLED = "a run made on downsampled video, a stage removed before the rele
 _OLD_NODE_CACHE = "a node cache from before every node listed its clips"
 
 
+def _names_before_ids(part: str, *per_node: Condition) -> tuple[PreReleaseMarker, ...]:
+    """A clustering state's names from before labels had ids, for the state at ``part``.
+
+    On two lines: the run's own state, and the copy of it a snapshot keeps, which a
+    snapshot's view reads with the state's own reader. ``per_node`` adds to the per-node
+    form's conditions where ``lacks`` alone would hold for a state that is not one: a
+    snapshot pinned without its run's state keeps ``state: {}``, and a Query run's state
+    has no labels.
+    """
+    return (
+        _old(
+            "names stored per node, from before labels had ids",
+            *per_node,
+            _C(part, "lacks", "labels"),
+            _C(part, "lacks", "node_labels"),
+        ),
+        _old(
+            "names stored per cluster count, from before labels had ids",
+            _C(part, "set", "names_by_granularity"),
+        ),
+        _old(
+            "names stored at one cluster count, from before labels had ids",
+            _C(part, "set", "granularity"),
+        ),
+        _old(
+            "names stored at one cluster count, from before labels had ids",
+            _C(part, "set", "names"),
+        ),
+    )
+
+
 #: ``recording.yaml``'s lists that are read one entry at a time
 #: (``storage/recording.run_entries``): a run or a stream entry with a pre-release form
 #: costs that run or that stream, never the recording (``DESIGN_PLAN.md`` §3 *One
@@ -1100,25 +1131,7 @@ _ROWS: tuple[Format, ...] = (
             "resolved_paths": "keyed by label id",
         },
         shapes=_NO_GRANULARITY,
-        pre_release=(
-            _old(
-                "names stored per node, from before labels had ids",
-                _C("", "lacks", "labels"),
-                _C("", "lacks", "node_labels"),
-            ),
-            _old(
-                "names stored per cluster count, from before labels had ids",
-                _C("", "set", "names_by_granularity"),
-            ),
-            _old(
-                "names stored at one cluster count, from before labels had ids",
-                _C("", "set", "granularity"),
-            ),
-            _old(
-                "names stored at one cluster count, from before labels had ids",
-                _C("", "set", "names"),
-            ),
-        ),
+        pre_release=_names_before_ids(""),
     ),
     Format(
         "temporal_fit",
@@ -1179,6 +1192,7 @@ _ROWS: tuple[Format, ...] = (
         },
         column_types={"code_sha": "null|str"},
         shapes=_NO_GRANULARITY,
+        pre_release=_names_before_ids("state", _C("state", "set", "node_names")),
     ),
     # ---- comparisons, datasets, models, distill, exports --------------------------- #
     Format(

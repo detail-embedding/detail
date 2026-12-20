@@ -14,8 +14,8 @@ meet them is refused, and the same body at a number above the marker's is not th
 business. So a marker added later is covered the day it is added, and one whose conditions could
 never all hold fails here. **Each reader path** has a case of its own, because a marker on a line
 is only as good as the readers that go through the doorway: the experiment, a recording's run and
-stream entries, ``job.json``, an embedding record, a clustering state. A file that meets only
-some of a marker's conditions is read.
+stream entries, ``job.json``, an embedding record, a clustering state and the copy of one a
+snapshot keeps. A file that meets only some of a marker's conditions is read.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from detail.core.errors import PreReleaseFormatError
 from detail.executor import rundir
 from detail.storage import experiment as experiment_store
 from detail.storage import recording as recording_store
+from detail.storage import snapshots as snapshots_store
 from detail.storage import temporal_runs
 
 SENTENCE = "Made by a pre-release Detail; not supported."
@@ -60,6 +61,7 @@ def test_the_eight_forms_have_their_markers():
         "keypoint_detect_part": 1,  # row 3
         "keypoint_track_record": 1,  # row 3
         "temporal_state": 4,  # row 14
+        "snapshot": 4,  # row 14: the state a snapshot copies
         "node_cache": 6,  # row 16
     }
 
@@ -278,6 +280,13 @@ _STATE = {
 _GONE = object()
 
 
+def _state(change: dict) -> dict:
+    """``_STATE`` with ``change`` made: a value set, or a key taken out (``_GONE``)."""
+    return {
+        key: value for key, value in {**_STATE, **change}.items() if value is not _GONE
+    }
+
+
 @pytest.mark.parametrize(
     ("change", "refused"),
     [
@@ -298,10 +307,7 @@ def test_a_clustering_state_with_pre_release_names_is_refused(
     """Row 14. A state that only a pre-release Detail wrote is refused rather than folded:
     its names were given at a cut of the tree, and read as today's they land on other
     clusters."""
-    body = {
-        key: value for key, value in {**_STATE, **change}.items() if value is not _GONE
-    }
-    _yaml(tmp_path / temporal_runs.TEMPORAL_FILENAME, body)
+    _yaml(tmp_path / temporal_runs.TEMPORAL_FILENAME, _state(change))
     if refused:
         with pytest.raises(PreReleaseFormatError, match=SENTENCE):
             temporal_runs.read_temporal_state(tmp_path)
@@ -317,3 +323,41 @@ def test_todays_clustering_state_writes_neither_old_field(tmp_path):
         (tmp_path / temporal_runs.TEMPORAL_FILENAME).read_text(encoding="utf-8-sig")
     )
     assert "granularity" not in written and "names_by_granularity" not in written
+
+
+@pytest.mark.parametrize(
+    ("state", "refused"),
+    [
+        (
+            _state({"labels": _GONE, "node_labels": _GONE, "node_names": {"9": "x"}}),
+            True,
+        ),
+        (_state({"names_by_granularity": {"4": {"0": "rearing"}}}), True),
+        (_state({"granularity": 4}), True),
+        (_state({"names": {"0": "rearing"}}), True),
+        (_state({"granularity": None, "names_by_granularity": {}}), False),
+        (_state({}), False),
+        # pinned without its run's state, and a Query run's state: neither has labels
+        ({}, False),
+        (
+            {"embed_run_id": "emb_01", "track_id": 0, "method": "knn", "behaviors": []},
+            False,
+        ),
+    ],
+)
+def test_a_snapshot_of_a_pre_release_clustering_state_is_refused(
+    tmp_path, state, refused
+):
+    """Row 14 through its second path. A snapshot keeps the whole state, and its view reads
+    that copy with the state's own reader: refused only on the state's line, a pre-release
+    state frozen in a snapshot read as having no labels."""
+    _yaml(
+        snapshots_store.snapshot_dir(tmp_path, "snap_01")
+        / snapshots_store.SNAPSHOT_FILENAME,
+        {"schema_version": 1, "snapshot_id": "snap_01", "state": state},
+    )
+    if refused:
+        with pytest.raises(PreReleaseFormatError, match=SENTENCE):
+            snapshots_store.read_snapshot(tmp_path, "snap_01")
+    else:
+        assert snapshots_store.read_snapshot(tmp_path, "snap_01")["state"] == state
