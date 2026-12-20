@@ -117,6 +117,18 @@ def test_round_trip(tmp_path):
     assert back.manifest["producer"] == {"module_id": "clip_query", "run_id": "an_07"}
 
 
+def test_a_unit_with_no_subject_round_trips_as_none(tmp_path):
+    """A whole-frame unit has no subject: an empty cell on disk, ``None`` back, never 0."""
+    _write(
+        tmp_path,
+        instances=[_instance(subject=None)],
+        coverage=[_coverage(subject=None)],
+    )
+    back = bo.read_behavior_output(tmp_path)
+    assert back.instances[0].subject is None
+    assert back.coverage[0].subject is None
+
+
 def test_a_one_frame_bout_survives_the_round_trip(tmp_path):
     # Both ends inclusive: a bout on a single frame is start == end, not a zero-length span.
     row = _instance(t_ns=5_000, end_t_ns=5_000, start_frame=0, end_frame=0)
