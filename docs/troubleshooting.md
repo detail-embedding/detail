@@ -27,7 +27,7 @@ An experiment is open on one computer at a time, so that two computers never wri
 
 - Close Detail on that computer. The experiment is free a few minutes after the last Detail window, command or run there ends.
 - If that computer crashed or was turned off, the message says the experiment was *left open* there. Take it over: answer **Open here** in the app, or run `detail experiment take-over --experiment <experiment folder>`.
-- If Detail is still running there and nobody can close it (a laptop left open somewhere, say), **Take over anyway** in the app, or `detail experiment take-over --force`, takes it from that computer. Its runs stop, and Detail waits about 40 seconds before it writes anything.
+- If Detail is still running there and nobody can close it (a laptop left open somewhere, say), **Take over anyway** in the app, or `detail experiment take-over --force --experiment <experiment folder>`, takes it from that computer. Its runs stop, and Detail waits about 40 seconds before it writes anything.
 
 **Everyone who shares a drive updates together.** A copy of Detail installed before this protection does not know about it: it neither refuses nor is refused, so two computers could write to the same experiment at once. Update Detail on every computer that opens experiments on the drive.
 

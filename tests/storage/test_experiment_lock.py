@@ -221,6 +221,24 @@ def test_the_lock_files_are_read_and_written_through_the_doorway(exp):
     assert after["added_by_a_newer_copy"] == {"x": 1}
 
 
+@pytest.mark.parametrize(
+    "token, released",
+    [("not-this-files-token", True), (None, False)],
+    ids=["another-holds-token", "already-so"],
+)
+def test_setting_released_writes_nothing_unless_it_changes_this_holds_lock(
+    exp, token, released
+):
+    """A rewrite of ``released`` is for the hold the file still names, and only when it
+    changes something: a lock taken over since (another token) is the taker's."""
+    held = _other_holds(exp)
+    path = el._lock_path(exp)
+    _age(path, 60)
+    before = (path.read_bytes(), path.stat().st_mtime_ns)
+    el._set_released(exp, token or held, released)
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+
 def test_an_empty_lock_file_is_being_opened(exp, monkeypatch):
     el.lock_dir(exp).mkdir()
     el._lock_path(exp).write_bytes(b"")

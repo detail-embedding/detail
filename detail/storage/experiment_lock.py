@@ -306,8 +306,8 @@ def force_wait_text(computer: str, seconds_left: float) -> str:
 # --------------------------------------------------------------------------- #
 # the files
 # --------------------------------------------------------------------------- #
-class _TakenMeanwhile(Exception):
-    """``lock.yaml`` changed hands between the read and the rewrite of ``released``."""
+class _NothingToWrite(Exception):
+    """``lock.yaml`` is another hold's, or already says what ``_set_released`` would write."""
 
 
 class _Unreadable(Exception):
@@ -377,25 +377,17 @@ def _create_lock(experiment_dir: Path, cid: str, name: str) -> str:
 
 def _set_released(experiment_dir: Path, token: str, released: bool) -> None:
     """Change ``released`` in a ``lock.yaml`` that still carries ``token``, keeping every
-    key this copy of Detail does not know."""
-    path = _lock_path(experiment_dir)
-    try:
-        record = _read_lock_file(path)
-    except _Unreadable:
-        return
-    if record is None or record.get("token") != token:
-        return
-    if bool(record.get("released")) == released:
-        return
+    key this copy of Detail does not know. One read: nothing is written when the file is
+    missing, unreadable, another hold's, or already says ``released``."""
 
     def change(held: dict) -> None:
-        if held.get("token") != token:
-            raise _TakenMeanwhile  # taken over since the read: write nothing
+        if held.get("token") != token or bool(held.get("released")) == released:
+            raise _NothingToWrite
         held["released"] = released
 
     try:
-        records.update_record(path, _LOCK_FORMAT, change)
-    except (_TakenMeanwhile, FileNotFoundError, OSError, StoredFormatError):
+        records.update_record(_lock_path(experiment_dir), _LOCK_FORMAT, change)
+    except (_NothingToWrite, OSError, StoredFormatError):
         return
 
 

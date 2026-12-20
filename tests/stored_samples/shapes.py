@@ -83,7 +83,9 @@ def derive_set(root: Path) -> dict[str, dict[str, dict]]:
 #: ``formats.EXPERIMENT_FEATURES``, and that list has no row yet; the first feature that
 #: raises the number adds the sample and removes its line. The experiment lock's two files
 #: are written by every build since the lock, and the only committed set is older; the next
-#: set built holds them, and names itself on their ``ShapeChange``. Each line goes when a
+#: set built holds them, as the suite's own computer left them
+#: (``scripts/build_stored_samples.py``, ``SAMPLE_COMPUTER_ENV``), and names itself on
+#: their ``ShapeChange``. Each line goes when a
 #: set holds its file (``tests/storage/test_stored_samples.py`` fails on a line a set does
 #: hold).
 NO_SAMPLE_YET: dict[tuple[str, int, int], str] = {

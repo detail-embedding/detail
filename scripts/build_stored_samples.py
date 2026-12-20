@@ -295,10 +295,14 @@ def step(step_id: str) -> Callable:
 # The isolated machine
 # --------------------------------------------------------------------------- #
 #: The computer every sample set is built on, as the experiment lock's files name it: the
-#: lock module's two environment variables (``storage/experiment_lock.py``).
+#: lock module's two environment variables (``storage/experiment_lock.py``). It is the
+#: test suite's stand-in computer (``tests/conftest.py``): a set is zipped while the build
+#: still holds its experiment, so a set naming any other computer is "in use" there, and
+#: every test that opens a placed set would be refused. Named as the suite's, a placed set
+#: is an experiment this computer left open with an older Detail, which it opens as its own.
 SAMPLE_COMPUTER_ENV = {
-    "DETAIL_COMPUTER_ID": "5a3b1e5a3b1e",
-    "DETAIL_COMPUTER_NAME": "sample-builder",
+    "DETAIL_COMPUTER_ID": "7e577e577e57",
+    "DETAIL_COMPUTER_NAME": "test-computer",
 }
 
 
