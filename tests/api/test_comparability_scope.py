@@ -117,9 +117,9 @@ def test_a_differing_background_is_not_comparable(two_runs):
         run_preview.validate_comparability(pairs)
 
 
-def test_an_older_runs_background_scope_does_not_decide():
-    """A run recorded before the background was always shared says ``per_recording``. Its
-    colour is what matters: the same colour is the same image."""
+def test_the_recorded_background_scope_does_not_decide():
+    """The key reads the background colour, never the recorded scope: the same colour is the
+    same image."""
     from detail.api.run_preview import _comparability_key
 
     new = _built(_meta_shape(CTOR, "none"), 700, BLUE)
@@ -210,9 +210,7 @@ def test_a_shared_canvas_must_match(constructor, align):
 def test_a_differing_background_never_compares_equal(
     constructor, align, recorded_scope
 ):
-    """Whatever scope the run recorded: runs on disk from before the background was always
-    shared say ``per_recording``, and that is exactly where a relaxed check would hide.
-    """
+    """Whatever scope the run recorded, a differing background is a differing image."""
     from detail.api.run_preview import _comparability_key
 
     meta = {**_meta_shape(constructor, align), "bg_color_scope": recorded_scope}
@@ -322,20 +320,3 @@ def test_a_run_with_no_channel_order_never_pools_with_one_that_records_it(
     )
     with pytest.raises(ValueError, match="not comparable"):
         run_preview.validate_comparability(pairs)
-
-
-# --- temporal stacking is part of the recipe identity --------------------------------- #
-def _meta(**over):
-    base = {
-        "status": "complete",
-        "constructor": "full_frame",
-        "model_id": "m",
-        "model_variant": "v",
-        "readout": None,
-        "input_size": 384,
-        "renderer_spec": [{"type": "resize", "size": 384}],
-        "canvas_scope": "per_recording",
-        "bg_color_scope": "per_recording",
-    }
-    base.update(over)
-    return base
