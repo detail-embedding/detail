@@ -35,7 +35,7 @@ import html
 from pathlib import Path
 
 from PyQt6.QtCore import QByteArray, QSettings, QSize, Qt, QThreadPool, QTimer
-from PyQt6.QtGui import QCursor, QPalette
+from PyQt6.QtGui import QBrush, QCursor, QPalette
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -82,7 +82,7 @@ from detail.gui.help_ui import HelpPopover
 from detail.gui.import_queue import ImportQueue
 from detail.gui.lifetime import alive
 from detail.gui.scroll import PageScroll
-from detail.gui.status_color import ERROR, set_label_color
+from detail.gui.status_color import ERROR, MUTED, set_label_color
 from detail.gui.version_history import BuildLabel, VersionHistoryPopover
 from detail.gui.workers import BackgroundCall, import_progress_fraction
 from detail.storage import read_cache
@@ -146,6 +146,16 @@ def _opening_size() -> QSize:
         return QSize(width, height)
     available = screen.availableGeometry()
     return QSize(min(width, available.width()), min(height, available.height()))
+
+
+def _section_contents(section, experiment) -> tuple[list, list]:
+    """A rail section's children, then its items that cannot be read. Off the UI thread.
+
+    One pinned burst, in this order: the second read asks for the records the first just
+    read, and inside the pin a cached record costs neither a read nor a ``stat``.
+    """
+    with read_cache.pinned():
+        return section.child_items(experiment), section.unreadable_items(experiment)
 
 
 def _named(names: list[str]) -> str:
@@ -677,11 +687,11 @@ class MainWindow(QMainWindow):
         self._rail_filled[kind] = generation
         experiment = self._experiment
         worker = BackgroundCall(
-            lambda: section.child_items(experiment), receiver=self
+            lambda: _section_contents(section, experiment), receiver=self
         )  # off-thread
         worker.done.connect(
-            lambda items, g=generation, k=kind, ck=section.child_kind: (
-                self._apply_section_children(g, k, ck, items)
+            lambda read, g=generation, k=kind, ck=section.child_kind: (
+                self._apply_section_children(g, k, ck, read[0], read[1])
             )
         )
         worker.failed.connect(
@@ -709,7 +719,7 @@ class MainWindow(QMainWindow):
         node.addChild(child)
 
     def _apply_section_children(
-        self, generation: int, kind: str, child_kind: str | None, items
+        self, generation: int, kind: str, child_kind: str | None, items, unreadable=()
     ) -> None:
         # A rebuild replaced the tree this result was read for — its nodes are gone and the
         # section will be re-read when it re-opens. The window going away is the other way
@@ -726,6 +736,16 @@ class MainWindow(QMainWindow):
         node.addChildren(
             [self._item(label, (child_kind, child_id)) for label, child_id in items]
         )
+        # After the readable ones: an item that cannot be read is still listed, muted,
+        # with why as its tooltip, and opens the page that says which file.
+        for entry in unreadable:
+            row = self._item(
+                unreadable_ui.item_label(entry),
+                (gui_sections.UNREADABLE, (self._experiment, entry)),
+            )
+            row.setForeground(0, QBrush(MUTED))
+            row.setToolTip(0, unreadable_ui.tooltip(entry))
+            node.addChild(row)
         # The contents are known now, so Qt can go back to drawing the ▸ only when there is
         # something behind it — a section that really is empty stops advertising rows.
         node.setChildIndicatorPolicy(
@@ -967,6 +987,10 @@ class MainWindow(QMainWindow):
             experiment, comparison_id = payload
             self._ensure_active(experiment)
             self._open_comparison(comparison_id)
+        elif kind == gui_sections.UNREADABLE:
+            experiment, entry = payload
+            self._ensure_active(experiment)
+            self._open_unreadable(entry)
         elif kind == "tool":
             self._open_tool(payload)
         elif kind == "tool_run":
@@ -1199,6 +1223,7 @@ class MainWindow(QMainWindow):
                 self._import_queue.source_for if self._import_queue else None
             ),
             cancel_imports=self._import_queue.cancel if self._import_queue else None,
+            on_open_unreadable=self._open_unreadable,
         )
 
     # -- import queue (§3, non-blocking) ------------------------------------- #
@@ -1401,11 +1426,21 @@ class MainWindow(QMainWindow):
                 on_deleted=self._on_recording_deleted,
                 experiment=self._experiment,
                 on_open_recording_run=self._open_recording_run,
+                on_open_unreadable=self._open_unreadable,
             ),
             # The path line names the recording as the user does (§11), not by its id.
             f"{self._experiment.name}  ›  {recording.name}",
         )
         self._set_page_export("recording", recording_id)
+
+    def _open_unreadable(self, entry) -> None:
+        """Show the page for an item that cannot be read. Handed the entry by a rail row
+        or a table row: the page reads nothing."""
+        self._show(
+            gui_pages.UnreadableItemPage(entry, Path(self._experiment.dir)),
+            f"{self._experiment.name}  ›  {entry.id}",
+        )
+        self._select_rail_node((gui_sections.UNREADABLE, (self._experiment, entry)))
 
     def _open_recording_run(
         self, recording_id: str, module_id: str, run_id: str

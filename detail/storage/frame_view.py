@@ -60,11 +60,10 @@ from detail.analysis.clip_query import (
     segment_runs,
 )
 from detail.core import atomic
+from detail.core.errors import NewerFormatError
 from detail.core.ids import sorted_by_id
 from detail.storage import behavior_output
 from detail.storage import zarr_store
-
-SCHEMA_VERSION = 1
 
 FRAMES_DIRNAME = behavior_output.FRAMES_DIRNAME
 T_NS_ARRAY = "t_ns"
@@ -180,7 +179,11 @@ def stored_built_from(
     path = unit_path(run_dir, recording_id, subject)
     if not path.is_dir():
         return None
-    value = zarr_store.open_group(path, mode="r").attrs.get(BUILT_FROM_ATTR)
+    try:
+        root = zarr_store.open_group(path, mode="r", format="frame_view")
+    except NewerFormatError:
+        return None  # a newer Detail's view is not this one's: it is built again
+    value = root.attrs.get(BUILT_FROM_ATTR)
     return None if value is None else str(value)
 
 
@@ -449,8 +452,8 @@ def write_frame_view(
     # transient network-share replace. Wrapping only this line — which writes one small
     # `zarr.json` — while the `create_array` calls that write every chunk file went bare
     # is the bug that killed a long run on an SMB share.
-    root = zarr_store.open_group(staged, mode="w")
-    root.attrs["schema_version"] = SCHEMA_VERSION  # Tenet 7 — before any array
+    # The doorway writes the number first, before any array (Tenet 7).
+    root = zarr_store.open_group(staged, mode="w", format="frame_view")
     if built_from is not None:
         root.attrs[BUILT_FROM_ATTR] = built_from
     root.create_array(T_NS_ARRAY, data=axis, chunks=(_CHUNK,))
@@ -491,7 +494,16 @@ def read_frame_view(
     path = unit_path(run_dir, recording_id, subject)
     if not path.is_dir():
         raise FileNotFoundError(f"no frame view at {path}")
-    root = zarr_store.open_group(path, mode="r")
+    try:
+        root = zarr_store.open_group(path, mode="r", format="frame_view")
+    except NewerFormatError:
+        # A view a newer Detail built is out of date for this one, not an error: it is
+        # pending until the run brings its views current, which builds it again.
+        raise FrameViewsPendingError(
+            f"the frame view {path.name} in {Path(run_dir).name} was made by a newer "
+            "Detail. Bring the run's frame views current to build it again "
+            "(AuthoredRun.bring_frame_views_current)."
+        ) from None
     return FrameView(recording_id=recording_id, subject=subject, root=root)
 
 

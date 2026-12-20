@@ -1,0 +1,75 @@
+{
+  "format": "query_state",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "query.yaml": {
+      "members": {
+        "behaviors": {
+          "list": {
+            "members": {
+              "cutoff": "float",
+              "examples": {
+                "list": {
+                  "members": {
+                    "end_t_ns": "int",
+                    "n_rows": "int",
+                    "recording_id": "str",
+                    "start_t_ns": "int",
+                    "track_id": "int"
+                  },
+                  "optional": []
+                }
+              },
+              "id": "str",
+              "name": "str",
+              "negatives": {
+                "list": {
+                  "members": {
+                    "end_t_ns": "int",
+                    "n_rows": "int",
+                    "recording_id": "str",
+                    "start_t_ns": "int",
+                    "track_id": "int"
+                  },
+                  "optional": []
+                }
+              },
+              "removed": {
+                "list": {
+                  "members": {
+                    "at": "str",
+                    "end_t_ns": "int",
+                    "recording_id": "str",
+                    "subject": "int",
+                    "t_ns": "int"
+                  },
+                  "optional": []
+                }
+              }
+            },
+            "optional": [
+              "removed"
+            ]
+          }
+        },
+        "embed_run_id": "str",
+        "method": "str",
+        "method_params": {
+          "map": {
+            "any_of": [
+              "float",
+              "int"
+            ]
+          }
+        },
+        "schema_version": "int",
+        "search_recording_ids": {
+          "list": "str"
+        },
+        "track_id": "int"
+      },
+      "optional": []
+    }
+  }
+}

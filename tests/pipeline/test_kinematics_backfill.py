@@ -35,7 +35,9 @@ def _run_embedding(recording_dir):
 
 
 def _read_all(part):
-    return {k: np.asarray(v) for k, v in PartZarrReader(part).read().items()}
+    kinematics = part.parent.name == "kinematics"
+    reader = PartZarrReader(part, "kinematics_part" if kinematics else "embedding_part")
+    return {k: np.asarray(v) for k, v in reader.read().items()}
 
 
 def test_backfill_reproduces_what_the_embed_pass_wrote(tmp_path):

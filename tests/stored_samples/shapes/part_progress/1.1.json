@@ -1,0 +1,22 @@
+{
+  "format": "part_progress",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{part}.json": {
+      "members": {
+        "frames_done": "int",
+        "frames_total": "int",
+        "part_id": "str",
+        "status": "str",
+        "track_id": "int",
+        "ts": "float"
+      },
+      "optional": [
+        "part_id",
+        "track_id",
+        "ts"
+      ]
+    }
+  }
+}

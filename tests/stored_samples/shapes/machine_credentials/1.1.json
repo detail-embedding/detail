@@ -1,0 +1,10 @@
+{
+  "format": "machine_credentials",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "credentials.yaml": {
+      "map": "str"
+    }
+  }
+}

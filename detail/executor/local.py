@@ -7,7 +7,6 @@ the run directory's job.json and spawns the worker; ``stream_progress`` polls it
 
 import base64
 import binascii
-import json
 import os
 import signal
 import subprocess
@@ -19,6 +18,7 @@ from pathlib import Path
 
 from detail.core import child_python
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
+from detail.core.errors import UnreadableFileError
 from detail.executor import rundir
 from detail.executor.base import Executor
 from detail.executor.runners import (
@@ -496,7 +496,7 @@ class LocalExecutor(Executor):
             try:
                 status = rundir.read_status(run_dir)
                 progress = rundir.read_progress(run_dir)
-            except (PermissionError, OSError, json.JSONDecodeError):
+            except (PermissionError, OSError, UnreadableFileError):
                 status, progress = None, None
             if progress is not None and progress != last:
                 yield progress

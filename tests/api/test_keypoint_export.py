@@ -114,7 +114,7 @@ def keypoint_runs(processed_recording, monkeypatch):
                     "recording_002": {"run_id": stage, "status": "complete"}
                 },
                 "status": "complete",
-                "params": {"method": "despike_smooth"},
+                "config": {"method": "despike_smooth"},
             },
         )
     return it, recording
@@ -186,7 +186,7 @@ def test_the_long_table_has_a_row_per_frame_track_and_point(keypoint_runs, tmp_p
         r for r in coverage if r["keypoint"] == "nose" and r["track_id"] == "0"
     ]
     assert per_point[0]["visible"] == "5"
-    assert "params.csv" in result.files and "coverage.csv" in result.files
+    assert "coverage.csv" in result.files
 
 
 def test_the_cutoff_marks_a_point_not_visible_and_the_blank_option_removes_it(

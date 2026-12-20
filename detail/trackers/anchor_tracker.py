@@ -42,7 +42,6 @@ from detail.storage.zarr_io import (
 from detail.trackers import _common
 from detail.trackers import _single_subject as ss
 
-SCHEMA_VERSION = 1
 SUBJECT_ID = _common.SUBJECT_ID
 
 
@@ -322,7 +321,6 @@ class AnchorTracker(Tracker):
         # No `status`: the run record is the only status. A tracker sees only that it was
         # stopped, not whether the worker will call that cancelled or complete (#158).
         data = {
-            "schema_version": SCHEMA_VERSION,
             "id": job.track_id,
             "created_at": job.created_at,
             "detection_run_id": job.detection_run_id,

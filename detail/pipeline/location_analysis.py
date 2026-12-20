@@ -186,9 +186,10 @@ class LocationExportModule(AnalysisModule):
                 if spec is not None
                 else literal
             )
-            entry = {r.get("id"): r for r in data.get("keypoint_track_runs", [])}.get(
-                run_id
-            )
+            entry = {
+                r.get("id"): r
+                for r in recording_store.run_entries(data, "keypoint_track_runs")
+            }.get(run_id)
             if entry is None:
                 which = "with those settings" if spec is not None else repr(literal)
                 raise ValueError(f"recording {sid!r} has no keypoint track run {which}")

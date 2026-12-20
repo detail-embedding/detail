@@ -10,24 +10,20 @@ gate use cv2. The resume helpers own the ``part_handoff.json`` format shared by
 every tracker (Section 7): the tracker supplies only its own opaque ``state``.
 """
 
-import json
-import os
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 
-from detail.core import atomic
 from detail.core.utils import bbox_iou, polygon_at_frame
 from detail.storage import recording as recording_store
+from detail.storage import records
 
 Bbox = tuple[float, float, float, float]
 SUBJECT_ID = 0  # single-subject trackers: the one track is always object_id 0
 
-SCHEMA_VERSION = 1
 HANDOFF_FILENAME = "part_handoff.json"
 
 
@@ -157,8 +153,7 @@ def read_handoff(output_dir: Path | str) -> tuple[int, dict | None]:
     path = Path(output_dir) / HANDOFF_FILENAME
     if not path.exists():
         return 0, None
-    with open(path, encoding="utf-8-sig") as f:
-        envelope = json.load(f)
+    envelope = records.read_record(path, "track_handoff")
     return int(envelope["parts_completed"]), envelope.get("state")
 
 
@@ -168,17 +163,11 @@ def write_handoff(output_dir: Path | str, parts_completed: int, state: dict) -> 
     absolute paths; the tracker must keep paths out of ``state``). The handoff
     write is the commit point, so it always follows the part's assignment write."""
     path = Path(output_dir) / HANDOFF_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(
-            {
-                "schema_version": SCHEMA_VERSION,
-                "parts_completed": int(parts_completed),
-                "state": state,
-            },
-            f,
-        )
-    atomic.replace(tmp, path)
+    records.write_record(
+        path,
+        "track_handoff",
+        {"parts_completed": int(parts_completed), "state": state},
+    )
 
 
 def write_track_yaml(path: Path | str, data: dict) -> None:
@@ -190,11 +179,7 @@ def write_track_yaml(path: Path | str, data: dict) -> None:
     ``write_handoff`` above, so the three trackers' identical write step can't drift the
     way the surrounding record-building already has.
     """
-    path = Path(path)
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(data, f, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.write_record(Path(path), "track_record", data)
 
 
 def clear_zarr(path: Path | str) -> None:

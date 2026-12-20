@@ -46,10 +46,18 @@ def alignment_writes(source: str) -> list[tuple[int, str | None]]:
     """``(line, enclosing function)`` for every alignment write in ``source``."""
     found = []
     current = None
+    depth = 0
     for number, line in enumerate(source.splitlines(), start=1):
         match = _DEF.match(line)
-        if match:
+        indent = len(line) - len(line.lstrip())
+        closes_a_signature = line.lstrip().startswith(")")
+        if line.strip() and indent <= depth and not match and not closes_a_signature:
+            current = None  # the function ended: a class, a constant, a decorator
+        # A function defined inside another (the edit a read-modify-write is handed) is
+        # part of the one around it: the writer is the function a caller can name.
+        if match and (current is None or indent <= depth):
             current = match.group(1)
+            depth = indent
         if _WRITE.search(line):
             found.append((number, current))
     return found
@@ -81,8 +89,11 @@ def test_every_allowed_writer_still_exists_and_calls_the_gate():
         source = (_ROOT / rel).read_text(encoding="utf-8-sig")
         writers = {f for _n, f in alignment_writes(source)}
         assert func in writers, f"{rel}::{func} no longer writes alignment; drop it"
-        body = source[source.index(f"def {func}(") :]
-        following = re.search(r"\n\s*def \w+\(", body)
+        start = source.index(f"def {func}(")
+        indent = start - (source.rfind("\n", 0, start) + 1)
+        body = source[start:]
+        # Up to the next function at this one's level: one defined inside it is part of it.
+        following = re.search(r"\n {0,%d}def \w+\(" % indent, body)
         body = body[: following.start()] if following else body
         assert "check_offset_allowed(" in body, f"{rel}::{func} skips the clock gate"
 

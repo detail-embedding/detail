@@ -24,38 +24,28 @@ stay well-formed while they disagree.
 
 from pathlib import Path
 
-import yaml
-
-from detail.core import atomic
-
-SCHEMA_VERSION = 1
+from detail.storage import records
 
 
-def write_state_yaml(path: Path | str, record: dict) -> Path:
-    """Write an authored run's state to ``path`` atomically, ``schema_version`` first.
+def write_state_yaml(path: Path | str, record: dict, format: str) -> Path:
+    """Write an authored run's state to ``path`` through the record doorway: atomically,
+    the format's number first; a rewrite keeps the number the file carries.
 
     Args:
         path: The state file itself (e.g. ``<run_dir>/query.yaml``), not the run directory.
         record: The authored state. Any ``schema_version`` it carries is replaced.
+        format: The file's line in the table of formats (``"query_state"``).
 
     Returns:
         The path written.
     """
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    ordered = {"schema_version": SCHEMA_VERSION}
-    for key, value in record.items():
-        if key != "schema_version":
-            ordered[key] = value
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(ordered, f, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(path, format, record)
     return path
 
 
-def read_state_yaml(path: Path | str) -> dict:
-    """Read an authored run's state.
+def read_state_yaml(path: Path | str, format: str) -> dict:
+    """Read an authored run's state, as ``format``.
 
     Raises:
         FileNotFoundError: If the state file is absent.
@@ -63,4 +53,4 @@ def read_state_yaml(path: Path | str) -> dict:
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"no {path.name} in {path.parent}")
-    return yaml.safe_load(atomic.read_text(path)) or {}
+    return records.read_record(path, format, empty_ok=True)

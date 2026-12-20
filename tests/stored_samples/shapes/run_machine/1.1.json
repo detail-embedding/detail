@@ -1,0 +1,39 @@
+{
+  "format": "run_machine",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "machine.yaml": {
+      "members": {
+        "accelerator": "str",
+        "cpu": "str",
+        "cpu_cores": {
+          "any_of": [
+            "int",
+            "str"
+          ]
+        },
+        "detail": "str",
+        "driver": "str",
+        "gpu": "str",
+        "gpu_memory_gb": {
+          "any_of": [
+            "float",
+            "str"
+          ]
+        },
+        "machine": "str",
+        "os": "str",
+        "ram_gb": {
+          "any_of": [
+            "float",
+            "str"
+          ]
+        },
+        "schema_version": "int",
+        "torch": "str"
+      },
+      "optional": []
+    }
+  }
+}

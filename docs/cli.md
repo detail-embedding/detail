@@ -198,13 +198,57 @@ not. Every stage command takes `--experiment` and
 `--recording`. For every run parameter's bounds, default, and description in one
 table, see the [Parameters reference](reference/parameters.md).
 
+### Items that cannot be read
+
+Only `config.yaml` can stop an experiment from opening. Any other file that is damaged, or was
+made by a newer version of Detail, costs only the item it belongs to. The commands that list an
+experiment's items print the readable ones as usual, then one line for each item they could not
+read:
+
+```
+  run_004  cannot be read: This run was made by a newer Detail. Update Detail to open it.
+  an_02  analysis/an_02/analysis.yaml cannot be read: line 4, column 1: ...
+  det_01  machine.yaml cannot be read: This run was made by a newer Detail. Update Detail to open it.
+```
+
+The last form is a file kept beside a run's results (`machine.yaml`, `resources.yaml`): the run
+itself still works. The exit status does not change. This applies to `experiment status`,
+`recording status`, `process list`, `process status`, `analysis list`, `dataset list`,
+`train list`, `distill list` and `comparison list`. From Python,
+`Experiment.unreadable_entries()` returns the same items.
+
+No command replaces or changes an item that cannot be read: `recording add-stream` refuses the
+name of a stream that cannot be read, and `recording set-stream-offset` on one says why it cannot
+be read and changes nothing.
+
 ### `experiment`
 - `create <name> --dir <parent>`: create `<parent>/<name>/`. Use
   `--dir ~/Documents/DetailExperiments` to put it in the GUI's managed workspace.
 - `status --experiment <dir>`: identity + recording list + per-recording run counts. A
   recording whose `recording.yaml` cannot be read (a hand edit, a sync conflict, a file you
-  may not read) is listed by its id as `(cannot be read: <file> <why>)`, and the rest are
-  still shown.
+  may not read) is listed by its id, `<id>  <file> cannot be read: <why>`, and the rest are
+  still shown. So is anything else that cannot be read (a run, a dataset, a file beside a
+  run's results), followed by `N items cannot be read; run "detail experiment check <dir>"
+  for details.` See [Items that cannot be read](#items-that-cannot-be-read).
+- `check <dir> [--deep] [--all] [--json]`: read every record, table and array of the
+  experiment and list any this Detail cannot read. Nothing is changed. It does not open the experiment, so it works
+  on one this Detail refuses to open. `--deep` also reads every chunk of every array (slow on
+  a large experiment); `--all` lists every file, not only the problems; `--json` prints the
+  report as one JSON object. Exit status 0 when no file is unreadable, 1 otherwise.
+  Records, tables and arrays are read. Videos, images and logs are counted as *listed only*:
+  the check does not open them.
+
+  ```
+  Checked 2,314 files in samples (experiment number 1) with Detail v1.1.0
+    461 read · 1,840 listed only · 12 not Detail files · 1 made by a newer Detail
+    recordings/recording_002/embeddings/emb_03/embedding.yaml
+      This run was made by a newer Detail. Update Detail to open it.
+      number 2; this Detail reads up to 1
+  ```
+
+  From Python: `Experiment.check_files()`. The app has no button for it: it is a check a
+  maintainer runs, or asks someone to run and paste, and the app already lists an item it
+  cannot read where that item would be.
 - `import-metadata --experiment <dir> --csv <file> [--key <column>] [--dry-run]`: bulk-set
   recording grouping variables from a CSV (see [Recording information](#recording-information)).
 - `export-metadata --experiment <dir> --csv <file>`: write the current metadata to a
@@ -658,8 +702,10 @@ with that list; `save-as-new` keeps the edit as a new skeleton instead. A rename
 
 A skeleton file is `names` (a list, even of one point), and optionally `edges` and `pairs`, each a
 list of two-name lists (`[[nose, neck]]`); an exported file holds that under `skeleton:` beside its
-`name`. A list written as one word (`names: nose`), an edge that is not two names, a key it does not
-take (`edgse:`) or a key written twice is refused, naming it.
+`name`. A list written as one word (`names: nose`), an edge that is not two names or a key written
+twice is refused, naming it. So is a key a file you write does not take (`edgse:`). An exported
+file is read past a key it does not know, since a newer Detail may have added one; an export this
+Detail would misread is refused as made by a newer Detail.
 
 ### `process`
 Experiment-level processing runs span a **recording selection** and record a `run_NNN`,
@@ -2082,11 +2128,11 @@ For a script that must run the same way on every machine, pass `--backend`.
   interrupted attempt's log survives the resume that reuses the directory. This is the
   first file to attach to a bug report; it is not echoed to your terminal, where it
   would interleave with the progress bar and vanish when the window closes.
-- **A run missing from a list** may have a record that can't be read. If the machine lost
+- **A run listed as `cannot be read`** has a record Detail can't read. If the machine lost
   power or crashed while writing it, the record can be left empty or full of zero bytes.
-  Lists (in the app and here) leave that run out, so the rest still opens, and print
-  `skipping unreadable record <run id>` to the terminal. The run can't be recovered from
-  that record: move its folder out of the experiment.
+  Lists (in the app and here) show that run after the others, with the reason, so the rest
+  still opens; `detail experiment check` names every such file. The run can't be recovered
+  from that record: move its folder out of the experiment.
 - **An import whose command was closed by force** (not Ctrl-C) leaves its recordings
   `queued` or `importing`. The next `detail` command, or the app when it opens the
   experiment, marks them `cancelled`; an import still going in another terminal is left

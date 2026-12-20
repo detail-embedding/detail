@@ -1215,7 +1215,9 @@ def _elongation(
     )
     det_dir = demo_dir / "recordings" / recording_id / "detections" / det_id
     size = rundir.mask_resolution(det_dir, "part_001")
-    group = zarr_store.open_group(det_dir / "part_001.zarr", mode="r")
+    group = zarr_store.open_group(
+        det_dir / "part_001.zarr", mode="r", format="detection_part"
+    )
     frame_idx = np.asarray(group["frame_idx"][:])
     wanted = (
         sorted({int(f) for f in frames})
@@ -1290,6 +1292,7 @@ def _well_placed_frame(demo_dir: Path, recording_id: str, kt_id: str) -> int:
         / "track_0"
         / "part_001.zarr",
         mode="r",
+        format="keypoint_track_part",
     )
     frame_idx = np.asarray(track["frame_idx"][:])
     points = np.asarray(track["points"][:, :, :2])

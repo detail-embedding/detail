@@ -1,0 +1,79 @@
+{
+  "format": "export_run",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "export_run.yaml": {
+      "members": {
+        "created_at": "str",
+        "destination": {
+          "members": {
+            "rel": "str",
+            "root": "str"
+          },
+          "optional": []
+        },
+        "error": "str",
+        "files": {
+          "list": "str"
+        },
+        "folder": "str",
+        "id": "str",
+        "outcomes": {
+          "list": {
+            "members": {
+              "error": "str",
+              "files": {
+                "list": "str"
+              },
+              "status": "str",
+              "target": "str"
+            },
+            "optional": []
+          }
+        },
+        "params": {
+          "members": {
+            "destination": {
+              "members": {
+                "rel": "str",
+                "root": "str"
+              },
+              "optional": []
+            },
+            "folder": "str",
+            "options": {
+              "map": "str"
+            },
+            "scope": {
+              "members": {
+                "frames": {
+                  "list": "int"
+                }
+              },
+              "optional": [
+                "frames"
+              ]
+            },
+            "subject_id": "str",
+            "subject_kind": "str",
+            "target_ids": {
+              "list": "str"
+            }
+          },
+          "optional": []
+        },
+        "schema_version": "int",
+        "status": "str",
+        "subject_id": "str",
+        "subject_kind": "str",
+        "target_ids": {
+          "list": "str"
+        }
+      },
+      "optional": [
+        "error"
+      ]
+    }
+  }
+}

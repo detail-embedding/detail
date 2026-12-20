@@ -48,7 +48,9 @@ def _tracking_overlay(source: PointSource, part_id: str) -> dict[int, list[dict]
         assign_path = tracking_dir / "assignments" / f"{part_id}.zarr"
         if not assign_path.is_dir():
             return {}
-        object_id = np.asarray(PartZarrReader(assign_path).read()["object_id"])
+        object_id = np.asarray(
+            PartZarrReader(assign_path, "track_assignment").read()["object_id"]
+        )
         keep = np.flatnonzero(object_id >= 0)
     by_frame: dict[int, list[dict]] = {}
     frames = np.asarray(det["frame_idx"])

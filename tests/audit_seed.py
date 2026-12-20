@@ -36,7 +36,7 @@ def fix_bins(
     ``behavior_audit.utc_timestamp``, where it lived, so a test that pins that clock pins this.
     """
     path = Path(run_dir) / bo.AUDIT_BINS_FILENAME
-    record = state_yaml.read_state_yaml(path) if path.is_file() else {}
+    record = state_yaml.read_state_yaml(path, "audit_bins") if path.is_file() else {}
     stored = dict(record.get("bins") or {})
     missing = [label for label in edges if str(label) not in stored]
     if missing:
@@ -48,7 +48,7 @@ def fix_bins(
                 "fixed_at": now,
             }
         state_yaml.write_state_yaml(
-            path, {"stratified_by": "score_bin", "bins": stored}
+            path, {"stratified_by": "score_bin", "bins": stored}, "audit_bins"
         )
     return {
         str(label): np.asarray(stored[str(label)]["edges"], dtype=np.float64)

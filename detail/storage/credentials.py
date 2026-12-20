@@ -14,9 +14,8 @@ Resolution order for the HF token:
 import os
 from pathlib import Path
 
-import yaml
 
-from detail.core import atomic
+from detail.storage import records
 
 # Same machine config dir as storage.yaml, and honours the same ``DETAIL_CONFIG_DIR``
 # override (see storage/locations.py) so a worker — or a test — never writes a token into
@@ -68,14 +67,7 @@ def clear_hf_token() -> None:
 def _read_credentials() -> dict:
     if not CREDENTIALS_PATH.is_file():
         return {}
-    data = yaml.safe_load(atomic.read_text(CREDENTIALS_PATH))
-    if data is None:
-        return {}
-    if not isinstance(data, dict):
-        raise ValueError(
-            f"{CREDENTIALS_PATH} must contain a mapping, got {type(data).__name__}"
-        )
-    return data
+    return records.read_record(CREDENTIALS_PATH, "machine_credentials", empty_ok=True)
 
 
 def _write_credentials(data: dict) -> None:
@@ -83,11 +75,10 @@ def _write_credentials(data: dict) -> None:
     # reading it on another thread — a truncating write could hand the reader an empty
     # file. Write a sibling tmp, then replace it in — through `core.atomic`, which rides
     # out the sharing violation a concurrent reader provokes on Windows.
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = CREDENTIALS_PATH.with_name(CREDENTIALS_PATH.name + ".tmp")
-    tmp.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-    tmp.chmod(0o600)
-    atomic.replace(tmp, CREDENTIALS_PATH)
+    # Owner-only before it is in place: the doorway sets the mode on its temp file.
+    records.write_record(
+        CREDENTIALS_PATH, "machine_credentials", data, permissions=0o600
+    )
 
 
 def _hf_login_token() -> str | None:

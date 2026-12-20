@@ -130,6 +130,7 @@ COVERED_ELSEWHERE = {
     "RunDetailPage": "tests/gui/test_run_detail.py (needs a completed run's outputs)",
     "AnalysisRunDetailPage": "tests/gui/test_run_detail.py",
     "RecordingRunDetailPage": "tests/gui/test_run_detail.py",
+    "UnreadableItemPage": "tests/gui/test_unreadable_entries_gui.py",
     "ComparisonDetailPage": "tests/gui/test_comparison_gui.py (needs a saved comparison)",
     "DatasetDetailPage": "tests/gui/test_datasets.py (needs a generated dataset)",
     "ModelDetailPage": "tests/gui/test_models.py (needs a trained model record)",

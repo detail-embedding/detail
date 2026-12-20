@@ -14,7 +14,7 @@ and why.
 
 Cloned from ``analysis_runs.py`` and not from ``datasets``/``models``: those predate the
 atomic-write rule and their own sibling calls them "borderline, not a template here". The record
-is written **atomically** (sibling ``*.tmp`` + ``os.replace``) because the runner subprocess
+is written **atomically** (a sibling temp + ``atomic.replace``, through the record doorway) because the runner subprocess
 rewrites it on completion while the GUI's progress view reads it.
 
 The filename is ``export_run.yaml``, not ``export.yaml``: that name is already taken twice — by
@@ -25,15 +25,12 @@ export folder — and three documents behind one name is how a reader stops trus
 import shutil
 from pathlib import Path
 
-import yaml
 
-from detail.core import atomic
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
-from detail.storage import read_cache
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 EXPORT_FILENAME = "export_run.yaml"
 
 
@@ -58,20 +55,12 @@ def reserve_export_id(experiment_dir: Path | str) -> str:
 def write_export_yaml(run_dir: Path | str, record: dict) -> None:
     """Write ``export_run.yaml`` with ``schema_version`` as the first key (Tenet 7).
 
-    Atomic (tmp + ``os.replace``) — the runner subprocess rewrites this on completion while the
+    Atomic (through the record doorway: a unique temp + ``atomic.replace``) — the runner subprocess rewrites this on completion while the
     GUI detail page reads it; a reader never sees a torn file.
     """
     rdir = Path(run_dir)
     rdir.mkdir(parents=True, exist_ok=True)
-    ordered = {"schema_version": SCHEMA_VERSION}
-    for key, value in record.items():
-        if key != "schema_version":
-            ordered[key] = value
-    path = rdir / EXPORT_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(ordered, f, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(rdir / EXPORT_FILENAME, "export_run", record)
 
 
 def read_export_yaml(run_dir: Path | str) -> dict:
@@ -82,9 +71,7 @@ def read_export_yaml(run_dir: Path | str) -> dict:
     """
     path = Path(run_dir) / EXPORT_FILENAME
     try:
-        return read_cache.cached_document(
-            path, lambda: yaml.safe_load(atomic.read_text(path))
-        )
+        return records.read_record(path, "export_run", cached=True)
     except FileNotFoundError:
         raise FileNotFoundError(f"no {EXPORT_FILENAME} in {run_dir}") from None
 
@@ -98,11 +85,13 @@ def set_export_status(
     the reconciler writes whatever the executor envelope settled on, and a store that argued
     with it would be a second opinion about a fact it does not own.
     """
-    record = read_export_yaml(run_dir)
-    record["status"] = status
-    if error is not None:
-        record["error"] = error
-    write_export_yaml(run_dir, record)
+
+    def change(record: dict) -> None:
+        record["status"] = status
+        if error is not None:
+            record["error"] = error
+
+    records.update_record(Path(run_dir) / EXPORT_FILENAME, "export_run", change)
 
 
 def delete_export(experiment_dir: Path | str, run_id: str) -> None:

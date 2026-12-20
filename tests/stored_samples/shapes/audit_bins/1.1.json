@@ -1,0 +1,24 @@
+{
+  "format": "audit_bins",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "audit.yaml": {
+      "members": {
+        "bins": {
+          "map": {
+            "members": {
+              "edges": {
+                "list": "float"
+              },
+              "fixed_at": "str"
+            },
+            "optional": []
+          }
+        },
+        "schema_version": "int"
+      },
+      "optional": []
+    }
+  }
+}

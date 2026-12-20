@@ -358,12 +358,15 @@ def test_finding_3_a_damaged_recording_yaml(experiment_dir, recording_dir):
     status = _invoke("experiment", "status", "--experiment", experiment_dir)
     assert status.exit_code == 0, status.output
     assert "recordings: 1" in status.output
-    assert "recording_001  (cannot be read: " in status.output
-    assert "recording.yaml is not valid YAML (line 4" in status.output
+    assert (
+        "  recording_001  recordings/recording_001/recording.yaml cannot be read: line 4"
+        in status.output
+    )
+    assert '1 item cannot be read; run "detail experiment check' in status.output
     create = _invoke(
         "recording", "create", "--experiment", experiment_dir, "--name", "m2"
     )
-    _clean_error(create, f"{path} is not valid YAML (line 4")
+    _clean_error(create, "recording.yaml cannot be read: line 4")
 
 
 def test_finding_3_a_damaged_config_yaml(experiment_dir):
@@ -372,7 +375,7 @@ def test_finding_3_a_damaged_config_yaml(experiment_dir):
         config.read_text(encoding="utf-8-sig") + "notes: [x\n", encoding="utf-8"
     )
     result = _invoke("experiment", "status", "--experiment", experiment_dir)
-    _clean_error(result, "config.yaml is not valid YAML (line")
+    _clean_error(result, "config.yaml cannot be read: line")
 
 
 @pytest.mark.parametrize(
@@ -971,9 +974,15 @@ def test_finding_28_a_path_detail_reads_is_named_with_its_line(
 ):
     _invoke("recording", "create", "--experiment", experiment_dir, "--name", "m1")
     config = experiment_dir / "config.yaml"
+    # Under a key `config.yaml` does hold: a key it does not is a newer Detail's, and the
+    # experiment would be refused before the export looked at it.
+    kept = [
+        line
+        for line in config.read_text(encoding="utf-8-sig").splitlines()
+        if not line.startswith("name:")
+    ]
     config.write_text(
-        config.read_text(encoding="utf-8-sig") + "leak: D:\\videos\\m1.mp4\n",
-        encoding="utf-8",
+        "\n".join([*kept, "name: D:\\videos\\m1.mp4"]) + "\n", encoding="utf-8"
     )
     archive = tmp_path.parent / f"{tmp_path.name}_a.tar"
     result = _invoke(

@@ -11,14 +11,12 @@ unique across the whole tools workspace, so a single id names a run without its 
 import shutil
 from pathlib import Path
 
-import yaml
 
-from detail.core import atomic
 from detail.storage import dirscan
 from detail.storage import id_allocator
 from detail.storage import locations
+from detail.storage import records
 
-SCHEMA_VERSION = 1
 RUN_FILENAME = "tool.yaml"
 #: The running process's owner file (``storage/owner_file.py``), beside ``tool.yaml`` while the
 #: run says ``running``.
@@ -73,19 +71,11 @@ def next_run_id(tool_id: str) -> str:
 def write_tool_run(tool_id: str, run_id: str, record: dict) -> None:
     """Write ``tools/<tool_id>/<run_id>/tool.yaml`` with ``schema_version`` first (Tenet 7).
 
-    Atomic (tmp + ``os.replace``): the GUI thread reads a run's manifest while the run
+    Atomic (through the record doorway: a unique temp + ``atomic.replace``): the GUI thread reads a run's manifest while the run
     worker rewrites it running → complete, so a reader never sees a torn file."""
     rdir = tool_run_dir(tool_id, run_id)
     rdir.mkdir(parents=True, exist_ok=True)
-    ordered = {"schema_version": SCHEMA_VERSION}
-    for key, value in record.items():
-        if key != "schema_version":
-            ordered[key] = value
-    path = rdir / RUN_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(ordered, f, sort_keys=False)
-    atomic.replace(tmp, path)
+    records.save_record(rdir / RUN_FILENAME, "tool_run", record)
 
 
 def owner_path(tool_id: str, run_id: str) -> Path:
@@ -110,7 +100,7 @@ def read_tool_run(run_id: str) -> dict:
     rdir = find_run_dir(run_id)
     if rdir is None:
         raise FileNotFoundError(f"no tool run {run_id!r} in {tools_root()}")
-    return yaml.safe_load(atomic.read_text(rdir / RUN_FILENAME))
+    return records.read_record(rdir / RUN_FILENAME, "tool_run")
 
 
 def delete_tool_run(run_id: str) -> None:
@@ -124,6 +114,6 @@ def list_tool_runs(tool_id: str | None = None) -> list[dict]:
     """All tool-run manifests (one tool or every tool), ordered by run id."""
     runs = dirscan.read_each(
         _run_dirs(tool_id),
-        lambda rdir: yaml.safe_load(atomic.read_text(rdir / RUN_FILENAME)),
+        lambda rdir: records.read_record(rdir / RUN_FILENAME, "tool_run"),
     )
     return sorted(runs, key=lambda r: r["id"])

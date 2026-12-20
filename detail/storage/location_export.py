@@ -12,12 +12,11 @@ itself). Mirrors the canonical-stream CSV idiom in ``storage/streams.py``.
 import csv
 from pathlib import Path
 
-import yaml
 
-from detail.core import atomic
 from detail.core.ids import sorted_by_id
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
+from detail.storage import records
 
 TRACKS_FILE = "tracks.csv"
 ROI_FILE = "roi_relations.csv"
@@ -48,8 +47,7 @@ def write_location_tables(out_dir: Path | str, tables) -> Path:
     if keypoints is not None:
         _write_csv(out_dir / KEYPOINTS_FILE, *keypoints)
 
-    manifest = {"schema_version": tables.source.get("schema_version", 1)}
-    manifest.update({k: v for k, v in tables.source.items() if k != "schema_version"})
+    manifest = dict(tables.source)
     manifest["files"] = {
         "tracks": TRACKS_FILE,
         "roi_relations": ROI_FILE,
@@ -63,8 +61,7 @@ def write_location_tables(out_dir: Path | str, tables) -> Path:
     if keypoints is not None:
         manifest["files"]["keypoints"] = KEYPOINTS_FILE
         manifest["columns"]["keypoints"] = keypoints[0]
-    with open(out_dir / MANIFEST_FILE, "w", encoding="utf-8") as f:
-        yaml.dump(manifest, f, sort_keys=False)
+    records.write_record(out_dir / MANIFEST_FILE, "location_export_manifest", manifest)
     return out_dir
 
 
@@ -73,7 +70,7 @@ def read_location_manifest(recording_dir: Path | str) -> dict | None:
     path = Path(recording_dir) / MANIFEST_FILE
     if not path.is_file():
         return None
-    return yaml.safe_load(atomic.read_text(path)) or {}
+    return records.read_record(path, "location_export_manifest")
 
 
 def has_location_tables(run_dir: Path | str) -> bool:

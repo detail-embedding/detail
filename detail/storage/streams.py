@@ -202,28 +202,44 @@ def append_stream_to_recording_yaml(recording_dir: Path | str, manifest: dict) -
         ValueError: If a stream with the same ``name`` already exists.
     """
     name = manifest["name"]
-    data = recording_store.read_recording(recording_dir)
-    existing = list(data.get("streams", []))
-    if any(entry.get("name") == name for entry in existing):
-        raise ValueError(f"stream name {name!r} already exists in recording")
-    existing.append(manifest)
-    data["streams"] = existing
-    recording_store.write_recording(recording_dir, data)
+
+    def change(data: dict) -> None:
+        taken = recording_store.every_entry(data, recording_store.STREAMS_LIST)
+        if any(entry.get("name") == name for entry in taken):
+            raise ValueError(f"stream name {name!r} already exists in recording")
+        data["streams"] = [*data.get("streams", []), manifest]
+
+    recording_store.update_recording(recording_dir, change)
 
 
 def list_streams(recording_dir: Path | str) -> list[dict]:
-    """Return the ``streams:`` list from recording.yaml (empty list if none)."""
-    return list(recording_store.read_recording(recording_dir).get("streams", []))
+    """The streams of recording.yaml this Detail can use (empty list if none).
+
+    Each entry is checked on its own (``recording_store.run_entries``): one that is not a
+    mapping or has a pre-release form is left out and listed as unreadable, and the
+    recording's other streams still read."""
+    return recording_store.run_entries(
+        recording_store.read_recording(recording_dir), recording_store.STREAMS_LIST
+    )
 
 
 def delete_stream(recording_dir: Path | str, name: str) -> None:
-    """Remove a stream's directory + its recording.yaml entry (idempotent)."""
+    """Remove a stream's directory + its recording.yaml entry (idempotent), one this
+    Detail cannot read included: a delete never waits on the version that made it."""
     sdir = stream_dir(recording_dir, name)
     if sdir.is_dir():
         shutil.rmtree(sdir)
-    data = recording_store.read_recording(recording_dir)
-    data["streams"] = [s for s in data.get("streams", []) if s.get("name") != name]
-    recording_store.write_recording(recording_dir, data)
+
+    def change(data: dict) -> None:
+        data["streams"] = [
+            s
+            for s in data.get("streams", [])
+            if not (isinstance(s, dict) and s.get("name") == name)
+        ]
+
+    recording_store.update_recording(
+        recording_dir, change, removing=(recording_store.STREAMS_LIST, name)
+    )
 
 
 def stream_offset_ns(manifest: dict) -> int:
@@ -266,15 +282,17 @@ def set_stream_offset(recording_dir: Path | str, name: str, offset_ns: int) -> N
     Raises:
         ValueError: If no stream with this name exists, or it is on the video's clock.
     """
-    data = recording_store.read_recording(recording_dir)
-    streams = data.get("streams", [])
-    match = next((s for s in streams if s.get("name") == name), None)
-    if match is None:
-        raise ValueError(f"unknown stream {name!r}")
-    check_offset_allowed(name, match.get("clock"), int(offset_ns))
-    match.setdefault("alignment", {})["offset_ns"] = int(offset_ns)
-    match["alignment"]["active"] = "offset"
-    recording_store.write_recording(recording_dir, data)
+
+    def change(data: dict) -> None:
+        streams = recording_store.every_entry(data, recording_store.STREAMS_LIST)
+        match = next((s for s in streams if s.get("name") == name), None)
+        if match is None:
+            raise ValueError(f"unknown stream {name!r}")
+        check_offset_allowed(name, match.get("clock"), int(offset_ns))
+        match.setdefault("alignment", {})["offset_ns"] = int(offset_ns)
+        match["alignment"]["active"] = "offset"
+
+    recording_store.update_recording(recording_dir, change)
 
 
 def apply_alignment(stream_t_ns: int, manifest: dict) -> int:

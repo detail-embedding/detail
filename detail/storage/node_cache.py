@@ -25,9 +25,11 @@ import numpy as np
 
 from detail.analysis.node_cache import LeafTables
 from detail.core import atomic
+from detail.core.errors import NewerFormatError
 from detail.storage import zarr_store
 
-SCHEMA_VERSION = 1
+#: Why a cache a newer Detail built is not read.
+NEWER_CACHE = "Made by a newer Detail."
 DIRNAME = "node_cache.zarr"
 BUILT_FROM_ATTR = "built_from"
 #: The ``built_from`` key naming the rules the cache's figures were computed under, and the
@@ -78,8 +80,8 @@ def write_node_cache(run_dir: Path | str, cache: NodeCache) -> Path:
     path = cache_path(run_dir)
     staged = path.with_name(path.name + ".tmp")
     shutil.rmtree(staged, ignore_errors=True)
-    root = zarr_store.open_group(staged, mode="w")
-    root.attrs["schema_version"] = SCHEMA_VERSION  # Tenet 7: before any array
+    # The zarr doorway writes the number first, before any array (Tenet 7).
+    root = zarr_store.open_group(staged, mode="w", format="node_cache")
     root.attrs[BUILT_FROM_ATTR] = dict(cache.built_from)
     root.attrs[CLIPS_ATTR] = dict(cache.clips)
 
@@ -157,23 +159,25 @@ def write_node_cache(run_dir: Path | str, cache: NodeCache) -> Path:
 
 
 def _open_cache(run_dir: Path | str):
-    """The cache's root group, read-only, refused when absent or of another schema.
+    """The cache's root group, read-only; a cache a newer Detail built reads as absent.
 
     Raises:
-        FileNotFoundError: the run has no node cache (it predates §22's, or its build failed).
-        ValueError: the store was written under another schema version.
+        FileNotFoundError: the run has no node cache (it predates §22's, or its build
+            failed), or a newer Detail built it (the message says so).
+        UnreadableFileError: the store's metadata is damaged.
     """
     path = cache_path(run_dir)
     if not has_node_cache(run_dir):
         raise FileNotFoundError(f"no node cache at {path}")
-    root = zarr_store.open_group(path, mode="r")
-    version = root.attrs.get("schema_version")
-    if version != SCHEMA_VERSION:
-        raise ValueError(
-            f"node cache at {path} has schema_version {version!r}; this build reads "
-            f"{SCHEMA_VERSION}. Rebuild the node cache."
-        )
-    return root
+    try:
+        return zarr_store.open_group(path, mode="r", format="node_cache")
+    except NewerFormatError:
+        # A cache is rebuilt, never refused: a newer entry reads as a missing one, and
+        # the surface offers the rebuild it offers a run with no cache.
+        raise FileNotFoundError(
+            f"no node cache this Detail can read at {path}: {NEWER_CACHE} "
+            "Rebuild the node cache."
+        ) from None
 
 
 def read_recording_ids(run_dir: Path | str) -> tuple[str, ...]:
@@ -181,7 +185,7 @@ def read_recording_ids(run_dir: Path | str) -> tuple[str, ...]:
 
     Raises:
         FileNotFoundError: the run has no node cache.
-        ValueError: the store was written under another schema version.
+        UnreadableFileError: the store's metadata is damaged.
     """
     root = _open_cache(run_dir)
     return tuple(str(v) for v in np.asarray(root["recording_ids"][:]))
@@ -192,7 +196,7 @@ def read_node_cache(run_dir: Path | str) -> NodeCache:
 
     Raises:
         FileNotFoundError: the run has no node cache (it predates §22's, or its build failed).
-        ValueError: the store was written under another schema version.
+        UnreadableFileError: the store's metadata is damaged.
     """
     root = _open_cache(run_dir)
 

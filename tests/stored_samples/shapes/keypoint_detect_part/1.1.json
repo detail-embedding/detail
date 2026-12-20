@@ -1,0 +1,127 @@
+{
+  "format": "keypoint_detect_part",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{part}.zarr": {
+      "arrays": {
+        "bbox": {
+          "chunks": [
+            10000,
+            4
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N",
+            4
+          ]
+        },
+        "candidate_scores": {
+          "chunks": [
+            10000,
+            "K",
+            "C"
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "K",
+            "C"
+          ],
+          "sometimes": true
+        },
+        "candidates": {
+          "chunks": [
+            10000,
+            "K",
+            "C",
+            2
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "K",
+            "C",
+            2
+          ],
+          "sometimes": true
+        },
+        "confidence": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "detection_row": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "frame_idx": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int32",
+          "shape": [
+            "N"
+          ]
+        },
+        "point_scores": {
+          "chunks": [
+            10000,
+            "K"
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "K"
+          ]
+        },
+        "points": {
+          "chunks": [
+            10000,
+            "K",
+            2
+          ],
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "K",
+            2
+          ]
+        },
+        "t_ns": {
+          "chunks": [
+            10000
+          ],
+          "dtype": "int64",
+          "shape": [
+            "N"
+          ]
+        }
+      },
+      "attrs": {
+        "members": {
+          "layout": "str",
+          "n_candidates": "int",
+          "schema_version": "int",
+          "skeleton_names": {
+            "list": "str"
+          }
+        },
+        "optional": []
+      },
+      "groups": {
+        "extras": "open"
+      },
+      "open_arrays": null
+    }
+  }
+}

@@ -32,16 +32,17 @@ from pydantic import (
     model_validator,
 )
 
+from detail.core import formats
 from detail.core.errors import UserInputError
 from detail.core.registries import STREAM_IMPORTERS
 from detail.importers import import_stream_importers
 from detail.storage import metadata as metadata_store
+from detail.storage import records
 from detail.storage import video as video_store
 from detail.storage import video_integrity
 from detail.storage.user_yaml import read_user_yaml
 
 MANIFEST_NAMES = ("manifest.yaml", "manifest.yml")
-SCHEMA_VERSION = 1
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -146,7 +147,12 @@ class Manifest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     schema_version: int = Field(
-        default=SCHEMA_VERSION, description="Manifest schema version (must be 1)."
+        default=1,
+        ge=1,
+        description=(
+            "The manifest's format number. Leave it out or write 1; a manifest made "
+            "for a newer Detail is refused when it is read."
+        ),
     )
     recordings: list[RecordingSpec] = Field(
         description="The recordings to create; at least one."
@@ -154,10 +160,12 @@ class Manifest(BaseModel):
 
     @field_validator("schema_version")
     @classmethod
-    def _known_version(cls, value: int) -> int:
-        if value != SCHEMA_VERSION:
+    def _a_number_this_detail_reads(cls, value: int) -> int:
+        row = formats.get("bundle_manifest")
+        if value > row.current:
             raise ValueError(
-                f"unsupported manifest schema_version {value!r} (expected {SCHEMA_VERSION})"
+                f"{records.newer_sentence(row.noun)} (schema_version {value}; this Detail "
+                f"reads up to {row.current})"
             )
         return value
 
@@ -195,6 +203,8 @@ def load_manifest(bundle_dir: Path | str) -> dict:
             f"no manifest ({' or '.join(MANIFEST_NAMES)}) in {bundle_dir}"
         )
     data = read_user_yaml(path)
+    if isinstance(data, dict):
+        records.check_body(data, "bundle_manifest", path)
     if not isinstance(data, dict) or not isinstance(data.get("recordings"), list):
         raise UserInputError(
             f"{path}: manifest must be a mapping with a 'recordings' list"

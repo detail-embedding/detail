@@ -96,7 +96,7 @@ when you are triaging a wide failure.
 That is `main`, or for a part of a large feature its feature branch: read `origin/<feature-branch>`
 for `origin/main` in the steps below.
 
-**The full local run is the gate.** CI gates too (`main` takes only a squash-merged PR whose required checks pass), but it runs Linux and CPU only, so it does not replace the local run. There is **deliberately no pre-push hook** — one runs the suite on every push, which gates the wrong event: a branch is pushed many times (on creation, per commit, after merging `main` in) and merged once. The suite belongs at merge, so these four steps are the gate:
+**The full local run is the gate.** CI gates too (`main` takes only a squash-merged PR whose required checks pass), but it runs Linux and CPU only, so it does not replace the local run. There is **deliberately no pre-push hook** — one runs the suite on every push, which gates the wrong event: a branch is pushed many times (on creation, per commit, after merging `main` in) and merged once. The suite belongs at merge, so these steps are the gate:
 
 1. `git fetch origin main && git log --oneline HEAD..origin/main`
 2. **Non-empty? Merge `main` in, run the gate again, then check again.** Do not skip this because the
@@ -105,6 +105,10 @@ for `origin/main` in the steps below.
    **read the "N passed" line** — not the exit code, and not a `tail` piped into a merge command.
 4. Put that command and its result line in the PR body. Where a PR carries no checks, that is the
    only evidence the branch was tested, and a reviewer has nothing else to go on.
+5. Run `python scripts/check_stored_samples.py` before merging: it fails when a writer now writes
+   a shape the table of formats does not record (`DESIGN_PLAN.md` §28).
+6. A change to a writer runs `detail experiment check <dir>` on a real experiment before merging,
+   and puts its summary lines in the PR body (skill `change-a-stored-format`).
 
 If `main` moves again while step 3 runs, re-verify what the incoming commits can *reach* rather than
 re-running everything forever — `main` moving faster than the gate runs is normal with several
