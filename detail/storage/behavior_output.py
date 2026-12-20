@@ -94,22 +94,11 @@ COVERAGE_COLUMNS = [
     "n_observed",
 ]
 
-# What a reader must find to call the file a behavior output at all. The rest fills from
-# defaults so a file written by an older schema still reads (the clip_query_csv idiom).
-_INSTANCE_REQUIRED = {"recording_id", "t_ns", "end_t_ns", "source_label"}
-_COVERAGE_REQUIRED = {"recording_id", "start_t_ns", "end_t_ns", "observed_ns"}
-
 ORIGINS = frozenset({"predicted", "ground_truth"})
 LABEL_SPACES = frozenset({"pooled", "per_recording"})
 SCORE_DIRECTIONS = frozenset({"lower_is_better", "higher_is_better"})
 OVERLAP_MODES = frozenset({"allowed", "exclusive"})
 BEHAVIOR_TYPES = frozenset({"state", "point"})
-
-# Older fits say "global" for what §19 calls "pooled". Accepted on read
-# and normalized on write, so the two vocabularies cannot drift apart in stored files.
-_LABEL_SPACE_SYNONYMS = {"global": "pooled"}
-
-_MISSING_FRAME = -1  # a file that did not record the readability columns
 
 
 class BehaviorOutputError(ValueError):
@@ -364,9 +353,6 @@ def _resolved_manifest(run_dir: Path, manifest: dict) -> dict:
     ``audit.csv`` alone reported a run reviewed clip by clip as never audited.
     """
     resolved = {k: v for k, v in manifest.items() if k != "schema_version"}
-    space = resolved.get("label_space")
-    if isinstance(space, str):
-        resolved["label_space"] = _LABEL_SPACE_SYNONYMS.get(space, space)
     resolved["audited"] = (
         run_dir / AUDIT_FILENAME
     ).is_file() or clip_review.review_path(run_dir).is_file()
@@ -742,36 +728,26 @@ def _opt_int(value: str | None) -> int | None:
     return int(value)
 
 
-def _int_or(value: str | None, default: int) -> int:
-    """An int cell with a fallback for an absent column.
-
-    Not ``_opt_int(...) or default``: frame 0 and an ``n_observed`` of 0 are both real values,
-    and ``0 or -1`` is ``-1``.
-    """
-    parsed = _opt_int(value)
-    return default if parsed is None else parsed
-
-
 def _opt_float(value: str | None) -> float | None:
     if value is None or value == "":
         return None
     return float(value)
 
 
-def _read_rows(path: Path, required: set[str]) -> list[dict]:
+def _read_rows(path: Path, columns: list[str]) -> list[dict]:
     """Read a CSV into dicts, refusing a file that is not this table at all.
 
-    Missing *optional* columns are tolerated (they fill a default); a missing required column
-    means the file is something else, and saying so beats returning plausible rows.
+    A missing column means the file is something else, and saying so beats returning
+    plausible rows.
 
     Raises:
-        ValueError: a required column is absent.
+        ValueError: a column is absent.
     """
     if not path.is_file():
         return []
     with open(path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
-        missing = required - set(reader.fieldnames or [])
+        missing = set(columns) - set(reader.fieldnames or [])
         if missing:
             raise ValueError(
                 f"behavior output CSV {path} missing columns {sorted(missing)} "
@@ -783,49 +759,42 @@ def _read_rows(path: Path, required: set[str]) -> list[dict]:
 def read_behavior_output(run_dir: Path | str) -> BehaviorOutput:
     """Read the artifact at ``run_dir``.
 
-    Tolerant by design: a file missing an optional column reads with that column's default,
-    so an artifact written by an older schema still loads. ``label_space`` is normalized
-    through the ``global`` → ``pooled`` synonym on the way out.
-
     Raises:
         FileNotFoundError: there is no ``behavior_output.yaml`` here.
-        ValueError: a CSV is missing a required column.
+        ValueError: a CSV is missing a column.
     """
     run_dir = Path(run_dir)
     manifest_path = run_dir / MANIFEST_FILENAME
     if not manifest_path.is_file():
         raise FileNotFoundError(f"no {MANIFEST_FILENAME} in {run_dir}")
     manifest = records.read_record(manifest_path, "behavior_output_manifest")
-    space = manifest.get("label_space")
-    if isinstance(space, str):
-        manifest["label_space"] = _LABEL_SPACE_SYNONYMS.get(space, space)
 
     instances = [
         BehaviorInstance(
             recording_id=row["recording_id"],
-            subject=_opt_int(row.get("subject")),
+            subject=_opt_int(row["subject"]),
             t_ns=int(row["t_ns"]),
             end_t_ns=int(row["end_t_ns"]),
-            start_frame=_int_or(row.get("start_frame"), _MISSING_FRAME),
-            end_frame=_int_or(row.get("end_frame"), _MISSING_FRAME),
+            start_frame=int(row["start_frame"]),
+            end_frame=int(row["end_frame"]),
             source_label=row["source_label"],
-            label=row.get("label") or "",
-            label_path=row.get("label_path") or "",
-            score=_opt_float(row.get("score")),
-            instance_id=row.get("instance_id") or "",
+            label=row["label"],
+            label_path=row["label_path"],
+            score=_opt_float(row["score"]),
+            instance_id=row["instance_id"],
         )
-        for row in _read_rows(run_dir / INSTANCES_FILENAME, _INSTANCE_REQUIRED)
+        for row in _read_rows(run_dir / INSTANCES_FILENAME, INSTANCE_COLUMNS)
     ]
     coverage = [
         CoverageRow(
             recording_id=row["recording_id"],
-            subject=_opt_int(row.get("subject")),
+            subject=_opt_int(row["subject"]),
             start_t_ns=int(row["start_t_ns"]),
             end_t_ns=int(row["end_t_ns"]),
             observed_ns=int(row["observed_ns"]),
-            n_observed=_int_or(row.get("n_observed"), 0),
+            n_observed=int(row["n_observed"]),
         )
-        for row in _read_rows(run_dir / COVERAGE_FILENAME, _COVERAGE_REQUIRED)
+        for row in _read_rows(run_dir / COVERAGE_FILENAME, COVERAGE_COLUMNS)
     ]
     return BehaviorOutput(
         manifest=manifest,
@@ -886,9 +855,9 @@ def covered_recording_ids(run_dir: Path | str) -> list[str]:
     this before the run, and the instance table grows with the run.
 
     Raises:
-        ValueError: ``coverage.csv`` is missing a required column.
+        ValueError: ``coverage.csv`` is missing a column.
     """
-    rows = _read_rows(Path(run_dir) / COVERAGE_FILENAME, _COVERAGE_REQUIRED)
+    rows = _read_rows(Path(run_dir) / COVERAGE_FILENAME, COVERAGE_COLUMNS)
     return list(dict.fromkeys(row["recording_id"] for row in rows))
 
 

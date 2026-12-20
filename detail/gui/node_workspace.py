@@ -141,16 +141,12 @@ TREE_HEIGHT_KEY = "interpret/tree_height_dragged"
 ALIGNED_KEY = "interpret/montage_aligned"
 #: The context **Show ▾** plays either side of each of Interpret's clips, kept for the page.
 CONTEXT_KEY = "interpret/montage_context"
-#: What **Show ▾** draws on Interpret's montage (``show_menu``); the older app-wide Show masks
-#: setting (``live_montage.MASKS_KEY``) is read once to start from.
+#: What **Show ▾** draws on Interpret's montage (``show_menu``).
 LOOK_KEY = "interpret/montage_look"
 #: Tile rows the montage keeps when the tree takes the height for every level.
 MONTAGE_MIN_ROWS = 2
 #: Where the filter dock's width and open/shut are kept (``panes/interpret_filters/``).
 FILTER_SPLIT_KEY = "interpret_filters"
-#: The keys the dock used before every side panel folded one way: carried over once, removed.
-_LEGACY_FILTER_WIDTH_KEY = "splitters/interpret_filters_width"
-_LEGACY_FILTER_FOLDED_KEY = "splitters/interpret_filters_folded"
 #: How to use the tree: the key row's tooltip.
 TREE_KEYS_TEXT = (
     "Click a block to watch its clips · wheel to zoom, drag to pan, Shift+wheel to scroll "
@@ -1479,21 +1475,7 @@ class NodeInterpretTab(QWidget):
 
     def _restore_dock(self) -> None:
         """The dock's remembered width, and shut or open as it was left."""
-        settings = QSettings()
-        try:
-            legacy_width = int(settings.value(_LEGACY_FILTER_WIDTH_KEY))
-        except (TypeError, ValueError):
-            legacy_width = 0
-        restored = self._split.remember(
-            legacy_shut=(
-                {0}
-                if settings.value(_LEGACY_FILTER_FOLDED_KEY, False, type=bool)
-                else set()
-            ),
-            legacy_open={0: legacy_width} if legacy_width else None,
-            legacy_keys=(_LEGACY_FILTER_WIDTH_KEY, _LEGACY_FILTER_FOLDED_KEY),
-        )
-        if not restored:
+        if not self._split.remember():
             # Until the user drags it: the width it had when its floor was the map's 320 (it
             # drags down to `cluster_filters.DOCK_MIN_PX` now, and the map follows).
             self._split.setSizes([MAP_PX + lines(2), lines(80)])

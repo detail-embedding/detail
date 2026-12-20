@@ -346,19 +346,6 @@ def test_import_archive_rejects_collision(tmp_path, stub_family):
         api_models.import_model_archive(dest)  # the model still exists → reject
 
 
-def test_source_experiments_wraps_legacy_single_source():
-    # A model promoted before the schema change stored source_experiment_name/id; readers
-    # present it as a one-element list so it still shows a 'from project'.
-    legacy = {"source_experiment_name": "rp", "source_experiment_id": "rp_id"}
-    assert api_models._source_experiments(legacy) == [{"name": "rp", "id": "rp_id"}]
-    new = {"source_experiments": [{"name": "a", "id": "a"}, {"name": "b", "id": "b"}]}
-    assert api_models._source_experiments(new) == [
-        {"name": "a", "id": "a"},
-        {"name": "b", "id": "b"},
-    ]
-    assert api_models._source_experiments(None) == []
-
-
 def test_tool_models_lists_sam3_and_your_models(tmp_path, stub_family):
     mid = api_models.import_model(
         _weights(tmp_path), family=stub_family, name="my_yolo"

@@ -69,6 +69,7 @@ def _add_video(recording_dir, n_frames: int = N_FRAMES, period: int = PERIOD) ->
         "files": [
             {
                 "index": 0,
+                "id": "part_001",
                 "file": "video/part_001.mp4",
                 "timestamps": {
                     "generated": csv_rel,

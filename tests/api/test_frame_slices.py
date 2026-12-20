@@ -115,6 +115,7 @@ def test_frame_idx_is_made_global_from_each_parts_timestamp_map(processed_record
     data["video"]["files"].append(
         {
             "index": 1,
+            "id": "part_002",
             "file": "video/part_002.mp4",
             "timestamps": {"generated": second, "user": None, "active": "generated"},
         }

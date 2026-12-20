@@ -645,10 +645,8 @@ Project rail (only inside a project — open an experiment from Experiments):
   `panes/<key>/` (`sizes`, `open` — the width a shut panel reopens at — and `shut`), written on
   every drag and fold and read by `GripSplitter.remember()` when the page is rebuilt — so a width
   the user set survives `_discard_content`, which rebuilds the page on every navigation, and the
-  session. The navigation is one of them (`panes/navigation/`). The keys from before one scheme
-  existed (`window/rail_split`, `window/nav_hidden`, `window/nav_width`,
-  `splitters/interpret_filters_width` / `_folded`, `splitters/<key>`) are read once and removed. A
-  saved split in which a pane that cannot fold is at zero is not restored. Other per-page state
+  session. The navigation is one of them (`panes/navigation/`). A saved split in which a pane
+  that cannot fold is at zero is not restored. Other per-page state
   (selections, scroll positions) is not persisted. Guarded by `tests/gui/test_window_state.py`,
   which also scans for the Qt calls themselves — this rule was written down and believed for a long
   time while none of it existed — and `tests/gui/test_grip_splitter.py` (a second instance reads

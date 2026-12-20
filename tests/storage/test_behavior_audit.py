@@ -646,22 +646,6 @@ def test_an_answer_survives_the_round_trip(tmp_path):
     assert row.answer == "rearing" and row.human_label is False and row.decided
 
 
-def test_a_log_written_before_answers_existed_migrates_in_place(tmp_path):
-    """The old four-column header is rewritten once, atomically, on the first new append —
-    the old rows read an empty answer and keep every judgment they recorded."""
-    path = tmp_path / bo.AUDIT_FILENAME
-    path.write_text(
-        "instance_id,score,human_label,drawn_at\nold,,true,t0\n", encoding="utf-8"
-    )
-    audit.append_audit(tmp_path, "new", human_label=False, answer="rearing")
-    assert path.read_text(encoding="utf-8-sig").splitlines()[0] == ",".join(
-        audit.AUDIT_COLUMNS
-    )
-    old, new = audit.read_audit(tmp_path)
-    assert (old.instance_id, old.human_label, old.answer) == ("old", True, "")
-    assert (new.instance_id, new.answer) == ("new", "rearing")
-
-
 def test_the_choices_run_deepest_first_and_a_flat_label_keeps_yes_and_no():
     assert audit.answer_choices("rearing/supported") == [
         ("rearing › supported", "rearing/supported", True),

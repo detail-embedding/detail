@@ -43,7 +43,9 @@ def _setup(tmp_path, n_frames=4):
     _write_video(recording_dir / "video" / "part_001.mp4", n_frames)
 
     data = recording_store.read_recording(recording_dir)
-    data["video"] = {"files": [{"index": 0, "file": "video/part_001.mp4"}]}
+    data["video"] = {
+        "files": [{"index": 0, "id": "part_001", "file": "video/part_001.mp4"}]
+    }
     data["detection_runs"] = [
         {"id": "det_01", "status": "complete", "downsampling_run_id": None}
     ]

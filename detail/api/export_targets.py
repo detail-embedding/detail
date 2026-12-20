@@ -414,7 +414,7 @@ def _run_streams(subject, dest, scope, progress, **options):
                     else ""
                 ),
                 manifest.get("role") or "",
-                manifest.get("clock") or "",
+                manifest["clock"],
                 streams_store.stream_offset_ns(manifest),
                 out.name,
             ]

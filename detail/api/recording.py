@@ -370,12 +370,8 @@ class Recording:
         # Checked before a referenced file's folder is registered as a video root: a part
         # refused here leaves nothing behind, on the machine or in the experiment.
         probe = video_store.probe_video(src)
-        if video["files"] and video.get("resolution"):
-            # A recording written before its rate was recorded is held to its size alone.
-            first = {
-                "resolution": video["resolution"],
-                "fps": video.get("fps_container") or probe["fps"],
-            }
+        if video["files"]:
+            first = {"resolution": video["resolution"], "fps": video["fps_container"]}
             differs = video_integrity.another_parts_shape(first, probe)
             if differs is not None:
                 raise UserInputError(

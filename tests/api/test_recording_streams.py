@@ -207,6 +207,7 @@ def test_frame_t_ns_across_parts(experiment_dir, recording_dir):
     data["video"]["files"].append(
         {
             "index": 1,
+            "id": "part_002",
             "file": "video/part_002.mp4",
             "timestamps": {
                 "generated": "video/timestamps/generated/part_002.csv",

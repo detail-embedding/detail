@@ -485,7 +485,9 @@ def test_a_running_import_reads_as_active_and_a_failed_one_as_failed(workspace):
 def _with_video(recording, created_at=None):
     """Give a recording the video section an import writes — through the real store."""
     record = recording_store.read_recording(recording.dir)
-    record["video"] = {"files": [{"index": 0, "file": "video/part_001.mp4"}]}
+    record["video"] = {
+        "files": [{"index": 0, "id": "part_001", "file": "video/part_001.mp4"}]
+    }
     if created_at is not None:
         record["created_at"] = created_at
     recording_store.write_recording(recording.dir, record)

@@ -5840,8 +5840,7 @@ class RecordingDetailPage(QWidget):
         manifest = next(
             (s for s in self._recording.streams if s.get("name") == name), None
         )
-        clock = (manifest or {}).get("clock", "stream_seconds")
-        aligns = manifest is not None and clocks.needs_alignment(clock)
+        aligns = manifest is not None and clocks.needs_alignment(manifest["clock"])
         has_video = bool(self._recording.video_parts)
         if not aligns:
             reason = "This stream is on the video clock — no alignment needed."

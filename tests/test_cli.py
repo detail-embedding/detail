@@ -3112,6 +3112,7 @@ def _make_detection_recording(tmp_path, n_frames=5):
         "files": [
             {
                 "index": 0,
+                "id": "part_001",
                 "file": "video/part_001.mp4",
                 "timestamps": {
                     "generated": "video/timestamps/generated/part_001.csv",
@@ -3392,7 +3393,9 @@ def _setup_complete_detection_run(tmp_path, n_frames=6):
     _write_video(recording_dir / "video" / "part_001.mp4", n_frames)
 
     data = recording_store.read_recording(recording_dir)
-    data["video"] = {"files": [{"index": 0, "file": "video/part_001.mp4"}]}
+    data["video"] = {
+        "files": [{"index": 0, "id": "part_001", "file": "video/part_001.mp4"}]
+    }
     data["detection_runs"] = [
         {"id": "det_01", "status": "complete", "every_n_frames": 1}
     ]

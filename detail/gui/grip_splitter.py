@@ -45,7 +45,7 @@ from __future__ import annotations
 import time
 from collections.abc import Iterable
 
-from PyQt6.QtCore import QByteArray, QPointF, QRectF, QSettings, QSize, Qt
+from PyQt6.QtCore import QPointF, QRectF, QSettings, QSize, Qt
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtGui import QColor, QFontMetrics, QPainter, QPalette, QPen
 from PyQt6.QtWidgets import QApplication, QSplitter, QSplitterHandle, QWidget
@@ -93,24 +93,6 @@ def _ints(value) -> list[int]:
         except (TypeError, ValueError):
             return []
     return out
-
-
-def _legacy_sizes(state) -> list[int]:
-    """The pane sizes in a ``QSplitter.saveState`` blob — read directly, because
-    ``restoreState`` re-applies the old splitter's collapsible flags along with them."""
-    from PyQt6.QtCore import QDataStream, QIODevice
-
-    if not isinstance(state, QByteArray) or state.isEmpty():
-        return []
-    stream = QDataStream(state, QIODevice.OpenModeFlag.ReadOnly)
-    marker, version = stream.readInt32(), stream.readInt32()
-    if marker != 0xFF or version != 1:
-        return []
-    count = stream.readUInt32()
-    if count > 64:
-        return []
-    sizes = [stream.readInt32() for _ in range(count)]
-    return sizes if stream.status() == QDataStream.Status.Ok else []
 
 
 def _joined(values: Iterable[int]) -> str:
@@ -593,22 +575,11 @@ class GripSplitter(QSplitter):
     def _setting(self, name: str) -> str:
         return f"{SETTINGS_GROUP}/{self._key}/{name}"
 
-    def remember(
-        self,
-        *,
-        legacy_state: str | None = None,
-        legacy_shut: Iterable[int] = (),
-        legacy_open: dict[int, int] | None = None,
-        legacy_keys: Iterable[str] = (),
-    ) -> bool:
+    def remember(self) -> bool:
         """Restore the saved split (call once the panes are added and marked), and save every
         change from now on.
 
         Returns whether a saved split was restored, so the caller keeps its default otherwise.
-
-        The ``legacy_*`` arguments carry a split saved before the one scheme existed — a
-        ``saveState`` blob (``splitters/<key>`` by default), panes it had hidden, widths it
-        remembered — into ``panes/<key>/`` once, after which ``legacy_keys`` are removed.
         """
         settings = QSettings()
         sizes = _ints(settings.value(self._setting("sizes")))
@@ -626,50 +597,12 @@ class GripSplitter(QSplitter):
                 if pane in self._names:
                     self.set_folded(pane, True)
             restored = True
-        else:
-            restored = self._adopt_legacy(
-                settings,
-                legacy_state or f"splitters/{self._key}",
-                set(legacy_shut),
-                dict(legacy_open or {}),
-            )
-            if restored:
-                self._remembering = True
-                self._save()
-        for key in (*legacy_keys, legacy_state or f"splitters/{self._key}"):
-            settings.remove(key)
         self._remembering = True
         return restored
 
     def _usable(self, sizes: list[int]) -> bool:
         """A saved split restores only if every pane that cannot fold is open in it."""
         return all(s > 0 or i in self._names for i, s in enumerate(sizes))
-
-    def _adopt_legacy(self, settings, state_key, shut, open_widths) -> bool:
-        sizes = _legacy_sizes(settings.value(state_key))
-        restored = len(sizes) == self.count() and self._usable(sizes)
-        if restored:
-            # The old splitters could drag any pane to nothing. A side panel left at zero is
-            # shut; a main pane left at zero means the blob is not one to trust (`_usable`).
-            shut |= {i for i, s in enumerate(sizes) if s == 0}
-            self.setSizes([s if s > 0 else 1 for s in sizes])
-        for pane, width in open_widths.items():
-            if pane not in self._names or width <= 0:
-                continue
-            self._open[pane] = width
-            restored = True
-            if pane in shut:
-                continue
-            sizes = self.sizes()
-            total = sum(sizes) or width + 1000 * (self.count() - 1)
-            rest = [i for i in range(self.count()) if i != pane]
-            share = max(total - width, 1) // len(rest)
-            self.setSizes([width if i == pane else share for i in range(self.count())])
-        for pane in shut:
-            if pane in self._names:
-                self.set_folded(pane, True)
-                restored = True
-        return bool(restored)
 
     def _save(self) -> None:
         if not self._remembering:

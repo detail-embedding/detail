@@ -381,6 +381,7 @@ def _experiment_with_mixed_recordings(tmp_path):
             "files": [
                 {
                     "index": 0,
+                    "id": "part_001",
                     "file": "video/part_001.mp4",
                     "timestamps": {
                         "generated": None,
@@ -1104,6 +1105,7 @@ def _experiment_with_divergent_detections(tmp_path):
             "files": [
                 {
                     "index": 0,
+                    "id": "part_001",
                     "file": "video/part_001.mp4",
                     "timestamps": {
                         "generated": None,

@@ -49,8 +49,7 @@ that does not match the page's filters still plays; the source is asked for its 
 picture (``matching=False``) rather than the tile being hidden or dimmed.
 
 **Show ▾** (``show_menu.ShowButton``, in the header): Video, Masks, Mask trail, Keypoints and
-the orientation, the page's look kept under the page's own key (``look_key``; the older
-app-wide *Show masks* setting, :data:`MASKS_KEY`, is read once to start from). Masks off, the
+the orientation, the page's look kept under the page's own key (``look_key``). Masks off, the
 source is asked for the plain picture (``masks=False``), and since
 a grey mask is then no longer there to say a clip misses the filters, a clip that misses is
 **washed out** instead — the theme's surface colour laid over the picture at
@@ -199,9 +198,6 @@ _BAR_GAP_PX = 1
 BAR_PX = 3
 #: The frame round a matching tile's picture while a filter is on.
 FRAME_PX = 2
-#: Whether the montage draws the subject's mask and outline, kept app-wide (under
-#: ``interpret/``, which the GUI tests' fixture clears).
-MASKS_KEY = "interpret/montage_masks"
 #: How strongly a clip outside the filters is washed out when masks are off (0–255).
 MISS_SCRIM_ALPHA = 165
 #: A rule heading's line width (:meth:`LiveMontage.set_rule_headings`).
@@ -737,11 +733,7 @@ class LiveMontage(QWidget):
         from detail.gui.show_menu import remembered_look
 
         self._look_key = look_key
-        look = (
-            remembered_look(look_key, masks_key=MASKS_KEY)
-            if look_key is not None
-            else TileLook()
-        )
+        look = remembered_look(look_key) if look_key is not None else TileLook()
         self._masks = bool(look.masks)
         #: ``None``: the run's keypoints can be drawn; else why not (on **Keypoints**).
         self._points_note: str | None = ALIGN_CHECKING

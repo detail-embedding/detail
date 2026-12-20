@@ -200,6 +200,7 @@ def _setup(
                     "files": [
                         {
                             "index": 0,
+                            "id": "part_001",
                             "file": "video/part_001.mp4",
                             "timestamps": {},
                         }
@@ -1182,7 +1183,14 @@ def _setup_multi_part(tmp_path, parts_object_ids: list[list[int]]):
     for i, oids in enumerate(parts_object_ids, start=1):
         part_name = f"part_{i:03d}.mp4"
         _write_test_video(recording_dir / "video" / part_name, n_frames=len(oids))
-        files.append({"index": i - 1, "file": f"video/{part_name}", "timestamps": {}})
+        files.append(
+            {
+                "index": i - 1,
+                "id": f"part_{i:03d}",
+                "file": f"video/{part_name}",
+                "timestamps": {},
+            }
+        )
 
     (recording_dir / "recording.yaml").write_text(
         yaml.dump(

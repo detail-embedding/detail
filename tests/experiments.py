@@ -69,6 +69,7 @@ def build_recording_dir(experiment_dir: Path) -> Path:
                     "files": [
                         {
                             "index": 0,
+                            "id": "part_001",
                             "file": "video/part_001.mp4",
                             "timestamps": {
                                 "generated": "video/timestamps/generated/part_001.csv",

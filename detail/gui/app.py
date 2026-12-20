@@ -105,11 +105,6 @@ _DISMISSED_KEY = "guidance/dismissed"  # QSettings: comma-joined dismissed step 
 _GEOMETRY_KEY = "window/geometry"
 #: Where the rail's width and open/shut are kept (``panes/navigation/``, `grip_splitter`).
 NAV_SPLIT_KEY = "navigation"
-#: The keys the rail used before every side panel folded one way (2026-11-09): carried into
-#: ``panes/navigation/`` once, then removed.
-_LEGACY_SPLIT_KEY = "window/rail_split"
-_LEGACY_NAV_HIDDEN_KEY = "window/nav_hidden"
-_LEGACY_NAV_WIDTH_KEY = "window/nav_width"
 #: The rail's widest; also its width when it is shown again with no remembered split.
 _RAIL_PX = 260
 #: The rail's narrowest open; dragged under it, the rail shuts to its strip.
@@ -1927,24 +1922,10 @@ class MainWindow(QMainWindow):
         and silently leaves the window at whatever size it happened to have, so a false here means
         fall back to the default rather than trust it.
         """
-        settings = QSettings()
-        geometry = settings.value(_GEOMETRY_KEY)
+        geometry = QSettings().value(_GEOMETRY_KEY)
         if not (isinstance(geometry, QByteArray) and self.restoreGeometry(geometry)):
             self.resize(_opening_size())
-        try:
-            legacy_width = int(settings.value(_LEGACY_NAV_WIDTH_KEY, 0))
-        except (TypeError, ValueError):
-            legacy_width = 0
-        if not self._split.remember(
-            legacy_state=_LEGACY_SPLIT_KEY,
-            legacy_shut=(
-                {0}
-                if settings.value(_LEGACY_NAV_HIDDEN_KEY, False, type=bool)
-                else set()
-            ),
-            legacy_open={0: legacy_width} if legacy_width else None,
-            legacy_keys=(_LEGACY_NAV_HIDDEN_KEY, _LEGACY_NAV_WIDTH_KEY),
-        ):
+        if not self._split.remember():
             self._split.setSizes([_RAIL_PX, 940])
 
     # -- quit (don't silently orphan in-flight workers) ---------------------- #

@@ -49,6 +49,7 @@ def _add_tracked_recording(experiment, sid, *, complete=True):
         "files": [
             {
                 "index": 0,
+                "id": "part_001",
                 "file": "video/part_001.mp4",
                 "timestamps": {"generated": rel, "user": None, "active": "generated"},
             }

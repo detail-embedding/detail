@@ -730,6 +730,7 @@ def processed_recording(tmp_path):
                 "files": [
                     {
                         "index": 0,
+                        "id": "part_001",
                         "file": "video/part_001.mp4",
                         "timestamps": {
                             "generated": rel,

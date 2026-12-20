@@ -52,7 +52,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Module Families & Analysis Modules (§16) | **Implemented.** Three modules in `ANALYSIS_MODULES`: `location_export`, `query`, `temporal_clustering`. `query` / `temporal_clustering` pool across the cohort. A fourth, `query_eval` (retrieval scored against a behavior stream, §3), has since been removed, and with it the only module that joined a stream. |
 | Annotation Import/Export (§17) | **COCO masks export built** — the `masks` export target on a detection run (`api/export_targets.py`), through the export backbone. Not built: MOTS / MOT for tracked runs, the `with_frames` bundle, and import (Phase 2). |
 | Export and provenance (§18) | **Built** — `report/` (`style.py`, `tables.py`, `figures.py`, `exporter.py`) and `analysis/provenance.py` (`capture` / `drift`); §24's comparison export is the writer. A Query run's §19 artifact carries a captured provenance block; a temporal clustering run's block is empty, and only a saved comparison is checked for drift (`Comparison.drift`). |
-| Behavior Output (§19) | **Built, and produced.** `storage/behavior_output.py` (the three files, writer + tolerant reader + discovery-by-scanning), `storage/frame_view.py` (the per-frame expansion §23 measures against), `storage/behavior_audit.py` (the optional audit), `storage/append_log.py` (the shared append primitive), and the `origin` boundary that keeps a re-ingested prediction from being read as ground truth. **Two producers emit it**: §20's Query and §22's temporal clustering. Each writes the frame view too (#237), so a windowed §23 measure answers on any of them; a producer that skipped it would leave every sub-window question refusing on its runs alone, which is what the parity guard exists to stop. The measures and comparison layers above it are specified in §23 / §24 and built. |
+| Behavior Output (§19) | **Built, and produced.** `storage/behavior_output.py` (the three files, writer + reader + discovery-by-scanning), `storage/frame_view.py` (the per-frame expansion §23 measures against), `storage/behavior_audit.py` (the optional audit), `storage/append_log.py` (the shared append primitive), and the `origin` boundary that keeps a re-ingested prediction from being read as ground truth. **Two producers emit it**: §20's Query and §22's temporal clustering. Each writes the frame view too (#237), so a windowed §23 measure answers on any of them; a producer that skipped it would leave every sub-window question refusing on its runs alone, which is what the parity guard exists to stop. The measures and comparison layers above it are specified in §23 / §24 and built. |
 | Query (§20) | **Built** — `pipeline/query.py`, `api/query.py` (an authored run, §21), `storage/query_runs.py`, the `query_methods/` registry, CLI `analysis query` / `query-calibrate` / `export-query`, and the GUI calibration workspace. It is the first producer of the §19 artifact. One method, **`soft_knn`**, the default — chosen on measured cost, while which kind of method retrieves better stayed unmeasured. Its AUDIT tab (§19 reliability) is built. **Since 2026-11-22** AUDIT reviews every candidate the cutoff keeps, one recording at a time, removing the wrong ones, on §22's review pane (`gui/query_review.py`, §20 *The audit*); the blind draw and `gui/audit_tab.py` are gone. |
 | Authored Runs (§21) | **Built.** `api/authored_run.py` carries the contract — open vs partial, one writer, `finalize()` / `reopen()`, refuse-if-finalized, reproject-on-edit. `mutable` is declared on `AnalysisModule` so the API and CLI know it as well as the GUI; two modules set it (`query`, `temporal_clustering`). Of the shared pieces recorded as extraction targets, the run handle base `AuthoredRun` was extracted; `Experiment.run_authored` and a shared `MutableRunWorkspace` were not (each module keeps its own launch path and workspace). |
 | Behavior Discovery (§22) | **Temporal built** — `pipeline/temporal_clustering.py`, the `cluster_methods/` registry, CLI `analysis temporal-clustering` / `temporal-interpret`, and the INTERPRET workspace; it emits the §19 artifact. The pose half of this section is design, not built: its protocol and an empty method registry (`POSE_CLUSTER_METHODS`) are in the tree, and no pose clustering module is registered. **Node-centric interpretation built** (labels on tree nodes, no granularity, the node cache listing every node's clips with their typicality and a rebuild, the icicle shaded by the cluster-view filters, the label bar, and a live montage of every clip from the preview cache). Labels are stored things with ids (one label across several clusters, the parent rule, rename and merge). AUDIT is a list of labels and clusters beside a review pane, with the figures in INTERPRET's label bar (§19, §22); on a temporal run every clip of a cluster is reviewed, the wrong ones marked (removed or moved, `clip_edits`, faded in place on INTERPRET too) and the finish recorded as a census (`clip_review.csv`, `finish_review`) that gives the cluster's exact precision, built; and BROWSE is the labelled-data browser (filters, ethogram, list). Not yet built from §22's text: the descriptor histograms behind *Measurements that set it apart*, arena-normalized maps, BROWSE's location filter, and re-attaching audit answers after a branch is sub-labelled. |
@@ -4220,9 +4220,7 @@ provenance:
 ```
 
 `made_by` / `description` / `notes` are captured in the import dialog and editable on the model detail
-page; `created_at` shows alongside a `last-updated` (equal until in-place iteration exists). Readers
-accept the **legacy single-source** shape (`provenance.source_experiment_name`/`_id`) and treat it as a
-one-element `source_experiments` list, so models promoted before this schema still render.
+page; `created_at` shows alongside a `last-updated` (equal until in-place iteration exists).
 
 Provenance is **metadata only** — names, ids, and metrics, never an absolute path into the source
 experiment (Tenet 6) — and the weights (and preview) are **copied**, so the global model stays
@@ -6927,9 +6925,7 @@ run kinds — so everything below about it describes how an audit already on dis
 
 When it is done, the estimate is **derived from a stored sample of human decisions**, never stored
 as a number. `audit.csv` holds `{instance_id, score, human_label, drawn_at, answer}` — the
-instances a human reviewed and what they decided. `answer` arrived with nested labels (below); a
-log written before it is migrated in place on its next append (`storage/append_log.py`), and its
-rows read an empty answer.
+instances a human reviewed and what they decided. `answer` arrived with nested labels (below).
 
 - **A stored scalar goes stale silently.** Precision at cutoff 0.15 says nothing about precision at
   0.25, but a stored `precision: 0.88` renders identically after the cutoff moves. Derived from the
@@ -8060,10 +8056,11 @@ line on read). Both came from the removed annotation module's `annotation_runs.p
 from working code rather than a design from specs. A module that hand-rolls either is the bug.
 
 **Both are lifted.** `AppendLog` is `storage/append_log.py`, extracted when §19's `audit.csv` became
-its second consumer; `behavior_audit.py`, `clip_review.py` and `activity.py` use it. It carries the
-header-drift migration too, which is not incidental: the header is written once at creation, so a
-log started under an older column set goes ragged on the next append and a positional read
-silently discards that decision and every one after it. Use it rather than re-deriving it.
+its second consumer; `behavior_audit.py`, `clip_review.py` and `activity.py` use it. It reads each
+row against the header it was written under too, which is not incidental: the header is written
+once at creation, so a log started under an older column set goes ragged on the next append and a
+positional read silently discards that decision and every one after it. A column is added that
+way, never by rewriting the file. Use it rather than re-deriving it.
 `write_state_yaml` is `storage/state_yaml.py`, shared by §20's `query.yaml` and §22's
 `temporal_clustering.yaml`.
 
@@ -8881,8 +8878,7 @@ check box and an *As recorded ▾* menu) ticks the `TileLook` layers — Video, 
 Keypoints, one definition in `show_menu.LAYERS` — the orientation and the context (none, 1, 2,
 5 s either side, `show_menu.CONTEXT_CHOICES_S`; the page widens its clips by
 `live_montage.context_span`), kept per page (`interpret/montage_look` / `_context`,
-`label_check/review_look` / `_context`, `interpret/cluster_window_look` / `_context`; the old
-app-wide `interpret/montage_masks` read once to start from). Masks off asks
+`label_check/review_look` / `_context`, `interpret/cluster_window_look` / `_context`). Masks off asks
 `ClipTiles.frame(..., masks=False)` for the plain picture, its drawn-tile cache keyed on the look,
 and washes a non-matching tile out instead of greying its mask. While a filter is on, a matching tile
 wears a 2 px frame in the mask tint (`live_montage.match_colours`, the one source for the tiles'
@@ -9045,7 +9041,7 @@ finished:
 
 - **The list** is a `QTreeWidget` drawn by `ReviewListDelegate`, two lines a row, in a
   `GripSplitter` with the review pane: 230 px until dragged, never under 180 px
-  (`LIST_MIN_PX`), the width kept across sessions under `splitters/audit_review_list`. A label: its
+  (`LIST_MIN_PX`), the width kept across sessions under `panes/audit_review_list/`. A label: its
   identity colour, bold name and — only once every cluster at or under it is reviewed,
   `audit_figures.complete` of `review_precision(path)` — its combined percentage on the right; then,
   muted, *182 clips · 3 of 3 clusters reviewed* (counting every cluster under it, which is what its

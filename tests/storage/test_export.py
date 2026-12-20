@@ -310,7 +310,7 @@ def test_referenced_video_recordings_finds_only_the_referenced_ones(tmp_path):
     proj.create_recording("recording_002")
     for name, part in (
         ("recording_001", {"source": {"root": "rig", "rel": "a.mp4"}}),
-        ("recording_002", {"file": "video/part_001.mp4"}),
+        ("recording_002", {"id": "part_001", "file": "video/part_001.mp4"}),
     ):
         directory = proj.get_recording(name).dir
         data = recording_store.read_recording(directory)

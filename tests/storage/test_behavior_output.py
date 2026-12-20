@@ -503,20 +503,8 @@ def test_an_artifact_whose_numbers_disagree_is_refused(tmp_path, kwargs, fragmen
 
 
 # --------------------------------------------------------------------------- #
-# label_space synonym
+# label_space
 # --------------------------------------------------------------------------- #
-def test_the_segmentation_label_space_word_is_normalized(tmp_path):
-    # Older fits wrote "global" for what §19 calls "pooled".
-    _write(tmp_path, manifest=_manifest(label_space="global"))
-    assert (
-        yaml.safe_load(
-            (tmp_path / bo.MANIFEST_FILENAME).read_text(encoding="utf-8-sig")
-        )["label_space"]
-        == "pooled"
-    )
-    assert bo.read_behavior_output(tmp_path).manifest["label_space"] == "pooled"
-
-
 def test_a_per_recording_label_space_is_kept(tmp_path):
     _write(tmp_path, manifest=_manifest(label_space="per_recording"))
     assert bo.read_behavior_output(tmp_path).manifest["label_space"] == "per_recording"
@@ -579,42 +567,34 @@ def test_a_crash_mid_manifest_leaves_the_previous_artifact_intact(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# tolerant reader
+# reader
 # --------------------------------------------------------------------------- #
-# The literal header of an artifact written before the readability columns existed — spelled
-# out rather than derived from INSTANCE_COLUMNS so it stays a real historical file.
-_NO_FRAMES_HEADER = (
-    "recording_id,subject,t_ns,end_t_ns,label,source_label,instance_id,score"
-)
-_NO_FRAMES_ROW = "recording_001,0,1000,6000,rearing,q01,abc123,0.4"
-
-
-def test_read_tolerates_a_csv_missing_an_optional_column(tmp_path):
-    _write(tmp_path)
-    (tmp_path / bo.INSTANCES_FILENAME).write_text(
-        _NO_FRAMES_HEADER + "\n" + _NO_FRAMES_ROW + "\n", encoding="utf-8"
-    )
-    row = bo.read_behavior_output(tmp_path).instances[0]
-    assert row.t_ns == 1_000 and row.label == "rearing" and row.score == 0.4
-    # The frames were not recorded; -1 says so rather than claiming frame 0.
-    assert (row.start_frame, row.end_frame) == (-1, -1)
-
-
-def test_read_keeps_an_instance_id_written_by_an_older_scheme(tmp_path):
+def test_read_keeps_a_stored_instance_id(tmp_path):
     # Audit decisions join on this id, so a stored one is preserved rather than recomputed.
     _write(tmp_path)
+    header = ",".join(bo.INSTANCE_COLUMNS)
+    row = "recording_001,0,1000,6000,0,5,rearing,rearing,q01,abc123,0.4"
     (tmp_path / bo.INSTANCES_FILENAME).write_text(
-        _NO_FRAMES_HEADER + "\n" + _NO_FRAMES_ROW + "\n", encoding="utf-8"
+        header + "\n" + row + "\n", encoding="utf-8"
     )
     assert bo.read_behavior_output(tmp_path).instances[0].instance_id == "abc123"
 
 
-def test_read_missing_a_required_column_raises(tmp_path):
+@pytest.mark.parametrize("dropped", ["start_frame", "label_path"])
+def test_read_missing_any_column_raises(tmp_path, dropped):
     _write(tmp_path)
-    (tmp_path / bo.INSTANCES_FILENAME).write_text(
-        "label,score\nrearing,0.4\n", encoding="utf-8"
-    )
-    with pytest.raises(ValueError, match="missing columns"):
+    path = tmp_path / bo.INSTANCES_FILENAME
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = [
+            {k: v for k, v in row.items() if k != dropped} for row in csv.DictReader(f)
+        ]
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f, fieldnames=[c for c in bo.INSTANCE_COLUMNS if c != dropped]
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+    with pytest.raises(ValueError, match=f"missing columns \\['{dropped}'\\]"):
         bo.read_behavior_output(tmp_path)
 
 
