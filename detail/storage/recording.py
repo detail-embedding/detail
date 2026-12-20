@@ -128,7 +128,8 @@ def read_recording(recording_dir: Path | str) -> dict:
         if cached is not None:
             return copy.deepcopy(cached[1])
     try:
-        info = path.stat()
+        # Retried as the read is: a stat in a drvfs replace window finds no file (#257).
+        info = atomic.retry_on_lock(path.stat, path=path)
     except (FileNotFoundError, NotADirectoryError):
         raise FileNotFoundError(f"no {RECORDING_FILENAME} in {recording_dir}") from None
     # `is_file()` refused a directory (or a socket) of that name; keep that, off the stat

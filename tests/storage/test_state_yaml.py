@@ -43,9 +43,9 @@ def test_read_goes_through_the_retry(tmp_path, monkeypatch):
     real_retry = atomic.retry_on_lock
     calls = []
 
-    def spy(operation):
+    def spy(operation, **kwargs):
         calls.append(operation)
-        return real_retry(operation)
+        return real_retry(operation, **kwargs)
 
     monkeypatch.setattr(atomic, "retry_on_lock", spy)
 

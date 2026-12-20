@@ -103,7 +103,7 @@ def read_user_csv(path: Path | str) -> tuple[list[str], list[CsvRow]]:
     """
     source = str(path)
     try:
-        header, records = atomic.retry_on_lock(lambda: _read_cells(path))
+        header, records = atomic.retry_on_lock(lambda: _read_cells(path), path=path)
     except UnicodeDecodeError:
         raise UserInputError(
             f"{source} is not UTF-8 text. If it is a spreadsheet, save it from Excel with "
