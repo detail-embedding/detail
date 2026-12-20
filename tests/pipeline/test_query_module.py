@@ -784,25 +784,6 @@ def test_min_match_is_carried_to_the_job_in_ns(tmp_path):
     assert query_module.QueryJob.from_dict(job.to_dict()).min_match_ns == 25_000_000
 
 
-def test_a_job_from_before_the_minimum_loads_with_none():
-    proj_job = (
-        QueryModule()
-        .build_job(
-            "an_01",
-            {
-                "source_recording_ids": ["recording_001"],
-                "embed_run_id": "emb_01",
-                "track_id": 0,
-                "method": "soft_knn",
-                "behaviors": [],
-            },
-        )
-        .to_dict()
-    )
-    proj_job.pop("min_match_ns")
-    assert query_module.QueryJob.from_dict(proj_job).min_match_ns == 0
-
-
 @pytest.mark.parametrize("fps", [15, 30, 60])
 def test_the_same_minimum_is_the_same_duration_at_every_cadence(fps):
     """A minimum in rows would be a different duration on every recording; converted from

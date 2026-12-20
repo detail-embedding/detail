@@ -285,8 +285,3 @@ def test_a_tree_round_trips_through_its_arrays():
     assert np.array_equal(restored.leaf_of_row, tree.leaf_of_row)
     assert restored.rung_merges == tree.rung_merges
     assert np.array_equal(restored.cut_at(5), tree.cut_at(5))
-
-
-def test_a_shard_with_no_tree_reads_back_as_none_rather_than_raising():
-    """Fits written before the tree existed are on disk; the caller rebuilds from ``None``."""
-    assert seg.tree_from_arrays({"sample": np.zeros((2, 2))}) is None

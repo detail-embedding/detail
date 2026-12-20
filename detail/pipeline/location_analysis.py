@@ -63,19 +63,13 @@ class LocationAnalysisJob:
 
     @classmethod
     def from_dict(cls, d: dict) -> "LocationAnalysisJob":
-        recordings = list(d["source_recording_ids"])
-        # Compat: a pre-spec job carried one shared ``tracking_run_id`` — read it as a
-        # uniform per-recording map.
-        run_ids = d.get("tracking_run_ids")
-        if run_ids is None:
-            run_ids = {sid: d["tracking_run_id"] for sid in recordings}
         # Compat: a job from before the options existed measured every frame of the whole
         # mask, which is what the model's defaults say.
         options = options_from(d)
         return cls(
             job_id=d["job_id"],
-            source_recording_ids=recordings,
-            tracking_run_ids=dict(run_ids),
+            source_recording_ids=list(d["source_recording_ids"]),
+            tracking_run_ids=dict(d["tracking_run_ids"]),
             created_at=d["created_at"],
             # Compat: a job written before keypoints read none.
             keypoint_run_ids=dict(d.get("keypoint_run_ids") or {}),

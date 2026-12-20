@@ -1208,8 +1208,7 @@ selection, written to `analysis/<an_NN>/`.
   `--rebuild-cache` rebuilds every cluster's evidence from the fit, with a progress bar: for a run
   whose clips are reported out of date, or one prepared before every cluster listed its clips
   (such a run still opens; its clips just have no typicality order until it is rebuilt). It does
-  not change any label and is allowed on a finished run. `--min-cluster-s` is gone: there is no
-  size floor, and a run saved with one ignores it.
+  not change any label and is allowed on a finished run.
 
   `--finalize` marks the run complete, your statement that you are done; `--reopen` undoes it.
   `--finalize` is refused while nothing is labeled, with one `Error:` line naming the command

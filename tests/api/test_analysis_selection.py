@@ -535,36 +535,19 @@ def test_the_id_picker_scan_would_catch_one():
 
 
 # --------------------------------------------------------------------------- #
-# A run recorded before the map
+# One id for every recording
 # --------------------------------------------------------------------------- #
-def _legacy_state() -> dict:
-    """A state as written before ``embed_run_ids`` existed: the one id, meant everywhere."""
-    return {
+def test_a_query_reads_its_one_embedding_run_in_every_recording():
+    """A query searches one embedding run, so it records that id alone, with no map: the id
+    is its run in every recording it searched."""
+    params = {
         "embed_run_id": "emb_01",
-        "track_id": 0,
-        "method": "finch",
-        "source_recording_ids": ["recording_001", "recording_002"],
+        "search_recording_ids": ["recording_001", "recording_002"],
     }
-
-
-@pytest.mark.parametrize("module_id", ["temporal_clustering"])
-def test_a_run_from_before_the_map_reads_its_one_id_in_every_recording(module_id):
-    from detail.storage import temporal_runs
-
-    state_class = {
-        "temporal_clustering": temporal_runs.TemporalClusteringState,
-    }[module_id]
-    state = state_class.from_dict(_legacy_state())
-    job = ANALYSIS_MODULES[module_id].job_class.from_dict(
-        {**_legacy_state(), "job_id": "an_01"}
-    )
-
-    for source in (state, job, _legacy_state()):
-        assert run_selection.runs_by_recording(
-            source, ["recording_001", "recording_002"]
-        ) == {"recording_001": "emb_01", "recording_002": "emb_01"}
-    assert state.embed_run_for("recording_002") == "emb_01"
-    assert job.embed_run_for("recording_002") == "emb_01"
+    assert run_selection.runs_by_recording(params, params["search_recording_ids"]) == {
+        "recording_001": "emb_01",
+        "recording_002": "emb_01",
+    }
 
 
 def test_the_map_wins_over_the_single_id_when_both_are_recorded():

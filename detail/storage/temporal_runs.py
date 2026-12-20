@@ -23,7 +23,6 @@ Written through ``storage/state_yaml.py``: atomic rewrite, ``schema_version`` fi
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from detail.configs.clustering_legacy import drop_legacy_floor
 from detail.core import run_selection
 from detail.storage import clip_edits as clip_edits_store
 from detail.storage import run_labels
@@ -101,8 +100,7 @@ class TemporalClusteringState:
     #: without the tree beside it. Derived alongside ``resolved_names`` and never separately: two
     #: derivations of one resolution is how a name and its path come to disagree.
     resolved_paths: dict[str, str] = field(default_factory=dict)
-    #: recording id -> the embedding run the fit read there (§6.5). Empty on a run from
-    #: before it existed, whose ``embed_run_id`` meant that id in every recording.
+    #: recording id -> the embedding run the fit read there (§6.5).
     embed_run_ids: dict[str, str] = field(default_factory=dict)
     #: Clips taken out of a label, or moved to another, after watching them
     #: (``storage/clip_edits.py``): ``[{recording_id, subject, t_ns, end_t_ns, from_label,
@@ -111,9 +109,16 @@ class TemporalClusteringState:
     clip_edits: list[dict] = field(default_factory=list)
 
     def embed_run_for(self, recording_id: str) -> str:
-        """``recording_id``'s own embedding run — ``embed_run_ids`` when recorded, else the
-        single ``embed_run_id`` a run from before the map meant in every recording."""
-        return run_selection.require_run_for_recording(self, recording_id)
+        """``recording_id``'s own embedding run, from ``embed_run_ids``.
+
+        Raises:
+            KeyError: the run read no embedding in ``recording_id``.
+        """
+        # The map alone: every clustering run a released Detail made records one, so the
+        # single id is never read in its place.
+        return run_selection.require_run_for_recording(
+            {"embed_run_ids": self.embed_run_ids}, recording_id
+        )
 
     @property
     def names(self) -> dict[str, str]:
@@ -171,7 +176,6 @@ class TemporalClusteringState:
 
     @classmethod
     def from_dict(cls, data: dict) -> "TemporalClusteringState":
-        data = drop_legacy_floor(data)  # a run saved with a size floor
         labels, node_labels = run_labels.read(data)
         return cls(
             embed_run_id=data.get("embed_run_id") or None,
@@ -195,7 +199,7 @@ class TemporalClusteringState:
             resolved_paths={
                 str(k): str(v) for k, v in (data.get("resolved_paths") or {}).items()
             },
-            clip_edits=clip_edits_store.latest(data.get("clip_edits") or []),
+            clip_edits=clip_edits_store.latest(data["clip_edits"]),
         )
 
 

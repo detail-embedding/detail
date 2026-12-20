@@ -1,7 +1,7 @@
 """Every launch surface offers **Start from**, and picking one reaches the form.
 
-The class this exists for: **a capability with no way in.** PR #295 gave every config form a
-working `load_config` and shipped with nothing that calls it — the only entry point was a
+The class this exists for: **a capability with no way in.** Every config form was given a
+working `load_config` that shipped with nothing that calls it — the only entry point was a
 Refine button gated on `not mutable AND surfaced`, which reached 2 of 9 analysis modules and no
 processing module at all. Almost no real run had the button. Nothing
 failed; the feature simply could not be used, and a green suite said so all the way.
@@ -276,7 +276,7 @@ def test_a_pick_replaces_the_previous_pick_rather_than_layering_on_it(qapp, tmp_
 
 
 def test_a_run_with_no_recorded_settings_is_offered_disabled(qapp, tmp_path):
-    """Every analysis run made before runs recorded their params is in this state.
+    """A run that stopped before its settings were saved has none.
 
     Hidden, a user who made that run and cannot find it concludes the list is broken. Shown and
     pickable, it silently loads nothing. Shown and disabled with the reason is the only one of
@@ -293,8 +293,8 @@ def test_a_run_with_no_recorded_settings_is_offered_disabled(qapp, tmp_path):
             "id": "an_01",
             "module_id": "location_export",
             "recording_ids": ["recording_001"],
-            "status": "complete",
-        },  # no `params` — the pre-fix shape
+            "status": "failed",
+        },  # no `params`: the run stopped before they were written
     )
     dialog = LaunchAnalysisDialog(proj)
     dialog._module_combo.setCurrentIndex(

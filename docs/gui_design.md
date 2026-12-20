@@ -984,9 +984,9 @@ model's own, always first and always present), **baselines** shipped in `configs
 (settings, never selections, so one travels between experiments and machines), and **previous
 runs**, newest first. Picking one means "the form is now this", so it rebuilds rather than
 overlaying — a form left part one thing and part another, with nothing on screen saying so, is
-the bug. A run recorded before the form could take a config back is offered **disabled with the
-reason**, not hidden ("grey out, don't hide"): a user who made that run and cannot find it here
-would reasonably conclude the list is broken. The payload rides in `itemData` and the label is
+the bug. A run with no saved settings (it stopped before they were written) is offered
+**disabled with the reason**, not hidden ("grey out, don't hide"): a user who made that run
+and cannot find it here would reasonably conclude the list is broken. The payload rides in `itemData` and the label is
 display only — `currentText()` is a sentence, not an id, the `selected_model_id` lesson one
 surface over. This replaced a *Refine* button gated on a run being non-mutable, which reached
 2 of 9 analysis modules and no processing module at all.

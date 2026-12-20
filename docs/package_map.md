@@ -111,9 +111,8 @@ detail/
 │   ├── describe.py       # renders the generated parameter reference from the models (§7)
 │   ├── baselines.py      # loads named presets from configs/baselines/ (none ship today)
 │   ├── tracker_params.py # each tracker's settings model (AnchorTrackerConfig …), §13
-│   ├── method_params.py  # resolve_method_params: a registry member's settings checked
-│   │                     # against its config_model (query methods, trackers, trainers)
-│   └── clustering_legacy.py  # drops the retired size floor's keys on read (§22)
+│   └── method_params.py  # resolve_method_params: a registry member's settings checked
+│                         # against its config_model (query methods, trackers, trainers)
 ├── storage/              # the modules a rule names first, then the per-artifact record stores:
 │   ├── experiment.py     # config.yaml read/write (identity only) + experiment path resolution
 │   ├── example_sets.py   # §26: examples/<id>/examples.yaml + content-hash PNGs; the delete guard

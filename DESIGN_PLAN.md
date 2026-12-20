@@ -2762,7 +2762,7 @@ Two runs are interchangeable iff their specs are equal. `api/run_spec.py::freeze
 
 *Processing* (per-recording fan-out) uses `ProcessingModule.resolve_upstream_spec` (→ `run_spec.resolve_into_config`), which injects a single resolved local id before `validate` at **(A)** `Recording.run` (coordinator runtime) and **(B)** `run_processing`'s up-front pre-validate loop. For tracking/embedding the config model makes the ref field *required*, so a spec-only config fails `model_validate`. Resolution must precede validate — and every live site does it.
 
-*Analysis* is a **different mechanism** — one experiment-level job, not a fan-out, so `AnalysisModule` has no `resolve_upstream_spec`. **(C)** `Experiment.run_analysis` calls `module.validate`, and the module's validate calls `AnalysisModule.resolve_selection` → `run_spec.resolve_analysis_selection`, driven by the module's `selects = (upstream_module, ref_field)`. It resolves to a `{sid: run_id}` **map** from, in order: `<upstream>_spec` (each recording's own run with those settings); `<upstream>_specs`, a list (each recording's own run of the **one** listed spec it has a complete run of — **refused** when it has none or several, so list order never picks; for recordings whose upstream came through different chains, e.g. two detection models for two strains, which no single spec covers; passing it with `<upstream>_spec` is refused; when the list resolves to more than one spec and the upstream is `embedding`, the pooled runs must also pass `run_preview.validate_comparability`, because equal specs no longer vouch for the recipe and neither clustering module checks it itself; the GUI's `PooledSpecPicker` and a repeated `--embed-ref` / `--tracking-ref` emit it, and one tick or ref still emits `<upstream>_spec`); a single `ref_field` id (that id in every recording, checked present and complete); or neither (the one spec every selected recording has a complete run of, **refused** when there is none — naming the closest spec's missing recordings — or several, Tenet 9). The config is enriched with `<ref_field>s` (the map) and `<ref_field>` (the id when every recording's agrees, else `None`), which `build_job` freezes into the Job (the runner loops recordings internally and keys the map). Because analysis resolves once at launch (no coordinator re-run), the job carries the resolved map, not the spec. Readers go through `core/run_selection.py::run_for_recording`, which answers both the map and a run recorded before it (whose single id meant that id in every recording). Migrated: `location_export` (`tracking_run_ids`) and `temporal_clustering` (`embed_run_ids`, on the job, the state and the record's `params`). `query` still matches the embedding run on its id.
+*Analysis* is a **different mechanism** — one experiment-level job, not a fan-out, so `AnalysisModule` has no `resolve_upstream_spec`. **(C)** `Experiment.run_analysis` calls `module.validate`, and the module's validate calls `AnalysisModule.resolve_selection` → `run_spec.resolve_analysis_selection`, driven by the module's `selects = (upstream_module, ref_field)`. It resolves to a `{sid: run_id}` **map** from, in order: `<upstream>_spec` (each recording's own run with those settings); `<upstream>_specs`, a list (each recording's own run of the **one** listed spec it has a complete run of — **refused** when it has none or several, so list order never picks; for recordings whose upstream came through different chains, e.g. two detection models for two strains, which no single spec covers; passing it with `<upstream>_spec` is refused; when the list resolves to more than one spec and the upstream is `embedding`, the pooled runs must also pass `run_preview.validate_comparability`, because equal specs no longer vouch for the recipe and neither clustering module checks it itself; the GUI's `PooledSpecPicker` and a repeated `--embed-ref` / `--tracking-ref` emit it, and one tick or ref still emits `<upstream>_spec`); a single `ref_field` id (that id in every recording, checked present and complete); or neither (the one spec every selected recording has a complete run of, **refused** when there is none — naming the closest spec's missing recordings — or several, Tenet 9). The config is enriched with `<ref_field>s` (the map) and `<ref_field>` (the id when every recording's agrees, else `None`), which `build_job` freezes into the Job (the runner loops recordings internally and keys the map). Because analysis resolves once at launch (no coordinator re-run), the job carries the resolved map, not the spec. Readers go through `core/run_selection.py::run_for_recording`, which answers both the map and a query's single id (that id in every recording). Migrated: `location_export` (`tracking_run_ids`) and `temporal_clustering` (`embed_run_ids`, on the job, the state and the record's `params`). `query` still matches the embedding run on its id.
 
 The explicit-id path (CLI names a run) stays working at all three — spec is additive.
 
@@ -8591,10 +8591,8 @@ class PoseClusterMethod(ABC):            # and TemporalClusterMethod: one per mo
 granularity, and each is **removed** from both protocols and every method, with the `Projection` dataclass and the fit-time
 UMAP/PCA layout that fed the scatter (the 3-D view had already been dropped from the screen, because
 the tree says "what merged with what", which a scatter never did). Their two settings,
-`projection_points` and `projection_layout`, are gone from every method's config;
-`resolve_method_params` drops them silently (`RETIRED_PARAMS`) so an old run's `method_params` still
-validates, and each method's `load` ignores the `projection_points` / `projection_layout` / `coords`
-an older shard carries. **`instances_at` is kept**: old runs were written through it and still read
+`projection_points` and `projection_layout`, are gone from every method's config.
+**`instances_at` is kept**: old runs were written through it and still read
 through it, as `instances_for(fit, tree.leaf_nodes_at(g), params)` relabelled to cluster ids, and the
 *Old and new agree* guard below needs it to hold the two together. **`granularity: GranularitySpec`
 is kept too**, still a required attribute of both protocols and declared by both methods (each also
@@ -9152,8 +9150,7 @@ cluster and in INTERPRET's montage (faded, tagged), so INTERPRET stays true to t
 - **State.** `TemporalClusteringState.clip_edits` is a list of
   `{recording_id, subject, t_ns, end_t_ns, from_label, to_label, at}`: label **ids**, `to_label`
   `null` for removed, `at` ISO-8601 UTC. One entry per clip, the latest winning; *Put back*
-  removes the entry. A snapshot copies it with the rest of the state, and a state written before
-  the field reads as an empty list.
+  removes the entry. A snapshot copies it with the rest of the state.
   ```yaml
   clip_edits:
   - {recording_id: recording_001, subject: 0, t_ns: 510000000, end_t_ns: 765000000,
@@ -10001,7 +9998,6 @@ both are authored runs, so §21's two required behaviors apply: the result view 
 - **Ranking is whole and one-directional**: for every method `rank_members` leaves no member under
   the node out, its distances ascend, and a child ranks only members its parent ranks
   (`tests/cluster_methods/test_member_order.py`, `test_hierarchy.py`).
-- **Old shards open**: a fit saved with the retired layout fields loads and ranks as one without.
 - **Label resolution**: every member's `label` is its deepest labelled ancestor's name and its
   `label_path` the chain above it; a member under no label is `unlabelled`; the same fit and labels
   always yield identical instances.

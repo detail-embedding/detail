@@ -187,6 +187,7 @@ def test_the_job_carries_every_field_by_name():
 def test_the_state_round_trips_through_yaml(tmp_path):
     state = temporal_runs.TemporalClusteringState(
         embed_run_id="emb_01",
+        embed_run_ids={"rec_a": "emb_01", "rec_b": "emb_01"},
         track_id=1,
         method="dtw_finch",
         method_params={"band_s": 0.27},

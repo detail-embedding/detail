@@ -47,6 +47,7 @@ def _add_run(exp, run_id):
         run_dir,
         temporal_runs.TemporalClusteringState(
             embed_run_id="emb_01",
+            embed_run_ids={"r1": "emb_01", "r2": "emb_01"},
             track_id=0,
             method="dtw_finch",
             source_recording_ids=["r1", "r2"],

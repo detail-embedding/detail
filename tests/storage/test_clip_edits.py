@@ -59,10 +59,3 @@ def test_clip_edits_survive_a_write_and_read_with_schema_version_first(tmp_path)
     assert back.clip_edits == edits
     assert isinstance(back.clip_edits[0]["t_ns"], int)
     assert list(back.clip_edits[0]) == list(ce.EDIT_FIELDS)
-
-
-def test_a_state_written_before_clip_edits_reads_as_none(tmp_path):
-    temporal_runs.write_temporal_state(tmp_path, _state())
-    record = temporal_runs.read_state_dict(tmp_path)
-    record.pop("clip_edits")
-    assert temporal_runs.TemporalClusteringState.from_dict(record).clip_edits == []

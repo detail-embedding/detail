@@ -176,7 +176,7 @@ class QueryJob:
             trajectory_split_gap_ns=data.get("trajectory_split_gap_ns"),
             created_at=str(data.get("created_at") or ""),
             background_seed=int(data.get("background_seed") or 0),
-            min_match_ns=int(data.get("min_match_ns") or 0),
+            min_match_ns=int(data["min_match_ns"]),
         )
 
 
