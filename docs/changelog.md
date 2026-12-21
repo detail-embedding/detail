@@ -2,6 +2,15 @@
 
 What changed in each labelled release of Detail, newest first. To get a newer release, see [Launch and update](user-guides/launch-and-update.md).
 
+## v1.2.0
+
+- **An experiment is open on one computer at a time.** Several people can share one data folder, and before this, two computers could open the same experiment and write to it at once, so one computer's changes could silently replace the other's. Now the second computer is told who has it and since when, in the app, the CLI and Python: *This experiment is in use on lab-ws-3 since 14:02. Close Detail there first.* The experiment is free a few minutes after the last Detail window, command or run on that computer ends.
+- **Take over an experiment left open on another computer.** If that computer crashed or was turned off, answer **Open here** in the app, or run `detail experiment take-over --experiment <experiment folder>`. If Detail is still running there and nobody can close it, **Take over anyway** in the app, or `--force`, takes it: the warning first lists the runs that will stop there.
+- **Commands that only read work while another computer has the experiment.** `experiment status`, `experiment check` and the `list` and `status` commands, among others; the [CLI reference](cli.md#one-computer-at-a-time) lists them all.
+- **In Python, `Experiment.open` takes `take_over=` and `read_only=`.** `read_only=True` opens an experiment another computer has, to read it.
+
+**If several computers open experiments in one data folder, update Detail on all of them together.** A copy older than v1.2.0 does not know about this protection: it neither refuses nor is refused, so two computers could still write to the same experiment. A computer without an id from its operating system, mostly a container, needs one before it opens an experiment ([Troubleshooting](troubleshooting.md#which-computer)).
+
 ## v1.1.1
 
 - **A run with a file Detail cannot read says so once, and names the file.** Opening a clustering run whose labels file could not be read showed the same error three times, without the file's name. It now shows one message, with the file. A clustering run whose clips this version cannot read no longer shows an error when it opens: Audit says *This run's clips are not built*, and Interpret offers **Build the node cache**. When that build ends, Audit shows the clips; before, it did so only after you left the run and opened it again. Browse also follows a clip you remove on Audit. On Home, an experiment that only a test version made says *Made by a pre-release Detail; not supported.* on its card, and its window says to make it again, not to fix the file.
