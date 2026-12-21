@@ -9,6 +9,17 @@ writing; reconcile writes only where the experiment is held.
 
 A second computer is `tests/lock_stand_in.py`. The launch table below is §15's table: a new
 launch method is added to both.
+
+**The class: a step that deletes the whole experiment, which the lock's rule about writing
+does not reach.** The lock is held by whoever opened the experiment and asked for by every
+launch, so a write is covered by one or the other. A step that removes the folder is neither:
+it needs no open, and it takes the lock folder with it. An import that replaces an experiment
+asked the lock first (#190); `Experiment.delete` did not, so `Experiment(dir).delete()` on a
+second computer removed an experiment the first was working in (found reviewing #267). Both
+call `refuse_if_held_elsewhere`, and both let go of this process's own hold afterwards, or
+the next experiment made at that path waits `UNREADABLE_WAIT_S` for a lock.yaml that is gone.
+Swept: every `rmtree` and rename in `detail/`; these two are the only ones that take a whole
+experiment, and nothing renames one.
 """
 
 import ast
@@ -238,6 +249,52 @@ def test_an_import_replaces_an_experiment_this_process_holds_without_waiting(
     assert time.monotonic() - start < 30
     assert replaced.dir == there
     assert _held_by(there) == _mine()
+
+
+@pytest.mark.parametrize(
+    "age,error,text",
+    [
+        (5, el.ExperimentInUseError, "in use on other-pc"),
+        (3600, el.ExperimentLeftOpenError, "left open on other-pc"),
+    ],
+    ids=["in use", "left open"],
+)
+def test_delete_does_not_remove_an_experiment_another_computer_holds(
+    experiment, age, error, text
+):
+    """The other step that deletes an experiment rather than writing in it. An import that
+    replaces one asked first; ``delete`` did not, so a script on a bare ``Experiment(dir)``,
+    or the app in the seconds before it notices a take-over, removed the folder another
+    computer was working in."""
+    other.other_takes_over(experiment.dir, age=age)
+    before = other.tree_bytes(experiment.dir)
+    with pytest.raises(error, match=text):
+        Experiment(experiment.dir).delete()
+    assert other.tree_bytes(experiment.dir) == before
+
+
+def test_delete_removes_an_experiment_this_process_holds_and_forgets_the_hold(
+    experiment, tmp_path, monkeypatch
+):
+    there = experiment.dir
+    # A hold left behind waits this long for the deleted lock.yaml when the name is used
+    # again (New experiment, right after Delete experiment); see it does not.
+    monkeypatch.setattr(el, "UNREADABLE_WAIT_S", 60.0)
+    experiment.delete()
+    assert not there.exists()
+    assert not el.held_here(there)
+    start = time.monotonic()
+    again = Experiment.create("study", tmp_path)
+    assert time.monotonic() - start < 30
+    assert again.dir == there
+    assert _held_by(there) == _mine()
+
+
+def test_delete_removes_an_experiment_nothing_holds(experiment):
+    experiment.close()
+    other.forget_holds()
+    Experiment(experiment.dir).delete()
+    assert not experiment.dir.exists()
 
 
 def test_the_api_package_re_exports_the_lock_types():

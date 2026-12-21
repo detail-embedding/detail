@@ -2576,7 +2576,7 @@ Four rules hold everywhere below:
 1. **The lock stands on its own and works with today's run paths.** `require_experiment_lock` is the first call on every launch path (§15); every detached process is told its experiment by `local.start_detached`; a worker holds its experiment; a read-only open takes nothing; reconcile writes only where the experiment is held.
 2. **Reading never creates or writes anything in the lock folder, and clocks are never trusted to agree.** A reader's own clock, widened by a margin, only decides which message is shown. A take-over measures on the file system's clock.
 3. **The computer id is a keyed hash of the operating system's machine id.** Never `uuid.getnode()`, and no random fallback.
-4. **Two computers never write to one experiment at once** through the app, a command, a launch or a script that opened the experiment with `Experiment.open`. A lock that is still being refreshed is taken only by force, and a forced take-over waits, before it writes anything, until the other computer has seen it and stopped. A script that edits through a bare `Experiment(dir)` (metadata, notes, a saved preview) takes nothing and is not checked, except when it launches (§15): a script that writes opens the experiment with `Experiment.open`.
+4. **Two computers never write to one experiment at once** through the app, a command, a launch or a script that opened the experiment with `Experiment.open`. A lock that is still being refreshed is taken only by force, and a forced take-over waits, before it writes anything, until the other computer has seen it and stopped. A script that edits through a bare `Experiment(dir)` (metadata, notes, a saved preview) takes nothing and is not checked, except when it launches or deletes the experiment (§15): a script that writes opens the experiment with `Experiment.open`.
 
 `storage/experiment_lock.py` is the one module that reads or writes the lock folder.
 
@@ -2699,7 +2699,7 @@ def release(experiment_dir) -> None
 def require_experiment_lock(experiment_dir) -> None
 def held_here(experiment_dir) -> bool
 def read_holder(experiment_dir) -> LockHolder | None
-def refuse_if_held_elsewhere(experiment_dir) -> None   # an import that replaces it
+def refuse_if_held_elsewhere(experiment_dir) -> None   # a step that deletes it: a replacing import, Experiment.delete
 def lost_hold_text(experiment_dir) -> str              # the Taken over text for this process's lost hold
 def computer_id() -> str
 def computer_name() -> str
@@ -2725,7 +2725,7 @@ class ComputerIdError(RuntimeError)
 - **`require_experiment_lock`** is the call every launch makes first (§15). It returns at once when this process holds the experiment and the hold is not lost. Otherwise it takes it as `hold` does when the experiment is free or this computer's (a lock another computer released more than `LOCK_RELEASE_GRACE_S` ago is free, and is taken over as the table says). It never passes `take_over`, so it refuses an experiment in use, closing or left open. Every call reads `lock.yaml` once (`computer_id` and `token`), so a take-over is seen before the keeper's next refresh. It raises `ExperimentInUseError` with the text of the state found, or the *Taken over* text after a lost hold.
 - **`held_here`** answers from the process's own hold and at most one read of `lock.yaml`. It takes nothing and writes nothing.
 - **`read_holder`** reads who holds an experiment. `None` when there is no `lock.yaml`.
-- **`refuse_if_held_elsewhere`** raises as `hold` would when another computer holds the experiment (in use, closing, being opened or left open), and otherwise returns, taking and writing nothing. It is for a step that deletes the experiment rather than writing in it: an import that replaces it (§15).
+- **`refuse_if_held_elsewhere`** raises as `hold` would when another computer holds the experiment (in use, closing, being opened or left open), and otherwise returns, taking and writing nothing. It is for a step that deletes the experiment rather than writing in it: an import that replaces it, and `Experiment.delete` (§15).
 - **`lost_hold_text`** is the *Taken over* text for this process's lost hold, naming the computer the hold saw take it. It is what a run stopped by a lost hold says in its record.
 - **`on_hold_lost(handler)`** registers what this process does when a hold is lost. One handler per process; a later call replaces it. The keeper calls `handler(experiment_dir)` once per lost hold, on the keeper's thread, after it has marked the hold lost. With none registered, the hold is only marked lost, and the next `require_experiment_lock` refuses. Each kind of process registers one:
 
@@ -2822,6 +2822,7 @@ Listings (`Experiment.list_all`, `api/active.list_active`), `read_holder`, `Expe
 | a real worker whose job ignores its lost-hold cancel exits within `LOST_HOLD_EXIT_S` and writes nothing more; its launcher does not fail a worker refused at start | `tests/executor/test_local.py` (slow tier) |
 | reading and reconcile write nothing where the experiment is not held, the single-job attach handle's backstop included | `tests/api/test_experiment_open_lock.py`, `tests/api/test_job_reattach.py` |
 | an import that replaces an experiment another computer holds is refused, before the extract and again before the delete | `tests/api/test_experiment_open_lock.py` |
+| `Experiment.delete` is refused while another computer holds the experiment, from a bare `Experiment(dir)` too, and nothing is deleted; after deleting one it holds, the process holds nothing at that path | `tests/api/test_experiment_open_lock.py`; the app's Delete experiment: `tests/gui/test_experiment_lock_gui.py` |
 | every command opens through `_open_experiment` or `_read_experiment`; `READ_ONLY_COMMANDS` is exactly the readers | the CLI guard (§15), in `GUARD_FILES` |
 | the app's refusal, confirmation, lost hold and launch refusals | `tests/gui/test_experiment_lock_gui.py`, `tests/gui/test_launch.py`; every app call to a launch catches `LAUNCH_REFUSALS`, the launches read off `require_experiment_lock`'s callers: `tests/gui/test_launch_refusals.py`, in `GUARD_FILES` |
 
@@ -6196,6 +6197,7 @@ class Experiment:
 ```
 
 - `create` and `import_archive` take the lock, as `open` does. **An import that replaces an experiment** (`replace=True`) is refused with the text of the state found while another computer holds the experiment it would delete: checked before the archive is extracted and again just before the delete (`refuse_if_held_elsewhere`), and nothing is deleted. An experiment this computer holds is replaced as before; its holders take the new one (§6, *What a process finds, and what it does*).
+- **`delete`** is the other step that deletes the experiment rather than writing in it, and is refused the same way (`refuse_if_held_elsewhere`), from a bare `Experiment(dir)` too: nothing is deleted while another computer holds the experiment. After deleting an experiment this process holds, it lets go of the hold (nothing to write: the lock folder went with the experiment), so an experiment made at the same path next is taken at once. The app shows the refusal through `show_refusal`.
 - **The bare constructor `Experiment(dir)` takes nothing.** It is what listings and the app's read paths build.
 - `open(read_only=True)` is the read-only open: every read works, `reconcile_*` writes nothing (§6, *Reading never touches the lock folder*), and a launch from it still goes through `require_experiment_lock`, so it takes the lock if the experiment is free and is refused if it is not.
 - **`runs_in_progress`** is what the forced take-over's warning lists. It returns the experiment's active runs as the Active processes page reads them (`api/active.py`, `ActiveRun`: `label`, `created_at`), and only when the lock shows a live run process on the holding computer (a `coordinator` or `worker` among `LockHolder.kinds`). Otherwise it returns nothing: a run whose process died there still reads `running` in its record, since only the holding computer settles records.

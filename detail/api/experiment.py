@@ -3194,12 +3194,23 @@ class Experiment:
         never blocked (the cohesive delete strategy, gui_design §1.1). The
         ``Experiment`` instance is dead afterwards.
 
+        Never while another computer holds it (§6, rule 4): like an import that replaces
+        an experiment, this deletes the folder rather than writing in it, so it asks the
+        lock itself, whether or not this object was opened.
+
         Raises:
             FileNotFoundError: If the experiment directory no longer exists.
+            ExperimentInUseError: Another computer holds the experiment
+                (``ExperimentLeftOpenError`` when it left it open); nothing is deleted.
         """
         if not self._dir.is_dir():
             raise FileNotFoundError(f"experiment not found: {self._dir}")
+        experiment_lock.refuse_if_held_elsewhere(self._dir)
         shutil.rmtree(self._dir)
+        # The lock folder went with it. A hold this process had is let go (nothing to
+        # write), or the next experiment made at this path would wait for that lock.yaml
+        # to come back (`UNREADABLE_WAIT_S`), as after an import that replaces one.
+        experiment_lock.release(self._dir)
 
     # --- Processing runs over a recording selection (§15) --------------------- #
     def run_processing(

@@ -4,6 +4,13 @@ The app takes the experiment it opens in one place, ``MainWindow._activate_exper
 refusal there must leave everything on screen as it was, through every door: the rail, Home,
 an Active processes row and a Distill launch. A second computer is ``tests/lock_stand_in.py``.
 
+**The class: work that must stop when something happens, stopped only after a modal box
+about it is answered.** The box waits for a person, and the case it reports (another computer
+took the experiment by force) is the one where nobody is at this computer. The app said
+*Experiment taken over* first and cancelled its import queue afterwards, so an import went on
+copying video into the other computer's experiment until someone came back (found reviewing
+#267). What writes is stopped first; the box comes after.
+
 Message boxes are answered by patching ``QMessageBox.exec`` and clicking a button of the box
 the patch captures; each captured box is also rendered to a picture for the change's author
 to read (``gui-surface-change``).
@@ -281,6 +288,41 @@ def test_a_lost_hold_is_said_and_returns_to_the_experiments_list(
     ), "it wrote after losing"
 
 
+def test_a_lost_hold_stops_this_computers_writers_before_it_says_so(
+    window, mine, monkeypatch
+):
+    """The box is modal, and nobody may be at this computer to answer it: that is when
+    another computer takes an experiment by force. Stopping the import only after the box
+    was answered left it copying video into the other computer's experiment until someone
+    came back, long past the wait a forced take-over gives it."""
+    from PyQt6.QtCore import QObject
+    from PyQt6.QtCore import pyqtSignal
+
+    class Importing(QObject):
+        idle = pyqtSignal()
+        active = True
+        cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+
+    importing = Importing()
+    window._import_queue = importing
+    previews = []
+    monkeypatch.setattr(MainWindow, "_stop_previews", lambda self: previews.append(1))
+    when_told = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda *a, **k: when_told.append((importing.cancelled, bool(previews))),
+    )
+    other.other_takes_over(mine.dir)
+
+    window._on_status_facts(mine.dir, gui_app.StatusFacts(held=False))
+
+    assert when_told == [(True, True)], "it said so before it stopped writing"
+
+
 def test_a_check_that_could_not_see_the_lock_is_not_a_take_over(window, mine, boxes):
     window._on_status_facts(mine.dir, gui_app.StatusFacts(held=False))
     assert window._experiment is not None and boxes.static == []
@@ -412,6 +454,28 @@ def test_quitting_releases_the_open_experiment(window, mine, boxes):
     window.close()
     assert el._read_lock_file(el._lock_path(mine.dir))["released"] is True
     assert not el.held_here(mine.dir)
+
+
+def test_delete_experiment_says_who_has_it_and_deletes_nothing(
+    window, mine, boxes, monkeypatch
+):
+    """The overview is still on screen for the seconds before the app notices a take-over.
+    Delete experiment there is refused in words, not as a traceback out of the slot."""
+    page = window._content.widget(0)
+    assert isinstance(page, gui_pages.ExperimentOverviewPage)
+    other.other_takes_over(mine.dir)
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+    )
+    deleted = []
+    page._on_deleted = lambda: deleted.append(1)
+
+    page._delete_experiment()
+
+    [(kind, title, text)] = boxes.static
+    assert (kind, title) == ("critical", "Delete experiment")
+    assert "in use on other-pc" in text
+    assert mine.dir.is_dir() and deleted == []
 
 
 def test_home_and_active_processes_take_nothing(window, theirs, tmp_path):

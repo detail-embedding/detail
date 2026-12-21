@@ -36,3 +36,5 @@ An experiment is open on one computer at a time, so that two computers never wri
 Detail tells computers apart by an id the operating system keeps (`/etc/machine-id` on Linux, the hardware id on a Mac, the machine GUID on Windows). Without one it will not open an experiment, because it could not tell whether another computer has it.
 
 This happens mostly in a container or a stripped-down Linux system with no `/etc/machine-id`. Either create one (`systemd-machine-id-setup`, or mount the host's `/etc/machine-id` into the container), or give each computer its own id in the environment: `DETAIL_COMPUTER_ID=<12 hex characters, different on each computer>`.
+
+**Two computers with the same id.** Computers set up from one disk image, and copies of one virtual machine, can have the same id. Detail then takes them for one computer, and neither is refused an experiment the other has open. To check, open an experiment on one and then on the other: the second must say the experiment is in use. If it opens instead, set `DETAIL_COMPUTER_ID` to a different value on one of them.

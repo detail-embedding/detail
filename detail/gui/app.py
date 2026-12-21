@@ -1553,15 +1553,18 @@ class MainWindow(QMainWindow):
         if holder is None or holder.state in ("here", "unreadable"):
             return
         self._experiment = None  # first: nothing below may be asked about it again
+        # Stop what writes here before saying so. The box is modal, and nobody may be at
+        # this computer to answer it: that is when another computer takes over by force,
+        # and it waits only `LOCK_FORCE_WAIT_S` for this one to stop.
+        if self._import_queue is not None:
+            self._import_queue.cancel()
+        self._stop_previews()
+        experiment.close()  # after a lost hold this writes nothing
         QMessageBox.warning(
             self,
             "Experiment taken over",
             experiment_lock.taken_over_text(holder.computer),
         )
-        if self._import_queue is not None:
-            self._import_queue.cancel()
-        self._stop_previews()
-        experiment.close()  # after a lost hold this writes nothing
         # Straight to the experiments list, without asking about unsaved edits: a save would
         # be refused, the experiment being another computer's now.
         self._discard_content()

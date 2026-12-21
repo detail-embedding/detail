@@ -1209,10 +1209,11 @@ runs `_status_facts` in a `BackgroundCall`, unless the last is still running. `S
 Qt-free and has one fact today, `held`; later facts join that class and that timer, never a
 second timer. `held is False` for the experiment still active calls `_on_lock_lost`, which
 checks with `Experiment.lock_holder` that another computer really has it (no lock, this
-computer's lock and an unreadable one are not a take-over), says *Experiment taken over*,
-cancels the import queue, stops the preview queue, closes the experiment (which writes
-nothing after a lost hold) and shows the experiments list **without** asking about unsaved
-edits, whose save would be refused.
+computer's lock and an unreadable one are not a take-over), cancels the import queue, stops
+the preview queue and closes the experiment (which writes nothing after a lost hold), and
+only then says *Experiment taken over*: the box is modal, and nobody may be at this computer
+to answer it, which is when another computer takes over by force. It then shows the
+experiments list **without** asking about unsaved edits, whose save would be refused.
 
 **Quit** closes the active experiment on both quitting paths. Home, Active processes and the
 export window read through a bare `Experiment(dir)` and take nothing.

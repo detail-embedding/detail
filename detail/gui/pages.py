@@ -109,6 +109,7 @@ from detail.api.spatial_categories import CATEGORIES_BY_KEY, SPATIAL_CATEGORIES
 from detail.gui.arena import SPATIAL_KINDS
 from detail.storage import locations
 from detail.storage.experiment_lock import ComputerIdError
+from detail.storage.experiment_lock import ExperimentInUseError
 from detail.storage import metadata as metadata_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
@@ -2853,7 +2854,13 @@ class ExperimentOverviewPage(QWidget):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        self._experiment.delete()
+        try:
+            self._experiment.delete()
+        # Another computer took it over since this page was shown (the app notices within
+        # `STATUS_CHECK_S`): said in words, and nothing is deleted.
+        except ExperimentInUseError as exc:
+            show_refusal(self, "Delete experiment", exc)
+            return
         if self._on_deleted is not None:
             self._on_deleted()
 
