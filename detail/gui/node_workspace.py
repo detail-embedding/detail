@@ -543,6 +543,8 @@ class NodeInterpretTab(QWidget):
     changed = pyqtSignal()
     #: Finish or Reopen landed.
     status_changed = pyqtSignal()
+    #: A build replaced the node cache: AUDIT, which reviews its clips, reads it again.
+    cache_changed = pyqtSignal()
     #: The selected cluster for BROWSE's ethogram lane: ``(view, node, name, colour)``, or
     #: ``None`` for the root (all of the time, so a lane would say nothing).
     lane_changed = pyqtSignal(object)
@@ -2678,6 +2680,7 @@ class NodeInterpretTab(QWidget):
         self._job = None
         self._building.setVisible(False)
         self.reload()
+        self.cache_changed.emit()
 
     def _on_build_failed(self, exc) -> None:
         self._job = None
