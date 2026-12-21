@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from detail.core.errors import StoredFormatError
 from detail.gui.lifetime import alive
 from detail.gui.workers import BackgroundCall, StageProgressWorker
 
@@ -284,9 +285,31 @@ def _reapply_dialog_policy(widget) -> None:
         node = node.parent()
 
 
+#: The error boxes now open, as (window, text).
+_open_errors: set[tuple[int, str]] = set()
+
+
 def _show_error(target: QWidget, exc: BaseException) -> None:
+    """Say a failed load in a box: once per window while the box is open.
+
+    A page whose parts each load on their own (a clustering run's three tabs) fails once per
+    part on a file none of them can read, and each failure used to open its own box with the
+    same sentence: three to dismiss for one file. The later ones arrive while the first is
+    still open, so they are dropped here; a different message, or the same one after the box
+    is closed, is shown. A stored file this Detail refuses gets its two lines, the sentence
+    and which file (``StoredFormatError.text``): a box has room for both.
+    """
     parent = target if alive(target) else None
-    QMessageBox.critical(parent, "Error", str(exc) or exc.__class__.__name__)
+    text = exc.text if isinstance(exc, StoredFormatError) else str(exc)
+    text = text or exc.__class__.__name__
+    key = (id(parent.window()) if parent is not None else 0, text)
+    if key in _open_errors:
+        return
+    _open_errors.add(key)
+    try:
+        QMessageBox.critical(parent, "Error", text)
+    finally:
+        _open_errors.discard(key)
 
 
 # Threads/overlays are kept here so they outlive the calling scope until they finish;

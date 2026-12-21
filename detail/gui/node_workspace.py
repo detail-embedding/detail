@@ -658,9 +658,9 @@ class NodeInterpretTab(QWidget):
         missing = QVBoxLayout(self._missing)
         missing.addWidget(
             QLabel(
-                f"This run was fitted before {terms.unit} clips were cached, so it has no "
-                "node cache yet. Building it reads each recording once and can take a few "
-                "minutes."
+                f"This run has no {terms.unit} clips this Detail can read: it was fitted "
+                "before they were cached, or another version of Detail built its node "
+                "cache. Building it reads each recording once and can take a few minutes."
             )
         )
         build = QPushButton("Build the node cache")

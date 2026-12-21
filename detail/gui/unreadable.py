@@ -7,13 +7,15 @@ table and the rail went empty with nothing said. A listing now returns what it c
 it opens :class:`UnreadableDialog`, which says which file, why, that nothing was deleted, and
 offers the folder it is in.
 
-**One cause has wording of its own: an experiment made by a newer Detail** (#174). Nothing is
-wrong with its file, so "fix or replace the file" would be advice to break it: its card shows
-the sentence and its dialog says to update Detail. :func:`made_by_newer_detail` tells it apart
-by the error's text, the constant `storage.experiment.NEWER_DETAIL`, because an
-``UnreadableEntry`` keeps the message and not the exception. The stored-format checks (#178)
-give every other kind of file a sentence of its own; any other per-cause wording belongs with
-them and with the troubleshooting page (#183).
+**Two causes have wording of their own: a file a newer Detail made (#174), and one only a
+pre-release Detail made (#185).** Nothing is wrong with either file, so "fix or replace the
+file" would be advice to break it: the card shows the sentence, which says what to do or that
+nothing can be done, and the dialog says to update Detail or to make the item again.
+:func:`refusal_sentence` tells them apart by the error's text (`records.NEWER_ENDING`,
+`records.PRE_RELEASE`), because an ``UnreadableEntry`` keeps the message and not the
+exception. Before, only a newer *experiment* was told apart: a pre-release experiment's card
+showed its detail line with no sentence, and its dialog, like a newer recording's, said to fix
+the file.
 """
 
 import contextlib
@@ -23,11 +25,11 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import QDialogButtonBox, QLabel
 
+from detail.core import records
 from detail.gui.dialog import Dialog
 from detail.gui.status_color import WARN
 from detail.gui.status_color import set_label_color
 from detail.storage import dirscan
-from detail.storage import experiment as experiment_store
 from detail.storage.dirscan import UnreadableEntry
 
 #: What a row or card says in place of the name it could not read.
@@ -52,21 +54,32 @@ def failure(kind: str, item_id: str, root: Path, exc: BaseException) -> Unreadab
     return replace(entry, detail=entry.detail.replace(f"{root}{os.sep}", ""))
 
 
-def made_by_newer_detail(entry: UnreadableEntry) -> bool:
-    """Whether ``entry`` is an experiment this Detail refused as made by a newer one (#174)."""
-    return experiment_store.NEWER_DETAIL in entry.reason
+def refusal_sentence(entry: UnreadableEntry) -> str | None:
+    """The sentence, when ``entry``'s file is whole and this Detail refuses it: one a newer
+    Detail made, or one only a pre-release Detail made. ``None`` for any other cause."""
+    for line in entry.reason.splitlines():
+        if line == records.PRE_RELEASE or line.endswith(records.NEWER_ENDING):
+            return line
+    return None
+
+
+def made_by_pre_release_detail(entry: UnreadableEntry) -> bool:
+    """Whether ``entry`` is an item this Detail refused as made by a pre-release one (#185)."""
+    return refusal_sentence(entry) == records.PRE_RELEASE
 
 
 def failure_line(entry: UnreadableEntry) -> str:
     """``cannot be read: <why>`` — the line a card shows in place of what it lost.
 
     A refused permission is already worded ``<file> cannot be read: Permission denied``
-    (`dirscan.unreadable_entry`), and says it once. An experiment made by a newer Detail
-    shows the sentence alone: it says what is wrong and what to do, and the file and the
-    number it holds are the reason's second line, which the tooltip and the dialog show.
+    (`dirscan.unreadable_entry`), and says it once. A file a newer or a pre-release Detail
+    made shows its sentence alone (``DESIGN_PLAN.md`` §2: a surface with room for one line
+    shows the sentence); which file, and what in it, is the detail, which the tooltip and
+    the dialog show.
     """
-    if made_by_newer_detail(entry):
-        return experiment_store.NEWER_DETAIL
+    sentence = refusal_sentence(entry)
+    if sentence is not None:
+        return sentence
     if CANNOT_BE_READ in entry.detail:
         return entry.detail
     return f"{CANNOT_BE_READ}: {entry.detail}"
@@ -163,10 +176,11 @@ class UnreadableDialog(Dialog):
         font.setBold(True)
         heading.setFont(font)
         body.addWidget(heading)
-        newer = made_by_newer_detail(unreadable)
-        # The short form: the full path is the File line below, not twice. An experiment
-        # from a newer Detail gets its whole reason: the sentence, then the number found.
-        reason = QLabel(tooltip(unreadable) if newer else unreadable.detail)
+        refused = refusal_sentence(unreadable)
+        # The short form: the full path is the File line below, not twice. A file a newer
+        # or a pre-release Detail made gets its sentence, then the detail: the number
+        # found, or which pre-release form it is.
+        reason = QLabel(tooltip(unreadable) if refused else unreadable.detail)
         reason.setWordWrap(True)
         body.addWidget(reason)
         body.addWidget(QLabel(f"File: {self._file}"))
@@ -175,14 +189,18 @@ class UnreadableDialog(Dialog):
             if unreadable.kind == "experiment"
             else "The rest of the experiment is not affected."
         )
-        # Nothing is wrong with a newer experiment's file, so "fix or replace" would be
-        # advice to break it.
-        remedy = (
-            "Update Detail on this computer" if newer else "Fix or replace the file"
-        )
-        note = QLabel(
-            f"Nothing was deleted. {after} {remedy}, then open the experiment again."
-        )
+        # Nothing is wrong with a file a newer or a pre-release Detail made, so "fix or
+        # replace" would be advice to break it.
+        if refused is None:
+            remedy = "Fix or replace the file, then open the experiment again."
+        elif made_by_pre_release_detail(unreadable):
+            remedy = (
+                "This version of Detail does not read it. Make it again with this "
+                "version."
+            )
+        else:
+            remedy = "Update Detail on this computer, then open the experiment again."
+        note = QLabel(f"Nothing was deleted. {after} {remedy}")
         note.setWordWrap(True)
         body.addWidget(note)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)

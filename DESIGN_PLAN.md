@@ -9682,9 +9682,10 @@ member lists and JPEG thumbnails for nodes above a size floor (`list_*` / `thumb
 `min_cluster_s` attr, a `pictured` attr) and no per-run sums, and only a pre-release Detail wrote
 one. The pre-release markers on `node_cache`'s line (§2 *Stored formats*) match it, and one built
 under the first run-end rule (`built_from.rules` 1): the reader raises `FileNotFoundError` with
-*Made by a pre-release Detail; not supported.* as the reason, so INTERPRET offers **Rebuild
-clips**, as for a cache a newer Detail built. Every array the release wrote (`run_rows`,
-`run_last_ns`, `run_cx`, `run_cy`) is required; the sums only one scoring writes stay optional.
+*Made by a pre-release Detail; not supported.* as the reason, so INTERPRET opens to **Build the
+node cache** and AUDIT says the clips are not built, as for a cache a newer Detail built. Every
+array the release wrote (`run_rows`, `run_last_ns`, `run_cx`, `run_cy`) is required; the sums
+only one scoring writes stay optional.
 A cache under older `RULES` that is not pre-release still opens, and `stale_reason` says why it
 should be rebuilt. The size floor's run keys (`min_cluster_s` in launch configs and params,
 `cache_floor_s` in state) were gone before the first public release, and nothing reads them. The

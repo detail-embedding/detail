@@ -1117,3 +1117,48 @@ def test_a_finished_reviews_figure_is_the_rows_headline(qapp):
     assert QFontMetrics(font).horizontalAdvance("97%") > QFontMetrics(
         lst.font()
     ).horizontalAdvance("97%")
+
+
+@pytest.mark.parametrize("cache", ["missing", "pre_release"])
+def test_labels_whose_clips_cannot_be_read_get_a_page_and_no_error_box(
+    qapp, labelled, monkeypatch, cache
+):
+    """A labelled run with no node cache this Detail reads: the tab says the clips are not
+    built. It once let the reader's ``FileNotFoundError`` reach the default error box, which
+    showed the cache's full path each time the run was opened, while INTERPRET, reading the
+    same cache, offered the build."""
+    import json
+    import shutil
+
+    from detail.gui import busy
+    from detail.gui.label_check import NO_CLIPS
+    from detail.storage import node_cache as node_cache_store
+
+    experiment, handle, _nodes = labelled
+    path = node_cache_store.cache_path(handle._run_dir())
+    if cache == "missing":
+        shutil.rmtree(path)
+    else:
+        meta = path / "zarr.json"
+        body = json.loads(meta.read_text(encoding="utf-8-sig"))
+        body["attributes"]["pictured"] = 10
+        meta.write_text(json.dumps(body), encoding="utf-8")
+    fresh = experiment.temporal_clustering_run(handle.id)
+    with pytest.raises(FileNotFoundError):
+        fresh.node_view()
+    assert fresh.audit_labels(), "the fixture must reach the read of the node cache"
+    boxes: list[str] = []
+    monkeypatch.setattr(busy, "_show_error", lambda _t, exc: boxes.append(str(exc)))
+
+    widget = LabelCheckTab(experiment, fresh)
+    widget.resize(1400, 900)
+    widget.show()
+    assert _drain(qapp, lambda: widget._loaded)
+    drain_busy_calls(qapp)
+
+    assert boxes == []
+    assert widget._pages.currentIndex() == widget.PAGE_EMPTY
+    assert widget._empty_title.text() == NO_CLIPS[0]
+    assert widget._empty_body.text() == NO_CLIPS[1]
+    widget.close()
+    widget.deleteLater()

@@ -2188,7 +2188,7 @@ class _UnreadableExperimentCard(QFrame):
         name.setFont(font)
         text.addWidget(name)
         detail = QLabel(unreadable_ui.failure_line(unreadable))
-        detail.setToolTip(unreadable.reason)
+        detail.setToolTip(unreadable_ui.tooltip(unreadable))
         # Elided by the layout rather than wrapped: the card keeps its neighbours' height.
         detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         set_label_color(detail, WARN)

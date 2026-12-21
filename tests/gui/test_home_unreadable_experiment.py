@@ -8,7 +8,10 @@ Two shapes of that experiment, each beside a healthy one:
   rather than opening it;
 - **a pre-release folder** (``sessions/`` and no ``recordings/``), which raises a plain
   ``ValueError`` and not a ``UserInputError``. A listing that caught only the second would
-  let one such folder stop the app's front door.
+  let one such folder stop the app's front door. Its card carries the pre-release sentence,
+  and its dialog says to make the experiment again, never to fix a file that is not broken.
+  The card once showed the detail line with no sentence, and the dialog said to fix the file:
+  the wording told a newer experiment apart and no other refusal (``gui/unreadable.py``).
 
 In both, Home builds and the healthy experiment's card fills in its counts. The card itself
 and the general case are ``tests/gui/test_unreadable_records.py`` (#152, #157).
@@ -19,11 +22,13 @@ from __future__ import annotations
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QLabel
 
 from detail.api.experiment import Experiment
 from detail.core import records
 from detail.core.errors import PreReleaseFormatError
 from detail.gui import unreadable as unreadable_ui
+from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import locations
 from tests.gui.conftest import drain_busy_calls
@@ -60,8 +65,6 @@ def _home(qapp, opened: list):
 
 
 def _texts(widget) -> list[str]:
-    from PyQt6.QtWidgets import QLabel
-
     return [label.text() for label in widget.findChildren(QLabel)]
 
 
@@ -129,3 +132,74 @@ def test_a_pre_release_folder_does_not_stop_home(qapp, workspace):
     assert card._entry.id == "old_layout"
     assert records.PRE_RELEASE in card._entry.reason
     assert any("1 recording" in text for text in _texts(page._cards[0]))
+    # The card's one line is the sentence; which form it is, is the tooltip's second line.
+    texts = _texts(card)
+    assert records.PRE_RELEASE in texts
+    assert not any("sessions/" in text for text in texts)
+    (line,) = [label for label in card.findChildren(QLabel) if label.toolTip()]
+    assert line.toolTip() == f"{records.PRE_RELEASE}\n{card._entry.detail}"
+    assert "sessions/ folder and no recordings/" in card._entry.detail
+
+
+def test_a_double_click_on_the_pre_release_card_says_to_make_it_again(
+    qapp, workspace, monkeypatch
+):
+    legacy = locations.DEFAULT_ROOT / "old_layout"
+    (legacy / "sessions").mkdir(parents=True)
+    (legacy / "config.yaml").write_text(
+        "schema_version: 1\nname: old_layout\n", encoding="utf-8"
+    )
+    opened: list = []
+    page = _home(qapp, opened)
+    (card,) = page._unreadable_cards
+    shown = []
+    monkeypatch.setattr(
+        unreadable_ui.UnreadableDialog,
+        "exec",
+        lambda dialog: shown.append(_texts(dialog)),
+    )
+
+    QTest.mouseDClick(card, Qt.MouseButton.LeftButton)
+
+    assert opened == []
+    (texts,) = shown
+    assert any(records.PRE_RELEASE in text for text in texts)
+    assert any("sessions/ folder and no recordings/" in text for text in texts)
+    assert any("Make it again with this version" in text for text in texts)
+    assert not any("Fix or replace" in text for text in texts)
+    assert not any("Update Detail" in text for text in texts)
+
+
+def _entry(kind: str, reason: str, detail: str) -> dirscan.UnreadableEntry:
+    return dirscan.UnreadableEntry(
+        kind=kind, id="item", path="item/file.yaml", reason=reason, detail=detail
+    )
+
+
+@pytest.mark.parametrize(
+    "reason, sentence",
+    [
+        (records.PRE_RELEASE, records.PRE_RELEASE),
+        (experiment_store.NEWER_DETAIL, experiment_store.NEWER_DETAIL),
+        (records.newer_sentence("recording"), records.newer_sentence("recording")),
+        (records.newer_sentence("run"), records.newer_sentence("run")),
+        # A damaged file, and one that only mentions the words: neither is a refusal of a
+        # whole file, so each keeps "cannot be read: ..." and the advice to fix it.
+        ("item/file.yaml cannot be read: line 3, column 1: expected a mapping", None),
+        ("item/file.yaml cannot be read: Permission denied", None),
+        ("a note saying Made by a pre-release Detail; not supported. in passing", None),
+    ],
+)
+def test_only_a_whole_refused_file_is_worded_by_its_sentence(qapp, reason, sentence):
+    entry = _entry("recording", reason, "item/file.yaml: what was found")
+
+    assert unreadable_ui.refusal_sentence(entry) == sentence
+    line = unreadable_ui.failure_line(entry)
+    texts = _texts(unreadable_ui.UnreadableDialog(entry, locations.DEFAULT_ROOT))
+    if sentence is None:
+        assert line == "cannot be read: item/file.yaml: what was found"
+        assert any("Fix or replace the file" in text for text in texts)
+    else:
+        assert line == sentence
+        assert any(sentence in text for text in texts)
+        assert not any("Fix or replace" in text for text in texts)

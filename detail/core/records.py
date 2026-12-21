@@ -87,9 +87,14 @@ def syntax_problem(exc: yaml.YAMLError) -> str:
     return f"line {mark.line + 1}, column {mark.column + 1}: {problem}"
 
 
+#: How the sentence for a file a newer Detail made ends, whatever the item. A surface that
+#: holds only the message tells that refusal apart by it (``gui/unreadable.py``).
+NEWER_ENDING = "was made by a newer Detail. Update Detail to open it."
+
+
 def newer_sentence(noun: str) -> str:
     """The one sentence for a file a newer Detail made."""
-    return f"This {noun} was made by a newer Detail. Update Detail to open it."
+    return f"This {noun} {NEWER_ENDING}"
 
 
 def display_path(path: Path | str) -> str:
