@@ -321,7 +321,7 @@ def _entry_refusal(entry: object, list_name: str, path: Path | str):
     if not isinstance(entry, dict):
         return ValueError(f"{list_name}: an entry is not a mapping")
     try:
-        records.check_entry(entry, "recording_record", path)
+        records.check_entry(entry, "recording_record", path, list_name)
     except StoredFormatError as refused:
         return refused
     return None
@@ -641,27 +641,6 @@ def load_active_timestamps(
     )
 
 
-def raise_on_legacy_downsampling(record: dict | None) -> None:
-    """Refuse a run produced by the removed §4 downsampling stage.
-
-    Such a run's ``frame_idx`` indexes the *downsampled* video, so reading its rows
-    against the recording's video resolves the wrong frames — ds frame 100 is source
-    frame 200 at ``sub_sample: 2``. That is wrong pictures with no error, so the run is
-    refused rather than misread. Nothing can recover the mapping once the ds video is
-    gone; the old runs are removed and the work is re-run with ``every_n_frames``.
-
-    Raises:
-        ValueError: If ``record`` carries a non-null ``downsampling_run_id``.
-    """
-    if record and record.get("downsampling_run_id"):
-        raise ValueError(
-            f"run was produced on downsampled video "
-            f"({record['downsampling_run_id']!r}), a stage that no longer exists — its "
-            "frame numbering cannot be read against this recording's video. Re-run "
-            "detection with a every_n_frames, and remove the old runs."
-        )
-
-
 def video_files(recording: dict) -> list[dict]:
     """The recording's per-part video files — the one source every stage reads.
 
@@ -675,13 +654,10 @@ def video_files(recording: dict) -> list[dict]:
 def part_stem(part: dict) -> str:
     """A part's stable identifier — used for zarr/progress-file names and run records.
 
-    Reference-in-place parts have no recording-relative ``file``, so every part written now
-    carries an explicit ``id``; a legacy copied part falls back to its ``file`` stem.
+    An explicit ``id`` on every part, because a reference-in-place part has no
+    recording-relative ``file`` to take one from.
     """
-    stem = part.get("id")
-    if stem:
-        return stem
-    return Path(part["file"]).stem
+    return part["id"]
 
 
 def resolve_part_video_path(

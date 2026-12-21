@@ -36,12 +36,8 @@ from detail.storage import analysis_runs as analysis_store
 
 
 def _uninterpreted(cohort):
-    """The shape a fit that died before choosing a granularity leaves — ``an_07``'s."""
-    run_dir = cohort.run_dir()
-    state = cohort.read_state()
-    state.granularity = None
-    cohort.write_state(state)
-    return run_dir
+    """The shape a fit that died before anything was named leaves — ``an_07``'s."""
+    return cohort.run_dir()
 
 
 def _envelope(run_dir, status: str) -> None:

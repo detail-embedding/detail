@@ -12,7 +12,6 @@ builders write.
 
 from __future__ import annotations
 
-import json
 import shutil
 import threading
 
@@ -20,13 +19,14 @@ import numpy as np
 import yaml
 from pycocotools import mask as mask_utils
 
+from detail.analysis import geometry
 from detail.core.skeleton import Skeleton
-from detail.pipeline import kinematics_backfill
 from detail.storage import keypoint_runs
 from detail.storage import recording as recording_store
 from detail.storage.keypoint_zarr import KeypointTrackPartWriter
 from detail.storage.zarr_io import AssignmentPartWriter, DetectionPartWriter
 from detail.storage.zarr_io import EmbeddingPartWriter
+from detail.storage.zarr_io import KinematicsPartWriter, kinematics_part_path
 
 from tests.api.test_run_preview import (
     _INPUT_SPEC,
@@ -193,7 +193,7 @@ def walking(tmp_path, *, keypoints=True, heading=False, kinematics=True):
     """Five frames of two animals walking right, one row apart: track 0's 10x10 mask at
     ``x0 = 4 + 6i`` (rows 4..14) and track 1's at the same x (rows 30..40), every frame. The
     embedding ``emb_01`` covers every frame of track 0, and with ``kinematics`` its §14
-    sidecar is written through the real backfill, so the centre trail has rows to read.
+    sidecar is written as the embed pass writes it, so the centre trail has rows to read.
 
     With ``keypoints``, track 0's points walk with it rigidly — ``tail`` (x0, 9), ``nose``
     (x0 + 10, 9), ``left_paw`` (x0 + 5, 5) and ``right_paw`` (x0 + 5, 13) — so each point's
@@ -235,15 +235,23 @@ def walking(tmp_path, *, keypoints=True, heading=False, kinematics=True):
         renderer_spec=_INPUT_SPEC,
     )
     if kinematics:
-        # The backfill decodes masks at the detection run's size, which it reads off the
-        # run's envelope; a hand-written run has to write that much of one.
-        (ddir / "job.json").write_text(
-            json.dumps(
-                {"schema_version": 1, "status": "complete", "mask_resolution": [H, W]}
-            ),
-            encoding="utf-8",
-        )
-        kinematics_backfill.backfill_run(recording.dir, "emb_01")
+        # Each row from track 0's mask and box through the embed pass's own geometry rule.
+        part = recording.dir / "embeddings" / "emb_01" / "track_0" / "part_001.zarr"
+        with KinematicsPartWriter(kinematics_part_path(part)) as writer:
+            for i in range(5):
+                x0 = 4 + 6 * i
+                mask = np.zeros((H, W), bool)
+                mask[4:14, x0 : x0 + 10] = True
+                box = (x0 / W, 4 / H, (x0 + 10) / W, 14 / H)
+                geom = geometry.frame_geometry(mask, [box], (H, W))
+                writer.add_row(
+                    i,
+                    int(i * 1e9 / 30),
+                    geom.cx_norm,
+                    geom.cy_norm,
+                    geom.mask_area_norm,
+                    geom.bbox_norm,
+                )
     if not keypoints:
         return recording
     run_dir = keypoint_runs.track_run_dir(recording.dir, "kt_01")

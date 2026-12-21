@@ -422,7 +422,6 @@ def compute_location_tables(
     detection_dir = recording_dir / "detections" / detection_run_id
     det_env = rundir.read_envelope(detection_dir)
     mask_h, mask_w = (int(v) for v in det_env["mask_resolution"])
-    recording_store.raise_on_legacy_downsampling(det_env.get("job"))
     every_n_frames = int((det_env.get("job") or {}).get("every_n_frames") or 1)
     offsets = recording_store.part_frame_offsets(recording_dir) or [0]
     res = recording.video_resolution

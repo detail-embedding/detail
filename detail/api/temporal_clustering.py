@@ -118,9 +118,8 @@ class TemporalClusteringRun(
         saying "label a node on INTERPRET" over an INTERPRET saying "this run is finished,
         reopen it".
 
-        Counted from the stored resolution (``named_count``), which a run written before labels
-        lived on nodes reports too, so a legacy run with names is not refused. One read of the
-        state file, no fit.
+        Counted from the stored resolution (``named_count``): one read of the state file, no
+        fit.
 
         Worded in the screen's noun: INTERPRET calls a node of this tree a **behavior**
         (``TEMPORAL_TERMS``), and ``tests/gui/test_temporal_workspace.py`` holds every word it
@@ -164,9 +163,7 @@ class TemporalClusteringRun(
 
     def _reresolve(self, state) -> dict:
         """Recompute the label resolution; see ``authored_run.reresolve_labels``."""
-        return authored.reresolve_labels(
-            state, self._tree(), self._load_fit().labels_at
-        )
+        return authored.reresolve_labels(state, self._tree())
 
     def hierarchy(self):
         """This fit's merge tree — the :class:`ClusterTree` a surface draws (§22).

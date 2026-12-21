@@ -26,7 +26,7 @@ import pytest
 
 pytest.importorskip("PyQt6")
 
-from PyQt6.QtCore import QPoint, QSettings, Qt  # noqa: E402
+from PyQt6.QtCore import QPoint, Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QLabel  # noqa: E402
 
@@ -374,28 +374,6 @@ def test_width_and_shut_survive_a_new_instance(qapp):
     assert again.is_folded(pane), "shut, as it was left"
     _double_click(qapp, again, 1)
     assert abs(again.sizes()[0] - width) <= 2, "and opens at the width it had"
-
-
-def test_an_old_saved_split_with_a_pane_at_zero_comes_back_shut(qapp):
-    """The bug the user hit, as it sits in an existing settings file: a plain QSplitter's state
-    with the navigation dragged to nothing. It migrates to a shut strip, not to zero width.
-    """
-    from PyQt6.QtWidgets import QSplitter
-
-    old = QSplitter(Qt.Orientation.Horizontal)
-    old.addWidget(QLabel("nav"))
-    old.addWidget(QLabel("page"))
-    old.resize(800, 300)
-    old.show()
-    qapp.processEvents()
-    old.setSizes([0, 800])
-    qapp.processEvents()
-    QSettings().setValue("splitters/legacy", old.saveState())
-
-    split, pane = _split(qapp, key="legacy")
-    assert split.is_folded(pane)
-    assert split.handle(1).width() == split.strip_width()
-    assert QSettings().value("splitters/legacy") is None, "the old key is gone"
 
 
 def test_the_drag_reaches_the_window_through_the_handle(qapp):

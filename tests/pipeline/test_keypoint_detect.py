@@ -43,6 +43,7 @@ from detail.storage.keypoint_runs import (
 )
 from detail.storage.keypoint_zarr import KeypointDetectPartReader
 from detail.storage.zarr_io import TracksSummaryWriter
+from tests import experiments
 
 SKELETON = Skeleton(names=("nose", "tail"), edges=(("nose", "tail"),))
 BOX_A = (0.1, 0.1, 0.5, 0.5)
@@ -229,7 +230,7 @@ def tracked(processed_recording, monkeypatch):
 def _complete_detection_run(recording) -> None:
     data = recording_store.read_recording(recording.dir)
     data["detection_runs"] = [
-        {"id": "det_01", "status": "complete", "every_n_frames": 1}
+        experiments.run_entry("detection", "det_01", model_id="sam3")
     ]
     recording_store.write_recording(recording.dir, data)
 

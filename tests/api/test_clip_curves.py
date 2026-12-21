@@ -50,7 +50,7 @@ def _read(sdir, first, last, **kwargs):
     )
 
 
-def test_without_a_sidecar_the_curves_are_empty_and_the_note_names_backfill(
+def test_without_a_sidecar_the_curves_are_empty_and_the_note_says_so(
     processed_recording,
 ):
     sdir = processed_recording.recording.dir
@@ -66,7 +66,7 @@ def test_without_a_sidecar_the_curves_are_empty_and_the_note_names_backfill(
 
     assert got.curves == [] and got.names == []
     assert len(got.frames) == 0 and got.frames.dtype == np.int64
-    assert "backfill-kinematics" in got.note and EMB in got.note
+    assert "no kinematics" in got.note and EMB in got.note
     assert got.untracked == []
 
 

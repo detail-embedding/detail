@@ -102,6 +102,16 @@ NO_CLIP_EDITS = (
     "This run's method keeps no clip edits: clip review is for behavior (temporal) "
     "clustering runs."
 )
+#: The empty page's title and body: no label yet, and labels whose clips cannot be read.
+NOTHING_LABELLED = (
+    "Nothing labelled to review yet",
+    "Label a node on INTERPRET and its clips can be reviewed here — the unlabelled "
+    "remainder makes no claim to check.",
+)
+NO_CLIPS = (
+    "This run's clips are not built",
+    "Build the node cache on INTERPRET, then review this run's labels here.",
+)
 
 #: The list's narrowest default width: room for "cluster #12345" and "not reviewed" side by
 #: side. Until it is dragged the list opens as wide as its widest row (`_fit_list_width`), up to
@@ -390,14 +400,12 @@ class LabelCheckTab(QWidget):
     def _build_empty(self) -> QWidget:
         page = QWidget()
         column = QVBoxLayout(page)
-        title = QLabel("Nothing labelled to review yet")
+        title = QLabel(NOTHING_LABELLED[0])
         title.setFont(emphasis_font(title))
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         column.addWidget(title)
-        body = QLabel(
-            "Label a node on INTERPRET and its clips can be reviewed here — the unlabelled "
-            "remainder makes no claim to check."
-        )
+        body = QLabel(NOTHING_LABELLED[1])
+        self._empty_title, self._empty_body = title, body
         body.setAlignment(Qt.AlignmentFlag.AlignCenter)
         body.setWordWrap(True)
         column.addWidget(body)
@@ -510,7 +518,13 @@ class LabelCheckTab(QWidget):
         if not labels:
             return {"labels": [], "finished": finished}
         reviewable = self._reviewable()
-        view = run.node_view()  # off-thread
+        try:
+            view = run.node_view()  # off-thread
+        except FileNotFoundError:
+            # No clips to review: the run has no node cache this Detail reads (none yet, or
+            # one a newer or a pre-release Detail built). INTERPRET offers the build; a box
+            # here, with the cache's full path, said only that this tab could not go on.
+            return {"labels": [], "finished": finished, "no_clips": True}
         names = run.node_names()  # off-thread
         paths = label_paths(view, names)
         taken = read_taken(run) if reviewable else {}  # off-thread
@@ -625,6 +639,9 @@ class LabelCheckTab(QWidget):
         if not data.get("labels"):
             self._list.clear()
             self._open = None
+            title, body = NO_CLIPS if data.get("no_clips") else NOTHING_LABELLED
+            self._empty_title.setText(title)
+            self._empty_body.setText(body)
             self._pages.setCurrentIndex(self.PAGE_EMPTY)
             return
         self._pages.setCurrentIndex(self.PAGE_REVIEW)

@@ -8,7 +8,7 @@ run has nothing live that would change it. The run is
 real: the session's kinematics fit (``fitted``), which writes its node cache in its ``caching``
 phase.
 
-One recorded class is guarded here: **a widget emptied for a pending load while the page's own
+Two recorded classes are guarded here. The first: **a widget emptied for a pending load while the page's own
 copy of what it shows is not.** A bout method ranks a cluster's clips off the UI thread, and the
 montage was emptied for the wait while ``_clips`` / ``_order`` still held the previous cluster's.
 Every control that acts on the montage reads that copy, so a filter set in the wait handed 21
@@ -20,6 +20,18 @@ same). Guarded by ``test_a_filter_set_while_a_cluster_ranks_waits_for_its_clips`
 ``test_an_order_picked_while_a_cluster_ranks_does_not_bring_back_the_last_ones`` and, for the
 window, ``tests/gui/test_cluster_window.py``'s
 ``test_an_order_picked_while_the_window_ranks_draws_nothing_until_the_clips_land``.
+
+The second: **a view that shows what another view of the same page rewrites, told about some of
+those writes and not all.** The three views are built once and each reads the run through its own
+load, so a view follows another's write only where ``ClusterWorkspace`` connects the two. A label
+and Finish on INTERPRET each told AUDIT to read again; the node-cache build, which replaces every
+clip AUDIT shows, reloaded INTERPRET alone, so AUDIT said the clips were not built until the run
+was reopened. And BROWSE followed INTERPRET's writes but not AUDIT's, so clips removed there
+stayed listed. Nothing fails where such a connection is missing: the stale view still draws, and
+leaving and returning hides the gap. A write a view makes has a signal, and every view that reads
+what it wrote is connected to it. Guarded by
+``test_building_the_clips_fills_audit_without_reopening_the_run`` and
+``test_clips_removed_on_audit_leave_browse_without_reopening_the_run``.
 """
 
 import math
@@ -578,6 +590,67 @@ def test_building_a_missing_cache_rebuilds_from_the_fit(qapp, fitted, monkeypatc
     assert _drain(qapp, lambda: interpret._state is not None)
     interpret._build.click()
     assert asked == [True], "one rebuild, reporting its progress"
+
+
+def test_building_the_clips_fills_audit_without_reopening_the_run(qapp, fitted):
+    """Reported from a click-through: a labelled run with no node cache, AUDIT said its clips
+    were not built, **Build the node cache** on INTERPRET built them, and AUDIT went on saying
+    so until the run was left and opened again.
+
+    The build's end reloaded INTERPRET alone. AUDIT reads the same cache through its own load,
+    and a label edit and Finish each told it to read again, while the one thing that replaces
+    every clip it shows did not."""
+    import shutil
+
+    from detail.gui.label_check import NO_CLIPS
+    from detail.storage import node_cache as node_cache_store
+
+    experiment, run_id = fitted
+    labelled = experiment.authored_run(run_id)
+    view = labelled.node_view()
+    labelled.name_nodes({view.children(view.root)[0]: "rear"})
+    shutil.rmtree(node_cache_store.cache_path(labelled._run_dir()))
+    workspace = ClusterWorkspace(experiment, experiment.authored_run(run_id))
+    interpret, audit = workspace._interpret, workspace._audit
+    assert _drain(qapp, lambda: interpret._state is not None and audit._loaded)
+    assert audit._pages.currentIndex() == audit.PAGE_EMPTY
+    assert audit._empty_title.text() == NO_CLIPS[0], "the fixture has no clips to build"
+
+    interpret._build.click()
+    assert _drain(
+        qapp, lambda: audit._pages.currentIndex() == audit.PAGE_REVIEW, 60_000
+    ), "AUDIT never read the clips the build made"
+    assert interpret._view is not None
+
+
+def test_clips_removed_on_audit_leave_browse_without_reopening_the_run(qapp, fitted):
+    """The same gap from AUDIT's side, found by sweeping for it: removing clips on AUDIT
+    reprojects the output BROWSE lists, and BROWSE followed INTERPRET's writes only. Three
+    clips removed left it showing 8 bouts where the run's output held 5."""
+    from detail.gui.label_browse import labelled_bouts
+
+    def shape(rows) -> tuple[int, int]:
+        return len(rows), sum(int(r.end_t_ns) - int(r.t_ns) for r in rows)
+
+    experiment, run_id = fitted
+    labelled = experiment.authored_run(run_id)
+    view = labelled.node_view()
+    labelled.name_nodes({view.children(view.root)[0]: "rear"})
+    _experiment, _handle, workspace = _workspace(qapp, fitted)
+    audit, browse = workspace._audit, workspace._browse
+    assert audit._open is not None, "the label's first cluster opens"
+    assert _drain(qapp, lambda: not audit.pane._waiting, 20_000)
+    before = shape(browse._all)
+
+    audit._take_out([0, 1, 2], None)
+    assert _drain(qapp, lambda: not audit.writes_pending(), 30_000)
+    written = shape(
+        labelled_bouts(experiment.authored_run(run_id).artifact().instances)
+    )
+    assert written != before, "the fixture's take-out changed nothing BROWSE reads"
+    assert _drain(
+        qapp, lambda: shape(browse._all) == written
+    ), "BROWSE still lists the bouts from before the clips were removed"
 
 
 def test_rebuild_rebuilds_and_reloads(qapp, fitted, monkeypatch):

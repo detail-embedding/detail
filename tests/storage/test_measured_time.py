@@ -79,6 +79,7 @@ def _lying_recording(experiment_dir):
         "files": [
             {
                 "index": i,
+                "id": f"part_{i + 1:03d}",
                 "file": f"video/part_{i + 1:03d}.mp4",
                 "timestamps": {
                     "generated": f"video/timestamps/generated/part_{i + 1:03d}.csv",

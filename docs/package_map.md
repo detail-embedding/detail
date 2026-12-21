@@ -111,9 +111,8 @@ detail/
 │   ├── describe.py       # renders the generated parameter reference from the models (§7)
 │   ├── baselines.py      # loads named presets from configs/baselines/ (none ship today)
 │   ├── tracker_params.py # each tracker's settings model (AnchorTrackerConfig …), §13
-│   ├── method_params.py  # resolve_method_params: a registry member's settings checked
-│   │                     # against its config_model (query methods, trackers, trainers)
-│   └── clustering_legacy.py  # drops the retired size floor's keys on read (§22)
+│   └── method_params.py  # resolve_method_params: a registry member's settings checked
+│                         # against its config_model (query methods, trackers, trainers)
 ├── storage/              # the modules a rule names first, then the per-artifact record stores:
 │   ├── experiment.py     # config.yaml read/write (identity only) + experiment path resolution
 │   ├── example_sets.py   # §26: examples/<id>/examples.yaml + content-hash PNGs; the delete guard
@@ -145,7 +144,7 @@ detail/
 │   │                     # (subject_id, inside) and its per-subject part (instance_row, points)
 │   ├── keypoint_runs.py  # §26: run dirs, detect.yaml / track.yaml, KeypointDetectRun (rows / at: every
 │   │                     # instance on a frame) and KeypointTrackRun (per subject + assignments);
-│   │                     # refuses the per-track layout from before 2026-10-21
+│   │                     # the per-track layout from before 2026-10-21 is refused by its markers
 │   ├── heading_definitions.py  # §14: saved heading definitions (heading_definitions.yaml, the stream-preset pattern)
 │   ├── video.py          # PyAV probe + timestamps + FrameCursor (a reader that keeps its place)
 │   ├── previews.py       # §3 machine-local preview cache: layout, keys, frames.zarr + masks zarr,
@@ -215,7 +214,6 @@ detail/
 │   ├── tracking.py             # tracking job runner
 │   ├── prompt_test.py          # prompt-test (synchronous, in-process — §8)
 │   ├── render_preview.py       # render-preview (synchronous, in-process — §14)
-│   ├── kinematics_backfill.py  # §14's kinematics sibling for a run made before it existed
 │   ├── dataset_export.py, training.py, labeling.py    # §12
 │   ├── _dataset_common.py      # §12: what every YOLO dataset source shares below the labels —
 │   │                           # frame reading, train/val split, image + label writing
@@ -323,7 +321,7 @@ detail/
 │   ├── imports.py        # recording import orchestration (§3)
 │   ├── spatial_categories.py  # the four spatial-setup categories, as one table (§10)
 │   ├── authored_run.py   # AuthoredRun(AnalysisRun) — the §21 mutable-run base; label resolution,
-│   │                     # fold_legacy_names, labelled_instances (§22: labels drive the output)
+│   │                     # labelled_instances (§22: labels drive the output)
 │   ├── clip_edits.py     # take_out_clips / put_back_clips / taken_out (temporal runs) and the
 │   │                     # per-member override labelled_instances hands instances_for
 │   ├── clip_review.py    # finish_review (a cluster's census) / review_precision / review_by_cluster

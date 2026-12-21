@@ -54,7 +54,6 @@ def test_the_view_reports_the_interpretation_as_pinned(authored_cohort):
     view = cohort.run().view(snapshot_id)
 
     assert view.state().names == {"c01": "rearing"}
-    assert view.state().granularity == 4
     assert cohort.run().state().names == {"c01": "grooming", "c02": "still"}
 
 
@@ -365,11 +364,10 @@ def test_each_module_summarizes_a_snapshot_in_its_own_terms(authored_cohort):
     authored_cohort.name({"c01": "rearing"})
     snapshot_id = clustering.pin(reason="finish")
     summary = clustering.snapshot_interpretation(clustering.snapshot(snapshot_id))
-    # §22: a clustering snapshot is the labels it carried. This cohort's state was written
-    # with a granularity, which the headline still states because the snapshot froze it.
+    # §22: a clustering snapshot is the labels it carried.
     assert summary.columns == ("Labels", "Vocabulary")
     assert summary.cells == ("1", "rearing")
-    assert "taken at 4 clusters" in summary.headline
+    assert summary.headline == "1 label · rearing"
 
     # The scan's own shape, against the state that used to render as blank.
     state = QueryState(
@@ -440,11 +438,8 @@ def test_every_modules_view_diverges_from_its_live_run(
         assert cohort.module_id == module_id
         snapshot_id, pinned, live = cohort.pin_then_change()
         view = cohort.run().view(snapshot_id)
-        assert (view.state().granularity, dict(view.state().names)) == pinned
-        assert (
-            cohort.run().state().granularity,
-            dict(cohort.run().state().names),
-        ) == live
+        assert dict(view.state().names) == pinned
+        assert dict(cohort.run().state().names) == live
     else:
         pytest.skip(
             f"{module_id} has no cheap fixture here; covered by its own GUI tests"

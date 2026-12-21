@@ -1,5 +1,6 @@
 """The keypoint run records (§26 ``detect.yaml`` / ``track.yaml``) and their readers,
-including the refusal of runs in the per-track layout from before 2026-10-21."""
+including the refusal of runs in the per-track layout from before 2026-10-21, a pre-release
+form (``tests/storage/test_pre_release_refusals.py`` has each marker's own cases)."""
 
 import numpy as np
 import pytest
@@ -7,8 +8,8 @@ import yaml
 
 from detail.core.dataclasses import ComputeTarget, FrameResult
 from detail.core.keypoints import KeypointDetectJob, KeypointTrackJob
+from detail.core.errors import PreReleaseFormatError
 from detail.storage import keypoint_runs
-from detail.storage.keypoint_runs import LegacyKeypointLayoutError
 from detail.storage.keypoint_zarr import (
     KeypointAssignmentPartWriter,
     KeypointDetectPartWriter,
@@ -59,20 +60,11 @@ def _track_job() -> KeypointTrackJob:
     )
 
 
-def test_jobs_round_trip_and_an_old_job_is_refused():
+def test_jobs_round_trip():
     job = _job(min_pose_confidence=0.25)
     assert KeypointDetectJob.from_dict(job.to_dict()) == job
-    old = job.to_dict()
-    del old["detection_run_id"]
-    old["tracking_run_id"], old["track_ids"] = "track_01", [0]
-    with pytest.raises(ValueError, match="re-run keypoint detection"):
-        KeypointDetectJob.from_dict(old)
     track = _track_job()
     assert KeypointTrackJob.from_dict(track.to_dict()) == track
-    old = track.to_dict()
-    del old["tracking_run_id"], old["match"]
-    with pytest.raises(ValueError, match="re-run keypoint detection"):
-        KeypointTrackJob.from_dict(old)
 
 
 def test_detect_yaml_is_written_at_start_and_completed_at_the_end(tmp_path):
@@ -151,7 +143,7 @@ def test_the_run_reader_finds_a_frames_instances_and_checks_the_skeleton(tmp_pat
 @pytest.mark.parametrize("shape", ["track_dir", "yaml"])
 def test_a_detect_run_in_the_per_track_layout_is_refused(tmp_path, shape):
     """Both marks of the old layout — a ``track_<id>/`` folder, a yaml naming a tracking run
-    and no detection run — refuse the run with the one thing to do about it."""
+    and no detection run — refuse the run as a pre-release form."""
     recording_dir = tmp_path / "recording_001"
     run_dir = keypoint_runs.detect_run_dir(recording_dir, "kd_01")
     record = keypoint_runs.detect_record(_job(), "x")
@@ -161,7 +153,7 @@ def test_a_detect_run_in_the_per_track_layout_is_refused(tmp_path, shape):
     keypoint_runs.write_detect_yaml(run_dir, record)
     if shape == "track_dir":
         (run_dir / "track_0" / "part_001.zarr").mkdir(parents=True)
-    with pytest.raises(LegacyKeypointLayoutError, match="re-run keypoint detection"):
+    with pytest.raises(PreReleaseFormatError, match="pre-release Detail"):
         keypoint_runs.KeypointDetectRun(recording_dir, "kd_01")
 
 
@@ -219,5 +211,5 @@ def test_a_track_run_from_a_per_track_detect_run_is_refused(tmp_path):
     record = keypoint_runs.track_record(_track_job(), "4b7e")
     del record["tracking_run_id"], record["match"]
     keypoint_runs.write_track_yaml(run_dir, record)
-    with pytest.raises(LegacyKeypointLayoutError, match="re-run keypoint detection"):
+    with pytest.raises(PreReleaseFormatError, match="pre-release Detail"):
         keypoint_runs.KeypointTrackRun(recording_dir, "kt_01")

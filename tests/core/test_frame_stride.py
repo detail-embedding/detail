@@ -45,17 +45,3 @@ def test_the_spec_label_names_a_thinned_run_and_stays_quiet_otherwise():
     assert run_spec.every_n_label(21) == " · every 21st frame"
     assert run_spec.every_n_label(1) == ""  # every frame: nothing to say
     assert run_spec.every_n_label(None) == ""
-
-
-def test_a_record_written_before_frame_stride_existed_reads_as_every_frame():
-    """``every_n_frames`` joined detection's identity fields after runs existed on disk.
-
-    Without a declared default those records resolve to a per-recording "unresolved"
-    sentinel that never matches another recording — so no batch could ever again reuse
-    them by kind. The absence has one honest reading: the run processed every frame.
-    """
-    legacy = {"id": "det_01", "model_id": "sam3", "conf_threshold": 0.5}
-    current = dict(legacy, every_n_frames=1)
-    assert run_spec.freeze_spec(
-        run_spec.spec_of({}, "detection", legacy)
-    ) == run_spec.freeze_spec(run_spec.spec_of({}, "detection", current))

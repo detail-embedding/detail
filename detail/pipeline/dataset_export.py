@@ -173,7 +173,6 @@ def _gather_parts(experiment_root, record: dict, module_id: str) -> list[dict]:
         det_entry = {
             r["id"]: r for r in recording_store.run_entries(data, "detection_runs")
         }.get(detection_run, {})
-        recording_store.raise_on_legacy_downsampling(det_entry)
         files = recording_store.video_files(data)
         # The play index picks the part's video: after a part move the sorted folder listing
         # is not the order the parts play in, so a position in it names another part.

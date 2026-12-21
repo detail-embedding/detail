@@ -42,58 +42,27 @@ _COMPARABILITY_KEYS = ("renderer_spec", "model_id", "model_variant")
 # from each recording's own data. Two runs of the same named constructor, model and input
 # resolution are comparable even when a per_recording-scoped parameter resolved differently
 # (§14) — that difference is a deliberate per-recording normalization, not a mismatch.
-# ``temporal_stack_s`` is a **retired** knob kept here on purpose. Temporal stacking built each
-# input from three frames' greyscale in the colour channels; it was measured worse and
-# removed from EmbeddingConfig. But runs
-# made with it are still on disk recording ``temporal_stack_s: 0.2``, and they were shown
-# something different from a single-frame run. Dropping the key would make those runs compare as
-# interchangeable with plain ones and let a clustering run pool two incompatible spaces silently —
-# exactly the failure the key was added to prevent. No new run writes it; every new run reads as
-# 0.0 and is comparable with every other. See _recipe_value and tests/api/test_comparability_scope.
+# A run made with temporal stacking or by the derive module, both removed before the first
+# release, is refused as a pre-release form when its record is read (``core/formats.py``).
 _RECIPE_KEYS = (
     "constructor",
     "model_id",
     "model_variant",
     "readout",
     "input_size",
-    "temporal_stack_s",
     "every_n_frames",
-    # A derived run's transform is fitted across a *set* of recordings, and the tag records
-    # only the transform and its parameters — so two derived runs can carry byte-identical
-    # provenance and hold different bases. ``_basis_digest`` was added to make that visible;
-    # not checking it here left it visible and unread. Measured on the sweep: deriving
-    # drop_top per recording gave one run id two different bases (0224086f / 15d8cce3), each
-    # recording centred on its own mean, and every cross-recording comparison downstream
-    # silently measured part of that basis gap instead of behavior. Absent on a run written
-    # before the field existed, which matches every other such run.
-    "derived_basis_digest",
     # §14 egocentric alignment: a turned picture is a different picture, and the keypoint
-    # track run's *identity* (never its id) says which axis turned it. Defaulted for runs
-    # written before alignment existed, which embedded the image as cropped.
+    # track run's *identity* (never its id) says which axis turned it.
     "align",
     "heading_definition",
     "max_gap_s",
     "mirror_hold_s",
     "facing_camera_ratio",
     "keypoint_track_identity",
-    # The order the model was handed the pixels in. Runs before the channel-order fix rendered
-    # and embedded BGR frames — a red subject reached the model as blue — and record nothing,
-    # which reads as "bgr" (``_recipe_value``), so they never pool with an RGB run.
+    # The order the model was handed the pixels in. Compared as recorded: a run that records
+    # none is never read as one that does, so it never pools with an RGB run.
     "channel_order",
 )
-
-#: What a run recorded before the channel-order fix is read as: BGR frames reached the model.
-_CHANNEL_ORDER_BEFORE_THE_FIX = "bgr"
-
-#: What a run recorded before alignment existed is read as: unaligned, with the defaults.
-_ALIGNMENT_DEFAULTS = {
-    "align": "none",
-    "heading_definition": None,
-    "max_gap_s": 0.5,
-    "mirror_hold_s": 1.0,
-    "facing_camera_ratio": 0.5,
-    "keypoint_track_identity": None,
-}
 
 # renderer_spec parameters a constructor derives from the data, and the scope field that
 # says whether each was resolved per recording (may differ) or once across the selection
@@ -101,9 +70,8 @@ _ALIGNMENT_DEFAULTS = {
 #
 # The max-contrast background is deliberately absent. A multi-recording run resolves it once
 # for the whole selection, so it is compared verbatim on every step that carries it — the
-# mask, the canvas fill, and the fill alignment's turn copies. Runs recorded before that, which
-# say ``bg_color_scope: per_recording``, compare by the colour they actually resolved: the same
-# colour is the same image, and two colours are a recording cue the encoder was shown.
+# mask, the canvas fill, and the fill alignment's turn copies: the same colour is the same
+# image, and two colours are a recording cue the encoder was shown.
 _DERIVED_PARAMS = {
     ("center_in_square", "size"): "canvas_scope",
 }
@@ -131,11 +99,10 @@ def _spec_without_per_recording(spec, scopes: dict) -> tuple:
 
 
 def _scopes(meta: dict) -> dict:
-    """The run's derived-parameter scopes that bear on comparability. A run written before
-    the scopes existed resolved its canvas per recording, which is what absence means.
-    ``bg_color_scope`` is not read: the background is compared by value (``_DERIVED_PARAMS``).
+    """The run's derived-parameter scopes that bear on comparability. ``bg_color_scope`` is
+    not read: the background is compared by value (``_DERIVED_PARAMS``).
     """
-    return {"canvas_scope": meta.get("canvas_scope", "per_recording")}
+    return {"canvas_scope": meta["canvas_scope"]}
 
 
 def _embedding_meta(recording_dir: Path, embed_run_id: str) -> dict:
@@ -187,8 +154,9 @@ def load_track_kinematics(
     :func:`load_track_trajectory`, without loading the embedding column beside it.
     ``frame_idx`` stays part-local; :func:`iter_track_kinematics` is the per-part form.
 
-    **``None``, not an exception.** A run made before kinematics existed simply has none, which is
-    a state a caller renders ("re-run embedding, or backfill") rather than an error.
+    **``None``, not an exception.** A run that embedded no frame of this track (an empty track,
+    or a run stopped before it wrote one) has none, which is a state a caller renders rather
+    than an error.
     """
     parts = iter_track_kinematics(recording_dir, embed_run_id, track_id)
     if not parts:
@@ -418,17 +386,10 @@ def _comparability_key(meta: dict) -> tuple:
     pins ``renderer_spec`` verbatim and has no recipe identity to compare); otherwise the
     recipe identity, the canvas scope, and the spec with a per_recording canvas masked out.
     The leading flag keeps a pinned-spec run from ever matching a constructor run.
-
-    The fitted basis leads **both** branches: a derived run's transform is not described by
-    its recipe or its spec — two runs can agree on every other field and still hold different
-    bases — so checking it only on the constructor branch would leave the raw-API path, which
-    is where derived runs of pinned-spec sources land, unguarded.
     """
-    basis = meta.get("derived_basis_digest")
     if meta.get("constructor") is None:
         return (
             True,
-            basis,
             _recipe_value(meta, "channel_order"),
             tuple(_hashable(meta.get(k)) for k in _COMPARABILITY_KEYS),
         )
@@ -442,26 +403,13 @@ def _comparability_key(meta: dict) -> tuple:
 
 
 def _recipe_value(meta: dict, key: str):
-    """A recipe field, defaulting the two that post-date the first runs.
+    """A recipe field, defaulting the one a run does not record.
 
-    A run recorded before temporal stacking (or before ``every_n_frames``) existed has no key and
-    used the single-frame, every-frame input, so it must compare equal to an explicit 0.0 / 1
-    rather than to ``None`` — otherwise every old run becomes incomparable with every new one for
-    no real reason.
+    ``embedding.yaml`` does not write ``every_n_frames``, and a run that has none used every
+    frame, so it must compare equal to an explicit 1 rather than to ``None``.
     """
-    if key == "temporal_stack_s":
-        return float(meta.get(key) or 0.0)
     if key == "every_n_frames":
         return int(meta.get(key) or 1)
-    if key == "channel_order":
-        return meta.get(key) or _CHANNEL_ORDER_BEFORE_THE_FIX
-    if key in _ALIGNMENT_DEFAULTS:
-        value = meta.get(key)
-        if value is None:
-            return _ALIGNMENT_DEFAULTS[key]
-        if key == "align" and value == "none":
-            return "none"
-        return value
     return meta.get(key)
 
 
@@ -561,7 +509,6 @@ class DetectionPreview:
         }.get(run_id)
         if entry is None:
             raise ValueError(f"detection run {run_id!r} not found in recording")
-        recording_store.raise_on_legacy_downsampling(entry)
         self._parts = _build_parts(
             self._dir, data, run_id, int(entry.get("every_n_frames") or 1)
         )
@@ -903,7 +850,6 @@ class TrackingPreview(DetectionPreview):
         data = recording_store.read_recording(self._dir)
         entry, detection_entry = tracking_entries(data, run_id)
         assignment_dir = self._dir / "tracking" / run_id / "assignments"
-        recording_store.raise_on_legacy_downsampling(detection_entry)
         self._parts = _build_parts(
             self._dir,
             data,
@@ -1332,7 +1278,7 @@ class StreamPreview:
 
     @property
     def shape(self) -> str:
-        """Temporal shape — event/interval/continuous (Section 3; legacy ``type`` fallback)."""
+        """Temporal shape — event/interval/continuous (Section 3)."""
         return streams_store.stream_shape(self._manifest)
 
     @property

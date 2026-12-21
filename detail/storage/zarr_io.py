@@ -284,9 +284,9 @@ class EmbeddingPartWriter(PartZarrWriter):
 def kinematics_part_path(embedding_part_path: Path | str) -> Path:
     """The kinematics sibling for an embedding part (§14).
 
-    ``track_0/part_001.zarr`` → ``track_0/kinematics/part_001.zarr``. One function so the writer,
-    the reader and the backfill cannot disagree about where it lives — two halves of a pair that
-    must be found together, resolved in one place.
+    ``track_0/part_001.zarr`` → ``track_0/kinematics/part_001.zarr``. One function so the writer
+    and the readers cannot disagree about where it lives — two halves of a pair that must be
+    found together, resolved in one place.
     """
     path = Path(embedding_part_path)
     return path.parent / "kinematics" / path.name

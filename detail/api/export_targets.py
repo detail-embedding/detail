@@ -414,7 +414,7 @@ def _run_streams(subject, dest, scope, progress, **options):
                     else ""
                 ),
                 manifest.get("role") or "",
-                manifest.get("clock") or "",
+                manifest["clock"],
                 streams_store.stream_offset_ns(manifest),
                 out.name,
             ]
@@ -722,9 +722,9 @@ def _instance_row(
     """One `instances.csv` row; the position pair only when the artifact carries positions.
 
     ``features`` is `BehaviorOutput.features`, and its three states are three different rows.
-    `None` is "this run predates §14's kinematics" — actionable, fixed by
-    ``detail recording backfill-kinematics`` — and gets **no columns at all**, so the header says
-    the export could not know rather than implying every bout was unplaceable. A present file with
+    `None` is "no file was written": none of the run's embedding runs had §14 kinematics for the
+    animals it analyzed. It gets **no columns at all**, so the header says the export could not
+    know rather than implying every bout was unplaceable. A present file with
     a `(None, None)` pair is "we looked and this bout had no finite frame", which is an empty cell
     under a header that exists. Collapsing the two into blanks is the `human_label=None` class
     (`tests/storage/test_behavior_audit.py`): two states sharing one encoded value.

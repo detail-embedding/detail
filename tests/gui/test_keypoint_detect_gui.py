@@ -11,6 +11,7 @@ from PyQt6.QtCore import Qt
 from detail.core.registries import KEYPOINT_MODELS
 from detail.gui.modules.registry import GUI_MODULES
 from detail.storage import recording as recording_store
+from tests import experiments
 from tests.gui.conftest import drain_until
 from tests.pipeline.test_keypoint_detect import (
     tracked,  # noqa: F401  (the fixture)
@@ -328,7 +329,12 @@ def test_test_keypoints_greys_with_the_reason_for_each_missing_input(
     assert not form._test.isEnabled()
     assert "run tracking on it first" in form._test.toolTip()
     data["tracking_runs"] = tracking + [
-        {"id": "track_02", "status": "complete", "detection_run_id": "det_01"}
+        experiments.run_entry(
+            "tracking",
+            "track_02",
+            detection_run_id="det_01",
+            tracker_id="anchor_tracker",
+        )
     ]
     recording_store.write_recording(recording.dir, data)
     form.on_recordings_changed([recording])

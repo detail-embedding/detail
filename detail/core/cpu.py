@@ -1,12 +1,13 @@
 """How many threads a stage that waits on reads should run: one rule, written once.
 
 **The class this closes.** ``max(1, min(8, (os.cpu_count() or 4) - 1))`` was the embedding
-worker's render pool and the kinematics backfill's decode pool, each spelled out in its own
-module, and the clip montage arrived with a third answer to the same question — ``WORKERS = 6``,
-a constant that was right on the box it was measured on and nowhere else. CLAUDE.md: two copies
-of a shape can be tolerated; the third is when it becomes one mechanism. This is that mechanism,
-and ``tests/core/test_cpu.py`` keeps ``os.cpu_count()`` out of everywhere but here and the
-few sites that answer a *different* question (listed there with their reasons).
+worker's render pool and the kinematics backfill's decode pool (since removed), each spelled
+out in its own module, and the clip montage arrived with a third answer to the same question —
+``WORKERS = 6``, a constant that was right on the box it was measured on and nowhere else.
+CLAUDE.md: two copies of a shape can be tolerated; the third is when it becomes one mechanism.
+This is that mechanism, and ``tests/core/test_cpu.py`` keeps ``os.cpu_count()`` out of
+everywhere but here and the few sites that answer a *different* question (listed there with their
+reasons).
 
 The rule itself: every core but one, so the thread that feeds the pool and the UI thread that
 waits on it keep a core; never more than ``cap``, because past eight the share the data is read

@@ -242,6 +242,8 @@ def _tiny_view(rec_time: np.ndarray):
         run_end_ns=np.array([10, 20, 5], dtype=np.int64),
         run_leaf=np.array([0, 1, 2], dtype=np.int32),
         separation=np.array([np.nan, np.nan, np.nan, 0.4, 0.2], dtype=np.float32),
+        run_rows=np.ones(3, dtype=np.int32),
+        run_last_ns=np.array([10, 20, 5], dtype=np.int64),
     )
     return NodeView(store.NodeCache(leaves=tables, built_from={}), tree)
 
@@ -286,8 +288,8 @@ def test_the_labels_ethogram_merges_runs_that_land_on_one_label():
 
 def test_touching_runs_stay_two_clips():
     """Node 3 holds leaves 0 and 1, whose runs touch (10 → 10): still two clips, one per action.
-    The root adds leaf 2, in another recording. A legacy table (no ``run_rows``) still lists
-    clips, with no typicality."""
+    The root adds leaf 2, in another recording. A cache with no scoring lists its clips with no
+    typicality."""
     view = _tiny_view(np.ones((3, 2), dtype=np.int64) * 1_000_000)
     clips = view.clips(3)
     assert list(zip(clips.start_ns, clips.end_ns)) == [(0, 10), (10, 20)]
@@ -323,11 +325,11 @@ def test_a_rebuild_writes_the_same_cache_again(fitted_codebook):
     assert np.allclose(after.leaves.run_dist_sum, before.leaves.run_dist_sum, atol=1e-5)
 
 
-# --- runs written with a size floor (legacy) -------------------------------------------
+# --- a cache only a pre-release Detail built ---------------------------------------------
 
 #: The arrays a node cache held before every clip was listed: written literally, as that
-#: writer named them, so a check of a store's arrays that leaves one out would refuse this
-#: cache as made by a newer Detail instead of asking for a rebuild.
+#: writer named them, so the cache is refused by its attributes as a pre-release form
+#: whatever arrays it holds, and never as made by a newer Detail.
 OLD_CACHE_ARRAYS = (
     "list_kind",
     "list_node",
@@ -345,16 +347,14 @@ OLD_CACHE_ARRAYS = (
 )
 
 
-def test_a_run_saved_with_a_floor_still_opens_and_says_to_rebuild(cached, tmp_path):
-    """A cache from before every clip was listed: member lists, thumbnails, a ``min_cluster_s``
-    attr, and no per-run sums. It opens, its thumbnails are ignored, every node still lists
-    clips (without a typicality order), and the view says why a rebuild would help."""
+def test_a_cache_from_before_every_clip_was_listed_reads_as_missing(cached, tmp_path):
+    """A cache from before every clip was listed: member lists, thumbnails, a
+    ``min_cluster_s`` attr, no ``clips`` attr and no per-run sums. Only a pre-release Detail
+    built one, so it reads as missing with the reason, and the surface offers the rebuild.
+    """
     import shutil
 
-    from detail.api import node_cache as builder
-    from detail.api.node_view import NodeView
-
-    run_dir, _state, method, fit, _cache = cached
+    run_dir, _state, _method, _fit, _cache = cached
     copy = tmp_path / "run"
     shutil.copytree(store.cache_path(run_dir), store.cache_path(copy))
     root = zarr.open_group(store.cache_path(copy), mode="a")
@@ -370,13 +370,10 @@ def test_a_run_saved_with_a_floor_still_opens_and_says_to_rebuild(cached, tmp_pa
     # Every array the cache held then: its per-node member lists and their thumbnails.
     for name in OLD_CACHE_ARRAYS:
         root.create_array(name, data=np.zeros(3, np.int32), chunks=(65_536,))
-    old = store.read_node_cache(copy)
-    assert old.leaves.run_rows is None and old.clips == {}
-    view = NodeView(old, method.hierarchy_of(fit))
-    current = builder.fit_digest(temporal_runs.fit_path(run_dir, method.shard_suffix))
-    assert "before every clip" in view.stale_reason(current)
-    clips = view.clips(view.root)
-    assert len(clips) and np.isnan(clips.typicality).all()
+    with pytest.raises(FileNotFoundError) as missing:
+        store.read_node_cache(copy)
+    assert "Made by a pre-release Detail; not supported." in str(missing.value)
+    assert "Rebuild the node cache" in str(missing.value)
 
 
 def test_a_cache_with_centroid_sums_reads(cached, tmp_path):
@@ -398,43 +395,6 @@ def test_a_cache_with_centroid_sums_reads(cached, tmp_path):
     after = store.read_node_cache(copy)
     assert after.leaves.run_vec_sum.shape == (len(before.leaves.run_leaf), 4)
     assert after.leaves.leaf_vec_sum.shape == (len(before.leaves.leaf_members), 4)
-
-
-def test_legacy_floor_keys_are_dropped_on_read(fitted_temporal):
-    """The one helper: a state with ``cache_floor_s`` reads and writes back without it, and a run
-    started from params carrying ``min_cluster_s`` validates to a config without it."""
-    from detail.configs.clustering_legacy import drop_legacy_floor
-    from detail.core.dataclasses import job_from_dict
-    from detail.executor import rundir
-    from detail.executor.runners import ANALYSIS_MODULES
-
-    proj, run_id = fitted_temporal
-    run_dir = analysis_store.analysis_dir(proj.dir, run_id)
-    path = run_dir / "temporal_clustering.yaml"
-    data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
-    data["cache_floor_s"] = 11.8
-    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-    state = temporal_runs.read_temporal_state(run_dir)
-    assert not hasattr(state, "cache_floor_s")
-    temporal_runs.write_temporal_state(run_dir, state)
-    assert "cache_floor_s" not in path.read_text(encoding="utf-8-sig")
-
-    params = dict(analysis_store.read_analysis_yaml(run_dir)["params"])
-    seeded = {
-        **params,
-        "source_recording_ids": list(state.source_recording_ids),
-        "min_cluster_s": 30.0,
-    }
-    validated = ANALYSIS_MODULES["temporal_clustering"].validate(proj.dir, seeded)
-    assert "min_cluster_s" not in validated
-    # A worker reads the job before any of that: the floor is a key the job class has no
-    # field for, and it is read past.
-    job = rundir.read_envelope(run_dir)["job"]
-    assert job_from_dict({**job, "min_cluster_s": 30.0}).job_id == job["job_id"]
-    assert drop_legacy_floor({"min_cluster_s": 1, "cache_floor_s": 2, "keep": 3}) == {
-        "keep": 3
-    }
-    assert drop_legacy_floor(None) == {}
 
 
 # --- positions for runs and clips; filters ------------------------------------------------
@@ -464,26 +424,20 @@ def test_a_run_is_where_its_members_were(cached_frames):
             assert t.run_cy[run] == pytest.approx(cy[span][known].mean(), rel=1e-5)
 
 
-def test_a_cache_from_before_positions_still_opens_without_them(cached, tmp_path):
-    """Additive columns: an older cache reads them as NaN, says it has none, and its clips
-    match no region."""
+def test_a_cache_without_an_array_every_cache_holds_reads_as_missing(cached, tmp_path):
+    """Every cache since the first release holds the runs' positions. One without them is
+    a pre-release cache its attributes did not give away, or a damaged one: it reads as
+    missing, so the surface offers the rebuild, never a guess."""
     import shutil
 
-    from detail.api.node_view import NodeView
-
-    run_dir, _state, method, fit, _cache = cached
+    run_dir, _state, _method, _fit, _cache = cached
     copy = tmp_path / "run"
     shutil.copytree(store.cache_path(run_dir), store.cache_path(copy))
     root = zarr.open_group(store.cache_path(copy), mode="a")
     for name in ("run_cx", "run_cy"):
         del root[name]
-    old = store.read_node_cache(copy)
-    assert np.isnan(old.leaves.run_cx).all()
-    view = NodeView(old, method.hierarchy_of(fit))
-    clips = view.clips(view.root)
-    assert np.isnan(clips.cx).all()
-    region = cluster_filter.Selection(cells=frozenset({(0, 0)}))
-    assert not cluster_filter.clip_matches(region, clips).any()
+    with pytest.raises(FileNotFoundError, match="no run_cx. Rebuild the node cache"):
+        store.read_node_cache(copy)
 
 
 def _metadata(view):
@@ -853,13 +807,33 @@ def _rewrite_under_rule_one(run_dir) -> None:
     )
 
 
-def test_a_bout_cache_from_the_old_run_end_rule_is_stale_and_a_rebuild_fixes_it(
+def test_a_cache_under_older_rules_is_stale_and_a_rebuild_fixes_it(
+    fitted_temporal, monkeypatch
+):
+    """The next correction to what a cache holds bumps ``RULES``: a cache built under the
+    rules before it reports why it is out of date (the banner and **Rebuild clips** read
+    ``view.stale``), and a rebuild records the new rules."""
+    experiment, run_id = fitted_temporal
+    run = experiment.temporal_clustering_run(run_id)
+    assert run.node_view().stale is None
+
+    monkeypatch.setattr(store, "RULES", store.RULES + 1)
+    run = experiment.temporal_clustering_run(run_id)
+    assert "older rules" in run.node_view().stale
+    run.rebuild_node_cache()
+    assert store.read_node_cache(run._run_dir()).built_from[store.RULES_KEY] == (
+        store.RULES
+    )
+    assert run.node_view().stale is None
+
+
+def test_a_cache_from_the_old_run_end_rule_reads_as_missing_and_a_rebuild_fixes_it(
     fitted_temporal,
 ):
-    """A ``dtw_finch`` cache written before rule 2 opens, reports why it is out of date (the
-    banner and **Rebuild clips** read ``view.stale``), and a rebuild through the run handle,
-    the path the GUI and ``--rebuild-cache`` take, writes runs that end one step past their last
-    frame, with the current rules recorded."""
+    """A cache written under rule 1, which only a pre-release Detail built, reads as
+    missing with the reason (the surface offers **Rebuild clips**), and a rebuild through
+    the run handle, the path the GUI and ``--rebuild-cache`` take, writes runs that end one
+    step past their last frame, with the current rules recorded."""
     experiment, run_id = fitted_temporal
     run = experiment.temporal_clustering_run(run_id)
     run_dir = run._run_dir()
@@ -869,8 +843,8 @@ def test_a_bout_cache_from_the_old_run_end_rule_is_stale_and_a_rebuild_fixes_it(
 
     _rewrite_under_rule_one(run_dir)
     run = experiment.temporal_clustering_run(run_id)
-    stale = run.node_view().stale
-    assert stale and "bout" in stale
+    with pytest.raises(FileNotFoundError, match="pre-release Detail"):
+        run.node_view()
 
     steps = []
     run.rebuild_node_cache(
@@ -881,28 +855,3 @@ def test_a_bout_cache_from_the_old_run_end_rule_is_stale_and_a_rebuild_fixes_it(
     assert rebuilt.built_from[store.RULES_KEY] == store.RULES
     assert rebuilt.leaves.run_end_ns.tolist() == fresh.leaves.run_end_ns.tolist()
     assert run.node_view().stale is None
-
-
-def test_a_frame_cache_from_the_old_rule_is_not_stale(fitted_codebook):
-    """A frame starts where it ends, so rule 1 and rule 2 give a frame method the same runs:
-    its old cache is not flagged, which would only teach users to ignore the banner."""
-    experiment, run_id = fitted_codebook
-    run = experiment.temporal_clustering_run(run_id)
-    run_dir = run._run_dir()
-    import dataclasses
-
-    before = store.read_node_cache(run_dir).leaves.run_end_ns.tolist()
-    cache = store.read_node_cache(run_dir)
-    store.write_node_cache(
-        run_dir,
-        dataclasses.replace(
-            cache,
-            built_from={
-                k: v for k, v in cache.built_from.items() if k != store.RULES_KEY
-            },
-        ),
-    )
-    run = experiment.temporal_clustering_run(run_id)
-    assert run.node_view().stale is None
-    run.rebuild_node_cache()
-    assert store.read_node_cache(run_dir).leaves.run_end_ns.tolist() == before

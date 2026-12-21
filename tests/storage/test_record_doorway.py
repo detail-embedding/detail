@@ -246,11 +246,25 @@ def _text(path: pathlib.Path, body: dict) -> str:
     return json.dumps(body) if path.suffix == ".json" else yaml.safe_dump(body)
 
 
+#: What a body of these formats must hold so that none of the line's pre-release markers
+#: does (``core/formats.py``, #185): without it, the body is the form only a pre-release
+#: Detail wrote, and is refused for that rather than read. A marker added later that refuses
+#: a minimal body fails the tests below until it has its row here.
+TODAYS = {
+    "keypoint_detect_record": {"detection_run_id": "det_01"},
+    "keypoint_track_record": {"tracking_run_id": "track_01"},
+    "temporal_state": {"labels": {}, "node_labels": {}},
+}
+
+
 def _body(format: str, count: int = 2) -> dict:
-    """A body of up to ``count`` members. Any will do: no format refuses a member, and
-    this file's tests are about the number."""
-    del format
-    return {name: "x" for name in ["id", "name"][:count]}
+    """A body of up to ``count`` members, after what ``TODAYS`` says the format needs. Any
+    will do otherwise: no format refuses a member, and this file's tests are about the
+    number."""
+    return {
+        **TODAYS.get(format, {}),
+        **{name: "x" for name in ["id", "name"][:count]},
+    }
 
 
 @pytest.mark.parametrize("format", RECORD_FORMATS)
@@ -574,17 +588,21 @@ def test_an_entry_marker_refuses_the_entry_and_nothing_else(tmp_path, planted):
             formats.PreReleaseMarker(
                 number=1,
                 scope="entry",
-                when=(formats.Condition("", "has", "session_id"),),
+                when=(formats.Condition("recordings[]", "has", "session_id"),),
                 what="it names a session",
             ),
         ),
     )
     formats.FORMATS["processing_run"] = row  # the fixture's setitem restores it
     path = _run(tmp_path, {"schema_version": 2, "id": "r"})
-    records.check_entry({"id": "a", "later": 1}, "processing_run", path)
+    records.check_entry({"id": "a", "later": 1}, "processing_run", path, "recordings")
     with pytest.raises(PreReleaseFormatError) as refused:
-        records.check_entry({"id": "a", "session_id": "s"}, "processing_run", path)
+        records.check_entry(
+            {"id": "a", "session_id": "s"}, "processing_run", path, "recordings"
+        )
     assert refused.value.detail == "run.yaml: it names a session"
+    # the marker names its list: the same entry in another list is read
+    records.check_entry({"id": "a", "session_id": "s"}, "processing_run", path, "other")
 
 
 # --------------------------------------------------------------------------- #
@@ -619,7 +637,7 @@ PARTS = [
 @pytest.mark.parametrize("format, part", PARTS)
 def test_an_unknown_member_is_read_in_every_format(tmp_path, format, part):
     path = _path(tmp_path, format)
-    body = _nest(part, {LATER: 1})
+    body = {**TODAYS.get(format, {}), **_nest(part, {LATER: 1})}
     path.write_text(_text(path, body), encoding="utf-8")
     assert records.read_record(path, format) == body
 
@@ -627,7 +645,7 @@ def test_an_unknown_member_is_read_in_every_format(tmp_path, format, part):
 @pytest.mark.parametrize("format", RECORD_FORMATS)
 def test_an_unknown_member_is_written_in_every_format(tmp_path, format):
     path = _path(tmp_path, format)
-    records.write_record(path, format, {LATER: 1})
+    records.write_record(path, format, {**TODAYS.get(format, {}), LATER: 1})
     assert records.read_record(path, format)[LATER] == 1
     records.update_record(path, format, lambda body: body.update(zz_more=2))
     assert records.read_record(path, format)["zz_more"] == 2

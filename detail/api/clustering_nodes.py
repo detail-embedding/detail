@@ -28,23 +28,8 @@ class NodeCacheMixin:
         return store.has_node_cache(self._run_dir())
 
     def node_names(self) -> dict[str, str]:
-        """``{node id: label name}`` to show, legacy names included, without writing anything.
-
-        A run written before labels lived on nodes keeps them in ``names_by_granularity`` until
-        its first edit folds them. Reading only ``node_names`` opened such a run unlabelled while
-        BROWSE still showed the old names. This folds them on a copy (loading the fit only when
-        there is anything to fold), so every surface shows them from the first open.
-        """
-        import copy
-
-        from detail.api import authored_run as authored
-
-        state = self.state()
-        if not state.names_by_granularity:
-            return {k: v for k, v in state.node_names.items() if v}
-        folded = copy.deepcopy(state)
-        authored.fold_legacy_names(folded, self._tree(), self._load_fit().labels_at)
-        return {k: v for k, v in folded.node_names.items() if v}
+        """``{node id: label name}`` to show, without writing anything."""
+        return {k: v for k, v in self.state().node_names.items() if v}
 
     def node_view(self):
         """This run's nodes, read once from its node cache and kept on the handle.

@@ -739,12 +739,12 @@ def test_background_windows_take_the_instances_own_lengths():
     )
 
 
-def test_a_run_with_nothing_measurable_names_the_fix(panel):
-    """A fixable state, not a blank panel — the same distinction `SpatialMap.show_unavailable`
-    makes, and the same remedy named."""
+def test_a_run_with_nothing_measurable_says_so(panel):
+    """A sentence, not a blank panel — the same distinction `SpatialMap.show_unavailable`
+    makes."""
     panel.show_measurements({}, {}, {}, [])
     assert panel._rows == []
-    assert "backfill-kinematics" in panel._note.text()
+    assert "nothing in its run could be measured" in panel._note.text()
 
 
 # --- #515: measured when asked, and never drawn past the run it was measured from -------- #

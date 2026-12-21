@@ -2188,7 +2188,7 @@ class _UnreadableExperimentCard(QFrame):
         name.setFont(font)
         text.addWidget(name)
         detail = QLabel(unreadable_ui.failure_line(unreadable))
-        detail.setToolTip(unreadable.reason)
+        detail.setToolTip(unreadable_ui.tooltip(unreadable))
         # Elided by the layout rather than wrapped: the card keeps its neighbours' height.
         detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         set_label_color(detail, WARN)
@@ -5717,7 +5717,7 @@ class RecordingDetailPage(QWidget):
             rows = []
             for s in streams:
                 offset_s = (s.get("alignment") or {}).get("offset_ns", 0) / 1e9
-                kind = s.get("role") or s.get("shape") or s.get("type", "")
+                kind = s.get("role") or s["shape"]
                 rows.append(
                     (
                         s["name"],
@@ -5840,8 +5840,7 @@ class RecordingDetailPage(QWidget):
         manifest = next(
             (s for s in self._recording.streams if s.get("name") == name), None
         )
-        clock = (manifest or {}).get("clock", "stream_seconds")
-        aligns = manifest is not None and clocks.needs_alignment(clock)
+        aligns = manifest is not None and clocks.needs_alignment(manifest["clock"])
         has_video = bool(self._recording.video_parts)
         if not aligns:
             reason = "This stream is on the video clock — no alignment needed."

@@ -1206,10 +1206,7 @@ selection, written to `analysis/<an_NN>/`.
   with the cluster's p's, so it stays marked as a lead rather than a finding.
 
   `--rebuild-cache` rebuilds every cluster's evidence from the fit, with a progress bar: for a run
-  whose clips are reported out of date, or one prepared before every cluster listed its clips
-  (such a run still opens; its clips just have no typicality order until it is rebuilt). It does
-  not change any label and is allowed on a finished run. `--min-cluster-s` is gone: there is no
-  size floor, and a run saved with one ignores it.
+  whose clips are reported out of date or missing. It does not change any label and is allowed on a finished run.
 
   `--finalize` marks the run complete, your statement that you are done; `--reopen` undoes it.
   `--finalize` is refused while nothing is labeled, with one `Error:` line naming the command
@@ -1953,10 +1950,9 @@ vocabulary's path is just its label. `coverage.csv` gives `observed_ns` per
 `(recording_id, subject)`, which is the denominator for any rate you compute: video duration is
 not recording duration is not tracked time.
 
-The two position columns are **absent** on a run made before Detail recorded per-frame geometry.
-`detail recording backfill-kinematics --experiment <dir> --recording <id> --embedding <emb_NN>`
-fills it in and the next export has them. Present but **blank** is a different answer: that bout
-had no frame we could place.
+The two position columns are **absent** when the analysis run has no positions to give: none of
+its embedding runs recorded where the animals it analyzed were. Present but **blank** is a
+different answer: that bout had no frame we could place.
 
 `<recording>_tracks.csv`: a row per frame per track: `frame_idx` (numbered across the whole
 recording, not per video part), `t_ns`, `object_id`, then the bounding box and the mask centroid

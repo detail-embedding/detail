@@ -38,15 +38,14 @@ class LeafTables:
     run_end_ns: np.ndarray  # (U,) int64
     run_leaf: np.ndarray  # (U,) int32
     separation: np.ndarray  # (N,) float32, NaN on leaves
-    #: Each run's mean frame-normalized position, NaN where unknown. ``None`` only for a cache
-    #: written before these columns existed (read back as all-NaN).
-    run_cx: np.ndarray | None = None  # (U,) float32
-    run_cy: np.ndarray | None = None  # (U,) float32
-    #: Members per run. ``None`` for a cache written before clips were listed from runs.
-    run_rows: np.ndarray | None = None  # (U,) int32
+    #: Members per run.
+    run_rows: np.ndarray  # (U,) int32
     #: The run's last member's own end (inclusive, the §19 convention an instance ends on),
     #: where ``run_end_ns`` is the end of the time the run covers.
-    run_last_ns: np.ndarray | None = None  # (U,) int64
+    run_last_ns: np.ndarray  # (U,) int64
+    #: Each run's mean frame-normalized position, NaN where unknown.
+    run_cx: np.ndarray | None = None  # (U,) float32
+    run_cy: np.ndarray | None = None  # (U,) float32
     #: ``distance`` scoring: the sum of the run's members' distances.
     run_dist_sum: np.ndarray | None = None  # (U,) float64
     #: ``centroid`` scoring: the run's members' vectors summed, in ``VECTOR_DIMS`` dimensions.

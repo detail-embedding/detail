@@ -436,9 +436,11 @@ def test_a_file_an_older_detail_wrote_reads(placed):
     assert unplanted == [], "no sample file holds these parts to plant into"
 
 
-#: Members of ``recording.yaml``'s run entries an older Detail wrote. All but the last
-#: were found in every detection run of a real experiment made before #239, each run
-#: refused as made by a newer Detail while an entry's members were checked against a list.
+#: Members of ``recording.yaml``'s run entries an older Detail wrote. They were found in
+#: every detection run of a real experiment made before #239, each run refused as made by
+#: a newer Detail while an entry's members were checked against a list.
+#: ``downsampling_run_id`` is not here: one that names a run is the pre-release form a
+#: marker refuses (``tests/storage/test_pre_release_refusals.py``).
 OLDER_ENTRY_MEMBERS = {
     "detection_runs": {
         "class_conf_thresholds",
@@ -449,7 +451,6 @@ OLDER_ENTRY_MEMBERS = {
         "started_at",
         "t_end_ns",
         "teacher_window_s",
-        "downsampling_run_id",
     },
 }
 

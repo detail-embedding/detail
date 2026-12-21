@@ -134,7 +134,8 @@ class _Fit:
 
     @property
     def tree(self) -> ClusterTree:
-        """The merge order behind ``levels``, rebuilt for a shard written before it was stored.
+        """The merge order behind ``levels``: built on first use by a fresh fit, read from the
+        shard by a loaded one.
 
         The dense builder, because a bout has no vector to average — the K x K matrix the fit
         already carries is what the cluster-level linkage comes from.
@@ -690,9 +691,6 @@ class DtwFinchTemporalMethod(TemporalClusterMethod):
                 end_t_ns=data["end_t_ns"],
                 assigned_fine_cluster=data["assigned_fine_cluster"],
                 assigned_distance=data["assigned_distance"],
-                # A fit from an older build also carries `projection_points`,
-                # `projection_layout`, `coords` and `seed` (the retired 2-D layout and its
-                # seed); they are not read.
                 tree=segmentation.tree_from_arrays(data),
             )
 

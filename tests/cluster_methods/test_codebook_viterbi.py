@@ -185,14 +185,16 @@ def test_changing_granularity_re_labels_without_re_decoding(fitted):
 
 
 def _largest_cluster_node(method, fit, granularity):
-    """The biggest cluster at ``granularity``, and its node of the tree."""
-    from detail.api import authored_run
+    """The biggest cluster at ``granularity``, and its node of the tree: every item carries
+    the node its leaf sits at when the tree is cut there, and a cluster is the items sharing
+    one such node."""
+    from detail.analysis import segmentation
 
     labels = fit.row_labels_at(granularity)
     cluster = int(np.bincount(labels).argmax())
-    nodes = authored_run.cluster_nodes(
-        method.hierarchy_of(fit), fit.labels_at(granularity), granularity
-    )
+    tree = method.hierarchy_of(fit)
+    per_item = tree.leaf_nodes_at(int(granularity))[tree.leaf_of_row]
+    nodes = segmentation.parent_map(np.asarray(fit.labels_at(granularity)), per_item)
     return cluster, int(nodes[cluster])
 
 
@@ -283,9 +285,8 @@ def test_the_sample_rows_are_where_the_sample_came_from():
     recording's sign.
 
     One recording is tiny, so its two-row minimum sample is out of proportion to the other's —
-    the case an evenly spaced guess over the pooled rows (how a shard without ``sample_rows`` is
-    read back) gets wrong. At a proportional sample the guess happens to land right, and a test
-    built on one would pass either way."""
+    the case an evenly spaced guess over the pooled rows gets wrong. At a proportional sample the
+    guess happens to land right, and a test built on one would pass either way."""
     method = _method()
     short_features, short_t = _trajectory(kinds=2, hold=15, repeats=1, seed=1)
     long_features, long_t = _trajectory(repeats=8, seed=2)

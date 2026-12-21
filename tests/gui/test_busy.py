@@ -1,6 +1,6 @@
-"""The busy / one-shot progress primitives (``detail/gui/busy.py``), and four classes.
+"""The busy / one-shot progress primitives (``detail/gui/busy.py``), and five classes.
 
-``docs/recorded_classes.md`` indexes all four against this file. The write-ups are here because a
+``docs/recorded_classes.md`` indexes all five against this file. The write-ups are here because a
 guard's module docstring cannot drift from the thing enforcing it.
 
 **1. A wait indicator says the viewer is waiting, not that work is running.** Under a stream those
@@ -45,6 +45,18 @@ the last choice seconds after it was made — a hang, to the user. A ``run_progr
 stopped at its next report by the call that supersedes it
 (``test_a_superseded_progress_call_stops_at_its_next_report``); a ``run_busy`` call reports
 nothing, so it can only be dropped.
+
+**5. A page whose parts each load on their own says one failure once per part.** A clustering run's
+three views each read the run's state file through ``run_busy``, and each failure went to the
+default error box: a state file this Detail refuses (a newer Detail's, a pre-release one's) opened
+three boxes holding the same sentence, and none named the file. Nothing is wrong at any one call:
+each view is right to report a load that failed. The default box now says one message once per
+window while it is open (the later failures arrive under the first box, in its event loop) and
+gives a refused stored file its second line, which file (``StoredFormatError.text``). The negative
+cases are a different message, another window, and the same message after the box closed. The
+sibling shape, a view that lets a *missing* node cache reach this box where the view beside it
+offers the build, is ``tests/gui/test_label_check.py``'s
+``test_labels_whose_clips_cannot_be_read_get_a_page_and_no_error_box``.
 """
 
 import ast
@@ -717,3 +729,89 @@ def test_stop_still_keeps_a_partial_result(qapp):
     worker.start()
     _drain(qapp, worker)
     assert got == ["partial"]
+
+
+def _failing(message: str, exc_type=ValueError):
+    def work():
+        raise exc_type(message)
+
+    return work
+
+
+def _boxes(qapp, monkeypatch) -> list[str]:
+    """Stand in for the modal error box: record its text, and deliver what a modal box's own
+    event loop would deliver while it is open (the other loads' failures)."""
+    shown: list[str] = []
+
+    def critical(_parent, _title, text):
+        shown.append(text)
+        until(qapp, lambda: not busy._active, "the other loads landing under the box")
+
+    monkeypatch.setattr(busy.QMessageBox, "critical", critical)
+    return shown
+
+
+def test_loads_of_one_window_that_fail_alike_open_one_box(qapp, monkeypatch):
+    """A page whose three parts each load on their own, all refused the same file: one box.
+
+    Before, each failure opened its own, nested in the first, and a clustering run whose
+    state file a pre-release Detail wrote took three OKs to dismiss one sentence.
+    """
+    shown = _boxes(qapp, monkeypatch)
+    window = QWidget()
+    parts = [QWidget(window) for _ in range(3)]
+
+    for part in parts:
+        run_busy(part, _failing("Made by a pre-release Detail; not supported."), list)
+    until(qapp, lambda: shown and not busy._active, "the loads failing")
+
+    assert shown == ["Made by a pre-release Detail; not supported."]
+    assert busy._open_errors == set(), "a closed box must not silence the next failure"
+
+
+def test_a_different_failure_or_another_window_still_gets_its_box(qapp, monkeypatch):
+    """The negative case: only the same words in the same window are said once."""
+    shown = _boxes(qapp, monkeypatch)
+    window, other = QWidget(), QWidget()
+    first, second = QWidget(window), QWidget(window)
+
+    run_busy(first, _failing("one file"), list)
+    run_busy(second, _failing("another file"), list)
+    run_busy(other, _failing("one file"), list)
+    until(qapp, lambda: len(shown) == 3 and not busy._active, "three boxes")
+
+    assert sorted(shown) == ["another file", "one file", "one file"]
+
+
+def test_the_same_failure_after_the_box_closed_is_said_again(qapp, monkeypatch):
+    shown = _boxes(qapp, monkeypatch)
+    window = QWidget()
+
+    for _ in range(2):
+        run_busy(window, _failing("still unreadable"), list)
+        until(qapp, lambda: not busy._active, "the load failing")
+
+    assert shown == ["still unreadable", "still unreadable"]
+
+
+def test_a_refused_stored_file_shows_its_sentence_and_which_file(qapp, monkeypatch):
+    """``StoredFormatError.text``: a box has room for the detail line, and the sentence alone
+    did not say which file."""
+    from detail.core.errors import PreReleaseFormatError
+
+    shown = _boxes(qapp, monkeypatch)
+    window = QWidget()
+
+    def work():
+        raise PreReleaseFormatError(
+            "Made by a pre-release Detail; not supported.",
+            detail="analysis/an_04/temporal_clustering.yaml: names stored at one count",
+        )
+
+    run_busy(window, work, list)
+    until(qapp, lambda: shown and not busy._active, "the load failing")
+
+    assert shown == [
+        "Made by a pre-release Detail; not supported.\n"
+        "analysis/an_04/temporal_clustering.yaml: names stored at one count"
+    ]

@@ -63,14 +63,9 @@ PROMPT_TEST_FILENAME = "test.json"
 TIMESTAMPS_DIRNAME = "timestamps"
 
 
-def load_timestamps(run_dir: Path, result: dict) -> np.ndarray | None:
-    """A consecutive run's saved ``frame_idx -> t_ns`` map, or ``None`` for a run written
-    before the map existed (its overlays fall back to read_frame_at's own index)."""
-    name = (result.get("outputs") or {}).get("timestamps")
-    if not name:
-        return None
-    path = Path(run_dir) / name
-    return np.load(path) if path.is_file() else None
+def load_timestamps(run_dir: Path, result: dict) -> np.ndarray:
+    """A consecutive run's saved ``frame_idx -> t_ns`` map."""
+    return np.load(Path(run_dir) / result["outputs"]["timestamps"])
 
 
 def approx_frame_count(video_path: Path | str) -> int:
@@ -411,8 +406,8 @@ def overlay_frame(
     Pass the run's saved ``timestamps`` map: it is the enumeration the run itself counted
     with, so the decoded picture is the one the masks were computed on. Detections are
     still looked up at the index the decode reports rather than the one requested, so a
-    run written before the map existed degrades to "consistent, possibly off-by-a-frame"
-    instead of drawing one frame's masks on another.
+    call without the map degrades to "consistent, possibly off-by-a-frame" instead of
+    drawing one frame's masks on another.
     """
     decoded = video_store.read_frame_at(source_video, frame_idx, timestamps=timestamps)
     if decoded is None:
@@ -528,8 +523,7 @@ def sampled_frame(
     index = read_sampled(run_dir)
     entry = index["sampled_frames"][sample_index]
     part_index, frame_idx = int(entry["part_index"]), int(entry["frame_idx"])
-    ts_path = run_dir / TIMESTAMPS_DIRNAME / f"part_{part_index:03d}.npy"
-    timestamps = np.load(ts_path) if ts_path.is_file() else None
+    timestamps = np.load(run_dir / TIMESTAMPS_DIRNAME / f"part_{part_index:03d}.npy")
     decoded = video_store.read_frame_at(
         source_videos[part_index], frame_idx, timestamps=timestamps
     )

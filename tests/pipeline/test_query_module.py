@@ -58,8 +58,8 @@ def _write_embeddings(
         for i in range(n_rows):
             w.add_row(i, i * PERIOD, 0, emb[i])
     # §14's kinematics sibling, only when a test asks for it — mirroring `make_embedding_run`.
-    # A run made before kinematics existed has none, and that is the state most of this
-    # module's fixtures should reproduce.
+    # Most of this module's tests read no position, and a run without kinematics is a state
+    # every reader handles.
     if cx is not None:
         from detail.storage.zarr_io import KinematicsPartWriter, kinematics_part_path
 
@@ -84,6 +84,9 @@ def _write_embeddings(
                 "constructor": "full_frame",
                 "output_dim": DIM,
                 "track_ids": [0],
+                "canvas_scope": "per_recording",
+                "bg_color_scope": "shared",
+                "channel_order": "rgb",
                 "renderer_spec": [{"type": "init_binary_mask"}],
                 "status": "complete",
             },
@@ -238,6 +241,8 @@ def _experiment_with_a_gap(tmp_path):
         yaml.dump({"schema_version": 1, "id": "emb_01", "tracking_run_id": "track_01",
                    "model_id": "dinov3_convnext_base", "model_variant": "base",
                    "constructor": "full_frame", "output_dim": DIM, "track_ids": [0],
+                   "canvas_scope": "per_recording", "bg_color_scope": "shared",
+                   "channel_order": "rgb",
                    "renderer_spec": [{"type": "init_binary_mask"}], "status": "complete"},
                   sort_keys=False)
     , encoding="utf-8")  # fmt: skip
@@ -782,25 +787,6 @@ def test_min_match_is_carried_to_the_job_in_ns(tmp_path):
     job = QueryModule().build_job("an_01", normalized)
     assert job.min_match_ns == 25_000_000
     assert query_module.QueryJob.from_dict(job.to_dict()).min_match_ns == 25_000_000
-
-
-def test_a_job_from_before_the_minimum_loads_with_none():
-    proj_job = (
-        QueryModule()
-        .build_job(
-            "an_01",
-            {
-                "source_recording_ids": ["recording_001"],
-                "embed_run_id": "emb_01",
-                "track_id": 0,
-                "method": "soft_knn",
-                "behaviors": [],
-            },
-        )
-        .to_dict()
-    )
-    proj_job.pop("min_match_ns")
-    assert query_module.QueryJob.from_dict(proj_job).min_match_ns == 0
 
 
 @pytest.mark.parametrize("fps", [15, 30, 60])

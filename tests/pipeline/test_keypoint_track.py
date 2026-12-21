@@ -22,6 +22,7 @@ from detail.configs.keypoint_track import (
 from detail.core import progress as progress_mod
 from detail.core.registries import KEYPOINT_TRACK_METHODS
 from detail.core.skeleton import Skeleton
+from detail.core.errors import PreReleaseFormatError
 from detail.pipeline import keypoint_track
 from detail.pipeline import pose_match
 from detail.storage import recording as recording_store
@@ -38,8 +39,8 @@ from detail.storage.keypoint_runs import (
 from detail.storage.keypoint_zarr import (
     KeypointAssignmentPartReader,
     KeypointTrackPartReader,
-    LegacyKeypointLayoutError,
 )
+from tests import experiments
 from tests.pipeline.test_keypoint_detect import SKELETON
 from tests.pipeline.test_keypoint_detect import _config as _detect_config
 from tests.pipeline.test_keypoint_detect import _run as _detect_run
@@ -222,8 +223,12 @@ def detect_runs(tracked):  # noqa: F811 — the imported fixture
     _detect_run(it, recording, _detect_config(model_id="fake_pose"), run_id="kd_02")
     data = recording_store.read_recording(recording.dir)
     data["keypoint_detect_runs"] = [
-        {"id": "kd_01", "status": "complete", "model_id": "fake_kp", "output": "x"},
-        {"id": "kd_02", "status": "complete", "model_id": "fake_pose", "output": "y"},
+        experiments.run_entry(
+            "keypoint_detect", "kd_01", detection_run_id="det_01", model_id="fake_kp"
+        ),
+        experiments.run_entry(
+            "keypoint_detect", "kd_02", detection_run_id="det_01", model_id="fake_pose"
+        ),
     ]
     recording_store.write_recording(recording.dir, data)
     return it, recording
@@ -250,7 +255,13 @@ def _config(detect_run_id="kd_01", **overrides) -> dict:
 def _add_tracking_run(recording, run_id, detection_run_id, status="complete"):
     data = recording_store.read_recording(recording.dir)
     data["tracking_runs"].append(
-        {"id": run_id, "status": status, "detection_run_id": detection_run_id}
+        experiments.run_entry(
+            "tracking",
+            run_id,
+            status,
+            detection_run_id=detection_run_id,
+            tracker_id="anchor_tracker",
+        )
     )
     recording_store.write_recording(recording.dir, data)
 
@@ -433,11 +444,11 @@ def test_validate_refuses_a_tracking_run_that_does_not_fit(
 
 
 def test_a_detect_run_in_the_per_track_layout_is_refused(detect_runs):
-    """A detect run from before 2026-10-21 is refused with the re-run message, never read
+    """A detect run from before 2026-10-21 is refused as a pre-release form, never read
     through a second path."""
     _it, recording = detect_runs
     (detect_run_dir(recording.dir, "kd_01") / "track_0").mkdir()
-    with pytest.raises(LegacyKeypointLayoutError, match="re-run keypoint detection"):
+    with pytest.raises(PreReleaseFormatError, match="pre-release Detail"):
         _validate(recording, _config())
 
 

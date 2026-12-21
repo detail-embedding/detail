@@ -65,12 +65,25 @@ class ShapeChange:
     sample_set: str = ""
 
 
+#: What a marker's condition can test of a member: that it is there, that it is not, that
+#: it holds one value, or that it holds a value that says something (not null, and not an
+#: empty list, mapping or text), for a key a later writer still writes, as ``null``.
+CONDITION_TESTS = ("has", "lacks", "equals", "set")
+
+#: The part that is the folder a record file is in, for a form told apart by what lies
+#: beside the file (an experiment's ``sessions/``); its member is a folder name or a glob,
+#: and its tests are ``has`` and ``lacks``. A zarr group is never tested this way: its
+#: check reads nothing beyond the group's own ``zarr.json``, whose attributes are its
+#: part ``""``.
+FOLDER_PART = "<folder>"
+
+
 @dataclass(frozen=True)
 class Condition:
     """One test a pre-release marker makes of a file or an entry."""
 
     part: str
-    test: str  # "has" | "lacks" | "equals"
+    test: str  # one of CONDITION_TESTS
     member: str
     value: object = None
 
@@ -172,12 +185,75 @@ _AS = "analysis/{run}/snapshots/{snapshot}"
 _FIRST = (
     ShapeChange(1, 1, "The shape at the first release.", raises=False, sample_set=_SET),
 )
+#: The set #184 (the pre-release clean-up) carries: what changed after v1.1.0.
+_SET_V111 = "v1.1.1"
+#: A clustering state, its snapshots and its artifact stopped writing the cluster count a
+#: pre-release run was read at, and the names it stored per count (#185). Every released run
+#: holds `granularity: null` and `names_by_granularity: {}`, which an older reader takes as
+#: absent, so the number stays.
+_NO_GRANULARITY = (
+    *_FIRST,
+    ShapeChange(
+        1,
+        2,
+        "No `granularity` and no `names_by_granularity`: only a pre-release Detail set them.",
+        raises=False,
+        old_meaning="`granularity: null` and `names_by_granularity: {}`, which say nothing",
+        sample_set=_SET_V111,
+    ),
+)
 _PARTIAL_STATUS = (
     "`partial`, written on a stopped run before the fix, reads as not complete"
 )
 #: The commit Detail ran from, or null where it does not run from a git checkout (an
 #: installed copy): the computer's, so a line with a provenance block states its type.
 _PROVENANCE_TYPES = {"provenance.code_sha": "null|str"}
+
+
+def _old(what: str, *when: Condition, scope: str = "file") -> PreReleaseMarker:
+    """A form only a Detail from before the first release (2026-11-11) wrote, at number
+    1. The rows and how each was checked against the release are #185's."""
+    return PreReleaseMarker(number=1, scope=scope, when=when, what=what)
+
+
+_C = Condition
+_PER_TRACK_DETECT = (
+    "a keypoint detect run in the per-track layout, from before 2026-10-21"
+)
+_PER_TRACK_TRACK = "a keypoint track run made from a per-track keypoint detect run"
+_DOWNSAMPLED = "a run made on downsampled video, a stage removed before the release"
+_OLD_NODE_CACHE = "a node cache from before every node listed its clips"
+
+
+def _names_before_ids(part: str, *per_node: Condition) -> tuple[PreReleaseMarker, ...]:
+    """A clustering state's names from before labels had ids, for the state at ``part``.
+
+    On two lines: the run's own state, and the copy of it a snapshot keeps, which a
+    snapshot's view reads with the state's own reader. ``per_node`` adds to the per-node
+    form's conditions where ``lacks`` alone would hold for a state that is not one: a
+    snapshot pinned without its run's state keeps ``state: {}``, and a Query run's state
+    has no labels.
+    """
+    return (
+        _old(
+            "names stored per node, from before labels had ids",
+            *per_node,
+            _C(part, "lacks", "labels"),
+            _C(part, "lacks", "node_labels"),
+        ),
+        _old(
+            "names stored per cluster count, from before labels had ids",
+            _C(part, "set", "names_by_granularity"),
+        ),
+        _old(
+            "names stored at one cluster count, from before labels had ids",
+            _C(part, "set", "granularity"),
+        ),
+        _old(
+            "names stored at one cluster count, from before labels had ids",
+            _C(part, "set", "names"),
+        ),
+    )
 
 
 #: ``recording.yaml``'s lists that are read one entry at a time
@@ -225,6 +301,14 @@ _ROWS: tuple[Format, ...] = (
                 "(EXPERIMENT_FEATURES). The file's own shape is the same as at 1.",
                 raises=True,
                 old_meaning="1: no such feature is stored anywhere in the experiment",
+            ),
+        ),
+        pre_release=(
+            _old(
+                "a sessions/ folder and no recordings/, from before recordings were "
+                "called that",
+                _C(FOLDER_PART, "has", "sessions"),
+                _C(FOLDER_PART, "lacks", "recordings"),
             ),
         ),
     ),
@@ -359,6 +443,19 @@ _ROWS: tuple[Format, ...] = (
         open={"streams[].metadata": "an importer's own"},
         entry_lists=_RECORDING_ENTRY_LISTS,
         shapes=_FIRST,
+        pre_release=(
+            _old(
+                _DOWNSAMPLED,
+                _C("detection_runs[]", "set", "downsampling_run_id"),
+                scope="entry",
+            ),
+            _old(
+                "a stream with a type and no shape, from before streams had shapes",
+                _C("streams[]", "has", "type"),
+                _C("streams[]", "lacks", "shape"),
+                scope="entry",
+            ),
+        ),
     ),
     Format(
         "video_part",
@@ -436,7 +533,33 @@ _ROWS: tuple[Format, ...] = (
             # more than one; null where it ran in one process.
             "parts[].gpu": "int|null",
         },
-        shapes=_FIRST,
+        shapes=(
+            *_FIRST,
+            ShapeChange(
+                1,
+                2,
+                "Every run's job.json keeps its `pid`: the launcher's write of it and the "
+                "worker's first status write could each drop the other's field (fixed in "
+                "v1.1.0).",
+                raises=False,
+                old_meaning="a job.json without `pid` reads as a run whose worker was never "
+                "recorded",
+                sample_set=_SET_V111,
+            ),
+        ),
+        pre_release=(
+            _old(_DOWNSAMPLED, _C("job", "set", "downsampling_run_id")),
+            _old(
+                _PER_TRACK_DETECT,
+                _C("job", "equals", "type", "keypoint_detect"),
+                _C("job", "lacks", "detection_run_id"),
+            ),
+            _old(
+                _PER_TRACK_TRACK,
+                _C("job", "equals", "type", "keypoint_track"),
+                _C("job", "lacks", "tracking_run_id"),
+            ),
+        ),
     ),
     Format(
         "part_progress",
@@ -613,6 +736,13 @@ _ROWS: tuple[Format, ...] = (
                 sample_set=_SET,
             ),
         ),
+        pre_release=(
+            _old(
+                "an embedding run made with temporal stacking",
+                _C("", "has", "temporal_stack_s"),
+            ),
+            _old("a derived embedding run", _C("", "has", "derived_basis_digest")),
+        ),
     ),
     Format(
         "embedding_part",
@@ -662,6 +792,10 @@ _ROWS: tuple[Format, ...] = (
         in_run_folder=True,
         open={"coverage": "keyed by video part", "resolved": "a method's own"},
         shapes=_FIRST,
+        pre_release=(
+            _old(_PER_TRACK_DETECT, _C("", "lacks", "detection_run_id")),
+            _old(_PER_TRACK_DETECT, _C(FOLDER_PART, "has", "track_*")),
+        ),
     ),
     Format(
         "keypoint_detect_part",
@@ -681,6 +815,13 @@ _ROWS: tuple[Format, ...] = (
             "candidate_scores": ("K", "C"),
         },
         shapes=_FIRST,
+        pre_release=(
+            _old(
+                _PER_TRACK_DETECT,
+                _C("", "has", "skeleton_names"),
+                _C("", "lacks", "layout"),
+            ),
+        ),
     ),
     Format(
         "keypoint_track_record",
@@ -698,6 +839,7 @@ _ROWS: tuple[Format, ...] = (
             "coverage.*": "keyed by video part",
         },
         shapes=_FIRST,
+        pre_release=(_old(_PER_TRACK_TRACK, _C("", "lacks", "tracking_run_id")),),
     ),
     Format(
         "keypoint_track_assignment",
@@ -827,7 +969,7 @@ _ROWS: tuple[Format, ...] = (
             "provenance.recordings.*.videos": "keyed by video part",
         },
         column_types=_PROVENANCE_TYPES,
-        shapes=_FIRST,
+        shapes=_NO_GRANULARITY,
     ),
     Format(
         "behavior_tables",
@@ -984,12 +1126,12 @@ _ROWS: tuple[Format, ...] = (
             "labels": "keyed by label id",
             "membership_changed_at": "keyed by label id",
             "method_params": "a method's own",
-            "names_by_granularity": "keyed by granularity",
             "node_labels": "keyed by node id",
             "resolved_names": "keyed by label id",
             "resolved_paths": "keyed by label id",
         },
-        shapes=_FIRST,
+        shapes=_NO_GRANULARITY,
+        pre_release=_names_before_ids(""),
     ),
     Format(
         "temporal_fit",
@@ -1019,6 +1161,14 @@ _ROWS: tuple[Format, ...] = (
         in_run_folder=True,
         dims={"leaf_rec_pos": ("R", "16", "16"), "leaf_rec_time_ns": ("R",)},
         shapes=_FIRST,
+        pre_release=(
+            _old(_OLD_NODE_CACHE, _C("", "has", "pictured")),
+            _old(_OLD_NODE_CACHE, _C("", "has", "min_cluster_s")),
+            _old(_OLD_NODE_CACHE, _C("", "lacks", "clips")),
+            _old(_OLD_NODE_CACHE, _C("", "lacks", "built_from")),
+            _old(_OLD_NODE_CACHE, _C("built_from", "lacks", "rules")),
+            _old(_OLD_NODE_CACHE, _C("built_from", "equals", "rules", 1)),
+        ),
     ),
     Format(
         "snapshot",
@@ -1036,13 +1186,13 @@ _ROWS: tuple[Format, ...] = (
             "state.labels": "keyed by label id",
             "state.membership_changed_at": "keyed by label id",
             "state.method_params": "a method's own",
-            "state.names_by_granularity": "keyed by granularity",
             "state.node_labels": "keyed by node id",
             "state.resolved_names": "keyed by label id",
             "state.resolved_paths": "keyed by label id",
         },
         column_types={"code_sha": "null|str"},
-        shapes=_FIRST,
+        shapes=_NO_GRANULARITY,
+        pre_release=_names_before_ids("state", _C("state", "set", "node_names")),
     ),
     # ---- comparisons, datasets, models, distill, exports --------------------------- #
     Format(

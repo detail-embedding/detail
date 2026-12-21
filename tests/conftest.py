@@ -730,6 +730,7 @@ def processed_recording(tmp_path):
                 "files": [
                     {
                         "index": 0,
+                        "id": "part_001",
                         "file": "video/part_001.mp4",
                         "timestamps": {
                             "generated": rel,
@@ -740,9 +741,17 @@ def processed_recording(tmp_path):
                 ],
             }
             # keypoint_detect hangs off a detection run (§26), so the recording lists it.
-            data["detection_runs"] = [{"id": "det_01", "status": "complete"}]
+            experiments = _load_experiments()
+            data["detection_runs"] = [
+                experiments.run_entry("detection", "det_01", model_id="sam3")
+            ]
             data["tracking_runs"] = [
-                {"id": "track_01", "status": "complete", "detection_run_id": "det_01"}
+                experiments.run_entry(
+                    "tracking",
+                    "track_01",
+                    detection_run_id="det_01",
+                    tracker_id="anchor_tracker",
+                )
             ]
             recording_store.write_recording(sdir, data)
 
@@ -827,12 +836,6 @@ class _CohortTopology:
         else:
             raise ValueError(f"no cohort topology {name!r}")
         self.name = name
-
-
-#: The opening granularity of an ``authored_cohort`` run, and the one ``pin_then_change`` moves
-#: the live run to. Both are cuts the fixture's merge tree really has (it has 22 leaves).
-_COHORT_GRANULARITY = 4
-_COHORT_CHANGED_GRANULARITY = 9
 
 
 @pytest.fixture(scope="session")
@@ -944,22 +947,17 @@ def _build_authored_cohort(tmp_path, topology_name, temporal_fit_dir):
             suites stayed green. A fixture that never diverges cannot tell a working freeze from a
             broken one.
 
-            Returns ``(snapshot_id, pinned, live)`` where each value is ``(granularity, names)``.
+            Returns ``(snapshot_id, pinned, live)`` where each value is the names in effect.
             """
             self.name({"c01": "rearing"}, run_id)
-            pinned_state = self.read_state(run_id)
-            pinned = (pinned_state.granularity, dict(pinned_state.names))
+            pinned = dict(self.read_state(run_id).names)
             snapshot_id = self.run(run_id).pin(reason="finish")
             assert snapshot_id, "nothing to pin"
 
             state = self.read_state(run_id)
-            state.granularity = _COHORT_CHANGED_GRANULARITY
             state.resolved_names = {"c01": "grooming", "c02": "still"}
             self.write_state(state, run_id)
-            live = (
-                _COHORT_CHANGED_GRANULARITY,
-                {"c01": "grooming", "c02": "still"},
-            )
+            live = {"c01": "grooming", "c02": "still"}
             assert pinned != live, "the fixture must actually diverge"
             return snapshot_id, pinned, live
 
@@ -984,7 +982,7 @@ def _build_authored_cohort(tmp_path, topology_name, temporal_fit_dir):
 
             shutil.copytree(temporal_fit_dir, storage.fit_dir(self.run_dir(run_id)))
 
-        def add_run(self, run_id, *, granularity=_COHORT_GRANULARITY):
+        def add_run(self, run_id):
             run_dir = self.run_dir(run_id)
             run_dir.mkdir(parents=True, exist_ok=True)
             analysis_runs.write_analysis_yaml(
@@ -998,7 +996,6 @@ def _build_authored_cohort(tmp_path, topology_name, temporal_fit_dir):
                     track_id=0,
                     method=topology.method,
                     source_recording_ids=list(recordings),
-                    granularity=granularity,
                 ),
                 run_id,
             )

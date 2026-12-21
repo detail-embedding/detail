@@ -52,7 +52,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Module Families & Analysis Modules (§16) | **Implemented.** Three modules in `ANALYSIS_MODULES`: `location_export`, `query`, `temporal_clustering`. `query` / `temporal_clustering` pool across the cohort. A fourth, `query_eval` (retrieval scored against a behavior stream, §3), has since been removed, and with it the only module that joined a stream. |
 | Annotation Import/Export (§17) | **COCO masks export built** — the `masks` export target on a detection run (`api/export_targets.py`), through the export backbone. Not built: MOTS / MOT for tracked runs, the `with_frames` bundle, and import (Phase 2). |
 | Export and provenance (§18) | **Built** — `report/` (`style.py`, `tables.py`, `figures.py`, `exporter.py`) and `analysis/provenance.py` (`capture` / `drift`); §24's comparison export is the writer. A Query run's §19 artifact carries a captured provenance block; a temporal clustering run's block is empty, and only a saved comparison is checked for drift (`Comparison.drift`). |
-| Behavior Output (§19) | **Built, and produced.** `storage/behavior_output.py` (the three files, writer + tolerant reader + discovery-by-scanning), `storage/frame_view.py` (the per-frame expansion §23 measures against), `storage/behavior_audit.py` (the optional audit), `storage/append_log.py` (the shared append primitive), and the `origin` boundary that keeps a re-ingested prediction from being read as ground truth. **Two producers emit it**: §20's Query and §22's temporal clustering. Each writes the frame view too (#237), so a windowed §23 measure answers on any of them; a producer that skipped it would leave every sub-window question refusing on its runs alone, which is what the parity guard exists to stop. The measures and comparison layers above it are specified in §23 / §24 and built. |
+| Behavior Output (§19) | **Built, and produced.** `storage/behavior_output.py` (the three files, writer + reader + discovery-by-scanning), `storage/frame_view.py` (the per-frame expansion §23 measures against), `storage/behavior_audit.py` (the optional audit), `storage/append_log.py` (the shared append primitive), and the `origin` boundary that keeps a re-ingested prediction from being read as ground truth. **Two producers emit it**: §20's Query and §22's temporal clustering. Each writes the frame view too (#237), so a windowed §23 measure answers on any of them; a producer that skipped it would leave every sub-window question refusing on its runs alone, which is what the parity guard exists to stop. The measures and comparison layers above it are specified in §23 / §24 and built. |
 | Query (§20) | **Built** — `pipeline/query.py`, `api/query.py` (an authored run, §21), `storage/query_runs.py`, the `query_methods/` registry, CLI `analysis query` / `query-calibrate` / `export-query`, and the GUI calibration workspace. It is the first producer of the §19 artifact. One method, **`soft_knn`**, the default — chosen on measured cost, while which kind of method retrieves better stayed unmeasured. Its AUDIT tab (§19 reliability) is built. **Since 2026-11-22** AUDIT reviews every candidate the cutoff keeps, one recording at a time, removing the wrong ones, on §22's review pane (`gui/query_review.py`, §20 *The audit*); the blind draw and `gui/audit_tab.py` are gone. |
 | Authored Runs (§21) | **Built.** `api/authored_run.py` carries the contract — open vs partial, one writer, `finalize()` / `reopen()`, refuse-if-finalized, reproject-on-edit. `mutable` is declared on `AnalysisModule` so the API and CLI know it as well as the GUI; two modules set it (`query`, `temporal_clustering`). Of the shared pieces recorded as extraction targets, the run handle base `AuthoredRun` was extracted; `Experiment.run_authored` and a shared `MutableRunWorkspace` were not (each module keeps its own launch path and workspace). |
 | Behavior Discovery (§22) | **Temporal built** — `pipeline/temporal_clustering.py`, the `cluster_methods/` registry, CLI `analysis temporal-clustering` / `temporal-interpret`, and the INTERPRET workspace; it emits the §19 artifact. The pose half of this section is design, not built: its protocol and an empty method registry (`POSE_CLUSTER_METHODS`) are in the tree, and no pose clustering module is registered. **Node-centric interpretation built** (labels on tree nodes, no granularity, the node cache listing every node's clips with their typicality and a rebuild, the icicle shaded by the cluster-view filters, the label bar, and a live montage of every clip from the preview cache). Labels are stored things with ids (one label across several clusters, the parent rule, rename and merge). AUDIT is a list of labels and clusters beside a review pane, with the figures in INTERPRET's label bar (§19, §22); on a temporal run every clip of a cluster is reviewed, the wrong ones marked (removed or moved, `clip_edits`, faded in place on INTERPRET too) and the finish recorded as a census (`clip_review.csv`, `finish_review`) that gives the cluster's exact precision, built; and BROWSE is the labelled-data browser (filters, ethogram, list). Not yet built from §22's text: the descriptor histograms behind *Measurements that set it apart*, arena-normalized maps, BROWSE's location filter, and re-attaching audit answers after a branch is sub-labelled. |
@@ -477,7 +477,9 @@ class ShapeChange:
 @dataclass(frozen=True)
 class Condition:
     part: str               # a part path (below); "" is the top level
-    test: str               # "has" | "lacks" | "equals"
+    test: str               # "has" | "lacks" | "equals" | "set" (not null, and not empty)
+                            # part "<folder>": the folder a record file is in (has, lacks a
+                            # folder name or glob); a zarr group's part "" is its attributes
     member: str             # the member, array or attribute the test is about
     value: object = None    # for "equals"
 
@@ -777,7 +779,8 @@ def known_keys(data: Mapping, owner: type, *, known: Iterable[str] | None = None
 - **`record_text`** returns the YAML text `write_record` would write, for a record that is not
   a file of its own: the manifest packed into an experiment archive.
 - **`check_entry`** applies the line's markers of scope "entry" to one entry of a list named in
-  its `entry_lists`.
+  its `entry_lists`. A condition's part is a path from the top of the file, as a file marker's
+  is, so it names the list it is about (`streams[]`) and holds for no other list's entries.
 - **`known_keys`** returns a stored mapping without the keys its typed reader has no field for,
   so `cls(**data)` never stops on one.
 
@@ -1364,7 +1367,8 @@ codec that will not play, a mask format the reader can no longer read):
    change; it describes the layout.
 3. **Keep reading what still reads.** If old entries are still correct to show (a cosmetic
    change), leave them and let new builds use the new rule; only a wrong picture forces a
-   rebuild. The node cache's *older caches still read* is the model (§22).
+   rebuild. The node cache is the model: one built under older `RULES` still opens, and its
+   banner offers **Rebuild clips** (§22).
 4. **Tell the user once, before the bar starts**: what is being rebuilt, why, and roughly how
    long (the figures above per hour of video), on the GUI's preview status line and in
    `detail cache previews build`'s output; and in the PR body and release note, so someone
@@ -1394,7 +1398,7 @@ reason (*Old data*, below).
 | video preview cache (§3) | machine-local, `preview_cache_dir()` | the GUI queue, `cache previews build` | minutes per hour of video per computer (above); hours on a big experiment | the key inputs above; silently mixed by an encode-parameter change | Compatibility contract above; pinned by `tests/storage/test_cache_compat.py` |
 | node cache (§22) | `<run>/node_cache.zarr` | **Rebuild clips**, `--rebuild-cache` | seconds per run; no video decode | a `built_from` mismatch, including `RULES` (`NodeView.stale_reason`) | Allowed when deliberate: bump `storage/node_cache.RULES` with a line in its list, so the INTERPRET banner says why and **Rebuild clips** fixes it. `RULES = 2` (a bout's run ended one span late, `8d9afd6a`) is the worked example: stale only for the bout methods it changed, `schema_version` kept at 1 because the arrays kept their names and meaning. Pinned in the same guard |
 | model weights | `model_cache_dir()` (`~/.cache/detail/models/`) | `install()` (Configuration, `detail model install`) | a download of GBs (SAM 3 and DINOv3 are multi-GB each) | a changed `hf_files` manifest, repo id or revision, or cache-dir resolution: `is_installed()` turns false | Change a manifest only for a new or corrected model; the run path never re-downloads (Hard Rules, *Model weights*) |
-| run outputs: detections, tracking, embeddings, analysis results | inside the experiment | re-running the stage | GPU hours on a big experiment, and the user's own decisions (labels, audits) attached to the run | **nothing**: not a cache | A schema change keeps old runs readable (an old column read as absent, a reader that branches on what the store has); never a "re-run to upgrade". Two formats from before the first release are the exceptions, refused with a message that says to re-run: a keypoint run in the per-track layout (§26) and a run made on the removed downsampled video (§4) |
+| run outputs: detections, tracking, embeddings, analysis results | inside the experiment | re-running the stage | GPU hours on a big experiment, and the user's own decisions (labels, audits) attached to the run | **nothing**: not a cache | A schema change keeps old runs readable (an old column read as absent, a reader that branches on what the store has); never a "re-run to upgrade". The one exception is a form only a Detail from before the first public release (2026-11-11) wrote: no public user can have one, so it is refused with *Made by a pre-release Detail; not supported.* rather than read. Each such form is a pre-release marker on its line of the table of formats (§2 *Stored formats*), among them a keypoint run in the per-track layout (§26) and a run made on the removed downsampled video (§4) |
 
 
 ### Frame timestamp maps
@@ -1558,9 +1562,10 @@ rules here is exactly the drift the config channel exists to remove.
 | `event` | Sparse named timestamps | key presses, stimulus delivery |
 | `interval` | Labelled spans with a start and an end | behavior annotations |
 
-`shape` replaced the legacy `type` (`sampled` / `events`), which the manifest still carries; a
-stream written before `shape` existed reads its shape from `type`
-(`storage/streams.py::stream_shape`). New shapes are added as new `shape` values without
+`shape` replaced the legacy `type` (`sampled` / `events`), which the manifest still carries. A
+stream written before `shape` existed carries only `type`; only a pre-release Detail wrote one,
+and its entry is refused (a pre-release marker, §2 *Stored formats*). An importer that gives no shape gets the one its `type` stands
+for (`storage/streams.py::shape_for_type`). New shapes are added as new `shape` values without
 changing the schema.
 
 ### Canonical stream format
@@ -1799,6 +1804,8 @@ that apply these rules and the messages are §2 *Stored formats*; the tests are 
 4. **A writer writes the current number.** The one exception is `config.yaml` (below).
 5. **A reader reads every number up to its format's current one**, each by the path written for
    it, and never rewrites the file to do so. There is no upgrade step and no "re-run to upgrade".
+   The one exception is a form only a pre-release Detail wrote: a pre-release marker refuses it
+   (§2 *Stored formats*; §3 *Expensive derived data*, the run-outputs row).
 6. **A higher number is refused** with the newer-Detail sentence, and nothing else is: a member
    or a setting this Detail does not know is read past and kept (§2 *Members this Detail does not
    know*). An addition that must not be ignored raises the number (rule 3).
@@ -1901,8 +1908,9 @@ from removing data by the version that made it. Where each surface shows the ent
 ## 4. Frame cadence (`every_n_frames`)
 
 > Replaced the downsampling stage (a §4 processing module that transcoded a second copy of
-> the video). Removed 2026-08; a one-time migration script clears the old artifacts and a
-> permanent guard refuses any run record still carrying a `downsampling_run_id`.
+> the video). Removed 2026-08, before the first public release. A run entry or job still carrying
+> a `downsampling_run_id` is refused at the doorway as made by a pre-release Detail (markers on
+> `recording_record`'s and `job_envelope`'s lines, §2 *Stored formats*); no stage checks for it.
 
 A run processes every Nth frame of the recording's video. `every_n_frames` is a config field on
 **detection**, **tracking**, **embedding** and **keypoint detection** (§26); `1` (the default) is
@@ -1932,9 +1940,7 @@ it inherits the upstream cadence.
 
 **Identity.** `every_n_frames` is in each module's `identity_fields` (two runs at different cadence
 are different specs, and the upstream picker labels them `· every Nth frame`) and in embedding's
-recipe keys, so runs at different cadence are never judged comparable. It is also in
-`identity_defaults` — absent from a record written before this existed, it reads as `1`, which is
-what those runs did.
+recipe keys, so runs at different cadence are never judged comparable.
 
 **Trackers age at the run's cadence.** `max_missed_frames` / `max_missed` count frames the run
 *processed*, so the trackers step `frame_walk(groups, every_n_frames)` rather than every integer.
@@ -2563,7 +2569,6 @@ class ProcessingModule(ABC):
     progress_event_class: type | None = None     # the stage's ProgressEvent, registered with the job
     config_model: type[BaseModel] | None = None  # the pydantic config model (§6.5, below)
     identity_fields: tuple[str, ...] = ()        # record keys that define the run's spec (*Upstream run specs*)
-    identity_defaults: dict[str, object] = {}    # what an identity field means on a record that predates it
     lineage_ref: tuple[str, str] | None = None   # (upstream module_id, record field) lineage recurses through
     aux_refs: tuple[tuple[str, str], ...] = ()   # other inputs a run may read beside its lineage parent (§26)
     offered_after: tuple[str, ...] | None = None # stages whose finished run offers this one next in the GUI;
@@ -2593,8 +2598,6 @@ class ProcessingModule(ABC):
         per-recording validate loop. Default: config unchanged."""
     def recording_parallelism(self) -> int:
         """Recordings run at once in one processing run. Default 1; no module overrides it (§15)."""
-    def recompute_identity_from_job(self, job) -> dict:
-        """Derived identity fields recovered from the job for a record written before them."""
     def resolve_upstream_spec(self, recording_dir, recording_data: dict, config: dict) -> dict:
         """A batch `<upstream>_spec` resolved to this recording's own upstream run id."""
 
@@ -2744,17 +2747,17 @@ Two runs are interchangeable iff their specs are equal. `api/run_spec.py::freeze
 | keypoint_detect (§26) | `model_id, model_variant, weights_source, backbone_id, backbone_variant, skeleton_digest, example_set_digest, n_candidates, every_n_frames, crop_px, decode, side_rule, matching` (the matching constants as one dict), `min_pose_confidence` | `("detection","detection_run_id")` | compute, batch size and the display cut-off are not identity |
 | keypoint_track (§26) | `tracking_identity` (the tracking run's spec, never its id — ids restart per recording, §6.5 *auxiliary inputs*), `match` (`min_inside`, `mask_grow`), `method`, `config` (every field of the method's config, filter constants and decode cut-off included); the detect run's identity by lineage | `("keypoint_detect","detect_run_id")` | the display cut-off is not identity |
 
-`every_n_frames` is identity on detection, tracking, embedding and keypoint_detect (§4): the same config at a different cadence is a different output. The first three carry `identity_defaults = {"every_n_frames": 1}`, which is how a record written before the field existed reads — without it those runs would false-*split* from equivalent ones written since; embedding's also defaults its alignment fields (`align: "none"` and the rest) for the same reason. keypoint_detect arrived after the field and needs none.
+`every_n_frames` is identity on detection, tracking, embedding and keypoint_detect (§4): the same config at a different cadence is a different output.
 
 `lineage_ref` is distinct from `upstream`: detection's `upstream` is `"video"` (eligibility) and it has no lineage parent at all. These live as class attributes on `ProcessingModule` (record keys diverge from config-model field names — prompt/weights_source/hyperparams are enriched, not modelled — so they are **not** derived from config metadata). An **analysis** module declares `selects = (upstream_module, config_ref_field)` — explicit, since the ref field is not always `{module}_run_id` (`query` and `temporal_clustering` select an embedding run by `embed_run_id`); analysis reuses the processing-module spec machinery for whatever it selects.
 
-**Storage: derived on the fly** — no persisted hash, no migration; specs recompute from records. A **legacy** record (written before the two record additions) recovers the missing field from its `job.json` via `ProcessingModule.recompute_identity_from_job` (detection → `prompt_fingerprint`, tracking → `hyperparams`); unrecoverable → a per-run sentinel that only ever *false-splits* (safe), never false-merges. `freeze_spec`'s **false-merge is the dangerous direction** — when unsure whether a field affects output, include it.
+**Storage: derived on the fly** — no persisted hash, no migration; specs recompute from records. Every run record holds each of its module's `identity_fields` (`extra_record_fields` writes them all; `tests/api/test_run_spec.py::test_identity_fields_are_recorded`), so a spec reads them directly and never fills one in. `freeze_spec`'s **false-merge is the dangerous direction** — when unsure whether a field affects output, include it.
 
 **Resolution — three sites, two mechanisms.** The batch config carries `<upstream>_spec` (JSON), not a per-recording id; the **stored** run-record config keeps the spec so the detached coordinator re-resolves per recording.
 
 *Processing* (per-recording fan-out) uses `ProcessingModule.resolve_upstream_spec` (→ `run_spec.resolve_into_config`), which injects a single resolved local id before `validate` at **(A)** `Recording.run` (coordinator runtime) and **(B)** `run_processing`'s up-front pre-validate loop. For tracking/embedding the config model makes the ref field *required*, so a spec-only config fails `model_validate`. Resolution must precede validate — and every live site does it.
 
-*Analysis* is a **different mechanism** — one experiment-level job, not a fan-out, so `AnalysisModule` has no `resolve_upstream_spec`. **(C)** `Experiment.run_analysis` calls `module.validate`, and the module's validate calls `AnalysisModule.resolve_selection` → `run_spec.resolve_analysis_selection`, driven by the module's `selects = (upstream_module, ref_field)`. It resolves to a `{sid: run_id}` **map** from, in order: `<upstream>_spec` (each recording's own run with those settings); `<upstream>_specs`, a list (each recording's own run of the **one** listed spec it has a complete run of — **refused** when it has none or several, so list order never picks; for recordings whose upstream came through different chains, e.g. two detection models for two strains, which no single spec covers; passing it with `<upstream>_spec` is refused; when the list resolves to more than one spec and the upstream is `embedding`, the pooled runs must also pass `run_preview.validate_comparability`, because equal specs no longer vouch for the recipe and neither clustering module checks it itself; the GUI's `PooledSpecPicker` and a repeated `--embed-ref` / `--tracking-ref` emit it, and one tick or ref still emits `<upstream>_spec`); a single `ref_field` id (that id in every recording, checked present and complete); or neither (the one spec every selected recording has a complete run of, **refused** when there is none — naming the closest spec's missing recordings — or several, Tenet 9). The config is enriched with `<ref_field>s` (the map) and `<ref_field>` (the id when every recording's agrees, else `None`), which `build_job` freezes into the Job (the runner loops recordings internally and keys the map). Because analysis resolves once at launch (no coordinator re-run), the job carries the resolved map, not the spec. Readers go through `core/run_selection.py::run_for_recording`, which answers both the map and a run recorded before it (whose single id meant that id in every recording). Migrated: `location_export` (`tracking_run_ids`) and `temporal_clustering` (`embed_run_ids`, on the job, the state and the record's `params`). `query` still matches the embedding run on its id.
+*Analysis* is a **different mechanism** — one experiment-level job, not a fan-out, so `AnalysisModule` has no `resolve_upstream_spec`. **(C)** `Experiment.run_analysis` calls `module.validate`, and the module's validate calls `AnalysisModule.resolve_selection` → `run_spec.resolve_analysis_selection`, driven by the module's `selects = (upstream_module, ref_field)`. It resolves to a `{sid: run_id}` **map** from, in order: `<upstream>_spec` (each recording's own run with those settings); `<upstream>_specs`, a list (each recording's own run of the **one** listed spec it has a complete run of — **refused** when it has none or several, so list order never picks; for recordings whose upstream came through different chains, e.g. two detection models for two strains, which no single spec covers; passing it with `<upstream>_spec` is refused; when the list resolves to more than one spec and the upstream is `embedding`, the pooled runs must also pass `run_preview.validate_comparability`, because equal specs no longer vouch for the recipe and neither clustering module checks it itself; the GUI's `PooledSpecPicker` and a repeated `--embed-ref` / `--tracking-ref` emit it, and one tick or ref still emits `<upstream>_spec`); a single `ref_field` id (that id in every recording, checked present and complete); or neither (the one spec every selected recording has a complete run of, **refused** when there is none — naming the closest spec's missing recordings — or several, Tenet 9). The config is enriched with `<ref_field>s` (the map) and `<ref_field>` (the id when every recording's agrees, else `None`), which `build_job` freezes into the Job (the runner loops recordings internally and keys the map). Because analysis resolves once at launch (no coordinator re-run), the job carries the resolved map, not the spec. Readers go through `core/run_selection.py::run_for_recording`, which answers both the map and a query's single id (that id in every recording). Migrated: `location_export` (`tracking_run_ids`) and `temporal_clustering` (`embed_run_ids`, on the job, the state and the record's `params`). `query` still matches the embedding run on its id.
 
 The explicit-id path (CLI names a run) stays working at all three — spec is additive.
 
@@ -4102,8 +4105,7 @@ resume / attach and the run page; only the stage bodies differ.
   unsmoothed, and nothing runs on the accelerator while labelling. **Both teachers are
   raw**; a track run's smoothing is not taught ("I don't like the asymmetry … one is smoothed and the
   other isn't"). The dialog asks which (the patch method first: it needs no keypoint runs); the
-  record carries `teacher: {kind: "model" | "keypoint_detect", …}`, and an older record's
-  `track_runs` reads as `kind: keypoint_track`, never re-run. The model teacher differs from the
+  record carries `teacher: {kind: "model" | "keypoint_detect", …}`. The model teacher differs from the
   detect-run teacher only in where the label stage reads its points. **The score cut-off is the
   user's choice, made in Test cut-off…** before launch (below), and the label stage keeps the
   teacher's raw output (`teacher.npz` beside `dataset.yaml`: per used frame and track, the points,
@@ -4212,9 +4214,7 @@ provenance:
 ```
 
 `made_by` / `description` / `notes` are captured in the import dialog and editable on the model detail
-page; `created_at` shows alongside a `last-updated` (equal until in-place iteration exists). Readers
-accept the **legacy single-source** shape (`provenance.source_experiment_name`/`_id`) and treat it as a
-one-element `source_experiments` list, so models promoted before this schema still render.
+page; `created_at` shows alongside a `last-updated` (equal until in-place iteration exists).
 
 Provenance is **metadata only** — names, ids, and metrics, never an absolute path into the source
 experiment (Tenet 6) — and the weights (and preview) are **copied**, so the global model stays
@@ -4594,7 +4594,6 @@ Tracking runs are the authoritative and exclusive source of identity. The detect
 | Detection run exists in the recording | Error |
 | Detection run `status: "complete"` | Error |
 | Detection run's output still on disk (`recording_store.require_run_output`) | Error — run detection again, or delete that run |
-| Detection run not made on the removed downsampled video (§4) | Error — re-run detection |
 | `every_n_frames` not finer than, and a whole multiple of, the detection run's (`resolve_downstream_every_n`, §4) | Error — names the reachable strides |
 | `tracker_id` present in TRACKERS registry | Error — list available trackers |
 | `tracker.validate_hyperparams()` passes | Error with field-level detail |
@@ -4804,8 +4803,7 @@ recording's `validate` bakes that one color in. A
 color resolved per recording is a cue that identifies the recording in every frame the
 encoder sees, so it is never what a cross-recording comparison wants. A single-recording
 run resolves it from that recording, which is the same thing over a selection of one.
-`embedding.yaml` records `bg_color_scope: "shared"` on every new run; a run written
-before this records `per_recording`, or nothing, and is read by the color it resolved.
+`embedding.yaml` records `bg_color_scope: "shared"` on every run.
 
 The API path (`run_embedding` with an explicit `renderer_spec`) bypasses both and
 records the spec verbatim.
@@ -4821,8 +4819,7 @@ every step that carries it (`apply_mask`, `center_in_square`, and the `align_rot
 fill alignment copies), whatever `bg_color_scope` a run recorded: the same color is the
 same image, and two colors are a recording cue. A run with no named `constructor` has no
 recipe identity to compare, so it keeps strict whole-`renderer_spec` equality. Both
-scopes are recorded in `embedding.yaml` and the job; an absent `canvas_scope` (a run
-written before it existed) reads as `per_recording`, which is what it was.
+scopes are recorded in `embedding.yaml` and the job.
 
 **Render at the model's input size (not the canvas).** `resolve_renderer_spec`
 appends a final `resize` to the embedding model's `EmbeddingModel.input_size`
@@ -5155,9 +5152,8 @@ kinematics/part_001.zarr/
 writes a parallel artifact alongside it, never into it. The measured reason is in
 `api/run_preview.py::load_track_timeline` — a long track's embedding column is hundreds of MB and
 slow to read, against the small columns beside it. "Where was the animal" must not load a
-wall of floats. It also means a backfill writes a small new file rather than rewriting the
-embeddings, and the keypoint stages (§26) write their own per-frame layer beside this one, joined
-on `(track_id, t_ns)`, without touching either.
+wall of floats. It also means the keypoint stages (§26) write their own per-frame layer beside
+this one, joined on `(track_id, t_ns)`, without touching either.
 
 **Everything is normalized**, matching the detection zarr's `bbox` convention, so a value is
 comparable across recordings of different resolutions. Absolute pixels are recoverable by multiplying by the frame size; the reverse is not
@@ -5172,9 +5168,10 @@ therefore the worst possible filler.
 quantity `render_preview._Candidate` computes, and the reason this is captured here rather than
 reconstructed from `det_row` later.
 
-**Optional on read.** A run made before this existed has no `kinematics/`, which readers treat as
-absent rather than as an error; `detail recording backfill-kinematics` regenerates it from the
-detection zarr without a GPU or a model.
+**Written with every part, absent only where no row was.** The embed pass opens a part's
+`kinematics/` store beside its embedding store, so every part a run wrote has both. A track the
+run wrote no rows for (an empty track, or a run stopped before reaching it) has no kinematics
+rows either, which readers treat as absent rather than as an error.
 
 ---
 
@@ -5191,10 +5188,9 @@ the GUI form and the Model manager's suggested install all read the same two dec
 **Channel order.** cv2 decodes BGR; `RenderContext.frame` and every embedding model read RGB.
 `DetectionMaskDataset` converts each frame once, as it is read (`core/visualize.bgr_to_rgb`),
 so the worker and the in-process path, and every model behind them, see RGB; the max-contrast
-background is computed and stored in RGB. Runs made before this embedded BGR frames — a red
-subject reached the model in the blue channel — and record no `channel_order`; it reads as
-`"bgr"`, a recipe key (`api/run_preview._RECIPE_KEYS`),
-so query, clustering and evaluation refuse to pool them with RGB runs.
+background is computed and stored in RGB. Every run records `channel_order: "rgb"`, a recipe
+key (`api/run_preview._RECIPE_KEYS`) compared as recorded, so query, clustering and evaluation
+never pool a run in another order, or one that records none, with RGB runs.
 
 ```yaml
 schema_version: 1
@@ -5209,8 +5205,8 @@ input_size: null            # the model input edge in px (null = the model's own
 output_dim: 1024
 track_ids: [0]
 canvas_scope: "per_recording"   # what a *_centered recipe sizes its canvas over
-bg_color_scope: "shared"   # the background colour: always one per run (a run before that says per_recording)
-channel_order: "rgb"       # the pixel order the model was handed; absent on a run before the fix = "bgr"
+bg_color_scope: "shared"   # the background colour: always one per run
+channel_order: "rgb"       # the pixel order the model was handed
 renderer_spec:              # the resolved spec — reproduces the run by itself; colours are RGB
   - type: "crop_to_bbox"
   - type: "apply_mask"
@@ -5382,7 +5378,7 @@ heading-leakage check (can a kNN recover heading from the embedding).
 | Check | Action on failure |
 |-------|-------------------|
 | Tracking run exists in the recording, `status: "complete"` | Error |
-| Its detection run is in the recording and was not made on the removed downsampled video (§4) | Error |
+| Its detection run is in the recording | Error |
 | `every_n_frames` not finer than, and a whole multiple of, the tracking run's (`resolve_downstream_every_n`, §4) | Error — names the reachable strides |
 | The source videos pass the integrity check (`video_integrity.validate_source_videos`, §3) | Error |
 | The tracking run's output still on disk (`recording_store.require_run_output`) | Error |
@@ -6567,9 +6563,9 @@ never by editing the analytics layer.
 
 **It is a derived, additionally-written artifact.** A producing module keeps its native output
 (Query's `query.yaml`, `search/` shards and `background.npz`; temporal clustering's
-`temporal_clustering.yaml` and `fit/`) exactly as it is and writes the behavior output beside it. Nothing migrates; a run predating the artifact simply lacks it, and can be backfilled
-from what it does have. That is also the escape hatch if the schema changes: regenerate, don't
-migrate.
+`temporal_clustering.yaml` and `fit/`) exactly as it is and writes the behavior output beside it.
+Nothing migrates. The artifact can always be rebuilt from the native output, and that is also the
+escape hatch if the schema changes: regenerate, don't migrate.
 
 ### The shape is already the behavior stream's
 
@@ -6741,9 +6737,9 @@ frame's *representative* detection rather than the OR-merged subject, so a posit
 it is wrong across a multi-part video and biased toward the largest mask fragment — plausibly,
 with nothing failing.
 
-**Absent and empty are different states.** No file means the artifact predates features, and
-`recording backfill-kinematics` is what fixes it. An empty file means features were computed and
-there was nothing to say. A reader distinguishes them; only the first is actionable.
+**Absent and empty are different states.** No file means none of the run's embedding runs had
+§14 kinematics for the units it analyzed, so there was nothing to read. An empty file means
+features were computed and there was nothing to say. A reader distinguishes them.
 
 ### `coverage.csv` — absence is not zero
 
@@ -6809,7 +6805,7 @@ adds `label_paths` — parallel to `names`, one path per label — gives its `un
 label an entry with no name in both (`unlabelled: []`: the fact §23's `unnamed_labels` condition
 reads, so `unnamed_time` is measured on every clustering run), writes no `score` (a cluster
 assignment has no confidence), declares `overlap: exclusive`, and its `method` carries
-`method_id`, `params`, `granularity` and the method's own fit-summary counts.
+`method_id`, `params` and the method's own fit-summary counts.
 
 **`score.direction` is not optional.** A producer's native score may be a confidence (Query's,
 higher is better) or a **distance** (ascending best-first, as the windowed matchers of
@@ -6920,9 +6916,7 @@ run kinds — so everything below about it describes how an audit already on dis
 
 When it is done, the estimate is **derived from a stored sample of human decisions**, never stored
 as a number. `audit.csv` holds `{instance_id, score, human_label, drawn_at, answer}` — the
-instances a human reviewed and what they decided. `answer` arrived with nested labels (below); a
-log written before it is migrated in place on its next append (`storage/append_log.py`), and its
-rows read an empty answer.
+instances a human reviewed and what they decided. `answer` arrived with nested labels (below).
 
 - **A stored scalar goes stale silently.** Precision at cutoff 0.15 says nothing about precision at
   0.25, but a stored `precision: 0.88` renders identically after the cutoff moves. Derived from the
@@ -8053,10 +8047,11 @@ line on read). Both came from the removed annotation module's `annotation_runs.p
 from working code rather than a design from specs. A module that hand-rolls either is the bug.
 
 **Both are lifted.** `AppendLog` is `storage/append_log.py`, extracted when §19's `audit.csv` became
-its second consumer; `behavior_audit.py`, `clip_review.py` and `activity.py` use it. It carries the
-header-drift migration too, which is not incidental: the header is written once at creation, so a
-log started under an older column set goes ragged on the next append and a positional read
-silently discards that decision and every one after it. Use it rather than re-deriving it.
+its second consumer; `behavior_audit.py`, `clip_review.py` and `activity.py` use it. It reads each
+row against the header it was written under too, which is not incidental: the header is written
+once at creation, so a log started under an older column set goes ragged on the next append and a
+positional read silently discards that decision and every one after it. A column is added that
+way, never by rewriting the file. Use it rather than re-deriving it.
 `write_state_yaml` is `storage/state_yaml.py`, shared by §20's `query.yaml` and §22's
 `temporal_clustering.yaml`.
 
@@ -8261,8 +8256,7 @@ prevent.
 
 **The module says what a snapshot *was*; the surface never assumes.** `snapshot_interpretation`
 returns the columns, the cells and the one-line headline, and the table, the banner and
-`analysis snapshots` all render whatever comes back. Clustering answers with its labels (a run
-written before §22 dropped the granularity also shows the one it had), Query with its behaviors and their cutoffs. Hardcoding clustering's shape is what made a
+`analysis snapshots` all render whatever comes back. Clustering answers with its labels Query with its behaviors and their cutoffs. Hardcoding clustering's shape is what made a
 fully calibrated Query run read `Clusters — · Named 0 · unnamed` — wrong information rather than
 missing information, on a run that was completely interpreted, with nothing failing because a blank
 cell is a plausible cell.
@@ -8498,8 +8492,8 @@ label on a coarse node covers everything under it, a label on a finer node insid
 specific, and the rest is unlabelled. The knob remained as a second, competing way to pick what to
 look at, and the screen built around it was reported as too busy and too slow. Users land on the
 screen to find behaviors and label them, and the unit they reason about is a cluster, which is a
-node. So the node is the unit, and the cut is gone. A run written before this still reads
-(*Runs written with a granularity*, below).
+node. So the node is the unit, and the cut is gone. A run written with a granularity was made by a
+pre-release Detail and is refused (*Runs written with a granularity*, below).
 
 ### The method protocols
 
@@ -8585,15 +8579,12 @@ class PoseClusterMethod(ABC):            # and TemporalClusterMethod: one per mo
 granularity, and each is **removed** from both protocols and every method, with the `Projection` dataclass and the fit-time
 UMAP/PCA layout that fed the scatter (the 3-D view had already been dropped from the screen, because
 the tree says "what merged with what", which a scatter never did). Their two settings,
-`projection_points` and `projection_layout`, are gone from every method's config;
-`resolve_method_params` drops them silently (`RETIRED_PARAMS`) so an old run's `method_params` still
-validates, and each method's `load` ignores the `projection_points` / `projection_layout` / `coords`
-an older shard carries. **`instances_at` is kept**: old runs were written through it and still read
+`projection_points` and `projection_layout`, are gone from every method's config.
+**`instances_at` is kept**: old runs were written through it and still read
 through it, as `instances_for(fit, tree.leaf_nodes_at(g), params)` relabelled to cluster ids, and the
 *Old and new agree* guard below needs it to hold the two together. **`granularity: GranularitySpec`
 is kept too**, still a required attribute of both protocols and declared by both methods (each also
-has `granularity_of(fit)`); nothing on the screen reads it, and the manifest's `method` block still
-records the state's `granularity` for a run written with one.
+has `granularity_of(fit)`); nothing on the screen reads it, and nothing writes it to a run.
 
 ### Labels, and the three label states
 
@@ -8878,8 +8869,7 @@ check box and an *As recorded ▾* menu) ticks the `TileLook` layers — Video, 
 Keypoints, one definition in `show_menu.LAYERS` — the orientation and the context (none, 1, 2,
 5 s either side, `show_menu.CONTEXT_CHOICES_S`; the page widens its clips by
 `live_montage.context_span`), kept per page (`interpret/montage_look` / `_context`,
-`label_check/review_look` / `_context`, `interpret/cluster_window_look` / `_context`; the old
-app-wide `interpret/montage_masks` read once to start from). Masks off asks
+`label_check/review_look` / `_context`, `interpret/cluster_window_look` / `_context`). Masks off asks
 `ClipTiles.frame(..., masks=False)` for the plain picture, its drawn-tile cache keyed on the look,
 and washes a non-matching tile out instead of greying its mask. While a filter is on, a matching tile
 wears a 2 px frame in the mask tint (`live_montage.match_colours`, the one source for the tiles'
@@ -9042,7 +9032,7 @@ finished:
 
 - **The list** is a `QTreeWidget` drawn by `ReviewListDelegate`, two lines a row, in a
   `GripSplitter` with the review pane: 230 px until dragged, never under 180 px
-  (`LIST_MIN_PX`), the width kept across sessions under `splitters/audit_review_list`. A label: its
+  (`LIST_MIN_PX`), the width kept across sessions under `panes/audit_review_list/`. A label: its
   identity colour, bold name and — only once every cluster at or under it is reviewed,
   `audit_figures.complete` of `review_precision(path)` — its combined percentage on the right; then,
   muted, *182 clips · 3 of 3 clusters reviewed* (counting every cluster under it, which is what its
@@ -9147,8 +9137,7 @@ cluster and in INTERPRET's montage (faded, tagged), so INTERPRET stays true to t
 - **State.** `TemporalClusteringState.clip_edits` is a list of
   `{recording_id, subject, t_ns, end_t_ns, from_label, to_label, at}`: label **ids**, `to_label`
   `null` for removed, `at` ISO-8601 UTC. One entry per clip, the latest winning; *Put back*
-  removes the entry. A snapshot copies it with the rest of the state, and a state written before
-  the field reads as an empty list.
+  removes the entry. A snapshot copies it with the rest of the state.
   ```yaml
   clip_edits:
   - {recording_id: recording_001, subject: 0, t_ns: 510000000, end_t_ns: 765000000,
@@ -9341,8 +9330,8 @@ one-picture player every other surface embeds. Both choices are remembered (`cli
   code an aligned embedding turns its inputs by. Units are px or mm (`pixels_per_mm`), never a
   body-size unit of the window's own. The strips run at the **embedding cadence** (`lcm` of the
   tracking cadence and `every_n_frames`), with NaN breaks and an untracked lane where the track has
-  no row: what the method saw. No sidecar → `curves == []` and a note naming
-  `detail recording backfill-kinematics`; nothing is recomputed from RLE. A row is a `Curve` (name,
+  no row: what the method saw. No sidecar → `curves == []` and a note saying the embedding run
+  has no kinematics for the animal; nothing is recomputed from RLE. A row is a `Curve` (name,
   label, unit, `signed` / `floor_zero`), so the widget names no curve — `tests/gui/test_clip_strips_scan.py`
   fails if it does.
 
@@ -9411,9 +9400,9 @@ after which every clip starts together again. The clock is the footage's rate up
 - **The crop is fixed per clip** (`crop_box` over `ClipQueryPreview.clip_boxes`, the animal's
   boxes read off the detection rows in blocks), so a tile never jitters.
 - **Ownership and order.** A `ClusterMontage` is one export's: its decode contexts, per-clip
-  reads and threads (`core.cpu.thread_workers()`, the rule the embedding worker and the
-  kinematics backfill each had a copy of) are its own, and `close()` shuts the pool and drops
-  them, so a finished export holds nothing. It keeps no rendered tiles between exports: within
+  reads and threads (`core.cpu.thread_workers()`, the rule the embedding worker's render pool
+  had its own copy of) are its own, and `close()` shuts the pool and drops them, so a finished
+  export holds nothing. It keeps no rendered tiles between exports: within
   one export a frame sampled twice in a row is drawn once (`_export_tile`'s `held`). **Drawing
   before `prepare()` raises** (`RuntimeError`, "call prepare() before drawing") rather than
   preparing from inside a pool task — the port this replaced did, a nested blocking `pool.map`
@@ -9688,16 +9677,19 @@ the tab's **Rebuild clips**) recomputes the whole cache from the fit, reading th
 trajectories again only for a `centroid`-scored method (none is registered today); it is not an authored edit, so it is allowed on a finished run and refused on
 a snapshot view.
 
-**Caches and runs from before every node listed its clips still open.** Such a cache held per-node
+**A cache from before every node listed its clips reads as missing.** Such a cache held per-node
 member lists and JPEG thumbnails for nodes above a size floor (`list_*` / `thumb_*` arrays, a
-`min_cluster_s` attr, a `pictured` attr) and no per-run sums. Those arrays and attrs are ignored on
-read; the cache reads with `run_rows` and its siblings absent, every node still lists clips (one per
-leaf run, no minimum length, no typicality), and `stale_reason` says the cache predates
-typicality, so INTERPRET offers **Rebuild clips**. The floor's run keys, `min_cluster_s` in launch
-configs and params and `cache_floor_s` in state, are dropped on read by one helper
-(`configs/clustering_legacy.drop_legacy_floor`): in each state's `from_dict` and in each module's
-`validate`, so a run started from an old one launches without it. The columns added under the
-same `schema_version` (positions, then the per-run sums) are all additive.
+`min_cluster_s` attr, a `pictured` attr) and no per-run sums, and only a pre-release Detail wrote
+one. The pre-release markers on `node_cache`'s line (§2 *Stored formats*) match it, and one built
+under the first run-end rule (`built_from.rules` 1): the reader raises `FileNotFoundError` with
+*Made by a pre-release Detail; not supported.* as the reason, so INTERPRET opens to **Build the
+node cache** and AUDIT says the clips are not built, as for a cache a newer Detail built. Every
+array the release wrote (`run_rows`, `run_last_ns`, `run_cx`, `run_cy`) is required; the sums
+only one scoring writes stay optional.
+A cache under older `RULES` that is not pre-release still opens, and `stale_reason` says why it
+should be rebuilt. The size floor's run keys (`min_cluster_s` in launch configs and params,
+`cache_floor_s` in state) were gone before the first public release, and nothing reads them. The
+columns added under the same `schema_version` (positions, then the per-run sums) are all additive.
 
 **Member time is measured, never frames ÷ fps.** Member time is in seconds, so pose (whose
 members are frames) and temporal (whose members are bouts) mean the same thing by it. A pose member's time is
@@ -9724,13 +9716,15 @@ method's distance scale.
 
 ### Runs written with a granularity
 
-A run written before this redesign carries `state.granularity` and possibly `names_by_granularity`.
-**It still opens.** Its names fold onto nodes as labels (*Labels, and the three label states*), so
-the new screen shows them. Its
-old snapshots keep the artifact they pinned. On the first label edit, the live run is reprojected the
-new way (label-driven, unlabelled as one bucket), and that edit's `history.jsonl` entry records the
-migration (`migrated_names`, how many per-granularity names moved onto nodes, and `folded`, what
-the fold changed in words; `authored_run.reresolve_labels`). A run with no node cache opens to one action: **Build the node cache**, with progress.
+Only a pre-release Detail wrote a clustering state that has a `granularity`, `names_by_granularity`,
+flat `names`, or names stored per node with no label ids. Each is a pre-release marker on
+`temporal_state`'s line (§2 *Stored formats*), so such a run is refused with *Made by a pre-release
+Detail; not supported.* rather than having its names moved onto other clusters. The writer no
+longer writes `granularity` or `names_by_granularity` (`temporal_state` shape 1.2). A snapshot keeps
+the state it was taken from, and every snapshot a released Detail wrote holds `resolved_names`, the
+only place its names are read from (`authored_run.label_interpretation`).
+
+A run with no node cache opens to one action: **Build the node cache**, with progress.
 
 ### Progress and loading
 
@@ -9990,7 +9984,6 @@ both are authored runs, so §21's two required behaviors apply: the result view 
 - **Ranking is whole and one-directional**: for every method `rank_members` leaves no member under
   the node out, its distances ascend, and a child ranks only members its parent ranks
   (`tests/cluster_methods/test_member_order.py`, `test_hierarchy.py`).
-- **Old shards open**: a fit saved with the retired layout fields loads and ranks as one without.
 - **Label resolution**: every member's `label` is its deepest labelled ancestor's name and its
   `label_path` the chain above it; a member under no label is `unlabelled`; the same fit and labels
   always yield identical instances.
@@ -10004,8 +9997,9 @@ both are authored runs, so §21's two required behaviors apply: the result view 
 - **Every node's clips are the method's instances of it**: for every node, `NodeView.clips` equals
   `instances_for` with the node as the only group; `codebook_viterbi`'s order equals
   `rank_members`' (`tests/api/test_node_cache.py`, `test_node_members.py`).
-- **Old runs open**: a cache with member lists, thumbnails and a floor, a state with
-  `cache_floor_s` and params with `min_cluster_s` all read, and the keys are dropped on read.
+- **A pre-release cache reads as missing**: a cache with member lists, thumbnails, a floor or the
+  first run-end rule is refused with the pre-release sentence and offers the rebuild
+  (`tests/storage/test_pre_release_refusals.py`, `tests/api/test_node_cache.py`).
 - **Filters are exact**: `match_counts` equals a brute-force count over the members for a region, a
   metadata value, a range and their AND.
 - **Time in session trims and normalises** (`tests/api/test_cluster_filter.py`): recordings of
@@ -10023,7 +10017,8 @@ both are authored runs, so §21's two required behaviors apply: the result view 
 - **The three label states round-trip** through the artifact: noise, unlabelled and labelled come
   back distinguishable. Measures report unlabelled time as `unnamed_time`; `noise_time` is
   deliberately absent until a producer emits noise (§23, *The measures*).
-- **Runs written with a granularity still open**, and their snapshots still read as pinned.
+- **Runs written with a granularity are refused** as pre-release
+  (`tests/storage/test_pre_release_refusals.py`), and the writer no longer writes either field.
 - **Label leakage** (`tests/cluster_methods/test_registry.py::test_no_label_can_reach_a_method`):
   no method signature has a parameter a label could enter through. Discovery is unsupervised, so
   this must hold trivially, and it is exactly the kind of
@@ -11172,8 +11167,8 @@ editing the table locally and accidentally committing it.
 > writes the assignment beside the detect rows as tracking does beside detections, and then runs
 > the method's own cleanup per subject. Patch matching crops around each **detection** rather than
 > each tracked subject; the student runs on the whole frame and keeps every pose at or above
-> `min_pose_confidence`. Runs in the per-track layout are refused with a re-run message (§26
-> landed 2026-10-09). Multi-animal object tracking is not part of this revision: the surfaced
+> `min_pose_confidence`. Runs in the per-track layout are refused as made by a pre-release Detail
+> (§26 landed 2026-10-09). Multi-animal object tracking is not part of this revision: the surfaced
 > trackers still hold one subject, and nothing here assumes one.
 
 A **keypoint run** places named body points on the animals in each frame — the nose, the ears,
@@ -11669,8 +11664,10 @@ yaml; a reader checks both and fails on a mismatch. `C` = the model's `n_candida
 `instance_row`, from a detection row by `detection_row`. `frame_idx` counts within its part and is
 kept for display. A video part is its **`part_id`** everywhere (`part_001`, the file stem §3 and
 the other pipelines use), never a position in a sorted list, which changes meaning when a part is
-added. A store without `layout: "instances"` is the earlier per-track layout and is **refused** with
-"re-run keypoint detection", never read through a second path.
+added. A detect store without `layout: "instances"` is the earlier per-track layout, which only a
+pre-release Detail wrote: it is **refused** with "Made by a pre-release Detail; not supported."
+(markers on the detect part's, detect record's, track record's and job's lines, §2 *Stored
+formats*), never read through a second path.
 
 Sizes: ~1 KB per instance for detect at K = 12, C = 5;
 ~0.2 KB per frame for track. Raw output is written once and **never rewritten**: changing a filter,
@@ -12077,7 +12074,6 @@ still read, and the distill's rule that audit frames never build a student stays
 |---|---|
 | Detection run `status: "complete"` | Error |
 | Detection run's output still on disk (`recording_store.require_run_output`) | Error |
-| Detection run not made on the removed downsampled video (§4) | Error — re-run detection |
 | The source videos pass the integrity check (`video_integrity.validate_source_videos`, §3) | Error |
 | `model_id` in `KEYPOINT_MODELS` or a catalog record with `role: keypoints` | Error — list available methods |
 | `min_pose_confidence` in [0, 1], and set only for a method that `reports_confidence` | Error — name the method |
@@ -12097,7 +12093,7 @@ skeleton; `candidates` present iff `n_candidates > 1`.
 
 | Check | Action on failure |
 |---|---|
-| Detect run `status: "complete"` or stopped with coverage; its skeleton readable; its parts in the `instances` layout | Error — a per-track run says "re-run keypoint detection" |
+| Detect run `status: "complete"` or stopped with coverage; its skeleton readable; its parts in the `instances` layout | Error — a per-track run is refused as made by a pre-release Detail |
 | Tracking run `status: "complete"` and on the detect run's detection run; with none given, exactly one such run | Error — name the runs to choose between |
 | `match_min_inside` in (0, 1]; `match_mask_grow` ≥ 0 | Error with the field |
 | `method` registered; `needs_candidates` satisfied by the detect run's `n_candidates` | Error — name a method that fits |

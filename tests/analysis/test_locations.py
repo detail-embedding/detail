@@ -63,6 +63,7 @@ def _setup(tmp_path, detections, object_ids):
         "files": [
             {
                 "index": 0,
+                "id": "part_001",
                 "file": "video/part_001.mp4",
                 "timestamps": {"generated": rel, "user": None, "active": "generated"},
             }

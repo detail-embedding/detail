@@ -27,12 +27,11 @@ from detail.storage import experiment, recording
 from tests.module_clock import patch_module_time
 
 
-def test_part_stem_prefers_id_then_falls_back_to_file():
+def test_part_stem_is_the_parts_id():
     assert (
         recording.part_stem({"id": "part_002", "file": "video/part_002.mp4"})
         == "part_002"
     )
-    assert recording.part_stem({"file": "video/part_005.mp4"}) == "part_005"  # legacy
     assert (
         recording.part_stem({"id": "part_001", "source": {"root": "r", "rel": "a.mp4"}})
         == "part_001"
@@ -297,28 +296,14 @@ def test_active_timestamp_null_raises(recording_dir):
         recording.active_timestamp_csv(recording_dir, data, 0)
 
 
-# --- the one video source, and the legacy-run guard ------------------------ #
+# --- the one video source -------------------------------------------------- #
 def test_video_files_returns_the_recordings_own_parts():
-    data = {"video": {"files": [{"index": 0, "file": "video/part_001.mp4"}]}}
+    data = {
+        "video": {
+            "files": [{"index": 0, "id": "part_001", "file": "video/part_001.mp4"}]
+        }
+    }
     assert recording.video_files(data)[0]["file"] == "video/part_001.mp4"
-
-
-def test_legacy_downsampling_run_is_refused_not_misread():
-    """A run produced on downsampled video counts *its* frames, so reading it against the
-    recording's video resolves the wrong ones — silently. It must refuse instead."""
-    with pytest.raises(ValueError, match="no longer exists"):
-        recording.raise_on_legacy_downsampling(
-            {"id": "det_01", "downsampling_run_id": "ds_01"}
-        )
-
-
-def test_a_normal_run_passes_the_legacy_guard():
-    # Both shapes a current record can have: the field absent, or present and null.
-    recording.raise_on_legacy_downsampling({"id": "det_01", "every_n_frames": 4})
-    recording.raise_on_legacy_downsampling(
-        {"id": "det_01", "downsampling_run_id": None}
-    )
-    recording.raise_on_legacy_downsampling(None)
 
 
 def test_load_active_timestamps_cached_reads_the_map_once(recording_dir):
@@ -369,6 +354,7 @@ def _two_part_recording(experiment_dir):
         "files": [
             {
                 "index": 0,
+                "id": "part_001",
                 "file": "video/part_001.mp4",
                 "timestamps": {
                     "generated": "video/timestamps/generated/part_001.csv",
@@ -378,6 +364,7 @@ def _two_part_recording(experiment_dir):
             },
             {
                 "index": 1,
+                "id": "part_002",
                 "file": "video/part_002.mp4",
                 "timestamps": {
                     "generated": "video/timestamps/generated/part_002.csv",
