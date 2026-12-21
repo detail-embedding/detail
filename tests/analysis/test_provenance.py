@@ -11,7 +11,9 @@ def _recording_record():
     return {
         "schema_version": 1,
         "id": "s1",
-        "video": {"files": [{"index": 0, "file": "video/part_001.mp4"}]},
+        "video": {
+            "files": [{"index": 0, "id": "part_001", "file": "video/part_001.mp4"}]
+        },
         "streams": [{"name": "beh", "role": "behavior"}],
         "detection_runs": [
             {"id": "det_01", "model_id": "model_002", "weights_source": "trained"}

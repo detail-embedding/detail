@@ -87,9 +87,14 @@ def syntax_problem(exc: yaml.YAMLError) -> str:
     return f"line {mark.line + 1}, column {mark.column + 1}: {problem}"
 
 
+#: How the sentence for a file a newer Detail made ends, whatever the item. A surface that
+#: holds only the message tells that refusal apart by it (``gui/unreadable.py``).
+NEWER_ENDING = "was made by a newer Detail. Update Detail to open it."
+
+
 def newer_sentence(noun: str) -> str:
     """The one sentence for a file a newer Detail made."""
-    return f"This {noun} was made by a newer Detail. Update Detail to open it."
+    return f"This {noun} {NEWER_ENDING}"
 
 
 def display_path(path: Path | str) -> str:
@@ -197,7 +202,12 @@ def _at(body: Any, part: str) -> Iterator[Any]:
             yield from _at(child, rest)
 
 
-def _holds(condition: formats.Condition, body: Mapping) -> bool:
+def _holds(condition: formats.Condition, body: Mapping, path: Path | str) -> bool:
+    if condition.part == formats.FOLDER_PART:
+        found = any(
+            entry.is_dir() for entry in Path(path).parent.glob(condition.member)
+        )
+        return found if condition.test == "has" else not found
     for block in _at(body, condition.part):
         if not isinstance(block, Mapping):
             continue
@@ -210,7 +220,16 @@ def _holds(condition: formats.Condition, body: Mapping) -> bool:
             and block.get(condition.member) == condition.value
         ):
             return True
+        if condition.test == "set" and _says_something(block.get(condition.member)):
+            return True
     return False
+
+
+def _says_something(value: object) -> bool:
+    """Not null, and not an empty list, mapping or text."""
+    if isinstance(value, (Mapping, list, str)):
+        return bool(value)
+    return value is not None
 
 
 def _refuse_pre_release(
@@ -219,7 +238,7 @@ def _refuse_pre_release(
     for marker in row.pre_release:
         if marker.number != number or marker.scope != scope:
             continue
-        if all(_holds(condition, body) for condition in marker.when):
+        if all(_holds(condition, body, path) for condition in marker.when):
             shown = display_path(path)
             raise PreReleaseFormatError(
                 PRE_RELEASE,
@@ -493,16 +512,22 @@ def known_keys(
     return {key: value for key, value in data.items() if key in names}
 
 
-def check_entry(entry: Mapping, format: str, path: Path | str) -> None:
-    """Refuse one entry of a list that has a pre-release form (a marker of scope
-    ``"entry"`` on the format's line). A member this Detail does not know is read past.
+def check_entry(entry: Mapping, format: str, path: Path | str, list_name: str) -> None:
+    """Refuse one entry of the list ``list_name`` that has a pre-release form (a marker
+    of scope ``"entry"`` on the format's line). A member this Detail does not know is
+    read past.
+
+    A marker's parts are paths from the top of the file, as a file marker's are, so a
+    condition names the list it is about (``streams[]``) and holds for no other list's
+    entries.
 
     Raises:
         PreReleaseFormatError: the entry has a pre-release form.
     """
     row = formats.get(format)
+    alone = {list_name: [entry]}
     for marker in row.pre_release:
-        if marker.scope == "entry" and all(_holds(c, entry) for c in marker.when):
+        if marker.scope == "entry" and all(_holds(c, alone, path) for c in marker.when):
             shown = display_path(path)
             raise PreReleaseFormatError(
                 PRE_RELEASE,

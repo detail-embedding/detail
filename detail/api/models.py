@@ -49,8 +49,7 @@ class ImportedModelRef:
     description: str = ""
     notes: str = ""
     preview_path: Path | None = None  # absolute path to the preview image, if any
-    # source projects for the "from project(s)" column — a list (legacy single-source
-    # records are wrapped into one entry by ``_source_experiments``)
+    # source projects for the "from project(s)" column
     source_experiments: list[dict] = field(default_factory=list)
     # What the model is (§12 *Keypoint models in the catalog*): "detection" or "keypoint",
     # from the record's task. A keypoint model also carries the skeleton it is built with and
@@ -454,7 +453,9 @@ def _imported_ref(rec: dict) -> ImportedModelRef:
         description=rec.get("description", ""),
         notes=rec.get("notes", ""),
         preview_path=(imported_store.model_dir(mid) / preview) if preview else None,
-        source_experiments=_source_experiments(rec.get("provenance")),
+        source_experiments=list(
+            (rec.get("provenance") or {}).get("source_experiments") or []
+        ),
         role=_catalog_role(rec),
         task=rec.get("task"),
         skeleton=Skeleton.from_dict(skeleton) if skeleton else None,
@@ -495,20 +496,6 @@ def negative_metrics_note(negative_names: list[str]) -> str | None:
         f"mAP50 averages in {', '.join(negative_names)}, which this model learned but "
         "never reports"
     )
-
-
-def _source_experiments(provenance: dict | None) -> list[dict]:
-    """Source projects for the 'from project(s)' column — always a list. Accepts the
-    **legacy single-source** shape (``source_experiment_name``/``_id``) and wraps it into a
-    one-element list, so models promoted before the schema change still render."""
-    if not provenance:
-        return []
-    if provenance.get("source_experiments"):
-        return list(provenance["source_experiments"])
-    name = provenance.get("source_experiment_name")
-    if name:
-        return [{"name": name, "id": provenance.get("source_experiment_id")}]
-    return []
 
 
 def inspect_checkpoint(weights_path: Path | str) -> dict:

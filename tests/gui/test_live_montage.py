@@ -1376,25 +1376,6 @@ def test_show_menu_draws_every_layer_and_keeps_them_for_the_page(montage, qapp):
         again.deleteLater()
 
 
-def test_a_page_with_no_look_of_its_own_reads_the_old_show_masks_once(qapp):
-    from PyQt6.QtCore import QSettings
-
-    from detail.gui.live_montage import MASKS_KEY
-
-    QSettings().remove("interpret/test_look_fresh")
-    QSettings().setValue(MASKS_KEY, "0")
-    fresh = _montage(
-        aligned_key="interpret/test_aligned", look_key="interpret/test_look_fresh"
-    )
-    try:
-        assert not fresh.masks() and not fresh.look().mask_trail
-        assert fresh.look().footage
-    finally:
-        fresh._worker.stop()
-        fresh.deleteLater()
-        QSettings().remove(MASKS_KEY)
-
-
 # -- which picture next: the tiles in view first (the montage-priority change) -------------- #
 #
 # The class: a request queue that serves in the order requests were *made* rather than the order

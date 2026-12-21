@@ -116,6 +116,7 @@ def _setup(tmp_path):
         "files": [
             {
                 "index": 0,
+                "id": "part_001",
                 "file": "video/part_001.mp4",
                 "timestamps": {
                     "generated": "video/timestamps/generated/part_001.csv",
@@ -210,6 +211,7 @@ def test_a_recording_whose_parts_differ_in_size_fails_detection_naming_both(tmp_
     second = dict(data["video"]["files"][0])
     second.update(
         index=1,
+        id="part_002",
         file="video/part_002.mp4",
         timestamps={
             "generated": "video/timestamps/generated/part_002.csv",
@@ -490,6 +492,7 @@ def test_multi_gpu_writes_per_part_zarrs(tmp_path, monkeypatch):
     data["video"]["files"].append(
         {
             "index": 1,
+            "id": "part_002",
             "file": "video/part_002.mp4",
             "timestamps": {
                 "generated": "video/timestamps/generated/part_002.csv",
@@ -532,6 +535,7 @@ def test_multi_gpu_more_parts_than_gpus(tmp_path, monkeypatch):
         data["video"]["files"].append(
             {
                 "index": i - 1,
+                "id": f"part_{i:03d}",
                 "file": f"video/part_{i:03d}.mp4",
                 "timestamps": {
                     "generated": f"video/timestamps/generated/part_{i:03d}.csv",
@@ -594,6 +598,7 @@ def test_multi_gpu_progress_aggregated_across_parts(tmp_path, monkeypatch):
     data["video"]["files"].append(
         {
             "index": 1,
+            "id": "part_002",
             "file": "video/part_002.mp4",
             "timestamps": {
                 "generated": "video/timestamps/generated/part_002.csv",
@@ -707,6 +712,7 @@ def test_multi_gpu_real_spawn_pool(tmp_path, monkeypatch):
     data["video"]["files"].append(
         {
             "index": 1,
+            "id": "part_002",
             "file": "video/part_002.mp4",
             "timestamps": {
                 "generated": "video/timestamps/generated/part_002.csv",

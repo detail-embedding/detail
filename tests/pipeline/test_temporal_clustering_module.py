@@ -187,11 +187,11 @@ def test_the_job_carries_every_field_by_name():
 def test_the_state_round_trips_through_yaml(tmp_path):
     state = temporal_runs.TemporalClusteringState(
         embed_run_id="emb_01",
+        embed_run_ids={"rec_a": "emb_01", "rec_b": "emb_01"},
         track_id=1,
         method="dtw_finch",
         method_params={"band_s": 0.27},
         source_recording_ids=["rec_a", "rec_b"],
-        granularity=30,
         labels={"L1": "rearing"},
         node_labels={"40": "L1", "41": "L1"},
         resolved_names={"L1": "rearing"},
@@ -200,21 +200,11 @@ def test_the_state_round_trips_through_yaml(tmp_path):
     assert temporal_runs.read_temporal_state(tmp_path) == state
 
 
-def test_an_unset_granularity_is_not_zero(tmp_path):
-    """A fitted-but-uninterpreted run and a run set to zero clusters are different facts, and a
-    dataclass that stored both as 0 could not tell them apart."""
-    state = temporal_runs.TemporalClusteringState(
-        embed_run_id="emb_01", track_id=0, method="dtw_finch"
-    )
-    temporal_runs.write_temporal_state(tmp_path, state)
-    assert temporal_runs.read_temporal_state(tmp_path).granularity is None
-
-
 def test_names_are_keyed_by_str_whichever_way_they_arrive(tmp_path):
     """A cluster id is an int in the method and a string in the CSV; YAML would round-trip them
     differently on the two paths without the coercion."""
     state = temporal_runs.TemporalClusteringState(
-        embed_run_id="emb_01", track_id=0, method="dtw_finch", granularity=12
+        embed_run_id="emb_01", track_id=0, method="dtw_finch"
     )
     state.names[0] = "rearing"  # an int, the way a method hands one over
     temporal_runs.write_temporal_state(tmp_path, state)
@@ -236,7 +226,6 @@ def test_the_manifest_declares_exclusive_overlap_without_claiming_full_coverage(
         embed_run_id="emb_01",
         track_id=0,
         method="dtw_finch",
-        granularity=4,
         labels={"L1": "rearing"},
         node_labels={"9": "L1"},
         resolved_names={"L1": "rearing"},
@@ -254,7 +243,8 @@ def test_the_manifest_declares_exclusive_overlap_without_claiming_full_coverage(
     # The unlabelled bucket gets an entry with no name: what `unnamed_time` is offered on (#24).
     assert manifest["names"] == {"L1": ["rearing"], "unlabelled": []}
     assert "score" not in manifest
-    assert manifest["method"]["granularity"] == 4
+    # A cluster count was a pre-release run's setting; the artifact no longer carries one.
+    assert "granularity" not in manifest["method"]
 
 
 def test_a_run_whose_fit_never_finished_says_so(tmp_path):
@@ -906,15 +896,15 @@ def test_a_fit_writes_where_each_instance_happened(
 def test_a_fit_over_an_embedding_without_kinematics_writes_no_features(
     experiment_dir, recording_dir, make_embedding_run
 ):
-    """Absent, not empty. A run whose embedding predates §14's kinematics has no position to
-    report, and that is fixable by backfilling — an empty file would say the opposite.
+    """Absent, not empty. A run whose embedding has no §14 kinematics has no position to
+    report — an empty file would say it looked and found nothing to place.
     """
     from detail.storage import behavior_output as bo
 
     proj, run = _fitted_run(experiment_dir, recording_dir, make_embedding_run)
     run_dir = analysis_store.analysis_dir(proj.dir, run.id)
     assert not (run_dir / bo.FEATURES_FILENAME).exists()
-    # `None`, not `{}`: absent and empty are different answers and only absent is actionable
-    # (`recording backfill-kinematics`). Sharing one encoding is what hid the difference from
-    # every reader — the recorded class in tests/storage/test_behavior_audit.py.
+    # `None`, not `{}`: absent and empty are different answers. Sharing one encoding is what
+    # hid the difference from every reader — the recorded class in
+    # tests/storage/test_behavior_audit.py.
     assert bo.read_instance_features(run_dir) is None

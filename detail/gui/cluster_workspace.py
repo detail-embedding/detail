@@ -293,6 +293,9 @@ class ClusterWorkspace(MultiViewWorkspace):
         # card must follow without a page reload.
         self._interpret.changed.connect(self._interpret.refresh_audit)
         self._interpret.status_changed.connect(self._audit.reload)
+        # AUDIT's clips are the node cache's: built or rebuilt on INTERPRET, they are read
+        # again here, or the tab goes on saying they are not built until the run is reopened.
+        self._interpret.cache_changed.connect(self._audit.reload)
         # The cluster picked on INTERPRET is a lane under BROWSE's ethogram.
         self._interpret.lane_changed.connect(self._browse.set_cluster_lane)
         self._tabs.addTab(self._interpret, INTERPRET)
@@ -334,6 +337,9 @@ class ClusterWorkspace(MultiViewWorkspace):
         self._audit.node_requested.connect(self._open_node)
         # A judgment on AUDIT changes a cluster's figure: the ring and the card follow it.
         self._audit.changed.connect(self._interpret.refresh_audit)
+        # A clip removed or moved on AUDIT is a bout BROWSE lists shorter, split or gone: the
+        # output it reads was reprojected, the same as for a label written on INTERPRET.
+        self._audit.changed.connect(self._browse.reload)
         layout.addWidget(self._tabs)
 
     def _on_tab(self, _index: int) -> None:

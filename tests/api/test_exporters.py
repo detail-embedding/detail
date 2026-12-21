@@ -731,11 +731,10 @@ def test_instances_carry_the_position_of_each_bout(authored_cohort, tmp_path):
 def test_a_run_with_no_positions_has_no_position_columns(authored_cohort, tmp_path):
     """Absent columns and blank cells are two different answers, so they look different.
 
-    No `instance_features.csv` means the run predates §14's kinematics, which
-    `detail recording backfill-kinematics` fixes — so the header says the export could not know.
-    A blank cell under a header that exists means the bout itself had no placeable frame, which
-    needs no action. Collapsing the two is the `human_label=None` class
-    (`tests/storage/test_behavior_audit.py`).
+    No `instance_features.csv` means none of the run's embedding runs had §14 kinematics for
+    the animals it analyzed, so the header says the export could not know. A blank cell under a
+    header that exists means the bout itself had no placeable frame. Collapsing the two is the
+    `human_label=None` class (`tests/storage/test_behavior_audit.py`).
     """
     rows = _rows(
         _export(authored_cohort, ["instances"], tmp_path).dest / "instances.csv"

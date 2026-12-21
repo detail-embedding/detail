@@ -15,8 +15,8 @@ Layout (§26 "Run directory structure")::
         job.json · track.yaml · assignments/part_<id>.zarr · track_<id>/part_<id>.zarr
 
 A run in the per-track detect layout from before 2026-10-21 (``track_<id>/`` under the detect
-run, a ``tracking_run_id`` in its yaml) is refused with ``LegacyKeypointLayoutError`` — "re-run
-keypoint detection" — and never read through a second path.
+run, no ``detection_run_id`` in its yaml) is refused as a pre-release form when its record is
+read (its line's markers in ``core/formats.py``), and never read through a second path.
 """
 
 from __future__ import annotations
@@ -31,11 +31,7 @@ from detail.storage.keypoint_zarr import (
     KeypointAssignmentPartReader,
     KeypointDetectPartReader,
     KeypointTrackPartReader,
-    LegacyKeypointLayoutError,
-    legacy_message,
 )
-
-__all__ = ["LegacyKeypointLayoutError"]
 
 DETECT_DIRNAME = "keypoint_detect"
 DETECT_YAML = "detect.yaml"
@@ -143,7 +139,7 @@ class KeypointDetectRun:
     instances, and the instances on a frame (what the viewer draws).
 
     Raises:
-        LegacyKeypointLayoutError: The run is in the per-track layout (before 2026-10-21).
+        PreReleaseFormatError: The run is in the per-track layout (before 2026-10-21).
     """
 
     def __init__(self, recording_dir: Path | str, run_id: str) -> None:
@@ -151,10 +147,6 @@ class KeypointDetectRun:
         self.run_id = run_id
         self.dir = detect_run_dir(recording_dir, run_id)
         self.meta = read_detect_yaml(self.dir)
-        if "detection_run_id" not in self.meta or any(self.dir.glob("track_*")):
-            raise LegacyKeypointLayoutError(
-                legacy_message(f"keypoint detect run {run_id!r}")
-            )
         self._frame_idx: dict[str, np.ndarray] = {}
 
     @property
@@ -269,7 +261,7 @@ class KeypointTrackRun:
     points (``instance_row`` joins a row back to the detect run's instance).
 
     Raises:
-        LegacyKeypointLayoutError: The run was made from a per-track detect run.
+        PreReleaseFormatError: The run was made from a per-track detect run.
     """
 
     def __init__(self, recording_dir: Path | str, run_id: str) -> None:
@@ -277,14 +269,6 @@ class KeypointTrackRun:
         self.run_id = run_id
         self.dir = track_run_dir(recording_dir, run_id)
         self.meta = read_track_yaml(self.dir)
-        if "tracking_run_id" not in self.meta:
-            raise LegacyKeypointLayoutError(
-                legacy_message(
-                    f"keypoint track run {run_id!r} (from detect run "
-                    f"{self.meta.get('detect_run_id')!r})"
-                )
-                + ", then keypoint track"
-            )
         self._frame_idx: dict[tuple[int, str], np.ndarray] = {}
 
     @property

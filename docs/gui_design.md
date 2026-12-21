@@ -645,10 +645,8 @@ Project rail (only inside a project — open an experiment from Experiments):
   `panes/<key>/` (`sizes`, `open` — the width a shut panel reopens at — and `shut`), written on
   every drag and fold and read by `GripSplitter.remember()` when the page is rebuilt — so a width
   the user set survives `_discard_content`, which rebuilds the page on every navigation, and the
-  session. The navigation is one of them (`panes/navigation/`). The keys from before one scheme
-  existed (`window/rail_split`, `window/nav_hidden`, `window/nav_width`,
-  `splitters/interpret_filters_width` / `_folded`, `splitters/<key>`) are read once and removed. A
-  saved split in which a pane that cannot fold is at zero is not restored. Other per-page state
+  session. The navigation is one of them (`panes/navigation/`). A saved split in which a pane
+  that cannot fold is at zero is not restored. Other per-page state
   (selections, scroll positions) is not persisted. Guarded by `tests/gui/test_window_state.py`,
   which also scans for the Qt calls themselves — this rule was written down and believed for a long
   time while none of it existed — and `tests/gui/test_grip_splitter.py` (a second instance reads
@@ -984,9 +982,9 @@ model's own, always first and always present), **baselines** shipped in `configs
 (settings, never selections, so one travels between experiments and machines), and **previous
 runs**, newest first. Picking one means "the form is now this", so it rebuilds rather than
 overlaying — a form left part one thing and part another, with nothing on screen saying so, is
-the bug. A run recorded before the form could take a config back is offered **disabled with the
-reason**, not hidden ("grey out, don't hide"): a user who made that run and cannot find it here
-would reasonably conclude the list is broken. The payload rides in `itemData` and the label is
+the bug. A run with no saved settings (it stopped before they were written) is offered
+**disabled with the reason**, not hidden ("grey out, don't hide"): a user who made that run
+and cannot find it here would reasonably conclude the list is broken. The payload rides in `itemData` and the label is
 display only — `currentText()` is a sentence, not an id, the `selected_model_id` lesson one
 surface over. This replaced a *Refine* button gated on a run being non-mutable, which reached
 2 of 9 analysis modules and no processing module at all.

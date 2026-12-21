@@ -49,6 +49,7 @@ def _add_tracked_recording(experiment, sid, *, complete=True):
         "files": [
             {
                 "index": 0,
+                "id": "part_001",
                 "file": "video/part_001.mp4",
                 "timestamps": {"generated": rel, "user": None, "active": "generated"},
             }
@@ -67,6 +68,7 @@ def _add_tracked_recording(experiment, sid, *, complete=True):
             "conf_threshold": 0.25,
             "prompt_fingerprint": "fp",
             "prompt_classes": ["mouse"],
+            "every_n_frames": 1,
         }
     ]
     data["tracking_runs"] = [
@@ -81,6 +83,7 @@ def _add_tracked_recording(experiment, sid, *, complete=True):
                 "iou_threshold": 0.5,
                 "max_missed_frames": 5,
             },
+            "every_n_frames": 1,
         }
     ]
     recording_store.write_recording(sdir, data)
@@ -169,25 +172,19 @@ def test_location_analysis_accepts_tracking_spec(tmp_path):
     }
 
 
-def test_location_job_from_dict_legacy_single_id_shim():
-    """A pre-spec job (single ``tracking_run_id``) reads as a uniform per-recording map, so
-    a durable analysis launched before the spec change still replays from job.json (§6.5).
+def test_location_job_from_dict_reads_a_job_from_before_the_options():
+    """A job from before the measurement options existed measured every frame, which is what
+    the config model's defaults say; one written while thin-part removal existed still reads.
     """
     from detail.pipeline.location_analysis import LocationAnalysisJob
 
-    legacy = {
+    before_options = {
         "job_id": "an_01",
         "source_recording_ids": ["s1", "s2"],
-        "tracking_run_id": "track_01",
+        "tracking_run_ids": {"s1": "track_01", "s2": "track_01"},
         "created_at": "t",
     }
-    assert LocationAnalysisJob.from_dict(legacy).tracking_run_ids == {
-        "s1": "track_01",
-        "s2": "track_01",
-    }
-    # a job from before the measurement options existed measured every frame, which is
-    # what the config model's defaults say
-    assert LocationAnalysisJob.from_dict(legacy).sample_fps is None
+    assert LocationAnalysisJob.from_dict(before_options).sample_fps is None
     new = LocationAnalysisJob(
         "an_02", ["s1", "s2"], {"s1": "track_02", "s2": "track_01"}, "t", 5.0
     )
@@ -214,7 +211,7 @@ def test_location_validate_resolves_tracking_spec_to_divergent_ordinals(tmp_path
         return {
             "id": rid, "status": "complete", "output": f"tracking/{rid}/", "created_at": "t",
             "tracker_id": "anchor_tracker", "arena_ids": [], "hyperparams": {"conf_threshold": 0.5},
-            **over,
+            "every_n_frames": 1, **over,
         }  # fmt: skip
 
     proj = Experiment.create("p", tmp_path)

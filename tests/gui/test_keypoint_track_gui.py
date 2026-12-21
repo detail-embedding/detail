@@ -16,6 +16,7 @@ from detail.configs.keypoint_track import (
 from detail.gui.modules.registry import GUI_MODULES
 from detail.pipeline import keypoint_track
 from detail.storage import recording as recording_store
+from tests import experiments
 from tests.gui.conftest import drain_until
 from tests.pipeline.test_keypoint_detect import _config, _run
 from tests.pipeline.test_keypoint_detect import tracked  # noqa: F401 — the fixture
@@ -207,13 +208,9 @@ def track_runs(tracked):  # noqa: F811 — the imported fixture
     _run(it, recording, _config())
     data = recording_store.read_recording(recording.dir)
     data.setdefault("keypoint_detect_runs", []).append(
-        {
-            "id": "kd_01",
-            "status": "complete",
-            "detection_run_id": "det_01",
-            "model_id": "fake_kp",
-            "output": "keypoint_detect/kd_01/",
-        }
+        experiments.run_entry(
+            "keypoint_detect", "kd_01", detection_run_id="det_01", model_id="fake_kp"
+        )
     )
     recording_store.write_recording(recording.dir, data)
     _track_run(it, recording, {"detect_run_id": "kd_01", "method": None, "config": {}})

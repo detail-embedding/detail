@@ -2,12 +2,12 @@
 keeps it the one.
 
 **The class.** ``max(1, min(8, (os.cpu_count() or 4) - 1))`` was spelled out in the embedding
-worker and in the kinematics backfill, and the clip montage arrived with a third answer to the
-same question (``WORKERS = 6``, a constant right on one box). Two copies can be tolerated; the
-third becomes one mechanism (``CLAUDE.md``, *Sizing a change*). The scan below fails on an
-``os.cpu_count()`` anywhere under ``detail/`` but ``core/cpu.py`` and the sites in ``ALLOWED``,
-each of which answers a *different* question and says so. An entry is a claim: one whose site
-has stopped calling ``os.cpu_count()`` fails rather than sitting here excusing nothing.
+worker and in the kinematics backfill (since removed), and the clip montage arrived with a third
+answer to the same question (``WORKERS = 6``, a constant right on one box). Two copies can be
+tolerated; the third becomes one mechanism (``CLAUDE.md``, *Sizing a change*). The scan below
+fails on an ``os.cpu_count()`` anywhere under ``detail/`` but ``core/cpu.py`` and the sites in
+``ALLOWED``, each of which answers a *different* question and says so. An entry is a claim: one
+whose site has stopped calling ``os.cpu_count()`` fails rather than sitting here excusing nothing.
 """
 
 import pathlib
@@ -83,11 +83,10 @@ def test_sibling_pools_split_the_cores(monkeypatch, cores, share, want):
     assert cpu.thread_workers(share=share) == want
 
 
-def test_the_two_pools_that_had_their_own_copy_use_the_rule():
-    from detail.pipeline import _embedding_worker, kinematics_backfill
+def test_the_render_pool_that_had_its_own_copy_uses_the_rule():
+    from detail.pipeline import _embedding_worker
 
     assert _embedding_worker._render_workers() == cpu.thread_workers()
-    assert kinematics_backfill._decode_workers() == cpu.thread_workers()
 
 
 def test_no_module_but_the_rule_counts_cores_itself():

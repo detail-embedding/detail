@@ -403,8 +403,7 @@ class _QuickSegmentResult(QWidget):
             [str(c) for c in self._columns["class_name"]]
         )
         self._n = int(result["n_processed"])
-        # The clip's own frame_idx -> t_ns map, so the row can say the time; a run written
-        # before the map existed has none, and shows none rather than frame ÷ fps.
+        # The clip's own frame_idx -> t_ns map, so the row can say the time.
         self._t_ns = engine.load_timestamps(run_dir, result)
 
         layout = QVBoxLayout(self)
@@ -454,7 +453,7 @@ class _QuickSegmentResult(QWidget):
         layout.addWidget(self._progress)
 
         self._scrubber.set_total(self._n)
-        if self._t_ns is not None and len(self._t_ns) >= self._n:
+        if len(self._t_ns) >= self._n:
             self._scrubber.set_timestamps(self._t_ns[: self._n])
         self._scrubber.set_frame(0)
 
@@ -864,7 +863,7 @@ def _uniform_stride(entries: list[dict]) -> int | None:
 
 def _sample_times(run_dir: Path, entries: list[dict]):
     """Each sampled position's ``t_ns``, gathered from its part's saved map — or ``None`` when a
-    part has no map (a run written before maps were saved), since a partial time row is a guess.
+    position lies past its part's map, since a partial time row is a guess.
 
     Not uniform, so not a slice: the positions are scattered across parts and frames.
     """
@@ -873,10 +872,9 @@ def _sample_times(run_dir: Path, entries: list[dict]):
     for entry in entries:
         part = int(entry["part_index"])
         if part not in maps:
-            path = Path(run_dir) / engine.TIMESTAMPS_DIRNAME / f"part_{part:03d}.npy"
-            if not path.is_file():
-                return None
-            maps[part] = np.load(path)
+            maps[part] = np.load(
+                Path(run_dir) / engine.TIMESTAMPS_DIRNAME / f"part_{part:03d}.npy"
+            )
         frame = int(entry["frame_idx"])
         if frame >= len(maps[part]):
             return None

@@ -223,6 +223,9 @@ GUARD_FILES = frozenset(
         "tests/storage/test_record_doorway.py",
         # No module holds its own copy of a format's number.
         "tests/storage/test_format_numbers.py",
+        # Every pre-release marker in the table refuses a body built from its own
+        # conditions, and a later number is never its business.
+        "tests/storage/test_pre_release_refusals.py",
         # No typed reader drops or stops on a setting it does not know; every module
         # names its stored settings.
         "tests/core/test_unknown_settings.py",

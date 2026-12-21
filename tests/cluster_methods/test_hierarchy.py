@@ -7,8 +7,7 @@ returns the right *number* of clusters, still renders, still runs to completion 
 partitions it returns at two settings need not agree about which cluster a row is in.
 
 ``tests/analysis/test_cluster_tree.py`` pins the builder. This file pins the wiring: that each
-method stores the tree, rebuilds it when a shard predates it, and no longer reaches for the
-refinement it replaced.
+method stores the tree and no longer reaches for the refinement it replaced.
 """
 
 import numpy as np
@@ -177,39 +176,15 @@ def test_an_off_rung_setting_never_refines_a_matrix(method_id, fits, monkeypatch
     assert len(np.unique(fit.labels_at(off_rung))) == off_rung
 
 
-@pytest.mark.parametrize("method_id", sorted(_methods()))
-def test_a_shard_written_before_the_tree_still_opens(method_id, fits, tmp_path):
-    """Real experiments hold fits from before this existed; they rebuild rather than refuse.
-
-    Built by writing a real shard and deleting the tree keys, so it is the actual absence a loader
-    meets — not a hand-made file that might differ from what ``serialize`` produces in some other
-    way and pass for the wrong reason.
-    """
-    method, fit = fits[method_id]
-    path = tmp_path / f"fit{method.shard_suffix}"
-    method.serialize(fit, path)
-    with np.load(path, allow_pickle=True) as data:
-        kept = {k: data[k] for k in data.files if not k.startswith("tree_")}
-    assert len(kept) < len(
-        np.load(path, allow_pickle=True).files
-    ), "nothing was stripped"
-    np.savez_compressed(path, **kept)
-
-    old = method.load(path)
-    assert old._tree is None, "the stripped shard must exercise the rebuild"
-    spec = method.granularity_of(old)
-    for k in sorted(set(list(spec.rungs) + [max(spec.minimum, min(7, spec.maximum))])):
-        assert np.array_equal(
-            np.asarray(old.labels_at(k)), np.asarray(fit.labels_at(k))
-        ), f"{method_id}: a rebuilt tree labels {k} differently"
-
-
 def _node_of_cluster(method, fit, granularity: int) -> dict[int, int]:
-    """Each cluster id at ``granularity`` mapped to its tree node, via the module's own join."""
-    from detail.api import authored_run
+    """Each cluster id at ``granularity`` mapped to its tree node: every item carries the
+    node its leaf sits at when the tree is cut there, and a cluster is the items sharing one
+    such node."""
+    from detail.analysis import segmentation
 
-    labels = fit.labels_at(granularity)
-    nodes = authored_run.cluster_nodes(method.hierarchy_of(fit), labels, granularity)
+    tree = method.hierarchy_of(fit)
+    per_item = tree.leaf_nodes_at(int(granularity))[tree.leaf_of_row]
+    nodes = segmentation.parent_map(np.asarray(fit.labels_at(granularity)), per_item)
     return {cluster: int(node) for cluster, node in enumerate(nodes)}
 
 
@@ -317,35 +292,6 @@ def _covered(order) -> set[int]:
     for instance, _distance in order:
         out.update(range(int(instance.start_row), int(instance.end_row) + 1))
     return out
-
-
-@pytest.mark.parametrize("method_id", sorted(_methods()))
-def test_a_fit_saved_with_the_retired_layout_still_loads(method_id, fits, tmp_path):
-    """A shard an older build wrote carries the 2-D layout fields; loading must ignore them.
-
-    ``projection_points``, ``projection_layout`` and ``coords`` were written by every method's
-    ``serialize`` until the interpretation screen stopped drawing a scatter (§22). Fits on disk in
-    real experiments still have them, and a run that will not reopen loses its naming work.
-    """
-    method, fit = fits[method_id]
-    path = tmp_path / f"fit{method.shard_suffix}"
-    method.serialize(fit, path)
-    with np.load(path, allow_pickle=True) as data:
-        stored = {key: data[key] for key in data.files}
-    assert not {"projection_points", "projection_layout", "coords"} & set(stored)
-    np.savez_compressed(
-        path,
-        **stored,
-        projection_points=50000,
-        projection_layout="umap",
-        coords=np.zeros((len(method.member_leaves(fit)), 3), dtype=np.float64),
-    )
-
-    loaded = method.load(path)
-    assert np.array_equal(method.member_leaves(loaded), method.member_leaves(fit))
-    tree = method.hierarchy_of(loaded)
-    root = tree.leaves_under(tree.n_nodes - 1)
-    assert method.rank_members(loaded, root) == method.rank_members(fit, root)
 
 
 @pytest.mark.parametrize("method_id", sorted(_methods()))

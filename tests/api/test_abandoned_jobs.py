@@ -150,6 +150,8 @@ def _config(kind: str) -> dict:
             "logit_threshold": 0.5,
             "min_contour_area": 100,
             "val_split": 0.15,
+            "background_share": 0.0,
+            "negative_prompt": None,
         },
     }
 

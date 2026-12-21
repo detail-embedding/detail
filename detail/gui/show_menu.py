@@ -104,12 +104,8 @@ def layers_of(look: TileLook):
     )
 
 
-def remembered_look(key: str, *, masks_key: str | None = None) -> TileLook:
-    """The look kept under ``key`` (``remember_look``), the orientation aside.
-
-    ``masks_key``: the older *Show masks* setting to start from when ``key`` holds nothing yet
-    — read once, so a page that had masks off opens with them off.
-    """
+def remembered_look(key: str) -> TileLook:
+    """The look kept under ``key`` (``remember_look``), the orientation aside."""
     stored = QSettings().value(key)
     if isinstance(stored, str):
         names = set(stored.split(",")) if stored else set()
@@ -119,9 +115,6 @@ def remembered_look(key: str, *, masks_key: str | None = None) -> TileLook:
             )
         except ValueError:
             pass
-    if masks_key is not None:
-        masks = str(QSettings().value(masks_key, "1")) not in ("0", "false")
-        return TileLook(masks=masks, mask_trail=masks)
     return TileLook()
 
 

@@ -820,30 +820,24 @@ def register_student(experiment: "Experiment", run_id: str, record: dict) -> dic
     model["task"] = "pose"
     model["model_family"] = "yolo_pose"
     model["weights_sha256"] = digest
-    # A record written before the teacher field names track runs (the retired teacher).
-    teacher = cfg.get("teacher") or {
-        "kind": "keypoint_track",
-        "track_runs": dict(cfg.get("track_runs") or {}),
-    }
+    teacher = cfg["teacher"]
     model["teacher"] = {
-        "kind": teacher.get("kind"),
+        "kind": teacher["kind"],
         "distill_run_id": run_id,
         "dataset_id": (stages.get("label") or {}).get("dataset_id"),
     }
-    for runs in ("detect_runs", "track_runs"):
-        if teacher.get(runs):
-            model["teacher"][runs] = dict(teacher[runs])
-    if teacher.get("kind") == "keypoint_detect" and teacher.get("tracking_runs"):
+    if teacher["kind"] == "keypoint_detect":
+        model["teacher"]["detect_runs"] = dict(teacher["detect_runs"])
         # the subjects the detect runs' poses were assigned to (§26 *Assignment*)
         model["teacher"]["tracking_runs"] = dict(teacher["tracking_runs"])
-    if teacher.get("kind") == "model":
+    if teacher["kind"] == "model":
         model["teacher"].update(
             model_id=teacher.get("model_id"),
             example_set={
                 "id": (teacher.get("example_set") or {}).get("id"),
                 "digest": (teacher.get("example_set") or {}).get("digest"),
             },
-            tracking_runs=dict(teacher.get("tracking_runs") or {}),
+            tracking_runs=dict(teacher["tracking_runs"]),
         )
     if teacher.get("skeleton_ref"):
         model["skeleton_ref"] = dict(teacher["skeleton_ref"])

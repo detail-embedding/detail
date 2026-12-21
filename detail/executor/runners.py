@@ -100,14 +100,6 @@ class ProcessingModule(ABC):
     # recurses through. A module that roots at the recording's video (detection) has
     # no lineage parent and leaves ``lineage_ref`` None.
     identity_fields: tuple[str, ...] = ()
-    # What an identity field *means* when a record predates it. Only for a field whose
-    # absence has one honest reading — ``every_n_frames`` missing means the run processed
-    # every frame, because that was the only behaviour then. Without this, adding a field
-    # to ``identity_fields`` turns every run already on disk into an unresolvable
-    # per-recording sentinel (a safe but total false-split: no batch would ever again
-    # match two recordings' existing runs). A field with no such reading must be left out
-    # and recovered from job.json instead.
-    identity_defaults: dict[str, object] = {}
     lineage_ref: tuple[str, str] | None = None
     # Auxiliary inputs (§6.5, §26): ``(module_id, record_ref_field)`` pairs a run *may* read
     # beside its lineage parent — embedding's alignment reads a ``keypoint_track`` run. Each
@@ -205,14 +197,6 @@ class ProcessingModule(ABC):
         if config.get("processing_run_id") is not None:
             record["processing_run_id"] = config["processing_run_id"]
         return record
-
-    def recompute_identity_from_job(self, job) -> dict:
-        """Identity fields that ``extra_record_fields`` derives (not a straight copy
-        of config) — recovered from a typed job for *legacy* run records written
-        before those fields were recorded (§6.5 "Upstream run specs"). Default none;
-        detection overrides for ``prompt_fingerprint``, tracking for ``hyperparams``.
-        """
-        return {}
 
     def resolve_upstream_spec(
         self, recording_dir, recording_data: dict, config: dict

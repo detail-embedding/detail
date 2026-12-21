@@ -52,17 +52,7 @@ def create_experiment(
 NEWER_DETAIL = records.newer_sentence("experiment")
 
 
-def _refuse_legacy_layout(exp_dir: Path) -> None:
-    if (exp_dir / "sessions").is_dir() and not (exp_dir / "recordings").is_dir():
-        raise ValueError(
-            f"{exp_dir} uses the legacy 'sessions/' layout (before the "
-            f"Session->Recording rename). It was written by a pre-release version and "
-            f"has to be migrated before it can be opened."
-        )
-
-
-def _parse_config(exp_dir: Path, path: Path) -> dict:
-    _refuse_legacy_layout(exp_dir)
+def _parse_config(path: Path) -> dict:
     config = records.read_record(path, "experiment_config")
     if not config.get("name"):
         raise UserInputError(f"{path} has no 'name'")
@@ -76,7 +66,7 @@ def read_config(experiment_dir: Path | str) -> dict:
     and ``.description`` are separate properties over this one file, so a surface that shows
     both reads it twice, and Home does that once per card — four round trips per experiment
     for a value that changes when someone renames it. The validation runs on the miss, so a
-    malformed or legacy-layout experiment still raises on every call (an error is never
+    malformed or pre-release experiment still raises on every call (an error is never
     cached).
 
     Raises:
@@ -84,16 +74,15 @@ def read_config(experiment_dir: Path | str) -> dict:
         ValueError: If it is malformed or has no ``name``. A damaged file is an
             ``UnreadableFileError``; a ``schema_version`` above the one this Detail reads
             is a ``NewerFormatError`` whose message is :data:`NEWER_DETAIL` and whose
-            ``detail`` names the number found and the number read.
+            ``detail`` names the number found and the number read; an experiment only a
+            pre-release Detail made (a ``sessions/`` folder and no ``recordings/``) is a
+            ``PreReleaseFormatError``.
     """
     exp_dir = Path(experiment_dir)
     path = exp_dir / CONFIG_FILENAME
     try:
-        return read_cache.cached_document(path, lambda: _parse_config(exp_dir, path))
+        return read_cache.cached_document(path, lambda: _parse_config(path))
     except FileNotFoundError:
-        # The legacy check is what turns "no config.yaml" into an actionable message, so it
-        # runs on the failing path rather than costing two stats on every successful read.
-        _refuse_legacy_layout(exp_dir)
         raise FileNotFoundError(f"no {CONFIG_FILENAME} in {experiment_dir}") from None
 
 

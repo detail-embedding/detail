@@ -182,6 +182,7 @@ def _seed_recording(recording_dir, *, n_parts=1, n_frames=8):
         files.append(
             {
                 "index": i,
+                "id": part_name,
                 "file": f"video/{part_name}.mp4",
                 "timestamps": {
                     "generated": ts_rel,

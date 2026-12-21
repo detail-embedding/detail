@@ -103,6 +103,7 @@ def _video_part_with_timestamps(recording_dir, n_frames: int) -> dict:
     )
     return {
         "index": 0,
+        "id": "part_001",
         "file": "video/part_001.mp4",
         "timestamps": {
             "generated": "video/timestamps/generated/part_001.csv",

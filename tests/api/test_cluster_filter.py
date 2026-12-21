@@ -298,6 +298,7 @@ def _recording(root, recording_id, part_lengths, fps=30.0, start_ns=0):
         files.append(
             {
                 "index": i,
+                "id": f"part_{i + 1:03d}",
                 "file": f"video/part_{i + 1:03d}.mp4",
                 "timestamps": {"generated": rel, "user": None, "active": "generated"},
             }

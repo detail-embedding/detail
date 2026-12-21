@@ -473,8 +473,7 @@ class LabelingJob:
     model_id: str = "sam3"  # prompt-capable detection model doing the labeling
     model_variant: str | None = None  # None = the model's default variant
     # Largest share of the dataset kept as empty-label background frames. The API always
-    # passes LabelingConfig's resolved value; 0.0 is what a job recorded before the field
-    # existed did.
+    # passes LabelingConfig's resolved value.
     background_share: float = 0.0
     # Names, among `classes`, of the negative prompt's class (§12 *Negative prompt*): labelled
     # so the student learns it apart, kept out of the dataset's and the model's `classes`. A
@@ -518,7 +517,7 @@ class LabelingJob:
             sampling=d.get("sampling", "stratified"),
             model_id=d.get("model_id", "sam3"),
             model_variant=d.get("model_variant"),
-            background_share=d.get("background_share", 0.0),
+            background_share=d["background_share"],
             negative_classes=list(d.get("negative_classes") or []),
         )
 
@@ -746,7 +745,7 @@ class EmbeddingJob:
     # later comparability check knows whether the canvas is *allowed* to differ between
     # recordings: a per_recording canvas is a deliberate per-recording normalization, a
     # shared one must be identical everywhere. The background is always resolved across the
-    # run's selection; a job from before that was resolved per recording (``from_dict``).
+    # run's selection.
     canvas_scope: str = "per_recording"
     bg_color_scope: str = "shared"
     # Embed every Nth *source* frame — a multiple of the stride detection ran at (§4).
@@ -814,18 +813,16 @@ class EmbeddingJob:
             constructor=d.get("constructor"),
             readout=d.get("readout"),
             input_size=d.get("input_size"),
-            # A job written before the scopes existed resolved both per recording.
-            canvas_scope=d.get("canvas_scope", "per_recording"),
-            bg_color_scope=d.get("bg_color_scope", "per_recording"),
+            canvas_scope=d["canvas_scope"],
+            bg_color_scope=d["bg_color_scope"],
             every_n_frames=int(d.get("every_n_frames") or 1),
-            # A job written before alignment existed embedded the image as cropped.
-            align=str(d.get("align") or "none"),
-            keypoint_run_id=d.get("keypoint_run_id"),
-            heading_definition=d.get("heading_definition"),
-            heading_cutoff=d.get("heading_cutoff"),
-            max_gap_s=float(d.get("max_gap_s", 0.5)),
-            mirror_hold_s=float(d.get("mirror_hold_s", 1.0)),
-            facing_camera_ratio=float(d.get("facing_camera_ratio", 0.5)),
+            align=str(d["align"]),
+            keypoint_run_id=d["keypoint_run_id"],
+            heading_definition=d["heading_definition"],
+            heading_cutoff=d["heading_cutoff"],
+            max_gap_s=float(d["max_gap_s"]),
+            mirror_hold_s=float(d["mirror_hold_s"]),
+            facing_camera_ratio=float(d["facing_camera_ratio"]),
         )
 
 

@@ -103,9 +103,9 @@ class _Fit:
         frame_idx: np.ndarray,
         t_ns: np.ndarray,
         dim: int,
+        sample_rows: np.ndarray,
         seed: int = 0,
         tree: ClusterTree | None = None,
-        sample_rows: np.ndarray | None = None,
     ) -> None:
         self.sample = sample  # (sampled, D) unit vectors the codebook was built on
         self.levels = levels  # nested partitions of `sample`, finest first
@@ -126,14 +126,8 @@ class _Fit:
         self.t_ns = t_ns  # (rows,) int64
         self.dim = dim
         self.seed = int(seed)
-        # (sampled,) the row each sample member was taken from. A shard written before the sample
-        # was drawn per recording has none, and its sample was one evenly spaced pass over the
-        # pooled rows, which is what the fallback reconstructs.
-        self.sample_rows = (
-            np.asarray(sample_rows, dtype=np.int64)
-            if sample_rows is not None
-            else np.linspace(0, len(fine_labels) - 1, num=len(sample)).astype(int)
-        )
+        # (sampled,) the row each sample member was taken from.
+        self.sample_rows = np.asarray(sample_rows, dtype=np.int64)
         self._tree = tree
         self._labels: dict[int, np.ndarray] = {}
         self._row_labels: dict[int, np.ndarray] = {}
@@ -161,7 +155,8 @@ class _Fit:
 
     @property
     def tree(self) -> ClusterTree:
-        """The merge order behind ``levels``, rebuilt for a shard written before it was stored."""
+        """The merge order behind ``levels``: built on first use by a fresh fit, read from the
+        shard by a loaded one."""
         if self._tree is None:
             self._tree = segmentation.cluster_tree_from_vectors(
                 self.sample, self.levels
@@ -620,13 +615,9 @@ class CodebookViterbiMethod(TemporalClusterMethod):
                 frame_idx=data["frame_idx"],
                 t_ns=data["t_ns"],
                 dim=sample.shape[1] if sample.size else 0,
-                # A fit from an older build also carries `projection_points`,
-                # `projection_layout` and `coords` (the retired 2-D layout); they are not read.
                 seed=int(data["seed"]),
                 tree=segmentation.tree_from_arrays(data),
-                sample_rows=(
-                    data["sample_rows"] if "sample_rows" in data.files else None
-                ),
+                sample_rows=data["sample_rows"],
             )
 
 

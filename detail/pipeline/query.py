@@ -176,7 +176,7 @@ class QueryJob:
             trajectory_split_gap_ns=data.get("trajectory_split_gap_ns"),
             created_at=str(data.get("created_at") or ""),
             background_seed=int(data.get("background_seed") or 0),
-            min_match_ns=int(data.get("min_match_ns") or 0),
+            min_match_ns=int(data["min_match_ns"]),
         )
 
 
@@ -507,8 +507,7 @@ def _manifest(run_id: str, record: dict, state, method, calibrated: list) -> dic
             "params": dict(state.method_params),
             "cutoffs": {b.id: b.cutoff for b in calibrated},
             # A search setting, so it shaped every extent in the artifact (§20).
-            "min_match_s": int((record.get("params") or {}).get("min_match_ns") or 0)
-            / 1e9,
+            "min_match_s": int(record["params"]["min_match_ns"]) / 1e9,
         },
         # Captured once, at the end of the search, and copied through on every reprojection:
         # provenance describes the run's *inputs*, which a cutoff does not change, so

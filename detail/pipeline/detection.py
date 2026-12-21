@@ -522,14 +522,7 @@ class DetectionModule(ProcessingModule):
         "prompt_fingerprint",
         "prompt_classes",
     )
-    identity_defaults = {"every_n_frames": 1}
     lineage_ref = None  # roots at the recording's video — no upstream run spec
-
-    def recompute_identity_from_job(self, job) -> dict:
-        return {
-            "prompt_fingerprint": prompt_fingerprint(job.prompt),
-            "prompt_classes": prompt_classes(job.prompt),
-        }
 
     def runner(self, job, run_dir, progress_cb, stop_event) -> None:
         run(job, run_dir, progress_cb, stop_event)

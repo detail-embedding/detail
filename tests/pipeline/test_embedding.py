@@ -19,7 +19,7 @@ neighbours were.
 
 **The rule.** Convert once, where the frame is read (``core.visualize.bgr_to_rgb`` in
 ``_iter_with_frames``); compute and store the background in RGB; record ``channel_order`` on
-every run so a run from before the fix (no key, read as ``"bgr"``) never pools with one after.
+every run, a recipe key, so a run in another order never pools with an RGB one.
 """
 
 import contextlib
@@ -55,6 +55,7 @@ from detail.storage.zarr_io import (
 )
 from detail.transforms import basic as _basic  # noqa: F401 — registers transforms
 from detail.transforms.renderer import MaskRenderer
+from tests import experiments
 
 H, W, D = 16, 20, 8
 RENDERER = [
@@ -200,6 +201,7 @@ def _setup(
                     "files": [
                         {
                             "index": 0,
+                            "id": "part_001",
                             "file": "video/part_001.mp4",
                             "timestamps": {},
                         }
@@ -521,6 +523,36 @@ def test_embedding_runner(tmp_path):
     assert meta["model_variant"] is None  # provenance fields always written
     assert meta["constructor"] is None
     assert meta["status"] == "complete"
+
+
+def test_a_fragmented_frame_reports_the_union_not_the_representative(tmp_path):
+    """The finding that put geometry in the embed pass rather than downstream of `det_row`.
+
+    Two detections of one subject on one frame — the detector split the animal — are OR-merged
+    into one silhouette, and `det_row` records only the highest-confidence of them. Geometry
+    taken from that row describes the larger fragment and calls it the animal.
+
+    The fixture has to give the two rows **different boxes**, or the union and the
+    representative are the same number and this passes without testing anything.
+    """
+    recording_dir = _setup(
+        tmp_path,
+        object_ids=[0, 0],
+        frames=[0, 0],  # both detections on frame 0
+        boxes=[(0.10, 0.20, 0.30, 0.40), (0.50, 0.60, 0.80, 0.90)],
+    )
+    run_dir = recording_dir / "embeddings" / "emb_01"
+    run_dir.mkdir(parents=True)
+    with _registered_embedder():
+        embedding.run(_job(), run_dir, progress_cb=lambda e: None, stop_event=None)
+
+    kin = PartZarrReader(
+        kinematics_part_path(run_dir / "track_0" / "part_001.zarr"), "kinematics_part"
+    ).read()
+    assert len(kin["frame_idx"]) == 1, "the two rows must merge into one embedded frame"
+    assert kin["bbox_norm"][0].tolist() == pytest.approx([0.10, 0.20, 0.80, 0.90])
+    # Neither detection's own box — which is the whole point.
+    assert kin["bbox_norm"][0].tolist() != pytest.approx([0.10, 0.20, 0.30, 0.40])
 
 
 def test_embedding_unknown_model_raises(tmp_path):
@@ -1152,7 +1184,14 @@ def _setup_multi_part(tmp_path, parts_object_ids: list[list[int]]):
     for i, oids in enumerate(parts_object_ids, start=1):
         part_name = f"part_{i:03d}.mp4"
         _write_test_video(recording_dir / "video" / part_name, n_frames=len(oids))
-        files.append({"index": i - 1, "file": f"video/{part_name}", "timestamps": {}})
+        files.append(
+            {
+                "index": i - 1,
+                "id": f"part_{i:03d}",
+                "file": f"video/{part_name}",
+                "timestamps": {},
+            }
+        )
 
     (recording_dir / "recording.yaml").write_text(
         yaml.dump(
@@ -1678,18 +1717,20 @@ def _keypoint_runs(recording_dir, rows, *, tracking_run_id="track_01", cutoff=0.
     data["video"]["resolution"] = [W, H]
     data["video"]["fps_actual"] = 30.0
     data["detection_runs"] = [
-        {"id": "det_01", "status": "complete", "downsampling_run_id": None}
+        experiments.run_entry("detection", "det_01", model_id="sam3")
     ]
     data["tracking_runs"] = [
-        {"id": "track_01", "status": "complete", "detection_run_id": "det_01"}
+        experiments.run_entry(
+            "tracking",
+            "track_01",
+            detection_run_id="det_01",
+            tracker_id="anchor_tracker",
+        )
     ]
     data["keypoint_detect_runs"] = [
-        {
-            "id": "kd_01",
-            "status": "complete",
-            "model_id": "fake_kp",
-            "detection_run_id": "det_01",
-        }
+        experiments.run_entry(
+            "keypoint_detect", "kd_01", model_id="fake_kp", detection_run_id="det_01"
+        )
     ]
     data["keypoint_track_runs"] = [
         {
@@ -1704,7 +1745,7 @@ def _keypoint_runs(recording_dir, rows, *, tracking_run_id="track_01", cutoff=0.
     ]
     # the tracking run reaches the track run's identity as its spec, never its id
     data["keypoint_track_runs"][0]["tracking_identity"] = run_spec.spec_of(
-        data, "tracking", data["tracking_runs"][0], recording_dir
+        data, "tracking", data["tracking_runs"][0]
     )
     (recording_dir / "recording.yaml").write_text(
         yaml.dump(data, sort_keys=False), encoding="utf-8"

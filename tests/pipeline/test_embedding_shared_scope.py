@@ -219,8 +219,7 @@ def test_resolve_renderer_spec_honours_an_explicit_bg_color(tmp_path, monkeypatc
 def test_scopes_reach_the_job_and_the_recorded_run():
     """The canvas scope must be recorded, or a later comparability check cannot tell a
     deliberate per-recording canvas from a mismatch. The background is recorded as shared
-    on every new run — whatever an old config says — so a benchmark can tell it from a run
-    made before the background was always shared."""
+    on every new run, whatever a config says."""
     from detail.core.dataclasses import ComputeTarget, EmbeddingJob
 
     module = EmbeddingModule()
@@ -235,20 +234,6 @@ def test_scopes_reach_the_job_and_the_recorded_run():
     assert EmbeddingJob.from_dict(job.to_dict()).canvas_scope == "shared"
     record = module.extra_record_fields(config)
     assert (record["canvas_scope"], record["bg_color_scope"]) == ("shared", "shared")
-
-
-def test_job_from_dict_defaults_scopes_for_older_jobs():
-    from detail.core.dataclasses import ComputeTarget, EmbeddingJob
-
-    d = EmbeddingJob(
-        job_id="j", recording_id="r", embedding_run_id="emb_01",
-        tracking_run_id="track_01", track_ids=[0], model_id="m",
-        renderer_spec=[], batch_size=1, num_workers=0,
-        compute=ComputeTarget("cpu", None, None, None), created_at="t",
-    ).to_dict()  # fmt: skip
-    del d["canvas_scope"], d["bg_color_scope"]
-    assert EmbeddingJob.from_dict(d).canvas_scope == "per_recording"
-    assert EmbeddingJob.from_dict(d).bg_color_scope == "per_recording"
 
 
 def test_cli_exposes_the_canvas_scope_and_no_background_scope():

@@ -32,6 +32,7 @@ from detail.core.skeleton import Skeleton
 from detail.storage import recording as recording_store
 from detail.storage import runs as runs_store
 from detail.storage.zarr_io import TracksSummaryWriter
+from tests import experiments
 from tests.pipeline.test_keypoint_detect import (
     BOX_A,
     BOX_B,
@@ -95,7 +96,9 @@ def keypoint_runs(processed_recording, monkeypatch):
     data = recording_store.read_recording(recording.dir)
     data["name"] = NAME
     data["keypoint_detect_runs"] = [
-        {"id": "kd_01", "status": "complete", "model_id": "fake_kp", "output": "x"}
+        experiments.run_entry(
+            "keypoint_detect", "kd_01", detection_run_id="det_01", model_id="fake_kp"
+        )
     ]
     recording_store.write_recording(recording.dir, data)
     _track_run(it, recording, {"detect_run_id": "kd_01", "method": None, "config": {}})

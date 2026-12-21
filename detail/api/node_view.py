@@ -237,13 +237,10 @@ class NodeView:
         Compares the fit shard's **name and size** only. Its modification time is recorded but
         not compared: copying or syncing an experiment rewrites every file time, and flagging
         every run's clips after a copy would teach users to ignore the warning. A cache built
-        before clips were listed from leaf runs (no ``run_rows``) is reported too: its nodes
-        still open, but their clips have no minimum length or typicality until it is rebuilt.
-        So is a bout method's cache built under rule 1 (``storage/node_cache.RULES``), whose runs
-        each ended a bout's span too late. A frame method's rule-1 cache is not: a frame starts
-        where it ends, so the two rules give it the same runs, and flagging every such run would
-        teach users to ignore the banner. (Every bout method's clips are unjoined, ``join``
-        false, and every frame method's joined.)
+        before clips were listed from leaf runs, or under rule 1 (``storage/node_cache.RULES``),
+        only a pre-release Detail built: it is refused when opened and reads as missing. A cache
+        built under rules older than today's, once a later correction bumps them, is reported
+        here.
         """
         built = self._cache.built_from
         for key, what in (("fit", "fit file"), ("fit_size", "fit size")):
@@ -252,15 +249,10 @@ class NodeView:
                     f"the {what} is {current[key]!r} now but the clips were built from "
                     f"{built[key]!r}"
                 )
-        if self._cache.leaves.run_rows is None:
+        if int(built.get(store.RULES_KEY, store.RULES)) < store.RULES:
             return (
-                "the clips were built before every clip of every cluster was listed, so they "
-                "have no typicality order"
-            )
-        if int(built.get(store.RULES_KEY, 1)) < 2 and not self.clip_rule["join"]:
-            return (
-                "the clusters' times were built when a bout's time was counted from its end, so "
-                "each bout ran on past its end"
+                "the clips were built under older rules than this Detail's, so the "
+                "clusters' times may be off until they are rebuilt"
             )
         return None
 
@@ -423,7 +415,8 @@ class NodeView:
         return counts.sum(axis=(0, 1))
 
     def has_positions(self) -> bool:
-        """Whether this run recorded any positions at all (a run before kinematics has none)."""
+        """Whether this run recorded any positions at all (none when its embedding runs
+        recorded no kinematics)."""
         return bool(self._cache.leaves.leaf_rec_pos.any())
 
     # --- clips ---------------------------------------------------------------------------
@@ -457,17 +450,11 @@ class NodeView:
         inside = np.zeros(self._tree.n_leaves, dtype=bool)
         inside[self._leaves[int(node)]] = True
         idx = order[inside[t.run_leaf[order].astype(np.int64)]]
-        if t.run_rows is not None:
-            rows = t.run_rows[idx].astype(np.int64)
-            idx = idx[rows >= int(rule["min_members"])]
+        idx = idx[t.run_rows[idx].astype(np.int64) >= int(rule["min_members"])]
         if not len(idx):
             return _empty_clips(self.recording_ids)
-        members = (
-            np.ones(len(idx), dtype=np.int64)
-            if t.run_rows is None
-            else t.run_rows[idx].astype(np.int64)
-        )
-        end = t.run_end_ns if t.run_last_ns is None else t.run_last_ns
+        members = t.run_rows[idx].astype(np.int64)
+        end = t.run_last_ns
         typicality = np.full(len(idx), np.nan)
         if rule["kind"] == "distance" and t.run_dist_sum is not None:
             typicality = t.run_dist_sum[idx].astype(np.float64) / members
@@ -650,7 +637,7 @@ class NodeView:
         from detail.storage import clip_edits as clip_edits_store
 
         t = self._cache.leaves
-        end = t.run_end_ns if t.run_last_ns is None else t.run_last_ns
+        end = t.run_last_ns
         index = {rid: i for i, rid in enumerate(self.recording_ids)}
         resolved = []
         for edit in clip_edits_store.latest(edits):

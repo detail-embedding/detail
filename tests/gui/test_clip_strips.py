@@ -94,11 +94,11 @@ def test_an_empty_read_shows_its_note_where_the_rows_would_be(strips):
         t_ns=np.zeros(5, np.int64),
         curves=[],
         untracked=[],
-        note="no kinematics for emb_01 — run detail recording backfill-kinematics",
+        note="no kinematics for this animal in emb_01",
     )
     strips.set_curves(empty)
     assert strips._rows() == [] and strips.names() == []
-    assert "backfill-kinematics" in strips.describe(10, 3)
+    assert "no kinematics" in strips.describe(10, 3)
     strips.set_message("No strips: boom")
     assert strips.curves() is None and strips.describe(10, 3) == "No strips: boom"
 

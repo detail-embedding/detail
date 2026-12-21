@@ -25,7 +25,7 @@ bare ``open`` / ``Path.read_text``.
     mid-replace fails the same way — ``core/atomic.py`` retries both, so both the replace and
     the read must go through it. The readers of ``embedding.yaml`` / ``track.yaml`` in
     ``api/derive_run.py`` (since removed), ``api/run_preview.py`` (twice — the module-level
-    accessor and ``EmbeddingPreview``), ``pipeline/kinematics_backfill.py`` (both files it reads),
+    accessor and ``EmbeddingPreview``), ``pipeline/kinematics_backfill.py`` (since removed),
     ``pipeline/render_preview.py``, ``pipeline/dataset_export.py``, ``analysis/locations.py``
     and ``pipeline/embedding.py`` itself (three ``track.yaml`` reads) now do, and so does
     ``api/exporters.py::read_manifest``, whose ``export.yaml`` was already written atomically.

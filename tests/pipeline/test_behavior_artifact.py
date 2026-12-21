@@ -332,8 +332,9 @@ def test_a_kept_instance_carries_its_position_without_rereading_kinematics(cohor
 
 
 def test_a_kept_unit_fills_in_positions_it_did_not_have(cohort):
-    """Every edit used to recompute every position, so a unit backfilled after the run was made
-    filled in on the next edit. Carrying rows over must not turn that hole permanent."""
+    """Every edit used to recompute every position, so a unit whose kinematics could not be read
+    at one write filled in on the next. Carrying rows over must not turn that hole permanent.
+    """
     run_dir = cohort / "analysis" / "an_01"
     kinematics = _kinematics(cohort, RECORDINGS[0])
     aside = kinematics.with_name("kinematics_aside")
@@ -342,7 +343,7 @@ def test_a_kept_unit_fills_in_positions_it_did_not_have(cohort):
     first = bo.read_instance_features(run_dir)
     assert any(None in p for p in first.values()), "the fixture must start with a hole"
 
-    aside.rename(kinematics)  # the backfill
+    aside.rename(kinematics)  # the kinematics can be read again
     _write(cohort, run_dir, _bouts(), reuse=True)
 
     assert all(None not in p for p in bo.read_instance_features(run_dir).values())
@@ -362,10 +363,10 @@ def _kinematics(experiment_dir, recording_id) -> Path:
 
 
 def test_an_edit_with_nothing_to_place_still_says_it_looked(cohort):
-    """Absent and empty are different answers (§19): no file means "predates kinematics", which
-    is fixable; an empty one means "measured, nothing to place". Reading kinematics only for new
-    instances reads none when there are no instances, and wrote no file for a freshly fitted run
-    whose granularity was not yet chosen — the actionable state, reported for the wrong reason.
+    """Absent and empty are different answers (§19): no file means "no kinematics to read"; an
+    empty one means "measured, nothing to place". Reading kinematics only for new instances reads
+    none when there are no instances, and wrote no file for a freshly fitted run whose
+    granularity was not yet chosen — the no-kinematics state, reported for the wrong reason.
     """
     run_dir = cohort / "analysis" / "an_01"
     _write(cohort, run_dir, [], reuse=True)

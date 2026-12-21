@@ -1344,6 +1344,8 @@ def _query_embeddings(tmp_path):
         yaml.dump({"schema_version": 1, "id": "emb_01", "tracking_run_id": "track_01",
                    "model_id": "dinov3_convnext_base", "model_variant": "base",
                    "constructor": "full_frame", "output_dim": 8, "track_ids": [0],
+                   "canvas_scope": "per_recording", "bg_color_scope": "shared",
+                   "channel_order": "rgb",
                    "renderer_spec": [{"type": "init_binary_mask"}], "status": "complete"},
                   sort_keys=False)
     , encoding="utf-8")  # fmt: skip

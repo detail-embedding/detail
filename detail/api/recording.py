@@ -371,12 +371,8 @@ class Recording:
         # Checked before a referenced file's folder is registered as a video root: a part
         # refused here leaves nothing behind, on the machine or in the experiment.
         probe = video_store.probe_video(src)
-        if video["files"] and video.get("resolution"):
-            # A recording written before its rate was recorded is held to its size alone.
-            first = {
-                "resolution": video["resolution"],
-                "fps": video.get("fps_container") or probe["fps"],
-            }
+        if video["files"]:
+            first = {"resolution": video["resolution"], "fps": video["fps_container"]}
             differs = video_integrity.another_parts_shape(first, probe)
             if differs is not None:
                 raise UserInputError(
@@ -1476,26 +1472,6 @@ class Recording:
             progress("writing", 1.0, dest.name)
         return written
 
-    def backfill_kinematics(
-        self, embed_run_id: str, *, progress=None, overwrite: bool = False
-    ) -> int:
-        """Write the §14 ``kinematics/`` sibling for an embedding run that has none.
-
-        A run made before kinematics existed has no per-frame geometry, so nothing downstream
-        can say *where* a behavior happened. This regenerates it from the detection zarr — the
-        masks and boxes are still there — without a GPU, a model, or a video decode. Returns the
-        number of parts written.
-
-        ``progress`` takes the standard ``(stage, fraction, detail)`` callback; on a long
-        recording this is minutes, and a silent long op is indistinguishable from a hang.
-        Already-written parts are skipped unless ``overwrite``, so an interrupted run resumes.
-        """
-        from detail.pipeline import kinematics_backfill
-
-        return kinematics_backfill.backfill_run(
-            self.dir, embed_run_id, progress=progress, overwrite=overwrite
-        )
-
     def missing_previews(self, tracking_run_ids: list[str] | None = None) -> list:
         """The preview builds this recording is missing on this machine (§3 *Video preview
         cache*) — each part's proxy, and each complete tracking run's masks. One stat per part
@@ -1533,20 +1509,15 @@ class Recording:
             self._experiment_dir, tasks, {self.id: self.name}, progress
         )
 
-    def kinematics_missing_parts(self, embed_run_id: str) -> list[Path]:
-        """Embedding parts of this run with no kinematics sibling — empty when it is complete."""
-        from detail.pipeline import kinematics_backfill
-
-        return kinematics_backfill.missing_parts(self.dir, embed_run_id)
-
     def kinematics(self, embed_run_id: str, track_id: int = 0) -> dict | None:
-        """Where the subject was on each embedded frame (§14), or ``None`` if never captured.
+        """Where the subject was on each embedded frame (§14), or ``None`` if none was written.
 
         ``{frame_idx, t_ns, cx_norm, cy_norm, mask_area_norm, bbox_norm}``, all normalized to the
         frame so two recordings of different resolutions are comparable. The same rows, in the
         same order, as the embedding run's own — without reading the embedding column beside it.
 
-        ``None`` for a run made before this was captured; :meth:`backfill_kinematics` fills it in.
+        ``None`` when the run embedded no frame of this track: an empty track, or a run that
+        stopped before it wrote one.
         """
         from detail.api.run_preview import load_track_kinematics
 
@@ -1726,8 +1697,7 @@ class Recording:
             manifest = {
                 "name": name,
                 "type": result.type,
-                "shape": result.shape
-                or streams_store.stream_shape({"type": result.type}),
+                "shape": result.shape or streams_store.shape_for_type(result.type),
                 "role": instance.role,
                 "clock": resolved_clock,
                 "columns": result.columns,

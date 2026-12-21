@@ -52,6 +52,7 @@ def _video_recording(tmp_path, n_frames=6, w=64, h=48, fps=30.0):
         "files": [
             {
                 "index": 0,
+                "id": "part_001",
                 "file": "video/part_001.mp4",
                 "timestamps": {
                     "generated": "video/timestamps/generated/part_001.csv",

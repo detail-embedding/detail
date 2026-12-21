@@ -81,27 +81,20 @@ def test_the_recipe_check_would_catch_a_missing_key(monkeypatch):
 # retire the runs made with it: they are on disk recording a value, they were computed
 # differently, and dropping the key would make them compare as interchangeable with runs that
 # were not — a false *merge*, which is the one direction a comparability check must never fail in.
-_RETIRED_RECIPE_KEYS = {
-    "temporal_stack_s": "temporal stacking was removed after measuring worse (14/96 configs "
-    "improved, mean -0.094 AMI); the emb_03 runs on disk still record 0.2 and must stay "
-    "incomparable with single-frame runs",
-}
+# None today: the one knob retired so far, ``temporal_stack_s``, went before the first
+# release, so a run that records it is refused as a pre-release form (#185) instead.
+_RETIRED_RECIPE_KEYS: dict[str, str] = {}
 
 
-# Not every recipe key is a user knob. A derived run's basis was *computed* by the derive
-# module (since removed), not configured — it has no EmbeddingConfig field and never will, and
-# it is recipe identity because two runs can agree on every configured field and still hold
-# different transforms.
+# Not every recipe key is a user knob: some are resolved or fixed by the code, not
+# configured, and have no EmbeddingConfig field.
 _COMPUTED_RECIPE_KEYS = {
-    "derived_basis_digest": "content hash of the fitted transform, written by derive_run; two "
-    "derived runs can carry an identical provenance tag over different bases",
     "heading_definition": "the resolved {front, back} sets copied from the named definition "
     "at validate time (§14); the name is the knob, the sets are the identity",
     "keypoint_track_identity": "the keypoint track run's spec identity (method, skeleton "
     "digest, example-set digest, settings), resolved at validate time; never its id",
     "channel_order": "the pixel order the model was handed, fixed by the code rather than "
-    "configured; runs before the channel-order fix embedded BGR and record nothing (read as "
-    "bgr), so they must stay incomparable with RGB runs",
+    "configured; recorded on every run so a run in another order never pools with it",
 }
 
 
@@ -225,10 +218,10 @@ def test_every_keypoint_track_knob_is_identity_or_declared_not_to_be():
 def test_the_channel_order_is_part_of_the_recipe_identity(constructor):
     """Not a config knob — the code fixed it — but it changed every image the model saw.
 
-    Runs before the channel-order fix embedded BGR frames and record nothing; a run after it
-    records ``channel_order: rgb``. If the key were not compared, an old and a new run of the
-    same recipe would pool into one space whose two halves disagree about what red is. Both
-    branches of the comparability key: the named-recipe one and the pinned-spec one.
+    Every run records ``channel_order: rgb``. If the key were not compared, a run in another
+    order and an RGB run of the same recipe would pool into one space whose two halves
+    disagree about what red is. Both branches of the comparability key: the named-recipe one
+    and the pinned-spec one.
     """
     from detail.api.run_preview import _RECIPE_KEYS, _comparability_key
     from detail.pipeline.embedding import CHANNEL_ORDER
@@ -240,11 +233,13 @@ def test_the_channel_order_is_part_of_the_recipe_identity(constructor):
         "model_id": "dinov3_vit",
         "model_variant": "vit_large",
         "renderer_spec": [{"type": "crop_to_bbox"}],
+        "canvas_scope": "per_recording",
     }
     new = {**old, "channel_order": CHANNEL_ORDER}
-    explicit_old = {**old, "channel_order": "bgr"}
     assert _comparability_key(old) != _comparability_key(new)
-    assert _comparability_key(old) == _comparability_key(explicit_old)
+    assert _comparability_key(new) != _comparability_key(
+        {**old, "channel_order": "bgr"}
+    )
 
 
 def test_a_new_run_records_its_channel_order_where_comparisons_read_it():
