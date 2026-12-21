@@ -214,6 +214,21 @@ def _read_marker(unit: Path, root: Path) -> None:
         int(data.decode("utf-8").strip())
 
 
+def _read_experiment_lock(unit: Path, root: Path) -> None:
+    from detail.storage import experiment_lock
+
+    if experiment_lock._read_lock_file(unit) is None:
+        raise ValueError(f"{unit} reads as no lock")
+
+
+def _read_experiment_lock_holder(unit: Path, root: Path) -> None:
+    from detail.storage import experiment_lock
+
+    # The reader takes a file it cannot read as no holder, so the probe asks for what a
+    # holder file is read for: the process it names.
+    int(experiment_lock._read_holder_file(unit)["pid"])
+
+
 def _read_example_set(unit: Path, root: Path) -> None:
     from detail.storage import example_sets
 
@@ -644,6 +659,16 @@ PROBES: tuple[Probe, ...] = (
             ANALYSIS + "/frames/PENDING",
         ),
         _read_marker,
+    ),
+    Probe(
+        "experiment_lock",
+        (EXPERIMENT + "/.detail_lock/lock.yaml",),
+        _read_experiment_lock,
+    ),
+    Probe(
+        "experiment_lock_holder",
+        (EXPERIMENT + "/.detail_lock/holder_*.yaml",),
+        _read_experiment_lock_holder,
     ),
     Probe(
         "example_set",

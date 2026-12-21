@@ -279,9 +279,14 @@ _LOCK_OPEN = (
     "read by every copy of Detail sharing the drive, old and new; a key one does not know "
     "is ignored and kept"
 )
-#: No committed sample set holds them yet: the only set was built before the lock
-#: (``tests/stored_samples/shapes.py::NO_SAMPLE_YET``).
-_LOCK_FIRST = (ShapeChange(1, 1, "The shape when the lock was added.", raises=False),)
+#: The first set built with the lock, as the test suite's own computer left them
+#: (``scripts/build_stored_samples.py``, ``SAMPLE_COMPUTER_ENV``).
+_SET_V120 = "v1.2.0"
+_LOCK_FIRST = (
+    ShapeChange(
+        1, 1, "The shape when the lock was added.", raises=False, sample_set=_SET_V120
+    ),
+)
 
 
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
