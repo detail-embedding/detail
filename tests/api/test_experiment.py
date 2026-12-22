@@ -2270,7 +2270,8 @@ def test_resume_training_proceeds_once_that_worker_is_gone(tmp_path, monkeypatch
     proc.wait()  # the same pid, now dead
     rundir.set_pid(mdir, proc.pid)
     monkeypatch.setattr(
-        "detail.api.experiment.LocalExecutor.submit", lambda self, job: job.model_id
+        "detail.api.experiment.LocalExecutor.submit",
+        lambda self, job, code: job.model_id,
     )
     proj.resume_training("model_001")  # must not raise
     assert models_store.read_model_yaml(mdir)["status"] == "running"

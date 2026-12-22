@@ -234,7 +234,9 @@ def test_distill_keypoints_reserves_a_three_stage_record_then_spawns(
     monkeypatch.setitem(TRAINERS, "faketrainer", _FakeTrainer)
     captured = {}
 
-    def _fake_spawn(run_dir, runner_modules, entrypoint="detail.executor.coordinator"):
+    def _fake_spawn(
+        run_dir, runner_modules, entrypoint="detail.executor.coordinator", *, code
+    ):
         captured["entrypoint"] = entrypoint
         return 4321
 

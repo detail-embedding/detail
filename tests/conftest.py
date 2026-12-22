@@ -204,9 +204,12 @@ def _session_code_copy(_machine_state_floor):
     in that run refuse: the rule applies to tests too.
     """
     from detail.storage import code_copies
+    from tests import code_stand_in
 
     with code_copies.for_launch() as code:
+        code_stand_in._session_copy = code
         yield code
+        code_stand_in._session_copy = None
 
 
 #: The suite is one stand-in computer (§6, *The computer id*): every test process and every

@@ -164,7 +164,9 @@ def test_distill_reserves_record_then_spawns_the_distill_coordinator(
     _pass_validation(proj, monkeypatch)
     captured = {}
 
-    def _fake_spawn(run_dir, runner_modules, entrypoint="detail.executor.coordinator"):
+    def _fake_spawn(
+        run_dir, runner_modules, entrypoint="detail.executor.coordinator", *, code
+    ):
         captured["entrypoint"] = entrypoint
         return 4321
 
@@ -649,7 +651,7 @@ def test_label_dataset_adds_the_negative_class_to_the_job(tmp_path, monkeypatch)
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job: submitted.append(job),
+        lambda self, job, code: submitted.append(job),
     )
     proj.label_dataset(
         "d",

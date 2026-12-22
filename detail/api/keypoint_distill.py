@@ -40,6 +40,7 @@ from detail.core.registries import KEYPOINT_MODELS, TRAINERS
 from detail.core.utils import default_compute, resolve_compute, utc_timestamp
 from detail.models.session import release_dropped_model
 from detail.storage import datasets as datasets_store
+from detail.storage import code_copies
 from detail.storage import distill_runs as distill_store
 from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
@@ -602,76 +603,84 @@ def keypoint_dataset(
     method's ``decode`` / ``side_rule`` / ``crop_px``, as ``keypoint_test`` takes them, recorded
     with the dataset). See
     :func:`plan_keypoint_dataset` and ``KeypointDatasetConfig`` for the rest.
+
+    Raises:
+        CodeChangedError: Detail's code changed since this process started;
+            restart Detail to start new runs.
+        CodeCopyError: The run's copy of Detail's code could not be made.
     """
     experiment_lock.require_experiment_lock(experiment.dir)  # a launch (§15)
-    from detail.api.experiment import DatasetRun, _PIPELINE_RUNNERS
-    from detail.executor.handles import ExecutorRunHandle
-    from detail.executor.local import LocalExecutor
-    from detail.executor.runners import import_runner_modules
+    with code_copies.for_launch() as code:
+        from detail.api.experiment import DatasetRun, _PIPELINE_RUNNERS
+        from detail.executor.handles import ExecutorRunHandle
+        from detail.executor.local import LocalExecutor
+        from detail.executor.runners import import_runner_modules
 
-    import_runner_modules(_PIPELINE_RUNNERS)
-    cfg, teacher, cutoff, compute = plan_keypoint_dataset(
-        experiment,
-        name,
-        detect_runs,
-        n_frames,
-        val_split=val_split,
-        score_cutoff=score_cutoff,
-        exclude_audit_s=exclude_audit_s,
-        every_n_frames=every_n_frames,
-        example_set=example_set,
-        tracking=tracking,
-        model_id=model_id,
-        model_variant=model_variant,
-        label_compute=label_compute,
-        settings=settings,
-        teacher=teacher,
-    )
-    by_model = teacher["kind"] == "model"
-    dataset_id = datasets_store.next_dataset_id(experiment.dir)
-    job = KeypointDatasetJob(
-        job_id=dataset_id,
-        dataset_id=dataset_id,
-        name=str(name).strip(),
-        teacher=dict(teacher),
-        compute=compute,
-        n_frames=cfg.n_frames,
-        val_split=cfg.val_split,
-        score_cutoff=cutoff,
-        exclude_audit_s=cfg.exclude_audit_s,
-        every_n_frames=cfg.every_n_frames,
-        created_at=utc_timestamp(),
-    )
-    ddir = datasets_store.dataset_dir(experiment.dir, dataset_id)
-    ddir.mkdir(parents=True, exist_ok=True)
-    # An initial record so the dataset is discoverable while it runs; the runner's completion
-    # write is the full record and always lands last.
-    datasets_store.write_dataset_yaml(
-        ddir,
-        {
-            "id": dataset_id,
-            "name": job.name,
-            "task": "pose",
-            "source": (
-                {
-                    "kind": "model",
-                    "model_id": teacher["model_id"],
-                    "tracking_runs": dict(teacher["tracking_runs"]),
-                }
-                if by_model
-                else {
-                    "kind": "keypoint_detect",
-                    "detect_runs": dict(teacher["detect_runs"]),
-                    "tracking_runs": dict(teacher["tracking_runs"]),
-                }
-            ),
-            "skeleton_ref": teacher.get("skeleton_ref"),
-            "status": "running",
-        },
-    )
-    executor = LocalExecutor(experiment.dir, runner_modules=_PIPELINE_RUNNERS)
-    executor.submit(job)
-    return DatasetRun(ExecutorRunHandle(executor, dataset_id), experiment, dataset_id)
+        import_runner_modules(_PIPELINE_RUNNERS)
+        cfg, teacher, cutoff, compute = plan_keypoint_dataset(
+            experiment,
+            name,
+            detect_runs,
+            n_frames,
+            val_split=val_split,
+            score_cutoff=score_cutoff,
+            exclude_audit_s=exclude_audit_s,
+            every_n_frames=every_n_frames,
+            example_set=example_set,
+            tracking=tracking,
+            model_id=model_id,
+            model_variant=model_variant,
+            label_compute=label_compute,
+            settings=settings,
+            teacher=teacher,
+        )
+        by_model = teacher["kind"] == "model"
+        dataset_id = datasets_store.next_dataset_id(experiment.dir)
+        job = KeypointDatasetJob(
+            job_id=dataset_id,
+            dataset_id=dataset_id,
+            name=str(name).strip(),
+            teacher=dict(teacher),
+            compute=compute,
+            n_frames=cfg.n_frames,
+            val_split=cfg.val_split,
+            score_cutoff=cutoff,
+            exclude_audit_s=cfg.exclude_audit_s,
+            every_n_frames=cfg.every_n_frames,
+            created_at=utc_timestamp(),
+        )
+        ddir = datasets_store.dataset_dir(experiment.dir, dataset_id)
+        ddir.mkdir(parents=True, exist_ok=True)
+        # An initial record so the dataset is discoverable while it runs; the runner's completion
+        # write is the full record and always lands last.
+        datasets_store.write_dataset_yaml(
+            ddir,
+            {
+                "id": dataset_id,
+                "name": job.name,
+                "task": "pose",
+                "source": (
+                    {
+                        "kind": "model",
+                        "model_id": teacher["model_id"],
+                        "tracking_runs": dict(teacher["tracking_runs"]),
+                    }
+                    if by_model
+                    else {
+                        "kind": "keypoint_detect",
+                        "detect_runs": dict(teacher["detect_runs"]),
+                        "tracking_runs": dict(teacher["tracking_runs"]),
+                    }
+                ),
+                "skeleton_ref": teacher.get("skeleton_ref"),
+                "status": "running",
+            },
+        )
+        executor = LocalExecutor(experiment.dir, runner_modules=_PIPELINE_RUNNERS)
+        executor.submit(job, code=code)
+        return DatasetRun(
+            ExecutorRunHandle(executor, dataset_id), experiment, dataset_id
+        )
 
 
 def check_pose_base(base_model: str) -> None:
@@ -715,85 +724,98 @@ def distill_keypoints(
         ValueError: Anything :func:`plan_keypoint_dataset` refuses, a base model that is not a
             pose checkpoint, an unknown or unready trainer, an unsupported train backend, or
             invalid hyperparameters.
+        CodeChangedError: Detail's code changed since this process started;
+            restart Detail to start new runs.
+        CodeCopyError: The run's copy of Detail's code could not be made.
     """
     experiment_lock.require_experiment_lock(experiment.dir)  # a launch (§15)
-    from detail.api.experiment import _PIPELINE_RUNNERS
-    from detail.executor.local import spawn_coordinator
-    from detail.executor.runners import import_runner_modules
+    with code_copies.for_launch() as code:
+        from detail.api.experiment import _PIPELINE_RUNNERS
+        from detail.executor.local import spawn_coordinator
+        from detail.executor.runners import import_runner_modules
 
-    import_runner_modules(_PIPELINE_RUNNERS)
-    cfg, teacher, cutoff, compute = plan_keypoint_dataset(
-        experiment,
-        name,
-        detect_runs,
-        n_frames,
-        val_split=val_split,
-        score_cutoff=score_cutoff,
-        exclude_audit_s=exclude_audit_s,
-        every_n_frames=every_n_frames,
-        example_set=example_set,
-        tracking=tracking,
-        model_id=model_id,
-        model_variant=model_variant,
-        label_compute=label_compute,
-        settings=settings,
-    )
-    by_model = teacher["kind"] == "model"
-    check_pose_base(base_model)
-    trainer_cls = TRAINERS.get(trainer_id)
-    if trainer_cls is None:
-        raise ValueError(
-            f"unknown trainer_id {trainer_id!r}; available: {sorted(TRAINERS)}"
+        import_runner_modules(_PIPELINE_RUNNERS)
+        cfg, teacher, cutoff, compute = plan_keypoint_dataset(
+            experiment,
+            name,
+            detect_runs,
+            n_frames,
+            val_split=val_split,
+            score_cutoff=score_cutoff,
+            exclude_audit_s=exclude_audit_s,
+            every_n_frames=every_n_frames,
+            example_set=example_set,
+            tracking=tracking,
+            model_id=model_id,
+            model_variant=model_variant,
+            label_compute=label_compute,
+            settings=settings,
         )
-    trainer = trainer_cls()
-    if not trainer.is_ready():
-        raise ValueError(f"trainer {trainer_id!r} is not ready (install its backend)")
-    train_compute = resolve_compute(
-        train_compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
-    )
-    hyperparams = trainer.validate_hyperparams(hyperparams or {})
-    run_id = distill_store.next_distill_id(experiment.dir)
-    config = {
-        "name": str(name).strip(),
-        "base_model": base_model,
-        "trainer_id": trainer_id,
-        # The teacher as resolved at launch (the detect runs; or the patch method's
-        # example-set snapshot, settings and tracking runs): the label stage replays it,
-        # never the live set (§12).
-        "teacher": ({**teacher, "compute": compute.to_dict()} if by_model else teacher),
-        "keypoint_dataset": {**cfg.model_dump(), "score_cutoff": cutoff},
-        "training": hyperparams,
-        "train_compute": train_compute.to_dict(),
-    }
-    distill_store.write_run(
-        experiment.dir,
-        run_id,
-        {
-            "id": run_id,
-            "name": config["name"],
-            "kind": KIND,
-            "status": "running",
-            "created_at": utc_timestamp(),
-            "config": config,
-            "stages": {
-                "label": {"status": "pending", "dataset_id": None},
-                "train": {"status": "pending", "model_id": None},
-                "register": {"status": "pending"},
+        by_model = teacher["kind"] == "model"
+        check_pose_base(base_model)
+        trainer_cls = TRAINERS.get(trainer_id)
+        if trainer_cls is None:
+            raise ValueError(
+                f"unknown trainer_id {trainer_id!r}; available: {sorted(TRAINERS)}"
+            )
+        trainer = trainer_cls()
+        if not trainer.is_ready():
+            raise ValueError(
+                f"trainer {trainer_id!r} is not ready (install its backend)"
+            )
+        train_compute = resolve_compute(
+            train_compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
+        )
+        hyperparams = trainer.validate_hyperparams(hyperparams or {})
+        run_id = distill_store.next_distill_id(experiment.dir)
+        config = {
+            "name": str(name).strip(),
+            "base_model": base_model,
+            "trainer_id": trainer_id,
+            # The teacher as resolved at launch (the detect runs; or the patch method's
+            # example-set snapshot, settings and tracking runs): the label stage replays it,
+            # never the live set (§12).
+            "teacher": (
+                {**teacher, "compute": compute.to_dict()} if by_model else teacher
+            ),
+            "keypoint_dataset": {**cfg.model_dump(), "score_cutoff": cutoff},
+            "training": hyperparams,
+            "train_compute": train_compute.to_dict(),
+        }
+        distill_store.write_run(
+            experiment.dir,
+            run_id,
+            {
+                "id": run_id,
+                "name": config["name"],
+                "kind": KIND,
+                "status": "running",
+                "created_at": utc_timestamp(),
+                "config": config,
+                "stages": {
+                    "label": {"status": "pending", "dataset_id": None},
+                    "train": {"status": "pending", "model_id": None},
+                    "register": {"status": "pending"},
+                },
+                "resume": False,
             },
-            "resume": False,
-        },
-    )
-    try:
-        pid = spawn_coordinator(
-            distill_store.run_dir(experiment.dir, run_id),
-            tuple(_PIPELINE_RUNNERS),
-            entrypoint="detail.executor.distill_coordinator",
         )
-    except Exception as exc:  # noqa: BLE001 — re-raised; must not leave it "running"
-        experiment._fail_distill_record(run_id, f"coordinator failed to launch: {exc}")
-        raise
-    distill_store.set_coordinator_pid(experiment.dir, run_id, pid)
-    return experiment.attach_distill_run(run_id)
+        try:
+            pid = spawn_coordinator(
+                distill_store.run_dir(experiment.dir, run_id),
+                tuple(_PIPELINE_RUNNERS),
+                entrypoint="detail.executor.distill_coordinator",
+                code=code,
+            )
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 — re-raised; must not leave it "running"
+            experiment._fail_distill_record(
+                run_id, f"coordinator failed to launch: {exc}"
+            )
+            raise
+        distill_store.set_coordinator_pid(experiment.dir, run_id, pid)
+        return experiment.attach_distill_run(run_id)
 
 
 def register_student(experiment: "Experiment", run_id: str, record: dict) -> dict:

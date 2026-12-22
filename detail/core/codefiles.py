@@ -38,6 +38,9 @@ UPDATED_TEXT = "Detail was updated. Restart Detail to start new runs."
 _log = logging.getLogger(__name__)
 _lock = threading.Lock()
 _started: CodeState | None = None
+#: Whether this process has been asked for its start: also true in a process running from
+#: a copy, which records none, so a later call costs nothing there either.
+_noted = False
 
 
 @dataclass(frozen=True)
@@ -83,12 +86,14 @@ def note_started_code() -> None:
     Later calls do nothing, and so does every call in a process running from a copy: a
     copy never changes.
     """
-    global _started
-    if _started is not None or running_copy() is not None:
+    global _started, _noted
+    if _noted:
         return
     with _lock:
-        if _started is None:
-            _started = read_state(package_dir())
+        if not _noted:
+            if running_copy() is None:
+                _started = read_state(package_dir())
+            _noted = True
 
 
 def started_code() -> CodeState | None:

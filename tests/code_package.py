@@ -75,3 +75,4 @@ def forget_start(monkeypatch) -> None:
     """Drop the recorded start, as a newly started process has none. The suite's own is
     back when the test ends."""
     monkeypatch.setattr(codefiles, "_started", None)
+    monkeypatch.setattr(codefiles, "_noted", False)

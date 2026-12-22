@@ -48,6 +48,7 @@ from detail.models.session import ModelSession
 from detail.pipeline import prompt_test as _prompt_test_pipeline
 from detail.pipeline import render_preview as _render_preview_pipeline
 from detail.storage import clocks as clock_store
+from detail.storage import code_copies
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
@@ -2453,46 +2454,52 @@ class Recording:
                 validation.
             ModelNotReadyError: If a model-backed stage's weights/credentials
                 are not in place.
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self._experiment_dir)
-        import_runner_modules(_PIPELINE_RUNNERS)
-        module = PROCESSING_MODULES.get(module_id)
-        if module is None:
-            raise ValueError(
-                f"unknown module_id {module_id!r}; available: "
-                f"{sorted(PROCESSING_MODULES)}"
-            )
-        data = recording_store.read_recording(self.dir)
-        # Resolve a batch <upstream>_spec to this recording's own run id before validate
-        # (§6.5). A no-op for the explicit-id path (CLI/typed wrappers) or a module
-        # with no lineage parent.
-        config = module.resolve_upstream_spec(self.dir, data, config)
-        config = module.validate(self.dir, data, config)
+        with code_copies.for_launch() as code:
+            import_runner_modules(_PIPELINE_RUNNERS)
+            module = PROCESSING_MODULES.get(module_id)
+            if module is None:
+                raise ValueError(
+                    f"unknown module_id {module_id!r}; available: "
+                    f"{sorted(PROCESSING_MODULES)}"
+                )
+            data = recording_store.read_recording(self.dir)
+            # Resolve a batch <upstream>_spec to this recording's own run id before validate
+            # (§6.5). A no-op for the explicit-id path (CLI/typed wrappers) or a module
+            # with no lineage parent.
+            config = module.resolve_upstream_spec(self.dir, data, config)
+            config = module.validate(self.dir, data, config)
 
-        # Reserve the id + record atomically (under the recording lock) so concurrent runs on
-        # this recording — e.g. several embeddings pinned to different GPUs — never collide on the
-        # id or lose-update the record. The record is committed as PENDING, then submitted, then
-        # advanced to its real status; a submit failure marks it failed rather than orphaning it.
-        run_id = self._reserve_run(
-            module.runs_key,
-            module.id_prefix,
-            lambda rid: module.run_record(rid, config, JobStatus.PENDING.value),
-        )
-        executor = LocalExecutor(self._experiment_dir, runner_modules=_PIPELINE_RUNNERS)
-        try:
-            job = module.build_job(self.id, run_id, config)
-            executor.submit(job)
-        except Exception:
-            self._set_run_status(module.runs_key, run_id, JobStatus.FAILED.value)
-            raise
-        handle = _RecordedRun(
-            ExecutorRunHandle(executor, run_id), self, run_id, module.runs_key
-        )
-        # The worker is running from here on, and this handle is the only thing that can stop
-        # it: a raised read or write about the job would leave it running with no handle (#260).
-        # The record stays PENDING if this fails; `wait()` adopts the status again at the end.
-        handle._adopt_status()
-        return handle
+            # Reserve the id + record atomically (under the recording lock) so concurrent runs on
+            # this recording — e.g. several embeddings pinned to different GPUs — never collide on the
+            # id or lose-update the record. The record is committed as PENDING, then submitted, then
+            # advanced to its real status; a submit failure marks it failed rather than orphaning it.
+            run_id = self._reserve_run(
+                module.runs_key,
+                module.id_prefix,
+                lambda rid: module.run_record(rid, config, JobStatus.PENDING.value),
+            )
+            executor = LocalExecutor(
+                self._experiment_dir, runner_modules=_PIPELINE_RUNNERS
+            )
+            try:
+                job = module.build_job(self.id, run_id, config)
+                executor.submit(job, code=code)
+            except Exception:
+                self._set_run_status(module.runs_key, run_id, JobStatus.FAILED.value)
+                raise
+            handle = _RecordedRun(
+                ExecutorRunHandle(executor, run_id), self, run_id, module.runs_key
+            )
+            # The worker is running from here on, and this handle is the only thing that can stop
+            # it: a raised read or write about the job would leave it running with no handle (#260).
+            # The record stays PENDING if this fails; `wait()` adopts the status again at the end.
+            handle._adopt_status()
+            return handle
 
     def run_render_preview(
         self,
