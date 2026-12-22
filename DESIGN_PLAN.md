@@ -37,9 +37,9 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 |-----------|--------|
 | Experiment Creation | Approved |
 | Recording Structure | Approved |
-| Storage Abstraction | Approved; **not built** beyond local paths. `storage/locations.py` resolves the `default` alias's local `root`, `model_cache` and `preview_cache`, plus the `video_roots` / `export_roots` aliases; the `StorageLocation` abstraction (`video_uri` / `fs_store`), cloud aliases (`type: s3` / `gdrive`), `volume_label` and zarr sharding are design only. |
+| Storage Abstraction | Approved; **not built** beyond local paths. `storage/locations.py` resolves the `default` alias's local `root`, `model_cache` and `preview_cache`, plus the `video_roots` / `export_roots` aliases; the `StorageLocation` abstraction (`video_uri` / `fs_store`), cloud aliases (`type: s3` / `gdrive`), `volume_label` and zarr sharding are design only. **Being built (#272):** the folder of the code copies and `DETAIL_CODE_COPIES_DIR` (§2 *Two-level config*). |
 | Model Abstraction | Approved |
-| Executor / Cloud Compute | Approved. **Built (#187):** *The experiment lock* and `local.start_detached` (§6): one computer works on an experiment at a time. |
+| Executor / Cloud Compute | Approved. **Built (#187):** *The experiment lock* and `local.start_detached` (§6): one computer works on an experiment at a time. **Being built (#272):** *A run keeps its code* (§6), with the keyword `code` of `local.start_detached`: every run copies Detail's code when it is started, and every process of the run uses that copy to the end. |
 | Detection Jobs | Approved |
 | Detection Outputs | Approved |
 | Spatial Definitions | Approved |
@@ -47,7 +47,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Custom Model Training | Approved |
 | Tracking | Approved |
 | Embedding Generation | Approved |
-| Python API and CLI | Approved. **Built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, read_only=)`, `Experiment.force_take_over`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. |
+| Python API and CLI | Approved. **Built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, read_only=)`, `Experiment.force_take_over`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. **Being built (#272):** *A run's code in the API, the CLI and the app* (§15): `CodeChangedError` and `CodeCopyError` from every launch method, the entry points recording the code they started with, the update notice in the main window, the refusal of a video import, and `detail doctor`'s Code copies row and Library versions check. |
 | Processing Modules (§6.5) | Approved |
 | Module Families & Analysis Modules (§16) | **Implemented.** Three modules in `ANALYSIS_MODULES`: `location_export`, `query`, `temporal_clustering`. `query` / `temporal_clustering` pool across the cohort. A fourth, `query_eval` (retrieval scored against a behavior stream, §3), has since been removed, and with it the only module that joined a stream. |
 | Annotation Import/Export (§17) | **COCO masks export built** — the `masks` export target on a detection run (`api/export_targets.py`), through the export backbone. Not built: MOTS / MOT for tracked runs, the `with_frames` bundle, and import (Phase 2). |
@@ -61,8 +61,8 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Surface Visibility (§25) | **Built** (#203) — `detail/surfaces.py`, sections declared once in `gui/sections.py`, fifteen enumeration points, `DETAIL_SHOW_ALL` escape hatch. Nothing is hidden: the capabilities it hid were removed from the tree on 2026-11-10; the mechanism stays. Nothing is staged. This sentence is a copy of `surfaces.HIDDEN` and had already drifted once, so `tests/test_surfaces.py` now checks it against the table. Hiding a *module or method* still needs the docs generator and the static `mkdocs.yml` nav taught about it. |
 | Keypoints (§26) | **Built; audit not kept** — spec rewritten 2026-10-07 from the keypoints review, replacing the integration branch `keypoints` (#626) rather than merging it: `dinov3_match` on a shared patch-matching engine plus a distilled YOLO-pose student; two stages, `keypoint_detect → keypoint_track`; alignment is §14's, distill §12's, the shared model layer §5's. Every planned piece landed except the audit, which was parked by the user (2026-10-09) and its API and CLI later removed, so the verdict reads built without it; the detect form's *Test keypoints* (no cut-off field, by the user's decision) has landed too. **The 2026-10-21 revision is built:** detect stores unassigned instances per part on a detection run (`keypoint_detect`'s `upstream` is `"detection"`); keypoint track assigns them to a tracking run's subjects by mask (`pipeline/pose_match.py`; §26 *Assignment*). |
 | Tools (§27) | **Built** — the `Tool` protocol, the `TOOLS` registry, `storage/tool_runs.py` (machine-global `tools/<tool_id>/run_NNN/tool.yaml`), `api/tools.py`, the GUI's Quick tools mode, and CLI `detail tools`. One tool is registered: Quick segment. Each tool's CLI command is hand-written. |
-| Stored formats (§2 *Stored formats*, §3 *Old data*) | Approved; built by #175 — the table of formats (`core/formats.py`), the saved shapes, the record and zarr doorways, members a copy does not know read past and kept, the experiment's number, unreadable items on every surface, and the file check (§15). |
-| Testing old data (§28) | Approved. Built by #170: the stored samples, the script that builds them and its stand-ins, placing a set, and the three tests that read the sets. Built by #175: the samples check and its CI job, the comparison with the table of formats, and the tests of the doorways. |
+| Stored formats (§2 *Stored formats*, §3 *Old data*) | Approved; built by #175 — the table of formats (`core/formats.py`), the saved shapes, the record and zarr doorways, members a copy does not know read past and kept, the experiment's number, unreadable items on every surface, and the file check (§15). **Being built (#272):** the root `code_copies`, and the lines of a code copy's files and of a run's `build.yaml` and `libraries.yaml` (§6 *A run keeps its code*, *Stored formats*). |
+| Testing old data (§28) | Approved. Built by #170: the stored samples, the script that builds them and its stand-ins, placing a set, and the three tests that read the sets. Built by #175: the samples check and its CI job, the comparison with the table of formats, and the tests of the doorways. **Being built (#272):** the build's code copy in a sample set, and the probes of the new files. |
 | GUI | Built: shell + navigation, launch/run-progress, per-module config UIs, prompt-test (matrix), arena editor (time-varying), detection + tracking run previews; embedding input-image constructors + scrubber; embedding result view (Stage 1: a PCA point cloud beside the clicked point's frame and model input); deletion at every level (experiment/recording/run/arena) with a cohesive strategy (gui_design §1.1); run-table navigation + rich run labels; smooth import progress; the model manager + readiness/CUDA-doctor onboarding; every analysis module's config and result UI; the training surface (datasets, trained models, distill); the §21 authored-run workspaces (query calibration, temporal INTERPRET); the §19 reliability audit, which both of them share by emitting the artifact; and §24's comparison screen (`gui/comparison.py`: a list page, a launch dialog and a saved result). Pending: embedding result view Stage 2 (linked scrub). |
 
 
@@ -420,6 +420,8 @@ The `default` alias's optional `model_cache` key is where auto-downloaded model 
 
 The `default` alias's optional `preview_cache` key is where this machine keeps its display-only video previews (§3 *Video preview cache*). Resolution order: the `DETAIL_PREVIEW_DIR` env var, then `default.preview_cache`, then `~/.cache/detail/previews/` (`storage/locations.py::preview_cache_dir`, resolved on every call).
 
+*Being built (#272).* The machine folder also holds **the copies of Detail's code that runs start from** (§6 *A run keeps its code*): `<CONFIG_DIR>/code/<computer_id>/`, one folder per computer (`experiment_lock.computer_id()`, §6 *The computer id*), because a home folder can be shared by several computers and each judges only its own copies. The `DETAIL_CODE_COPIES_DIR` env var, when set, is the copies folder itself, with no computer level added under it. It is read on every call, as `DETAIL_PREVIEW_DIR` is (`storage/code_copies.py::copies_dir`), and the test suite sets it. The copies are in the machine folder and not in a cache folder, because a cache may be cleaned by the system or the user while a run still needs its copy; and they are not experiment data, so their files may hold absolute paths (Tenet 6 covers experiment files).
+
 **`storage.yaml` has one reader, and it parses the file once.** `locations.read_storage()` is what every lookup above goes through (the experiments root, the model cache, the preview cache, a `video_roots` / `export_roots` alias). It is cached on the file's `(mtime, size)` (`read_cache.cached_document`), so a lookup costs one `stat` and the file is parsed again only when it changes on disk — an edit by hand or by another process is seen by the next call, with no restart. The one writer (`roots.register_root`) reads the file fresh under its lock (`read_storage_fresh`), because a merge into a cached copy can drop another process's entry, and drops the cached entry after its replace (`read_cache.forget_document`). The resolved *location* is still never cached: the environment variable is read on every call. A lookup sits under per-item paths — a montage tile asks for the preview cache location at least twice — so a parse per lookup made a tile's cost grow with the file's size (two 82 ms parses per tile on a 227 KB file). Guard: `tests/storage/test_machine_config_reads.py`.
 
 ### `StorageLocation` abstraction (not built)
@@ -534,7 +536,8 @@ def match(rel_path: str, root: str) -> Format | None: ...
 
 **Roots.** A place is a root and a pattern from that root: `experiment` (an experiment folder),
 `config_dir` (§2 *Two-level config*), `model_cache`, `preview_cache`, `workspace` (the default
-storage root, above the experiments), `export_folder` (a folder an export wrote), and `user_file`
+storage root, above the experiments), `export_folder` (a folder an export wrote), `code_copies` (the folder of the code copies, §2
+*Two-level config*; being built, #272), and `user_file`
 (a file a person hands in or Detail writes for handing on; it has no pattern, and the code that
 reads it names the format).
 
@@ -945,6 +948,9 @@ run's own outputs, with how and why. It is §28's table (*Using the app rewrites
 reads it from here, with two additions: `run.yaml` "at start" (a retry or a resume sets `status`
 back and resets each rerun recording's entry), and `tool.pid` among the logs and locks. An entry
 whose `how` starts with "at start" permits no change in the rewrite test, which starts no run.
+*Being built (#272):* `libraries.yaml` and `build.yaml` are "at start" entries too. Both are
+replaced when a run starts again in the same run folder (a retry, a resume; §6 *A run keeps its
+code*).
 
 `EXPERIMENT_FEATURES: dict[str, ExperimentFeature]` lists the features that raise the experiment's
 number (§3 *Old data*). It has no row as of `v1.1.0`.
@@ -2380,7 +2386,7 @@ The Executor protocol separates **what** a job does from **where** it runs. The 
 
 ```python
 class Executor(ABC):
-    def submit(self, job: Job) -> str:                      # returns job_id
+    def submit(self, job: Job, *, code: CodeCopy) -> str:   # returns job_id; `code`: being built (#272), *A run keeps its code*
     def status(self, job_id: str) -> JobStatus: ...
     def cancel(self, job_id: str) -> None: ...
     def stream_progress(self, job_id: str) -> Iterator[ProgressEvent]: ...
@@ -2487,7 +2493,7 @@ Cloud execution (not built) would write progress events to a status channel (S3 
 
 ### Run directory and `job.json`
 
-`LocalExecutor` IPC is filesystem-only. `submit` resolves the job's **run directory** — co-located with the stage's outputs; each runner registers a `run_dir_for(experiment_root, job)` resolver alongside its runner in `JOB_RUNNERS` — writes `job.json`, and spawns one worker subprocess (`python -P -m detail.executor.worker <run_dir>`). Every child Python that imports `detail` is started through `core/child_python.py` (`module_command`, `module_env`): `-P` keeps the folder the child was started in off its import path, and, unless the package is a regular site-packages install, this process's package folder goes first on `PYTHONPATH`, so the child imports the same `detail` (`docs/recorded_classes.md`; guard `tests/core/test_child_python.py`). Stages self-register their runners via the modules named in `DETAIL_RUNNER_MODULES`, which each spawn sets from its executor's own tuple; they are imported by the executor, the worker and both coordinators (`executor/coordinator.py`, `executor/distill_coordinator.py`).
+`LocalExecutor` IPC is filesystem-only. `submit` resolves the job's **run directory** — co-located with the stage's outputs; each runner registers a `run_dir_for(experiment_root, job)` resolver alongside its runner in `JOB_RUNNERS` — writes `job.json`, and spawns one worker subprocess (`python -P -m detail.executor.worker <run_dir>`). Every child Python that imports `detail` is started through `core/child_python.py` (`module_command`, `module_env`): `-P` keeps the folder the child was started in off its import path, and, unless the package is a regular site-packages install, this process's package folder goes first on `PYTHONPATH`, so the child imports the same `detail` (`docs/recorded_classes.md`; guard `tests/core/test_child_python.py`). Stages self-register their runners via the modules named in `DETAIL_RUNNER_MODULES`, which each spawn sets from its executor's own tuple; they are imported by the executor, the worker and both coordinators (`executor/coordinator.py`, `executor/distill_coordinator.py`). *Being built (#272):* a process of a run is started from the run's copy of Detail's code, so the copy's root, not the launching process's package folder, goes first on its `PYTHONPATH`, and the interpreter is named through `child_python.interpreter()` (*A run keeps its code*).
 
 `job.json` is a **generic envelope** the executor reads, plus **stage-specific payload** keys it never touches:
 
@@ -2516,6 +2522,651 @@ Writes are atomic — a unique temp file per write (`tempfile.mkstemp`), moved i
 - **Stop and keep** (`request_stop`; offered for training, `Experiment.stop_model`) writes its own `stop` marker and *never* kills. The worker polls it, sets the runner's `stop_event`, and exits with status **`complete`** — a finish the user chose, not an interruption; the run records what it produced. A trainer runs its own completion path. Its marker is not Cancel's because the worker must know which was asked: it shared the `cancel` flag until #486, so every stopped model read `partial` and was offered Resume on a checkpoint the backend had already finalized.
 - **Cancel** (`cancel_run_dir`) is graceful-then-force: it requests the `cancel` flag, gives a loop-based runner three seconds to land its own terminal status, then kills the worker's **process group** (SIGTERM, then SIGKILL), because a blocking backend ignores the flag and a user pressing Cancel wants it to stop. It writes `cancelled` only if the worker did not already land a terminal status, which preserves a clean `partial`. It takes a run *directory*, not a live handle, so it works from a fresh process after the GUI restarted — the orphan case. A PID-reuse guard (`_is_our_worker`) keeps it from signalling a recycled pid.
 
+### A run keeps its code
+
+*Being built (#272).*
+
+`git pull` and a reinstall rewrite the files of the checkout Detail runs from. Without a copy, a worker started after that would run the new code, and a running process that imports a module late (backend imports are lazy, Tenet 13) would read the new file, so one run could mix two versions between its processes and inside one. **Every run keeps the code it started with.** When the user starts a run, Detail copies its own code, and every process of that run (its coordinator, its workers and the children they start) uses that copy to the end. An update reaches new runs only, and only after Detail is restarted.
+
+Five rules hold everywhere below:
+
+1. **The copy is taken at the click, before anything is written.** Every launch takes its run's copy first, before its full check, so the code that checks a run's settings is the code that runs it, and a refused launch writes nothing. Only `require_experiment_lock` comes before it (*The experiment lock*), and that call writes no record or run file.
+2. **A launch is refused when the code under its process changed since that process started**, with *Detail was updated. Restart Detail to start new runs.* Running work carries on: its processes run from their copy and never read the checkout.
+3. **Every process of a run starts through `local.start_detached` with the run's copy.** Its `code` parameter has no default, so a launch path that takes no copy cannot start anything. A process that finds it is not running its run's copy does no work (*The copy guard*).
+4. **A copy is kept while a live process runs from it, and a sweep removes it afterwards.** A crash leaves nothing kept for ever.
+5. **Before each recording, a worker checks that the installed libraries are still those recorded at the click.** The libraries are one shared environment and are not copied.
+
+`storage/code_copies.py` is the one module that makes, hands out and removes copies. `core/codefiles.py` holds the record of the code a process started with. `core/buildinfo.py` holds the list of files a copy holds, their fingerprint and how a build names itself.
+
+#### What a copy is
+
+A copy is a folder holding one `detail/` package: every file of the package the launching process runs, as it was when that process started.
+
+```
+<copies folder>/<key>/              # the copy root: first on the import path of every process of the run
+  detail/                           # the package, as copied
+    __init__.py, cli.py, core/, …   # every file package_files lists (below)
+    _copy/build.yaml                # the build facts, written into the copy
+    _copy/dependencies.yaml         # the dependency ranges, written into the copy
+    __pycache__/ …                  # bytecode Python writes as the run's processes import
+```
+
+- **What is copied:** exactly the files `buildinfo.package_files` lists for the running package's folder (`child_python.package_root() / "detail"`). Each is copied with `shutil.copyfile`, content only, so file times and permission bits are the copy's own, and a symbolic link arrives as a regular file holding its target's content: a copy never points back into the checkout. Nothing outside `detail/` is copied (not `pyproject.toml`, `docs/`, `tests/` or `scripts/`), because no process of a run reads it.
+- **The key** is the first 16 hexadecimal digits of `buildinfo.package_fingerprint` (after `sha256:`). The copy step, the copy's `_copy/build.yaml` and the start record (*The code a process started with*) all use that one function. Two launches whose code is byte for byte the same share one copy, whatever their branch or local changes; a change of one byte makes another. Sixteen digits keep Windows paths short. Before a copy is reused, the fingerprint of its own files is computed and compared with the start's, so a shortened key can never hand out the wrong code.
+- **The invariant.** The copy handed to a launch always has the fingerprint of the code the launching process started with.
+- **The same code copied again later** has the facts of the first copy (for example after a commit that changed nothing under `detail/`). They describe the same code truthfully.
+- **A copy is not an install.** It has no `.dist-info`, so `importlib.metadata.version("detail")` still answers from the environment's install. No process of a run reads that: `analysis/provenance.py` reads `detail.__version__`, which a process running from a copy imports from the copy, so the version a run reports is its copy's.
+
+#### The files a copy holds, and their fingerprint
+
+One list and one fingerprint serve the copy, the facts written into it, and the check that the code under a process changed. Both are in `core/buildinfo.py`:
+
+```python
+def package_files(package: Path) -> list[str]:
+    """Relative POSIX paths, sorted, of the files of the package folder ``package`` that a
+    code copy holds and its fingerprint covers."""
+
+def package_fingerprint(package: Path) -> str:
+    """The content fingerprint of package_files(package): "sha256:<64 hex>"."""
+```
+
+`package_files` lists every regular file under `package`, at any depth: Python files and package data alike (today `gui/resources/app_icon.png` and `configs/baselines/README.md`, and any `configs/baselines/*.yaml`). Files git does not track are listed too, because Python imports them. A symbolic link to a regular file is listed under its own path, and its target's content is what is hashed and copied. It leaves out:
+
+- every `__pycache__/` folder, and every file ending `.pyc` or `.pyo`;
+- the `_copy/` folder at the package's top, which a checkout never has and which holds a copy's facts (below);
+- every folder whose name starts with `.` (editor and tool caches);
+- every file whose name starts with `.` or `#`, or ends with `~`: editor and system files are not code (`.DS_Store`, vim's `.name.swp`, Emacs's `#name#`, `.#name` and `name~`). No file of the package has such a name, and a test holds that;
+- special files (sockets, pipes), and links to anything but a regular file.
+
+`package_fingerprint` is sha256 over the lines `"<relative POSIX path>\t<sha256 hex of the file's content>\n"` of `package_files(package)`, in that sorted order, written `sha256:<64 hex>`. It covers content only, not times or permissions, so two copies of one checkout agree and bytecode never changes it.
+
+#### The two facts files in a copy
+
+A copy has no `.git` and is not the installed package, so the facts that otherwise come from git and from the installed metadata are written into the copy when it is made, by one function in `core/buildinfo.py`, the one module that runs git:
+
+```python
+def write_copy_facts(copy_root: Path, source_root: Path) -> BuildInfo:
+    """Compute package_fingerprint(copy_root / "detail"), then write detail/_copy/build.yaml
+    and detail/_copy/dependencies.yaml into the copy from the checkout ``source_root`` (the
+    folder holding the detail/ it was copied from), and return the copy's BuildInfo."""
+```
+
+The copy step calls it once on each new copy, on the staged folder, after the files are copied and before the folder is moved into place or any process starts from it. Both files go through the record doorway (`core/records.py::write_record`, formats `copy_build` and `copy_dependencies`), which `core/` may use because the doorway imports nothing above `core/` (§2 *Stored formats*). The `_copy/` folder sits inside the package so that `buildinfo` finds it from its own `__file__`. It holds no code and is not a Python package.
+
+`<copy>/detail/_copy/build.yaml` (format 1):
+
+```yaml
+schema_version: 1
+label: "v1.2.0"
+changes_since_label: 14
+local_changes: false
+fingerprint: "sha256:9f2c…"
+commit: "1a2b3c4"
+commit_sha: "1a2b3c4d5e6f…"
+commit_date: "2026-12-20"
+copied_at: "2026-12-20T10:00:00Z"
+```
+
+| key | type | source |
+|---|---|---|
+| `label` | str or null | `"v" + __version__` (the version number in the code, `detail/__init__.py`) when the checkout has a tag of that name that is this commit or an ancestor of it (`git merge-base --is-ancestor v{__version__} HEAD`); else null. Never the newest tag |
+| `changes_since_label` | int or null | `git rev-list --count v{__version__}..HEAD` when `label` is not null |
+| `local_changes` | bool | `git status --porcelain -- detail pyproject.toml` is not empty. Untracked files under `detail/` count: they are copied and run |
+| `fingerprint` | str | `package_fingerprint(copy_root / "detail")`, computed over the copy itself |
+| `commit`, `commit_date` | str or null | `git log -1 --format=%h%x1f%cs`: the last change's short id and its date |
+| `commit_sha` | str or null | `git rev-parse HEAD`: the full 40-hex id, named as `head_sha()` names it |
+| `copied_at` | str | UTC, as `utc_timestamp()` writes it |
+
+Outside a git checkout every git-derived key is null; the fingerprint is always there. `label` and `changes_since_label` are null too wherever the tag of the code's own version is not in the checkout: a release's tag is made after its merge, and CI's checkout is shallow and has no tags, so "the latest tag" would name the wrong release there. The version itself is never read from git: it is `__version__` in the copy's own `detail/__init__.py`.
+
+`<copy>/detail/_copy/dependencies.yaml` (format 1):
+
+```yaml
+schema_version: 1
+requires_python: ">=3.12"
+dependencies:                    # PEP 508 requirements, as declared, in order
+  - "numpy>=2"
+  - "zarr>=3.2"
+  # …
+optional:                        # every extra but the tooling extras (dev, docs)
+  torch: ["torch<2.16", "torchvision", "huggingface_hub", "transformers>=4.50,<5"]
+  yolo: ["ultralytics>=8.4,<8.5"]
+  # …
+```
+
+It is read from `pyproject.toml` at `source_root` (`tomllib`), so a copy states what its own code needs even when the environment was installed from an older checkout. With no `pyproject.toml` there (a regular install) it is read from the installed metadata (`metadata.requires("detail")`, `metadata.metadata("detail")["Requires-Python"]`).
+
+#### How a build names itself
+
+A process runs from a copy when `detail/_copy/build.yaml` exists beside its package. The one test is `core/buildinfo.py::copy_facts() -> dict | None`, which reads that file through the doorway (`read_record(path, "copy_build")`) and returns `None` when there is none. `codefiles.running_copy()` is built on it, so `codefiles` imports `buildinfo` and never the reverse.
+
+| function | in a checkout | inside a copy |
+|---|---|---|
+| `build_info()` | git, as today, plus the new fields below | reads `_copy/build.yaml`; `version` is still `__version__`; `branch` and `commit_count` are null |
+| `head_sha()` | `git rev-parse HEAD`, as today | `commit_sha` from `_copy/build.yaml`, so the code SHA that provenance and snapshots record (§18) is the id the checkout reported, and `provenance.drift` stays meaningful |
+| `history()` | as today | `[]` |
+| `check_for_updates()` | as today | raises `UpdateCheckError` with today's text for a copy that is not a git checkout |
+| `_git()` | as today, but only in the package's own checkout (below) | runs nothing and returns `None` |
+
+- **No git inside a copy.** A copy has no `.git`, and `git -C <copy>` would search upwards and could find an unrelated repository (a home folder kept in git).
+- **Git runs only in the package's own checkout.** For the same reason, a Detail installed with pip inside a user's own repository would record that repository's commit as its own. So `_git()` first asks `git -C source_root() rev-parse --show-toplevel`, once per process, and runs nothing more unless the answer is `source_root()` itself (both compared after `os.path.normcase(os.path.realpath(...))`). Anywhere else every git-derived fact is null, as outside a checkout.
+- **`BuildInfo` gains** `release_label: str | None`, `changes_since_label: int | None`, `fingerprint: str | None` and `commit_sha: str | None`. In a checkout they come from the git reads of the table in *The two facts files in a copy* and from `package_fingerprint` of the running package, once (`build_info()` is cached). `release_label` is the facts file's `label` key under another name, because `BuildInfo` already has a method `label()`, the top bar's line.
+- **`local_changes` means one thing everywhere:** a file under `detail/` or `pyproject.toml` differs from the last change, untracked files under `detail/` included. In a checkout `build_info()` reads it with `git status --porcelain -- detail pyproject.toml`, in place of today's `git status --porcelain --untracked-files=no` over the whole repository. A copy carries the value its checkout had when the copy was made. A change to the docs, the tests or the scripts no longer counts: no run reads them.
+- **`BuildInfo.described() -> str` names a build starting from the version number in the code**: `"v{__version__}"`, always (`"v1.2.0"` today). `" plus 14 changes"` is added only when `release_label` is not null and `changes_since_label` is above 0, which is when a tag `v{__version__}` is in the checkout and the commit is after it. Otherwise, when git answers and the commit is not that tag's own, the short commit is added: `"v1.2.0, change 1a2b3c4"`. With no git, the version alone. `" with local changes"` is appended when so. `CodeCopy.described` names a copy with it.
+- **The top bar and `detail version` keep their own forms**, which already carry the short commit and a mark for local changes, so they take only the first part of the name: `BuildInfo.release_name() -> str` is `"v1.2.0"` or `"v1.2.0 plus 14 changes"`, and `described()` is `release_name()` followed by the commit and the mark as above. `labels()` (the top bar: `v1.2.0 plus 14 changes · 2026-12-18 · 99a0378+`) and `describe()` (`detail version`) use `release_name()` where they have `v{version}` today, and change in nothing else, so neither says the commit or the local changes twice.
+- **`machine.yaml`'s `detail` key** holds `BuildInfo.described()` in place of the bare `__version__`, so the Performance report names the build. The file's shape is unchanged.
+
+So the top bar, `detail version`, `machine.yaml` and each run's `build.yaml` agree about the same code wherever it runs.
+
+**The libraries a copy names.** Every process of one run runs from one copy, and the launch that records the run's libraries names that copy, so all of them list the same package names:
+
+- `core/hostinfo.py::package_versions(names_from: Path | None = None)` takes the package names from `<names_from>/detail/_copy/dependencies.yaml` when `names_from` (a copy root) is given; else from the running copy's file when the process runs from a copy; else from the installed metadata, as today. The file is read through the doorway (`read_record(path, "copy_dependencies")`).
+- `core/hostinfo.py::dependency_problems() -> list[str]` reads the ranges from the running copy's `dependencies.yaml`, then from `pyproject.toml` at the checkout, then from the installed metadata. It returns one line per problem: the Python version outside `requires_python`; a core dependency not installed or outside its range; an installed package of an extra outside its range (an extra that is not installed is not a problem, as in `package_versions`). Each requirement is parsed with `packaging.requirements.Requirement`, and one whose environment marker does not hold here is skipped (the `sam3` extra has one). Its range is evaluated with its `SpecifierSet`, so `packaging` becomes a declared core dependency. `detail doctor` runs it as a check (§15).
+
+#### Where copies live
+
+```
+<CONFIG_DIR>/code/<computer_id>/          # the copies folder; DETAIL_CODE_COPIES_DIR replaces it when set (§2)
+  code.lock                               # held while a copy is taken and while a sweep runs
+  <key>/                                  # a copy
+  .<key>.staging-XXXX/<key>/              # a copy being made (core.atomic.staged_dir); left only by a crash
+  .removing-<key>-<rand6>/                # a copy being removed; left only when a removal failed
+  in_use/<pid>-<started_ms>-<rand6>.json  # one per process that runs from a copy, and one per launch holding a copy
+```
+
+- **`<computer_id>`** is `experiment_lock.computer_id()` (*The computer id*). A home folder can be shared by several computers, and a computer can tell whether its own processes are alive, never another's, so each computer judges only its own copies.
+- **`code.lock`** is taken with `core.atomic.file_lock` by every step that creates, reuses or removes a copy, so a sweep can never remove a copy a launch has just chosen, and two launches never copy at once. A launch takes it with `file_lock`'s `waiting=`, as the preview cache does, so a launch that waits (for example on the app's sweep at its start) reports a phase and can be cancelled.
+- The folder and everything in it are machine-local and never in an experiment, so absolute paths are allowed in its files (Tenet 6 covers experiment files).
+
+#### The in-use file
+
+A small JSON file that says "this process runs from this copy" (format 1). JSON, not YAML: it is written by Detail and never by a person.
+
+```json
+{"schema_version": 1, "key": "9f2c41d07a6be315", "pid": 41237,
+ "process_started": 1765791727.43, "since": "2026-12-15T09:42:03Z"}
+```
+
+| key | type | meaning |
+|---|---|---|
+| `schema_version` | int | `1`, the first key |
+| `key` | str | the copy's key (16 hex) |
+| `pid` | int | the process |
+| `process_started` | float | the process's start as `psutil.Process(pid).create_time()` gives it, read through `processes.process_start` (*When a copy is removed*): seconds since the epoch on this computer's clock. With `pid` it names one process, since a pid reused by another process has another start |
+| `since` | str | UTC, as `utc_timestamp()` writes it: when the file was written |
+
+All five keys are required. The file has no key for the kind of process and none for what it runs: nothing reads them.
+
+- **The name says which process the file is about.** It is `<pid>-<started_ms>-<rand6>.json`: `started_ms` is `process_started` in whole milliseconds, and `rand6` is six random hexadecimal characters, so two files never collide. The test of whether that process is alive takes `pid` and `started_ms` from the name, never from the contents. `pid` and `process_started` inside repeat the name for people. So a file whose contents are damaged can still be judged, and is removed once its process is gone: it cannot keep a copy for ever.
+- **The contents are read for one thing, `key`:** to say which copy a live file keeps, and, when the process's start no longer matches the name (a step of the clock), to compare with the copy that process names in its own environment.
+- The name's form is part of format 1, and a later Detail keeps it. A file in `in_use/` whose name is not of this form was not written by Detail: it keeps no copy and a sweep leaves it.
+- **Written** through the record doorway (`records.write_record(path, "code_in_use", body)`: atomic, `schema_version` first) by one function, `code_copies.record_in_use(code, pid)`. It is called by `start_detached` right after it starts a process, and by a launch for itself while it holds a copy (`for_launch`). It reads the process's start itself, and writes nothing and returns `None` when that process has already ended. A file is never rewritten.
+- **Deleted** by the launch that wrote one for itself, by the path it wrote, when the launch ends; every other file by a sweep, once its process is gone. A process does not delete its own file: it may be killed before it could, and the sweep's test is the same either way.
+- **Older and newer forms.** The file changes only by addition, every part of it is open, and a reader ignores a key it does not know (`records.read_record(path, "code_in_use")`). A file the doorway refuses (it cannot be read, or its `schema_version` is higher than this Detail knows) keeps every copy while the process its name gives is alive, so an older Detail never removes a copy a newer one is using. Once that process is gone the file is deleted like any other.
+- A doorway temporary file left in `in_use/` (`<name>.json.<pid>.<8 hex>.tmp`, from a writer killed before it moved the file into place) is not an in-use file and keeps no copy. A sweep deletes it once the writer, the pid in its name, is gone.
+
+#### The code a process started with
+
+Refusing a launch after an update needs a record of the code at the start. It is `core/codefiles.py`:
+
+```python
+@dataclass(frozen=True)
+class CodeState:
+    """The package's files as they were at one moment."""
+    fingerprint: str                        # "sha256:<64 hex>"
+    stats: Mapping[str, tuple[int, int]]    # relative POSIX path -> (size, mtime_ns)
+
+def package_dir() -> Path                   # the running package's folder: child_python.package_root() / "detail"
+def read_state(package: Path) -> CodeState  # the size and time of each of package_files(package), and package_fingerprint(package)
+def note_started_code() -> None             # record this process's starting code, once; later calls do nothing
+def started_code() -> CodeState | None
+def code_changed() -> bool                  # the running package's files differ from those this process started with
+def require_unchanged() -> None             # record the start when nothing is recorded yet; then raise CodeChangedError when code_changed()
+def running_copy() -> Path | None           # the copy root this process runs from: package_root() when buildinfo.copy_facts() finds its facts, else None
+def require_copy() -> None                  # the copy guard (below)
+```
+
+**When the start is recorded:**
+
+| process | where `note_started_code()` is called |
+|---|---|
+| every `detail` command, and `python -m detail` | first thing in the CLI root group's `main` (`cli.py::_ConsoleSafeGroup.main`), before a command runs |
+| the app (`detail-gui`, `python -m detail.gui`) | first thing in `gui/__main__.py::main`, before the window is built |
+| a script or a notebook | in `Experiment.open`, `Experiment.create` and `Experiment(dir)`, when nothing is recorded yet |
+| a process running from a copy | nowhere: a copy never changes, and `note_started_code()` does nothing there |
+
+The cost is one content fingerprint and one scan, paid once per process (*Cost*). One limit, which the docs state: a script that imports Detail and is updated before it opens its first experiment records the new code as its start, although the modules it imported before were the old ones.
+
+**What `code_changed()` compares:**
+
+1. It scans every file's size and modification time. The same set of files with the same sizes and times is unchanged.
+2. Otherwise it computes the content fingerprint. Equal to the start's is unchanged (a file was touched, not changed: a branch switched and switched back), and the recorded sizes and times are refreshed so that the next scan is quick. Different is changed.
+
+"Changed" is any file of the package added, removed or rewritten with other content. A change outside `detail/` (the docs, `pyproject.toml`) is not a change of the code a run runs: the dependency ranges a copy records are read when the copy is made, and the libraries a run uses are checked before each recording. `code_changed()` may be called from two threads at once (the app's status check and a launch), so it holds a lock while it refreshes the recorded sizes and times. In a process running from a copy it is always false, and so it is in a process that recorded no start (every launch records one first).
+
+#### Taking the copy at the click
+
+```python
+# storage/code_copies.py
+
+COPIES_DIR_ENV = "DETAIL_CODE_COPIES_DIR"
+
+@dataclass(frozen=True)
+class CodeCopy:
+    """One copy of Detail's code that a run's processes start from."""
+    key: str              # 16 hex: the copy's folder name
+    fingerprint: str      # "sha256:<64 hex>"
+    root: Path            # the folder holding the copy's detail/; first on PYTHONPATH
+    python: str           # the interpreter the run's processes use: child_python.interpreter() of the launching process
+    described: str        # how the copy names itself: BuildInfo.described() of its facts
+
+@dataclass(frozen=True)
+class CopyInfo:
+    key: str
+    described: str
+    size_bytes: int
+    in_use: bool          # a live in-use file names it
+
+def copies_dir(*, create: bool = True) -> Path            # DETAIL_CODE_COPIES_DIR, else <CONFIG_DIR>/code/<computer_id>; made when missing unless create is False
+def current_copy() -> CodeCopy | None                     # the copy this process runs from (codefiles.running_copy()); None outside a copy
+def record_in_use(code: CodeCopy, pid: int) -> Path | None    # the one writer of in-use files
+def in_use_keys(folder: Path) -> set[str]                 # the keys a live in-use file under folder/in_use/ names; reads only
+def sweep() -> list[str]                                  # the keys removed (When a copy is removed)
+def list_copies() -> list[CopyInfo]                       # for tests and diagnosis
+def copies_summary() -> CopiesSummary                     # detail doctor's row (§15)
+
+@contextmanager
+def for_launch(progress: Callable[[str, float, str], None] | None = None) -> Iterator[CodeCopy]:
+    """This launch's copy of Detail's code, held for the block.
+
+    Raises:
+        CodeChangedError: the code changed since this process started.
+        CodeCopyError: the copy could not be made, or is damaged and still in use.
+    """
+```
+
+`current_copy()` builds its `CodeCopy` from the copy's own `_copy/build.yaml`, with `python` this process's `child_python.interpreter()`.
+
+**In a process running from a copy**, `for_launch` yields `current_copy()` and does nothing else. That is a coordinator whose recording or stage starts a worker: `Recording.run` inside `RunOrchestrator`, `label_dataset` and `train_model` inside `DistillOrchestrator`. A run's later processes never take a new copy of the checkout. Anywhere else, `for_launch` does this, in this order:
+
+1. **Refuse an update.** `codefiles.require_unchanged()`: the start is recorded now if it was not, and a change since then raises `CodeChangedError` (*Updated*). Nothing has been written.
+2. **Take `code.lock`**, with `file_lock`'s `waiting=`. While another process holds it (another launch copying, or the app's sweep at its start), `progress("Waiting for Detail's code folder", 0.0, "")` is reported when a callback was given. An `OSError` from steps 3 to 5 is raised as `CodeCopyError` with the reason (*Copy failed*). The sweep of step 6 keeps its failures to itself.
+3. **Reuse, after checking.** When `<copies folder>/<key>/` exists for the start's key, it is checked before it is used: its `detail/_copy/build.yaml` can be read, and the fingerprint of its files, `package_fingerprint(<copy>/detail)`, is the start's. A copy that passes is used. One that fails is damaged (a file lost or edited, facts that cannot be read, two fingerprints that share their first 16 digits). When no live in-use file names it (`in_use_keys`), the folder is renamed to `.removing-<key>-<rand6>` and removed, as a sweep removes a copy, and the copy is made again by step 4: a damaged copy repairs itself, and nobody is asked to delete a folder. When a live process still uses it, the launch is refused (*Copy damaged*).
+4. **Otherwise make it.** `progress("Copying Detail's code", 0.0, "")` is reported when a callback was given. Inside `core.atomic.staged_dir(<copies folder>/<key>)` the files of `package_files` are copied into `<stage>/detail/`, and `write_copy_facts(stage, package_root())` computes the staged copy's fingerprint and writes the two facts files. When the fingerprint it returns is not the start's (a file changed while it was copied), the stage is removed and `CodeChangedError` is raised. Otherwise the staged folder is moved into place. Any other failure removes the stage and raises `CodeCopyError` with the reason. Nothing is checked beforehand: too little space, a path too long for Windows, or code that is not in a folder each fail here, with the system's own error in the message.
+5. **Hold it.** Write this process's in-use file (`record_in_use(code, os.getpid())`) and keep the path it returns.
+6. **Sweep** (*When a copy is removed*). It comes after the hold, so the copy this launch reuses or has just made is kept by the launch's own hold. A copy is therefore paid for once per version, and a second launch of the same code finds the first one's copy, even when nothing held it in between.
+7. **Let go of `code.lock` and yield the `CodeCopy`.**
+8. **When the block ends**, successfully or not, delete the launch's own in-use file, by the path step 5 kept. By then the processes started inside the block have their own in-use files. A copy left unused (the full check failed) is removed by a later sweep.
+
+**The launch sites** take the copy around their whole body, after `require_experiment_lock`, and pass it to the function that starts the run's first process:
+
+```python
+experiment_lock.require_experiment_lock(self.dir)
+with code_copies.for_launch(progress) as code:
+    ...the full check, as today...
+    ...the run's record, as today...
+    run_facts.record_libraries(run_dir / LIBRARIES_FILENAME, entry=None, copy_root=code.root)
+    pid = spawn_coordinator(run_dir, runner_modules, code=code)
+```
+
+| launch method | starts | passes the copy to |
+|---|---|---|
+| `Experiment.run_processing`, `retry_run` | a coordinator | `spawn_coordinator(..., code=)` |
+| `Experiment.distill`, `resume_distill`, `distill_keypoints` | a distill coordinator | `spawn_coordinator(..., entrypoint=..., code=)` |
+| `generate_dataset`, `label_dataset`, `train_model`, `resume_training`, `run_export`, `run_analysis`, `keypoint_dataset` | a worker | `LocalExecutor.submit(job, code=)` |
+| `Recording.run` (every one-recording run, and each recording inside a coordinator) | a worker | `LocalExecutor.submit(job, code=)`; in a coordinator, the coordinator's own copy |
+
+- `run_comparison`, which the lock's table of launch methods lists (§15), runs in the calling process and starts no process of a run, so it takes no copy.
+- **A retry or a resume is a new click** (`retry_run`, `resume_training`, `resume_distill`): it takes its own copy and runs the code of that click, not the copy of the first start. Each job's `build.yaml` records which code made it, so a run retried after an update holds both on disk, each in its job's own run folder.
+- **Progress.** `progress` is the launch method's own callback where it has one. Only `run_processing` and `retry_run` take one. The other launch methods call `for_launch()` and gain no `progress` argument for the copy: making one takes about 0.1 s, and the app shows busy through its background launch (§15). So the progress-callers guard gains nothing.
+- **The libraries reference is written at the click**, with the record, before the first process starts (*What each run records*).
+- **An update during the launch's own check** (after step 1) is not caught by that launch: the process may have imported a late module from the new files while checking. The run itself still runs entirely on the copy, which holds the code from before the update, and a processing run's coordinator checks every recording again from the copy as it starts it. The app's notice appears at its next look.
+
+#### How every process of a run starts from its copy
+
+Every spawn of a run's process goes through `local.start_detached`, with the run's copy as its required `code` (*`local.start_detached`*, which gives the command, the order the environment is built in and the in-use file): `spawn_coordinator(run_dir, runner_modules, entrypoint=..., *, code)` and `LocalExecutor.submit(job, *, code)`.
+
+**The environment of a run's process:**
+
+| variable | value | set by |
+|---|---|---|
+| `PYTHONPATH` | the copy root first, then what was inherited | `start_detached`, through `module_env(root=)` |
+| `DETAIL_CODE_COPY` | the copy root (absolute) | `start_detached`; inherited by the process's own children that are not detached (pool children) |
+| `DETAIL_EXPERIMENT_DIR` | the run's experiment folder | `start_detached`, from its `experiment_dir` argument, always |
+| `DETAIL_RUNNER_MODULES` | the launch's runner modules | `start_detached`, from its `runner_modules` argument, always |
+| `DETAIL_LIBRARIES_FILE` | the absolute path of the run's libraries reference | a coordinator, in its own environment; `LocalExecutor.submit` passes it on in `env` to each worker it starts. `start_detached` removes the inherited value from every process it starts, so a coordinator never gets another run's, and a single job's worker finds it unset |
+| everything else | inherited | |
+
+Because `PYTHONPATH` entries come before site-packages on `sys.path`, the copy's `detail` is found before the installed one, whether Detail was installed editable (a finder or a `.pth` entry in site-packages) or as a regular package. `-P` keeps the start folder out.
+
+**`core/child_python.py` changes** so that a command and an environment can name a copy:
+
+```python
+def interpreter() -> str:
+    """The running interpreter's path (sys.executable): the one name for it outside the
+    allowed docs builds."""
+
+def module_command(module: str, *args: str, python: str | None = None) -> list[str]:
+    """[python or interpreter(), "-P", "-m", module, *args]."""
+
+def module_env(env: Mapping[str, str] | None = None, *, root: Path | None = None) -> dict[str, str]:
+    """``env`` with ``root`` (default: this process's package root) first on PYTHONPATH."""
+```
+
+- `interpreter()` is how `storage/code_copies.py` names the interpreter (`CodeCopy.python`, `current_copy()`), so the interpreter guard (`tests/core/test_child_python.py`, which counts every `.executable` attribute in `detail/` outside `child_python`) passes with its allowances unchanged.
+- With `root` given, it goes first on `PYTHONPATH`, and any other entry equal to it (after `os.path.normcase(os.path.realpath(...))`) is removed from the inherited list, so a chain of starts does not grow the path. The site-packages shortcut applies only to the default root: a copy is never in site-packages.
+- The default (`root=None`) is unchanged, and it is what makes nested children right: a process running from a copy has the copy as its own package root, so whatever it starts through `module_env()` starts from the copy too.
+
+**Every process of a run:**
+
+| process | started by | how it finds the copy |
+|---|---|---|
+| a coordinator (a processing run, a distill) | the launch | `start_detached(code=)` |
+| a single job's worker | the launch | `start_detached(code=)` |
+| a recording's worker; a distill's labeling and training workers | the coordinator (`LocalExecutor.submit`) | `for_launch` yields the coordinator's own copy; `start_detached(code=)` |
+| multi-GPU pool children (detection, embedding) | a worker, with `multiprocessing`'s `spawn` | a `spawn` child takes its parent's `sys.path` and environment, so it imports the copy. It lives inside its worker's life and needs no in-use file |
+| children a library starts (training's data loaders, a multi-GPU training launch) | a worker, through the library | they inherit the environment, with the copy first on `PYTHONPATH` |
+
+**The runner modules a run's processes import do not change.** Every spawn sets `DETAIL_RUNNER_MODULES` from its executor's tuple, and every launch site passes `PIPELINE_RUNNERS` (`api/_runner_modules.py`), as today. A stand-in module that `DETAIL_EXTRA_RUNNER_MODULES` names (§28 *The stand-ins*) is already part of `PIPELINE_RUNNERS` in every process of a run: the variable is inherited, and a coordinator started from a copy reads it through the copy's own `_runner_modules.py`, so its workers import the stand-in too.
+
+The in-use files are this feature's own record of which process runs from which copy, judged by pid and start time. They are not used to find a run's process: Cancel and the alive checks go on matching the run directory on the command line (`_is_our_worker`) and reading the pid files, as today.
+
+#### The copy guard
+
+A process started with `PYTHONPATH` naming a copy that has gone would not fail at import: Python would find the next `detail` on its path, the installed checkout, and run the new code without a word. So every process a run starts checks, first thing in its `main`, before it imports any runner module:
+
+- `detail.executor.worker`, `detail.executor.coordinator` and `detail.executor.distill_coordinator` call `codefiles.require_copy()` in their `main`. The call sits in `main`, never in `run_job` or an orchestrator, which tests call directly.
+- It compares `os.path.normcase(os.path.realpath(child_python.package_root()))` with the same of `DETAIL_CODE_COPY`. Unset, or different, raises `CodeCopyMissingError` (a `RuntimeError`) with the text that fits, one of three (*The checks and their messages*): the variable is unset; the copy's folder is gone; the copy is there but this Python imported Detail from somewhere else, which is an interpreter that does not follow `PYTHONPATH`, and starting the run again does not help.
+- Module-level imports run before `main` (`executor/coordinator.py` imports `detail.api.experiment`). They have no side effects, so the check still comes before any work. When the copy is gone, it is the checkout's code that refuses, which is all a guard needs.
+- **The check writes nothing, and the experiment is held before a failed check is recorded.** `main` keeps the guard's error instead of acting on it at once, and imports no runner module when there is one. Then it holds its experiment as today: a worker through `_hold_experiment`, a coordinator through `Experiment.open`. A process refused its experiment returns 1 and writes nothing, whatever the guard found: the experiment is another computer's (*A hold that is lost, and a hold refused at start*). Only then is a failed copy check recorded, and the process does not run its work: a worker records `failed` in its `job.json` with the guard's text and exits with status 1; a coordinator marks its run record `failed` with it (its `_mark_terminal` backstop).
+- Starting a worker by hand for debugging needs `DETAIL_CODE_COPY` set to the package root it should run, a checkout included.
+
+#### When a copy is removed
+
+**A copy is kept while a live in-use file names it. Nothing else keeps a copy.** That covers every running coordinator and worker, and a launch in progress. A run whose processes have all ended needs its copy no more: a retry or a resume is a new click with its own copy.
+
+Which process a file is about is read from its name (`pid`, `started_ms`). **Live** means a process with that pid exists and is not a zombie, and one of these holds:
+
+- its start is within 1 second of the name's `started_ms`;
+- its start differs, but its environment (`psutil.Process(pid).environ()`) has `DETAIL_CODE_COPY` naming this file's copy, the copy root of the file's `key`; for a file that cannot be read, any `DETAIL_CODE_COPY`.
+
+The second case is what survives a change of the clock. On Linux `create_time()` is the time since boot plus the boot time, so a step of the system clock moves the start of every running process, while a process that a run started still carries its copy in its environment, whatever the clock says. A process that cannot be inspected (`psutil.AccessDenied`, for its start or for its environment) counts as alive.
+
+- The contents of a file decide nothing about which process it is, so a file whose contents are damaged is judged like any other. A live file that cannot be read, or has a higher `schema_version`, keeps every copy this time, its key unknown. That ends when its process ends, at the latest when the computer restarts. A file whose process is gone keeps nothing, readable or not.
+- **Accepted:** a launch's own hold belongs to the app or a command, which has no `DETAIL_CODE_COPY`, so it can be judged gone if the clock is stepped during the seconds it holds a copy. The run it starts then fails with the *Copy missing* text and is started again.
+- The test is `code_copies.in_use_keys(folder)`: a live file's key; none for a file whose process is gone or whose pid was reused; every copy of the folder for a live file the doorway refuses.
+
+**Until the job queue lands, one more rule stands in for it.** The job queue, a later feature, will need copies that the rule above alone would remove: those of work that waits between its launch and its start. So that this Detail never removes a copy a later Detail's queue needs, **the sweep removes no copy when this computer's queue folder exists** (`<CONFIG_DIR>/queue/<computer_id>/`). It only asks whether the folder is there and reads nothing in it. When the computer's id cannot be read, the folder cannot be named, and no copy is removed either. The sweep still deletes the in-use files of processes that are gone and the leftover staged and `.removing-*` folders. The job queue replaces this rule with its own.
+
+**One helper says whether a pid is still that process.** The owner file (`storage/owner_file.py`) and the experiment lock (`storage/experiment_lock.py`) each read a process's start themselves, and this rule would be the third copy of that question. So one helper is added in `core/`, and all three use it:
+
+```python
+# core/processes.py
+
+def process_start(pid: int) -> float | None:
+    """When process ``pid`` started, in seconds since the epoch. None when it is gone: no such
+    pid, or a zombie. float("nan") when that cannot be told: a process this user may not
+    inspect (psutil.AccessDenied)."""
+```
+
+It is `owner_file._start_time`, moved. The owner file and the lock keep their own tolerances and behaviour (0.01 s and "cannot tell is alive" for the owner file; `_PID_REUSE_SLACK_S` and "cannot tell is not gone" for the lock's `_holder_gone`), and their tests pass unchanged. The rule above is this feature's own: 1 second, the process's environment when the start differs, and "cannot tell is alive". `record_in_use` reads a start through the helper too.
+
+**The sweep** (`code_copies.sweep() -> list[str]`, the keys removed) runs under `code.lock`:
+
+1. Each in-use file whose process is gone is deleted, whether or not its contents can be read. No rule of age is needed: a file is written in one atomic step, after its process has started, so a sweep never meets one half written. A doorway temporary file in `in_use/` is deleted once the pid in its name is gone.
+2. Each copy folder `<key>/` that nothing keeps (none while this computer's queue folder exists), and whose `detail/_copy/build.yaml` this Detail can read, is renamed to `.removing-<key>-<rand6>` and removed with `shutil.rmtree`. The rename is one atomic step, so no launch can choose a half-removed copy. A folder without readable facts is not Detail's to judge and is left.
+3. Leftover `.<key>.staging-*` folders and `.removing-*` folders are removed. A launch holds `code.lock` while it copies, so a staged folder a sweep finds was left by a crash.
+4. A removal that fails (a file still open on Windows) leaves the `.removing-*` folder for the next sweep. **A sweep never raises:** each failure is written to the log of the process sweeping, and the launch goes on.
+
+The removal is the module's own name, `code_copies._remove_tree(path)` (by default `shutil.rmtree`), so a test sets it without patching a storage function.
+
+**Who sweeps:**
+
+- every launch, in `for_launch`, after it has reused or made its copy and written its own hold, so the copy a launch is about to use is never the one its sweep removes;
+- the app, once at start, off the UI thread, after it has recorded its start.
+
+Processes running from a copy (coordinators and workers) never sweep, and no module of `detail/executor/` calls `sweep`. They may run old code for days, and keeping the sweeper's code current keeps the rules above in one version's hands. A copy therefore stays on disk after its work is done until the next launch or the next start of the app.
+
+**A crash leaves nothing kept for ever:**
+
+| what crashed | what is left | what removes it |
+|---|---|---|
+| a coordinator or worker killed outright | its in-use file | the next sweep: its pid is gone, or now belongs to a process started later |
+| the app killed while launching | the launch's own in-use file | the next sweep, the same way |
+| the computer restarted | every in-use file | the next sweep |
+| a launch killed while copying | a `.<key>.staging-*` folder | the next sweep |
+| a process killed while it wrote an in-use file | a doorway temporary file in `in_use/` | the first sweep after the writer's pid is gone |
+| a removal that failed | a `.removing-*` folder | the next sweep |
+| an in-use file damaged (a disk fault, an edit by hand) | the file; every copy kept while its process is alive | the first sweep after that process has ended |
+| a copy damaged (a file lost or edited, facts that cannot be read) | the copy folder | the next launch of that code, which removes it and makes it again, or is refused while a live process still uses it |
+
+- **Copies under another computer's id** (a shared home folder, or this computer's operating system installed again, which gives it a new machine id) are never removed by this computer. Renaming the computer or changing its network does not change its id. Such a folder can be deleted by hand when that computer runs nothing; the troubleshooting page says so, and `detail doctor`'s **Code copies** row counts them (§15).
+- **Two computers that have the same machine id** (a disk image copied without a new id) and share a home folder are one computer to this rule: each removes copies the other's runs still use, and those runs' next processes fail with the *Copy missing* text. The troubleshooting page says so, as it does for the experiment lock.
+
+#### What each run records: `build.yaml` and `libraries.yaml`
+
+**Every job writes `build.yaml`** (format 1) into its own run directory, beside `job.json` and `machine.yaml`, so a run's code and libraries travel with its results (Tenet 9).
+
+```yaml
+schema_version: 1
+label: "v1.2.0"
+changes_since_label: 14
+local_changes: false
+fingerprint: "sha256:9f2c…"
+commit: "1a2b3c4"
+commit_sha: "1a2b3c4d5e6f…"
+described: "v1.2.0 plus 14 changes"
+python: "3.12.7"
+libraries:                       # every package Detail runs with that is installed, exact version
+  numpy: "2.1.3"
+  zarr: "3.2.0"
+  torch: "2.7.1"
+  # …
+```
+
+- **Written** by the worker's `main` (`executor/worker.py::main`, not `run_job`, which tests call directly) through `storage/run_facts.py::record_build(run_dir)`, at each start of the job, **before** the libraries check and the runner, so a job that is killed, or refused by the check, still has it. A job started again in its own run directory (`resume_training`) replaces it: the file names the code of the job's latest start. It goes through the record doorway (`records.write_record(path, "run_build", body)`) and is `best_effort`, like `machine.yaml`: a record about the work never fails the work.
+- **Content:** the build facts from `build_info()` (`label`, `changes_since_label`, `local_changes`, `fingerprint`, `commit`, `commit_sha`, `described`), `platform.python_version()` and `dict(package_versions())`. Every process of a run runs from its copy, so these are always the copy's facts.
+- **Where:** every run directory the worker writes `machine.yaml` in, which is every job the executor runs: each recording's stage run folder, `analysis/<id>/`, `models/<id>/`, `datasets/<id>/`, `exports/<id>/`.
+- **Not read by Detail yet.** Nothing shows a run's build, so no reader is built until a screen or a command shows one. Every job still writes the file, for a person who opens the run folder and for that later reader. A run from before has none: the build it ran is not known.
+- **A tool run records no build facts.** Quick segment and the other tools (§27) run in the app's own process, not through a worker, and write only `tool.yaml`.
+
+**`libraries.yaml`** (format 1) is the run's libraries reference: what a worker compares the installed libraries with before each recording. It belongs to the run, not to the copy (copies are kept one per version, so two runs started at different times can share one), and it is written at the click, so a reinstall between the click and the run's start is caught when the run starts.
+
+```yaml
+schema_version: 1
+entry: null
+python: "3.12.7"
+libraries:                       # as build.yaml's libraries
+  numpy: "2.1.3"
+  torch: "2.7.1"
+  # …
+```
+
+| key | type | meaning |
+|---|---|---|
+| `schema_version` | int | `1`, the first key |
+| `entry` | str or null | always null today: the job queue, a later feature, writes the id of the queue entry whose click wrote the file |
+| `python` | str | `platform.python_version()` of the writing process, whose interpreter every process of the run uses (`CodeCopy.python`) |
+| `libraries` | map of str to str | `dict(package_versions(names_from=<the run's copy root>))` of the writing process: the installed versions at the click, of the packages the run's copy names |
+
+All four keys are required.
+
+| run | its reference | written at the click by |
+|---|---|---|
+| a processing run | `runs/<id>/libraries.yaml` | its launch (`run_processing`, `retry_run`), with the run's record, before it starts the coordinator |
+| a distill run | `distill/<id>/libraries.yaml` | its launch (`distill`, `resume_distill`, `distill_keypoints`), with the record |
+| a single job (`generate_dataset`, `label_dataset`, `train_model`, `resume_training`, `run_export`, `run_analysis`, `keypoint_dataset`, and `Recording.run` as a one-recording run) | `libraries.yaml` in the job's own run folder | its launch, with the record, before it starts the worker |
+
+- A launch made inside a run's own process (a coordinator starting a recording, a distill coordinator starting its labeling and training) writes none: its workers check against their run's reference.
+- **Written by Detail only, at the click.** A retry and a resume are new clicks with their own copies, and write the reference again. No worker or coordinator records the libraries installed at its own start, nothing writes a reference after the click, and the app never writes one. Each job's own `build.yaml`, written at each start of the job, keeps what that job ran with.
+
+```python
+# storage/run_facts.py
+LIBRARIES_FILENAME = "libraries.yaml"
+
+def record_build(run_dir: Path) -> None
+def record_libraries(path: Path, *, entry: str | None, copy_root: Path) -> dict:
+    """Write the libraries reference at ``path``: schema_version, entry, and this process's
+    python and dict(package_versions(names_from=copy_root)). Replaces a file already there.
+    Through the record doorway (records.write_record(path, "run_libraries", body)).
+    Returns what it wrote."""
+def read_libraries(path: Path) -> dict | None      # None when there is none (a run from before)
+def check_libraries(path: Path) -> None            # raises LibrariesChangedError
+
+# core/hostinfo.py
+def libraries_changed(recorded: Mapping) -> list[str]:
+    """One line per difference between the recorded python and libraries and this process's:
+    "python 3.12.7 → 3.12.8" first, then by package name "torch 2.7.1 → 2.8.0",
+    "numpy 2.1.3 → not installed", "timm not installed → 1.0.3"."""
+
+# core/errors.py
+class LibrariesChangedError(RuntimeError):
+    """The libraries under a run's worker are not those its run started with."""
+```
+
+`check_libraries` compares this process's python and libraries with the reference at `path`. A difference raises `LibrariesChangedError` with the *Libraries changed* text and the lines of `libraries_changed`. A reference that is missing or cannot be read raises it with the *Libraries record missing* text: a check that cannot run does not let the work go ahead (Tenet 17).
+
+#### The libraries check before each recording
+
+```python
+# executor/rundir.py
+LIBRARIES_FILE_ENV = "DETAIL_LIBRARIES_FILE"
+
+def libraries_reference(run_dir: Path) -> Path:
+    """The libraries reference a worker of ``run_dir`` checks against: DETAIL_LIBRARIES_FILE
+    when set (a recording of a processing run, a distill's labeling or training), else
+    run_dir / "libraries.yaml" (a single job, whose launch wrote it there)."""
+```
+
+A coordinator sets `os.environ["DETAIL_LIBRARIES_FILE"]` to its run's reference, in `main`, once its copy guard has passed and it holds its experiment, and before it starts any worker. `LocalExecutor.submit` passes the variable on to every worker it starts. `spawn_coordinator` passes none, and `start_detached` removes the inherited variable from every process it starts, so one run's reference never reaches another run, and a single job's worker finds it unset and its reference in its own run folder.
+
+**Every worker, before each recording** (a processing run's worker runs one recording), in `executor/worker.py::main`, in this order. All of it is in `main`, before `run_job`, which gains none of it because tests call `run_job(run_dir)` directly:
+
+1. The copy guard, `codefiles.require_copy()`, before any runner module is imported. It writes nothing: a failure is kept, and no runner module is imported.
+2. Hold the experiment, as today (`_hold_experiment`). A worker refused its experiment returns 1 and writes nothing, a kept failure of the guard included.
+3. A kept failure of the guard is recorded now: `failed` with the guard's text, exit status 1.
+4. `run_facts.record_build(run_dir)`.
+5. `run_facts.check_libraries(rundir.libraries_reference(run_dir))`.
+6. `run_job`, as today: `status: running` and the runner.
+
+A coordinator's `main` has the same first steps: the guard, kept; `Experiment.open`, which holds the experiment or returns 1 with nothing written; a kept failure recorded on the run; then `DETAIL_LIBRARIES_FILE`.
+
+- **On `LibrariesChangedError`** the worker records `failed` with the error's message as it is (without the type name a runner's exception gets), writes the message to `worker.log`, starts nothing, and exits with status 1.
+- **What follows.** The coordinator records the recording `failed` with the worker's error, as for any failed recording, and carries on with the next; each later recording fails the same way. Recordings already finished are kept. "Start the rest again" is **Retry N incomplete recordings** (`retry_run`), a new click with a fresh copy and a fresh reference.
+- **Two known limits, both stated in the docs.** A false alarm: a package of an extra installed while a run is going (a line such as `timm not installed → 1.0.3`) stops the run's next recording, though nothing the run uses changed. A miss: a library installed from a clone, whose code changes while its version string stays the same, is not seen.
+
+#### Windows
+
+| topic | rule |
+|---|---|
+| where copies live | `%USERPROFILE%\.config\detail\code\<computer_id>\<key>\`: `CONFIG_DIR` is the same folder on every platform |
+| path length | no check of its own. A copy whose paths are too long for Windows without long paths turned on fails while it is copied, as *Copy failed*, with the system's error and the folder in the message. Setting `DETAIL_CODE_COPIES_DIR` to a shorter folder is the way out, and the troubleshooting page says so. The longest path is the copy root plus the longest file path in the package (50 characters today) plus 40 for `__pycache__\<name>.cpython-3NN.pyc`: about 180 characters for a twenty-character user name, against a limit of 250 |
+| process groups | `start_detached` uses `new_process_group_kwargs()` (`CREATE_NEW_PROCESS_GROUP`), as every spawn does today, so killing a run's process never reaches the app |
+| which process is alive | psutil's pid and creation time, through `core/processes.py`; no PowerShell |
+| comparing paths | `os.path.normcase(os.path.realpath(...))`: two spellings of one folder that differ only in letter case are the same folder |
+| `PYTHONPATH` | joined with `os.pathsep` (`;`), as `module_env` does today |
+| removing a copy | renamed to `.removing-*` first, then removed. A file another program holds open (an indexer, a virus scanner) leaves the folder for the next sweep; a launch never fails because a removal did |
+| working folder | a folder that is some process's working folder cannot be removed on Windows. `start_detached` sets no working folder, no process of a run is started with its working folder inside a copy, and no Detail code changes into one |
+| bytecode | Python writes `.pyc` files into the copy with an atomic replace, and ignores a write that fails, so two runs sharing a copy never fail on it |
+| virus scanners | scanning the new files can slow the first copy of a version; the launch reports `Copying Detail's code` meanwhile |
+
+#### Cost
+
+- **One copy per version with unfinished work.** A copy is 8.2 MB in 430 files (9.0 MB on disk), and grows towards 20 MB as Python writes bytecode for the modules a run imports.
+- **Time.** On a local SSD with a warm cache, copying the package took 65 ms, a content fingerprint 30 ms, and a scan of every file's size and modification time 4 ms. So a new copy costs about 0.1 s, plus the git reads for its facts, paid once per version: a launch reuses before it sweeps, and holds what it reuses. A launch that reuses a copy pays the scan and the fingerprint of the copy's own files. The start record costs one fingerprint and one scan, once per process, and the app's status check costs one scan when nothing changed.
+- **No bound of its own.** There is no limit on the number of copies, no check of free space and no check of path length. A copy that cannot be made, for want of space or for a path too long, fails while it is copied, as *Copy failed*, with the system's error. Many versions are kept at once only when code is changed again and again while earlier work is still going. `detail doctor`'s **Code copies** row shows how many are kept and their size (§15).
+
+#### The checks and their messages
+
+| name | check | where | action and message |
+|---|---|---|---|
+| Updated | the code under this process changed since it started | `require_unchanged()` in `for_launch` (every launch), and in a video import (§15) | `CodeChangedError`: `Detail was updated. Restart Detail to start new runs.` Nothing is written |
+| Copy failed | the copy could not be made: an `OSError` from any step under `code.lock` (a disk error, too little space, a path too long for Windows, code that is not in a folder) | `for_launch` | `CodeCopyError`: `Could not copy Detail's code for this run into {folder}: {error}` The staged folder is removed |
+| Copy damaged | the copy folder named by this launch's key is damaged (its facts cannot be read, or its files do not have the fingerprint its name says), and a live process still uses it | `for_launch`, step 3 | `CodeCopyError`: `The copy of Detail's code in {folder} is damaged, and runs are still using it. Stop them or let them finish, then start this again.` A damaged copy that nothing uses is removed and made again, with no message |
+| Copy missing | a run's process is not running its run's copy | `require_copy()` in the `main` of every process of a run | `CodeCopyMissingError`; the job or run records `failed`, once the process holds its experiment. With the copy's folder gone: `This run's copy of Detail's code is missing ({key}), so it was not started. Start the run again.` With `DETAIL_CODE_COPY` unset: `This process was not started from a run's copy of Detail's code.` With the copy there and Detail imported from elsewhere: `This run's copy of Detail's code is there ({key}), but this Python imported Detail from another folder: it does not follow PYTHONPATH. Starting the run again will not help; the Python environment has to be put right first.` The folder it imported from is written to the process's log, never into the record: a record holds no absolute path (Tenet 6). |
+| Libraries changed | the installed python and libraries are not those of the run's reference | `check_libraries`, in every worker before each recording | `LibrariesChangedError`; the job records `failed`: `The libraries changed while this run was going. Start the rest again.` followed by ` Changed: {lines joined by "; "}.` |
+| Libraries record missing | the run's libraries reference is missing or cannot be read | the same | `LibrariesChangedError`; the job records `failed`: `The record of the libraries this run started with is missing, so they cannot be checked. Start the rest again.` |
+
+`{folder}` is the copies folder as a path on this computer: the two `CodeCopyError` texts go to the person at this computer and never into an experiment. The three error classes are in `core/errors.py` (§15).
+
+#### Order of work, failures, and what is left on disk
+
+**A launch:** `require_experiment_lock` → take the copy (refuse an update; reuse, repairing a damaged copy, or make; hold; sweep) → the full check, as today → the run's record, as today, and the run's `libraries.yaml` → start the first process (`start_detached`, which writes its in-use file) → let go of the launch's hold.
+
+**Progress phases.** A launch with a progress callback (`run_processing`, `retry_run`) reports `Waiting for Detail's code folder` while another process holds `code.lock`, and `Copying Detail's code` before it makes a new copy, each with fraction 0 and no detail. Then come its own stages, as today (`Resolving shared settings`, `Validating`). Reusing a copy reports nothing: it takes milliseconds.
+
+| failure | left on disk |
+|---|---|
+| refused for an update (*Updated*) | nothing: no copy made, no experiment file written |
+| an import refused for an update by `import_pending` (§15) | the batch's recordings, marked `cancelled` as a Cancel marks them |
+| the copy failed (*Copy failed*), or is damaged and still in use (*Copy damaged*) | nothing in the experiment. A staged folder is removed at once, or by the next sweep after a crash. A damaged copy stays until the runs using it have ended and the next launch of that code replaces it |
+| the full check fails after the copy | the copy, unheld: removed by a later sweep unless reused first |
+| the first process fails to start | as today: the record marked `failed`; the copy unheld |
+| a run's process finds its copy missing (*Copy missing*) | its job or run `failed` with the message; no output |
+| the libraries changed (*Libraries changed*, *Libraries record missing*) | that recording's job `failed`, its `build.yaml`, the coordinator's `per_recording` entry; no output for that recording; finished recordings kept |
+| a process of a run killed | its in-use file until the next sweep; the run's records as reconcile settles them today |
+
+**Stop and resume do not change.** A stopped run's copy is removed once nothing runs from it, and a resume or a retry takes the copy of its own click.
+
+#### Stored formats
+
+No experiment file changes, and nothing here raises the experiment's number (§3 *Old data*). The table of formats (§2 *Stored formats*) gains a root, `code_copies` (the copies folder), and these lines:
+
+| Format | Where | Kind | Number |
+|---|---|---|---|
+| `code_in_use` | `code_copies`: `in_use/{name}.json` | json | 1 |
+| `copy_build` | `code_copies`: `{key}/detail/_copy/build.yaml` | yaml | 1 |
+| `copy_dependencies` | `code_copies`: `{key}/detail/_copy/dependencies.yaml` | yaml | 1 |
+| `code_copy_package` | `code_copies`: everything else (the copied package, the bytecode Python writes into it, a staged or `.removing-*` folder) | external, remainder | no number |
+| `markers` | gains `code_copies`: `code.lock` | marker | no number |
+| `run_build` | `build.yaml` in every run directory a worker runs in | yaml | 1 |
+| `run_libraries` | `libraries.yaml` in a run's own folder: `runs/{run}/`, `distill/{run}/`, a single job's run folder | yaml | 1 |
+
+How an older form is read: a `code_in_use` file changes only by addition (*The in-use file*); a run folder with no `build.yaml` is a run whose build is not known; one with no `libraries.yaml` is a run from before, with nothing to compare; a package with no `_copy/build.yaml` runs from a checkout. `machine.yaml`'s `detail` value changes from the bare version to the build's name and stays a string.
+
+What the table of formats requires of these lines:
+
+- **The new root.** `code_copies` joins `formats.ROOTS` and the sample sets' prefixes (`tests/stored_samples/roots.py`, most specific first). The default copies folder is under the `config_dir` root (`<CONFIG_DIR>/code/`), so without its own prefix its files would be placed under `config_dir` and match no line.
+- **The copied package is a remainder line.** `code_copy_package` has `remainder=True`, so `{key}/detail/_copy/build.yaml` and `dependencies.yaml` each match their own line and only it: `formats.matches` leaves the remainder line out when another line matches.
+- **No part of these formats refuses a key it does not know** (§2 *Members this Detail does not know*): a number higher than the reader knows refuses a file, a key it does not know never does. Every part of `code_in_use` is open, as the lock's two files are. The parts whose member names are not Detail's are open too: `libraries` in `run_build` and `run_libraries` (package names) and `optional` in `copy_dependencies` (the names of extras).
+- **`column_types`** state the values that differ from one computer or one merge to the next, so that one writer's saved shape is the same everywhere (CI builds the samples on a shallow checkout with no tags): `label`, `commit`, `commit_sha`, `commit_date` and `entry` as `null|str`, and `changes_since_label` as `int|null`.
+- **The "at start" entries of `MAY_WRITE_IN_RUN`** gain `libraries.yaml` and `build.yaml`: both are replaced when a run starts again in the same run folder (a retry, a resume).
+- **Samples and probes** (§28): one probe for each new kind in `tests/stored_samples/probes.py` (the in-use file, the copy's two facts files, a run's `build.yaml` and its `libraries.yaml`). The new lines are in `NO_SAMPLE_YET` until the first sample set that holds them is built, in this feature's last part, which takes them out again. The copied package is left out of a set, whose zip must stay under its size limit.
+
+#### The tests
+
+| rule | checked by |
+|---|---|
+| `package_files` lists package data and untracked files and leaves out bytecode, `_copy/` and editor files; no file of the package has a left-out name; `package_fingerprint` is equal for two copies of one package and differs after one byte | `tests/core/test_buildinfo.py` |
+| `write_copy_facts` writes both files through the doorway; `described()` in each kind of checkout; git only in the package's own checkout; `package_versions(names_from=)`, `dependency_problems()`, `libraries_changed` | `tests/core/test_buildinfo.py`, `tests/core/test_hostinfo.py` |
+| `record_build`, `record_libraries`, `read_libraries` and `check_libraries`, with both messages | `tests/storage/test_run_facts.py` |
+| `read_state` uses `package_files` and `package_fingerprint` (by identity); `code_changed()` is false at the start and after a touch, true after a content change, an added file and a removed file, false again when the content is put back; a process running from a copy records no start | `tests/core/test_codefiles.py` |
+| a launch makes a copy with the source's fingerprint and the two facts files; a second launch of the same code reuses it, also when nothing held it in between; other code makes a second copy; a symbolic link arrives as a regular file | `tests/storage/test_code_copies.py` |
+| a damaged copy (a file edited, a file removed, facts that are not YAML) that nothing uses is replaced, and one a live process uses is refused with *Copy damaged* and left as it was; the edited copy's `build.yaml` still holds the right fingerprint, so comparing the recorded facts alone would pass | `tests/storage/test_code_copies.py`, `tests/storage/test_code_copies_processes.py` |
+| *Updated* and *Copy failed* raise their type and text; *Copy failed* comes from a real failure (a copies folder in which no folder can be made), with no function patched; a refused launch leaves no copy, no staged folder and no experiment file | `tests/storage/test_code_copies.py` |
+| a launch that waits for `code.lock` reports `Waiting for Detail's code folder`; two launches at once make one copy | `tests/storage/test_code_copies_processes.py` (slow tier: real processes) |
+| the launch's own in-use file exists during the block and is gone after it, also when the block raises, and holds exactly its five keys; `record_in_use` writes nothing for a process that has ended | `tests/storage/test_code_copies.py` |
+| a copy with a live in-use file is kept; one whose process ended, or whose pid was reused, is removed with its in-use file; a zombie counts as gone | `tests/storage/test_code_copies_processes.py` |
+| a change of the clock: a file whose name's `started_ms` is moved by an hour keeps its copy when the process's environment names that copy, and nothing when it names another or none; a process whose environment cannot be read counts as alive | `tests/storage/test_code_copies_processes.py` |
+| a damaged in-use file keeps every copy only while its process lives; liveness is read from the name (a readable file named for a gone process, holding a live process's `pid` inside, is deleted); a file with `schema_version: 2` keeps its copy while its process is alive; a name of another form keeps nothing and is left | `tests/storage/test_code_copies.py`, `tests/storage/test_code_copies_processes.py` |
+| with this computer's queue folder there, a sweep removes no copy and still deletes a gone process's in-use file and a leftover staged folder; without it, the copy is removed | `tests/storage/test_code_copies.py` |
+| a doorway temporary file keeps no copy and is deleted once its writer is gone; a folder without readable facts is left; leftover staged and `.removing-*` folders are removed; a removal that fails leaves `.removing-*` and does not raise | `tests/storage/test_code_copies.py` |
+| `process_start` gives `None` for a missing pid and for a zombie, and the start of a live process; the owner file's and the lock's own tests pass unchanged | `tests/core/test_processes.py` |
+| `for_launch` in a process started from a copy yields that copy and neither copies nor sweeps; no module of `detail/executor/` calls `sweep(` (a scan, with a negative case) | `tests/storage/test_code_copies_processes.py`, `tests/executor/test_spawn_seam.py` |
+| every process of a run imports the copy: a coordinator, its workers over two recordings and a `spawn` pool child, a single job, a distill-like coordinator; the same stand-in started with the default `module_env()` records the checkout, so the assertion can fail | `tests/executor/test_run_code_copy.py` (slow tier) |
+| in `detail/executor/` the only `subprocess.Popen` that starts a Python is in `start_detached`; the `code` parameter of `start_detached`, `spawn_coordinator` and `LocalExecutor.submit` has no default; each with a negative case | `tests/executor/test_spawn_seam.py` (guard tier, with a `unit` override in `FILE_TIER`, since `tests/executor` is slow as a folder) |
+| `start_detached`'s environment: the copy, the experiment and the runner modules of its arguments; no inherited `DETAIL_LIBRARIES_FILE`; a worker started by `submit` gets its coordinator's and a coordinator gets none; `copy_process_env` gives exactly the environment the started process printed; the returned `Popen`'s in-use file names its pid | `tests/executor/test_start_detached.py` |
+| `module_env(root=)` puts the copy first, removes a duplicate of it and ignores the site-packages shortcut; a real child imports the copy, and so does that child's own child | `tests/core/test_child_python.py`, `tests/core/test_child_python_children.py` |
+| every launch method, after a real change to a file of a fixture package, raises `CodeChangedError` and writes no record and no run directory | data-driven over the lock's table of launch methods (`LAUNCHES` in `tests/api/test_experiment_open_lock.py`), less `run_comparison` |
+| a run started before an update finishes on its old code, a late import included; the launcher's next launch is refused; a fresh launcher's run uses the new code; after both runs one sweep leaves no copy | slow tier: real processes on a stand-in checkout |
+| a worker or a coordinator whose copy was deleted records `failed` with the *Copy missing* text and its runner never runs; in an experiment another computer holds it exits with status 1 and writes nothing; a Python that does not follow `PYTHONPATH` gets the third text | slow tier, beside the lock's own cases |
+| the libraries check: a changed reference fails the next recording with the changed line and keeps the first recording's output, and Retry completes it; a single job's reference is written by its launch before the worker starts; a missing reference fails with *Libraries record missing*; a job whose check fails has its `build.yaml` and never wrote `status: running`; `run_job(run_dir)` called directly runs as today | slow tier |
+| a coordinator and a worker killed outright leave their in-use files, and the next sweep removes them and the copy | slow tier |
+| `copies_summary()` and the five values of the **Code copies** row; the call creates and removes nothing; `hostinfo.system_report()` has no such row | `tests/api/test_checks.py`, `tests/storage/test_code_copies.py` |
+| the command line's `Error:` line; the main window's notice, with an experiment open and with none; a launch window's refusal; the moved launches run off the UI thread; a video import is refused and `import_pending` marks its recordings `cancelled` | the surfaces' own tests (§15) |
+
+**The test session's copies.** `DETAIL_CODE_COPIES_DIR` joins the session floor (`_MACHINE_STATE_ENV` in `tests/conftest.py`), so each test process has its own copies folder inside its own `getbasetemp()`, and the machine-state isolation guard (`tests/test_machine_state_isolation.py`) gains the copies folder: no test writes the real `~/.config/detail/code`. A session-scoped fixture holds `for_launch()` for the session's life, so each process makes one copy, not one per test, and no test's sweep removes it. A test that counts copies or sweeps sets its own folder. Tests that reach the worker and the coordinators below the launch use one shared helper, `tests/code_stand_in.py::prepare_run(run_dir, monkeypatch) -> CodeCopy`: it gives a hand-built run its libraries reference, sets `DETAIL_CODE_COPY` for a `main` called in the test's own process, and returns the session's copy for `submit(job, code=)` and `spawn_coordinator(..., code=)`. A file in `detail/` changed while the suite runs makes later launches in that run refuse: the rule applies to tests too.
+
 ### `activity.csv` — what happened, when
 
 Every surface renders progress into a label the next tick replaces, so after two hours the screen shows the same sentence whether the run is working or wedged. `runs/<id>/activity.csv` (`storage/activity.py`, via `AppendLog`) keeps the rows instead of overwriting them: the last one carries a clock and there is nothing after it, which is the whole property. A user watching a long detection had no way to tell and ran a second tool beside the app to get timestamped lines out of it (#341); `docs/bug_reports.md` asks for exactly this, and *a missing log is its own bug*.
@@ -2532,7 +3183,7 @@ Its cadence is its own: `ACTIVITY_INTERVAL_S = 5.0`, not `PROGRESS_INTERVAL_S` (
 
 The worker (`executor/worker.py`) writes both into its run directory when the job ends, whatever its status, through `storage/run_facts.py::record`, which is `best_effort` for the reason above. They sit with the **worker**, not with whatever wrote `activity.csv`: a processing run's log belongs to its coordinator, which only relays, while each recording ran in its own worker under `recordings/<id>/<output_path>`; a distill's stages ran as a dataset job (`datasets/<id>/`) and a training job (`models/<id>/`). The Performance report export maps each logged unit to that directory (`export_targets._job_dirs`). It prints frames and fps only for a module declaring `progress_counts_frames = True` (required on every `ProcessingModule` / `AnalysisModule`, no default): an analysis's `frames_total` is usually a per-mille fraction (`split_units`), and a multi-pass stage folds its passes into one frame count rather than reporting steps (keypoint tracking reported twice its frames until it did). Guard: `tests/executor/test_progress_counts_frames.py`.
 
-- `machine.yaml` — `core/hostinfo.collect(load_torch=False)`, the same flat facts the report prints. Read at the end so a GPU job's already-imported torch is described; a job that never imported torch writes `not loaded by this run` for the torch fields rather than importing it. The report prefers this over the exporting computer, and says so when a run has none.
+- `machine.yaml` — `core/hostinfo.collect(load_torch=False)`, the same flat facts the report prints. Read at the end so a GPU job's already-imported torch is described; a job that never imported torch writes `not loaded by this run` for the torch fields rather than importing it. The report prefers this over the exporting computer, and says so when a run has none. *Being built (#272):* its `detail` key holds the build's name (`BuildInfo.described()`, *How a build names itself*) in place of the bare version, and the worker also writes `build.yaml` at each start of the job (*What each run records*).
 - `resources.yaml` — `core/resource_peaks.PeakSampler`, a daemon thread sampling once a second: `peak_ram_bytes` (RSS of the worker **plus every descendant**, summed — DataLoader workers and multi-GPU spawn children included), `gpu_backend`, `peak_gpu_reserved_bytes`, `peak_gpu_allocated_bytes` (CUDA's own peak counters, or sampled `torch.mps.driver_allocated_memory`), `sample_interval_s`. GPU fields are `null` — not measured — when the worker never imported torch or did its GPU work in spawned children.
 
 The report's per-phase table (`activity.phase_timings`) charges each phase until the next one starts in the same unit, normalises `epoch N/M` to `training epochs` and a `" · "` detail away, and names blank rows before a unit's first named phase `starting` and blank rows after it `processing`.
@@ -2540,30 +3191,50 @@ The report's per-phase table (`activity.phase_timings`) charges each phase until
 
 ### `local.start_detached` — the one way a detached Detail process starts
 
-A detached process is one that outlives whatever launched it: a run's coordinator, and the worker of a single job. Both start through one function in `executor/local.py`, so every one of them is told which experiment it works in:
+*Being built (#272):* the required keyword `code`, `RUN_ENV_VARIABLES`, `copy_process_env`, the copy root on `PYTHONPATH`, `DETAIL_CODE_COPY` and the in-use file (*A run keeps its code*). Until they land, the function takes no `code`, and every process it starts imports `detail` from the launching process's package folder.
+
+A detached process is one that outlives whatever launched it: a run's coordinator, and the worker of a single job. Both start through one function in `executor/local.py`, so every one of them is told which experiment it works in, and starts from its run's copy of Detail's code:
 
 ```python
+RUN_ENV_VARIABLES = (                 # never inherited: set again by start_detached from
+    "DETAIL_CODE_COPY",               # its arguments, or named by the caller in `env`
+    "DETAIL_EXPERIMENT_DIR",
+    "DETAIL_LIBRARIES_FILE",
+    "DETAIL_RUNNER_MODULES",
+)
+
 def start_detached(
     module: str,                      # e.g. "detail.executor.worker"
     args: Sequence[str],              # its argv, e.g. [str(run_dir)]
     *,
+    code: CodeCopy,                   # the run's copy of Detail's code; required, no default
     experiment_dir: Path,             # the experiment the process works in
     runner_modules: Sequence[str],    # what it must import to find its runner
     log_path: Path,                   # stdout + stderr are appended here
     env: Mapping[str, str] | None = None,
 ) -> subprocess.Popen:                # the started child
+
+def copy_process_env(
+    code: CodeCopy,
+    *,
+    experiment_dir: Path,
+    runner_modules: Sequence[str],
+    env: Mapping[str, str] | None = None,
+) -> dict[str, str]:                  # the environment of a Detail process started from `code`
 ```
 
-- **The command** is `child_python.module_command(module, *args)`, started in its own process group (`new_process_group_kwargs()`), with stdout and stderr appended to `log_path` (`rundir.open_log`). The `Popen` is registered with `_own_child`, as both spawns do today, so `_alive` asks the handle and never mistakes this process's own unreaped child for a live one (issue #28).
-- **The environment is built in this order**, a later step winning over an earlier one:
+- **The command** is `child_python.module_command(module, *args, python=code.python)`, that is `[code.python, "-P", "-m", module, *args]`, started in its own process group (`new_process_group_kwargs()`), with stdout and stderr appended to `log_path` (`rundir.open_log`). No working folder is set. The `Popen` is registered with `_own_child`, as both spawns do today, so `_alive` asks the handle and never mistakes this process's own unreaped child for a live one (issue #28).
+- **The environment is built in this order** by `copy_process_env`, where the rules are written once. A later step wins over an earlier one, so a process passes on only what it names, and nothing stale reaches the process it starts:
   1. a copy of `os.environ`;
-  2. `env`, the caller's additions;
-  3. `child_python.module_env(...)`, which sets `PYTHONPATH`;
-  4. `DETAIL_EXPERIMENT_DIR=<experiment_dir>` and `DETAIL_RUNNER_MODULES=<",".join(runner_modules)>`, both always. An empty `runner_modules` sets the second empty, as today, so a value the launcher inherited never reaches the child.
-- **It returns the `Popen`, and each caller keeps it where it does today**: `spawn_coordinator` in `_SPAWNED_COORDINATORS`, so a running coordinator is never garbage-collected with a warning, and returns its pid; `LocalExecutor.submit` in `_procs`.
+  2. every variable of `RUN_ENV_VARIABLES` removed;
+  3. `env`, the caller's additions. There is one use: `LocalExecutor.submit`, which starts every worker, passes on this process's `DETAIL_LIBRARIES_FILE` when it has one, so a coordinator's workers check against their run's libraries reference. `spawn_coordinator` passes none, so one run's reference never reaches another run;
+  4. `child_python.module_env(..., root=code.root)`, which puts the copy root first on `PYTHONPATH`;
+  5. `DETAIL_CODE_COPY=<code.root>`, `DETAIL_EXPERIMENT_DIR=<experiment_dir>` and `DETAIL_RUNNER_MODULES=<",".join(runner_modules)>`, all three always. An empty `runner_modules` sets the last one empty, as today, so a value the launcher inherited never reaches the child.
+- **The in-use file.** Right after the process starts, `start_detached` records that it runs from the copy, with `code_copies.record_in_use(code, proc.pid)`. When the process has already exited, nothing is written: nothing runs from the copy.
+- **It returns the `Popen`, and each caller keeps it where it does today**: `spawn_coordinator` in `_SPAWNED_COORDINATORS`, so a running coordinator is never garbage-collected with a warning, and returns its pid; `LocalExecutor.submit` in `_procs`. `start_detached` keeps no store of handles, and nothing looks a handle up by pid.
 - It is not told what kind of process it starts: a worker and a coordinator each call `set_process_kind` themselves (*The experiment lock*).
 
-`spawn_coordinator` passes the run's experiment folder (`run_dir.parents[1]`, a distill's included) and the runner modules it is given. `LocalExecutor.submit` passes its `experiment_root` and its runner modules. Nothing else in `detail/` starts a detached Detail process.
+`spawn_coordinator(run_dir, runner_modules, entrypoint=..., *, code)` passes the run's experiment folder (`run_dir.parents[1]`, a distill's included), the runner modules it is given and the copy. `LocalExecutor.submit(job, *, code)` passes its `experiment_root`, its runner modules and the copy. Nothing else in `detail/` starts a detached Detail process.
 
 **`DETAIL_EXPERIMENT_DIR` tells every detached process its experiment.** The worker reads it in `main`, before `run_job`: it calls `set_process_kind("worker")` and, when the variable is set, holds that experiment (`experiment_lock.hold`). A worker started by hand without the variable holds nothing. So a single job that outlives the app (a training, an analysis, an export) keeps the lock fresh by itself, and the app's clean stop does not free an experiment that is still being written.
 
@@ -6234,6 +6905,120 @@ except ExperimentLeftOpenError as exc:       # the other computer stopped withou
 - **With `--force`** it also takes an experiment another computer is still using. It prints the forced take-over question, with the runs in progress there (`Experiment.runs_in_progress`), asks (`--yes` skips the question), calls `Experiment.force_take_over(dir, progress=...)` and shows the wait as a countdown.
 - **In the app**, the *Experiment in use* box gains a *Take over anyway* button that leads to the same question and the same wait (`docs/gui_design.md`, #192).
 
+### A run's code in the API, the CLI and the app
+
+*Being built (#272).* The mechanism, the files and the message texts are §6, *A run keeps its code*. This section is what a caller sees.
+
+**No new public method and no new command.** A run keeps its code without being asked: copies are made and removed by Detail alone, and nothing about them is the user's to choose. What changes for a caller:
+
+| on | change |
+|---|---|
+| every launch method of the lock's table above, except `run_comparison`, which starts no process of a run | may raise `CodeChangedError` and `CodeCopyError`, documented under *Raises* |
+| `api/imports.py::create_shells`, `import_pending`, `import_specs` | may raise `CodeChangedError` |
+| `Experiment.open`, `Experiment.create`, `Experiment(dir)` | record the code the process started with, when nothing is recorded yet |
+| `executor/local.py::spawn_coordinator`, `LocalExecutor.submit`, `start_detached` | the required keyword `code: CodeCopy` |
+| `core/child_python.py::interpreter` (new) | the one name for the running interpreter |
+
+No launch method gains a `progress` argument for the copy. `storage/code_copies.py` offers `copies_dir()`, `current_copy()`, `for_launch()`, `sweep()`, `record_in_use()`, `in_use_keys()` and, for tests and diagnosis, `list_copies()` and `copies_summary()`.
+
+```python
+# core/errors.py
+
+class CodeChangedError(UserInputError):
+    """Detail's code changed since this process started; a launch now would mix versions."""
+
+class CodeCopyError(UserInputError):
+    """A run's copy of Detail's code could not be made; the message says why and what to do."""
+
+class CodeCopyMissingError(RuntimeError):
+    """A process of a run is not running the run's copy of Detail's code."""
+```
+
+`CodeChangedError` and `CodeCopyError` are `UserInputError`s (a `ValueError`), so every surface already shows their message as one line: the CLI root group (`USER_ERRORS` holds `UserInputError`) and the app's launch windows (`gui/refusals.py::LAUNCH_REFUSALS` holds `ValueError`). `CodeCopyMissingError` is not a user's mistake: it is recorded as a run's error (§6, *The copy guard*).
+
+**The refusal after an update** is one function, `codefiles.require_unchanged()`, called in the one place every launch passes (`code_copies.for_launch`) and by the video import, so it reaches every surface with the same text:
+
+| surface | what the user sees |
+|---|---|
+| Python | `CodeChangedError("Detail was updated. Restart Detail to start new runs.")` from the launch method |
+| command line | `Error: Detail was updated. Restart Detail to start new runs.`, exit status 1. A command is one process, so this only happens when the code changed while the command ran |
+| the app, a launch window | the window's refusal box (`show_refusal`), as for any launch refusal, with that text. The Run button stays enabled: one refusal, in the API, in place of a greying rule in every window |
+| the app, the main window | the notice in the status bar (below) |
+
+"Restart Detail" also reads right for a command run again and for a Python session started again.
+
+**The notice in the main window:**
+
+- The main window's one status check (`gui/app.py::_check_status`: every `STATUS_CHECK_S` and once at start, off the UI thread) gains the code fact. `_status_facts` asks `codefiles.code_changed()`, which costs one scan of the package's files when nothing changed.
+- **The notice shows with no experiment open too.** `_on_status_facts` drops the check's answer when no experiment is open, which is right for the lock's fact and wrong for this one: the code fact is acted on before that return.
+- When the check finds a change, a permanent widget in the status bar, beside the import and preview bars and styled as the app's other warnings, shows **Detail was updated. Restart Detail to start new runs.** It stays while the code differs from the app's start, and hides again if the code returns to exactly what the app started with.
+- There is no restart button: the user closes Detail and opens it again, as the update guide says. Closing asks about running work as today, and runs carry on after the app closes.
+- The app also sweeps the code copies once at its start, off the UI thread, after it has recorded its start (§6, *When a copy is removed*).
+
+**What else is refused after an update:**
+
+| action | after an update | why |
+|---|---|---|
+| every launch of a run | refused, with the text above | a launch now would mix versions |
+| a video import | refused, with the same text | its workers are new processes (`spawn`) started from the checkout, which would run the new code under the old app, and an import queued in the app may start long after it was added |
+| interactive tools in the app (prompt preview, input image preview, Quick segment and the other tools of §27), preview building, browsing results | not refused | they start no Detail process; the notice tells the user to restart |
+| model work that is not a run: installing a model, the model archive export | not refused | it runs in the caller's process, writes no run and starts no Detail process |
+| opening the docs (`detail docs`, the in-app Docs page) | not refused | it builds the documentation of the checkout as it now is |
+
+**A video import is refused in two places**, since a batch is made first and imported later:
+
+- `api/imports.py::create_shells`, which every import path calls first (`import_specs`, the CLI's `_import_with_progress`, the app's import queue), calls `require_unchanged()` before its first recording when any spec of the batch has video or streams to import (`has_deferred_work`), so nothing is written.
+- `import_pending`, which every import then goes through, calls it before it imports any recording of the batch. When refused, it marks the batch's recordings as a Cancel marks them (`import_status: cancelled`), so they can be imported again after the restart.
+- In the app, the first refusal is raised while the Add recordings window is open, which shows it as its other refusals (`show_refusal`) and creates nothing. The second is raised on the import queue's worker thread: each recording of the batch is reported as not imported with the refusal's text as its reason, by the import notice that reports any failed import (`gui/app.py::_import_notice_text`).
+- An import keeps no copy: it is not a run. The refusal is checked once per batch, so it keeps an import from starting on other code than the app's and does not rule out a mix inside one long batch: an update made while a batch is importing is seen by the next batch.
+
+**The launch windows that start a run on the UI thread move the launch off it**, through `gui/busy.py` or the existing `_launch_in_background`, because making a copy is real disk work (the GUI's rule for slow work): `gui/fit.py`'s Generate dataset, Label dataset, Train model and Distill, the Distill slot's keypoint branch included (`gui/keypoint_distill.py`'s `launch`, which calls `distill_keypoints`), the model page's Resume training and the distill page's Resume distill (`gui/pages.py`). The UI-thread guard (`tests/gui/test_ui_thread_blocking.py`) gains these six slots, the Distill slot with both its branches.
+
+**`detail doctor` gains one check and one System row.**
+
+The check is **Library versions**, in the Environment group: `hostinfo.dependency_problems()` (§6, *How a build names itself*) as a registered check, `checks/environment.py::LibraryVersions`, registered as `library_versions`, with `label = "Library versions"`, `group = "Environment"`, `isolation = "subprocess"` and `fix = HelpTopic("user-guides/launch-and-update", "update-detail")`, as the other Environment checks are written. It passes with `within Detail's ranges` and fails with the lines of `dependency_problems()` joined by `"; "`, and a failure fails the command like any other check's. It runs in a throwaway interpreter, so a library installed while the app is open is seen at the next re-check.
+
+The row is **Code copies**, the last of the System section, so the copies on a computer can be seen without opening the folder:
+
+```python
+# storage/code_copies.py
+
+@dataclass(frozen=True)
+class CopiesSummary:
+    copies: int              # this computer's copies (list_copies())
+    size_bytes: int          # their size on disk, bytecode included
+    in_use: int              # those a live in-use file names (CopyInfo.in_use)
+    other_computers: int     # copies under other computer ids; 0 when DETAIL_CODE_COPIES_DIR is set
+    other_size_bytes: int
+
+def copies_summary() -> CopiesSummary:
+    """What this computer's copies folder holds, and the copies of other computers beside it.
+    Reads only: it finds the folder without creating it (copies_dir(create=False)), takes no
+    lock, removes nothing and never sweeps; a folder that goes away while it reads is left
+    out.
+
+    Raises:
+        ComputerIdError: this computer's id cannot be read and DETAIL_CODE_COPIES_DIR is not
+            set, so the folder cannot be named."""
+```
+
+| what the copies folder holds | the row's value |
+|---|---|
+| no copies folder, or no copy in it | `none` |
+| copies of this computer only | `{n} kept ({size}), {m} in use` |
+| copies of other computers too | the above, then `; {k} of other computers ({size}), which this computer never removes` |
+| the folder cannot be read (`OSError`) | `could not be read ({reason})`, the operating system's own reason (`OSError.strerror`, for example `Permission denied`), never a class name or a path |
+| this computer's id cannot be read (`ComputerIdError`) and `DETAIL_CODE_COPIES_DIR` is not set | `not known: this computer's id could not be read` |
+
+- `{size}` is in MB, whole numbers (`41 MB`). With no copy of this computer and some of others, the value starts `none; {k} of other computers …`.
+- A copy counts as a folder with readable facts (`detail/_copy/build.yaml`); under another computer's id, every folder whose name is 16 hexadecimal digits. Staged and `.removing-*` folders are not counted: the next sweep removes them.
+- The row is added by `api/checks.py::system_report()`, after the rows of `hostinfo.system_report()`, which is itself unchanged: `core/` does not import `storage/`.
+- No value holds a folder path or a user name (`system_report`'s rule). The troubleshooting page says where the folder is.
+- It is a row of facts, not a check: it never fails `detail doctor` and changes no exit status.
+- The app shows no System section, so no screen gains the row. In Python it is in `api.checks.system_report()`.
+
+Nothing is left out of a surface, so `docs/cli.md`'s "Not in the CLI" gains nothing.
+
 ### Unreadable items and the file check
 
 §3 *Old data* gives the rule: a file that cannot be read costs only its item, and the item is
@@ -6359,7 +7144,7 @@ class FileCheckReport:
 
 ### CLI entry points
 
-Each command is a thin click wrapper over the `Experiment` / `Recording` API. The CLI lives in `detail/cli.py`, with the `keypoints` and `skeleton` groups in `detail/cli_keypoints.py` and `detail/cli_skeletons.py`; the entry point `detail` is registered via `[project.scripts]` in `pyproject.toml`, and `python -m detail` works the same way. The same table registers the GUI's entry point, `detail-gui` (`detail.gui.__main__:main`), which `python -m detail.gui` also runs.
+Each command is a thin click wrapper over the `Experiment` / `Recording` API. The CLI lives in `detail/cli.py`, with the `keypoints` and `skeleton` groups in `detail/cli_keypoints.py` and `detail/cli_skeletons.py`; the entry point `detail` is registered via `[project.scripts]` in `pyproject.toml`, and `python -m detail` works the same way. The same table registers the GUI's entry point, `detail-gui` (`detail.gui.__main__:main`), which `python -m detail.gui` also runs. *Being built (#272):* both entry points record the code the process started with, first thing (§6, *The code a process started with*), so a launch after an update can be refused.
 
 **MVP commands (built):**
 
@@ -12808,6 +13593,15 @@ the edit that makes it older, and what it stands for. Each is its own item (its 
 run, recording or record), so the current shape stays in the set beside it. A shape written only
 before the first public release (2026-11-11) is not added.
 
+**The build's code copy** *(being built, #272)*. The build holds one copy of Detail's code for its
+whole life (`code_copies.for_launch()`, §6 *A run keeps its code*), so every run it starts runs
+from that copy, and it zips the set while it still holds it. The copies folder is in its default
+place under the build's config folder, so a placed set holds it at
+`machine/config/code/<the build's computer id>/`, with the copy's two facts files and the build's
+own in-use file; `tests/stored_samples/roots.py` gives that folder to the root `code_copies`,
+listed before `machine/config/` (the most specific prefix first). The copied package itself is left out of the zip: it is Detail's own
+code, not stored data, and it would take the set over its size limit.
+
 **Where sets are stored.** A set is `tests/stored_samples/<set>.zip` with its manifest
 `tests/stored_samples/<set>.yaml`, named after the release label the change that added it carries
 (`v1.0.0` is the first). A set is frozen: it is never edited after it is committed, and a later
@@ -12906,7 +13700,7 @@ through the loaders the run pages use, and each run's stored settings checked ag
 config model the way "Start from" takes them: summarized against the model, then each stored
 setting validated against its own field. (A stored config names what a run resolved, a
 `detection_spec` where the form asks for a `detection_run_id`, so the whole model refuses it.) A kind Detail writes but a set cannot hold (Qt's settings, the model weights, the
-files a person hands in) has no probe. Every set holds a file of every kind with a probe, except a kind first written after the set was built: its first `ShapeChange` names a later set (the experiment lock's two files name `v1.2.0`), and the newest set holds every kind.
+files a person hands in) has no probe. Every set holds a file of every kind with a probe, except a kind first written after the set was built: its first `ShapeChange` names a later set (the experiment lock's two files name `v1.2.0`), and the newest set holds every kind. *Being built (#272):* the in-use file, a copy's two facts files, and a run's `build.yaml` and `libraries.yaml` each get a probe, and the set built in that feature's last part is the first that holds them (§6 *A run keeps its code*, *Stored formats*).
 
 **Using the app rewrites no result** (`tests/storage/test_old_results_unchanged.py` and
 `tests/gui/test_old_results_unchanged_gui.py`). The test records the sha256 of every file in every
