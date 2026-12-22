@@ -4,8 +4,20 @@ Experiment-scoped counterparts to ``gui/launch.py`` (which launches per-recordin
 processing runs). Each dialog validates, calls the experiment API
 (``generate_dataset`` / ``train_model``), and holds the returned run handle in
 ``run_handle`` for the shell to show live progress.
+
+**The run is started off the UI thread**, the launch dialogs' way
+(``launch._launch_in_background``): a launch takes the experiment's lock, imports the
+runner modules, checks its input against files that may sit on a network share, writes the
+run's record and starts a process, and all four windows used to do that inside the click.
+What a window checks itself (a missing name, no class) is still checked first, on the UI
+thread, and every field is read there too: the work handed to the thread touches no widget.
+While it runs the form is greyed, the line under it says **Starting…** and Cancel reads
+**Stop** (:func:`_set_launching`); the window closes on what the launch answers.
 """
 
+from functools import partial
+
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -38,7 +50,8 @@ from detail.configs.labeling import with_negative_prompt
 from detail.core.dataclasses import LabelingClass
 from detail.gui.compute_target import ComputeTargetRow
 from detail.gui.dialog import Dialog
-from detail.gui.refusals import LAUNCH_REFUSALS
+from detail.gui.launch import _launch_in_background
+from detail.gui.lifetime import alive
 from detail.gui.refusals import show_refusal
 from detail.gui.sizing import set_available
 from detail.gui.status_color import ERROR, MUTED, READY, set_label_color
@@ -113,6 +126,60 @@ def _colored(label: QLabel, ok: bool) -> None:
     label.setPalette(palette)
 
 
+#: The line under a fit window's form while its run is being started.
+STARTING = "Starting…"
+
+#: Why a fit window's OK button is greyed meanwhile (its tooltip).
+STARTING_REASON = "The run is being started."
+
+
+def _launch_footer(dialog, layout: QVBoxLayout, ok_text: str) -> QDialogButtonBox:
+    """A fit window's status line and its OK / Cancel box.
+
+    The line is the last row under the form, as in the launch dialogs, and the names are the
+    ones ``launch._launch_in_background`` reads: ``_status`` and ``_cancel_button``. The box
+    is returned for ``set_buttons``.
+    """
+    box = QDialogButtonBox(
+        QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+    )
+    dialog._ok_button = box.button(QDialogButtonBox.StandardButton.Ok)
+    dialog._ok_button.setText(ok_text)
+    dialog._cancel_button = box.button(QDialogButtonBox.StandardButton.Cancel)
+    box.accepted.connect(dialog._run)
+    box.rejected.connect(dialog.reject)
+    dialog._status = QLabel("")
+    layout.addWidget(dialog._status)
+    return box
+
+
+def _set_launching(dialog, busy: bool) -> None:
+    """Grey a fit window's form while its run is started off the UI thread, and give it back
+    when the launch is refused.
+
+    The fit windows' twin of ``launch._set_form_busy``, which names the launch dialogs' own
+    fields. Every row above the status line is greyed, and each gets back the state it had:
+    a row that was already off (N beside *All frames*, the size of a model with one size)
+    must not come back live (the export window's tick boxes did, #35). The status line stays
+    readable, and Cancel stays live and reads **Stop**: a close request is answered by
+    ``launch._stop_launch``.
+    """
+    if busy:
+        rows = dialog._status.parentWidget().findChildren(
+            QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly
+        )
+        dialog._enabled_before_launch = {
+            row: row.isEnabled() for row in rows if row is not dialog._status
+        }
+    for row, was_enabled in dialog._enabled_before_launch.items():
+        if alive(row):
+            row.setEnabled(was_enabled and not busy)
+    set_available(dialog._ok_button, not busy, STARTING_REASON)
+    dialog._cancel_button.setEnabled(True)
+    dialog._cancel_button.setText("Stop" if busy else "Cancel")
+    dialog._status.setText(STARTING if busy else "")
+
+
 class GenerateDatasetDialog(Dialog):
     """Export a YOLO dataset from a completed detection/tracking run (§12)."""
 
@@ -168,14 +235,7 @@ class GenerateDatasetDialog(Dialog):
         form.finish()
         layout.addStretch()
         self._sync_every_n()
-
-        box = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        box.button(QDialogButtonBox.StandardButton.Ok).setText("Generate")
-        box.accepted.connect(self._run)
-        box.rejected.connect(self.reject)
-        self.set_buttons(box)
+        self.set_buttons(_launch_footer(self, layout, "Generate"))
 
     def _sync_every_n(self) -> None:
         self._every_n.setEnabled(self._mode.currentData() == "every_n")
@@ -199,18 +259,19 @@ class GenerateDatasetDialog(Dialog):
                 "No complete detection/tracking run to export.",
             )
             return
-        try:
-            self.run_handle = self._experiment.generate_dataset(
-                name,
-                source,
-                frame_selection=self._frame_selection(),
-                val_split=self._val_split.value(),
-                min_contour_area=self._min_area.value(),
-            )
-        except LAUNCH_REFUSALS as exc:
-            show_refusal(self, "Generate dataset", exc)
-            return
-        self.accept()
+        # Every field is read here, on the UI thread: the launch itself touches no widget.
+        experiment = self._experiment
+        settings = {
+            "frame_selection": self._frame_selection(),
+            "val_split": self._val_split.value(),
+            "min_contour_area": self._min_area.value(),
+        }
+        _launch_in_background(
+            self,
+            lambda _progress: experiment.generate_dataset(name, source, **settings),
+            "Generate dataset",
+            set_busy=partial(_set_launching, self),
+        )
 
 
 class GenerateLabelingDialog(Dialog):
@@ -310,14 +371,7 @@ class GenerateLabelingDialog(Dialog):
         test_btn.clicked.connect(self._open_prompt_test)
         layout.addWidget(test_btn)
         layout.addStretch()
-
-        box = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        box.button(QDialogButtonBox.StandardButton.Ok).setText("Label")
-        box.accepted.connect(self._run)
-        box.rejected.connect(self.reject)
-        self.set_buttons(box)
+        self.set_buttons(_launch_footer(self, layout, "Label"))
 
     def _sync_variants(self) -> None:
         """Populate the size/variant combo from the selected model (mirrors the detection form).
@@ -399,26 +453,27 @@ class GenerateLabelingDialog(Dialog):
             )
             return
         selected = selected_recording_ids(self._recordings)
-        try:
-            self.run_handle = self._experiment.label_dataset(
-                name,
-                classes,
-                n_frames=self._n_frames.value(),
-                source_recording_ids=selected or None,
-                logit_threshold=self._logit.value(),
-                min_contour_area=self._min_area.value(),
-                val_split=self._val_split.value(),
-                background_share=self._background.value(),
-                negative_prompt=self._negative.text().strip() or None,
-                compute=self._compute.compute_target(),
-                sampling=self._sampling.currentText(),
-                model_id=self._model.currentText(),
-                model_variant=self._variant.currentData(),
-            )
-        except LAUNCH_REFUSALS as exc:
-            show_refusal(self, "Label dataset", exc)
-            return
-        self.accept()
+        # Every field is read here, on the UI thread: the launch itself touches no widget.
+        experiment = self._experiment
+        settings = {
+            "n_frames": self._n_frames.value(),
+            "source_recording_ids": selected or None,
+            "logit_threshold": self._logit.value(),
+            "min_contour_area": self._min_area.value(),
+            "val_split": self._val_split.value(),
+            "background_share": self._background.value(),
+            "negative_prompt": self._negative.text().strip() or None,
+            "compute": self._compute.compute_target(),
+            "sampling": self._sampling.currentText(),
+            "model_id": self._model.currentText(),
+            "model_variant": self._variant.currentData(),
+        }
+        _launch_in_background(
+            self,
+            lambda _progress: experiment.label_dataset(name, classes, **settings),
+            "Label dataset",
+            set_busy=partial(_set_launching, self),
+        )
 
 
 class TrainModelDialog(Dialog):
@@ -479,14 +534,7 @@ class TrainModelDialog(Dialog):
         form.finish()
         layout.addStretch()
         self._sync_trainer()  # fills readiness, backends, hyperparams for the first trainer
-
-        box = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        box.button(QDialogButtonBox.StandardButton.Ok).setText("Train")
-        box.accepted.connect(self._run)
-        box.rejected.connect(self.reject)
-        self.set_buttons(box)
+        self.set_buttons(_launch_footer(self, layout, "Train"))
 
     def _trainer_instance(self):
         trainer_id = self._trainer.currentData()
@@ -540,19 +588,22 @@ class TrainModelDialog(Dialog):
             key: (w.isChecked() if isinstance(w, QCheckBox) else w.value())
             for key, w in self._hparams.items()
         }
-        try:
-            self.run_handle = self._experiment.train_model(
+        # Every field is read here, on the UI thread: the launch itself touches no widget.
+        experiment = self._experiment
+        base_model = self._base_model.currentText().strip()
+        _launch_in_background(
+            self,
+            lambda _progress: experiment.train_model(
                 name,
                 dataset_id,
                 trainer_id,
-                self._base_model.currentText().strip(),
+                base_model,
                 hyperparams=hyperparams,
                 compute=compute,
-            )
-        except LAUNCH_REFUSALS as exc:
-            show_refusal(self, "Train model", exc)
-            return
-        self.accept()
+            ),
+            "Train model",
+            set_busy=partial(_set_launching, self),
+        )
 
 
 #: The kinds of model **Distill new model** makes, in the order the choice lists them.
@@ -569,14 +620,17 @@ class DistillDialog(Dialog):
     YOLO-pose student is trained and registered (``gui/keypoint_distill.py``'s form); launches
     ``Experiment.distill_keypoints``. Name and experiment are shared. The returned
     ``AttachedDistillRun`` is held in ``run_handle`` for the shell to stream. Compute is per
-    stage (SAM3 labeling needs CUDA)."""
+    stage (SAM3 labeling needs CUDA). Either kind is started off the UI thread (module
+    docstring)."""
 
     fits_content = True  # a settings form: show it all (Dialog.fits_content)
 
     def __init__(self, experiment=None, parent=None, *, model_type: str = "detector"):
         super().__init__(parent)
         self.run_handle = None
-        self.run_experiment = None  # the experiment the launched run belongs to
+        self._launching = (
+            False  # a launch is in flight: the form is greyed, Distill too
+        )
         self.setWindowTitle("Distill new model")
         self.resize(560, 700)
         import_runner_modules(PIPELINE_RUNNERS)  # populate the TRAINERS registry
@@ -725,13 +779,7 @@ class DistillDialog(Dialog):
         outer.addWidget(self._pages, 1)
         self._type.currentIndexChanged.connect(self._sync_type)
 
-        box = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        self._ok = box.button(QDialogButtonBox.StandardButton.Ok)
-        self._ok.setText("Distill")
-        box.accepted.connect(self._run)
-        box.rejected.connect(self.reject)
+        box = _launch_footer(self, outer, "Distill")
         # Why Distill is greyed, on screen beside it: a tooltip alone went unseen (a greyed
         # button with no visible reason was reported as broken). Inside the button box, so it
         # never scrolls away from the button it explains.
@@ -741,6 +789,14 @@ class DistillDialog(Dialog):
         box.layout().insertWidget(0, self._why, 1)
         self.set_buttons(box)
         self._sync_type()
+
+    @property
+    def run_experiment(self):
+        """The experiment the launched run belongs to; ``None`` until a run has started.
+
+        The one chosen when it started: the choice is greyed while a launch runs.
+        """
+        return self._experiment if self.run_handle is not None else None
 
     def model_type(self) -> str:
         return str(self._type.currentData())
@@ -753,10 +809,21 @@ class DistillDialog(Dialog):
         self._sync_ok()
 
     def _sync_ok(self) -> None:
+        if self._launching:
+            # Distill is greyed for the launch. The keypoint form reports its readiness from
+            # a read off the UI thread, and one landing now must not light the button again.
+            return
         reason = self._keypoints.blocker() if self.model_type() == "keypoints" else None
-        set_available(self._ok, reason is None, reason or "")
+        set_available(self._ok_button, reason is None, reason or "")
         self._why.setText(reason or "")
         self._why.setVisible(reason is not None)
+
+    def _set_busy(self, busy: bool) -> None:
+        """Grey the form for a launch, and give Distill back what the form says of it."""
+        self._launching = busy
+        _set_launching(self, busy)
+        if not busy:
+            self._sync_ok()
 
     def why_text(self) -> str:
         """The visible reason Distill is greyed, or empty."""
@@ -875,14 +942,22 @@ class DistillDialog(Dialog):
         if not name:
             QMessageBox.warning(self, "Distill", "Name is required.")
             return
+        # Every field is read here, on the UI thread: the launch itself touches no widget.
+        experiment = self._experiment
         if self.model_type() == "keypoints":
+            from detail.gui.keypoint_distill import start_keypoint_distill
+
             try:
-                self.run_handle = self._keypoints.launch(name)
-            except LAUNCH_REFUSALS as exc:
+                settings = self._keypoints.launch_settings(name)
+            except ValueError as exc:  # what the form refuses before any launch
                 show_refusal(self, "Distill", exc)
                 return
-            self.run_experiment = self._experiment
-            self.accept()
+            _launch_in_background(
+                self,
+                lambda _progress: start_keypoint_distill(experiment, name, settings),
+                "Distill",
+                set_busy=self._set_busy,
+            )
             return
         classes = self._classes()
         if not classes:
@@ -899,28 +974,27 @@ class DistillDialog(Dialog):
             key: (w.isChecked() if isinstance(w, QCheckBox) else w.value())
             for key, w in self._hparams.items()
         }
-        try:
-            self.run_handle = self._experiment.distill(
-                name,
-                classes=classes,
-                n_frames=self._n_frames.value(),
-                source_recording_ids=selected or None,
-                sampling=self._sampling.currentText(),
-                logit_threshold=self._logit.value(),
-                min_contour_area=self._min_area.value(),
-                val_split=self._val_split.value(),
-                background_share=self._background.value(),
-                negative_prompt=self._negative.text().strip() or None,
-                label_model_id=self._model.currentText(),
-                label_model_variant=self._variant.currentData(),
-                label_compute=self._compute.compute_target(),
-                base_model=self._base_model.currentText().strip(),
-                trainer_id=trainer_id,
-                hyperparams=hyperparams,
-                train_compute=self._train_compute.compute_target(),
-            )
-        except LAUNCH_REFUSALS as exc:
-            show_refusal(self, "Distill", exc)
-            return
-        self.run_experiment = self._experiment
-        self.accept()
+        settings = {
+            "classes": classes,
+            "n_frames": self._n_frames.value(),
+            "source_recording_ids": selected or None,
+            "sampling": self._sampling.currentText(),
+            "logit_threshold": self._logit.value(),
+            "min_contour_area": self._min_area.value(),
+            "val_split": self._val_split.value(),
+            "background_share": self._background.value(),
+            "negative_prompt": self._negative.text().strip() or None,
+            "label_model_id": self._model.currentText(),
+            "label_model_variant": self._variant.currentData(),
+            "label_compute": self._compute.compute_target(),
+            "base_model": self._base_model.currentText().strip(),
+            "trainer_id": trainer_id,
+            "hyperparams": hyperparams,
+            "train_compute": self._train_compute.compute_target(),
+        }
+        _launch_in_background(
+            self,
+            lambda _progress: experiment.distill(name, **settings),
+            "Distill",
+            set_busy=self._set_busy,
+        )

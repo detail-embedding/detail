@@ -6,6 +6,9 @@ must be satisfied), fill the module's own config form, and launch via
 ``run_handle`` for the shell to show live progress.
 """
 
+from collections.abc import Callable
+from functools import partial
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -159,17 +162,31 @@ def _stop_launch(dialog, call: StageProgressWorker) -> None:
     dialog._status.setText(STOPPING_LAUNCH)
 
 
-def _launch_in_background(dialog, work, error_title: str) -> None:
+def _launch_in_background(
+    dialog,
+    work,
+    error_title: str,
+    *,
+    set_busy: Callable[[bool], None] | None = None,
+) -> None:
     """Run ``work(progress)`` (validates every recording + spawns the run) off the UI
     thread so the dialog never freezes — per-recording validation is O(recordings) disk
     I/O (§4.13, CLAUDE.md). Each ``(stage, fraction, detail)`` report replaces the status
     line, so a validation that takes minutes names the recording it is on. On success
     store the returned handle on ``dialog.run_handle`` and ``accept()``; on failure
     surface it and re-enable. Keeps the QThread referenced on the dialog so it isn't
-    garbage-collected mid-run."""
+    garbage-collected mid-run.
+
+    The one way a window that closes on its run starts that run. ``set_busy`` freezes and
+    frees the form of a window whose fields are not the launch dialogs' (the fit windows,
+    ``gui/fit.py``); without it the form is frozen by :func:`_set_form_busy`. Whatever its
+    form, the dialog has a ``_status`` label, a ``_cancel_button`` and a ``run_handle``.
+    """
     from detail.core.progress import OperationCancelled
 
-    _set_form_busy(dialog, True)
+    if set_busy is None:
+        set_busy = partial(_set_form_busy, dialog)
+    set_busy(True)
     call = StageProgressWorker(work, receiver=dialog)
 
     def _tick(_permille: int, status: str) -> None:
@@ -192,7 +209,7 @@ def _launch_in_background(dialog, work, error_title: str) -> None:
         if isinstance(exc, OperationCancelled):
             dialog.reject()  # stopped before any run was reserved: nothing started
             return
-        _set_form_busy(dialog, False)
+        set_busy(False)
         show_refusal(dialog, error_title, exc)
 
     call.done.connect(_done)

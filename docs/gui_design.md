@@ -1222,9 +1222,20 @@ export window read through a bare `Experiment(dir)` and take nothing.
 window that starts a run shows a refusal through: the exception's text alone for
 `LAUNCH_REFUSALS` (`ValueError`, `FileNotFoundError`, `ModelNotReadyError`,
 `ExperimentInUseError`, `ComputerIdError`), `"{type}: {text}"` for anything else. A window
-catches `LAUNCH_REFUSALS`, never `(ValueError, FileNotFoundError)` alone
+never shows a refusal its own way, and never catches `(ValueError, FileNotFoundError)` alone
 (`tests/gui/test_launch_refusals.py` scans every app call to a launch, the launches read off
 `require_experiment_lock`'s callers).
+
+**A launch runs off the UI thread.** It takes the lock, imports the runner modules, reads
+files that may be on a network share, writes the run's record and starts a process. A dialog
+that closes on its run starts it through `gui/launch.py::_launch_in_background`: the form is
+frozen, a status line says what is happening, Cancel reads **Stop**, and the dialog closes on
+what the launch answers (`Dialog.hold_open_while`). The launch dialogs freeze their own
+fields; the fit windows (`gui/fit.py`: Generate dataset, Auto-label, Train model, Distill)
+pass theirs (`set_busy=`) and say **Starting…**. A button on a page (the model and distill
+pages' **Resume**) starts it through `gui/busy.py::run_busy`, which covers the page, and
+greys the button. `tests/gui/test_ui_thread_blocking.py` has every launch method among its
+seams; `tests/gui/test_launch_windows.py` drives the six windows.
 
 ### 4.2 New-experiment dialog *(modal)*
 - **Purpose:** create an experiment.
