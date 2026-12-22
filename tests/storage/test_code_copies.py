@@ -106,15 +106,6 @@ def _write_in_use(
     return path
 
 
-def _identity(copy: Path) -> tuple[int, int, int, int]:
-    """What says a copy is the folder and the file it was, not one made again: the
-    folder's own id, and one file's id, size and time of writing. Not the whole of
-    ``os.stat``: reading a file moves its time of last access where the system keeps
-    one (Windows), and a launch that reuses a copy reads every file of it."""
-    file = os.stat(copy / "detail" / "cli.py")
-    return os.stat(copy).st_ino, file.st_ino, file.st_size, file.st_mtime_ns
-
-
 def _entries(folder: Path) -> list[str]:
     return sorted(entry.name for entry in folder.iterdir())
 
@@ -159,16 +150,24 @@ def test_a_link_in_the_package_arrives_as_a_file(folder, package, tmp_path):
     assert copied.read_text(encoding="utf-8-sig") == "LINKED = 1\n"
 
 
+def _as_written(root: Path) -> tuple[int, int, int, int]:
+    """What says a copy's folder and a file in it are the ones first written. Not the whole
+    ``os.stat`` result: checking a copy reads its files, which moves their access time
+    where the system keeps one (Windows does)."""
+    file = os.stat(root / "detail" / "cli.py")
+    return os.stat(root).st_ino, file.st_ino, file.st_size, file.st_mtime_ns
+
+
 def test_a_second_launch_of_the_same_code_reuses_the_copy(folder, monkeypatch):
     first = _take()
-    made = _identity(first.root)
+    made = _as_written(first.root)
     assert _entries(folder / "in_use") == []  # nothing holds the copy between the two
     _fresh_process(monkeypatch)
     reported = []
     with code_copies.for_launch(lambda *phase: reported.append(phase)) as second:
         assert second == first
     assert reported == []  # reusing reports nothing
-    assert _identity(first.root) == made
+    assert _as_written(first.root) == made
     assert _entries(folder) == sorted([first.key, "code.lock", "in_use"])
 
 

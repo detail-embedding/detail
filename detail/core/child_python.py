@@ -32,8 +32,7 @@ def package_root() -> Path:
 
 
 def same_folder(a: Path | str, b: Path | str) -> bool:
-    """Whether two paths name one folder, whatever their spelling: a link, a trailing
-    ``/.``, or a different letter case where the file system ignores case."""
+    """Whether two paths name one folder, whatever their spelling, links or letter case."""
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
         os.path.realpath(b)
     )
