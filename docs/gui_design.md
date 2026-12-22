@@ -1228,13 +1228,21 @@ never shows a refusal its own way, and never catches `(ValueError, FileNotFoundE
 
 **A launch runs off the UI thread.** It takes the lock, imports the runner modules, reads
 files that may be on a network share, writes the run's record and starts a process. A dialog
-that closes on its run starts it through `gui/launch.py::_launch_in_background`: the form is
-frozen, a status line says what is happening, Cancel reads **Stop**, and the dialog closes on
-what the launch answers (`Dialog.hold_open_while`). The launch dialogs freeze their own
-fields; the fit windows (`gui/fit.py`: Generate dataset, Auto-label, Train model, Distill)
-pass theirs (`set_busy=`) and say **Starting…**. A button on a page (the model and distill
-pages' **Resume**) starts it through `gui/busy.py::run_busy`, which covers the page, and
-greys the button. `tests/gui/test_ui_thread_blocking.py` has every launch method among its
+that closes on its run starts it through `gui/launch.py::launch_in_background`: the form is
+greyed, a status line says what is happening, and the dialog closes on what the launch
+answers (`Dialog.hold_open_while`). One function greys the form for all of them
+(`set_form_busy`): every row above the status line, each given back the state it had, and
+OK with its reason. **Cancel says only what can happen**, and `stoppable=` decides it
+together with the answer to a close request, so the two cannot disagree. A launch dialog's
+launch reports progress and a stop lands on a report: Cancel reads **Stop**, and Stop, Esc
+or the window's close stops it. The fit windows (`gui/fit.py`: Generate dataset, Auto-label,
+Train model, Distill) say **Starting…**, and their launches report nothing, so a stop could
+never land: Cancel keeps its label and is greyed with the reason (*The run is being started.
+It cannot be stopped part-way.*), and Esc or the window's close is answered on the status
+line (*Still starting the run. It cannot be stopped part-way; it opens on its own page in a
+moment.*), as the export window answers while it submits. A button on a page (the model and
+distill pages' **Resume**) starts it through `gui/busy.py::run_busy`, which covers the page,
+and greys the button. `tests/gui/test_ui_thread_blocking.py` has every launch method among its
 seams; `tests/gui/test_launch_windows.py` drives the six windows.
 
 ### 4.2 New-experiment dialog *(modal)*

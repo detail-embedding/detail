@@ -1,6 +1,6 @@
 """How a window that starts a run shows why the run did not start.
 
-One function for all of them (`gui/launch.py::_launch_in_background`, the fit windows, the
+One function for all of them (`gui/launch.py::launch_in_background`, the fit windows, the
 run pages' Retry and Resume, the export window), so a refusal reads the same from each and
 none lets one escape its Qt slot as a traceback. Before this, each window caught its own
 pair of exception types, and the experiment lock's refusals (``RuntimeError``s) were caught

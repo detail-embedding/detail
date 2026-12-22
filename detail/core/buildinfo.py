@@ -324,16 +324,20 @@ def _git_facts(root: Path, version: str) -> dict:
         "commit_sha": None,
         "commit_date": None,
     }
-    head = _git("log", "-1", f"--format=%h{_FIELD_SEP}%cs", root=root)
+    # Three reads, not one per fact: a git call costs about half a second on Windows.
+    head = _git("log", "-1", f"--format=%h{_FIELD_SEP}%cs{_FIELD_SEP}%H", root=root)
     if not head:
         return facts
-    facts["commit"], facts["commit_date"] = head.split(_FIELD_SEP)
-    facts["commit_sha"] = _git("rev-parse", "HEAD", root=root)
+    facts["commit"], facts["commit_date"], facts["commit_sha"] = head.split(_FIELD_SEP)
+    # "<in the tag, not in HEAD> <in HEAD, not in the tag>". The first is 0 exactly when
+    # the tag is this commit or before it; the second is then the changes since. A tag
+    # that is not there fails the call.
     tag = f"refs/tags/v{version}"
-    if _git("merge-base", "--is-ancestor", tag, "HEAD", root=root) is not None:
-        count = _git("rev-list", "--count", f"{tag}..HEAD", root=root)
+    apart = _git("rev-list", "--left-right", "--count", f"{tag}...HEAD", root=root)
+    counts = (apart or "").split()
+    if len(counts) == 2 and counts[0] == "0" and counts[1].isdigit():
         facts["label"] = f"v{version}"
-        facts["changes_since_label"] = int(count) if count and count.isdigit() else None
+        facts["changes_since_label"] = int(counts[1])
     status = _git("status", "--porcelain", "--", "detail", "pyproject.toml", root=root)
     facts["local_changes"] = bool(status)
     return facts

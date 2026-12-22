@@ -1,7 +1,7 @@
 """Standing in for a launch in a GUI test, and waiting on the window that made it.
 
 A window that starts a run calls a launch method of ``Experiment`` off the UI thread
-(``gui/launch.py::_launch_in_background`` for a dialog, ``gui/busy.py::run_busy`` for a page
+(``gui/launch.py::launch_in_background`` for a dialog, ``gui/busy.py::run_busy`` for a page
 button). A test of such a window stubs the launch method itself, as the launch dialogs' tests
 do: what the method does is the API's own tests' subject. :class:`Launch` is that stub. It can
 be held at a gate, so a test can look at the window while its launch is still running, which a
