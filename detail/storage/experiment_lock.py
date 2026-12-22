@@ -448,7 +448,7 @@ def _holder_gone(path: Path) -> bool:
     created = processes.process_start(pid)
     if created is None:
         return True
-    if created != created:  # NaN: a process this user may not inspect
+    if processes.start_unknown(created):
         return False
     started = _parse_iso(record.get("started"))
     if started is None:

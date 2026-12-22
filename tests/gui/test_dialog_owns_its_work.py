@@ -114,12 +114,15 @@ def test_closing_the_launch_dialog_while_it_validates_starts_no_run(
     assert dialog.run_handle is None
 
 
-def test_a_launch_too_far_along_to_stop_opens_its_run_instead(
+def test_a_launch_that_cannot_be_stopped_says_so_and_opens_its_run(
     qapp, tmp_path, monkeypatch
 ):
-    """The other honest outcome. `run_analysis` reports nothing, so a stop cannot land: the
-    run starts, and the dialog accepts with its handle — the page opens the run — rather
-    than closing as though nothing had started."""
+    """The other honest outcome. `run_analysis` reports nothing, so a stop could not land:
+    the window offers none (Cancel is greyed, with why), a close request is answered on the
+    status line, and the dialog accepts with the run's handle — the page opens the run —
+    rather than closing as though nothing had started."""
+    from detail.gui.launch import CANNOT_STOP_REASON
+    from detail.gui.launch import STILL_STARTING
     from detail.gui.launch import LaunchAnalysisDialog
 
     gate, launching = threading.Event(), threading.Event()
@@ -140,9 +143,16 @@ def test_a_launch_too_far_along_to_stop_opens_its_run_instead(
     try:
         dialog._run()
         assert launching.wait(30), "the launch never started"
+        cancel = dialog._cancel_button
+        assert not cancel.isEnabled() and cancel.text() == "Cancel"
+        assert cancel.toolTip() == CANNOT_STOP_REASON
         _close(dialog, "escape")
         qapp.processEvents()
         assert dialog.isVisible(), "closed as cancelled while its run was being started"
+        assert dialog._status.text() == STILL_STARTING
+        assert (
+            not dialog._launch_call.cancel_requested()
+        ), "asked for a stop it cannot have"
     finally:
         gate.set()
     waits.finished(dialog._launch_call, "the launch worker")

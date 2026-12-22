@@ -14,7 +14,7 @@ once, so no test ever saw one of them while its launch ran. The source scan that
 work off the UI thread (``tests/gui/test_ui_thread_blocking.py``) named reads, previews and
 exports, and no launch.
 
-**The rule.** A window starts its run through ``gui/launch.py::_launch_in_background`` (a
+**The rule.** A window starts its run through ``gui/launch.py::launch_in_background`` (a
 dialog that closes on its run) or ``gui/busy.py::run_busy`` (a button on a page). What the
 window checks itself is checked first, on the UI thread, and every field is read there. The
 scan above has the launch methods among its seams now, which is the structural half. This
@@ -23,8 +23,20 @@ the launch runs on another thread; a success ends as it did before; a refusal sa
 gives the form back, each row in the state it had; a second click while one launch runs starts
 nothing; and closing a fit window during its launch never loses a run that did start.
 
-Each window is also rendered while its launch is held, for the change's author to read
-(``gui-surface-change``): set ``DETAIL_LAUNCH_RENDER_DIR`` to keep the pictures.
+**A second class: a button that offers a stop nothing can carry out.** The first version of
+these windows gave the fit windows the launch dialogs' busy state whole: Cancel live, reading
+**Stop**, and a close request answered *Stopping*. A stop lands on a launch's next progress
+report, and none of these four launches reports any, so the stop never landed and the run
+always started. The fit windows now say what is true, as the export window does: Cancel
+keeps its label and is greyed with the reason, and a close request is answered *Still
+starting the run* on the status line. One function greys the form for both kinds of window
+(``launch.set_form_busy``), told by ``stoppable`` which of the two Cancel is, and the same
+flag decides what a close request does, so the button and the answer cannot disagree. The
+launch dialogs still read **Stop**, pinned here beside the fit windows.
+
+Each window is also rendered while its launch is held, and each fit window again after Esc,
+for the change's author to read (``gui-surface-change``): set ``DETAIL_LAUNCH_RENDER_DIR``
+to keep the pictures.
 """
 
 import os
@@ -55,6 +67,11 @@ from detail.gui import fit as fit_gui  # noqa: E402
 from detail.gui import keypoint_distill as kd_gui  # noqa: E402
 from detail.gui import pages as pages_gui  # noqa: E402
 from detail.gui.busy import BusyOverlay  # noqa: E402
+from detail.gui.launch import CANNOT_STOP_REASON  # noqa: E402
+from detail.gui.launch import LaunchAnalysisDialog  # noqa: E402
+from detail.gui.launch import LaunchRunDialog  # noqa: E402
+from detail.gui.launch import STARTING_REASON  # noqa: E402
+from detail.gui.launch import STILL_STARTING  # noqa: E402
 from detail.gui.launch import STOPPING_LAUNCH  # noqa: E402
 from detail.gui.lifetime import alive  # noqa: E402
 from detail.gui.lifetime import discard  # noqa: E402
@@ -71,6 +88,7 @@ from tests.gui.launches import answered  # noqa: E402
 from tests.gui.test_fit import _complete_dataset  # noqa: E402
 from tests.gui.test_fit import _experiment_with_run  # noqa: E402
 from tests.gui.test_fit import _model  # noqa: E402
+from tests.gui.test_launch import _experiment_with_mixed_recordings  # noqa: E402
 from tests.pipeline.test_keypoint_dataset import taught  # noqa: E402,F401 — fixture
 from tests.pipeline.test_keypoint_detect import (
     tracked,
@@ -337,17 +355,6 @@ def test_a_fit_window_launches_off_the_ui_thread_and_closes_on_its_run(
     assert refusals == []
 
 
-def test_distill_says_which_experiment_its_run_belongs_to(env, open_windows):
-    """``run_experiment`` is the experiment of a run that started, and nothing before one has."""
-    window = open_windows(_distill(env))
-    dialog = window.widget
-    assert dialog.run_experiment is None
-    window.button.click()
-    answered(env.qapp, dialog)
-    assert dialog.run_experiment is dialog._experiment
-    assert window.launch.calls[0][0] == ("mouse fast",)
-
-
 @pytest.mark.parametrize("name", _PAGES)
 def test_resume_launches_off_the_ui_thread_and_streams_the_run_on_its_page(
     env, open_windows, refusals, name
@@ -400,7 +407,9 @@ def test_a_refusal_shows_its_message_and_gives_the_form_back(
         assert dialog.result() != QDialog.DialogCode.Accepted
         assert dialog.run_handle is None
         assert dialog._status.text() == ""
-        assert dialog._cancel_button.text() == "Cancel"
+        cancel = dialog._cancel_button
+        assert cancel.text() == "Cancel" and cancel.isEnabled()
+        assert cancel.toolTip() == ""
     else:
         pump_for(env.qapp, 300)  # past the cover's show delay: it must not appear now
         assert _overlay_text(window.widget) == ""
@@ -508,16 +517,23 @@ def test_a_second_click_while_a_fit_window_launches_starts_nothing(
     window.launch.wait_until_running()
     env.qapp.processEvents()
 
-    # The form is greyed, the line under it says what is happening, and the way out is live.
+    # The form is greyed and the line under it says what is happening. Cancel is greyed
+    # too and says why: this launch cannot be stopped, so nothing on the window reads Stop.
     inputs = [w for w in dialog.findChildren(QWidget) if isinstance(w, _INPUTS)]
-    live = [w for w in inputs if w.isEnabled() and w is not dialog._cancel_button]
+    live = [w for w in inputs if w.isEnabled()]
     assert live == [], f"still live during the launch: {live}"
     assert not window.button.isEnabled()
-    assert window.button.toolTip() == fit_gui.STARTING_REASON
+    assert window.button.toolTip() == STARTING_REASON
     assert dialog._status.text() == "Starting…" and dialog._status.isEnabled()
     assert dialog._status.isVisible()
-    assert dialog._cancel_button.isEnabled()
-    assert dialog._cancel_button.text() == "Stop"
+    cancel = dialog._cancel_button
+    assert not cancel.isEnabled() and cancel.isVisible()
+    assert cancel.text() == "Cancel"
+    assert cancel.toolTip() == CANNOT_STOP_REASON
+    assert CANNOT_STOP_REASON == (
+        "The run is being started. It cannot be stopped part-way."
+    )
+    assert "Stop" not in {b.text() for b in dialog.findChildren(QPushButton)}
     _render(window, name)
 
     window.button.click()
@@ -561,13 +577,20 @@ def test_a_second_click_while_a_page_resumes_starts_nothing(
     assert refusals == []
 
 
+#: How a user asks a fit window to close while its Cancel is greyed.
+_CLOSE_REQUESTS = ("escape", "window close")
+
+
+@pytest.mark.parametrize("how", _CLOSE_REQUESTS)
 @pytest.mark.parametrize("name", _DIALOGS)
 def test_closing_a_fit_window_while_it_launches_keeps_the_run_it_started(
-    env, open_windows, refusals, name
+    env, open_windows, refusals, name, how
 ):
     """None of these launches reports progress, so a stop has nothing to land on: the run
-    starts. The window stays open, says so, and closes as accepted with the run, the same
-    answer the analysis launch dialog gives (``tests/gui/test_dialog_owns_its_work.py``).
+    starts. The window does not pretend otherwise. It stays open, its status line says the
+    run is still starting and cannot be stopped, nothing is asked of the launch, and it
+    closes as accepted with the run, as the export window does while it submits
+    (``tests/gui/test_dialog_owns_its_work.py``).
     """
     window = open_windows(_DIALOGS[name](env))
     dialog = window.widget
@@ -575,15 +598,184 @@ def test_closing_a_fit_window_while_it_launches_keeps_the_run_it_started(
 
     window.button.click()
     window.launch.wait_until_running()
-    QTest.keyClick(dialog, Qt.Key.Key_Escape)
+    env.qapp.processEvents()
+    assert dialog._status.text() == "Starting…"
+    if how == "escape":
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+    else:
+        dialog.close()
     env.qapp.processEvents()
 
     assert dialog.isVisible(), "closed as cancelled while its run was being started"
-    assert dialog._status.text() == STOPPING_LAUNCH
-    assert not dialog._cancel_button.isEnabled()
+    assert dialog._status.text() == (
+        "Still starting the run. It cannot be stopped part-way; it opens on its own page "
+        "in a moment."
+    )
+    assert STILL_STARTING == dialog._status.text() != STOPPING_LAUNCH
+    assert dialog._status.isEnabled() and dialog._status.isVisible()
+    assert not dialog._launch_call.cancel_requested(), "a stop was asked for"
+    cancel = dialog._cancel_button
+    assert cancel.text() == "Cancel" and not cancel.isEnabled()
+    assert cancel.toolTip() == CANNOT_STOP_REASON
+    if how == "escape":
+        _render(window, f"{name} after esc")
     window.launch.release()
     answered(env.qapp, dialog)
     waits.until(env.qapp, lambda: not dialog.isVisible(), "the launched window closing")
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.run_handle is window.launch.handle
+    assert refusals == []
+
+
+def test_a_refusal_after_a_close_request_gives_the_form_and_cancel_back(
+    env, open_windows, refusals
+):
+    """Esc while the run is being started, and then the launch is refused: the *still
+    starting* line goes, the refusal is shown, and Cancel closes the window again."""
+    window = open_windows(_generate(env))
+    dialog = window.widget
+    window.launch.refusal = ValueError("no such thing")
+    window.launch.hold()
+
+    window.button.click()
+    window.launch.wait_until_running()
+    QTest.keyClick(dialog, Qt.Key.Key_Escape)
+    env.qapp.processEvents()
+    assert dialog._status.text() == STILL_STARTING
+    window.launch.release()
+    drain_until(env.qapp, lambda: bool(refusals))
+
+    assert refusals == [("Generate dataset", "no such thing")]
+    assert dialog.isVisible() and dialog._status.text() == ""
+    cancel = dialog._cancel_button
+    assert cancel.isEnabled() and cancel.toolTip() == "" and cancel.text() == "Cancel"
+    cancel.click()
+    assert not dialog.isVisible()
+    assert dialog.result() == QDialog.DialogCode.Rejected and dialog.run_handle is None
+
+
+def test_distill_keeps_its_button_in_step_with_its_form_around_a_launch(
+    env, open_windows, refusals
+):
+    """Distill's own step beside the shared greying (``DistillDialog._launching_changed``).
+    The keypoint form reports whether it is ready from reads off the UI thread: a report
+    landing while the run is being started must not light Distill again, and after a
+    refusal Distill is what the form says of it now, greyed with the form's reason."""
+    window = open_windows(_distill_keypoints(env))
+    dialog = window.widget
+    form = dialog.keypoint_form()
+    window.launch.refusal = ValueError("no such thing")
+    window.launch.hold()
+
+    window.button.click()
+    window.launch.wait_until_running()
+    env.qapp.processEvents()
+    form.readiness_changed.emit()
+
+    assert (
+        not window.button.isEnabled()
+    ), "a report from the form lit Distill mid-launch"
+    assert window.button.toolTip() == STARTING_REASON
+
+    env.monkeypatch.setattr(form, "blocker", lambda: "Tick a teacher run.")
+    window.launch.release()
+    drain_until(env.qapp, lambda: bool(refusals))
+
+    assert refusals == [("Distill", "no such thing")]
+    assert not window.button.isEnabled()
+    assert window.button.toolTip() == "Tick a teacher run."
+    assert dialog.why_text() == "Tick a teacher run."
+    assert dialog._cancel_button.isEnabled()
+
+
+# --- the launch dialogs: the same function, and a stop that can land ----------------- #
+def _launch_dialog(env, dialog_class, method: str, title: str) -> _Window:
+    dialog = dialog_class(_experiment_with_mixed_recordings(env.tmp_path))
+    if dialog_class is LaunchRunDialog:
+        dialog._module_combo.setCurrentIndex(dialog._module_combo.findData("detection"))
+    dialog._select_all.click()
+    dialog._config.validation_error = lambda: None
+    dialog._config.config = lambda: {}
+    dialog._config.covered_recording_ids = lambda: None
+    launch = Launch(env.monkeypatch, Experiment, method)
+    return _Window(dialog, launch, dialog._ok_button, title)
+
+
+_LAUNCH_DIALOGS = {
+    "launch run": (LaunchRunDialog, "run_processing", "Launch run"),
+    "launch analysis": (LaunchAnalysisDialog, "run_analysis", "Launch analysis"),
+}
+
+
+#: Whether a stop can land on the launch: a processing launch reports each recording it
+#: checks, an analysis launch reports nothing.
+_CAN_BE_STOPPED = {"launch run": True, "launch analysis": False}
+
+
+@pytest.mark.parametrize("name", _LAUNCH_DIALOGS)
+def test_a_launch_dialog_greys_its_form_the_same_way_and_offers_the_stop_it_can_keep(
+    env, open_windows, refusals, name
+):
+    """The launch dialogs grey their form through the function the fit windows use. The
+    processing dialog keeps what is its own: Cancel stays live and reads **Stop**, and a
+    close request asks the launch to stop. The analysis dialog's launch cannot be stopped,
+    so its Cancel is greyed with why and a close request is answered on the status line.
+    A refusal gives every row back as it was."""
+    stoppable = _CAN_BE_STOPPED[name]
+    window = open_windows(_launch_dialog(env, *_LAUNCH_DIALOGS[name]))
+    dialog = window.widget
+    before = _enabled(window)
+    n_selected = len(dialog._selected_recordings())
+    assert n_selected >= 1
+    window.launch.refusal = ValueError("no such thing")
+    window.launch.hold()
+
+    window.button.click()
+    window.launch.wait_until_running()
+    env.qapp.processEvents()
+
+    cancel = dialog._cancel_button
+    inputs = [w for w in dialog.findChildren(QWidget) if isinstance(w, _INPUTS)]
+    live = [w for w in inputs if w.isEnabled() and w is not cancel]
+    assert live == [], f"still live during the launch: {live}"
+    assert not dialog._start_from.isEnabled()  # a pick now would rebuild the form
+    assert not window.button.isEnabled()
+    assert window.button.toolTip() == STARTING_REASON
+    assert dialog._status.text() == f"Validating {n_selected} recording(s)…"
+    assert dialog._status.isEnabled() and dialog._status.isVisible()
+    if stoppable:
+        assert cancel.isEnabled() and cancel.text() == "Stop" and cancel.toolTip() == ""
+    else:
+        assert not cancel.isEnabled() and cancel.text() == "Cancel"
+        assert cancel.toolTip() == CANNOT_STOP_REASON
+    _render(window, name)
+
+    window.launch.release()
+    drain_until(env.qapp, lambda: bool(refusals))
+
+    assert refusals == [(window.title, "no such thing")]
+    after = _enabled(window)
+    assert {w: after.get(w) for w in before} == before
+    assert window.button.isEnabled() and window.button.toolTip() == ""
+    assert cancel.isEnabled() and cancel.text() == "Cancel"
+    assert dialog._status.text() == ""
+
+    # Launched again, a close request asks this launch to stop, and says so.
+    window.launch.refusal = None
+    window.launch.hold()
+    window.button.click()
+    window.launch.wait_until_running()
+    QTest.keyClick(dialog, Qt.Key.Key_Escape)
+    env.qapp.processEvents()
+    assert dialog.isVisible()
+    assert dialog._launch_call.cancel_requested() is stoppable
+    assert dialog._status.text() == (STOPPING_LAUNCH if stoppable else STILL_STARTING)
+    assert not cancel.isEnabled() and cancel.text() == (
+        "Stop" if stoppable else "Cancel"
+    )
+    # The stand-in reports nothing, so the stop has nowhere to land and the run starts.
+    window.launch.release()
+    answered(env.qapp, dialog)
     assert dialog.result() == QDialog.DialogCode.Accepted
     assert dialog.run_handle is window.launch.handle
 

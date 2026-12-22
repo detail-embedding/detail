@@ -35,6 +35,13 @@ def package_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def same_folder(a: Path | str, b: Path | str) -> bool:
+    """Whether two paths name one folder, whatever their spelling, links or letter case."""
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
+        os.path.realpath(b)
+    )
+
+
 def interpreter() -> str:
     """The running interpreter's path: the one name for it outside the allowed docs
     builds."""
@@ -48,12 +55,6 @@ def module_command(module: str, *args: str, python: str | None = None) -> list[s
         python: The interpreter to run it with. Default: this process's own.
     """
     return [python or interpreter(), "-P", "-m", module, *args]
-
-
-def _same_folder(a: str, b: str) -> bool:
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
-        os.path.realpath(b)
-    )
 
 
 def module_env(
@@ -87,7 +88,7 @@ def module_env(
         inherited = os.pathsep.join(
             entry
             for entry in inherited.split(os.pathsep)
-            if not entry or not _same_folder(entry, str(root))
+            if not entry or not same_folder(entry, root)
         )
     child_env["PYTHONPATH"] = (
         f"{root}{os.pathsep}{inherited}" if inherited else str(root)

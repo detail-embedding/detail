@@ -482,7 +482,10 @@ _ROWS: tuple[Format, ...] = (
         "yaml",
         _at("code_copies", "{key}/detail/_copy/build.yaml"),
         writer="detail.core.buildinfo:write_copy_facts",
-        readers=("detail.core.buildinfo:copy_facts",),
+        readers=(
+            "detail.core.buildinfo:copy_facts",
+            "detail.core.buildinfo:build_of_copy",
+        ),
         spec="6",
         column_types={
             "label": "null|str",

@@ -37,6 +37,7 @@ from detail.core.errors import CodeCopyError
 from detail.storage import code_copies
 from detail.storage import experiment_lock
 from detail.storage import locations
+from detail.storage import records
 from tests import code_package
 from tests.stored_samples import probes
 from tests.stored_samples import shapes
@@ -149,17 +150,24 @@ def test_a_link_in_the_package_arrives_as_a_file(folder, package, tmp_path):
     assert copied.read_text(encoding="utf-8-sig") == "LINKED = 1\n"
 
 
+def _as_written(root: Path) -> tuple[int, int, int, int]:
+    """What says a copy's folder and a file in it are the ones first written. Not the whole
+    ``os.stat`` result: checking a copy reads its files, which moves their access time
+    where the system keeps one (Windows does)."""
+    file = os.stat(root / "detail" / "cli.py")
+    return os.stat(root).st_ino, file.st_ino, file.st_size, file.st_mtime_ns
+
+
 def test_a_second_launch_of_the_same_code_reuses_the_copy(folder, monkeypatch):
     first = _take()
-    made = os.stat(first.root).st_ino, os.stat(first.root / "detail" / "cli.py")
+    made = _as_written(first.root)
     assert _entries(folder / "in_use") == []  # nothing holds the copy between the two
     _fresh_process(monkeypatch)
     reported = []
     with code_copies.for_launch(lambda *phase: reported.append(phase)) as second:
         assert second == first
     assert reported == []  # reusing reports nothing
-    again = os.stat(first.root).st_ino, os.stat(first.root / "detail" / "cli.py")
-    assert again == made
+    assert _as_written(first.root) == made
     assert _entries(folder) == sorted([first.key, "code.lock", "in_use"])
 
 
@@ -578,14 +586,17 @@ def test_a_file_of_another_name_keeps_nothing_and_is_left(folder):
     assert _entries(in_use) == sorted(strangers)
 
 
-def test_a_doorway_temporary_file_keeps_nothing_and_goes_with_its_writer(folder):
+def test_a_doorway_temporary_file_keeps_nothing_and_stays_while_its_writer_lives(
+    folder,
+):
+    """A half-written in-use file is not an in-use file. It is named by the record
+    doorway itself, so a change to that naming changes this file's name with it. The
+    one a killed writer left is in ``test_code_copies_processes.py``."""
     code = _take()
     in_use = folder / "in_use"
     name = _in_use_name(os.getpid(), _own_started_ms())
-    living = in_use / f"{name}.{os.getpid()}.0a1b2c3d.tmp"
-    orphan = in_use / f"{name}.{_free_pid()}.0a1b2c3d.tmp"
-    for path in (living, orphan):
-        path.write_text('{"schema_version": 1, "key": "' + code.key, encoding="utf-8")
+    living = records.temporary_path(in_use / name)  # this process is its writer
+    living.write_text('{"schema_version": 1, "key": "' + code.key, encoding="utf-8")
     assert code_copies.in_use_keys(folder) == set()
     assert code_copies.sweep() == [code.key]
     assert _entries(in_use) == [living.name]
@@ -705,6 +716,48 @@ def test_a_sweep_never_raises(folder, caplog):
     finally:
         folder.chmod(0o700)
     assert "Could not sweep" in caplog.text
+    assert code.root.is_dir()
+
+
+_NEEDS_PERMISSIONS = pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a folder this user cannot write in",
+)
+
+
+@_NEEDS_PERMISSIONS
+def test_a_sweep_that_may_not_change_the_folder_removes_nothing_and_says_so(
+    folder, caplog
+):
+    """A copy that cannot be set aside and an in-use file that cannot be deleted (on
+    Windows, a file a scanner holds open) are each left for a later sweep, with a line
+    in the log, and the copy is not reported as removed."""
+    code = _take()
+    gone = _write_in_use(folder, code.key, pid=_free_pid(), started_ms=1)
+    (folder / "in_use").chmod(0o500)
+    folder.chmod(0o500)
+    try:
+        with caplog.at_level("WARNING", logger=code_copies.__name__):
+            assert code_copies.sweep() == []
+    finally:
+        folder.chmod(0o700)
+        (folder / "in_use").chmod(0o700)
+    assert gone.exists() and code.root.is_dir()
+    assert f"Could not delete {gone}" in caplog.text
+    assert f"Could not remove the copy {code.root}" in caplog.text
+    assert code_copies.sweep() == [code.key]  # the later sweep
+
+
+@_NEEDS_PERMISSIONS
+def test_a_sweep_that_cannot_list_the_folder_stops_and_says_so(folder, caplog):
+    code = _take()
+    folder.chmod(0o300)  # may enter and write, may not list
+    try:
+        with caplog.at_level("WARNING", logger=code_copies.__name__):
+            assert code_copies.sweep() == []
+    finally:
+        folder.chmod(0o700)
+    assert f"The sweep of {folder} stopped early" in caplog.text
     assert code.root.is_dir()
 
 

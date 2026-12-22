@@ -103,6 +103,18 @@ def _counts() -> dict[str, int]:
 # --- every child goes through the helper ---------------------------------------------- #
 
 
+def test_two_spellings_of_one_folder_are_the_same_folder(tmp_path):
+    folder = tmp_path / "Copies" / "abc"
+    folder.mkdir(parents=True)
+    assert child_python.same_folder(folder, f"{folder}{os.sep}.")
+    assert child_python.same_folder(folder, folder / ".." / "abc")
+    assert not child_python.same_folder(folder, folder.parent)
+    if os.name != "nt":
+        link = tmp_path / "link"
+        link.symlink_to(folder, target_is_directory=True)
+        assert child_python.same_folder(link, folder)
+
+
 def test_only_the_helper_and_the_docs_builds_name_the_interpreter():
     counts = _counts()
     assert _HELPER in counts  # the scan reads the package: it sees the helper's own use

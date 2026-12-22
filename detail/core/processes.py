@@ -31,3 +31,10 @@ def process_start(pid: int) -> float | None:
         return None
     except psutil.AccessDenied:
         return float("nan")
+
+
+def start_unknown(started: float | None) -> bool:
+    """Whether :func:`process_start` could not tell when the process started: it is
+    there, and this user may not inspect it. Each caller decides what that means for it
+    (the owner file and the copy store take it as alive; the lock as not gone)."""
+    return started is not None and started != started

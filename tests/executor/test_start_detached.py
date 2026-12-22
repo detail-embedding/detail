@@ -205,12 +205,6 @@ def _start_probe(tmp_path: Path, name: str, **kwargs) -> tuple[Path, subprocess.
     return folder, local.start_detached("env_probe", [str(folder)], **given)
 
 
-def _same_folder(a: str | Path, b: str | Path) -> bool:
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
-        os.path.realpath(b)
-    )
-
-
 # --- the four variables of a run ---------------------------------------------------- #
 
 
@@ -419,8 +413,8 @@ def test_start_detached_returns_the_process_it_started_and_records_it_in_use(
     assert told["argv"] == [str(folder)]
     assert told["safe_path"] is True  # -P: the start folder is not on its import path
     # No working folder is set: no process of a run is started inside a copy.
-    assert _same_folder(told["cwd"], os.getcwd())
-    assert not _same_folder(told["cwd"], code.root)
+    assert child_python.same_folder(told["cwd"], os.getcwd())
+    assert not child_python.same_folder(told["cwd"], code.root)
 
     # The in-use file that keeps the copy while this process runs: beside the copies,
     # named for the process, and naming the copy.

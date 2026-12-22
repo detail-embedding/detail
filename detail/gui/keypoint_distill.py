@@ -168,7 +168,7 @@ def start_keypoint_distill(experiment, name: str, settings: dict):
     ``AttachedDistillRun``.
 
     Touches no widget: the Distill window runs it off the UI thread
-    (``launch._launch_in_background``), which is the only way it may be called.
+    (``launch.launch_in_background``), which is the only way it may be called.
 
     Raises:
         ValueError: What ``Experiment.distill_keypoints`` refuses. A missing file and an

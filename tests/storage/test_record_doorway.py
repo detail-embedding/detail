@@ -29,6 +29,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import json
+import os
 import pathlib
 import textwrap
 
@@ -177,6 +178,34 @@ ALLOWED: dict[str, tuple[int, str]] = {
         "store; the zarr doorway reads it on the open",
     ),
 }
+
+
+def test_a_temporary_files_name_says_who_was_writing_it(tmp_path):
+    """A folder that cleans up after killed writers (the copies of Detail's code) asks the
+    doorway whose file one is. It never repeats the naming itself."""
+    left = records.temporary_path(tmp_path / "in_use" / "12-34-abc123.json")
+    assert left.parent == tmp_path / "in_use"
+    assert left.name.startswith("12-34-abc123.json.") and left.name.endswith(".tmp")
+    assert records.temporary_writer(left.name) == os.getpid()
+    assert storage_records.temporary_writer(left.name) == os.getpid()
+    for name in ("12-34-abc123.json", "x.json.tmp", "x.json.12.tmp", "notes.txt", ""):
+        assert records.temporary_writer(name) is None, name
+
+
+def test_a_write_is_made_through_that_temporary_file(tmp_path, monkeypatch):
+    asked = []
+    real = records.temporary_path
+
+    def spy(path):
+        asked.append(real(path))
+        return asked[-1]
+
+    monkeypatch.setattr(records, "temporary_path", spy)
+    target = tmp_path / "storage.yaml"
+    records.write_record(target, "machine_storage", {"storage": {}})
+    (left,) = asked
+    assert left.parent == tmp_path and not left.exists()
+    assert target.is_file()
 
 
 def test_every_record_is_parsed_and_dumped_by_the_doorway():

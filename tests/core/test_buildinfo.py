@@ -273,7 +273,8 @@ def test_the_fingerprint_is_of_the_content_and_of_nothing_else(package, tmp_path
     assert buildinfo.package_fingerprint(twin) == first
 
     _add(twin, "__pycache__/cli.cpython-312.pyc", "bytecode")
-    os.utime(twin / "cli.py", ns=(1, 1))
+    # A time every file system stores as given (Windows keeps steps of 100 ns).
+    os.utime(twin / "cli.py", ns=(5_000_000_000, 5_000_000_000))
     assert buildinfo.package_fingerprint(twin) == first
 
     (twin / "cli.py").write_text("# detail/cli.pY\n", encoding="utf-8")
@@ -488,18 +489,41 @@ def test_without_a_pyproject_the_requirements_come_from_the_installed_metadata(
     [
         ("numpy>=2", ("numpy>=2", None)),
         ('torch<2.16; extra == "torch"', ("torch<2.16", "torch")),
+        ("torch<2.16 ; extra == 'torch'", ("torch<2.16", "torch")),
         (
             'sam3; python_version < "3.13" and extra == "sam3"',
             ('sam3; python_version < "3.13"', "sam3"),
         ),
+        # A marker of its own that holds an `or` arrives in brackets, which come off.
         (
-            "x>=1 ; extra == 'yolo' and sys_platform != \"win32\"",
-            ('x>=1; sys_platform != "win32"', "yolo"),
+            'x; (sys_platform == "win32" or sys_platform == "darwin") and extra == "y"',
+            ('x; sys_platform == "win32" or sys_platform == "darwin"', "y"),
         ),
+        # Two bracketed groups are not one group: nothing comes off.
+        (
+            'foo; (python_version < "3.13") and (sys_platform == "win32")'
+            ' and extra == "x"',
+            ('foo; (python_version < "3.13") and (sys_platform == "win32")', "x"),
+        ),
+        ('plain; python_version < "3.13"', ('plain; python_version < "3.13"', None)),
     ],
 )
 def test_an_installed_requirement_names_its_extra(line, expected):
     assert buildinfo._without_extra(line) == expected
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'bar; extra == "x" or extra == "y"',
+        "x>=1; extra == 'yolo' and sys_platform != \"win32\"",
+        'baz; python_version < "3.13" or extra == "x"',
+        'qux; (extra == "x") and extra == "y"',
+    ],
+)
+def test_an_extra_named_in_any_other_way_is_left_as_it_is(line):
+    """Not guessed at: a half-undone marker would say something its writer did not."""
+    assert buildinfo._without_extra(line) == (line, None)
 
 
 def test_inside_a_copy_the_facts_are_the_copys_and_no_git_runs(

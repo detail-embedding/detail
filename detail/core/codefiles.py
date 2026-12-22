@@ -150,12 +150,6 @@ def running_copy() -> Path | None:
     return package_dir().parent
 
 
-def _same_folder(a: Path | str, b: Path | str) -> bool:
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
-        os.path.realpath(b)
-    )
-
-
 def require_copy() -> None:
     """The copy guard: refuse unless this process runs the copy its run named.
 
@@ -173,7 +167,7 @@ def require_copy() -> None:
             "This process was not started from a run's copy of Detail's code."
         )
     running = package_dir().parent
-    if _same_folder(running, named):
+    if child_python.same_folder(running, named):
         return
     key = Path(named).name
     if not (Path(named) / "detail").is_dir():

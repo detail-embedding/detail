@@ -64,7 +64,7 @@ NOT_SCANNED: dict[str, str] = {
 }
 
 #: The launch dialogs' helper, as a window in another file names it.
-_LAUNCH_HELPER = "detail/gui/launch.py::_launch_in_background"
+_LAUNCH_HELPER = "detail/gui/launch.py::launch_in_background"
 
 #: The run pages' Resume, which both pages start through one method of their base.
 _RESUME_HELPER = "_FitDetailPage._resume_in_background"
@@ -81,8 +81,8 @@ OFF_THREAD: dict[tuple[str, str], str] = {
     ("detail/gui/fit.py", "GenerateDatasetDialog._run"): _LAUNCH_HELPER,
     ("detail/gui/fit.py", "GenerateLabelingDialog._run"): _LAUNCH_HELPER,
     ("detail/gui/fit.py", "TrainModelDialog._run"): _LAUNCH_HELPER,
-    ("detail/gui/launch.py", "LaunchAnalysisDialog._run"): "_launch_in_background",
-    ("detail/gui/launch.py", "LaunchRunDialog._run"): "_launch_in_background",
+    ("detail/gui/launch.py", "LaunchAnalysisDialog._run"): "launch_in_background",
+    ("detail/gui/launch.py", "LaunchRunDialog._run"): "launch_in_background",
     ("detail/gui/pages.py", "DistillRunDetail._resume"): _RESUME_HELPER,
     ("detail/gui/pages.py", "ModelDetailPage._resume"): _RESUME_HELPER,
     ("detail/gui/pages.py", "RunDetailPage._retry"): "RunDetailPage._retry",

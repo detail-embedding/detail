@@ -6,18 +6,17 @@ processing runs). Each dialog validates, calls the experiment API
 ``run_handle`` for the shell to show live progress.
 
 **The run is started off the UI thread**, the launch dialogs' way
-(``launch._launch_in_background``): a launch takes the experiment's lock, imports the
+(``launch.launch_in_background``): a launch takes the experiment's lock, imports the
 runner modules, checks its input against files that may sit on a network share, writes the
 run's record and starts a process, and all four windows used to do that inside the click.
 What a window checks itself (a missing name, no class) is still checked first, on the UI
 thread, and every field is read there too: the work handed to the thread touches no widget.
-While it runs the form is greyed, the line under it says **Starting…** and Cancel reads
-**Stop** (:func:`_set_launching`); the window closes on what the launch answers.
+While it runs the form is greyed and the line under it says **Starting…**
+(``launch.set_form_busy``). None of these launches reports progress, so none can be stopped
+part-way: Cancel is greyed with that reason instead of reading **Stop**, a close request is
+answered on the status line, and the window closes on what the launch answers.
 """
 
-from functools import partial
-
-from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -50,8 +49,7 @@ from detail.configs.labeling import with_negative_prompt
 from detail.core.dataclasses import LabelingClass
 from detail.gui.compute_target import ComputeTargetRow
 from detail.gui.dialog import Dialog
-from detail.gui.launch import _launch_in_background
-from detail.gui.lifetime import alive
+from detail.gui.launch import launch_in_background
 from detail.gui.refusals import show_refusal
 from detail.gui.sizing import set_available
 from detail.gui.status_color import ERROR, MUTED, READY, set_label_color
@@ -129,16 +127,13 @@ def _colored(label: QLabel, ok: bool) -> None:
 #: The line under a fit window's form while its run is being started.
 STARTING = "Starting…"
 
-#: Why a fit window's OK button is greyed meanwhile (its tooltip).
-STARTING_REASON = "The run is being started."
-
 
 def _launch_footer(dialog, layout: QVBoxLayout, ok_text: str) -> QDialogButtonBox:
     """A fit window's status line and its OK / Cancel box.
 
     The line is the last row under the form, as in the launch dialogs, and the names are the
-    ones ``launch._launch_in_background`` reads: ``_status`` and ``_cancel_button``. The box
-    is returned for ``set_buttons``.
+    ones ``launch.launch_in_background`` reads: ``_status``, ``_ok_button`` and
+    ``_cancel_button``. The box is returned for ``set_buttons``.
     """
     box = QDialogButtonBox(
         QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -151,33 +146,6 @@ def _launch_footer(dialog, layout: QVBoxLayout, ok_text: str) -> QDialogButtonBo
     dialog._status = QLabel("")
     layout.addWidget(dialog._status)
     return box
-
-
-def _set_launching(dialog, busy: bool) -> None:
-    """Grey a fit window's form while its run is started off the UI thread, and give it back
-    when the launch is refused.
-
-    The fit windows' twin of ``launch._set_form_busy``, which names the launch dialogs' own
-    fields. Every row above the status line is greyed, and each gets back the state it had:
-    a row that was already off (N beside *All frames*, the size of a model with one size)
-    must not come back live (the export window's tick boxes did, #35). The status line stays
-    readable, and Cancel stays live and reads **Stop**: a close request is answered by
-    ``launch._stop_launch``.
-    """
-    if busy:
-        rows = dialog._status.parentWidget().findChildren(
-            QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly
-        )
-        dialog._enabled_before_launch = {
-            row: row.isEnabled() for row in rows if row is not dialog._status
-        }
-    for row, was_enabled in dialog._enabled_before_launch.items():
-        if alive(row):
-            row.setEnabled(was_enabled and not busy)
-    set_available(dialog._ok_button, not busy, STARTING_REASON)
-    dialog._cancel_button.setEnabled(True)
-    dialog._cancel_button.setText("Stop" if busy else "Cancel")
-    dialog._status.setText(STARTING if busy else "")
 
 
 class GenerateDatasetDialog(Dialog):
@@ -266,11 +234,12 @@ class GenerateDatasetDialog(Dialog):
             "val_split": self._val_split.value(),
             "min_contour_area": self._min_area.value(),
         }
-        _launch_in_background(
+        launch_in_background(
             self,
             lambda _progress: experiment.generate_dataset(name, source, **settings),
             "Generate dataset",
-            set_busy=partial(_set_launching, self),
+            status=STARTING,
+            stoppable=False,
         )
 
 
@@ -468,11 +437,12 @@ class GenerateLabelingDialog(Dialog):
             "model_id": self._model.currentText(),
             "model_variant": self._variant.currentData(),
         }
-        _launch_in_background(
+        launch_in_background(
             self,
             lambda _progress: experiment.label_dataset(name, classes, **settings),
             "Label dataset",
-            set_busy=partial(_set_launching, self),
+            status=STARTING,
+            stoppable=False,
         )
 
 
@@ -591,7 +561,7 @@ class TrainModelDialog(Dialog):
         # Every field is read here, on the UI thread: the launch itself touches no widget.
         experiment = self._experiment
         base_model = self._base_model.currentText().strip()
-        _launch_in_background(
+        launch_in_background(
             self,
             lambda _progress: experiment.train_model(
                 name,
@@ -602,7 +572,8 @@ class TrainModelDialog(Dialog):
                 compute=compute,
             ),
             "Train model",
-            set_busy=partial(_set_launching, self),
+            status=STARTING,
+            stoppable=False,
         )
 
 
@@ -790,14 +761,6 @@ class DistillDialog(Dialog):
         self.set_buttons(box)
         self._sync_type()
 
-    @property
-    def run_experiment(self):
-        """The experiment the launched run belongs to; ``None`` until a run has started.
-
-        The one chosen when it started: the choice is greyed while a launch runs.
-        """
-        return self._experiment if self.run_handle is not None else None
-
     def model_type(self) -> str:
         return str(self._type.currentData())
 
@@ -818,10 +781,11 @@ class DistillDialog(Dialog):
         self._why.setText(reason or "")
         self._why.setVisible(reason is not None)
 
-    def _set_busy(self, busy: bool) -> None:
-        """Grey the form for a launch, and give Distill back what the form says of it."""
+    def _launching_changed(self, busy: bool) -> None:
+        """This window's own step when its form is greyed for a launch or given back
+        (``launch.launch_in_background``): Distill gets back what the form says of it.
+        """
         self._launching = busy
-        _set_launching(self, busy)
         if not busy:
             self._sync_ok()
 
@@ -952,11 +916,13 @@ class DistillDialog(Dialog):
             except ValueError as exc:  # what the form refuses before any launch
                 show_refusal(self, "Distill", exc)
                 return
-            _launch_in_background(
+            launch_in_background(
                 self,
                 lambda _progress: start_keypoint_distill(experiment, name, settings),
                 "Distill",
-                set_busy=self._set_busy,
+                status=STARTING,
+                stoppable=False,
+                busy_changed=self._launching_changed,
             )
             return
         classes = self._classes()
@@ -992,9 +958,11 @@ class DistillDialog(Dialog):
             "hyperparams": hyperparams,
             "train_compute": self._train_compute.compute_target(),
         }
-        _launch_in_background(
+        launch_in_background(
             self,
             lambda _progress: experiment.distill(name, **settings),
             "Distill",
-            set_busy=self._set_busy,
+            status=STARTING,
+            stoppable=False,
+            busy_changed=self._launching_changed,
         )
