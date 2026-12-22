@@ -15,7 +15,9 @@ The label stage's fields are read off ``KeypointDatasetConfig`` (§6.5, never ty
 training half mirrors ``TrainModelDialog`` (the trainer's knobs under *Training parameters*, a
 ``-pose`` base, its own compute). The teacher runs are a **selection** (one finished detect run per
 recording), listed off the UI thread through ``run_busy``, because reading every recording's
-record is O(recordings) disk I/O. ``Experiment.distill_keypoints`` does the launching.
+record is O(recordings) disk I/O. ``Experiment.distill_keypoints`` does the launching, off
+the UI thread: the form gives its settings (``launch_settings``) and the Distill window
+hands them to :func:`start_keypoint_distill` on its launch thread.
 """
 
 from __future__ import annotations
@@ -159,6 +161,23 @@ def _tracking_blocker(teacher: dict) -> str | None:
             "`detail keypoints distill --tracking-run`"
         )
     return None
+
+
+def start_keypoint_distill(experiment, name: str, settings: dict):
+    """Start the keypoint distill a form's ``launch_settings`` describe; the
+    ``AttachedDistillRun``.
+
+    Touches no widget: the Distill window runs it off the UI thread
+    (``launch._launch_in_background``), which is the only way it may be called.
+
+    Raises:
+        ValueError: What ``Experiment.distill_keypoints`` refuses. A missing file and an
+            unknown name are refusals here too, and read as their text alone.
+    """
+    try:
+        return experiment.distill_keypoints(name, **settings)  # off-thread: see above
+    except (FileNotFoundError, KeyError) as exc:
+        raise ValueError(str(exc)) from exc
 
 
 class KeypointDistillForm(QWidget):
@@ -643,12 +662,12 @@ class KeypointDistillForm(QWidget):
         if dialog.exec() and dialog.chosen_cutoff() is not None:
             self._score_cutoff.setValue(dialog.chosen_cutoff())
 
-    def launch(self, name: str):
-        """Start the keypoint distill; the ``AttachedDistillRun``.
+    def launch_settings(self, name: str) -> dict:
+        """What this form hands ``Experiment.distill_keypoints`` beside the name, read on the
+        UI thread so :func:`start_keypoint_distill` can start the run off it.
 
         Raises:
-            ValueError: No name, no ticked run, two runs ticked for one recording, or what
-                ``Experiment.distill_keypoints`` refuses.
+            ValueError: No name, no ticked run, or two runs ticked for one recording.
         """
         if not name:
             raise ValueError("Give the model a name.")
@@ -657,19 +676,15 @@ class KeypointDistillForm(QWidget):
             key: (w.isChecked() if isinstance(w, QCheckBox) else w.value())
             for key, w in self._hparams.items()
         }
-        try:
-            return self._experiment.distill_keypoints(
-                name,
-                n_frames=int(self._fields["n_frames"].value()),
-                **teacher,
-                val_split=float(self._fields["val_split"].value()),
-                score_cutoff=optional_value(self._score_cutoff),
-                exclude_audit_s=float(self._fields["exclude_audit_s"].value()),
-                every_n_frames=int(self._fields["every_n_frames"].value()),
-                base_model=self._base_model.currentText().strip(),
-                trainer_id=self._trainer.currentData(),
-                hyperparams=hyperparams,
-                train_compute=self._train_compute.compute_target(),
-            )
-        except (FileNotFoundError, KeyError) as exc:
-            raise ValueError(str(exc)) from exc
+        return {
+            "n_frames": int(self._fields["n_frames"].value()),
+            **teacher,
+            "val_split": float(self._fields["val_split"].value()),
+            "score_cutoff": optional_value(self._score_cutoff),
+            "exclude_audit_s": float(self._fields["exclude_audit_s"].value()),
+            "every_n_frames": int(self._fields["every_n_frames"].value()),
+            "base_model": self._base_model.currentText().strip(),
+            "trainer_id": self._trainer.currentData(),
+            "hyperparams": hyperparams,
+            "train_compute": self._train_compute.compute_target(),
+        }

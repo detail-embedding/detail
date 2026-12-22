@@ -15,8 +15,9 @@ from detail.storage.experiment_lock import ComputerIdError
 from detail.storage.experiment_lock import ExperimentInUseError
 
 #: What a launch refuses with: the user's input or the state of the experiment, said in words
-#: meant for them. Every window that starts a run catches these and shows them through
-#: :func:`show_refusal`; anything else is a bug and keeps its type in the message.
+#: meant for them. Every window that starts a run shows them through :func:`show_refusal`,
+#: from the handler its launch's failure reaches (a launch runs off the UI thread, so there
+#: is no ``try`` around it); anything else is a bug and keeps its type in the message.
 LAUNCH_REFUSALS: tuple[type[BaseException], ...] = (
     ValueError,  # UserInputError and its subclasses
     FileNotFoundError,  # what the fit windows show today

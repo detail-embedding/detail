@@ -20,6 +20,8 @@ from detail.api.experiment import Experiment  # noqa: E402
 from detail.storage import datasets as datasets_store  # noqa: E402
 from detail.storage import models as models_store  # noqa: E402
 from detail.storage import runs as runs_store  # noqa: E402
+from tests.gui.conftest import drain_until  # noqa: E402
+from tests.gui.launches import answered  # noqa: E402
 
 
 def _experiment_with_run(tmp_path):
@@ -100,6 +102,7 @@ def test_generate_dataset_dialog_lists_runs_and_launches(qapp, tmp_path, monkeyp
     dialog._val_split.setValue(0.2)
     dialog._min_area.setValue(50)
     dialog._run()
+    answered(qapp, dialog)  # the launch runs off the UI thread
     assert captured["name"] == "mouse_set"
     assert captured["source"] == "run_001"
     assert captured["frame_selection"] == {"mode": "every_n", "n": 5}
@@ -162,6 +165,7 @@ def test_labeling_dialog_lists_recordings_and_launches(
     assert dialog._variant.isEnabled()
     dialog._variant.setCurrentText("11l")
     dialog._run()
+    answered(qapp, dialog)  # the launch runs off the UI thread
     assert captured["name"] == "mouse_set"
     assert [c.name for c in captured["classes"]] == ["mouse"]
     assert captured["classes"][0].prompt == "a mouse"
@@ -308,6 +312,7 @@ def test_train_model_dialog_renders_hyperparams_and_launches(
     dialog._hparams["epochs"].setValue(7)
     dialog._hparams["patience"].setValue(20)
     dialog._run()
+    answered(qapp, dialog)  # the launch runs off the UI thread
     assert captured["dataset_id"] == "dataset_001"
     assert captured["trainer_id"] == "ultralytics_yolo"
     assert captured["hyperparams"]["epochs"] == 7
@@ -455,8 +460,9 @@ def test_model_detail_resume_button_calls_api(qapp, tmp_path, monkeypatch):
     assert "Resume training" in labels  # shown for a resumable (cancelled) model
     monkeypatch.setattr(page, "_start_live", lambda run: called.setdefault("live", run))
     page._resume()
+    # The resume runs off the UI thread; the page streams the run once it has answered.
+    drain_until(qapp, lambda: "live" in called)
     assert called["id"] == "model_001"
-    assert "live" in called  # the resumed run is streamed on the page
 
 
 @pytest.mark.parametrize(
@@ -567,6 +573,7 @@ def test_distill_dialog_renders_and_launches(qapp, tmp_path, monkeypatch):
     dialog._n_frames.setValue(120)
     dialog._hparams["epochs"].setValue(7)
     dialog._run()
+    answered(qapp, dialog)  # the launch runs off the UI thread
     assert captured["name"] == "mouse_fast"
     assert [c.name for c in captured["classes"]] == ["mouse"]
     assert captured["n_frames"] == 120
@@ -603,6 +610,7 @@ def test_labeling_dialogs_pass_every_labeling_field(
     dialog._class_rows[0][0].setText("mouse")
     dialog._class_rows[0][1].setText("a mouse")
     dialog._run()
+    answered(qapp, dialog)  # the launch runs off the UI thread
     for field, info in LabelingConfig.model_fields.items():
         key = f"label_{field}" if distill and field.startswith("model_") else field
         assert key in captured, f"{dialog_name} does not pass {field}"

@@ -19,9 +19,13 @@ names in ``detail/gui/`` is
 
 - inside a ``try`` whose handlers catch ``LAUNCH_REFUSALS`` and show them with
   ``show_refusal``. A handler that re-raises hands the refusal to its caller, and the enclosing
-  function's name then counts as a launch (the keypoint panel's ``launch``); or
+  function's name then counts as a launch (the keypoint form's ``start_keypoint_distill``); or
 - in work run off the UI thread, started by a function listed in ``OFF_THREAD`` with the
-  function its failure reaches, which calls ``show_refusal``.
+  function its failure reaches, which calls ``show_refusal``. A handler in another file is
+  named ``file::function`` (the fit windows launch through ``gui/launch.py``'s helper).
+
+Since #274 every launch in the app is of the second kind. Whether a launch runs off the UI
+thread at all is the other guard's question: ``tests/gui/test_ui_thread_blocking.py``.
 
 A call in neither is a refusal that escapes. The tables are claims: an entry that no longer
 matches anything fails.
@@ -59,15 +63,28 @@ NOT_SCANNED: dict[str, str] = {
     ),
 }
 
+#: The launch dialogs' helper, as a window in another file names it.
+_LAUNCH_HELPER = "detail/gui/launch.py::_launch_in_background"
+
+#: The run pages' Resume, which both pages start through one method of their base.
+_RESUME_HELPER = "_FitDetailPage._resume_in_background"
+
 #: ``(file, function that starts the work) -> the function its failure reaches``, for a launch
 #: run off the UI thread, which reports its refusal through a callback instead of raising it.
+#: The function is in the same file unless it is written ``file::function``.
 OFF_THREAD: dict[tuple[str, str], str] = {
     ("detail/gui/comparison.py", "ComparisonLaunchDialog._launch"): (
         "ComparisonLaunchDialog._failed"
     ),
     ("detail/gui/export.py", "ExportDialog._export"): "ExportDialog._on_submit_failed",
+    ("detail/gui/fit.py", "DistillDialog._run"): _LAUNCH_HELPER,
+    ("detail/gui/fit.py", "GenerateDatasetDialog._run"): _LAUNCH_HELPER,
+    ("detail/gui/fit.py", "GenerateLabelingDialog._run"): _LAUNCH_HELPER,
+    ("detail/gui/fit.py", "TrainModelDialog._run"): _LAUNCH_HELPER,
     ("detail/gui/launch.py", "LaunchAnalysisDialog._run"): "_launch_in_background",
     ("detail/gui/launch.py", "LaunchRunDialog._run"): "_launch_in_background",
+    ("detail/gui/pages.py", "DistillRunDetail._resume"): _RESUME_HELPER,
+    ("detail/gui/pages.py", "ModelDetailPage._resume"): _RESUME_HELPER,
     ("detail/gui/pages.py", "RunDetailPage._retry"): "RunDetailPage._retry",
 }
 
@@ -176,10 +193,14 @@ def problems_in(
     names: set[str],
     off_thread: dict[tuple[str, str], str],
     not_a_launch: dict[tuple[str, str], str] | None = None,
+    sources: dict[str, str] | None = None,
 ) -> tuple[list[str], set[str], set[tuple[str, str]]]:
-    """``(problems, names forwarded by a re-raise, table keys used)`` for one file."""
+    """``(problems, names forwarded by a re-raise, table keys used)`` for one file.
+
+    ``sources`` is every file's text by path, for a handler named ``file::function``.
+    """
     problems, forwarded, used = [], set(), set()
-    tree = ast.parse(source)
+    trees = {rel: ast.parse(source)}
     for site in launch_sites(source, names):
         where = f"{rel}:{site.line} .{site.name}("
         if (rel, site.scope) in (not_a_launch or {}):
@@ -203,7 +224,12 @@ def problems_in(
                 )
                 continue
             used.add((rel, site.scope))
-            handler = _function(tree, handler_name)
+            handler_rel, _, qualname = handler_name.rpartition("::")
+            handler_rel = handler_rel or rel
+            if handler_rel not in trees and handler_rel in (sources or {}):
+                trees[handler_rel] = ast.parse(sources[handler_rel])
+            tree = trees.get(handler_rel)
+            handler = _function(tree, qualname) if tree is not None else None
             if handler is None or not _shows_refusal(handler):
                 problems.append(f"{where}: {handler_name} does not call show_refusal")
             continue
@@ -252,7 +278,7 @@ def _scan() -> tuple[list[str], set[tuple[str, str]], int]:
                 if any(site.name == name for site in found_here):
                     called.add(name)
             found, forwarded, keys = problems_in(
-                rel, source, new, OFF_THREAD, NOT_A_LAUNCH
+                rel, source, new, OFF_THREAD, NOT_A_LAUNCH, sources
             )
             problems += found
             used |= keys
@@ -355,6 +381,26 @@ def test_the_scan_rejects_nothing_once_the_window_is_fixed():
     )
     listed = {("w.py", "TrainModelDialog._go"): "TrainModelDialog._failed"}
     assert problems_in("w.py", fixed, {"train_model"}, listed)[0] == []
+
+
+def test_a_handler_in_another_file_is_read_from_that_file():
+    """The fit windows' failures reach ``gui/launch.py``'s helper. The scan reads the named
+    function where it is, and still rejects one that shows the refusal its own way or is
+    not there."""
+    names = {"train_model"}
+    window = _WINDOW.replace("worker.failed.connect(self._failed)", "start(worker)")
+    listed = {("w.py", "TrainModelDialog._go"): "helpers.py::start"}
+    shows = "def start(worker):\n    show_refusal(None, 'T', worker.error)\n"
+    own_way = "def start(worker):\n    QMessageBox.critical(None, 'T', 'no')\n"
+
+    def off_thread_problems(sources):
+        problems, _f, _u = problems_in("w.py", window, names, listed, None, sources)
+        return [p for p in problems if p.startswith("w.py:12 ")]
+
+    assert off_thread_problems({"helpers.py": shows}) == []
+    wrong = "w.py:12 .train_model(: helpers.py::start does not call show_refusal"
+    assert off_thread_problems({"helpers.py": own_way}) == [wrong]
+    assert off_thread_problems({}) == [wrong]
 
 
 def test_a_handler_that_reraises_makes_its_function_a_launch():

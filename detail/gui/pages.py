@@ -75,7 +75,6 @@ from detail import docs_access
 from detail import surfaces
 from detail.gui import sizing
 from detail.gui.dialog import Dialog
-from detail.gui.refusals import LAUNCH_REFUSALS
 from detail.gui.refusals import show_refusal
 from detail.gui.full_frame import EnlargeableThumb
 from detail.gui.collapse import CollapsibleBand
@@ -6525,10 +6524,12 @@ class RunDetailPage(QWidget):
     def _retry(self) -> None:
         """Re-run the incomplete recordings, off the UI thread.
 
-        Not shaped like ``_FitDetailPage._resume``, which calls its API inline: retry
-        validates every incomplete recording and spawns a coordinator — O(recordings) disk
-        work, the freeze CLAUDE.md forbids on the UI thread. No confirm: it destroys
-        nothing, and the count is in the label.
+        Retry validates every incomplete recording and spawns a coordinator —
+        O(recordings) disk work, the freeze CLAUDE.md forbids on the UI thread — and
+        reports each recording as it goes, so it has its own worker and status line
+        rather than the page cover ``_FitDetailPage._resume_in_background`` uses for a
+        resume, which reports nothing. No confirm: it destroys nothing, and the count is
+        in the label.
         """
         self._retry_btn.setEnabled(False)
         self._status.setText("Validating recordings…")
@@ -7182,6 +7183,26 @@ class _FitDetailPage(QWidget):
         self._build()  # reflect the now-running status
         self._attach_worker(handle)
 
+    def _resume_in_background(self, button: QPushButton, launch, title: str) -> None:
+        """Start a resumed run off the UI thread (``run_busy``), then stream it on this page.
+
+        ``launch()`` is the API call alone, and touches no widget. It used to run inside the
+        click: a resume takes the experiment's lock, imports the runner modules, reads the
+        run's record and its checkpoint from what may be a network share, and starts a
+        process, with the page frozen meanwhile. Now the page is covered, saying
+        **Starting…**, and ``button`` is greyed with it, so Space on the button that still
+        has the focus starts no second run. A refusal gives the button back and says why
+        (``show_refusal``); a success rebuilds the page around the running run, as before.
+        """
+        sizing.set_available(button, False, "The run is being started.")
+
+        def refused(exc: BaseException) -> None:
+            if alive(button):
+                sizing.set_available(button, True, "")
+            show_refusal(self, title, exc)
+
+        run_busy(self, launch, self._start_live, label="Starting…", on_error=refused)
+
     @staticmethod
     def _error_label(record: dict) -> QLabel | None:
         """A red, word-wrapped label with a failed run's recorded error, or None."""
@@ -7500,9 +7521,9 @@ class ModelDetailPage(_FitDetailPage):
             self._add(cancel)
         else:
             if record.get("status") in RESUMABLE_TRAINING_STATUSES:
-                resume = QPushButton("Resume training")
-                resume.clicked.connect(self._resume)
-                self._add(resume)
+                self._resume_btn = QPushButton("Resume training")
+                self._resume_btn.clicked.connect(self._resume)
+                self._add(self._resume_btn)
             if record.get("status") == "complete":
                 promote = QPushButton("Promote to global")
                 promote.clicked.connect(self._promote)
@@ -7578,12 +7599,13 @@ class ModelDetailPage(_FitDetailPage):
         )
 
     def _resume(self) -> None:
-        try:
-            run = self._experiment.resume_training(self._model_id)
-        except LAUNCH_REFUSALS as exc:
-            show_refusal(self, "Resume training", exc)
-            return
-        self._start_live(run)  # stream the resumed run on this page
+        """Resume the training off the UI thread, then stream it on this page."""
+        experiment, model_id = self._experiment, self._model_id
+        self._resume_in_background(
+            self._resume_btn,
+            lambda: experiment.resume_training(model_id),
+            "Resume training",
+        )
 
     def _delete(self) -> None:
         confirm = QMessageBox.question(
@@ -7770,9 +7792,9 @@ class DistillRunDetail(_FitDetailPage):
             self._add(cancel)
         else:
             if record.get("status") in ("failed", "cancelled"):
-                resume = QPushButton("Resume distill")
-                resume.clicked.connect(self._resume)
-                self._add(resume)
+                self._resume_btn = QPushButton("Resume distill")
+                self._resume_btn.clicked.connect(self._resume)
+                self._add(self._resume_btn)
             delete = QPushButton("Delete distill run")
             delete.clicked.connect(self._delete)
             self._add(delete)
@@ -7828,12 +7850,13 @@ class DistillRunDetail(_FitDetailPage):
         )
 
     def _resume(self) -> None:
-        try:
-            run = self._experiment.resume_distill(self._run_id)
-        except LAUNCH_REFUSALS as exc:
-            show_refusal(self, "Resume distill", exc)
-            return
-        self._start_live(run)  # stream the resumed run on this page
+        """Resume the distill run off the UI thread, then stream it on this page."""
+        experiment, run_id = self._experiment, self._run_id
+        self._resume_in_background(
+            self._resume_btn,
+            lambda: experiment.resume_distill(run_id),
+            "Resume distill",
+        )
 
     def _delete(self) -> None:
         confirm = QMessageBox.question(

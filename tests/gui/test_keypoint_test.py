@@ -219,13 +219,13 @@ def test_test_cutoff_follows_the_teacher_and_writes_the_choice_back(
     assert opened["teacher"]["every_n_frames"] == 1, "drawn the way the distill would"
     assert opened["cutoff"] == pytest.approx(0.5), "no default: opens mid-scale"
     assert kd_gui.optional_value(form._score_cutoff) == pytest.approx(0.3)
-    assert dialog.why_text() == "" and dialog._ok.isEnabled()
+    assert dialog.why_text() == "" and dialog._ok_button.isEnabled()
 
     form._runs.item(0).setCheckState(form._runs.item(0).checkState().Unchecked)
     assert not form._test.isEnabled()
     assert form._test.toolTip() == "Tick at least one keypoint detect run"
     assert dialog.why_text() == "Tick at least one keypoint detect run"
-    assert not dialog._ok.isEnabled()
+    assert not dialog._ok_button.isEnabled()
 
 
 def test_a_method_with_no_default_says_the_cutoff_is_required(
@@ -249,7 +249,7 @@ def test_a_method_with_no_default_says_the_cutoff_is_required(
     assert form._test.isEnabled(), "Test cut-off… is how a cut-off gets chosen"
     assert dialog.why_text() == "Set a score cut-off: fake_learner has no default"
     form._score_cutoff.setValue(0.4)
-    assert dialog.why_text() == "" and dialog._ok.isEnabled()
+    assert dialog.why_text() == "" and dialog._ok_button.isEnabled()
 
 
 # -- Test keypoints on the keypoint detect form (PR 4b): Test prompts' layout ----------- #

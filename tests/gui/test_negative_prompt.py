@@ -16,6 +16,7 @@ from detail.gui.forms import AdvancedSection
 from detail.models import distilled
 from detail.storage import datasets as datasets_store
 from detail.storage import models as models_store
+from tests.gui.launches import answered
 
 NEGATIVE_ROW = "cable (learned apart, never reported)"
 METRICS_NOTE = "\n(mAP50 averages in cable, which this model learned but never reports)"
@@ -134,6 +135,7 @@ def test_the_dialogs_pass_the_negative_prompt(
     _fill(dialog)
     dialog._negative.setText(typed)
     dialog._run()
+    answered(qapp, dialog)  # the launch runs off the UI thread
     assert captured["negative_prompt"] == expected
     assert [c.name for c in captured["classes"]] == ["mouse"]  # the API adds it
 
