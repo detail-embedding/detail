@@ -1,0 +1,22 @@
+{
+  "format": "copy_dependencies",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "dependencies.yaml": {
+      "members": {
+        "dependencies": {
+          "list": "str"
+        },
+        "optional": {
+          "map": {
+            "list": "str"
+          }
+        },
+        "requires_python": "str",
+        "schema_version": "int"
+      },
+      "optional": []
+    }
+  }
+}

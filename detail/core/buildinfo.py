@@ -9,21 +9,45 @@ whether a copy is current.
 Every read is best-effort: outside a git checkout, or with no ``git`` on PATH, the facts come
 back ``None`` rather than raising — the app still runs, it just cannot say which commit it is.
 Only :func:`check_for_updates` touches the network, and only when a user asks.
+
+**A copy of the code** (``DESIGN_PLAN.md`` §6 *A run keeps its code*). A run's processes
+start from a copy of the package, which has no ``.git``. So this module also holds the one
+list of the files a copy holds (:func:`package_files`), their fingerprint
+(:func:`package_fingerprint`), and the two facts files written into a copy when it is made
+(:func:`write_copy_facts`). Inside a copy every fact comes from those files and no git
+runs: ``git -C <copy>`` would search upwards and could find an unrelated repository. For
+the same reason git runs only where the package's folder is the top of its own checkout.
 """
 
 from __future__ import annotations
 
 import functools
+import hashlib
 import os
+import re
 import subprocess
+import tomllib
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
+
+from detail.core import records
 
 UPSTREAM_REMOTE = "origin"
 UPSTREAM_BRANCH = "main"
 _FIELD_SEP = "\x1f"
 _LOCAL_TIMEOUT_S = 10
 _FETCH_TIMEOUT_S = 60
+
+#: The folder, at the top of a copied package, that holds the copy's facts. A checkout
+#: never has one.
+COPY_FACTS_DIRNAME = "_copy"
+COPY_BUILD_FILENAME = "build.yaml"
+COPY_DEPENDENCIES_FILENAME = "dependencies.yaml"
+#: The extras that are tooling, not something a run uses.
+_TOOLING_EXTRAS = ("dev", "docs")
+_DISTRIBUTION = "detail"
+_HASH_CHUNK = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -35,7 +59,15 @@ class BuildInfo:
     date: str | None = None  # commit date, YYYY-MM-DD
     commit_count: int | None = None  # commits reachable from HEAD
     branch: str | None = None
+    # A file under detail/ or pyproject.toml differs from the last change, untracked files
+    # under detail/ included.
     local_changes: bool = False
+    # "v" + version when the checkout has that tag at or before this commit; a copy's
+    # facts file calls it `label`.
+    release_label: str | None = None
+    changes_since_label: int | None = None
+    fingerprint: str | None = None  # package_fingerprint of the package's files
+    commit_sha: str | None = None  # full SHA
 
     def label(self) -> str:
         """One line for the top bar: ``v1.0.0 · 2026-12-18 · 99a0378``."""
@@ -62,6 +94,26 @@ class BuildInfo:
         if self.local_changes:
             text += " (with local changes)"
         return text
+
+    def release_name(self) -> str:
+        """The version number in the code, and how far the commit is past its tag:
+        ``v1.2.0``, or ``v1.2.0 plus 14 changes``."""
+        name = f"v{self.version}"
+        if self.release_label is not None and (self.changes_since_label or 0) > 0:
+            changes = "change" if self.changes_since_label == 1 else "changes"
+            name += f" plus {self.changes_since_label} {changes}"
+        return name
+
+    def described(self) -> str:
+        """How a build names itself in a record: :meth:`release_name`, then the short
+        commit where no tag of the version places it (``v1.2.0, change 1a2b3c4``), then
+        `` with local changes`` when so."""
+        name = self.release_name()
+        if self.release_label is None and self.commit:
+            name += f", change {self.commit}"
+        if self.local_changes:
+            name += " with local changes"
+        return name
 
 
 @dataclass(frozen=True)
@@ -106,15 +158,55 @@ def source_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _git(*args: str, timeout: float = _LOCAL_TIMEOUT_S) -> str | None:
-    """``git`` in the source tree; its stdout, or ``None`` if git is absent or it failed."""
+def _same_folder(a: Path | str, b: Path | str) -> bool:
+    """Whether two paths name one folder, whatever their spelling or letter case."""
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
+        os.path.realpath(b)
+    )
+
+
+def _copy_build_path(root: Path) -> Path:
+    return root / "detail" / COPY_FACTS_DIRNAME / COPY_BUILD_FILENAME
+
+
+@functools.cache
+def _is_own_checkout(root: str) -> bool:
+    """Whether ``root`` is the top of a git checkout. Asked once per process and folder.
+
+    A package folder inside somebody else's repository (Detail installed with pip into a
+    project kept in git) is not that repository: its commit is not Detail's.
+    """
+    top = _run_git(Path(root), "rev-parse", "--show-toplevel")
+    return bool(top) and _same_folder(top, root)
+
+
+def _git(
+    *args: str, timeout: float = _LOCAL_TIMEOUT_S, root: Path | None = None
+) -> str | None:
+    """``git`` in the package's own checkout; its stdout, or ``None``.
+
+    ``None`` when git is absent or failed, inside a copy of the code, and anywhere the
+    folder holding the package is not the top of a checkout: nothing runs there.
+
+    Args:
+        root: The folder holding the ``detail`` package to ask about. Default: the one
+            this process runs.
+    """
+    root = source_root() if root is None else Path(root)
+    if _copy_build_path(root).is_file() or not _is_own_checkout(str(root)):
+        return None
+    return _run_git(root, *args, timeout=timeout)
+
+
+def _run_git(root: Path, *args: str, timeout: float = _LOCAL_TIMEOUT_S) -> str | None:
+    """``git -C root``; its stdout, or ``None`` if git is absent or it failed."""
     kwargs: dict = {}
     if os.name == "nt":
         # The GUI may run without a console; don't flash one per git call.
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
         out = subprocess.run(
-            ["git", "-C", str(source_root()), *args],
+            ["git", "-C", str(root), *args],
             capture_output=True,
             encoding="utf-8",
             errors="replace",
@@ -128,8 +220,252 @@ def _git(*args: str, timeout: float = _LOCAL_TIMEOUT_S) -> str | None:
     return out.stdout.strip() if out.returncode == 0 else None
 
 
+def package_files(package: Path) -> list[str]:
+    """Relative POSIX paths, sorted, of the files of the package folder ``package`` that a
+    code copy holds and its fingerprint covers.
+
+    Every regular file at any depth, package data and files git does not track included,
+    and a symbolic link to a regular file under its own path. Left out: bytecode
+    (``__pycache__/``, ``*.pyc``, ``*.pyo``), the top ``_copy/`` folder (a copy's facts),
+    folders whose name starts with ``.``, files whose name starts with ``.`` or ``#`` or
+    ends with ``~`` (editor and system files), special files, and links to anything but a
+    regular file.
+    """
+    # Plain strings, not Path objects: this runs on every launch and on the app's look
+    # for an update, over some 430 files, and pathlib's relative_to alone cost 50 ms.
+    top = os.fspath(package)
+    listed = []
+    for folder, dirnames, filenames in os.walk(top):
+        below = os.path.relpath(folder, top)
+        at_top = below == os.curdir
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if name != "__pycache__"
+            and not name.startswith(".")
+            and not (at_top and name == COPY_FACTS_DIRNAME)
+        ]
+        inside = "" if at_top else below.replace(os.sep, "/") + "/"
+        for name in filenames:
+            if name.startswith((".", "#")) or name.endswith(("~", ".pyc", ".pyo")):
+                continue
+            # isfile follows a link; false for a socket, a pipe and a dead link.
+            if os.path.isfile(os.path.join(folder, name)):
+                listed.append(inside + name)
+    return sorted(listed)
+
+
+def _file_sha256(path: Path | str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while chunk := handle.read(_HASH_CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def package_fingerprint(package: Path) -> str:
+    """The content fingerprint of ``package_files(package)``: ``"sha256:<64 hex>"``.
+
+    sha256 over one line per file, ``"<relative POSIX path>\t<sha256 of its content>\n"``,
+    in the list's order. Content only: not times, not permissions, never bytecode.
+    """
+    top = os.fspath(package)
+    digest = hashlib.sha256()
+    for rel in package_files(top):
+        content = _file_sha256(os.path.join(top, rel))
+        digest.update(f"{rel}\t{content}\n".encode("utf-8"))
+    return f"sha256:{digest.hexdigest()}"
+
+
+def copy_facts() -> dict | None:
+    """The build facts of the copy this process runs from, or ``None`` when it does not
+    run from a copy. The one test of "this process runs from a copy".
+
+    Raises:
+        StoredFormatError: the copy's ``_copy/build.yaml`` cannot be read.
+    """
+    try:
+        return records.read_record(_copy_build_path(source_root()), "copy_build")
+    except FileNotFoundError:
+        return None
+
+
+def _copy_version(copy_root: Path) -> str | None:
+    """The version number in a copy's own ``detail/__init__.py``, read as text: the copy
+    may be another version than the code reading it, and is never imported to ask."""
+    try:
+        text = (copy_root / "detail" / "__init__.py").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = re.search(r"""^__version__\s*=\s*["']([^"']+)["']""", text, re.MULTILINE)
+    return found.group(1) if found else None
+
+
+def build_of_copy(copy_root: Path) -> BuildInfo:
+    """The build of the copy of the code at ``copy_root``, from its own facts file.
+
+    Raises:
+        FileNotFoundError: the folder has no ``detail/_copy/build.yaml``.
+        StoredFormatError: that file cannot be read.
+    """
+    from detail import __version__
+
+    copy_root = Path(copy_root)
+    facts = records.read_record(_copy_build_path(copy_root), "copy_build")
+    return _from_facts(_copy_version(copy_root) or __version__, facts)
+
+
+def _git_facts(root: Path, version: str) -> dict:
+    """What git says about the checkout ``root``, as a copy's ``build.yaml`` names it.
+
+    Every value is ``None`` (``local_changes`` false) where git does not answer. ``label``
+    is the tag of the code's own version, only when that tag is this commit or before
+    it: never the newest tag, which names another release wherever tags are missing.
+    """
+    facts: dict = {
+        "label": None,
+        "changes_since_label": None,
+        "local_changes": False,
+        "commit": None,
+        "commit_sha": None,
+        "commit_date": None,
+    }
+    head = _git("log", "-1", f"--format=%h{_FIELD_SEP}%cs", root=root)
+    if not head:
+        return facts
+    facts["commit"], facts["commit_date"] = head.split(_FIELD_SEP)
+    facts["commit_sha"] = _git("rev-parse", "HEAD", root=root)
+    tag = f"refs/tags/v{version}"
+    if _git("merge-base", "--is-ancestor", tag, "HEAD", root=root) is not None:
+        count = _git("rev-list", "--count", f"{tag}..HEAD", root=root)
+        facts["label"] = f"v{version}"
+        facts["changes_since_label"] = int(count) if count and count.isdigit() else None
+    status = _git("status", "--porcelain", "--", "detail", "pyproject.toml", root=root)
+    facts["local_changes"] = bool(status)
+    return facts
+
+
+def _from_facts(version: str, facts: dict, **more) -> BuildInfo:
+    changes = facts.get("changes_since_label")
+    return BuildInfo(
+        version=version,
+        commit=facts.get("commit"),
+        date=facts.get("commit_date"),
+        local_changes=bool(facts.get("local_changes")),
+        release_label=facts.get("label"),
+        changes_since_label=changes if isinstance(changes, int) else None,
+        fingerprint=facts.get("fingerprint"),
+        commit_sha=facts.get("commit_sha"),
+        **more,
+    )
+
+
+def _without_extra(requirement: str) -> tuple[str, str | None]:
+    """``(requirement, extra)`` of one ``Requires-Dist`` line of the installed metadata:
+    the requirement as it was declared, and the extra that declared it, if one did."""
+    name, _, marker = requirement.partition(";")
+    found = re.search(r"""extra\s*==\s*["']([^"']+)["']""", marker)
+    if found is None:
+        return requirement.strip(), None
+    rest = (marker[: found.start()] + marker[found.end() :]).strip()
+    rest = re.sub(r"^and\s+|\s+and$", "", rest).strip()
+    if rest.startswith("(") and rest.endswith(")"):
+        rest = rest[1:-1].strip()
+    declared = name.strip() + (f"; {rest}" if rest else "")
+    return declared, found.group(1)
+
+
+def _declared_dependencies(root: Path) -> dict:
+    """What Detail's code at ``root`` needs: ``pyproject.toml``'s ranges where it is
+    there (a checkout), else the installed metadata's (a regular install)."""
+    project: dict = {}
+    pyproject = Path(root) / "pyproject.toml"
+    if pyproject.is_file():
+        project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get(
+            "project", {}
+        )
+    if project.get("name") == _DISTRIBUTION:
+        extras = project.get("optional-dependencies", {})
+        return {
+            "requires_python": project.get("requires-python"),
+            "dependencies": list(project.get("dependencies", [])),
+            "optional": {
+                extra: list(requirements)
+                for extra, requirements in extras.items()
+                if extra not in _TOOLING_EXTRAS
+            },
+        }
+    try:
+        declared = metadata.requires(_DISTRIBUTION) or []
+        requires_python = metadata.metadata(_DISTRIBUTION).get("Requires-Python")
+    except metadata.PackageNotFoundError:
+        declared, requires_python = [], None
+    dependencies: list[str] = []
+    optional: dict[str, list[str]] = {}
+    for line in declared:
+        requirement, extra = _without_extra(line)
+        if extra is None:
+            dependencies.append(requirement)
+        elif extra not in _TOOLING_EXTRAS:
+            optional.setdefault(extra, []).append(requirement)
+    return {
+        "requires_python": requires_python,
+        "dependencies": dependencies,
+        "optional": optional,
+    }
+
+
+def write_copy_facts(copy_root: Path, source_root: Path) -> BuildInfo:
+    """Write the two facts files of a new copy of the code, and return its build.
+
+    Computes ``package_fingerprint(copy_root / "detail")``, then writes
+    ``detail/_copy/build.yaml`` and ``detail/_copy/dependencies.yaml`` into the copy from
+    the checkout ``source_root``, the folder holding the ``detail/`` it was copied from.
+    A copy has no ``.git`` and is not the installed package, so these two files are where
+    its processes read what git and the installed metadata say elsewhere.
+
+    Args:
+        copy_root: The folder holding the copy's ``detail/``.
+        source_root: The folder holding the ``detail/`` that was copied.
+
+    Returns:
+        The copy's :class:`BuildInfo`.
+    """
+    from detail import __version__
+    from detail.core.utils import utc_timestamp
+
+    copy_root = Path(copy_root)
+    git = _git_facts(Path(source_root), __version__)
+    facts = {
+        "label": git["label"],
+        "changes_since_label": git["changes_since_label"],
+        "local_changes": git["local_changes"],
+        "fingerprint": package_fingerprint(copy_root / "detail"),
+        "commit": git["commit"],
+        "commit_sha": git["commit_sha"],
+        "commit_date": git["commit_date"],
+        "copied_at": utc_timestamp(),
+    }
+    folder = copy_root / "detail" / COPY_FACTS_DIRNAME
+    records.write_record(folder / COPY_BUILD_FILENAME, "copy_build", facts)
+    records.write_record(
+        folder / COPY_DEPENDENCIES_FILENAME,
+        "copy_dependencies",
+        _declared_dependencies(Path(source_root)),
+    )
+    return _from_facts(__version__, facts)
+
+
 def head_sha() -> str | None:
-    """Full SHA of the checked-out commit, or ``None`` outside a git checkout."""
+    """Full SHA of the commit this code is from, or ``None`` where that is not known.
+
+    In a checkout, the checked-out commit. Inside a copy, the commit its checkout was at
+    when the copy was made, so what provenance records stays the id the checkout
+    reported.
+    """
+    facts = copy_facts()
+    if facts is not None:
+        return facts.get("commit_sha")
     return _git("rev-parse", "HEAD")
 
 
@@ -142,20 +478,21 @@ def build_info() -> BuildInfo:
     """
     from detail import __version__
 
-    head = _git("log", "-1", f"--format=%h{_FIELD_SEP}%cs")
-    if not head:
-        return BuildInfo(version=__version__)
-    commit, date = head.split(_FIELD_SEP)
+    copied = copy_facts()
+    if copied is not None:
+        return _from_facts(__version__, copied)
+    root = source_root()
+    facts = _git_facts(root, __version__)
+    facts["fingerprint"] = package_fingerprint(root / "detail")
+    if facts["commit"] is None:
+        return _from_facts(__version__, facts)
     count = _git("rev-list", "--count", "HEAD")
     branch = _git("rev-parse", "--abbrev-ref", "HEAD")
-    status = _git("status", "--porcelain", "--untracked-files=no")
-    return BuildInfo(
-        version=__version__,
-        commit=commit,
-        date=date,
+    return _from_facts(
+        __version__,
+        facts,
         commit_count=int(count) if count and count.isdigit() else None,
         branch=None if branch in (None, "HEAD") else branch,
-        local_changes=bool(status),
     )
 
 
@@ -189,7 +526,7 @@ def check_for_updates() -> UpdateStatus:
         UpdateCheckError: not a git checkout, or the fetch failed (offline, no such remote,
             or a remote that needs credentials).
     """
-    if head_sha() is None:
+    if copy_facts() is not None or head_sha() is None:
         raise UpdateCheckError(
             "This copy of detail is not a git checkout, so it cannot check for updates."
         )

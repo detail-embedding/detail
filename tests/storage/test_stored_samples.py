@@ -334,8 +334,15 @@ def test_every_shape_change_has_its_saved_shape_and_its_set():
 
 def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
     """The exceptions are named lines, and each goes when a set holds its file: the
-    experiment at 2. The experiment lock's two files were one until v1.2.0's set."""
-    assert sorted(shapes.NO_SAMPLE_YET) == [("experiment_config", 2, 1)]
+    experiment at 2, and the three files of a copy of Detail's code, which the first set
+    built after runs keep their code will hold. The experiment lock's two files were on
+    this list until v1.2.0's set."""
+    assert sorted(shapes.NO_SAMPLE_YET) == [
+        ("code_in_use", 1, 1),
+        ("copy_build", 1, 1),
+        ("copy_dependencies", 1, 1),
+        ("experiment_config", 2, 1),
+    ]
     found = shapes.units(placed)[0]
     for name, number, _revision in shapes.NO_SAMPLE_YET:
         row = formats.get(name)

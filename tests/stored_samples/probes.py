@@ -50,6 +50,7 @@ RECORDING = EXPERIMENT + "/recordings/{recording}"
 ANALYSIS = EXPERIMENT + "/analysis/{run}"
 TOOL_RUN = "workspace/tools/{tool}/{run}"
 PREVIEWS = "machine/previews"
+CODE_COPIES = "machine/config/code/{computer}"
 EXPORT = "exports/{folder}"
 
 
@@ -227,6 +228,21 @@ def _read_experiment_lock_holder(unit: Path, root: Path) -> None:
     # The reader takes a file it cannot read as no holder, so the probe asks for what a
     # holder file is read for: the process it names.
     int(experiment_lock._read_holder_file(unit)["pid"])
+
+
+def _read_code_in_use(unit: Path, root: Path) -> None:
+    from detail.storage import code_copies
+
+    # What an in-use file is read for: the copy it keeps.
+    if not code_copies._read_in_use(unit)["key"]:
+        raise ValueError(f"{unit} names no copy")
+
+
+def _read_copy_build(unit: Path, root: Path) -> None:
+    from detail.core import buildinfo
+
+    if not buildinfo.build_of_copy(unit.parents[2]).fingerprint:
+        raise ValueError(f"{unit} holds no fingerprint")
 
 
 def _read_example_set(unit: Path, root: Path) -> None:
@@ -669,6 +685,17 @@ PROBES: tuple[Probe, ...] = (
         "experiment_lock_holder",
         (EXPERIMENT + "/.detail_lock/holder_*.yaml",),
         _read_experiment_lock_holder,
+    ),
+    Probe("code_in_use", (CODE_COPIES + "/in_use/*.json",), _read_code_in_use),
+    Probe(
+        "copy_build",
+        (CODE_COPIES + "/{key}/detail/_copy/build.yaml",),
+        _read_copy_build,
+    ),
+    Probe(
+        "copy_dependencies",
+        (CODE_COPIES + "/{key}/detail/_copy/dependencies.yaml",),
+        _record("copy_dependencies"),
     ),
     Probe(
         "example_set",

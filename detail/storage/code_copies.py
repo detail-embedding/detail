@@ -1,0 +1,545 @@
+"""The copies of Detail's code that runs start from (``DESIGN_PLAN.md`` §6 *A run keeps
+its code*).
+
+**This is the one module that makes, hands out and removes copies.** When a run is
+started, the launch takes a copy of the ``detail`` package its own process runs
+(:func:`for_launch`), and every process of the run starts from that copy. An update of the
+checkout then reaches new runs only.
+
+The folder, one per computer::
+
+    <CONFIG_DIR>/code/<computer_id>/          DETAIL_CODE_COPIES_DIR replaces it when set
+      code.lock                               held while a copy is taken and while a sweep runs
+      <key>/                                  a copy: <key>/detail/ is the package
+      .<key>.staging-XXXX/<key>/              a copy being made; left only by a crash
+      .removing-<key>-<rand6>/                a copy being removed; left only when removal failed
+      in_use/<pid>-<started_ms>-<rand6>.json  one per process that runs from a copy, and one
+                                              per launch holding a copy
+
+**What keeps a copy** is a live in-use file naming it, and nothing else. Which process a
+file is about is read from its **name**, never from its contents, so a file whose contents
+are damaged is still judged, and is deleted once its process is gone: it cannot keep a
+copy for ever. The contents are read for one thing, the copy's key.
+
+**Who removes** a copy is :func:`sweep`: every launch runs one after it holds its own copy,
+and the app runs one at start. A process running from a copy never sweeps, so the rules
+below stay in the hands of the newest code on the computer.
+
+**Until the job queue exists**, one more rule stands in for it: a sweep removes no copy
+while this computer's queue folder (``<CONFIG_DIR>/queue/<computer_id>/``) is there. A
+later Detail's queue will need the copy of work that waits, and this keeps an older Detail
+from removing it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import re
+import secrets
+import shutil
+from collections.abc import Callable
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+from detail.core import atomic
+from detail.core import buildinfo
+from detail.core import child_python
+from detail.core import codefiles
+from detail.core import processes
+from detail.core.errors import CodeChangedError
+from detail.core.errors import CodeCopyError
+from detail.core.errors import StoredFormatError
+from detail.storage import experiment_lock
+from detail.storage import locations
+from detail.storage import records
+
+#: When set, the copies folder itself, with no computer level under it. Read on every call.
+COPIES_DIR_ENV = "DETAIL_CODE_COPIES_DIR"
+LOCK_FILENAME = "code.lock"
+IN_USE_DIRNAME = "in_use"
+KEY_LENGTH = 16
+
+#: How far a process's start may be from the one in its in-use file's name. Two readings
+#: of one process agree to well under this; a later process given the same pid started at
+#: least this much later in practice, and its environment is asked when it did not.
+_START_SLACK_S = 1.0
+_IN_USE_NAME = re.compile(r"(?P<pid>\d+)-(?P<started_ms>\d+)-[0-9a-f]{6}\.json")
+#: A doorway temporary file a writer was killed before it could move into place.
+_TEMPORARY_NAME = re.compile(r".+\.json\.(?P<pid>\d+)\.[0-9a-f]{8}\.tmp")
+_KEY = re.compile(rf"[0-9a-f]{{{KEY_LENGTH}}}")
+_REMOVING_PREFIX = ".removing-"
+_STAGING_MARK = ".staging-"
+
+_log = logging.getLogger(__name__)
+
+#: How a copy's folder is removed. A name of this module's own, so a test can make a
+#: removal fail without patching a storage function.
+_remove_tree = shutil.rmtree
+
+
+@dataclass(frozen=True)
+class CodeCopy:
+    """One copy of Detail's code that a run's processes start from."""
+
+    key: str  # 16 hex: the copy's folder name
+    fingerprint: str  # "sha256:<64 hex>"
+    root: Path  # the folder holding the copy's detail/; first on PYTHONPATH
+    python: str  # the interpreter the run's processes use
+    described: str  # how the copy names itself: BuildInfo.described() of its facts
+
+
+@dataclass(frozen=True)
+class CopyInfo:
+    """One copy on disk, for tests and diagnosis."""
+
+    key: str
+    described: str
+    size_bytes: int
+    in_use: bool  # a live in-use file names it
+
+
+def copies_dir(*, create: bool = True) -> Path:
+    """This computer's copies folder.
+
+    Args:
+        create: Make the folder when it is missing.
+
+    Raises:
+        ComputerIdError: ``DETAIL_CODE_COPIES_DIR`` is unset and this computer has no id.
+    """
+    override = os.environ.get(COPIES_DIR_ENV)
+    if override:
+        folder = Path(override)
+    else:
+        folder = locations.CONFIG_DIR / "code" / experiment_lock.computer_id()
+    if create:
+        folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _key(fingerprint: str) -> str:
+    return fingerprint.removeprefix("sha256:")[:KEY_LENGTH]
+
+
+def _same_folder(a: Path | str, b: Path | str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
+        os.path.realpath(b)
+    )
+
+
+def _copy_of(root: Path) -> CodeCopy:
+    """The copy at ``root``, described by its own facts file.
+
+    Raises:
+        FileNotFoundError, StoredFormatError: its facts cannot be read.
+    """
+    build = buildinfo.build_of_copy(root)
+    fingerprint = build.fingerprint or ""
+    return CodeCopy(
+        key=_key(fingerprint),
+        fingerprint=fingerprint,
+        root=root,
+        python=child_python.interpreter(),
+        described=build.described(),
+    )
+
+
+def current_copy() -> CodeCopy | None:
+    """The copy this process runs from, or ``None`` in a process that does not run from
+    one."""
+    root = codefiles.running_copy()
+    return None if root is None else _copy_of(root)
+
+
+# --------------------------------------------------------------------------- #
+# in-use files
+# --------------------------------------------------------------------------- #
+def record_in_use(code: CodeCopy, pid: int) -> Path | None:
+    """Write the in-use file that says process ``pid`` runs from ``code``.
+
+    The one writer of in-use files. The file is written once and never rewritten.
+
+    Returns:
+        The file's path, or ``None`` when the process has already ended: nothing is
+        written for it.
+    """
+    from detail.core.utils import utc_timestamp
+
+    started = processes.process_start(pid)
+    if started is None:
+        return None
+    if started != started:  # NaN: a process this user may not inspect
+        started = 0.0
+    name = f"{pid}-{int(started * 1000)}-{secrets.token_hex(3)}.json"
+    path = code.root.parent / IN_USE_DIRNAME / name
+    records.write_record(
+        path,
+        "code_in_use",
+        {
+            "key": code.key,
+            "pid": pid,
+            "process_started": started,
+            "since": utc_timestamp(),
+        },
+    )
+    return path
+
+
+def _read_in_use(path: Path) -> dict:
+    return records.read_record(path, "code_in_use")
+
+
+def _process_environ(pid: int) -> dict[str, str]:
+    """The environment of process ``pid``. A name of this module's own, so a test can
+    make it raise."""
+    import psutil
+
+    return psutil.Process(pid).environ()
+
+
+def _alive(pid: int, started_ms: int, copy_root: Path | None) -> bool:
+    """Whether the process an in-use file's name gives is still that process.
+
+    ``copy_root`` is the copy the file's key names, or ``None`` for a file that cannot be
+    read. A process whose start no longer matches the name is still that process when its
+    environment names the copy (any copy, for an unreadable file): a step of the system
+    clock moves the start of every running process, and a later process that was given
+    the pid has no such variable. A process that cannot be inspected counts as alive.
+    """
+    import psutil
+
+    started = processes.process_start(pid)
+    if started is None:
+        return False
+    if started != started:  # NaN: cannot be inspected
+        return True
+    if abs(started - started_ms / 1000.0) <= _START_SLACK_S:
+        return True
+    try:
+        named = _process_environ(pid).get(codefiles.COPY_ENV)
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:
+        return True
+    if not named:
+        return False
+    return copy_root is None or _same_folder(named, copy_root)
+
+
+def _judge(folder: Path) -> tuple[set[str], bool, list[Path]]:
+    """Read ``folder``'s in-use files once.
+
+    Returns:
+        The keys live files name; whether a live file's key could not be read, which
+        keeps every copy this time; and the files whose process is gone.
+    """
+    keys: set[str] = set()
+    keep_every_copy = False
+    gone: list[Path] = []
+    try:
+        names = sorted(os.listdir(folder / IN_USE_DIRNAME))
+    except (FileNotFoundError, NotADirectoryError):
+        return keys, keep_every_copy, gone
+    for name in names:
+        match = _IN_USE_NAME.fullmatch(name)
+        if match is None:
+            continue  # not written by Detail: keeps nothing, and is left alone
+        path = folder / IN_USE_DIRNAME / name
+        key: str | None = None
+        try:
+            found = _read_in_use(path).get("key")
+        except FileNotFoundError:
+            continue  # deleted while this read the folder
+        except (OSError, StoredFormatError):
+            found = None
+        if isinstance(found, str) and _KEY.fullmatch(found):
+            key = found
+        copy_root = None if key is None else folder / key
+        if not _alive(int(match["pid"]), int(match["started_ms"]), copy_root):
+            gone.append(path)
+        elif key is None:
+            keep_every_copy = True
+        else:
+            keys.add(key)
+    return keys, keep_every_copy, gone
+
+
+def _copy_dirs(folder: Path) -> list[Path]:
+    """The copy folders under ``folder``: every folder but ``in_use/`` and the hidden
+    ones (a copy being made, a copy being removed)."""
+    try:
+        entries = sorted(folder.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    return [
+        entry
+        for entry in entries
+        if entry.is_dir()
+        and entry.name != IN_USE_DIRNAME
+        and not entry.name.startswith(".")
+    ]
+
+
+def in_use_keys(folder: Path) -> set[str]:
+    """The keys of the copies under ``folder`` that a live in-use file keeps. Reads only.
+
+    A live file's key; nothing for a file whose process is gone or whose pid now belongs
+    to a later process; every copy of the folder for a live file that cannot be read or
+    was written by a newer Detail, since its key is not known.
+    """
+    keys, keep_every_copy, _ = _judge(folder)
+    if keep_every_copy:
+        keys |= {copy.name for copy in _copy_dirs(folder)}
+    return keys
+
+
+# --------------------------------------------------------------------------- #
+# taking a copy
+# --------------------------------------------------------------------------- #
+def _facts_readable(copy: Path) -> bool:
+    try:
+        buildinfo.build_of_copy(copy)
+    except (OSError, StoredFormatError):
+        return False
+    return True
+
+
+def _is_whole(copy: Path, fingerprint: str) -> bool:
+    """Whether the copy's facts can be read and its files have ``fingerprint``.
+
+    The fingerprint is computed over the copy's own files: the one its facts file
+    records says what the copy held when it was made, not what it holds now.
+    """
+    if not _facts_readable(copy):
+        return False
+    return buildinfo.package_fingerprint(copy / "detail") == fingerprint
+
+
+def _set_aside(copy: Path) -> Path:
+    """Rename a copy to a ``.removing-*`` name, in one step, so no launch can choose a
+    half-removed copy."""
+    aside = copy.with_name(f"{_REMOVING_PREFIX}{copy.name}-{secrets.token_hex(3)}")
+    atomic.retry_on_lock(lambda: os.rename(copy, aside), path=copy)
+    return aside
+
+
+def _remove_quietly(path: Path) -> None:
+    """Remove a folder; a failure is logged and the folder left for the next sweep. A
+    file another program holds open (an indexer, a virus scanner) must not fail a
+    launch."""
+    try:
+        _remove_tree(path)
+    except OSError as exc:
+        _log.warning("Could not remove %s; a later sweep will: %s", path, exc)
+
+
+def _make(folder: Path, key: str, start: codefiles.CodeState) -> None:
+    """Copy the running package into ``folder/key``, whole or not at all.
+
+    Raises:
+        CodeChangedError: a file changed while it was copied.
+        OSError: the copy could not be written.
+    """
+    package = codefiles.package_dir()
+    with atomic.staged_dir(folder / key) as stage:
+        for rel in buildinfo.package_files(package):
+            target = stage / "detail" / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Content only: a link arrives as a regular file, so a copy never points
+            # back into the checkout.
+            shutil.copyfile(package / rel, target)
+        build = buildinfo.write_copy_facts(stage, package.parent)
+        if build.fingerprint != start.fingerprint:
+            raise CodeChangedError(codefiles.UPDATED_TEXT)
+
+
+def _reuse_or_make(
+    folder: Path,
+    start: codefiles.CodeState,
+    progress: Callable[[str, float, str], None] | None,
+) -> CodeCopy:
+    key = _key(start.fingerprint)
+    copy = folder / key
+    if copy.exists():
+        if _is_whole(copy, start.fingerprint):
+            return _copy_of(copy)
+        if key in in_use_keys(folder):
+            raise CodeCopyError(
+                f"The copy of Detail's code in {folder} is damaged, and runs are still "
+                "using it. Stop them or let them finish, then start this again."
+            )
+        aside = _set_aside(copy)
+        if aside.is_dir():
+            _remove_quietly(aside)
+        else:
+            _delete_quietly(aside)
+    if progress is not None:
+        progress("Copying Detail's code", 0.0, "")
+    _make(folder, key, start)
+    return _copy_of(copy)
+
+
+@contextlib.contextmanager
+def for_launch(
+    progress: Callable[[str, float, str], None] | None = None,
+) -> Iterator[CodeCopy]:
+    """This launch's copy of Detail's code, held for the block.
+
+    In a process running from a copy (a coordinator starting a worker), yields that copy
+    and does nothing else. Anywhere else: refuses when the code changed since this
+    process started; under ``code.lock``, reuses the copy of this code after checking
+    it, or makes it; holds it with an in-use file of this process's own; sweeps; and
+    yields it. The hold is deleted when the block ends, by which time the processes
+    started inside it have their own.
+
+    Args:
+        progress: Told ``Waiting for Detail's code folder`` while another process holds
+            the folder, and ``Copying Detail's code`` before a new copy is made.
+
+    Raises:
+        CodeChangedError: the code changed since this process started.
+        CodeCopyError: the copy could not be made, or is damaged and still in use.
+    """
+    running = current_copy()
+    if running is not None:
+        yield running
+        return
+    codefiles.require_unchanged()
+    start = codefiles.started_code()
+    assert start is not None  # require_unchanged recorded it
+
+    def waiting() -> None:
+        if progress is not None:
+            progress("Waiting for Detail's code folder", 0.0, "")
+
+    folder = copies_dir(create=False)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with atomic.file_lock(folder / LOCK_FILENAME, waiting=waiting):
+            code = _reuse_or_make(folder, start, progress)
+            held = record_in_use(code, os.getpid())
+            # After the hold, so the copy this launch uses is never the one it removes.
+            _sweep_locked(folder)
+    except OSError as exc:
+        raise CodeCopyError(
+            f"Could not copy Detail's code for this run into {folder}: {exc}"
+        ) from exc
+    try:
+        yield code
+    finally:
+        if held is not None:
+            with contextlib.suppress(OSError):
+                atomic.unlink(held)
+
+
+# --------------------------------------------------------------------------- #
+# removing copies
+# --------------------------------------------------------------------------- #
+def _queue_folder_stands() -> bool:
+    """Whether the stand-in rule keeps every copy: this computer's queue folder is there,
+    or cannot be named because the computer has no id. Reads nothing inside it."""
+    try:
+        computer = experiment_lock.computer_id()
+    except experiment_lock.ComputerIdError:
+        return True
+    return (locations.CONFIG_DIR / "queue" / computer).is_dir()
+
+
+def _delete_quietly(path: Path) -> None:
+    try:
+        atomic.unlink(path)
+    except OSError as exc:
+        _log.warning("Could not delete %s; a later sweep will: %s", path, exc)
+
+
+def _sweep_locked(folder: Path) -> list[str]:
+    """The sweep itself; the caller holds ``code.lock``. Never raises."""
+    removed: list[str] = []
+    try:
+        keys, keep_every_copy, gone = _judge(folder)
+        for path in gone:
+            _delete_quietly(path)
+        in_use = folder / IN_USE_DIRNAME
+        for name in sorted(os.listdir(in_use)) if in_use.is_dir() else []:
+            match = _TEMPORARY_NAME.fullmatch(name)
+            if match and processes.process_start(int(match["pid"])) is None:
+                _delete_quietly(in_use / name)
+        if not keep_every_copy and not _queue_folder_stands():
+            for copy in _copy_dirs(folder):
+                # A folder without readable facts is not Detail's to judge.
+                if copy.name in keys or not _facts_readable(copy):
+                    continue
+                try:
+                    _set_aside(copy)
+                except OSError as exc:
+                    _log.warning("Could not remove the copy %s: %s", copy, exc)
+                    continue
+                removed.append(copy.name)
+        for entry in sorted(folder.iterdir()):
+            name = entry.name
+            leftover = name.startswith(_REMOVING_PREFIX) or (
+                name.startswith(".") and _STAGING_MARK in name
+            )
+            if leftover and entry.is_dir():
+                _remove_quietly(entry)
+            elif leftover:
+                _delete_quietly(entry)
+    except OSError as exc:
+        _log.warning("The sweep of %s stopped early: %s", folder, exc)
+    return removed
+
+
+def sweep() -> list[str]:
+    """Remove the copies nothing uses, and what crashes left behind.
+
+    Under ``code.lock``: deletes the in-use file of every process that is gone, and a
+    doorway temporary file whose writer is gone; removes each copy no live in-use file
+    names (none while the stand-in rule holds, or while a live file's key cannot be
+    read); and removes leftover staged and ``.removing-*`` folders. Never raises: a
+    failure is logged and left for the next sweep.
+
+    Returns:
+        The keys of the copies removed.
+    """
+    try:
+        folder = copies_dir(create=False)
+        if not folder.is_dir():
+            return []  # no copy was ever taken here: nothing to remove, nothing to make
+        with atomic.file_lock(folder / LOCK_FILENAME):
+            return _sweep_locked(folder)
+    except (OSError, experiment_lock.ComputerIdError) as exc:
+        _log.warning("Could not sweep the copies of Detail's code: %s", exc)
+        return []
+
+
+def _size(folder: Path) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(root, name)).st_size
+    return total
+
+
+def list_copies() -> list[CopyInfo]:
+    """The copies in this computer's folder whose facts can be read. Creates nothing."""
+    folder = copies_dir(create=False)
+    in_use = in_use_keys(folder)
+    copies = []
+    for copy in _copy_dirs(folder):
+        try:
+            described = buildinfo.build_of_copy(copy).described()
+        except (OSError, StoredFormatError):
+            continue
+        copies.append(
+            CopyInfo(
+                key=copy.name,
+                described=described,
+                size_bytes=_size(copy),
+                in_use=copy.name in in_use,
+            )
+        )
+    return copies

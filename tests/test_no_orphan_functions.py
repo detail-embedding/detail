@@ -54,7 +54,18 @@ _NUMBER = (
     "file check (#182) calls the detector"
 )
 
+_CODE_COPIES = (
+    "the copy store's groundwork (DESIGN_PLAN.md §6 *A run keeps its code*, #274), built "
+    "and tested before anything starts from a copy: "
+)
+
 _ORPHANS_WITH_REASONS = {
+    "require_copy": _CODE_COPIES + "the copy guard, which the `main` of the worker and "
+    "of both coordinators calls first once runs start from a copy (#275)",
+    "sweep": _CODE_COPIES + "the app calls it once at start (#275); a launch sweeps "
+    "through for_launch, under the lock it already holds",
+    "list_copies": _CODE_COPIES + "for tests and diagnosis; `detail doctor`'s Code "
+    "copies row reads the folder through it (#276)",
     "job_features": _NUMBER,
     "require_number": _NUMBER,
     "merge_shapes": _SHAPES,

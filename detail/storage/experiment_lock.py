@@ -39,6 +39,7 @@ from datetime import timezone
 from pathlib import Path
 
 from detail.core import atomic
+from detail.core import processes
 from detail.core.errors import StoredFormatError
 from detail.storage import records
 
@@ -436,8 +437,6 @@ def _read_holder_file(path: Path) -> dict:
 
 def _holder_gone(path: Path) -> bool:
     """Whether the process a holder file of **this** computer names has stopped."""
-    import psutil
-
     record = _read_holder_file(path)
     try:
         pid = int(record["pid"])
@@ -446,14 +445,10 @@ def _holder_gone(path: Path) -> bool:
             pid = int(path.stem.rpartition("_")[2])
         except ValueError:
             return False
-    try:
-        process = psutil.Process(pid)
-        if process.status() == psutil.STATUS_ZOMBIE:
-            return True
-        created = process.create_time()
-    except psutil.NoSuchProcess:
+    created = processes.process_start(pid)
+    if created is None:
         return True
-    except psutil.AccessDenied:
+    if created != created:  # NaN: a process this user may not inspect
         return False
     started = _parse_iso(record.get("started"))
     if started is None:

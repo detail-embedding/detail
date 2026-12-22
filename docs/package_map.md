@@ -69,7 +69,13 @@ detail/
 │   │                     # detail is started, so it imports this install's package wherever
 │   │                     # Detail was started from
 │   ├── buildinfo.py      # the running build + history + update check, read from git;
-│   │                     # the one place detail shells out to `git`
+│   │                     # the one place detail shells out to `git`. Also §6's one list of
+│   │                     # the files a code copy holds (package_files), their fingerprint,
+│   │                     # and the facts written into a copy (write_copy_facts)
+│   ├── codefiles.py      # §6: the code this process started with (note_started_code,
+│   │                     # code_changed, require_unchanged) and the copy guard (require_copy)
+│   ├── processes.py      # process_start: THE read of "is this pid still that process", for the
+│   │                     # owner file, the experiment lock and the code copies' in-use files
 │   ├── progress.py       # ThrottledProgress + PROGRESS_INTERVAL_S, remaining_seconds,
 │   │                     # split_units, best_effort (live-progress throttling + publishing)
 │   ├── resource_peaks.py # the most memory a job used (the column a timing table cannot answer)
@@ -117,6 +123,8 @@ detail/
 │   ├── experiment.py     # config.yaml read/write (identity only) + experiment path resolution
 │   ├── experiment_lock.py  # §6: THE module that reads or writes <experiment>/.detail_lock/: one
 │   │                     # computer per experiment (hold, release, require_experiment_lock, LockKeeper)
+│   ├── code_copies.py    # §6: THE module that makes, hands out and removes the copies of
+│   │                     # Detail's code runs start from (for_launch, record_in_use, sweep)
 │   ├── example_sets.py   # §26: examples/<id>/examples.yaml + content-hash PNGs; the delete guard
 │   │                     # reads detect.yaml, never a marker
 │   ├── skeleton_library.py  # §26: the machine-wide skeleton library, <model cache>/skeletons/sk_NN/

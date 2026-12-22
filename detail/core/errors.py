@@ -74,3 +74,17 @@ class UnreadableFileError(StoredFormatError):
 
 class OlderFormatAppendError(StoredFormatError):
     """A store an older Detail started was opened to be grown by this one."""
+
+
+class CodeChangedError(UserInputError):
+    """Detail's code changed since this process started; a launch now would mix two
+    versions (``DESIGN_PLAN.md`` §6 *A run keeps its code*)."""
+
+
+class CodeCopyError(UserInputError):
+    """A run's copy of Detail's code could not be made. The message says why and what to
+    do."""
+
+
+class CodeCopyMissingError(RuntimeError):
+    """A process of a run is not running the run's copy of Detail's code."""

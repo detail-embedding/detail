@@ -66,6 +66,8 @@ def _first_written_after(kind: str, set_name: str) -> bool:
     """
     row = formats.FORMATS.get(kind)
     first = row.shapes[0].sample_set if row is not None and row.shapes else ""
+    if first and first not in SETS:
+        return True  # its set is not built yet (``shapes.NO_SAMPLE_YET`` names it)
     return bool(first) and SETS.index(first) > SETS.index(set_name)
 
 

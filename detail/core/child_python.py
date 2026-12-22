@@ -31,9 +31,15 @@ def package_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def interpreter() -> str:
+    """The running interpreter's path: the one name for it outside the allowed docs
+    builds."""
+    return sys.executable
+
+
 def module_command(module: str, *args: str) -> list[str]:
     """The command line that runs ``module`` in a child Python of this install."""
-    return [sys.executable, "-P", "-m", module, *args]
+    return [interpreter(), "-P", "-m", module, *args]
 
 
 def module_env(env: Mapping[str, str] | None = None) -> dict[str, str]:

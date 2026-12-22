@@ -105,6 +105,9 @@ FILE_TIER = {
     # Real second processes: computers racing for one experiment, a killed holder, and a
     # holder taken by force (#189): ~40s.
     "tests/storage/test_experiment_lock_processes.py": "slow",
+    # Real second processes: one killed, a zombie, launches racing for one copy of
+    # Detail's code (#274).
+    "tests/storage/test_code_copies_processes.py": "slow",
     # --- a real LocalExecutor run: worker subprocess, job.json, poll loop ----------- #
     "tests/api/test_experiment.py": "slow",
     "tests/pipeline/test_tracking.py": "slow",
@@ -558,6 +561,8 @@ UNIT_EXEMPTIONS = {
     "tests/api/test_export_estimates.py": "cv2.VideoWriter writes one 30-frame 64x64 stub "
     "clip so the video estimate times real frames — 6.3 s for the 34-test file on the macOS "
     "box, the rest of which is no-video estimates",
+    "tests/core/test_processes.py": "a `python -c pass` stand-in that has exited: the only "
+    "way to have a zombie, and a pid that is certainly gone; no workload, ~0.1 s",
     "tests/core/test_resource_peaks.py": "two `python -c` stand-ins: one holds a 200 MB block "
     "so the sampler must count a child's memory, one proves nothing imports torch — no "
     "workload, ~1 s for the file",
