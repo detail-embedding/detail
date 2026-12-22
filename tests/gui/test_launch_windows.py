@@ -58,9 +58,11 @@ from detail.gui.busy import BusyOverlay  # noqa: E402
 from detail.gui.launch import STOPPING_LAUNCH  # noqa: E402
 from detail.gui.lifetime import alive  # noqa: E402
 from detail.gui.lifetime import discard  # noqa: E402
+from detail.storage import code_copies  # noqa: E402
 from detail.storage import distill_runs as distill_store  # noqa: E402
 from detail.storage import locations  # noqa: E402
 from detail.storage import models as models_store  # noqa: E402
+from tests import code_package  # noqa: E402
 from tests import waits  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
 from tests.gui.conftest import pump_for  # noqa: E402
@@ -453,6 +455,41 @@ def test_the_real_launch_refuses_from_its_thread_and_the_page_says_so(
             "model 'model_001' has no recorded training job to resume"
         )
         assert button.isEnabled() and button.toolTip() == ""
+    finally:
+        discard(page)
+        pump_for(env.qapp, 50)
+
+
+def test_a_launch_after_an_update_is_refused_in_the_window_and_can_be_tried_again(
+    env, open_windows, refusals
+):
+    """No stand-in for the launch: Detail's code changed since this process started, and
+    the real ``resume_training`` refuses on the launch thread. The window shows the one
+    sentence in its box, and Resume stays live: one refusal, in the API, not a greying
+    rule in every window (§6 *A run keeps its code*). The package is the stand-in of
+    ``tests/code_package.py``, changed on disk."""
+    package = code_package.make_package(env.tmp_path / "source")
+    code_package.use_package(env.monkeypatch, package)
+    env.monkeypatch.setenv(code_copies.COPIES_DIR_ENV, str(env.tmp_path / "copies"))
+    experiment = _experiment_with_run(env.tmp_path)  # records the start
+    _model(experiment, "cancelled")
+    (package / "cli.py").write_text("# an update\n", encoding="utf-8")
+    page = pages_gui.ModelDetailPage(experiment, "model_001")
+    page.resize(900, 700)
+    page.show()
+    button = _button(page, "Resume training")
+    try:
+        button.click()
+        drain_until(env.qapp, lambda: bool(refusals))
+
+        assert refusals == [
+            (
+                "Resume training",
+                "Detail was updated. Restart Detail to start new runs.",
+            )
+        ]
+        assert button.isEnabled() and button.toolTip() == ""
+        assert not (env.tmp_path / "copies").exists()
     finally:
         discard(page)
         pump_for(env.qapp, 50)

@@ -212,6 +212,46 @@ def _session_code_copy(_machine_state_floor):
         code_stand_in._session_copy = None
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Say so on a failed test when Detail's code changed under the test run.
+
+    A launch is refused once a file under ``detail/`` differs from what the process
+    started with (§6 *A run keeps its code*), and the test process is such a process. So
+    an edit made while the suite runs fails every later test that launches, each with
+    *Detail was updated. Restart Detail to start new runs.*, which reads like a fault in
+    the test. The failure's report gains a section saying what happened.
+    """
+    outcome = yield
+    report = outcome.get_result()
+    if report.when == "call" and report.failed:
+        note = _code_changed_under_the_run()
+        if note:
+            report.sections.append(("Detail's code changed during this test run", note))
+
+
+def _code_changed_under_the_run() -> str:
+    """A note for a failed test's report, or ``""`` when the real package still has the
+    fingerprint of the copy this test process took at its start."""
+    from detail.core import buildinfo
+    from detail.core import child_python
+    from tests import code_stand_in
+
+    started = code_stand_in._session_copy
+    if started is None:
+        return ""
+    package = child_python.package_root() / "detail"
+    if buildinfo.package_fingerprint(package) == started.fingerprint:
+        return ""
+    return (
+        f"A file under {package} was changed after this test run started, so every "
+        "launch made since is refused with 'Detail was updated. Restart Detail to start "
+        "new runs.' That is the rule working on the test process itself "
+        "(DESIGN_PLAN.md section 6, 'A run keeps its code'), not a fault in this test. "
+        "Run the tests again without editing detail/ meanwhile."
+    )
+
+
 #: The suite is one stand-in computer (§6, *The computer id*): every test process and every
 #: child it starts has the same id, whatever machine id the host has or lacks (a container
 #: may have none). A test that needs a second computer sets its own.
