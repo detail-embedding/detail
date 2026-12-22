@@ -71,6 +71,6 @@ def owner_alive(path: Path | str) -> bool | None:
     started = processes.process_start(pid)
     if started is None:
         return False
-    if started != started or recorded != recorded:  # NaN: start time unknown
+    if processes.start_unknown(started) or processes.start_unknown(recorded):
         return True
     return abs(started - recorded) <= _START_TIME_SLACK_S

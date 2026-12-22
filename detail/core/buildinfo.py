@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 
+from detail.core import child_python
 from detail.core import records
 
 UPSTREAM_REMOTE = "origin"
@@ -158,13 +159,6 @@ def source_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _same_folder(a: Path | str, b: Path | str) -> bool:
-    """Whether two paths name one folder, whatever their spelling or letter case."""
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
-        os.path.realpath(b)
-    )
-
-
 def _copy_build_path(root: Path) -> Path:
     return root / "detail" / COPY_FACTS_DIRNAME / COPY_BUILD_FILENAME
 
@@ -177,7 +171,7 @@ def _is_own_checkout(root: str) -> bool:
     project kept in git) is not that repository: its commit is not Detail's.
     """
     top = _run_git(Path(root), "rev-parse", "--show-toplevel")
-    return bool(top) and _same_folder(top, root)
+    return bool(top) and child_python.same_folder(top, root)
 
 
 def _git(
@@ -360,19 +354,47 @@ def _from_facts(version: str, facts: dict, **more) -> BuildInfo:
     )
 
 
+_EXTRA_CLAUSE = r"""extra\s*==\s*["'](?P<extra>[^"']+)["']"""
+_ONLY_THE_EXTRA = re.compile(rf"\s*{_EXTRA_CLAUSE}\s*")
+_ENDS_WITH_THE_EXTRA = re.compile(rf"(?P<rest>.*\S)\s+and\s+{_EXTRA_CLAUSE}\s*")
+
+
+def _wrapped_whole(marker: str) -> bool:
+    """Whether ``marker`` is one parenthesised group from its first character to its
+    last: the opening bracket closes at the very end, and nowhere before."""
+    if not (marker.startswith("(") and marker.endswith(")")):
+        return False
+    depth = 0
+    for index, char in enumerate(marker):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth == 0 and index < len(marker) - 1:
+            return False
+    return depth == 0
+
+
 def _without_extra(requirement: str) -> tuple[str, str | None]:
     """``(requirement, extra)`` of one ``Requires-Dist`` line of the installed metadata:
-    the requirement as it was declared, and the extra that declared it, if one did."""
-    name, _, marker = requirement.partition(";")
-    found = re.search(r"""extra\s*==\s*["']([^"']+)["']""", marker)
-    if found is None:
+    the requirement as it was declared, and the extra that declared it, if one did.
+
+    A build writes an extra's requirement in one of two shapes: ``name; extra == "x"``,
+    or ``name; <its own marker> and extra == "x"``, the marker in brackets when it holds
+    an ``or``. Those two are undone. A line that names an extra in any other way is not
+    guessed at: it is returned whole, with no extra, so its marker still says when it
+    applies.
+    """
+    name, separator, marker = requirement.partition(";")
+    if not separator or "extra" not in marker:
         return requirement.strip(), None
-    rest = (marker[: found.start()] + marker[found.end() :]).strip()
-    rest = re.sub(r"^and\s+|\s+and$", "", rest).strip()
-    if rest.startswith("(") and rest.endswith(")"):
+    only = _ONLY_THE_EXTRA.fullmatch(marker)
+    if only is not None:
+        return name.strip(), only["extra"]
+    ends = _ENDS_WITH_THE_EXTRA.fullmatch(marker)
+    if ends is None or re.search(r"\bextra\b", ends["rest"]):
+        return requirement.strip(), None
+    rest = ends["rest"].strip()
+    if _wrapped_whole(rest):
         rest = rest[1:-1].strip()
-    declared = name.strip() + (f"; {rest}" if rest else "")
-    return declared, found.group(1)
+    return f"{name.strip()}; {rest}", ends["extra"]
 
 
 def _declared_dependencies(root: Path) -> dict:

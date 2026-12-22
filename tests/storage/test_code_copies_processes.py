@@ -39,6 +39,20 @@ _HOUR_MS = 3_600_000
 #: Sleeps until it is killed.
 _SLEEPER = "import time\ntime.sleep(600)\n"
 
+#: argv: the record a write is for, out file. Starts the write as the record doorway does,
+#: to its own temporary file beside the record, reports that file's path and stops there.
+_HALF_WRITER = """
+import sys, time
+from pathlib import Path
+from detail.core import records
+target, out = Path(sys.argv[1]), Path(sys.argv[2])
+left = records.temporary_path(target)
+left.parent.mkdir(parents=True, exist_ok=True)
+left.write_text('{"schema_version": 1, "key": "', encoding="utf-8")
+out.write_text(str(left), encoding="utf-8")
+time.sleep(600)
+"""
+
 #: argv: ready file, go file. Holds ``code.lock`` of the copies folder until ``go`` exists.
 _LOCK_HOLDER = """
 import sys, time
@@ -224,6 +238,27 @@ def test_a_damaged_copy_a_running_process_uses_refuses_the_launch(
     assert (code.root / "detail" / "cli.py").read_text(
         encoding="utf-8-sig"
     ) == "# cli.py\n"
+
+
+def test_what_a_killed_writer_left_half_written_goes_once_it_is_gone(
+    folder, tmp_path, children
+):
+    """The leftover is made by the record doorway's own naming, in a process that is
+    then killed: were that naming to change, this file's name would change with it."""
+    code = _take()
+    target = folder / "in_use" / f"{os.getpid()}-1-abc123.json"
+    out = tmp_path / "left"
+    writer = _child(_HALF_WRITER, target, out, children=children)
+    left = Path(_wait_for(out, writer))
+    assert left.parent == folder / "in_use" and left.name != target.name
+    hold = code_copies.record_in_use(code, os.getpid())
+
+    assert code_copies.sweep() == []
+    assert left.exists(), "deleted while its writer was still alive"
+    _kill(writer)
+    assert code_copies.sweep() == []
+    assert not left.exists()
+    hold.unlink()
 
 
 # --------------------------------------------------------------------------- #

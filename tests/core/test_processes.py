@@ -60,5 +60,10 @@ def test_a_process_that_may_not_be_inspected_has_an_unknown_start(monkeypatch):
         raise psutil.AccessDenied(pid)
 
     monkeypatch.setattr(psutil, "Process", denied)
-    started = processes.process_start(os.getpid())
-    assert started != started  # NaN
+    assert processes.start_unknown(processes.process_start(os.getpid()))
+
+
+def test_only_a_process_that_may_not_be_inspected_has_an_unknown_start():
+    assert processes.start_unknown(float("nan"))
+    assert not processes.start_unknown(None)  # gone: that is known
+    assert not processes.start_unknown(processes.process_start(os.getpid()))

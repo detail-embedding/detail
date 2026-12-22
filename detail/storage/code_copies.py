@@ -67,8 +67,6 @@ KEY_LENGTH = 16
 #: least this much later in practice, and its environment is asked when it did not.
 _START_SLACK_S = 1.0
 _IN_USE_NAME = re.compile(r"(?P<pid>\d+)-(?P<started_ms>\d+)-[0-9a-f]{6}\.json")
-#: A doorway temporary file a writer was killed before it could move into place.
-_TEMPORARY_NAME = re.compile(r".+\.json\.(?P<pid>\d+)\.[0-9a-f]{8}\.tmp")
 _KEY = re.compile(rf"[0-9a-f]{{{KEY_LENGTH}}}")
 _REMOVING_PREFIX = ".removing-"
 _STAGING_MARK = ".staging-"
@@ -124,12 +122,6 @@ def _key(fingerprint: str) -> str:
     return fingerprint.removeprefix("sha256:")[:KEY_LENGTH]
 
 
-def _same_folder(a: Path | str, b: Path | str) -> bool:
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
-        os.path.realpath(b)
-    )
-
-
 def _copy_of(root: Path) -> CodeCopy:
     """The copy at ``root``, described by its own facts file.
 
@@ -171,7 +163,7 @@ def record_in_use(code: CodeCopy, pid: int) -> Path | None:
     started = processes.process_start(pid)
     if started is None:
         return None
-    if started != started:  # NaN: a process this user may not inspect
+    if processes.start_unknown(started):
         started = 0.0
     name = f"{pid}-{int(started * 1000)}-{secrets.token_hex(3)}.json"
     path = code.root.parent / IN_USE_DIRNAME / name
@@ -214,7 +206,7 @@ def _alive(pid: int, started_ms: int, copy_root: Path | None) -> bool:
     started = processes.process_start(pid)
     if started is None:
         return False
-    if started != started:  # NaN: cannot be inspected
+    if processes.start_unknown(started):
         return True
     if abs(started - started_ms / 1000.0) <= _START_SLACK_S:
         return True
@@ -226,7 +218,7 @@ def _alive(pid: int, started_ms: int, copy_root: Path | None) -> bool:
         return True
     if not named:
         return False
-    return copy_root is None or _same_folder(named, copy_root)
+    return copy_root is None or child_python.same_folder(named, copy_root)
 
 
 def _judge(folder: Path) -> tuple[set[str], bool, list[Path]]:
@@ -464,8 +456,9 @@ def _sweep_locked(folder: Path) -> list[str]:
             _delete_quietly(path)
         in_use = folder / IN_USE_DIRNAME
         for name in sorted(os.listdir(in_use)) if in_use.is_dir() else []:
-            match = _TEMPORARY_NAME.fullmatch(name)
-            if match and processes.process_start(int(match["pid"])) is None:
+            # What a writer killed before it could move its file into place left.
+            writer = records.temporary_writer(name)
+            if writer is not None and processes.process_start(writer) is None:
                 _delete_quietly(in_use / name)
         if not keep_every_copy and not _queue_folder_stands():
             for copy in _copy_dirs(folder):

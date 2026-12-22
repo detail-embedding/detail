@@ -22,6 +22,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import secrets
 from collections.abc import Callable
 from collections.abc import Iterable
@@ -311,6 +312,24 @@ def record_number(path: Path | str, format: str) -> int:
     return _number(_parse(path, row), row, path)
 
 
+_TEMPORARY_NAME = re.compile(r".+\.(?P<pid>\d+)\.[0-9a-f]{8}\.tmp")
+
+
+def temporary_path(path: Path) -> Path:
+    """The file a write of the record at ``path`` goes to first: beside it, and this
+    writer's own, ``<name>.<pid>.<8 hex>.tmp``. A writer killed before it moved the file
+    into place leaves it there."""
+    return path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+
+
+def temporary_writer(name: str) -> int | None:
+    """The pid of the process that was writing the temporary file named ``name``, or
+    ``None`` when the name is not one of :func:`temporary_path`'s. For a folder's own
+    clean-up: such a file is nobody's once that process is gone."""
+    match = _TEMPORARY_NAME.fullmatch(name)
+    return None if match is None else int(match["pid"])
+
+
 def _dump(
     path: Path, row: formats.Format, body: Mapping, permissions: int | None = None
 ) -> None:
@@ -328,7 +347,7 @@ def _dump(
         yaml.representer.RepresenterError: ``body`` holds a value that is not plain data.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    tmp = temporary_path(path)
     try:
         with open(tmp, "w", encoding="utf-8") as handle:
             if path.suffix == ".json":

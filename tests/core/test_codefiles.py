@@ -16,6 +16,10 @@ from detail.core.errors import CodeChangedError
 from detail.core.errors import CodeCopyMissingError
 from tests import code_package
 
+#: A file time every file system stores as given: Windows keeps times in steps of 100 ns,
+#: so a time of 5 ns reads back as 0.
+_A_FILE_TIME_NS = 5_000_000_000
+
 
 @pytest.fixture
 def package(tmp_path, monkeypatch):
@@ -70,10 +74,10 @@ def test_code_changed_follows_content_not_times(package):
     # Touched, not changed: a branch switched and switched back.
     original = (package / "cli.py").read_bytes()
     (package / "cli.py").write_bytes(original)
-    os.utime(package / "cli.py", ns=(5, 5))
+    os.utime(package / "cli.py", ns=(_A_FILE_TIME_NS, _A_FILE_TIME_NS))
     assert codefiles.code_changed() is False
     # The new time is remembered, so the next look is the quick one.
-    assert codefiles.started_code().stats["cli.py"][1] == 5
+    assert codefiles.started_code().stats["cli.py"][1] == _A_FILE_TIME_NS
     assert codefiles.started_code().fingerprint == start.fingerprint
 
     (package / "cli.py").write_bytes(original + b"# more\n")
