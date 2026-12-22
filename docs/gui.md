@@ -311,6 +311,31 @@ Each card's still and counts are read on their own. If one experiment's cannot b
 
 An experiment whose `config.yaml` cannot be read has a card of its own, after the others: its folder name, *cannot be read*, and why (`config.yaml cannot be read: line 4, column 1: …`). Double-click it for the full path and an **Open folder** button. Nothing was deleted, and the other experiments open as usual; fix or replace the file, and the experiment is back the next time Home lists it. One made by a later release of Detail says *This experiment was made by a newer Detail. Update Detail to open it.* instead: its file is not damaged, so leave it as it is and update Detail on this computer. One that only a test version from before v1.0.0 made says *Made by a pre-release Detail; not supported.*: this version does not read it, so make the experiment again. In each case, the experiment is left out of the experiments **＋ Distill new model** offers.
 
+### One computer at a time {#one-computer}
+
+When several computers share a drive, an experiment is open on one of them at a time. Opening
+an experiment takes it for this computer; switching to another experiment or quitting lets
+it go. A run you leave going keeps the experiment taken until it ends, and so do recordings
+still being imported when you switch away. Home and Active
+processes still list every experiment, whoever has it.
+
+- **In use on another computer.** Opening it shows who has it and since when: *This experiment
+  is in use on lab-ws-3 since 14:02. Close Detail there first.* Nothing on screen changes.
+  It is free again a few minutes after Detail and its runs end there.
+- **Left open by a computer that stopped.** If that computer crashed or was turned off, Detail
+  says how long it has not been heard from and asks. **Open here** takes the experiment;
+  **Cancel** leaves everything as it was.
+- **Take over anyway.** For when the experiment is still in use and nobody can close Detail
+  on that computer (it was left open on a laptop, say). The *in use* message has **Take over
+  anyway…**, which lists the runs in progress there, since they will be stopped, and asks
+  again. Detail then waits about 40 seconds, so the other computer has stopped before this
+  one writes. Anything not yet saved there is lost.
+- **Taken over from you.** If another computer takes over the experiment you have open, Detail
+  says so within about 10 seconds, stops writing to it, and returns to the experiments list.
+  Edits you had not saved are not kept.
+
+The command line has the same rules: see [One computer at a time](cli.md#one-computer-at-a-time).
+
 ## Experiment overview {#experiment}
 
 The experiment's own screen, and the first one you see when you open it. **Overview** in the rail comes back to it.

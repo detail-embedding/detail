@@ -102,6 +102,7 @@ from detail.storage import models as models_store
 from detail.storage import notes as notes_store
 from detail.storage import owner_file
 from detail.storage import experiment as experiment_store
+from detail.storage import experiment_lock
 from detail.storage import runs as runs_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
@@ -111,6 +112,7 @@ from detail.trainers import import_trainers
 
 if TYPE_CHECKING:
     from detail.api import previews
+    from detail.api.active import ActiveRun
     from detail.api.location_plots import LocationPlots
 
 
@@ -926,7 +928,9 @@ class AttachedJobRun(RunHandle):
     It is also the SIGKILL backstop for these runs. When the worker is gone and the record
     still reads ``running``, ``progress`` reconciles it to a terminal status instead of
     streaming forever — without which a killed run reads ``running`` for good *and cannot
-    be deleted*, since the delete methods refuse an active run.
+    be deleted*, since the delete methods refuse an active run. Like every reconcile, it
+    writes only where this process holds the experiment (§6): elsewhere a pid read here says
+    nothing about a worker on the computer that holds it, so the handle keeps following.
     """
 
     def __init__(
@@ -935,9 +939,12 @@ class AttachedJobRun(RunHandle):
         run_id: str,
         finalize: Callable[[Path, str], None] | None = None,
         poll_interval: float = 0.25,
+        *,
+        experiment_dir: Path | str,
     ):
         self.id = run_id
         self._run_dir = Path(run_dir)
+        self._experiment_dir = Path(experiment_dir)
         self._finalize_record = finalize
         self._poll = poll_interval
 
@@ -976,13 +983,15 @@ class AttachedJobRun(RunHandle):
             if pid is not None and not pid_alive(pid):
                 dead_strikes += 1
                 if dead_strikes >= 2:
-                    rundir.set_status(
-                        self._run_dir,
-                        JobStatus.FAILED,
-                        error="worker exited without completing",
-                    )
-                    self._finalize(JobStatus.FAILED.value)
-                    return
+                    if experiment_lock.held_here(self._experiment_dir):
+                        rundir.set_status(
+                            self._run_dir,
+                            JobStatus.FAILED,
+                            error="worker exited without completing",
+                        )
+                        self._finalize(JobStatus.FAILED.value)
+                        return
+                    dead_strikes = 0  # another computer's, or only being read (§6)
             else:
                 dead_strikes = 0
             time.sleep(self._poll)
@@ -994,8 +1003,11 @@ class AttachedJobRun(RunHandle):
         finalized needs this — a crash or kill leaves the initial ``running`` behind. The
         caller supplies that guarded write, because each run kind keeps its own record
         (``analysis.yaml`` / ``dataset.yaml`` / ``model.yaml`` / ``export_run.yaml``).
+        Only where the experiment is held, as :meth:`Experiment._reconcile_job_run`.
         """
-        if self._finalize_record is None:
+        if self._finalize_record is None or not experiment_lock.held_here(
+            self._experiment_dir
+        ):
             return
         with contextlib.suppress(FileNotFoundError):
             self._finalize_record(self._run_dir, status)
@@ -1682,13 +1694,106 @@ class Experiment:
         """
         if parent_dir is None:
             parent_dir = locations.experiments_root()
-        return cls(experiment_store.create_experiment(parent_dir, name))
+        experiment = cls(experiment_store.create_experiment(parent_dir, name))
+        experiment.hold()
+        return experiment
 
     @classmethod
-    def open(cls, experiment_dir: Path | str) -> "Experiment":
-        """Open an existing experiment (validates config.yaml)."""
+    def open(
+        cls,
+        experiment_dir: Path | str,
+        *,
+        take_over: bool = False,
+        read_only: bool = False,
+    ) -> "Experiment":
+        """Open an existing experiment (validates config.yaml) and take it for this computer.
+
+        One computer works on an experiment at a time (§6, *The experiment lock*). The bare
+        constructor ``Experiment(dir)`` takes nothing.
+
+        Args:
+            experiment_dir: The experiment's folder.
+            take_over: Also take an experiment another computer left open. One it is still
+                using is refused; :meth:`force_take_over` takes that.
+            read_only: Read ``config.yaml`` and take and write nothing. Every read works;
+                reconcile writes nothing; a launch still takes the experiment or is refused.
+
+        Raises:
+            ExperimentInUseError: Another computer holds the experiment.
+            ExperimentLeftOpenError: Another computer left it open and ``take_over`` is false.
+            ComputerIdError: This computer has no readable machine id.
+            ValueError: ``read_only`` with ``take_over``.
+        """
+        if read_only and take_over:
+            raise ValueError("read_only=True takes nothing, so it cannot take over")
         experiment_store.read_config(experiment_dir)
-        return cls(experiment_dir)
+        experiment = cls(experiment_dir)
+        if not read_only:
+            experiment.hold(take_over=take_over)
+        return experiment
+
+    @classmethod
+    def force_take_over(
+        cls,
+        experiment_dir: Path | str,
+        progress: Callable[[float, str], None] | None = None,
+    ) -> "Experiment":
+        """Open an experiment another computer is still using, taking it from that computer.
+
+        For when nobody can close Detail there. The runs in progress there
+        (:meth:`runs_in_progress`) are stopped. The experiment is this computer's at once, and
+        this call then waits about 40 s before it returns, so the other computer has seen the
+        take-over and stopped writing: two computers never write at once. A surface asks
+        first, and drives ``progress`` while it waits.
+
+        Args:
+            experiment_dir: The experiment's folder.
+            progress: ``progress(fraction, message)``, called about once a second during
+                the wait.
+
+        Raises:
+            ExperimentInUseError: The experiment is being opened elsewhere at this moment.
+            ComputerIdError: This computer has no readable machine id.
+        """
+        experiment_store.read_config(experiment_dir)
+        experiment = cls(experiment_dir)
+        experiment_lock.hold(
+            experiment.dir, take_over=True, force=True, progress=progress
+        )
+        return experiment
+
+    def hold(self, *, take_over: bool = False) -> None:
+        """Take this experiment for this computer, for an object already built.
+
+        A hold is per process and is not counted: holding twice does nothing more, and one
+        :meth:`close` lets go. Arguments and errors are :meth:`open`'s.
+        """
+        experiment_lock.hold(self.dir, take_over=take_over)
+
+    def close(self) -> None:
+        """Let go of the experiment, so another computer can open it. Safe to call twice;
+        after a lost hold it writes nothing. A process's exit does the same."""
+        experiment_lock.release(self.dir)
+
+    @staticmethod
+    def lock_holder(experiment_dir: Path | str) -> "experiment_lock.LockHolder | None":
+        """Who holds the experiment, or ``None`` when nothing does. Reads only."""
+        return experiment_lock.read_holder(experiment_dir)
+
+    @staticmethod
+    def runs_in_progress(experiment_dir: Path | str) -> list["ActiveRun"]:
+        """The runs a forced take-over of this experiment would stop. Reads only.
+
+        The experiment's active runs (:class:`~detail.api.active.ActiveRun`), and only when
+        the lock shows a live run process on the holding computer: a run whose process died
+        there still reads ``running``, since only the holding computer settles records.
+        """
+        from detail.api import active
+
+        holder = experiment_lock.read_holder(experiment_dir)
+        if holder is None or not {"coordinator", "worker"} & set(holder.kinds):
+            return []
+        return active.runs_of(experiment_dir)
 
     @classmethod
     def list_all(cls) -> list["Experiment"]:
@@ -1707,7 +1812,7 @@ class Experiment:
         dirs = {p.name: p for p in locations.list_experiment_dirs()}
         return dirscan.list_each(
             dirs,
-            lambda name: cls.open(dirs[name]),
+            lambda name: cls.open(dirs[name], read_only=True),
             kind="experiment",
             path_of=lambda _name: experiment_store.CONFIG_FILENAME,
         )
@@ -1737,6 +1842,8 @@ class Experiment:
         Raises:
             ValueError: Malformed/corrupt archive or unsupported schema_version.
             FileExistsError: Target id exists and ``replace`` is False.
+            ExperimentInUseError: ``replace``, and another computer holds the experiment it
+                would replace; nothing is deleted.
         """
         dest = export_store.import_experiment(
             archive,
@@ -1745,7 +1852,13 @@ class Experiment:
             name=name,
             progress=progress,
         )
-        return cls(dest)
+        experiment = cls(dest)
+        # A replace took the lock folder with the experiment. A hold this process had on it
+        # is let go first (nothing to write: its lock.yaml is gone), or taking the new one
+        # would wait for that lock.yaml to come back (`UNREADABLE_WAIT_S`).
+        experiment_lock.release(dest)
+        experiment.hold()
+        return experiment
 
     @staticmethod
     def replace_losses(
@@ -2774,6 +2887,8 @@ class Experiment:
         cannot be read is skipped, so it costs only itself: the Recordings table lists it as
         unreadable (:meth:`recording_listing`, #152).
         """
+        if not experiment_lock.held_here(self.dir):
+            return  # another computer's, or only being read (§6)
         active = recording_store.ACTIVE_IMPORT_STATUSES
 
         def status(rdir: Path) -> str | None:
@@ -2840,6 +2955,8 @@ class Experiment:
 
     def _reconcile_one_recording(self, recording_id: str) -> int:
         """:meth:`reconcile_recording_runs` for one recording; how many entries changed."""
+        if not experiment_lock.held_here(self.dir):
+            return 0  # another computer's, or only being read (§6)
         modules = {}
         for module in PROCESSING_MODULES.values():
             if not getattr(module, "batch", False):
@@ -2892,6 +3009,8 @@ class Experiment:
         → adopt each recording's terminal ``job.json`` status, keep an individually-alive
         recording worker running, fail recordings the coordinator never launched, and roll
         up. This is the SIGKILL backstop that guarantees a terminal status."""
+        if not experiment_lock.held_here(self.dir):
+            return False  # another computer's, or only being read (§6)
         if record.get("status") not in ACTIVE_STATUSES:
             return False
         module = PROCESSING_MODULES.get(record.get("module_id"))
@@ -3075,12 +3194,23 @@ class Experiment:
         never blocked (the cohesive delete strategy, gui_design §1.1). The
         ``Experiment`` instance is dead afterwards.
 
+        Never while another computer holds it (§6, rule 4): like an import that replaces
+        an experiment, this deletes the folder rather than writing in it, so it asks the
+        lock itself, whether or not this object was opened.
+
         Raises:
             FileNotFoundError: If the experiment directory no longer exists.
+            ExperimentInUseError: Another computer holds the experiment
+                (``ExperimentLeftOpenError`` when it left it open); nothing is deleted.
         """
         if not self._dir.is_dir():
             raise FileNotFoundError(f"experiment not found: {self._dir}")
+        experiment_lock.refuse_if_held_elsewhere(self._dir)
         shutil.rmtree(self._dir)
+        # The lock folder went with it. A hold this process had is let go (nothing to
+        # write), or the next experiment made at this path would wait for that lock.yaml
+        # to come back (`UNREADABLE_WAIT_S`), as after an import that replaces one.
+        experiment_lock.release(self._dir)
 
     # --- Processing runs over a recording selection (§15) --------------------- #
     def run_processing(
@@ -3107,6 +3237,7 @@ class Experiment:
             ValueError: For an unknown ``module_id``, an empty selection, or any
                 recording that fails the module's pre-run validation.
         """
+        experiment_lock.require_experiment_lock(self.dir)
         import_runner_modules(_PIPELINE_RUNNERS)
         module = PROCESSING_MODULES.get(module_id)
         if module is None:
@@ -3214,6 +3345,7 @@ class Experiment:
             ValueError: If the run is still running, its module is unknown, every recording
                 is already complete, or any incomplete recording no longer validates.
         """
+        experiment_lock.require_experiment_lock(self.dir)
         import_runner_modules(_PIPELINE_RUNNERS)
         record = runs_store.read_run(self._dir, run_id)
         # A SIGKILLed coordinator leaves the record "running" forever and no CLI path
@@ -3403,6 +3535,7 @@ class Experiment:
                 ready, an unknown/unready trainer, an unsupported train backend, or invalid
                 hyperparameters; or a ``negative_prompt`` that is also one of the classes.
         """
+        experiment_lock.require_experiment_lock(self.dir)
         import_runner_modules(_PIPELINE_RUNNERS)
         recording_ids = self._sampling_recordings(source_recording_ids)
         check_classes(classes)
@@ -3533,6 +3666,7 @@ class Experiment:
             FileNotFoundError: If the run record does not exist.
             ValueError: If the run is still running or already complete.
         """
+        experiment_lock.require_experiment_lock(self.dir)
         import_runner_modules(_PIPELINE_RUNNERS)
         record = distill_store.read_run(self._dir, run_id)
         # A SIGKILLed coordinator reads "running" forever; reconcile mutates + persists.
@@ -3695,6 +3829,8 @@ class Experiment:
         adopt each stage's terminal ``job.json`` status, keep an individually-alive stage
         worker running, fail an active stage with no live worker, and roll up (complete only
         when training is)."""
+        if not experiment_lock.held_here(self.dir):
+            return False  # another computer's, or only being read (§6)
         if record.get("status") not in ACTIVE_STATUSES:
             return False
         run_id = record["id"]
@@ -3824,6 +3960,7 @@ class Experiment:
                 setting is outside its range or ``frame_selection`` is neither
                 ``{"mode": "all"}`` nor ``{"mode": "every_n", "n": N}``.
         """
+        experiment_lock.require_experiment_lock(self.dir)
         cfg = DatasetExportConfig.model_validate(
             {
                 "every_n": every_n_of(frame_selection),
@@ -3916,6 +4053,7 @@ class Experiment:
                 the chosen model not ready, or a ``negative_prompt`` that is also one of the
                 classes.
         """
+        experiment_lock.require_experiment_lock(self.dir)
         import_runner_modules(_PIPELINE_RUNNERS)
         recording_ids = self._sampling_recordings(source_recording_ids)
         check_classes(classes)
@@ -4225,6 +4363,7 @@ class Experiment:
             ValueError: If the dataset is not complete, the trainer is unknown or
                 not ready, the backend is unsupported, or hyperparams are invalid.
         """
+        experiment_lock.require_experiment_lock(self.dir)
         import_runner_modules(_PIPELINE_RUNNERS)
         ddir = datasets_store.dataset_dir(self._dir, dataset_id)
         if not (ddir / datasets_store.DATASET_FILENAME).is_file():
@@ -4297,6 +4436,7 @@ class Experiment:
                 recorded training job is missing/unreadable, its trainer is unknown, or it has
                 no checkpoint to resume from.
         """
+        experiment_lock.require_experiment_lock(self.dir)
         import_runner_modules(_PIPELINE_RUNNERS)
         mdir = models_store.model_dir(self._dir, model_id)
         record = models_store.read_model_yaml(mdir)  # FileNotFoundError if absent
@@ -4642,7 +4782,7 @@ class Experiment:
             if adopted is not None:
                 set_status(rdir, adopted, rundir.read_envelope(rdir).get("error"))
 
-        return AttachedJobRun(run_dir, run_id, finalize)
+        return AttachedJobRun(run_dir, run_id, finalize, experiment_dir=self._dir)
 
     def attach_active_job_run(self, kind: str, run_id: str) -> AttachedJobRun | None:
         """An :class:`AttachedJobRun` when that run is still active, else ``None`` — so the
@@ -4742,6 +4882,8 @@ class Experiment:
         runs that write a terminal-looking status before the work that justifies it — which is
         how a failed pose-clustering run went on reporting ``open`` through every surface.
         """
+        if not experiment_lock.held_here(self.dir):
+            return False  # another computer's, or only being read (§6)
         run_dir_for, read_record, set_status, _discover = self._JOB_RUN_KINDS[kind]
         run_dir = run_dir_for(self._dir, run_id)
         try:
@@ -4798,6 +4940,30 @@ class Experiment:
         """
         import_runner_modules(_PIPELINE_RUNNERS)
         return self._reconcile_job_run("analysis", run_id)
+
+    def analysis_record_as_settled(self, run_id: str, record: dict) -> dict:
+        """``record`` as settling it against its job envelope would leave it; writes nothing.
+
+        For a reader that holds nothing (§15's read-only commands), which must still not
+        report a run whose job failed as one somebody is working on: where
+        ``reconciled_status`` says the envelope wins, the copy takes the envelope's status,
+        and its error when it has one, as ``set_analysis_status`` would write them. Only that
+        rule of :meth:`_reconcile_job_run`: whether a worker still marked running is alive is
+        judged from its pid, by the computer that holds the experiment (§6).
+        """
+        run_dir = analysis_store.analysis_dir(self._dir, run_id)
+        try:
+            envelope = rundir.read_envelope(run_dir)
+            job_status = JobStatus(envelope["status"]).value
+        except (FileNotFoundError, KeyError, ValueError):
+            return record
+        adopted = reconciled_status(record.get("status"), job_status)
+        if adopted is None:
+            return record
+        settled = {**record, "status": adopted}
+        if envelope.get("error") is not None:
+            settled["error"] = envelope["error"]
+        return settled
 
     @property
     def analysis_runs(self) -> list[AnalysisRunRef]:
@@ -4883,6 +5049,7 @@ class Experiment:
                 outside ``clip_render.CLIP_SIZE_RANGE``).
             ValueError: if ``options["theme"]`` is not a chart theme (``light`` / ``dark``).
         """
+        experiment_lock.require_experiment_lock(self.dir)
         from detail.api import exporters
         from detail.pipeline.export_run import EXPORT_ROOTS_KEY
         from detail.storage import roots
@@ -5069,6 +5236,7 @@ class Experiment:
         Raises:
             ValueError: If the module is unknown or config validation fails.
         """
+        experiment_lock.require_experiment_lock(self.dir)
         import_runner_modules(_PIPELINE_RUNNERS)
         module = ANALYSIS_MODULES.get(module_id)
         if module is None:

@@ -115,6 +115,8 @@ detail/
 │                         # against its config_model (query methods, trackers, trainers)
 ├── storage/              # the modules a rule names first, then the per-artifact record stores:
 │   ├── experiment.py     # config.yaml read/write (identity only) + experiment path resolution
+│   ├── experiment_lock.py  # §6: THE module that reads or writes <experiment>/.detail_lock/: one
+│   │                     # computer per experiment (hold, release, require_experiment_lock, LockKeeper)
 │   ├── example_sets.py   # §26: examples/<id>/examples.yaml + content-hash PNGs; the delete guard
 │   │                     # reads detect.yaml, never a marker
 │   ├── skeleton_library.py  # §26: the machine-wide skeleton library, <model cache>/skeletons/sk_NN/

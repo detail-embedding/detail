@@ -723,7 +723,11 @@ def test_finding_14_a_read_only_experiment(experiment_dir, tmp_path):
     # The temporary file an atomic write makes is not a name the user knows; its folder is.
     line = _clean_error(create, "Check that you can write to that folder")
     assert line.startswith(f"Error: permission denied for {experiment_dir}. ")
-    _clean_error(column, f"permission denied for {experiment_dir / 'metadata.csv'}")
+    # A command that writes takes the experiment first (the experiment lock, §6), and one
+    # that cannot be written cannot be taken: the refusal names the experiment's folder,
+    # whichever file the command would have gone on to write.
+    line = _clean_error(column, "Check that you can write to that folder")
+    assert line.startswith(f"Error: permission denied for {experiment_dir}. ")
     _clean_error(made, f"permission denied for {experiment_dir / 's'}")
 
 

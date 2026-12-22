@@ -1,5 +1,6 @@
 import contextlib
 import os
+import subprocess
 import textwrap
 import threading
 import time
@@ -20,6 +21,8 @@ from detail.executor import rundir
 from detail.executor.local import LocalExecutor
 from detail.executor.runners import JOB_RUNNERS, register_runner
 from detail.executor.worker import run_job
+from detail.storage import experiment_lock as el
+from tests import lock_stand_in as other
 from tests.concurrency import join_all
 
 _TERMINAL = {JobStatus.COMPLETE, JobStatus.FAILED, JobStatus.PARTIAL}
@@ -224,9 +227,15 @@ def test_stream_progress_ends_when_a_reattached_worker_dies(tmp_path, monkeypatc
     invisible to a behavioural test because nothing is wrong at the line where it is
     written and nothing raises — the run simply never ends, which reads as a slow machine.
     So the assertion here is that the call *returns*, not that it returns something.
+
+    The launcher holds the experiment, as every launch does (§15): only there is a run whose
+    worker is gone settled (§6, *Reconcile writes only where the experiment is held*).
     """
     body = "stop_event.wait(30)"  # park the worker so it never writes a terminal status
-    with _runner_module(tmp_path, monkeypatch, "dummy_wait", body):
+    el.hold(tmp_path)
+    with contextlib.ExitStack() as stack:
+        stack.callback(el.release, tmp_path)
+        stack.enter_context(_runner_module(tmp_path, monkeypatch, "dummy_wait", body))
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_wait",), poll_interval=0.02)
         job_id = ex.submit(_detection_job())
         run_dir = ex._runs[job_id]
@@ -382,3 +391,224 @@ def test_a_job_reads_its_own_build_when_started_from_a_folder_holding_a_detail_f
         )
         job_id = ex.submit(_detection_job())
         assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
+
+
+# --- start_detached: the one way a detached Detail process starts (§6, #190) ------- #
+def _env_probe(tmp_path):
+    """A module that writes its environment to ``argv[1]`` and prints a line."""
+    folder = tmp_path / "probe_pkg"
+    folder.mkdir()
+    (folder / "env_probe.py").write_text(
+        textwrap.dedent("""
+            import json, os, sys
+            keep = ("DETAIL_EXPERIMENT_DIR", "DETAIL_RUNNER_MODULES", "PROBE_EXTRA")
+            with open(sys.argv[1], "w", encoding="utf-8") as handle:
+                json.dump({k: os.environ.get(k) for k in keep}, handle)
+            print("probe ran")
+            """),
+        encoding="utf-8",
+    )
+    return folder
+
+
+def _probe_result(out):
+    import json
+
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if out.exists() and out.read_text(encoding="utf-8-sig"):
+            return json.loads(out.read_text(encoding="utf-8-sig"))
+        time.sleep(0.02)
+    raise AssertionError("the detached process never ran")
+
+
+def test_start_detached_tells_the_child_its_experiment_and_returns_its_handle(
+    tmp_path, monkeypatch
+):
+    from detail.executor import local
+
+    folder = _env_probe(tmp_path)
+    out = tmp_path / "env.json"
+    log = tmp_path / "logs" / "probe.log"
+    log.parent.mkdir()
+    experiment_dir = tmp_path / "experiment"
+    proc = local.start_detached(
+        "env_probe",
+        [str(out)],
+        experiment_dir=experiment_dir,
+        runner_modules=("mod_a", "mod_b"),
+        log_path=log,
+        env={"PYTHONPATH": str(folder), "PROBE_EXTRA": "1"},
+    )
+    assert isinstance(proc, subprocess.Popen)
+    assert (
+        proc in local._OWN_CHILDREN
+    ), "not registered, so `_alive` could probe a zombie"
+    assert _probe_result(out) == {
+        "DETAIL_EXPERIMENT_DIR": str(experiment_dir),
+        "DETAIL_RUNNER_MODULES": "mod_a,mod_b",
+        "PROBE_EXTRA": "1",
+    }
+    proc.wait(timeout=30)
+    assert "probe ran" in log.read_text(encoding="utf-8-sig")
+
+    # No runner modules: the variable is set empty, so the launcher's own never reaches it.
+    monkeypatch.setenv("DETAIL_RUNNER_MODULES", "left_over")
+    out2 = tmp_path / "env2.json"
+    proc = local.start_detached(
+        "env_probe",
+        [str(out2)],
+        experiment_dir=experiment_dir,
+        runner_modules=(),
+        log_path=log,
+        env={"PYTHONPATH": str(folder)},
+    )
+    assert _probe_result(out2)["DETAIL_RUNNER_MODULES"] == ""
+    proc.wait(timeout=30)
+
+
+def test_a_coordinator_and_a_worker_both_start_through_start_detached(
+    tmp_path, monkeypatch
+):
+    from detail.executor import local
+
+    real = local.start_detached
+    started = []
+
+    def spy(module, args, **kwargs):
+        proc = real(module, args, **kwargs)
+        started.append((module, Path(kwargs["experiment_dir"]), proc))
+        return proc
+
+    monkeypatch.setattr(local, "start_detached", spy)
+
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    run_dir.mkdir(parents=True)
+    pid = local.spawn_coordinator(run_dir, ("mod_a",), entrypoint="this")
+    [(module, experiment_dir, proc)] = started
+    assert (module, experiment_dir, proc.pid) == ("this", tmp_path / "experiment", pid)
+    assert (
+        proc in local._SPAWNED_COORDINATORS
+    ), "a running coordinator would be GC-warned"
+    local.reap_coordinator(pid)
+
+    started.clear()
+    body = "progress_cb(DetectionProgressEvent(1, 1, 10, 10, 0.1, 0.0))"
+    with _runner_module(tmp_path, monkeypatch, "dummy_detached", body):
+        ex = LocalExecutor(
+            tmp_path, runner_modules=("dummy_detached",), poll_interval=0.02
+        )
+        job_id = ex.submit(_detection_job())
+        assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
+    [(module, experiment_dir, proc)] = started
+    assert (module, experiment_dir) == ("detail.executor.worker", tmp_path)
+    assert ex._procs[job_id] is proc
+    assert proc not in local._SPAWNED_COORDINATORS
+
+
+# --- the experiment lock in a real worker (§6, #190) --------------------------- #
+def _until(condition, what: str, timeout: float = 60.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.02)
+
+
+def test_a_detached_job_is_told_its_experiment_and_holds_it_until_it_ends(
+    tmp_path, monkeypatch
+):
+    from detail.api.experiment import Experiment
+
+    experiment = Experiment.create("study", tmp_path)
+    seen = tmp_path / "seen.txt"
+    go = tmp_path / "go"
+    body = (
+        "import os, time\n"
+        f"Path({str(seen)!r}).write_text(os.environ.get('DETAIL_EXPERIMENT_DIR', ''), "
+        "encoding='utf-8')\n"
+        f"while not Path({str(go)!r}).exists():\n"
+        "    time.sleep(0.02)\n"
+    )
+    try:
+        with _runner_module(tmp_path, monkeypatch, "lock_wait", body):
+            ex = LocalExecutor(
+                experiment.dir, runner_modules=("lock_wait",), poll_interval=0.02
+            )
+            job_id = ex.submit(_detection_job())
+            _until(seen.exists, "the job to start")
+            assert seen.read_text(encoding="utf-8-sig") == str(experiment.dir)
+
+            # Its own holder file, by kind: not by the `Popen` pid, which on Windows is a
+            # venv's launcher, not the interpreter that writes the file.
+            assert "worker" in Experiment.lock_holder(experiment.dir).kinds
+
+            # The launcher stops cleanly: the job still writes, so it stays held.
+            experiment.close()
+            assert (
+                el._read_lock_file(el._lock_path(experiment.dir))["released"] is False
+            )
+
+            go.touch()
+            assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
+            _until(
+                lambda: el._read_lock_file(el._lock_path(experiment.dir))["released"],
+                "the job's own clean stop to release the experiment",
+            )
+    finally:
+        other.forget_holds()
+
+
+def test_a_worker_refused_at_start_is_not_failed_by_its_launcher(tmp_path, monkeypatch):
+    """§6: a worker refused at start writes nothing and exits 1; the experiment is another
+    computer's, which settles the record. The launcher, which no longer holds it either, must
+    not settle it in its place ("worker exited without completing")."""
+    with _runner_module(tmp_path, monkeypatch, "dummy_refused", "pass"):
+        ex = LocalExecutor(
+            tmp_path, runner_modules=("dummy_refused",), poll_interval=0.02
+        )
+        other.other_holds(tmp_path)  # another computer has the experiment
+        job_id = ex.submit(_detection_job())
+        assert ex._procs[job_id].wait(timeout=60) == 1
+        before = other.tree_bytes(tmp_path / "runs")
+
+        list(ex.stream_progress(job_id))
+
+    assert other.tree_bytes(tmp_path / "runs") == before
+
+
+def test_a_worker_whose_job_ignores_its_lost_hold_exits_without_writing_more(
+    tmp_path, monkeypatch
+):
+    """§6: a worker whose job has not stopped ``LOST_HOLD_EXIT_S`` after its lost-hold cancel
+    exits 1 and writes nothing more, which is what makes a forced take-over's wait enough.
+    """
+    started = tmp_path / "started"
+    go = tmp_path / "go"
+    body = (
+        "import time\n"
+        "from detail.storage import experiment_lock\n"
+        f"Path({str(started)!r}).touch()\n"
+        f"while not Path({str(go)!r}).exists():\n"
+        "    time.sleep(0.02)\n"
+        "experiment_lock.LockKeeper.refresh_all()  # the keeper's next refresh, now\n"
+        "time.sleep(120)  # a blocking backend: the cancel never reaches it\n"
+    )
+    with _runner_module(tmp_path, monkeypatch, "dummy_stubborn", body):
+        ex = LocalExecutor(
+            tmp_path, runner_modules=("dummy_stubborn",), poll_interval=0.02
+        )
+        job_id = ex.submit(_detection_job())
+        run_dir = ex._runs[job_id]
+        proc = ex._procs[job_id]
+        try:
+            _until(started.exists, "the job to start")
+            other.other_takes_over(tmp_path)
+            go.touch()
+            assert proc.wait(timeout=60) == 1
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    assert rundir.cancel_requested(run_dir)  # the one write a lost hold makes
+    assert rundir.read_status(run_dir) == JobStatus.RUNNING, "it wrote after the loss"

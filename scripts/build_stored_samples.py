@@ -294,6 +294,18 @@ def step(step_id: str) -> Callable:
 # --------------------------------------------------------------------------- #
 # The isolated machine
 # --------------------------------------------------------------------------- #
+#: The computer every sample set is built on, as the experiment lock's files name it: the
+#: lock module's two environment variables (``storage/experiment_lock.py``). It is the
+#: test suite's stand-in computer (``tests/conftest.py``): a set is zipped while the build
+#: still holds its experiment, so a set naming any other computer is "in use" there, and
+#: every test that opens a placed set would be refused. Named as the suite's, a placed set
+#: is an experiment this computer left open with an older Detail, which it opens as its own.
+SAMPLE_COMPUTER_ENV = {
+    "DETAIL_COMPUTER_ID": "7e577e577e57",
+    "DETAIL_COMPUTER_NAME": "test-computer",
+}
+
+
 def isolate_machine(out: Path, models: str) -> None:
     """Point every machine folder at ``out`` before ``detail`` is imported.
 
@@ -313,6 +325,9 @@ def isolate_machine(out: Path, models: str) -> None:
     os.environ["DETAIL_CONFIG_DIR"] = str(config_dir)
     os.environ["DETAIL_MODEL_DIR"] = str(machine / "models")
     os.environ["DETAIL_PREVIEW_DIR"] = str(machine / "previews")
+    # The experiment lock names the computer in its files (DESIGN_PLAN.md §6): a fixed id
+    # and name, so no sample names the computer that built it.
+    os.environ.update(SAMPLE_COMPUTER_ENV)
     (config_dir / "storage.yaml").write_text(
         "schema_version: 1\n"
         "storage:\n"

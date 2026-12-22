@@ -674,3 +674,33 @@ def test_the_per_part_cases_cover_the_table():
     assert _nest("a.b[].*.c", {LATER: 1}) == {
         "a": {"b": [{"an_id": {"c": {LATER: 1}}}]}
     }
+
+
+# --- the exclusive create (the experiment lock's first lock.yaml, DESIGN_PLAN.md §6) ---- #
+def test_an_exclusive_create_writes_the_number_first_and_only_once(tmp_path):
+    path = tmp_path / "lock.yaml"
+    storage_records.create_record_exclusive(
+        path, "experiment_lock", {"computer_id": "a", "schema_version": 9}
+    )
+    assert path.read_text(encoding="utf-8-sig").splitlines()[0] == "schema_version: 1"
+    assert records.read_record(path, "experiment_lock") == {
+        "schema_version": 1,
+        "computer_id": "a",
+    }
+    with pytest.raises(FileExistsError):
+        storage_records.create_record_exclusive(
+            path, "experiment_lock", {"computer_id": "b"}
+        )
+    assert records.read_record(path, "experiment_lock")["computer_id"] == "a"
+
+
+def test_an_exclusive_create_of_a_value_that_is_not_plain_data_leaves_no_file(tmp_path):
+    path = tmp_path / "lock.yaml"
+    with pytest.raises(yaml.representer.RepresenterError):
+        records.create_record_exclusive(path, "experiment_lock", {"token": object()})
+    assert not path.exists()
+
+
+def test_an_exclusive_create_is_for_yaml_records_only(tmp_path):
+    with pytest.raises(ValueError, match="not a YAML record"):
+        records.create_record_exclusive(tmp_path / "a.csv", "recordings_table", {})

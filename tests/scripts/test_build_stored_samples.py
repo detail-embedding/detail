@@ -17,6 +17,7 @@ Each refusal has a passing case beside it, so a check that stopped refusing woul
 from __future__ import annotations
 
 import json
+import os
 import sys
 import zipfile
 from pathlib import Path
@@ -60,6 +61,26 @@ def test_the_build_refuses_to_isolate_after_detail_is_imported(tmp_path):
     with pytest.raises(RuntimeError, match="detail is already imported"):
         build.isolate_machine(tmp_path / "out", "stand-in")
     assert not (tmp_path / "out").exists()
+
+
+def test_the_build_names_the_suites_computer():
+    """The experiment lock writes the computer's id and name into each experiment it
+    opens; a set built with the builder's own would name that computer
+    (DESIGN_PLAN.md §6). The build sets the two variables the lock reads, to the suite's
+    stand-in computer: a set is zipped while the build holds its experiment, so a set
+    naming another computer is in use there, and the suite could not open it."""
+    import inspect
+
+    from detail.storage import experiment_lock
+
+    suite = {
+        name: os.environ[name]
+        for name in (experiment_lock.COMPUTER_ID_ENV, experiment_lock.COMPUTER_NAME_ENV)
+    }
+    assert build.SAMPLE_COMPUTER_ENV == suite
+    assert "os.environ.update(SAMPLE_COMPUTER_ENV)" in inspect.getsource(
+        build.isolate_machine
+    )
 
 
 def test_logs_and_other_folders_stay_out_of_a_set(tmp_path):

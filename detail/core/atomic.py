@@ -246,6 +246,18 @@ def _on_drvfs(path: str, table: tuple[tuple[str, bool], ...]) -> bool:
     return drvfs
 
 
+def unlink(path: Path | str) -> None:
+    """Delete ``path`` with the Windows retry; a file already gone is fine.
+
+    On Windows a file another process has open cannot be deleted for that instant (WinError
+    32), the same sharing violation ``replace`` rides out. That is the normal case for a
+    per-process file other processes read to learn whether its owner is alive, an owner file
+    or a lock's holder file: its owner deletes it while they may be reading it, and a bare
+    ``unlink`` there turns the owner's clean stop into an exception.
+    """
+    retry_on_lock(lambda: Path(path).unlink(missing_ok=True), path=path)
+
+
 # An atomic write keeps a *reader* from seeing a torn file; it does nothing for two writers
 # doing read-modify-write on the same file, or for two processes allocating the next id from
 # a directory scan. That needs mutual exclusion, and it is needed at more than one level —

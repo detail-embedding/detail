@@ -17,6 +17,7 @@ polygon editor — use the GUI) and render-preview (interactive — use the GUI)
 import csv
 import errno
 import json
+import math
 import os
 import subprocess
 import sys
@@ -34,6 +35,7 @@ import tqdm
 from detail import console
 from detail import docs_access
 from detail import surfaces
+from detail.api import active as active_runs
 from detail.api import animation as _animation
 from detail.api import clip_montage as _clip_montage
 from detail.api.clip_render import CLIP_SIZE_PX
@@ -78,10 +80,13 @@ from detail.core.errors import UserInputError
 from detail.core.ids import sorted_by_id
 from detail.core.protocols import ModelNotReadyError
 from detail.core.utils import resolve_compute, seconds_to_t_ns
+from detail.storage import experiment_lock
 from detail.storage import metadata as metadata_store
 from detail.storage import snapshots as snapshots_store
 from detail.storage import streams as streams_store
 from detail.storage import tool_runs
+from detail.storage.experiment_lock import ComputerIdError
+from detail.storage.experiment_lock import ExperimentInUseError
 from detail.storage.export import ExperimentChangedError
 from detail.transforms.constructors import DEFAULT_CONSTRUCTOR
 from detail.transforms.constructors import surfaced_constructors
@@ -153,14 +158,70 @@ def _classes_from_specs(class_specs: tuple[str, ...]) -> list[LabelingClass]:
     return number_classes(rows)
 
 
+#: The commands that only read, as ``"group command"``. Each opens through
+#: :func:`_read_experiment`, so it takes nothing, writes nothing, and works while another
+#: computer holds the experiment (DESIGN_PLAN §15); ``experiment check`` reads the folder
+#: without opening it, so it also works on one this Detail refuses. Every other command that opens an
+#: experiment holds it, the ``attach`` commands included: their backstops write.
+#: ``tests/test_cli_experiment_lock.py`` checks this tuple against the commands themselves.
+READ_ONLY_COMMANDS: tuple[str, ...] = (
+    "experiment status",
+    "experiment check",
+    "experiment list-stream-presets",
+    "experiment list-headings",
+    "recording status",
+    "recording verify",
+    "process list",
+    "process status",
+    "dataset list",
+    "dataset status",
+    "train list",
+    "train status",
+    "distill list",
+    "distill status",
+    "analysis list",
+    "analysis status",
+    "analysis audit",
+    "analysis snapshots",
+    "comparison list",
+    "export list",
+    "notes show",
+    "keypoints examples list",
+    "keypoints examples show",
+)
+
+#: Commands that take ``--experiment``, ignore it and open nothing.
+OPENS_NOTHING: tuple[str, ...] = ("model check", "model install")
+
+
+def _could_not_open(experiment_dir: Path, e: Exception) -> click.ClickException:
+    """The one ``Error:`` line for an experiment that cannot be opened, read-only or not.
+
+    A refused stored file says its sentence and its detail line (``StoredFormatError.text``).
+    """
+    said = e.text if isinstance(e, StoredFormatError) else e
+    return click.ClickException(
+        f"could not open experiment at {experiment_dir}: {said}"
+    )
+
+
+def _read_experiment(experiment_dir: Path) -> Experiment:
+    """Open an experiment to read it: takes nothing, writes nothing, reconciles nothing."""
+    try:
+        return Experiment.open(experiment_dir, read_only=True)
+    except (FileNotFoundError, ValueError) as e:
+        raise _could_not_open(experiment_dir, e)
+
+
 def _open_experiment(experiment_dir: Path) -> Experiment:
+    """Open an experiment to write or launch: holds it for this computer (§15)."""
     try:
         experiment = Experiment.open(experiment_dir)
     except (FileNotFoundError, ValueError) as e:
-        said = e.text if isinstance(e, StoredFormatError) else e
-        raise click.ClickException(
-            f"could not open experiment at {experiment_dir}: {said}"
-        )
+        raise _could_not_open(experiment_dir, e)
+    except (ExperimentInUseError, ComputerIdError) as e:
+        # Another computer has it, or this one has no id: the refusal says what to do.
+        raise click.ClickException(str(e))
     # A one-recording run interrupted by Ctrl-C, a closed terminal or a script that never
     # waited leaves `recording.yaml` behind its `job.json`; every command adopts the real
     # status first, as the GUI does on open (issue #28, finding 5).
@@ -819,7 +880,14 @@ _MIN_CONF_OPT = click.option(
 #: message naming the thing and what to do; a later user-condition error joins this tuple
 #: by name. Never ``ValueError`` or ``Exception``: a bug must keep its traceback.
 #: ``ExperimentChangedError``: something wrote to the experiment while it was exported.
-USER_ERRORS: tuple[type[BaseException], ...] = (UserInputError, ExperimentChangedError)
+#: ``ExperimentInUseError`` / ``ComputerIdError``: the experiment lock's refusals (§6), raised
+#: by any launch a command makes after its open.
+USER_ERRORS: tuple[type[BaseException], ...] = (
+    UserInputError,
+    ExperimentChangedError,
+    ExperimentInUseError,
+    ComputerIdError,
+)
 
 #: The ``OSError`` numbers the root group shows as one line: the folder or disk the user
 #: chose cannot take the write. Any other ``OSError`` (a missing file DETAIL expected to
@@ -951,6 +1019,16 @@ def _print_version(ctx: click.Context, _param: click.Parameter, value: bool) -> 
 )
 def main() -> None:
     """DETAIL — segmentation / tracking / embedding pipeline for behavioral video."""
+    experiment_lock.set_process_kind("command")
+    experiment_lock.on_hold_lost(_exit_taken_over)
+
+
+def _exit_taken_over(experiment_dir: Path) -> None:
+    """What a command does when another computer takes its experiment over: say so and stop
+    at once, writing nothing more. Called on the lock keeper's thread, hence ``os._exit``.
+    """
+    click.echo(f"Error: {experiment_lock.lost_hold_text(experiment_dir)}", err=True)
+    os._exit(1)
 
 
 # --------------------------------------------------------------------------- #
@@ -977,6 +1055,79 @@ def experiment_create(name: str, parent_dir: Path) -> None:
     except (FileExistsError, ValueError) as e:
         raise click.ClickException(str(e))
     click.echo(f"created experiment: {proj.dir}")
+
+
+@experiment.command("take-over")
+@_EXPERIMENT_OPT
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Also take an experiment another computer is still using. Its runs are stopped, "
+    "and this command waits about 40 seconds before it returns.",
+)
+@click.option("--yes", is_flag=True, help="Do not ask before taking it over.")
+def experiment_take_over(experiment_dir: Path, force: bool, yes: bool) -> None:
+    """Take over an experiment another computer left open.
+
+    Use it when Detail on the other computer crashed, or the computer was turned off, and
+    the experiment still says it is in use there. With --force it also takes an experiment
+    the other computer is still using, when nobody can close Detail there.
+    """
+    holder = Experiment.lock_holder(experiment_dir)
+    state = holder.state if holder is not None else "free"
+    if state == "unreadable":
+        raise click.ClickException(experiment_lock.being_opened_text())
+    # The reader's own judgement (§6: this clock, with the margin) decides what to ask, as it
+    # decides what every other command says; the take-over itself measures on the file
+    # system's clock and refuses a lock that is fresh again.
+    fresh = state in ("in_use", "closing")
+    if state in ("free", "here"):
+        _open_experiment(experiment_dir)
+        click.echo("Nothing to take over: no other computer has this experiment.")
+        return
+    if fresh and not force:
+        text = (
+            experiment_lock.closing_text(holder)
+            if state == "closing"
+            else experiment_lock.in_use_text(holder)
+        )
+        raise click.ClickException(f"{text}\n{_FORCE_HINT}")
+    if fresh:
+        runs = [
+            active_runs.run_line(run)
+            for run in Experiment.runs_in_progress(experiment_dir)
+        ]
+        click.echo(experiment_lock.force_question(holder, runs))
+    else:
+        click.echo(experiment_lock.left_open_question(holder))
+    if not yes:
+        click.confirm("Take the experiment over?", abort=True)
+    shown: list[int] = []
+
+    def countdown(fraction: float, message: str) -> None:
+        # One line every ten seconds of the wait (40, 30, ... 0 s left), not one a second.
+        left = (1.0 - fraction) * experiment_lock.LOCK_FORCE_WAIT_S
+        bucket = math.ceil(left / 10)
+        if bucket not in shown:
+            shown.append(bucket)
+            click.echo(message, err=True)
+
+    try:
+        if fresh:
+            Experiment.force_take_over(experiment_dir, progress=countdown)
+        else:
+            Experiment.open(experiment_dir, take_over=True)
+    except ExperimentInUseError as e:
+        hint = "" if force else f"\n{_FORCE_HINT}"
+        raise click.ClickException(f"{e}{hint}")
+    click.echo(f"Taken over: this computer now has {experiment_dir}.")
+
+
+#: Shown after a refusal to take over an experiment that is still being used.
+_FORCE_HINT = (
+    "If nobody can close Detail there, take it anyway with: "
+    "detail experiment take-over --force --experiment DIR"
+)
 
 
 def _unreadable_line(entry) -> str:
@@ -1016,7 +1167,7 @@ def _echo_unreadable(entries) -> None:
 @_EXPERIMENT_OPT
 def experiment_status(experiment_dir: Path) -> None:
     """Show experiment identity + recording list + per-recording run counts."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     click.echo(f"experiment: {proj.dir}")
     # One recording.yaml that cannot be read (a hand edit, a sync conflict, a file this user
     # may not read) costs its own line, never the rest (`dirscan.list_each`, #152).
@@ -1626,7 +1777,7 @@ def recording_verify(experiment_dir: Path, recording_id: str) -> None:
     """
     from detail.storage import recording as recording_store
 
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     rec = _recording(proj, recording_id)
     if not recording_store.video_files(recording_store.read_recording(rec.dir)):
         click.echo(f"{recording_id}: no video yet, so there is nothing to check")
@@ -1959,7 +2110,7 @@ def recording_add_stream(
 @_EXPERIMENT_OPT
 def experiment_list_stream_presets(experiment_dir: Path) -> None:
     """List saved stream-import presets (Section 3)."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     presets = proj.list_stream_presets()
     if not presets:
         click.echo("no saved stream presets")
@@ -2034,7 +2185,7 @@ def experiment_import_stream_preset(
 @_EXPERIMENT_OPT
 def experiment_list_headings(experiment_dir: Path) -> None:
     """List saved heading definitions (egocentric alignment)."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     definitions = proj.heading_definitions()
     if not definitions:
         click.echo("no saved heading definitions")
@@ -2459,7 +2610,7 @@ def recording_import_labels(
 @_RECORDING_OPT
 def recording_status(experiment_dir: Path, recording_id: str) -> None:
     """Show recording video parts, arenas, and run history."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     try:
         sess = _recording(proj, recording_id)
     except (FileNotFoundError, ValueError) as e:
@@ -3881,7 +4032,7 @@ def process_embedding(
 @_EXPERIMENT_OPT
 def process_list(experiment_dir: Path) -> None:
     """List the experiment's processing runs (run_NNN)."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     runs = proj.processing_runs
     unreadable = _read_unreadable(proj, "run")
     if not runs and not unreadable:
@@ -3901,7 +4052,7 @@ def process_list(experiment_dir: Path) -> None:
 @_EXPERIMENT_OPT
 def process_status(run_id: str, experiment_dir: Path) -> None:
     """Show one processing run: module, status, and per-recording run ids."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     record = _processing_record(proj, run_id, experiment_dir)
     click.echo(f"run: {record.get('id')}")
     click.echo(f"  module: {record.get('module_id')}")
@@ -4183,7 +4334,7 @@ def dataset_label(
 @_EXPERIMENT_OPT
 def dataset_list(experiment_dir: Path) -> None:
     """List the experiment's training datasets."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     datasets = proj.datasets
     unreadable = _read_unreadable(proj, "dataset")
     if not datasets and not unreadable:
@@ -4202,7 +4353,7 @@ def dataset_list(experiment_dir: Path) -> None:
 @_EXPERIMENT_OPT
 def dataset_status(dataset_id: str, experiment_dir: Path) -> None:
     """Show one dataset's record."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     try:
         record = proj.dataset_record(dataset_id)
     except FileNotFoundError as e:
@@ -4423,7 +4574,7 @@ def train_stop(model_id: str, experiment_dir: Path) -> None:
 @_EXPERIMENT_OPT
 def train_list(experiment_dir: Path) -> None:
     """List the experiment's trained models."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     models = proj.models
     unreadable = _read_unreadable(proj, "model")
     if not models and not unreadable:
@@ -4442,7 +4593,7 @@ def train_list(experiment_dir: Path) -> None:
 @_EXPERIMENT_OPT
 def train_status(model_id: str, experiment_dir: Path) -> None:
     """Show one trained model's record (classes, final metrics, best epoch so far)."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     try:
         record = proj.model_record(model_id)
     except FileNotFoundError as e:
@@ -4736,7 +4887,7 @@ def distill_run(
 @_EXPERIMENT_OPT
 def distill_list(experiment_dir: Path) -> None:
     """List the experiment's distill runs (distill_NNN)."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     runs = proj.distill_runs
     unreadable = _read_unreadable(proj, "distill")
     if not runs and not unreadable:
@@ -4758,7 +4909,7 @@ def distill_list(experiment_dir: Path) -> None:
 @_EXPERIMENT_OPT
 def distill_status(run_id: str, experiment_dir: Path) -> None:
     """Show one distill run: status + each stage's produced dataset / model id."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     try:
         record = proj.distill_run_record(run_id)
     except FileNotFoundError as e:
@@ -5483,17 +5634,18 @@ def analysis_run(
 @_EXPERIMENT_OPT
 def analysis_list(experiment_dir: Path) -> None:
     """List the experiment's analysis runs (an_NN)."""
-    proj = _open_experiment(experiment_dir)
-    # One job.json read per run, so a listing never shows a status the job disagrees with.
-    proj.reconcile_analysis_runs()
+    proj = _read_experiment(experiment_dir)
     runs = proj.analysis_runs
     unreadable = _read_unreadable(proj, "analysis_run")
     if not runs and not unreadable:
         click.echo("(no analysis runs)")
         return
     for r in runs:
+        # One job.json read per run, so a listing never shows a status the job disagrees
+        # with; it reads only, so it shows the settled status and writes nothing (§15).
+        status = proj.analysis_record_as_settled(r.id, {"status": r.status})["status"]
         click.echo(
-            f"  {r.id:8s} module={r.module_id:16s} status={r.status:10s} "
+            f"  {r.id:8s} module={r.module_id:16s} status={status:10s} "
             f"recordings={len(r.recording_ids)}"
         )
     _echo_unreadable(unreadable)
@@ -5543,14 +5695,15 @@ def analysis_status(run_id: str, experiment_dir: Path) -> None:
     from detail.configs.describe import describe_config, iter_config_models
     from detail.storage import analysis_runs as analysis_store
 
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     try:
-        # Against the job envelope first: a runner that wrote an optimistic status and then
-        # died leaves a record that reads healthy (see `core/dataclasses.py::reconciled_status`).
-        proj.reconcile_analysis_run(run_id)
         record = proj.analysis_record(run_id)
     except FileNotFoundError:
         raise click.ClickException(f"no analysis run {run_id!r} in {experiment_dir}")
+    # Against the job envelope: a runner that wrote an optimistic status and then died leaves
+    # a record that reads healthy (`core/dataclasses.py::reconciled_status`). It reads only,
+    # so it shows the settled record and writes nothing (§15).
+    record = proj.analysis_record_as_settled(run_id, record)
     click.echo(f"analysis: {record.get('id')}")
     click.echo(f"  module: {record.get('module_id')}")
     click.echo(f"  status: {record.get('status')}")
@@ -5598,7 +5751,7 @@ def analysis_snapshots(
     result that was cited stays reachable after the run is reopened and re-cut. **Which comparison
     used one is derived** by reading the comparisons back, never stored on the snapshot.
     """
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     try:
         record = proj.analysis_record(run_id)
     except FileNotFoundError:
@@ -6323,7 +6476,7 @@ def analysis_audit(
     """
     from detail.api.query import QueryRun
 
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     run = proj.authored_run(run_id)
     if run is None:
         raise click.ClickException(
@@ -8134,7 +8287,7 @@ def comparison_export(comparison_id, experiment_dir, out_dir, formats, theme) ->
 @_EXPERIMENT_OPT
 def comparison_list(experiment_dir) -> None:
     """List the experiment's comparisons (cmp_NN)."""
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     comps = proj.comparisons
     unreadable = _read_unreadable(proj, "comparison")
     if not comps and not unreadable:
@@ -8500,7 +8653,7 @@ def export_list(
     """Show what this subject can produce, and what ships beside each artifact."""
     from detail.api import exporters
 
-    proj = _open_experiment(experiment_dir)
+    proj = _read_experiment(experiment_dir)
     subject = _resolve_subject(
         proj, subject_kind, recording, run, analysis_run, distill_run
     )
@@ -8840,7 +8993,7 @@ _NOTES_ID_ARG = click.argument("entry_id", required=False, default="")
 @_NOTES_ID_ARG
 def notes_show(experiment_dir: Path, kind: str, entry_id: str) -> None:
     """Print the notes on one entry."""
-    experiment = _open_experiment(experiment_dir)
+    experiment = _read_experiment(experiment_dir)
     try:
         text = experiment.notes(kind, entry_id)
     except (ValueError, FileNotFoundError) as e:

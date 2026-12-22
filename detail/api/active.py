@@ -290,6 +290,32 @@ def _runs_of(experiment) -> list[ActiveRun]:
     return found
 
 
+def runs_of(experiment_dir: Path | str) -> list[ActiveRun]:
+    """One experiment's runs that are still going, newest first. Reads records, writes none.
+
+    What a forced take-over of the experiment would stop (`Experiment.runs_in_progress`).
+    """
+    from detail.api.experiment import Experiment
+
+    going = [run for run in _runs_of(Experiment(experiment_dir)) if run.is_active]
+    return sorted(going, key=lambda run: run.created_at or "", reverse=True)
+
+
+def run_line(run: ActiveRun) -> str:
+    """One run as a forced take-over's warning lists it: ``{label}, started {since}``."""
+    from datetime import datetime
+
+    from detail.storage import experiment_lock
+
+    try:
+        started = datetime.fromisoformat(run.created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return run.label
+    if started.tzinfo is None:
+        started = started.astimezone()
+    return f"{run.label}, started {experiment_lock.format_since(started)}"
+
+
 def list_active(*, include_failed: bool = True) -> list[ActiveRun]:
     """Every run that is pending or running, newest first, across every experiment.
 

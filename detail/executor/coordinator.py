@@ -17,11 +17,13 @@ finalizes the run (the coordinator pid reads dead).
 import contextlib
 import os
 import sys
+import threading
 from pathlib import Path
 
 from detail.api.experiment import Experiment, RunOrchestrator
 from detail.core.dataclasses import ACTIVE_STATUSES, processing_progress_to_dict
 from detail.executor.runners import RUNNER_MODULES_ENV, import_runner_modules
+from detail.storage import experiment_lock
 from detail.storage import runs as runs_store
 
 
@@ -36,6 +38,17 @@ def _mark_terminal(experiment_root, run_id: str, status: str, error: str) -> Non
             runs_store.write_run(experiment_root, run_id, record)
 
 
+def _end_taken_over(experiment_root, run_id: str) -> None:
+    """End the run ``cancelled``, saying another computer took the experiment (§6), whatever
+    the orchestrator wrote as its stopped pieces ended, or if it raised. The one write a lost
+    hold allows; best effort, like ``_mark_terminal``."""
+    with contextlib.suppress(Exception):
+        record = runs_store.read_run(experiment_root, run_id)
+        record["status"] = "cancelled"
+        record["error"] = experiment_lock.lost_hold_text(experiment_root)
+        runs_store.write_run(experiment_root, run_id, record)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
@@ -45,9 +58,28 @@ def main(argv: list[str] | None = None) -> int:
     experiment_root = run_dir.parents[1]  # <experiment>/runs/<run_id> -> <experiment>
     modules = [m for m in os.environ.get(RUNNER_MODULES_ENV, "").split(",") if m]
     import_runner_modules(modules)
+    # A coordinator holds its experiment through `Experiment.open` below and keeps it fresh
+    # after the app that launched it has gone (§6). If another computer takes the experiment
+    # over, the run is cancelled, so the orchestrator stops its live pieces.
+    experiment_lock.set_process_kind("coordinator")
+    lost = threading.Event()
+
+    def on_lost(_experiment_dir) -> None:
+        lost.set()
+        runs_store.request_cancel(experiment_root, run_id)
+
+    experiment_lock.on_hold_lost(on_lost)
     try:
         record = runs_store.read_run(experiment_root, run_id)
-        experiment = Experiment.open(experiment_root)
+        try:
+            experiment = Experiment.open(experiment_root)
+        except (
+            experiment_lock.ExperimentInUseError,
+            experiment_lock.ComputerIdError,
+        ):
+            # Refused at start: the experiment is another computer's. Write nothing; that
+            # computer's reconcile settles this run's record.
+            return 1
 
         def emit(p) -> None:
             runs_store.write_progress(
@@ -71,12 +103,16 @@ def main(argv: list[str] | None = None) -> int:
         _mark_terminal(experiment_root, run_id, "cancelled", "interrupted (SIGINT)")
         return 1
     except Exception as exc:  # noqa: BLE001 — backstop; never leave the run "running"
-        _mark_terminal(
-            experiment_root,
-            run_id,
-            "failed",
-            f"coordinator error: {type(exc).__name__}: {exc}",
-        )
+        if not lost.is_set():
+            _mark_terminal(
+                experiment_root,
+                run_id,
+                "failed",
+                f"coordinator error: {type(exc).__name__}: {exc}",
+            )
+            return 1
+    if lost.is_set():
+        _end_taken_over(experiment_root, run_id)
         return 1
     return 0
 

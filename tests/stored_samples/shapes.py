@@ -78,11 +78,12 @@ def derive_set(root: Path) -> dict[str, dict[str, dict]]:
     }
 
 
-#: A shape change no committed set holds a file of yet, and why. One line: the
-#: experiment's number 2 is written only when an experiment first stores a feature of
-#: ``formats.EXPERIMENT_FEATURES``, and that list has no row yet. The first feature that
-#: raises the number adds the sample and removes this line
-#: (``tests/storage/test_stored_samples.py`` fails on a line a set does hold).
+#: A shape change no committed set holds a file of yet, and why. The experiment's number 2
+#: is written only when an experiment first stores a feature of
+#: ``formats.EXPERIMENT_FEATURES``, and that list has no row yet; the first feature that
+#: raises the number adds the sample and removes its line. Each line goes when a
+#: set holds its file (``tests/storage/test_stored_samples.py`` fails on a line a set does
+#: hold).
 NO_SAMPLE_YET: dict[tuple[str, int, int], str] = {
     ("experiment_config", 2, 1): (
         "no feature raises the experiment's number yet (EXPERIMENT_FEATURES is empty)"

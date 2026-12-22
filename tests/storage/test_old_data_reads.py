@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import pytest
 
+from detail.core import formats
 from tests.stored_samples import place
 from tests.stored_samples import probes
 from tests.stored_samples import reading
@@ -59,9 +60,24 @@ def test_every_format_in_a_set_has_a_probe(placed):
     assert stored - kinds == set(), "formats with a file in this set and no probe"
 
 
+def _first_written_after(kind: str, set_name: str) -> bool:
+    """Whether ``kind`` was first written after ``set_name`` was built: its first
+    ``ShapeChange`` names a later set, as the experiment lock's files name ``v1.2.0``.
+    """
+    row = formats.FORMATS.get(kind)
+    first = row.shapes[0].sample_set if row is not None and row.shapes else ""
+    return bool(first) and SETS.index(first) > SETS.index(set_name)
+
+
 def test_every_kind_of_file_has_a_sample(placed):
+    """A kind first written after this set was built is not expected in it. The newest
+    set has no set after it, so it is held to every kind."""
     with_units = set(probes.units_by_kind(placed))
-    every = {probe.kind for probe in (*probes.PROBES, probes.EXPORT_FILES)}
+    every = {
+        probe.kind
+        for probe in (*probes.PROBES, probes.EXPORT_FILES)
+        if not _first_written_after(probe.kind, placed.name)
+    }
     assert every - with_units == set(), "kinds with a probe and no sample in this set"
 
 

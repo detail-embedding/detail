@@ -115,7 +115,8 @@ def test_double_clicking_a_row_reaches_that_kinds_page(
             for s in active.RUN_KINDS
         },
     )
-    monkeypatch.setattr(MainWindow, "_open_experiment", lambda self, e: None)
+    # True: the experiment was taken and opened (False means another computer has it).
+    monkeypatch.setattr(MainWindow, "_open_experiment", lambda self, e: True)
 
     row = active.ActiveRun(
         kind=spec.kind,

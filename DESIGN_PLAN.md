@@ -39,7 +39,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Recording Structure | Approved |
 | Storage Abstraction | Approved; **not built** beyond local paths. `storage/locations.py` resolves the `default` alias's local `root`, `model_cache` and `preview_cache`, plus the `video_roots` / `export_roots` aliases; the `StorageLocation` abstraction (`video_uri` / `fs_store`), cloud aliases (`type: s3` / `gdrive`), `volume_label` and zarr sharding are design only. |
 | Model Abstraction | Approved |
-| Executor / Cloud Compute | Approved |
+| Executor / Cloud Compute | Approved. **Built (#187):** *The experiment lock* and `local.start_detached` (§6): one computer works on an experiment at a time. |
 | Detection Jobs | Approved |
 | Detection Outputs | Approved |
 | Spatial Definitions | Approved |
@@ -47,7 +47,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Custom Model Training | Approved |
 | Tracking | Approved |
 | Embedding Generation | Approved |
-| Python API and CLI | Approved |
+| Python API and CLI | Approved. **Built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, read_only=)`, `Experiment.force_take_over`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. |
 | Processing Modules (§6.5) | Approved |
 | Module Families & Analysis Modules (§16) | **Implemented.** Three modules in `ANALYSIS_MODULES`: `location_export`, `query`, `temporal_clustering`. `query` / `temporal_clustering` pool across the cohort. A fourth, `query_eval` (retrieval scored against a behavior stream, §3), has since been removed, and with it the only module that joined a stream. |
 | Annotation Import/Export (§17) | **COCO masks export built** — the `masks` export target on a detection run (`api/export_targets.py`), through the export backbone. Not built: MOTS / MOT for tracked runs, the `with_frames` bundle, and import (Phase 2). |
@@ -1161,7 +1161,7 @@ All timestamps are **integer nanoseconds from the first shown frame of the first
 
 ### Recording import (queue + bundle manifest)
 
-Recordings are imported **non-blockingly**: the GUI hands a batch to an app-level queue (`gui/import_queue.py`) and returns immediately; one background worker drains it batch by batch. Within a batch, `api/imports.py::import_pending` imports recordings **in parallel** when `core/utils.transcode_parallelism()` is above 1 (`min(4, cpu_count)`, overridden by `DETAIL_MAX_TRANSCODE_PARALLELISM`) and more than one recording has video or streams to import, and sequentially otherwise. At submit, **all** the recording shells are created at once (dir + metadata row + tags) so the whole bout is visible immediately — metadata-only recordings land `ready`, ones with pending video/streams land `queued`. `recording.yaml`'s `import_status` (`ready` | `queued` | `importing` | `failed` | `cancelled`) is persisted so a crashed import is visible + deletable, not stuck. **The process doing an import owns it** (#54): `storage/recording.py::set_import_status` writes an owner file, `import.pid` beside `recording.yaml` (`storage/owner_file.py`: the process id and the process's start time, which tells it from a later process given the same id), before it writes `queued` or `importing`, and removes it after it writes any other status. Wherever an experiment is opened (the GUI, and every `detail` command), `Experiment.reconcile_imports` settles each `queued`/`importing` recording (no resume — in-memory queue) by its owner: an owner still running (another window's queue, an import in another terminal) is left alone; one that is gone, killed outright, is `cancelled` with `import_error: the process stopped without reporting (it may have been killed)`; a recording with no owner file (queued before #54) is `failed`, as before; one whose `recording.yaml` cannot be read is skipped. `import_error` is present only with that settled status. The GUI's Add recordings window and the bundle import (`build_specs`, from the GUI and the CLI) produce a `RecordingImportSpec` (`api/imports.py`: a `name`, an optional `id` — `create_shell` mints one when it is absent and keeps the one a bundle names — grouping vars + *optional* ordered video parts + streams) executed by one path — `create_shell` (fast) then `import_data` (video parts in order, then streams; the slow, deferrable part). The CLI's `recording create` and `recording add-video` build no spec: they call `Experiment.add_recording` and `Recording.add_video_part` directly. The **source video path is never persisted** (Tenet 6 — it's external/absolute); a queued recording's pending source is held in the in-memory queue and shown in the Recordings view. Cancel keeps completed recordings and marks the remaining `queued` ones `cancelled` (tags preserved, not deleted).
+Recordings are imported **non-blockingly**: the GUI hands a batch to an app-level queue (`gui/import_queue.py`) and returns immediately; one background worker drains it batch by batch. Within a batch, `api/imports.py::import_pending` imports recordings **in parallel** when `core/utils.transcode_parallelism()` is above 1 (`min(4, cpu_count)`, overridden by `DETAIL_MAX_TRANSCODE_PARALLELISM`) and more than one recording has video or streams to import, and sequentially otherwise. At submit, **all** the recording shells are created at once (dir + metadata row + tags) so the whole bout is visible immediately — metadata-only recordings land `ready`, ones with pending video/streams land `queued`. `recording.yaml`'s `import_status` (`ready` | `queued` | `importing` | `failed` | `cancelled`) is persisted so a crashed import is visible + deletable, not stuck. **The process doing an import owns it** (#54): `storage/recording.py::set_import_status` writes an owner file, `import.pid` beside `recording.yaml` (`storage/owner_file.py`: the process id and the process's start time, which tells it from a later process given the same id), before it writes `queued` or `importing`, and removes it after it writes any other status. Wherever an experiment is opened for writing (the GUI, and every `detail` command except the read-only ones, §15), `Experiment.reconcile_imports` settles each `queued`/`importing` recording (no resume — in-memory queue) by its owner: an owner still running (another window's queue, an import in another terminal) is left alone; one that is gone, killed outright, is `cancelled` with `import_error: the process stopped without reporting (it may have been killed)`; a recording with no owner file (queued before #54) is `failed`, as before; one whose `recording.yaml` cannot be read is skipped. `import_error` is present only with that settled status. The GUI's Add recordings window and the bundle import (`build_specs`, from the GUI and the CLI) produce a `RecordingImportSpec` (`api/imports.py`: a `name`, an optional `id` — `create_shell` mints one when it is absent and keeps the one a bundle names — grouping vars + *optional* ordered video parts + streams) executed by one path — `create_shell` (fast) then `import_data` (video parts in order, then streams; the slow, deferrable part). The CLI's `recording create` and `recording add-video` build no spec: they call `Experiment.add_recording` and `Recording.add_video_part` directly. The **source video path is never persisted** (Tenet 6 — it's external/absolute); a queued recording's pending source is held in the in-memory queue and shown in the Recordings view. Cancel keeps completed recordings and marks the remaining `queued` ones `cancelled` (tags preserved, not deleted).
 
 **Previews after import.** A finished import queues the recording's display-only previews
 (§3 *Video preview cache*) on the GUI's background queue; the CLI's `recording add-video` builds
@@ -2536,6 +2536,297 @@ The worker (`executor/worker.py`) writes both into its run directory when the jo
 - `resources.yaml` — `core/resource_peaks.PeakSampler`, a daemon thread sampling once a second: `peak_ram_bytes` (RSS of the worker **plus every descendant**, summed — DataLoader workers and multi-GPU spawn children included), `gpu_backend`, `peak_gpu_reserved_bytes`, `peak_gpu_allocated_bytes` (CUDA's own peak counters, or sampled `torch.mps.driver_allocated_memory`), `sample_interval_s`. GPU fields are `null` — not measured — when the worker never imported torch or did its GPU work in spawned children.
 
 The report's per-phase table (`activity.phase_timings`) charges each phase until the next one starts in the same unit, normalises `epoch N/M` to `training epochs` and a `" · "` detail away, and names blank rows before a unit's first named phase `starting` and blank rows after it `processing`.
+
+
+### `local.start_detached` — the one way a detached Detail process starts
+
+A detached process is one that outlives whatever launched it: a run's coordinator, and the worker of a single job. Both start through one function in `executor/local.py`, so every one of them is told which experiment it works in:
+
+```python
+def start_detached(
+    module: str,                      # e.g. "detail.executor.worker"
+    args: Sequence[str],              # its argv, e.g. [str(run_dir)]
+    *,
+    experiment_dir: Path,             # the experiment the process works in
+    runner_modules: Sequence[str],    # what it must import to find its runner
+    log_path: Path,                   # stdout + stderr are appended here
+    env: Mapping[str, str] | None = None,
+) -> subprocess.Popen:                # the started child
+```
+
+- **The command** is `child_python.module_command(module, *args)`, started in its own process group (`new_process_group_kwargs()`), with stdout and stderr appended to `log_path` (`rundir.open_log`). The `Popen` is registered with `_own_child`, as both spawns do today, so `_alive` asks the handle and never mistakes this process's own unreaped child for a live one (issue #28).
+- **The environment is built in this order**, a later step winning over an earlier one:
+  1. a copy of `os.environ`;
+  2. `env`, the caller's additions;
+  3. `child_python.module_env(...)`, which sets `PYTHONPATH`;
+  4. `DETAIL_EXPERIMENT_DIR=<experiment_dir>` and `DETAIL_RUNNER_MODULES=<",".join(runner_modules)>`, both always. An empty `runner_modules` sets the second empty, as today, so a value the launcher inherited never reaches the child.
+- **It returns the `Popen`, and each caller keeps it where it does today**: `spawn_coordinator` in `_SPAWNED_COORDINATORS`, so a running coordinator is never garbage-collected with a warning, and returns its pid; `LocalExecutor.submit` in `_procs`.
+- It is not told what kind of process it starts: a worker and a coordinator each call `set_process_kind` themselves (*The experiment lock*).
+
+`spawn_coordinator` passes the run's experiment folder (`run_dir.parents[1]`, a distill's included) and the runner modules it is given. `LocalExecutor.submit` passes its `experiment_root` and its runner modules. Nothing else in `detail/` starts a detached Detail process.
+
+**`DETAIL_EXPERIMENT_DIR` tells every detached process its experiment.** The worker reads it in `main`, before `run_job`: it calls `set_process_kind("worker")` and, when the variable is set, holds that experiment (`experiment_lock.hold`). A worker started by hand without the variable holds nothing. So a single job that outlives the app (a training, an analysis, an export) keeps the lock fresh by itself, and the app's clean stop does not free an experiment that is still being written.
+
+### The experiment lock
+
+Several people can share one data folder. **An experiment is open on one computer at a time.** Any number of Detail processes on that computer may use it together (the app, a command, a script, a run's coordinator and its workers). A process on another computer is refused until the first computer lets go, is seen to have stopped, or has the experiment taken from it by force, after a warning that lists what will be stopped there.
+
+Four rules hold everywhere below:
+
+1. **The lock stands on its own and works with today's run paths.** `require_experiment_lock` is the first call on every launch path (§15); every detached process is told its experiment by `local.start_detached`; a worker holds its experiment; a read-only open takes nothing; reconcile writes only where the experiment is held.
+2. **Reading never creates or writes anything in the lock folder, and clocks are never trusted to agree.** A reader's own clock, widened by a margin, only decides which message is shown. A take-over measures on the file system's clock.
+3. **The computer id is a keyed hash of the operating system's machine id.** Never `uuid.getnode()`, and no random fallback.
+4. **Two computers never write to one experiment at once** through the app, a command, a launch or a script that opened the experiment with `Experiment.open`. A lock that is still being refreshed is taken only by force, and a forced take-over waits, before it writes anything, until the other computer has seen it and stopped. A script that edits through a bare `Experiment(dir)` (metadata, notes, a saved preview) takes nothing and is not checked, except when it launches or deletes the experiment (§15): a script that writes opens the experiment with `Experiment.open`.
+
+`storage/experiment_lock.py` is the one module that reads or writes the lock folder.
+
+#### The folder and its two files
+
+```
+<experiment>/.detail_lock/
+    lock.yaml                          # which computer holds the experiment
+    holder_{computer_id}_{pid}.yaml    # one per Detail process on that computer using it
+    probe_{computer_id}_{pid}_{6 hex}  # exists for an instant during a take-over
+    lock.yaml.old-{8 hex}              # exists for an instant during a take-over
+```
+
+`lock.yaml` (format 1):
+
+```yaml
+schema_version: 1
+computer: lab-ws-3            # str: the network name, shown to people, never compared
+computer_id: 9f2c41d07ab3     # str: 12 hex characters (The computer id); what is compared
+token: 6b0e…                  # str: 32 hex characters, new each time the lock is taken or taken over
+since: "2026-12-18T14:02:11Z" # str: when this computer took it, ISO 8601, UTC, whole seconds
+released: false               # bool: true once the last process on that computer stopped cleanly
+```
+
+`holder_{computer_id}_{pid}.yaml` (format 1):
+
+```yaml
+schema_version: 1
+pid: 41237                      # int: the process
+kind: app                       # str: app | command | script | coordinator | worker
+started: "2026-12-18T14:02:09Z" # str: when the process started (psutil's create_time), ISO 8601, UTC
+```
+
+**Every part of both files is open.** Every copy of Detail on every computer that shares the drive reads them, old and new. A reader ignores a key it does not know, at any level, and a rewrite of `lock.yaml` keeps it. A key a newer copy adds must never lock an older copy out of its own experiment. Neither file raises the experiment's own format number.
+
+How they are created and rewritten:
+
+- `lock.yaml` is **first created with an exclusive create** (`os.open(path, O_CREAT | O_EXCL | O_WRONLY)`), which the file system grants to exactly one process.
+- `released` is changed with a **rewrite that keeps unknown keys**: read, change the one key, write a unique temporary name, `core.atomic.replace`.
+- A **holder file is rewritten whole, only by its own process** (unique temporary name, `core.atomic.replace`). Its modification time is the sign of life: nothing inside it changes between refreshes.
+- All four go through the record doorway (`storage/records.py`): `create_record_exclusive` for the first `lock.yaml`, `update_record` for `released`, `write_record` for a holder file, `read_record` for both. The two files are lines of the table of formats, `experiment_lock` and `experiment_lock_holder` (yaml, number 1, every part open, rewritten). Their number never goes up: every part is open, so a newer copy only adds keys. A file the doorway refuses reads as an unreadable lock (a `lock.yaml` being written) or no holder. The `v1.2.0` sample set is the first that holds them. A set is zipped while the build still holds its experiment, so the build runs as the test suite's stand-in computer (`SAMPLE_COMPUTER_ENV` in `scripts/build_stored_samples.py`): a placed set is then an experiment this computer left open with an older Detail, which the suite opens as its own. Named as any other computer, it would be in use there, and every test that opens a placed set would be refused.
+
+#### The computer id
+
+`computer_id()` is 12 hex characters: the first 12 hex digits of HMAC-SHA256, keyed with the fixed text `detail-computer-id`, over the operating system's machine id. It is read once per process. The keyed hash keeps the raw machine id, which the operating system asks programs not to publish, off a shared drive.
+
+| system | source of the machine id |
+|---|---|
+| Linux | `/etc/machine-id` |
+| macOS | `IOPlatformUUID` from `ioreg -rd1 -c IOPlatformExpertDevice` |
+| Windows | `MachineGuid` under `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Cryptography`, read with `winreg` in the 64-bit view |
+
+The sources are a module-level tuple, so a test can point it at a missing file without patching a storage primitive.
+
+- **Never `uuid.getnode()`.** It is a network adapter's address. It changes with a dock, a VPN or a different adapter, and when it finds none it invents a random one, so a computer would be locked out of its own experiments.
+- **No random id is made.** One stored on this computer would be lost with a reinstall or differ per user, and one stored in the experiment would be the same for every computer.
+- **No readable machine id raises `ComputerIdError`** (a `RuntimeError`), and nothing is written: `Detail cannot tell which computer this is: no machine id at {source}. It needs one to open an experiment safely. See "Detail cannot tell which computer this is" in the troubleshooting page.`
+- `computer_name()` is the network name (`socket.gethostname()`). It is shown, never compared, so renaming a computer changes only what other people read.
+- **Test seams:** `DETAIL_COMPUTER_ID` and `DETAIL_COMPUTER_NAME`, when set, replace `computer_id()` and `computer_name()`. A test stands in a second computer with them.
+
+#### The timings
+
+| constant | seconds | what it is |
+|---|---|---|
+| `LOCK_REFRESH_S` | 30 | how often a process rewrites its holder file |
+| `LOCK_STALE_AFTER_S` | 120 | a lock not refreshed for this long was left open (four missed refreshes) |
+| `LOCK_RELEASE_GRACE_S` | 120 | a released lock stays the releasing computer's for this long, so a detached process just starting there is not locked out |
+| `LOCK_CLOCK_MARGIN_S` | 300 | added to both limits when the judge is a reader's own clock |
+| `LOCK_FORCE_WAIT_S` | 40 | how long a forced take-over waits before it writes: one refresh of the other computer (30), plus 10 for it to stop its work |
+
+#### How old a lock is
+
+The age is measured from **the newest modification time among the holding computer's holder files**. When the lock is released, or has no holder file, it is measured from `lock.yaml`'s modification time. Modification times are set by the file system, so on a shared drive they come from one clock, the server's.
+
+- **A reader uses its own clock**, with `LOCK_CLOCK_MARGIN_S` added to both limits, and creates nothing. Its answer only decides what to say and whether to refuse.
+- **A take-over measures on the file system's clock.** It creates `.detail_lock/probe_{computer_id}_{pid}_{6 hex}`, reads the probe's modification time as "now", and deletes it. It takes only past the plain limit (no margin); otherwise it refuses with the text of the state that age gives, unless it was asked to force.
+
+So a computer with a wrong clock can change which message a reader shows, but never whether a fresh lock is taken over without force.
+
+#### What a process finds, and what it does
+
+| state | what is on disk | `hold` / `require_experiment_lock` | `hold(take_over=True)` | `hold(take_over=True, force=True)` |
+|---|---|---|---|---|
+| free | no folder, or no `lock.yaml` | take | take | take |
+| free | another computer's `lock.yaml`, `released: true`, older than `LOCK_RELEASE_GRACE_S` | take over (measured with the probe) | the same | the same |
+| own (`here`) | `computer_id` is this computer's | adopt: write the own holder file; clear `released` if set | the same | the same |
+| in use | another computer's, not released, refreshed within `LOCK_STALE_AFTER_S` | refuse: *In use* | refuse: *In use* | take over, then wait `LOCK_FORCE_WAIT_S` |
+| closing | another computer's, `released: true`, within `LOCK_RELEASE_GRACE_S` | refuse: *Closing* | refuse: *Closing* | take over, then wait `LOCK_FORCE_WAIT_S` (a detached process may be starting there) |
+| left open | another computer's, not released, not refreshed for longer than `LOCK_STALE_AFTER_S` | refuse: *Left open* | take over (measured with the probe) | the same, no wait |
+| unreadable | `lock.yaml` is empty or cannot be parsed | read again for up to 5 s, then refuse: *Being opened* | the same | the same |
+
+`require_experiment_lock` never passes `take_over` or `force`. `force=True` without `take_over=True` is a `ValueError`. `read_holder` reports the state after one read and never waits.
+
+**A forced take-over is the way out when the other computer cannot be reached**: Detail left open and idle on a laptop nobody is at, or a script that hangs. It is never automatic. Every surface asks first, with a warning that names the computer and lists the runs in progress there (§15), because those runs will be stopped.
+
+**Taking** a free experiment: create the folder if missing; create `lock.yaml` with an exclusive create; write the own holder file. On `FileExistsError` another process got there first: read again and decide again from the table.
+
+**No `lock.yaml` but a renamed one (`lock.yaml.old-*`) is not a free experiment**: another computer is between the steps of a take-over. A process that finds that waits and reads again. A renamed file still there after 5 s was left by a taker that died; it is deleted, and the experiment is then free. Without this rule a third computer could take the experiment in that instant, and two would hold it.
+
+**Taking over**, step by step. A failed step means read again and decide again:
+
+1. Measure the age with the probe. Not past the plain limit: refuse with the state that age gives, unless `force=True`.
+2. Read `lock.yaml` once more. A `token` other than the one judged in step 1 means someone else acted: decide again.
+3. Rename `lock.yaml` to `lock.yaml.old-{8 hex}`. A rename is granted to one process; the loser gets `FileNotFoundError` and decides again.
+4. Read the renamed file. If its `token` is not the one judged, a fresh lock was moved by mistake: put it back with a hard link to `lock.yaml` (which fails if one exists), delete the renamed copy, and decide again.
+5. Create `lock.yaml` with an exclusive create, with this computer and a new `token`. `FileExistsError` means another computer got there first: delete the renamed file and decide again.
+6. Delete the other computers' holder files. Only now, when the lock is this computer's: a loser of step 5 must not delete the winner's holder file.
+7. Write the own holder file, and delete the renamed file.
+8. **Forced only** (the lock was in use or closing): wait `LOCK_FORCE_WAIT_S` before returning, reporting the wait through `progress`. The lock is already this computer's and its keeper is refreshing it, so the other computer's next refresh finds the changed `token`, stops writing and cancels its runs (*A hold that is lost*). `hold` returns, and this process writes in the experiment, only after the wait. A process killed during the wait leaves an ordinary lock of this computer.
+
+A holder that reads `lock.yaml` and finds it missing or unreadable reads again for up to 5 s, which covers steps 3 to 5. A file still unreadable after that means the hold is lost. A file still **missing** means the lock folder was removed (an import that replaced the experiment), not a take-over: nothing holds the experiment, and the holder takes it again.
+
+#### The calls of `storage/experiment_lock.py`
+
+```python
+def set_process_kind(kind: str) -> None      # app | command | script | coordinator | worker; default script
+def hold(experiment_dir, *, take_over: bool = False, force: bool = False,
+         progress: Callable[[float, str], None] | None = None) -> None   # progress: the forced wait
+def release(experiment_dir) -> None
+def require_experiment_lock(experiment_dir) -> None
+def held_here(experiment_dir) -> bool
+def read_holder(experiment_dir) -> LockHolder | None
+def refuse_if_held_elsewhere(experiment_dir) -> None   # a step that deletes it: a replacing import, Experiment.delete
+def lost_hold_text(experiment_dir) -> str              # the Taken over text for this process's lost hold
+def computer_id() -> str
+def computer_name() -> str
+def on_hold_lost(handler: Callable[[Path], None]) -> None
+class LockKeeper                              # one daemon thread per process
+
+@dataclass(frozen=True)
+class LockHolder:
+    computer: str               # the holder's network name
+    since: datetime             # when it took the experiment (aware, UTC)
+    released: bool
+    age_s: float                # by the reader's clock
+    state: str                  # here | in_use | closing | left_open | free | unreadable
+    kinds: tuple[str, ...]      # the kinds of the holder files, sorted
+
+class ExperimentInUseError(RuntimeError):     # .holder: LockHolder | None (None: this process's own hold was lost)
+class ExperimentLeftOpenError(ExperimentInUseError)
+class ComputerIdError(RuntimeError)
+```
+
+- **`hold`** takes the experiment for this process as the table says, and hands it to the keeper. A second `hold` of an experiment the process already holds does nothing. **A hold is per process and per experiment, and is not counted**: one `release` lets go, whoever in the process took it.
+- **`release`** is the clean stop for one experiment (below). Releasing what is not held does nothing.
+- **`require_experiment_lock`** is the call every launch makes first (§15). It returns at once when this process holds the experiment and the hold is not lost. Otherwise it takes it as `hold` does when the experiment is free or this computer's (a lock another computer released more than `LOCK_RELEASE_GRACE_S` ago is free, and is taken over as the table says). It never passes `take_over`, so it refuses an experiment in use, closing or left open. Every call reads `lock.yaml` once (`computer_id` and `token`), so a take-over is seen before the keeper's next refresh. It raises `ExperimentInUseError` with the text of the state found, or the *Taken over* text after a lost hold.
+- **`held_here`** answers from the process's own hold and at most one read of `lock.yaml`. It takes nothing and writes nothing.
+- **`read_holder`** reads who holds an experiment. `None` when there is no `lock.yaml`.
+- **`refuse_if_held_elsewhere`** raises as `hold` would when another computer holds the experiment (in use, closing, being opened or left open), and otherwise returns, taking and writing nothing. It is for a step that deletes the experiment rather than writing in it: an import that replaces it, and `Experiment.delete` (§15).
+- **`lost_hold_text`** is the *Taken over* text for this process's lost hold, naming the computer the hold saw take it. It is what a run stopped by a lost hold says in its record.
+- **`on_hold_lost(handler)`** registers what this process does when a hold is lost. One handler per process; a later call replaces it. The keeper calls `handler(experiment_dir)` once per lost hold, on the keeper's thread, after it has marked the hold lost. With none registered, the hold is only marked lost, and the next `require_experiment_lock` refuses. Each kind of process registers one:
+
+  | process | its handler |
+  |---|---|
+  | coordinator | writes the run's cancel marker (`request_cancel`), so the orchestrator cancels its live pieces; then ends the run's record `cancelled`, with the *Taken over* text as its error, whatever the orchestrator made of its stopped pieces (a distill's stage cancelled under it reads as a failure to it, and a stage launched after the loss is refused) |
+  | worker | writes its own cancel marker (`rundir.request_cancel`) and sets the run's status itself: `cancelled`, with the *Taken over* text as its error |
+  | command | prints `Error:` and the *Taken over* text, and exits with status 1 |
+  | app | only logs. The app's notice comes from its status check, which reads `held_here` on the UI's schedule (`docs/gui_design.md`), because the keeper's thread must not touch a widget |
+
+#### Who keeps it fresh
+
+| process | kind | what it holds |
+|---|---|---|
+| the app | `app` | the open experiment, from opening it until it switches or quits; one it switches away from while an import into it runs there, until that import ends |
+| a command that writes or launches | `command` | its `--experiment`, for the command's life |
+| a script | `script` | what it opens with `Experiment.open`, until `close()` or exit |
+| a run's coordinator | `coordinator` | the run's experiment, through `Experiment.open` |
+| a worker | `worker` | `DETAIL_EXPERIMENT_DIR`, before it runs its job |
+
+**The keeper** (`LockKeeper`) is one daemon thread per process, started by the first `hold`. Every `LOCK_REFRESH_S`, for each experiment the process holds:
+
+1. Read `lock.yaml`. A changed `computer_id` or `token` means **the hold is lost**: mark it, call the process's handler, and write nothing more in `.detail_lock/`.
+2. Otherwise rewrite its own holder file, which moves its modification time.
+3. Rewrite `released: false` if its own computer released the lock.
+4. Delete the holder files of its own computer whose process is gone. Gone means the pid is not alive, or it is alive but `psutil.Process.create_time()` is more than 5 s after the holder file's `started` (the pid was reused).
+
+A hold whose experiment folder is gone is dropped without an error: the suite and scripts delete temporary experiments under a live keeper.
+
+**Clean stop** (`release`, and `atexit` for every hold left): delete the own holder file. If no holder file of a live process of this computer remains, set `released: true`. The experiment is then free to another computer after `LOCK_RELEASE_GRACE_S`. After a lost hold, write nothing.
+
+**Crash** (the process is killed, the computer loses power or its network): nothing is written. The holder file stops being refreshed. Another process of the same computer prunes it (step 4). If none remains, the lock reads *in use* until `LOCK_STALE_AFTER_S` has passed and *left open* after, and another computer can take it over after a confirmation.
+
+#### A hold that is lost, and a hold refused at start
+
+A hold is lost when another computer took the experiment over: after this computer stopped refreshing (a long network outage, a suspended laptop), or by force while it was running. From then on this process **writes nothing in the experiment**, beyond ending its own run's record as cancelled:
+
+- every launch is refused by `require_experiment_lock` with the *Taken over* text, at once (the token check), not at the next refresh;
+- reconcile writes nothing, since `held_here` is false;
+- the process's handler stops the work in flight (the table above). A coordinator's cancel is graceful-then-force (*Run directory and `job.json`*), so its workers are gone within seconds. A worker whose job has not stopped 5 s after its cancel marker exits without writing more, and the new holder's reconcile settles its record;
+- all of this fits inside `LOCK_FORCE_WAIT_S`, which is why a forced take-over waits that long before it writes;
+- `release` and `Experiment.close()` write nothing in `.detail_lock/`: the lock is the other computer's.
+
+**A hold refused when a detached process starts** (`ExperimentInUseError` or `ComputerIdError` from a worker's `hold` or a coordinator's `Experiment.open`): the process writes nothing in the experiment and exits with status 1. Its record is left as it was. The holding computer's reconcile settles it, as it settles any run whose process is gone.
+
+#### Reading never touches the lock folder
+
+Listings (`Experiment.list_all`, `api/active.list_active`), `read_holder`, `Experiment.lock_holder`, `held_here`, the read-only open, the check command and the read-only commands (§15) create and write nothing in `.detail_lock/`.
+
+**Reconcile writes only where the experiment is held.** `reconcile_imports`, `_reconcile_run`, `_reconcile_one_recording`, `_reconcile_job_run` and `_reconcile_distill_run` return without writing when `held_here(experiment_dir)` is false. So do the two backstops that settle a run without them: `AttachedJobRun.progress` (an analysis, dataset, model or export run whose worker's pid reads dead) keeps following and writes nothing, and `LocalExecutor.stream_progress` does not fail a run whose worker exited without a terminal status, which a worker refused at start or one that gave up after a lost hold does on purpose. So reading another computer's experiment (Home, Active processes, a read-only command) never settles a run that is in fact alive there: a pid read on this computer says nothing about a process on that one. A script on a bare `Experiment(dir)` that wants reconcile opens with `Experiment.open`.
+
+#### The messages
+
+`{since}` is `HH:MM` of the holder's `since` in the reader's local time, with the day `d Mon` before it when that date is not the reader's today (`14:02`, `17 Dec 14:02`). `{age}` is whole minutes under an hour (`12 min`), whole hours under two days (`5 h`), and whole days after (`3 days`).
+
+| name | text |
+|---|---|
+| In use | `This experiment is in use on {computer} since {since}. Close Detail there first.` |
+| Closing | `This experiment was just closed on {computer}. Try again in a few minutes.` |
+| Left open (command line and Python) | `This experiment was left open on {computer}: opened at {since}, not heard from for {age}. If Detail is no longer running there, take it over with: detail experiment take-over --experiment {experiment_dir}` |
+| Left open (the app's question) | `Detail on {computer} opened this experiment at {since} and has not been heard from for {age}. If that computer has crashed or been turned off, you can open the experiment here. If Detail is still running there, close it there instead: two computers writing to one experiment can damage it.` |
+| Being opened | `This experiment is being opened on another computer. Try again in a moment.` |
+| No machine id | `ComputerIdError`'s text (*The computer id*) |
+| Forced take-over (the question) | `Detail on {computer} is using this experiment (since {since}).` then either `These runs are in progress there and will be stopped:` with one line per run (`{label}, started {since}`), or `No run is in progress there.` then `Anything not yet saved there is lost. Take it over only if you cannot close Detail on {computer}.` |
+| Forced take-over (the wait) | `Waiting for {computer} to stop ({seconds} s left)` |
+| Taken over | `This experiment was taken over by {computer}. Detail on this computer has stopped writing to it. Close it here, and open it again only after it is closed there.` |
+
+`ExperimentLeftOpenError` carries the command-line text. The app builds its question from the error's `holder`, through one function of the module.
+
+#### Export, import, and older copies
+
+- The experiment export never packs `.detail_lock/` (`storage/export.py`, the skipped folders of `_included_sizes`), and `import_experiment` ignores one in an archive and places none. A lock names one computer at one moment; it is not part of the experiment.
+- The file check (`api/file_check.py`) leaves the folder out. The rewrite test reads only run folders, so it never sees it.
+- **Copies of Detail installed before the lock do not know it and are not refused by it.** Everyone who shares a drive updates together; the release notes and the troubleshooting page say so.
+
+#### The checks
+
+| rule | checked by |
+|---|---|
+| each row of *What a process finds*; both ways of judging age; the probe is gone afterwards | `tests/storage/test_experiment_lock.py` |
+| `computer_id()` is stable, 12 hex, unaffected by the name; no machine id raises and writes nothing | `tests/storage/test_experiment_lock.py` |
+| two computers taking, or taking over, at once: exactly one holds | `tests/storage/test_experiment_lock_processes.py` (slow tier: real processes) |
+| adopt; clean stop releases; a killed holder leaves it left open; a reused pid is pruned | `tests/storage/test_experiment_lock.py` |
+| a lost hold: the handler is called, `held_here` is false, `release` writes nothing | `tests/storage/test_experiment_lock.py` |
+| a forced take-over takes a fresh lock, drives `progress`, and returns only after `LOCK_FORCE_WAIT_S` (the constant patched small); without `force` a fresh lock is refused | `tests/storage/test_experiment_lock.py` |
+| a real holder process whose experiment is taken by force stops writing before the taker's `hold` returns | `tests/storage/test_experiment_lock_processes.py` (slow tier) |
+| unknown keys are read and kept by a rewrite | `tests/storage/test_experiment_lock.py` |
+| the export packs no `.detail_lock/`; an import places none | `tests/storage/test_experiment_lock.py` |
+| open, create, import and `hold` take; `read_only=True` and the bare constructor take nothing | `tests/api/test_experiment_open_lock.py` |
+| every launch path calls `require_experiment_lock` first, and a refused launch writes nothing | `tests/api/test_experiment_open_lock.py` (data-driven over the paths) |
+| every function in `detail/` that starts a detached process asks for the lock (a scan, so a new launch is found) | `tests/api/test_experiment_open_lock.py` |
+| a detached job has `DETAIL_EXPERIMENT_DIR` and its own holder file, and keeps the lock after the launcher stops | `tests/executor/test_local.py` (slow tier: a real worker) |
+| a worker and a coordinator that lose their hold, or are refused at start; a coordinator's run ends `cancelled` whatever its orchestrator wrote or raised | `tests/api/test_experiment_open_lock.py` |
+| a real worker whose job ignores its lost-hold cancel exits within `LOST_HOLD_EXIT_S` and writes nothing more; its launcher does not fail a worker refused at start | `tests/executor/test_local.py` (slow tier) |
+| reading and reconcile write nothing where the experiment is not held, the single-job attach handle's backstop included | `tests/api/test_experiment_open_lock.py`, `tests/api/test_job_reattach.py` |
+| an import that replaces an experiment another computer holds is refused, before the extract and again before the delete | `tests/api/test_experiment_open_lock.py` |
+| `Experiment.delete` is refused while another computer holds the experiment, from a bare `Experiment(dir)` too, and nothing is deleted; after deleting one it holds, the process holds nothing at that path | `tests/api/test_experiment_open_lock.py`; the app's Delete experiment: `tests/gui/test_experiment_lock_gui.py` |
+| every command opens through `_open_experiment` or `_read_experiment`; `READ_ONLY_COMMANDS` is exactly the readers | the CLI guard (§15), in `GUARD_FILES` |
+| the app's refusal, confirmation, lost hold and launch refusals | `tests/gui/test_experiment_lock_gui.py`, `tests/gui/test_launch.py`; every app call to a launch catches `LAUNCH_REFUSALS`, the launches read off `require_experiment_lock`'s callers: `tests/gui/test_launch_refusals.py`, in `GUARD_FILES` |
+
+A test's tier is its file's (`tests/tiers.py`), so a check that starts real processes is in a file of its own in the `slow` tier, as `tests/storage/test_experiment_lock_processes.py` is, or under `tests/executor/`, and never beside unit checks.
 
 
 ---
@@ -5442,8 +5733,11 @@ class Experiment:
         """Creates experiment directory structure and config.yaml."""
 
     @classmethod
-    def open(cls, experiment_dir: Path | str) -> "Experiment":
-        """Loads an existing experiment. Discovers recordings by scanning recordings/."""
+    def open(
+        cls, experiment_dir: Path | str, *, take_over: bool = False, read_only: bool = False
+    ) -> "Experiment":
+        """Loads an existing experiment. Discovers recordings by scanning recordings/.
+        take_over= and read_only= are the experiment lock's (below)."""
 
     @property
     def recordings(self) -> list["Recording"]: ...
@@ -5735,7 +6029,7 @@ The GUI design (`docs/gui_design.md`) drove these additions; all are now **imple
 - **Record & discovery** — each run is `runs/<run_id>/run.yaml` (experiment-level `runs/` dir, in `storage/runs.py`), discovered by scanning `runs/`. The record holds module_id, config, recording_ids, the per-recording run-id map, aggregate status, created_at. Experiment-monotonic `run_001`… ids; the index (`Experiment.processing_runs`) groups by `module_id`. A single-recording run is a selection of one.
 - **Validation** — every selected recording is validated up front (`module.validate`) before anything runs (Tenet 10). It reads each recording's outputs, so over a large selection it is minutes, and it reports through the `(stage, fraction, detail)` `progress` callback (§6): `Resolving shared settings` while `resolve_shared_config` reads each recording (it calls its `on_recording(recording_id)` hook first), then `Validating`, each step naming the recording and its place (`Rat 12 (3/48)`). `retry_run(run_id, progress=)` reports its re-validation the same way. The CLI drives a bar (`_with_stage_progress`); the launch dialog and the run page's *Retry* replace their status line with each report. Recordings count equally — the bar does not move *within* one, and a module's `validate` has no progress channel of its own.
 - **Execution — durable, via a detached run coordinator.** `run_processing` reserves `run.yaml`, then spawns a **detached coordinator subprocess** (`executor/coordinator.py`, `python -P -m …` through `core/child_python.py`, own process group like a worker, §6) and returns an **`AttachedRun`** that polls the run's `progress.json`. The coordinator runs the orchestration loop (`api/experiment.py::RunOrchestrator`): **serial by default**, **concurrent when the module opts in** via `ProcessingModule.recording_parallelism()` (default `1`; GPU stages stay `1`). **No registered module opts in today**, so every processing run is serial; a CPU-bound module would return a core count (as video import does with `core.utils.transcode_parallelism`, env `DETAIL_MAX_TRANSCODE_PARALLELISM`, in its own queue). Each recording is still its own detached subprocess + run dir; a `> 1` degree runs them through a bounded `ThreadPoolExecutor`. Because orchestration lives in the coordinator, **the whole run keeps going and completes with the launching app (GUI or CLI) closed** — the app is a thin client. The coordinator publishes `ProcessingProgress` (`recordings_done / recordings_total`, current recording, inner per-recording event, run-level `elapsed_s` for a whole-run ETA) to `runs/<id>/progress.json` (atomic, unique-temp — several recording threads emit at once); `AttachedRun.progress()` polls it and yields until terminal. **Reattach** from any process — a GUI reopen (`Experiment.attach_active_run`) or `detail process attach <run_id>`. `cancel()` (`Experiment.cancel_run`) writes the cancel sentinel, kills the coordinator so it cannot launch the next recording before it sees the sentinel, then cancels every in-flight recording.
-- **Single-job runs reattach the same way** — `AttachedJobRun` + `Experiment.attach_job_run(kind, run_id)` / `attach_active_job_run(...)`, with typed wrappers per kind (`attach_active_analysis_run` / `_dataset_run` / `_model_run` / `_export_run`) and CLI `attach` on each group. Analysis (§16), dataset export, training (§12) and exports are **one job, not a fan-out**, so they have no coordinator — but they have the same problem: the launch-time handles (`AnalysisRun`, `DatasetRun`, …) wrap an `ExecutorRunHandle` over a `LocalExecutor` that keeps run dirs **in memory**, populated by `submit`, so **no process can stream a run it did not launch**. `AttachedJobRun` polls the run dir's `job.json` (status + progress + pid — what the worker writes) instead. The four kinds (analysis, dataset, model, export) differ only in where their record lives, so one table (`Experiment._JOB_RUN_KINDS`, `(run_dir, read_record, set_status, discover)`) drives every attach, and the caller passes a guarded write that adopts a terminal job status **only where the runner never finalized the record**. It is also these runs' **SIGKILL backstop**: a dead worker pid with an active record is failed rather than streamed forever — without which a killed analysis run reads `running` for good *and cannot be deleted*, since the delete methods refuse an active run. `Experiment.reconcile_job_runs()` runs the same check over every kind on experiment open (the GUI calls it beside `reconcile_runs()`); `reconcile_analysis_runs()` is its analysis slice, which `detail analysis list` calls. A fifth run kind inherits all of it by adding a table entry, and `tests/api/test_job_reattach.py` is data-driven over the table so the tests come with it.
+- **Single-job runs reattach the same way** — `AttachedJobRun` + `Experiment.attach_job_run(kind, run_id)` / `attach_active_job_run(...)`, with typed wrappers per kind (`attach_active_analysis_run` / `_dataset_run` / `_model_run` / `_export_run`) and CLI `attach` on each group. Analysis (§16), dataset export, training (§12) and exports are **one job, not a fan-out**, so they have no coordinator — but they have the same problem: the launch-time handles (`AnalysisRun`, `DatasetRun`, …) wrap an `ExecutorRunHandle` over a `LocalExecutor` that keeps run dirs **in memory**, populated by `submit`, so **no process can stream a run it did not launch**. `AttachedJobRun` polls the run dir's `job.json` (status + progress + pid — what the worker writes) instead. The four kinds (analysis, dataset, model, export) differ only in where their record lives, so one table (`Experiment._JOB_RUN_KINDS`, `(run_dir, read_record, set_status, discover)`) drives every attach, and the caller passes a guarded write that adopts a terminal job status **only where the runner never finalized the record**. It is also these runs' **SIGKILL backstop**: a dead worker pid with an active record is failed rather than streamed forever — without which a killed analysis run reads `running` for good *and cannot be deleted*, since the delete methods refuse an active run. `Experiment.reconcile_job_runs()` runs the same check over every kind on experiment open (the GUI calls it beside `reconcile_runs()`); `reconcile_analysis_runs()` is its analysis slice, for a caller that holds the experiment (a read-only open, and so `detail analysis list`, settles nothing, §6). A fifth run kind inherits all of it by adding a table entry, and `tests/api/test_job_reattach.py` is data-driven over the table so the tests come with it.
 - **Reconcile on open** — `Experiment.reconcile_runs()` / `_reconcile_run(record)` (beside `reconcile_imports`) folds an orphaned run to its real status, keyed on the **coordinator pid** (the liveness authority): coordinator alive → leave `running` (a client reattaches); coordinator gone → adopt each recording's terminal `job.json` result (recovering work finished after close), keep a genuinely-live detached recording worker `running` (`worker_alive`, PID-reuse guarded), fail a provably-gone one, and **fail recordings the coordinator never launched**. This is the SIGKILL backstop that guarantees a terminal status even if the coordinator is force-killed; `AttachedRun.progress()` runs the same reconcile when it observes the coordinator gone, so it never hangs.
 - **Failure policy** — a per-recording failure is recorded and the batch **continues**; status is `complete` only if every recording completed, else `failed`, with the per-recording breakdown preserved.
 - **Retry — gap-fill the same record, in place.** `Experiment.retry_run(run_id)` (→ `process retry`, → the run page's **Retry N incomplete recordings**) re-runs a *terminal* run's recordings that aren't `complete` — failed, cancelled, or never launched — into the **same run id and record**, so one logical result set stays one record and rolls up to `complete` once every recording is. It is **not** a pre-filled re-launch of a new run: `per_recording` already maps each recording to its own stage run id, so the record is a map with holes and the repair is to fill them. Seeding a new run is the right shape for *Refine*, where the point is a different config. Mechanics: `retry_run` reconciles first (a SIGKILLed coordinator reads `running` forever and no CLI path calls `reconcile_runs`, so a status gate alone would reject a retryable run), refuses an active run, restores the typed config (the record holds `_jsonable`'s flattened dicts, and validators read `compute.backend` / `prompt.targets` as objects), validates every incomplete recording and **names them all** if any fails (Tenet 10 — nothing mutates until all pass), resets those entries to `pending`, **clears the run-level cancel sentinel** (`runs_store.clear_cancel`; a cancelled run's marker outlives its coordinator and would stop the fresh one on its first recording — the run-level twin of `rundir.clear_cancel`), seeds `progress.json` so a reattach reads the real standing rather than the finished run's, then re-spawns the coordinator. The coordinator seeds `RunOrchestrator` with the record's `per_recording` and drives only what is pending — a fresh run passes an empty map, so every recording is pending and behaviour is unchanged. **A retried recording is re-run whole**, under a *fresh* stage run id from `Recording.run`, so nothing appends into a half-written zarr; resuming mid-recording (§7's `partial`) is not built.
@@ -5858,6 +6152,87 @@ The palette is the chart theme's identity colours (`core/chart_theme.py`): the O
 Pure functions, no class hierarchy: there is no state to share between calls. Callers chain `frame = draw_mask(frame, m, c); frame = draw_bbox(frame, b, c, label=...)` directly. The same calls work from `pipeline/prompt_test.py`, from a future tracking-preview runner, and from the GUI.
 
 ---
+
+### The experiment lock in the API and the CLI
+
+The mechanism, the files, the timings and the message texts are §6, *The experiment lock*. This section is what a caller sees.
+
+**`require_experiment_lock(self.dir)` is the one call every launch makes first, before anything is written.** A launch on a computer that does not hold the experiment is refused with the text of the state found, and nothing is written. Because the check is in the launch path and not in the open, a launch from a bare `Experiment(dir)` is held like one from `Experiment.open`. It guards:
+
+| on | launch methods |
+|---|---|
+| `Experiment` | `run_processing`, `retry_run`, `distill`, `resume_distill`, `distill_keypoints`, `keypoint_dataset`, `generate_dataset`, `label_dataset`, `train_model`, `resume_training`, `run_export`, `run_analysis`, `run_comparison` (which runs in the calling process and saves a comparison) |
+| `Recording` | `run`, which `run_detection`, `run_tracking`, `run_embedding`, `run_keypoint_detect` and `run_keypoint_track` call |
+
+A new launch method calls it first; `tests/api/test_experiment_open_lock.py` is data-driven over this table.
+
+**On `Experiment`:**
+
+```python
+class Experiment:
+    @classmethod
+    def open(cls, experiment_dir, *, take_over: bool = False, read_only: bool = False) -> "Experiment":
+        """Read config.yaml, then take the experiment for this computer.
+        read_only=True reads config.yaml and takes and writes nothing.
+        take_over=True also takes an experiment another computer left open."""
+
+    @classmethod
+    def force_take_over(cls, experiment_dir, progress=None) -> "Experiment":
+        """Open an experiment another computer is still using, taking it from that computer,
+        then wait LOCK_FORCE_WAIT_S, reported through progress, before returning."""
+
+    def hold(self, *, take_over: bool = False) -> None:
+        """Take the experiment for an object already built (a bare Experiment(dir))."""
+
+    def close(self) -> None:
+        """Let go of the experiment. Safe to call twice. After a lost hold it writes nothing."""
+
+    @staticmethod
+    def lock_holder(experiment_dir) -> LockHolder | None:
+        """Who holds the experiment. Reads only."""
+
+    @staticmethod
+    def runs_in_progress(experiment_dir) -> list[ActiveRun]:
+        """The runs a forced take-over would stop. Reads only."""
+```
+
+- `create` and `import_archive` take the lock, as `open` does. **An import that replaces an experiment** (`replace=True`) is refused with the text of the state found while another computer holds the experiment it would delete: checked before the archive is extracted and again just before the delete (`refuse_if_held_elsewhere`), and nothing is deleted. An experiment this computer holds is replaced as before; its holders take the new one (§6, *What a process finds, and what it does*).
+- **`delete`** is the other step that deletes the experiment rather than writing in it, and is refused the same way (`refuse_if_held_elsewhere`), from a bare `Experiment(dir)` too: nothing is deleted while another computer holds the experiment. After deleting an experiment this process holds, it lets go of the hold (nothing to write: the lock folder went with the experiment), so an experiment made at the same path next is taken at once. The app shows the refusal through `show_refusal`.
+- **The bare constructor `Experiment(dir)` takes nothing.** It is what listings and the app's read paths build.
+- `open(read_only=True)` is the read-only open: every read works, `reconcile_*` writes nothing (§6, *Reading never touches the lock folder*), and a launch from it still goes through `require_experiment_lock`, so it takes the lock if the experiment is free and is refused if it is not.
+- **`runs_in_progress`** is what the forced take-over's warning lists. It returns the experiment's active runs as the Active processes page reads them (`api/active.py`, `ActiveRun`: `label`, `created_at`), and only when the lock shows a live run process on the holding computer (a `coordinator` or `worker` among `LockHolder.kinds`). Otherwise it returns nothing: a run whose process died there still reads `running` in its record, since only the holding computer settles records.
+- **A forced take-over is a long call** (`LOCK_FORCE_WAIT_S`), so it is its own method, `force_take_over`, which takes `progress`, and every caller drives it: the CLI prints the countdown, and the app runs it off the UI thread (`gui/busy.py::run_progress`). `open` and `hold` stay quick and take no `progress`: the progress-callers guard (`tests/test_progress_callers.py`) matches by method name, so a `progress` on `open` would make every `.open(` call in the CLI and the app look like a silent long operation. In `storage/experiment_lock.py` the same path is `hold(take_over=True, force=True, progress=...)`.
+- Not calling `close()` is safe: the process's exit releases every hold it has (§6, *Clean stop*).
+- `detail.api` re-exports `LockHolder`, `ExperimentInUseError` (a `RuntimeError`, with `holder`), `ExperimentLeftOpenError` (its subclass) and `ComputerIdError`.
+
+```python
+from detail.api import ExperimentLeftOpenError
+from detail.api.experiment import Experiment
+
+try:
+    experiment = Experiment.open(path)
+except ExperimentLeftOpenError as exc:       # the other computer stopped without closing it
+    print(exc)                               # who, since when, and how to take it over
+    experiment = Experiment.open(path, take_over=True)
+```
+
+**In the CLI (`detail/cli.py`):**
+
+- The root group calls `set_process_kind("command")`.
+- **A command that writes or launches opens through `_open_experiment`**: `Experiment.open`, then the reconciles as today. It turns `ExperimentInUseError` and `ComputerIdError` into one `Error:` line.
+- **A read-only command opens through `_read_experiment`**: `Experiment.open(dir, read_only=True)`, no reconcile. It works while another computer holds the experiment. These are listed in `READ_ONLY_COMMANDS`, exactly:
+
+  `experiment status`, `experiment check`, `experiment list-stream-presets`, `experiment list-headings`, `recording status`, `recording verify`, `process list`, `process status`, `dataset list`, `dataset status`, `train list`, `train status`, `distill list`, `distill status`, `analysis list`, `analysis status`, `analysis audit`, `analysis snapshots`, `comparison list`, `export list`, `notes show`, `keypoints examples list`, `keypoints examples show`.
+
+  A read-only command settles nothing, so it shows each record as it was last settled, with one exception that writes nothing either: `analysis status` and `analysis list` show an analysis run as settling it against its job envelope would leave it (`Experiment.analysis_record_as_settled`, the rule of `reconciled_status`), so a run whose job failed is never shown as open or running. Whether a worker still marked running is alive is judged from its pid, by the computer that holds the experiment (§6).
+
+  Every other command that opens an experiment holds it, the `attach` commands included (their backstops write). `model check` and `model install` take `--experiment`, ignore it and open nothing. `detail experiment check` is on the list but opens nothing: it reads the folder through the file check, so it also works on an experiment this Detail refuses to open.
+- A guard sweeps the click tree: every command that takes `--experiment` opens through one of the two, and `_read_experiment` is used by exactly the commands of `READ_ONLY_COMMANDS`, except `experiment check`, which opens nothing.
+- `USER_ERRORS` gains `ExperimentInUseError` and `ComputerIdError` by name, so a refusal raised anywhere in a command prints one `Error:` line and no traceback.
+- A command whose hold is lost prints the *Taken over* text and exits with status 1 (its `on_hold_lost` handler, §6).
+- **`detail experiment take-over --experiment DIR [--force] [--yes]`** takes over an experiment another computer left open. It shows the left-open text and asks with `click.confirm` (`--yes` skips the question), then calls `Experiment.open(dir, take_over=True)`. A lock that is fresh again is refused with the *In use* text and a line naming `--force`; an experiment that is free or this computer's is simply opened, and the command says so.
+- **With `--force`** it also takes an experiment another computer is still using. It prints the forced take-over question, with the runs in progress there (`Experiment.runs_in_progress`), asks (`--yes` skips the question), calls `Experiment.force_take_over(dir, progress=...)` and shows the wait as a countdown.
+- **In the app**, the *Experiment in use* box gains a *Take over anyway* button that leads to the same question and the same wait (`docs/gui_design.md`, #192).
 
 ### Unreadable items and the file check
 
@@ -12531,7 +12906,7 @@ through the loaders the run pages use, and each run's stored settings checked ag
 config model the way "Start from" takes them: summarized against the model, then each stored
 setting validated against its own field. (A stored config names what a run resolved, a
 `detection_spec` where the form asks for a `detection_run_id`, so the whole model refuses it.) A kind Detail writes but a set cannot hold (Qt's settings, the model weights, the
-files a person hands in) has no probe.
+files a person hands in) has no probe. Every set holds a file of every kind with a probe, except a kind first written after the set was built: its first `ShapeChange` names a later set (the experiment lock's two files name `v1.2.0`), and the newest set holds every kind.
 
 **Using the app rewrites no result** (`tests/storage/test_old_results_unchanged.py` and
 `tests/gui/test_old_results_unchanged_gui.py`). The test records the sha256 of every file in every

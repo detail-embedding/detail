@@ -189,6 +189,60 @@ def _machine_state_floor(tmp_path_factory):
             os.environ[name] = value
 
 
+#: The suite is one stand-in computer (§6, *The computer id*): every test process and every
+#: child it starts has the same id, whatever machine id the host has or lacks (a container
+#: may have none). A test that needs a second computer sets its own.
+_TEST_COMPUTER = {
+    "DETAIL_COMPUTER_ID": "7e577e577e57",
+    "DETAIL_COMPUTER_NAME": "test-computer",
+}
+
+
+#: How often the keeper wakes in the suite's own processes: longer than any run of it.
+_SUITE_KEEPER_INTERVAL_S = 24 * 3600
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _one_test_computer():
+    """Also: the lock's keeper thread never wakes by itself in the suite's own processes.
+
+    It rewrites holder files every 30 s through ``core.atomic.replace``, from a thread that
+    outlives the test that opened the experiment. A later test that patches ``os.replace`` to
+    count calls then counted the keeper's (a failure seen once in a full run). A test of the
+    keeper calls ``LockKeeper.refresh_all()`` itself; a child process keeps the real interval.
+
+    A day, not "forever": ``Event.wait`` refuses a timeout past ``threading.TIMEOUT_MAX``,
+    which is about 49.7 days on Windows (``tests/storage/test_experiment_lock.py``).
+    """
+    from detail.storage import experiment_lock
+
+    previous = {name: os.environ.get(name) for name in _TEST_COMPUTER}
+    os.environ.update(_TEST_COMPUTER)
+    experiment_lock.LOCK_REFRESH_S = _SUITE_KEEPER_INTERVAL_S
+    yield
+    for name, value in previous.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def _lock_process_state():
+    """Every test starts as an unnamed process with no lost-hold handler (§6).
+
+    Both are process-wide. Any test that invokes the CLI names the process ``command`` and
+    registers the CLI's handler, which ends the process when a hold is lost; left in place,
+    a later test on the same worker wrote ``command`` into its holder files (seen in a full
+    run), and one that loses a hold on purpose would have ended the worker.
+    """
+    from detail.storage import experiment_lock
+
+    experiment_lock.set_process_kind("script")
+    experiment_lock.on_hold_lost(None)
+    yield
+
+
 _ISOLATION_DIRS = itertools.count()
 
 
@@ -1135,7 +1189,9 @@ def fitted_temporal(experiment_dir, recording_dir, _temporal_fit_template):
 
     template, run_id = _temporal_fit_template
     shutil.copytree(template, experiment_dir, dirs_exist_ok=True)
-    return Experiment(experiment_dir), run_id
+    # Opened, not bare: the app holds an experiment before it builds any page, and a page
+    # that settles a run's record on opening (reconcile) only does so where it is held (§6).
+    return Experiment.open(experiment_dir), run_id
 
 
 _SESSION_LENGTHS_MODULE = "detail_test_session_lengths"

@@ -270,6 +270,25 @@ _RECORDING_ENTRY_LISTS: tuple[str, ...] = (
 )
 
 
+#: The experiment lock's two files (``DESIGN_PLAN.md`` §6, *The experiment lock*). Every
+#: copy of Detail on every computer sharing the drive reads them, old and new, so every
+#: part is open and their number never goes up: a key a newer copy adds must never lock an
+#: older copy out of its own experiment. Neither raises the experiment's number; a copy
+#: installed before the lock does not know the folder.
+_LOCK_OPEN = (
+    "read by every copy of Detail sharing the drive, old and new; a key one does not know "
+    "is ignored and kept"
+)
+#: The first set built with the lock, as the test suite's own computer left them
+#: (``scripts/build_stored_samples.py``, ``SAMPLE_COMPUTER_ENV``).
+_SET_V120 = "v1.2.0"
+_LOCK_FIRST = (
+    ShapeChange(
+        1, 1, "The shape when the lock was added.", raises=False, sample_set=_SET_V120
+    ),
+)
+
+
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
     """Places under an experiment."""
     return tuple(("experiment", pattern) for pattern in patterns)
@@ -395,6 +414,32 @@ _ROWS: tuple[Format, ...] = (
         + _at("model_cache", "**/*.lock")
         + _at("preview_cache", "**/*.lock"),
         spec="6",
+    ),
+    Format(
+        "experiment_lock",
+        "the experiment lock",
+        "lock",
+        "yaml",
+        _x(".detail_lock/lock.yaml"),
+        writer="detail.storage.experiment_lock:_create_lock",
+        readers=("detail.storage.experiment_lock:_read_lock_file",),
+        spec="6",
+        rewritten=True,
+        open={"": _LOCK_OPEN},
+        shapes=_LOCK_FIRST,
+    ),
+    Format(
+        "experiment_lock_holder",
+        "a process holding the experiment lock",
+        "holder file",
+        "yaml",
+        _x(".detail_lock/holder_{computer}_{pid}.yaml"),
+        writer="detail.storage.experiment_lock:_write_holder",
+        readers=("detail.storage.experiment_lock:_read_holder_file",),
+        spec="6",
+        rewritten=True,
+        open={"": _LOCK_OPEN},
+        shapes=_LOCK_FIRST,
     ),
     Format(
         "run_logs",

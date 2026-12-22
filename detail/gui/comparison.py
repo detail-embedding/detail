@@ -93,6 +93,7 @@ from detail.gui.recording_items import (
     select_recording_ids,
     selected_recording_ids,
 )
+from detail.gui.refusals import show_refusal
 from detail.gui.tables import enable_sorting, give_slack_to, make_columns_resizable
 from detail.gui.tables import row_id
 from detail.gui.workers import StageProgressWorker
@@ -1394,7 +1395,7 @@ class ComparisonLaunchDialog(Dialog):
             self.reject()
             return
         self._reset_controls()
-        QMessageBox.critical(self, "New comparison", str(exc))
+        show_refusal(self, "New comparison", exc)
 
     def _reset_controls(self) -> None:
         self._buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(True)

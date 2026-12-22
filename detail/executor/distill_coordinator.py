@@ -16,11 +16,13 @@ coordinator pid reads dead).
 import contextlib
 import os
 import sys
+import threading
 from pathlib import Path
 
 from detail.api.experiment import DistillOrchestrator, Experiment
 from detail.core.dataclasses import ACTIVE_STATUSES, distill_progress_to_dict
 from detail.executor.runners import RUNNER_MODULES_ENV, import_runner_modules
+from detail.storage import experiment_lock
 from detail.storage import activity
 from detail.storage import distill_runs as distill_store
 
@@ -36,6 +38,20 @@ def _mark_terminal(experiment_root, run_id: str, status: str, error: str) -> Non
             distill_store.write_run(experiment_root, run_id, record)
 
 
+def _end_taken_over(experiment_root, run_id: str) -> None:
+    """End the run ``cancelled``, saying another computer took the experiment (§6).
+
+    Whatever the orchestrator made of its stopped pieces: a stage cancelled under it reads as a
+    failure to it, and a stage launched after the loss is refused, which reaches the backstop.
+    The one write a lost hold allows; best effort, like ``_mark_terminal``.
+    """
+    with contextlib.suppress(Exception):
+        record = distill_store.read_run(experiment_root, run_id)
+        record["status"] = "cancelled"
+        record["error"] = experiment_lock.lost_hold_text(experiment_root)
+        distill_store.write_run(experiment_root, run_id, record)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
@@ -49,9 +65,28 @@ def main(argv: list[str] | None = None) -> int:
     ]  # <experiment>/distill/<run_id> -> <experiment>
     modules = [m for m in os.environ.get(RUNNER_MODULES_ENV, "").split(",") if m]
     import_runner_modules(modules)
+    # A coordinator holds its experiment through `Experiment.open` below and keeps it fresh
+    # after the app that launched it has gone (§6). If another computer takes the experiment
+    # over, the run is cancelled, so the orchestrator stops its live pieces.
+    experiment_lock.set_process_kind("coordinator")
+    lost = threading.Event()
+
+    def on_lost(_experiment_dir) -> None:
+        lost.set()
+        distill_store.request_cancel(experiment_root, run_id)
+
+    experiment_lock.on_hold_lost(on_lost)
     try:
         record = distill_store.read_run(experiment_root, run_id)
-        experiment = Experiment.open(experiment_root)
+        try:
+            experiment = Experiment.open(experiment_root)
+        except (
+            experiment_lock.ExperimentInUseError,
+            experiment_lock.ComputerIdError,
+        ):
+            # Refused at start: the experiment is another computer's. Write nothing; that
+            # computer's reconcile settles this run's record.
+            return 1
 
         # The third writer. A distill's units are its two stages, so `unit` carries the phase
         # name and `phase` its message — the same columns, read by the same reader, rather than
@@ -85,12 +120,16 @@ def main(argv: list[str] | None = None) -> int:
         _mark_terminal(experiment_root, run_id, "cancelled", "interrupted (SIGINT)")
         return 1
     except Exception as exc:  # noqa: BLE001 — backstop; never leave the run "running"
-        _mark_terminal(
-            experiment_root,
-            run_id,
-            "failed",
-            f"coordinator error: {type(exc).__name__}: {exc}",
-        )
+        if not lost.is_set():
+            _mark_terminal(
+                experiment_root,
+                run_id,
+                "failed",
+                f"coordinator error: {type(exc).__name__}: {exc}",
+            )
+            return 1
+    if lost.is_set():
+        _end_taken_over(experiment_root, run_id)
         return 1
     return 0
 

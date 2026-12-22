@@ -102,6 +102,9 @@ FILE_TIER = {
     "tests/scripts/test_run_python.py": "slow",
     # A Quick tools run and an import in a fresh interpreter each, killed outright: ~4s.
     "tests/api/test_killed_owner.py": "slow",
+    # Real second processes: computers racing for one experiment, a killed holder, and a
+    # holder taken by force (#189): ~40s.
+    "tests/storage/test_experiment_lock_processes.py": "slow",
     # --- a real LocalExecutor run: worker subprocess, job.json, poll loop ----------- #
     "tests/api/test_experiment.py": "slow",
     "tests/pipeline/test_tracking.py": "slow",
@@ -167,6 +170,7 @@ FILE_TIER = {
     "tests/test_docs_access.py": "slow",
     # --- lives under tests/gui but never builds a widget ---------------------------- #
     "tests/gui/test_ui_thread_blocking.py": "unit",
+    "tests/gui/test_launch_refusals.py": "unit",
     "tests/gui/test_advanced_rebuild.py": "unit",
     "tests/gui/test_cuda_doctor.py": "unit",
     "tests/gui/test_cuda_doctor_torch_bound.py": "unit",
@@ -294,6 +298,9 @@ GUARD_FILES = frozenset(
         # The CLI root shows a UserInputError as one line and lets a bug's traceback
         # through; one row per #33 finding with a CLI step.
         "tests/test_cli_user_errors.py",
+        # Every command holds its experiment or is listed read-only, swept over the click
+        # tree (#191).
+        "tests/test_cli_experiment_lock.py",
         "tests/pipeline/test_atomic_write_seam.py",
         # Counts the syscalls a listing makes rather than scanning for a pattern — same
         # job: the cost model is invisible to every behavioural test.
@@ -320,6 +327,9 @@ GUARD_FILES = frozenset(
         # Every CLI / GUI call to an API method that takes `progress` passes one; the set is
         # read off the signatures, so a method that gains a callback is covered (#916).
         "tests/test_progress_callers.py",
+        # Every app call to a launch (the set read off `require_experiment_lock`'s callers)
+        # catches `LAUNCH_REFUSALS` and shows them through `show_refusal` (#192).
+        "tests/gui/test_launch_refusals.py",
         "tests/gui/test_ui_thread_blocking.py",
         "tests/gui/test_advanced_rebuild.py",
         "tests/gui/test_frame_panes.py",
@@ -331,6 +341,9 @@ GUARD_FILES = frozenset(
         # The scan over the scans: a source guard with no negative case cannot be told
         # from one whose pattern stopped matching (#373).
         "tests/test_guard_negative_cases.py",
+        # A dict literal that writes a key twice keeps the last in silence: a hand-kept
+        # table's first entry is dead (#189's FILE_TIER).
+        "tests/test_dict_literal_keys.py",
         # A ratchet on real executor runs per module: the defect is "done again", not "slow",
         # and neither test count nor wall clock can see it (#534, R10).
         "tests/test_real_run_budget.py",

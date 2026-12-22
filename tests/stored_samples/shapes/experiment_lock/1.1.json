@@ -1,0 +1,16 @@
+{
+  "format": "experiment_lock",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "lock.yaml": {
+      "map": {
+        "any_of": [
+          "bool",
+          "int",
+          "str"
+        ]
+      }
+    }
+  }
+}

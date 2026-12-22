@@ -42,6 +42,7 @@ from detail.models.session import release_dropped_model
 from detail.storage import datasets as datasets_store
 from detail.storage import distill_runs as distill_store
 from detail.storage import experiment as experiment_store
+from detail.storage import experiment_lock
 from detail.storage import models as models_store
 from detail.storage import recording as recording_store
 from detail.storage.keypoint_runs import KeypointDetectRun
@@ -602,6 +603,7 @@ def keypoint_dataset(
     with the dataset). See
     :func:`plan_keypoint_dataset` and ``KeypointDatasetConfig`` for the rest.
     """
+    experiment_lock.require_experiment_lock(experiment.dir)  # a launch (§15)
     from detail.api.experiment import DatasetRun, _PIPELINE_RUNNERS
     from detail.executor.handles import ExecutorRunHandle
     from detail.executor.local import LocalExecutor
@@ -714,6 +716,7 @@ def distill_keypoints(
             pose checkpoint, an unknown or unready trainer, an unsupported train backend, or
             invalid hyperparameters.
     """
+    experiment_lock.require_experiment_lock(experiment.dir)  # a launch (§15)
     from detail.api.experiment import _PIPELINE_RUNNERS
     from detail.executor.local import spawn_coordinator
     from detail.executor.runners import import_runner_modules
