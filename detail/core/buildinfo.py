@@ -294,7 +294,7 @@ def _copy_version(copy_root: Path) -> str | None:
     """The version number in a copy's own ``detail/__init__.py``, read as text: the copy
     may be another version than the code reading it, and is never imported to ask."""
     try:
-        text = (copy_root / "detail" / "__init__.py").read_text(encoding="utf-8")
+        text = (copy_root / "detail" / "__init__.py").read_text(encoding="utf-8-sig")
     except OSError:
         return None
     found = re.search(r"""^__version__\s*=\s*["']([^"']+)["']""", text, re.MULTILINE)
@@ -381,7 +381,7 @@ def _declared_dependencies(root: Path) -> dict:
     project: dict = {}
     pyproject = Path(root) / "pyproject.toml"
     if pyproject.is_file():
-        project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get(
+        project = tomllib.loads(pyproject.read_text(encoding="utf-8-sig")).get(
             "project", {}
         )
     if project.get("name") == _DISTRIBUTION:

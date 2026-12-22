@@ -124,8 +124,8 @@ def _kill(proc: subprocess.Popen) -> None:
 def _wait_for(path: Path, proc: subprocess.Popen | None = None) -> str:
     deadline = time.monotonic() + _TIMEOUT_S
     while time.monotonic() < deadline:
-        if path.exists() and path.read_text(encoding="utf-8"):
-            return path.read_text(encoding="utf-8")
+        if path.exists() and path.read_text(encoding="utf-8-sig"):
+            return path.read_text(encoding="utf-8-sig")
         if proc is not None and proc.poll() not in (None, 0):
             raise AssertionError(f"child failed: {proc.stdout.read().decode()}")
         time.sleep(0.01)
@@ -215,11 +215,15 @@ def test_a_damaged_copy_a_running_process_uses_refuses_the_launch(
     code_package.forget_start(monkeypatch)
     with pytest.raises(code_copies.CodeCopyError, match="damaged, and runs are still"):
         _take()
-    assert (code.root / "detail" / "cli.py").read_text("utf-8") == "# edited\n"
+    assert (code.root / "detail" / "cli.py").read_text(
+        encoding="utf-8-sig"
+    ) == "# edited\n"
 
     _kill(runner)
     assert _take() == code  # nothing uses it now: made again
-    assert (code.root / "detail" / "cli.py").read_text("utf-8") == "# cli.py\n"
+    assert (code.root / "detail" / "cli.py").read_text(
+        encoding="utf-8-sig"
+    ) == "# cli.py\n"
 
 
 # --------------------------------------------------------------------------- #

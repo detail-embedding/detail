@@ -376,7 +376,9 @@ def test_local_changes_are_changes_to_the_code_or_its_requirements(code_checkout
     _git(code_checkout, "checkout", "-q", "--", "detail/cli.py")
     assert changed() is False
 
-    (code_checkout / "detail" / "core" / "untracked.py").write_text("", "utf-8")
+    (code_checkout / "detail" / "core" / "untracked.py").write_text(
+        "", encoding="utf-8"
+    )
     assert changed() is True
     (code_checkout / "detail" / "core" / "untracked.py").unlink()
     assert changed() is False
@@ -420,7 +422,9 @@ def _copy_of(package: Path, copy_root: Path) -> tuple[buildinfo.BuildInfo, dict]
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(package / rel, target)
     build = buildinfo.write_copy_facts(copy_root, package.parent)
-    text = (copy_root / "detail" / "_copy" / "build.yaml").read_text(encoding="utf-8")
+    text = (copy_root / "detail" / "_copy" / "build.yaml").read_text(
+        encoding="utf-8-sig"
+    )
     return build, yaml.safe_load(text)
 
 
@@ -456,7 +460,7 @@ def test_a_copys_facts_are_written_through_the_doorway(code_checkout, tmp_path):
 
     needs = yaml.safe_load(
         (tmp_path / "copy" / "detail" / "_copy" / "dependencies.yaml").read_text(
-            encoding="utf-8"
+            encoding="utf-8-sig"
         )
     )
     assert needs == {

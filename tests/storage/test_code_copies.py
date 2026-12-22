@@ -133,7 +133,7 @@ def test_a_launch_makes_a_copy_with_the_sources_fingerprint(folder, package):
         assert buildinfo.package_fingerprint(code.root / "detail") == code.fingerprint
         for name in ("build.yaml", "dependencies.yaml"):
             facts = yaml.safe_load(
-                (code.root / "detail" / "_copy" / name).read_text(encoding="utf-8")
+                (code.root / "detail" / "_copy" / name).read_text(encoding="utf-8-sig")
             )
             assert list(facts)[0] == "schema_version"
         assert _entries(folder) == sorted([code.key, "code.lock", "in_use"])
@@ -146,7 +146,7 @@ def test_a_link_in_the_package_arrives_as_a_file(folder, package, tmp_path):
     (package / "core" / "linked.py").symlink_to(outside)
     copied = _take().root / "detail" / "core" / "linked.py"
     assert not copied.is_symlink()
-    assert copied.read_text(encoding="utf-8") == "LINKED = 1\n"
+    assert copied.read_text(encoding="utf-8-sig") == "LINKED = 1\n"
 
 
 def test_a_second_launch_of_the_same_code_reuses_the_copy(folder, monkeypatch):
@@ -220,7 +220,7 @@ def test_a_copy_that_cannot_be_made_says_why(folder):
 def test_the_launch_holds_its_copy_for_the_block_and_no_longer(folder):
     with code_copies.for_launch() as code:
         (held,) = (folder / "in_use").iterdir()
-        body = json.loads(held.read_text(encoding="utf-8"))
+        body = json.loads(held.read_text(encoding="utf-8-sig"))
         assert list(body) == [
             "schema_version",
             "key",
@@ -638,7 +638,9 @@ def test_a_folder_without_readable_facts_is_left(folder):
     (stranger / "detail").mkdir(parents=True)
     broken = folder / "0123456789abcdef"
     (broken / "detail" / "_copy").mkdir(parents=True)
-    (broken / "detail" / "_copy" / "build.yaml").write_text("{not yaml", "utf-8")
+    (broken / "detail" / "_copy" / "build.yaml").write_text(
+        "{not yaml", encoding="utf-8"
+    )
     assert code_copies.sweep() == [code.key]
     assert _entries(folder) == sorted(
         ["0123456789abcdef", "code.lock", "in_use", "my-notes"]
@@ -775,7 +777,7 @@ def test_no_process_of_a_run_sweeps():
     newest code on the computer."""
     executor = Path(detail.__file__).resolve().parent / "executor"
     found = {
-        path.name: sweep_calls(path.read_text(encoding="utf-8"))
+        path.name: sweep_calls(path.read_text(encoding="utf-8-sig"))
         for path in sorted(executor.rglob("*.py"))
     }
     assert found, "no executor module was scanned"
