@@ -1629,7 +1629,9 @@ stops part-way because a character did not fit.
 
 ### `version`
 Which build of detail you are running, read from the git checkout you installed from:
-the version, the commit, its branch and date, and whether you have local edits on top.
+the version, the commit, its branch and date, and whether Detail's code has local edits on top
+(a file changed or added in the `detail` folder inside the Detail folder, or a changed
+`pyproject.toml`).
 `detail --version` prints the same thing on one line (`v1.0.0 · 2026-12-18 · 99a0378`).
 
 - `--history N`: also list the newest N changes on your branch, one line each with its

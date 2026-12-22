@@ -790,14 +790,6 @@ class DistillDialog(Dialog):
         self.set_buttons(box)
         self._sync_type()
 
-    @property
-    def run_experiment(self):
-        """The experiment the launched run belongs to; ``None`` until a run has started.
-
-        The one chosen when it started: the choice is greyed while a launch runs.
-        """
-        return self._experiment if self.run_handle is not None else None
-
     def model_type(self) -> str:
         return str(self._type.currentData())
 

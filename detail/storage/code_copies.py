@@ -124,12 +124,6 @@ def _key(fingerprint: str) -> str:
     return fingerprint.removeprefix("sha256:")[:KEY_LENGTH]
 
 
-def _same_folder(a: Path | str, b: Path | str) -> bool:
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
-        os.path.realpath(b)
-    )
-
-
 def _copy_of(root: Path) -> CodeCopy:
     """The copy at ``root``, described by its own facts file.
 
@@ -226,7 +220,7 @@ def _alive(pid: int, started_ms: int, copy_root: Path | None) -> bool:
         return True
     if not named:
         return False
-    return copy_root is None or _same_folder(named, copy_root)
+    return copy_root is None or child_python.same_folder(named, copy_root)
 
 
 def _judge(folder: Path) -> tuple[set[str], bool, list[Path]]:

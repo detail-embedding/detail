@@ -70,10 +70,12 @@ def test_code_changed_follows_content_not_times(package):
     # Touched, not changed: a branch switched and switched back.
     original = (package / "cli.py").read_bytes()
     (package / "cli.py").write_bytes(original)
-    os.utime(package / "cli.py", ns=(5, 5))
+    # A whole second: Windows keeps a file's time in 100 ns steps, so 5 ns read back as 0.
+    touched_ns = 5_000_000_000
+    os.utime(package / "cli.py", ns=(touched_ns, touched_ns))
     assert codefiles.code_changed() is False
     # The new time is remembered, so the next look is the quick one.
-    assert codefiles.started_code().stats["cli.py"][1] == 5
+    assert codefiles.started_code().stats["cli.py"][1] == touched_ns
     assert codefiles.started_code().fingerprint == start.fingerprint
 
     (package / "cli.py").write_bytes(original + b"# more\n")

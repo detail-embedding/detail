@@ -335,17 +335,6 @@ def test_a_fit_window_launches_off_the_ui_thread_and_closes_on_its_run(
     assert refusals == []
 
 
-def test_distill_says_which_experiment_its_run_belongs_to(env, open_windows):
-    """``run_experiment`` is the experiment of a run that started, and nothing before one has."""
-    window = open_windows(_distill(env))
-    dialog = window.widget
-    assert dialog.run_experiment is None
-    window.button.click()
-    answered(env.qapp, dialog)
-    assert dialog.run_experiment is dialog._experiment
-    assert window.launch.calls[0][0] == ("mouse fast",)
-
-
 @pytest.mark.parametrize("name", _PAGES)
 def test_resume_launches_off_the_ui_thread_and_streams_the_run_on_its_page(
     env, open_windows, refusals, name

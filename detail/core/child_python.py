@@ -31,6 +31,13 @@ def package_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def same_folder(a: Path | str, b: Path | str) -> bool:
+    """Whether two paths name one folder, whatever their spelling, links or letter case."""
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
+        os.path.realpath(b)
+    )
+
+
 def interpreter() -> str:
     """The running interpreter's path: the one name for it outside the allowed docs
     builds."""

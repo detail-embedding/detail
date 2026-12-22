@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 
+from detail.core import child_python
 from detail.core import records
 
 UPSTREAM_REMOTE = "origin"
@@ -158,13 +159,6 @@ def source_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _same_folder(a: Path | str, b: Path | str) -> bool:
-    """Whether two paths name one folder, whatever their spelling or letter case."""
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(
-        os.path.realpath(b)
-    )
-
-
 def _copy_build_path(root: Path) -> Path:
     return root / "detail" / COPY_FACTS_DIRNAME / COPY_BUILD_FILENAME
 
@@ -177,7 +171,7 @@ def _is_own_checkout(root: str) -> bool:
     project kept in git) is not that repository: its commit is not Detail's.
     """
     top = _run_git(Path(root), "rev-parse", "--show-toplevel")
-    return bool(top) and _same_folder(top, root)
+    return bool(top) and child_python.same_folder(top, root)
 
 
 def _git(
