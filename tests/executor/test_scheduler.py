@@ -28,7 +28,9 @@ worker.
   own in the reading, so the next piece got that GPU at once. A newer Detail's entry,
   which an older scheduler does not act on, was not counted at all. A GPU stays taken
   until the process that was on it is gone, and every entry's pieces count, whatever
-  they hold.
+  they hold. A piece of an entry the scheduler does not act on counts only while its
+  process can still be there: nothing ever ends such a piece in the file, so counted
+  for good it would keep the scheduler's own work waiting without end.
 - *A rule skipped for an entry the scheduler does not act on, where what the rule
   reads can be read all the same.* Remove was allowed for such an entry whatever had
   started, and an exit that left one made the next scheduler judge its lost
@@ -1004,22 +1006,29 @@ def _newer(entry: dict, **members) -> dict:
 
 
 @pytest.mark.parametrize(
-    "state, kept",
+    "state, process, kept",
     [
-        ("running", True),
-        ("from_a_later_detail", True),
-        ("done", False),
-        ("cancelled", False),
+        ("running", "none named", True),
+        ("starting", "none named", True),
+        ("from_a_later_detail", "none named", True),
+        ("done", "none named", False),
+        ("cancelled", "none named", False),
+        ("running", "gone", False),
+        ("from_a_later_detail", "gone", False),
     ],
 )
 def test_the_gpu_of_a_piece_of_an_entry_it_does_not_act_on_is_not_given_again(
-    make, exp, monkeypatch, tmp_path, state, kept
+    make, exp, monkeypatch, tmp_path, state, process, kept
 ):
     """Two Detail versions on one computer: a newer one's piece runs on GPU 0 while
-    an older scheduler has the queue. A state it does not know counts as not ended."""
+    an older scheduler has the queue. A state it does not know counts as not ended,
+    and a piece that names no process may be starting. One whose process is gone
+    holds nothing: this scheduler refuses its ``finished``, so nothing else would
+    ever free the GPU."""
     gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
     theirs = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
-    _write_queue([_newer(theirs, state=state, gpus=[0], pid=_free_pid())])
+    pid = _free_pid() if process == "gone" else None
+    _write_queue([_newer(theirs, state=state, gpus=[0], pid=pid)])
     sched = make()
     mine = queue_stand_in.job_entry(exp, run_id="an_02", gpus_wanted=1)
     _add(sched, mine)
@@ -1032,20 +1041,23 @@ def test_the_gpu_of_a_piece_of_an_entry_it_does_not_act_on_is_not_given_again(
 
 
 @pytest.mark.parametrize(
-    "state, at_work",
+    "state, process, at_work",
     [
-        ("running", True),
-        ("from_a_later_detail", True),
-        ("waiting", False),
-        ("done", False),
+        ("running", "none named", True),
+        ("from_a_later_detail", "none named", True),
+        ("waiting", "none named", False),
+        ("done", "none named", False),
+        ("running", "gone", False),
     ],
 )
 def test_a_recording_a_piece_of_an_entry_it_does_not_act_on_works_on_is_left_to_it(
-    make, exp, monkeypatch, tmp_path, state, at_work
+    make, exp, monkeypatch, tmp_path, state, process, at_work
 ):
     gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
     theirs = queue_stand_in.run_entry(exp, ("recording_001",), run_id="run_001")
-    _write_queue([_newer(theirs, state=state, gpus=[0] if at_work else [])])
+    pid = _free_pid() if process == "gone" else None
+    gpus = [] if state in ("waiting", "done") else [0]
+    _write_queue([_newer(theirs, state=state, gpus=gpus, pid=pid)])
     sched = make()
     mine = queue_stand_in.run_entry(
         exp, ("recording_001", "recording_002"), run_id="run_002"
@@ -1062,6 +1074,66 @@ def test_a_recording_a_piece_of_an_entry_it_does_not_act_on_works_on_is_left_to_
         assert _states_of(mine) == ["starting", "starting"]
 
 
+def test_a_piece_of_an_entry_it_does_not_act_on_holds_while_its_process_lives(
+    make, exp, monkeypatch, tmp_path
+):
+    """Its GPU and its recording, until the tick after its worker is gone."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
+    theirs = queue_stand_in.run_entry(exp, ("recording_001",), run_id="run_001")
+    run_dir = "recordings/recording_001/detections/det_01"
+    worker = queue_stand_in.sleeper(
+        tmp_path, str(Path(theirs["experiment_dir"]) / run_dir)
+    )
+    try:
+        running = {"state": "running", "gpus": [0], "pid": worker.pid}
+        _write_queue([_newer(theirs, run_dir=run_dir, **running)])
+        sched = make()
+        on_its_gpu = queue_stand_in.job_entry(exp, gpus_wanted=1, allowed_gpus=[0])
+        on_its_recording = queue_stand_in.run_entry(
+            exp, ("recording_001",), run_id="run_002"
+        )
+        _add(sched, on_its_gpu)
+        _add(sched, on_its_recording)
+        assert sched.tick()
+        assert _waiting_for(on_its_gpu) == ("gpu", "waiting for a GPU")
+        assert _waiting_for(on_its_recording) == (
+            "same_recording",
+            "waiting for run_001, which runs detection on the same recording",
+        )
+    finally:
+        queue_stand_in.stop(worker)
+    assert sched.tick()
+    assert _gpus_of(on_its_gpu) == [[0]] and _gpus_of(on_its_recording) == [[1]]
+    # The entry itself is as it was written: nothing of it is settled here.
+    assert _states_of(theirs) == ["running"]
+
+
+def test_a_pid_of_an_entry_it_does_not_act_on_that_is_another_programs_now_holds_nothing(
+    make, exp, monkeypatch, tmp_path
+):
+    """A live pid is believed by the run directory on its command line, as for every
+    piece, and that is asked once: it starts a program, too slow for every tick."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    theirs = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    # This process: alive, and no run directory of the entry is on its command line.
+    _write_queue([_newer(theirs, state="running", gpus=[0], pid=os.getpid())])
+    asked = []
+    real = local.process_is_ours
+
+    def process_is_ours(pid: int, mark: str) -> bool:
+        asked.append((pid, mark))
+        return real(pid, mark)
+
+    monkeypatch.setattr(local, "process_is_ours", process_is_ours)
+    sched = make()
+    mine = queue_stand_in.job_entry(exp, run_id="an_02", gpus_wanted=1)
+    _add(sched, mine)
+    assert _gpus_of(mine) == [[0]]
+    assert sched.tick() and sched.tick()
+    mark = str(Path(theirs["experiment_dir"]) / "analysis" / "an_01")
+    assert [each for each in asked if each[0] == os.getpid()] == [(os.getpid(), mark)]
+
+
 def test_whatever_an_entry_it_does_not_act_on_holds_the_tick_goes_on(
     make, exp, monkeypatch, tmp_path
 ):
@@ -1076,6 +1148,8 @@ def test_whatever_an_entry_it_does_not_act_on_holds_the_tick_goes_on(
         "pid": "12",
         "recording_id": ["recording_001"],
     }
+    # A live pid and a run directory, in an entry whose experiment folder is no text.
+    no_folder = {"pid": os.getpid(), "run_dir": "runs/run_009", "state": "running"}
     odd = [
         "not an entry",
         {"id": "q00000a"},
@@ -1084,7 +1158,7 @@ def test_whatever_an_entry_it_does_not_act_on_holds_the_tick_goes_on(
         {
             "id": "q00000d",
             "experiment_dir": 3,
-            "steps": [{"module_id": {}, "pieces": ["a piece", {"gpus": 5}]}],
+            "steps": [{"module_id": {}, "pieces": ["a piece", {"gpus": 5}, no_folder]}],
         },
         {"id": "q00000e", "steps": [{"pieces": [odd_piece]}]},
     ]
@@ -1456,7 +1530,14 @@ def test_a_process_started_with_no_environment_file_gets_no_secret_of_the_schedu
     given = start.kwargs["base_env"]
     assert "HF_TOKEN" not in given and "hf_the-schedulers-own" not in given.values()
     assert given["ONLY_THE_SCHEDULER_HAS_THIS"] == "1"
-    assert any("no environment was kept" in line for line in sched.lines)
+    assert (
+        sched.lines.count(
+            f"{entry['id']}: no environment was kept for this entry, so its process "
+            "starts with the scheduler's own, less the variables whose names say they "
+            "are secrets"
+        )
+        == 1
+    )
 
 
 # --------------------------------------------------------------------------- #

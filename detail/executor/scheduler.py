@@ -500,6 +500,9 @@ class Scheduler:
         # Kept between ticks, and lost with the process: nothing depends on them after
         # a restart.
         self._believed: dict[int, float] = {}
+        # (pid, mark) -> the start of a live process that was asked about and is not
+        # the one the mark names: the pid is another program's now.
+        self._not_ours: dict[tuple[int, str], float] = {}
         # pid -> (its start, the GPUs its piece was given): the processes that keep
         # their GPUs taken until they are gone, whatever became of their piece.
         self._gpu_processes: dict[int, tuple[float, frozenset[int]]] = {}
@@ -789,10 +792,14 @@ class Scheduler:
 
     @staticmethod
     def _run_dir(entry: Mapping, relative: object) -> Path | None:
-        """A run directory an entry names from its experiment folder, as a path."""
+        """A run directory an entry names from its experiment folder, as a path.
+        ``None`` where the entry gives no such folder to read."""
+        experiment = entry.get("experiment_dir")
         if not isinstance(relative, str) or not relative:
             return None
-        return Path(str(entry.get("experiment_dir"))) / relative
+        if not isinstance(experiment, str) or not experiment:
+            return None
+        return Path(experiment) / relative
 
     # ------------------------------------------------------------ 1: requests
     def _read_requests(self) -> list[Path]:
@@ -1241,27 +1248,39 @@ class Scheduler:
         """Whether ``pid`` is alive and still the process this scheduler knows.
 
         A live pid is believed only when its command line holds ``mark``
-        (``local.process_is_ours``). That is asked once for a process: after it, the
-        pid's start time says whether it is still that process.
+        (``local.process_is_ours``). That is asked once for a process, whatever the
+        answer: after it, the pid's start time says whether it is still the process
+        that was asked about.
         """
         if not _whole(pid):
             return False
         if not local.pid_alive(pid):
-            self._believed.pop(pid, None)
+            self._forget_process(pid)
             return False
         started = processes.process_start(pid)
         if started is None:  # ended, and not yet reaped by whoever started it
-            self._believed.pop(pid, None)
+            self._forget_process(pid)
             return False
         if processes.start_unknown(started):
             return True
         believed = self._believed.get(pid)
         if believed is not None and abs(believed - started) <= _START_SLACK_S:
             return True
-        if mark is not None and not local.process_is_ours(pid, mark):
-            return False
+        if mark is not None:
+            refused = self._not_ours.get((pid, mark))
+            if refused is not None and abs(refused - started) <= _START_SLACK_S:
+                return False
+            if not local.process_is_ours(pid, mark):
+                self._not_ours[(pid, mark)] = started
+                return False
         self._believed[pid] = started
         return True
+
+    def _forget_process(self, pid: int) -> None:
+        """What was remembered of a pid whose process is gone."""
+        self._believed.pop(pid, None)
+        for key in [key for key in self._not_ours if key[0] == pid]:
+            del self._not_ours[key]
 
     def _find_process(self, mark: str) -> int | None:
         """The pid of a live process that has ``mark``, a run directory, as an argument
@@ -1542,29 +1561,56 @@ class Scheduler:
             "error": reading.error,
         }
 
-    def _every_piece(self) -> Iterator[tuple[dict, dict, dict]]:
-        """Each ``(entry, step, piece)`` of every entry, those this scheduler does not
-        act on included. For what is only read, never for what is acted on: such an
-        entry may lack any member or hold another type, and nothing here raises on
-        one."""
+    def _holding_pieces(
+        self, holds_nothing_in: tuple[str, ...]
+    ) -> Iterator[tuple[dict, dict, dict]]:
+        """Each ``(entry, step, piece)``, of every entry, that may hold something: its
+        state is none of ``holds_nothing_in``, one this scheduler does not know
+        included.
+
+        A piece of an entry this scheduler does not act on holds something only while
+        its process can still be there. Nothing ever ends such a piece here (its
+        ``finished`` is refused), so one that names a process which is gone, or whose
+        pid is another program's now, holds nothing. One that names no process may be
+        starting, and holds.
+
+        For what is only read, never for what is acted on: an entry this scheduler
+        does not act on may lack any member or hold another type, and nothing here
+        raises on one.
+        """
         for entry in self._entries():
-            if isinstance(entry, dict):
-                for step, piece in _all_pieces(entry):
-                    yield entry, step, piece
+            if not isinstance(entry, dict):
+                continue
+            acted = knows(entry)
+            for step, piece in _all_pieces(entry):
+                if piece.get("state") in holds_nothing_in:
+                    continue
+                if not acted and self._process_gone(entry, step, piece):
+                    continue
+                yield entry, step, piece
+
+    def _process_gone(self, entry: Mapping, step: Mapping, piece: Mapping) -> bool:
+        """Whether a piece names a process, by a pid that can be read, that is gone.
+        A live pid is believed as for every piece (:meth:`_alive`): by the run
+        directory on its command line where the piece gives one, asked once."""
+        pid = piece.get("pid")
+        if not _whole(pid):
+            return False
+        return not self._alive(pid, self._worker_mark(entry, step, piece))
 
     def _taken_gpus(self) -> set[int]:
         """The GPUs that are not to be given to anything: those of every piece that
         has not ended, in every entry, and those a process is still on after its piece
         ended or left the queue.
 
-        A piece of an entry this scheduler does not act on counts like any other, and
-        one in a state it does not know counts as not ended: the other side would
-        start a second job on a GPU a newer Detail's piece is running on.
+        A piece of an entry this scheduler does not act on counts while its process
+        can still be there (:meth:`_holding_pieces`), and one in a state it does not
+        know counts as not ended: the other side would start a second job on a GPU a
+        newer Detail's piece is running on.
         """
         taken = {
             number
-            for _entry, _step, piece in self._every_piece()
-            if piece.get("state") not in _ENDED
+            for _entry, _step, piece in self._holding_pieces(_ENDED)
             for number in _gpu_numbers(piece)
         }
         for _started_at, numbers in self._gpu_processes.values():
@@ -1572,7 +1618,7 @@ class Scheduler:
         return taken
 
     def _note_gpu_processes(self) -> None:
-        for _entry, _step, piece in self._every_piece():
+        for _entry, _step, piece in self._holding_pieces(_ENDED):
             self._note_gpu_process(piece)
 
     def _note_gpu_process(self, piece: Mapping) -> None:
@@ -1585,7 +1631,7 @@ class Scheduler:
         program's (``_own_pids``).
         """
         pid, numbers = piece.get("pid"), _gpu_numbers(piece)
-        if not _whole(pid) or not numbers or piece.get("state") in _ENDED:
+        if not _whole(pid) or not numbers:
             return
         started = processes.process_start(pid)
         if started is not None:
@@ -1819,12 +1865,11 @@ class Scheduler:
     def _busy_recordings(self) -> dict[tuple, Mapping]:
         """``(experiment, recording, module)`` -> the step of the piece at work on it,
         over every entry. A piece of an entry this scheduler does not act on counts
-        like any other, and one in a state it does not know counts as at work: the
-        other side would start a second job of one stage on one recording."""
+        while its process can still be there (:meth:`_holding_pieces`), and one in a
+        state it does not know counts as at work: the other side would start a second
+        job of one stage on one recording."""
         busy = {}
-        for entry, step, piece in self._every_piece():
-            if piece.get("state") in _NOT_AT_WORK:
-                continue
+        for entry, step, piece in self._holding_pieces(_NOT_AT_WORK):
             same = self._same_work(entry, step, piece)
             if same is not None:
                 busy[same] = step
@@ -2146,7 +2191,8 @@ class Scheduler:
         if base_env is None:
             self._log(
                 f"{entry_id}: no environment was kept for this entry, so its process "
-                "starts with the scheduler's own"
+                "starts with the scheduler's own, less the variables whose names say "
+                "they are secrets"
             )
             # Less what a launch would have left out of the file, so that a run gets
             # no secret either way.

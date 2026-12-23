@@ -399,22 +399,30 @@ _SECRET_NAMES = [
     "AWS_SESSION_TOKEN",
     "OPENAI_API_KEY",
     "SSH_PRIVATE_KEY",
-    # One for each part the seven above do not have, and the two other spellings.
-    "DB_PASSWORD",
+    "CLIENT_SECRET",
+    # A word that says so wherever it stands in the name, with no "_" before it.
+    "PGPASSWORD",
+    "MYAPIKEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    # One for each word the names above do not have, and a name in lower case.
     "DB_PASSWD",
     "AZURE_CREDENTIAL",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "WANDB_APIKEY",
     "MYAPI_KEYS",
     "hf_token",
 ]
 _PLAIN_NAMES = [
+    # TOKEN and KEY count only as a whole part of the name.
+    "TOKENIZERS_PARALLELISM",
     "MONKEY_PATH",
+    "KEYBOARD_LAYOUT",
     "PATH",
     "HOME",
-    "KEYBOARD_LAYOUT",
+    # The shell's working folder, so PWD is no word of the rule: MYSQL_PWD is kept.
+    "PWD",
+    "OLDPWD",
+    "MYSQL_PWD",
     "CUDA_VISIBLE_DEVICES",
-    "TOKENIZERS_PARALLELISM",
+    "HF_HOME",
 ]
 
 
@@ -423,7 +431,8 @@ _PLAIN_NAMES = [
     [(name, False) for name in _SECRET_NAMES] + [(name, True) for name in _PLAIN_NAMES],
 )
 def test_a_variable_whose_name_says_it_holds_a_secret_is_left_out(name, kept):
-    """The rule goes by the parts of the name, split on ``_``: ``MONKEY_PATH`` and
+    """The rule goes by the name: a word that says so anywhere in it, or ``TOKEN`` or
+    ``KEY`` as a whole part of it, split on ``_``. ``MONKEY_PATH`` and
     ``KEYBOARD_LAYOUT`` have no part ``KEY``."""
     env = {"LANG": "C", name: "its value"}
     before = dict(env)
