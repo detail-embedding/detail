@@ -210,7 +210,7 @@ def launch_in_background(
     error_title: str,
     *,
     status: str,
-    stoppable: bool = True,
+    stoppable: bool,
     busy_changed: Callable[[bool], None] | None = None,
 ) -> None:
     """Run ``work(progress)`` (validates every recording + spawns the run) off the UI
@@ -823,6 +823,9 @@ class LaunchRunDialog(Dialog):
             ),
             "Launch run",
             status=_validating(recordings),
+            # A processing launch reports each recording it checks, before it reserves a
+            # run: a stop lands on the next report and leaves nothing behind.
+            stoppable=True,
         )
 
     def _narrow_to_covered(self, recordings: list[str]) -> list[str] | None:
