@@ -644,10 +644,10 @@ class Scheduler:
             self._look_at_processes()  # 2
         self._drop_gone_interactive()
         self._take_reading()  # 3
-        # 5 before 4: an entry is given something in the tick that added it, and only
-        # ever when its experiment is held.
-        self._hold_experiments()  # 5
-        self._hand_out()  # 4
+        # Held before the hand-out: an entry is given something in the tick that added
+        # it, and only ever when its experiment is held.
+        self._hold_experiments()  # 4
+        self._hand_out()  # 5
         self._describe()
         self._drop_old_answers()  # 6
         if not self._write_if_changed(force=bool(applied)):
@@ -1485,7 +1485,7 @@ class Scheduler:
         own.update(row["pid"] for row in self._interactive() if _whole(row.get("pid")))
         return frozenset(own)
 
-    # ------------------------------------------------------ 5: experiments
+    # ------------------------------------------------------ 4: experiments
     def _hold_lost(self, experiment_dir: Path) -> None:
         """The lock's keeper found a hold lost: another computer took the experiment.
         Called on the keeper's thread; the next tick reads it."""
@@ -1537,7 +1537,7 @@ class Scheduler:
         for key in sorted(self._held):
             self._release(key)
 
-    # ------------------------------------------------------- 4: handing out
+    # ------------------------------------------------------- 5: handing out
     def _allowed(self, step: Mapping) -> list[gpu_state.GpuState]:
         """The GPUs of the reading a step may use."""
         allowed = step.get("allowed_gpus")
