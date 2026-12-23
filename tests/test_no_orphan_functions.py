@@ -57,6 +57,10 @@ _ORPHANS_WITH_REASONS = {
     "calls it for the processes it starts; the functions that read what was given "
     "(given_gpus, devices_for, pin_child) are already called. Drop this entry when #284 "
     "lands",
+    "start_scheduler": "the one call that starts the job queue's scheduler and returns its "
+    "pid on every system (executor/local.py, #284). Its caller is "
+    "queue_store.ensure_scheduler, which the same issue builds; drop this entry when it "
+    "calls it",
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",

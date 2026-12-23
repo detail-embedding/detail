@@ -20,6 +20,7 @@ from pathlib import Path
 
 from detail.core import child_python
 from detail.core import codefiles
+from detail.core import gpus
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
 from detail.core.errors import UnreadableFileError
 from detail.executor import rundir
@@ -144,12 +145,22 @@ def _kill_tree(pid: int, *, force: bool) -> None:
 _PS_TIMEOUT_S = 10
 
 
-def _is_our_worker(pid: int, run_dir: Path) -> bool:
-    """Best-effort identity guard against PID reuse: the worker is launched as
-    ``… detail.executor.worker <run_dir>``, so its unique run-dir path must
-    appear in the process command line. A recycled pid won't match → we don't kill
-    it (and so never force-kill an unrelated process tree). If the command line
-    can't be read, fall back to the active-status guard."""
+def process_is_ours(pid: int, mark: str) -> bool:
+    """Whether ``mark`` is on the command line of process ``pid``.
+
+    A pid alone does not say which process it names: the system gives a stopped
+    process's id to a later one. A process Detail starts has something of its own on its
+    command line (a worker and a coordinator, their run directory), so a pid whose
+    command line does not hold it now belongs to another process. It is how the job
+    queue's scheduler believes a pid it stored (``DESIGN_PLAN.md`` §6 *The scheduler
+    process*), and what :func:`_is_our_worker` asks for a run directory.
+
+    Returns:
+        ``False`` only when the command line was read and does not hold ``mark``. When
+        it cannot be read (the lookup could not be started, failed, or took too long),
+        ``True``: the caller has already found the pid alive, and taking a live process
+        for a finished one is the dangerous mistake.
+    """
     if os.name == "nt":
         # Windows has no ``ps``; read the command line via CIM. PowerShell 5.1
         # (powershell.exe) ships with every Windows install. Base64 of the UTF-8 bytes,
@@ -203,7 +214,16 @@ def _is_our_worker(pid: int, run_dir: Path) -> bool:
             )
         except binascii.Error:
             return True  # an unreadable answer is "can't check", not "not ours"
-    return str(run_dir) in command_line
+    return mark in command_line
+
+
+def _is_our_worker(pid: int, run_dir: Path) -> bool:
+    """Best-effort identity guard against PID reuse: the worker is launched as
+    ``… detail.executor.worker <run_dir>``, so its unique run-dir path must
+    appear in the process command line (:func:`process_is_ours`). A recycled pid won't
+    match → we don't kill it (and so never force-kill an unrelated process tree). If the
+    command line can't be read, fall back to the active-status guard."""
+    return process_is_ours(pid, str(run_dir))
 
 
 def worker_alive(run_dir: Path | str) -> bool:
@@ -225,9 +245,30 @@ def new_process_group_kwargs() -> dict:
     POSIX it starts a new recording so cancel can signal the whole group. Tests that
     spawn stand-in workers must use this too, or killing them interrupts the runner.
     """
-    if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-    return {"start_new_session": True}
+    return _group_kwargs(windows=os.name == "nt")
+
+
+#: Two of Windows' process creation flags, by value. ``subprocess`` has these names on
+#: Windows only, and what a start passes there is checked by tests on every system.
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_CREATE_NO_WINDOW = 0x08000000
+
+
+def _group_kwargs(*, windows: bool, no_window: bool = False) -> dict:
+    """:func:`new_process_group_kwargs` for a system named by the caller.
+
+    Args:
+        windows: Whether the kwargs are Windows' (``creationflags``) or POSIX's.
+        no_window: On Windows, also ``CREATE_NO_WINDOW``. A process that has no console
+            (the job queue's scheduler) and starts a console program gets a console
+            window for it, on the user's screen, unless the start says otherwise.
+    """
+    if not windows:
+        return {"start_new_session": True}
+    flags = _CREATE_NEW_PROCESS_GROUP
+    if no_window:
+        flags |= _CREATE_NO_WINDOW
+    return {"creationflags": flags}
 
 
 _SPAWNED_COORDINATORS: list[subprocess.Popen] = []
@@ -250,43 +291,150 @@ def _drop_exited_coordinators() -> None:
     _SPAWNED_COORDINATORS[:] = [p for p in _SPAWNED_COORDINATORS if p.poll() is None]
 
 
+#: The two variables of a grant of GPUs, which ``core/gpus.py`` builds and reads
+#: (``DESIGN_PLAN.md`` §6 *How a piece gets its GPUs*). The first marks a process the job
+#: queue gave GPUs to. With it set, the second is that process's grant; without it, a
+#: choice the user made for their own reasons.
+_GIVEN_GPUS_ENV = "DETAIL_GPUS"
+_VISIBLE_GPUS_ENV = "CUDA_VISIBLE_DEVICES"
+
 #: What a process of a run is told through its environment. None of them is ever
 #: inherited: :func:`start_detached` sets each again from its own arguments, or the caller
-#: names it in ``env``, so nothing stale reaches the process it starts (one run's copy or
-#: libraries record handed to another run).
+#: names it in ``env``, so nothing stale reaches the process it starts (one run's copy,
+#: libraries record, GPUs or place in the job queue handed to another run). The last five
+#: are the job queue's: the GPUs a process was given, and where it reports what it did.
 RUN_ENV_VARIABLES = (
     codefiles.COPY_ENV,
     EXPERIMENT_DIR_ENV,
     rundir.LIBRARIES_FILE_ENV,
     RUNNER_MODULES_ENV,
+    _GIVEN_GPUS_ENV,
+    "DETAIL_QUEUE_DIR",
+    gpus.QUEUE_ENTRY_ENV,
+    "DETAIL_QUEUE_STEP",
+    "DETAIL_QUEUE_PIECE",
 )
+
+#: The ``kind`` of the one process that belongs to no run: the job queue's scheduler.
+SCHEDULER_KIND = "scheduler"
+#: The module a scheduler runs, and the name of its log in its queue folder.
+SCHEDULER_MODULE = "detail.executor.scheduler"
+SCHEDULER_LOG_FILENAME = "scheduler.log"
+
+#: The launcher that starts a scheduler as its own root where a process group is not
+#: enough for that (:func:`_needs_launcher`).
+_LAUNCHER_MODULE = "detail.executor.detach"
+#: How long the launcher may take to start the scheduler and print its pid. It imports
+#: two small modules and starts one process, so this is a hang detector, not a budget.
+_LAUNCHER_WAIT_S = 30.0
+
+
+def inheritable_env(env: Mapping[str, str]) -> dict[str, str]:
+    """What a process started from ``env`` may inherit of it: every variable but those
+    of :data:`RUN_ENV_VARIABLES`, and but a grant of GPUs.
+
+    ``CUDA_VISIBLE_DEVICES`` is removed when ``DETAIL_GPUS`` is set in ``env``: it is
+    then the grant of the process ``env`` belongs to, and a process that needs no GPU,
+    started by one that was given some, must not see them. Without ``DETAIL_GPUS`` it
+    is the user's own choice, and is passed on.
+    """
+    removed = set(RUN_ENV_VARIABLES)
+    if env.get(_GIVEN_GPUS_ENV):
+        removed.add(_VISIBLE_GPUS_ENV)
+    return {name: value for name, value in env.items() if name not in removed}
+
+
+def _check_kind(
+    kind: str | None,
+    experiment_dir: Path | str | None,
+    runner_modules: Sequence[str],
+    env: Mapping[str, str] | None,
+) -> None:
+    """Refuse arguments that do not fit the kind of process they start.
+
+    Raises:
+        ValueError: an unknown ``kind``; a run's process with no experiment; a scheduler
+            given an experiment, runner modules, or a run's variable in ``env``.
+    """
+    if kind is None:
+        if experiment_dir is None:
+            raise ValueError(
+                "a run's process works in an experiment: experiment_dir is None"
+            )
+        return
+    if kind != SCHEDULER_KIND:
+        raise ValueError(
+            f"unknown kind {kind!r}: it is None for a run's process, or "
+            f"{SCHEDULER_KIND!r}"
+        )
+    if experiment_dir is not None:
+        raise ValueError("a scheduler belongs to no run: experiment_dir must be None")
+    if list(runner_modules):
+        raise ValueError("a scheduler belongs to no run: runner_modules must be empty")
+    of_a_run = sorted(
+        name
+        for name in env or {}
+        if name in RUN_ENV_VARIABLES or name == _VISIBLE_GPUS_ENV
+    )
+    if of_a_run:
+        raise ValueError(
+            f"a scheduler belongs to no run: env may not name {', '.join(of_a_run)}"
+        )
 
 
 def copy_process_env(
     code: CodeCopy,
     *,
-    experiment_dir: Path | str,
+    experiment_dir: Path | str | None,
     runner_modules: Sequence[str],
     env: Mapping[str, str] | None = None,
+    kind: str | None = None,
+    base_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """The environment of a Detail process started from ``code``.
 
-    Built in this order, a later step winning: a copy of ``os.environ``; every variable of
-    :data:`RUN_ENV_VARIABLES` removed; ``env``, the caller's own variables for this
-    process; then the copy first on ``PYTHONPATH`` (``child_python.module_env``),
-    ``DETAIL_CODE_COPY``, ``DETAIL_EXPERIMENT_DIR`` and ``DETAIL_RUNNER_MODULES``. The
-    last two are always set, an empty ``runner_modules`` to the empty string.
+    Built in this order, a later step winning: a copy of ``os.environ``, or of
+    ``base_env`` when one is given; every variable of :data:`RUN_ENV_VARIABLES` removed,
+    and a grant of GPUs with them (:func:`inheritable_env`); ``env``, the caller's own
+    variables for this process; then the copy first on ``PYTHONPATH``
+    (``child_python.module_env``), ``DETAIL_CODE_COPY``, ``DETAIL_EXPERIMENT_DIR`` and
+    ``DETAIL_RUNNER_MODULES``. The last two are always set for a run's process, an empty
+    ``runner_modules`` to the empty string, and never for a scheduler.
+
+    Args:
+        kind: ``None`` for a run's process; :data:`SCHEDULER_KIND` for the job queue's
+            scheduler, which belongs to no run.
+        base_env: The environment to start from in place of this process's own. The
+            scheduler passes the one the run's launcher had (§6 *The environment of a
+            run's processes*).
+
+    Raises:
+        ValueError: the arguments do not fit ``kind`` (:func:`_check_kind`).
     """
-    inherited = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in RUN_ENV_VARIABLES
-    }
+    _check_kind(kind, experiment_dir, runner_modules, env)
+    inherited = inheritable_env(os.environ if base_env is None else base_env)
     child_env = child_python.module_env({**inherited, **(env or {})}, root=code.root)
     child_env[codefiles.COPY_ENV] = str(code.root)
-    child_env[EXPERIMENT_DIR_ENV] = str(experiment_dir)
-    child_env[RUNNER_MODULES_ENV] = ",".join(runner_modules)
+    if kind is None:
+        child_env[EXPERIMENT_DIR_ENV] = str(experiment_dir)
+        child_env[RUNNER_MODULES_ENV] = ",".join(runner_modules)
     return child_env
+
+
+def _needs_launcher() -> bool:
+    """Whether a process is its own root here only when a launcher that has ended
+    started it. True on Windows, where ``taskkill /T`` ends every process a killed one
+    started, whatever its process group. Read through a name of this module's own, so a
+    test can take the launcher's path on any system."""
+    return os.name == "nt"
+
+
+#: The pid of what a launcher started, by the launcher's ``Popen``
+#: (:func:`start_detached` for a scheduler, where :func:`_needs_launcher`). Weak: it is
+#: read once, by :func:`start_scheduler`, while it still has the ``Popen``.
+_LAUNCHED: "weakref.WeakKeyDictionary[subprocess.Popen, int]" = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def start_detached(
@@ -294,17 +442,19 @@ def start_detached(
     args: Sequence[str],
     *,
     code: CodeCopy,
-    experiment_dir: Path | str,
+    experiment_dir: Path | str | None,
     runner_modules: Sequence[str],
     log_path: Path | str,
     env: Mapping[str, str] | None = None,
+    kind: str | None = None,
+    base_env: Mapping[str, str] | None = None,
 ) -> subprocess.Popen:
     """Start a detached Detail process, one that outlives its launcher, and return it.
 
-    The one way a coordinator or a worker starts (§6), so every one of them starts from
-    its run's copy of the code, is told its experiment, and keeps the experiment lock
-    fresh by itself. It is not told what kind of process it is: a worker and a coordinator
-    each name their own kind to the lock.
+    The one way a coordinator, a worker or the job queue's scheduler starts (§6), so
+    every one of them starts from a copy of the code, and a run's process is told its
+    experiment and keeps the experiment lock fresh by itself. It is not told whether a
+    run's process is a worker or a coordinator: each names its own kind to the lock.
 
     Args:
         module: The module to run, e.g. ``detail.executor.worker``.
@@ -313,12 +463,17 @@ def start_detached(
             runs the copy's interpreter with the copy first on its import path. It has no
             default: a launch path that takes no copy cannot start anything.
         experiment_dir: The experiment the process works in; passed as
-            ``DETAIL_EXPERIMENT_DIR``.
+            ``DETAIL_EXPERIMENT_DIR``. ``None`` for a scheduler, and only for one.
         runner_modules: What it must import to find its runner; passed as
             ``DETAIL_RUNNER_MODULES``, empty for none, so a value the launcher inherited
             never reaches the child.
         log_path: Where its stdout and stderr are appended.
         env: The caller's own variables for this process.
+        kind: ``None`` for a run's process. :data:`SCHEDULER_KIND` for the scheduler, a
+            process of no run: it gets no experiment and no runner modules, and it is
+            started as its own root, so that no cancel of a run reaches it.
+        base_env: The environment the process's own is built from, in place of this
+            process's.
 
     The environment is :func:`copy_process_env`'s. Right after the process starts, the
     in-use file that keeps the copy while it runs is written
@@ -328,31 +483,133 @@ def start_detached(
     ``Popen`` is registered with ``_own_child``; the caller keeps it, so a running child is
     never garbage-collected with a warning. No working folder is set: no process of a run
     is started inside a copy, which Windows could then not remove.
+
+    **A scheduler on Windows is started by a launcher** (``detail.executor.detach``),
+    which starts it, prints its pid and ends. The ``Popen`` returned is then the
+    launcher's, already ended, and the in-use file is the scheduler's:
+    :func:`start_scheduler` is the call that returns a scheduler's pid on every system.
+
+    **A process the scheduler starts gets no console window on Windows.** This function
+    knows it is the scheduler asking from this process's own kind
+    (``experiment_lock.set_process_kind``), so no caller passes a flag.
+
+    Raises:
+        ValueError: the arguments do not fit ``kind``; nothing is started.
+        OSError: the process could not be started; or the launcher ended without
+            naming the process it started.
     """
     log_path = Path(log_path)
     child_env = copy_process_env(
-        code, experiment_dir=experiment_dir, runner_modules=runner_modules, env=env
+        code,
+        experiment_dir=experiment_dir,
+        runner_modules=runner_modules,
+        env=env,
+        kind=kind,
+        base_env=base_env,
     )
+    through_launcher = kind == SCHEDULER_KIND and _needs_launcher()
+    # What the Python is told to run: the module, or the launcher told to start it.
+    run = (_LAUNCHER_MODULE, module) if through_launcher else (module,)
+    command = child_python.module_command(*run, *args, python=code.python)
     # Own process group so cancel can reap the child and its multiprocessing children;
     # stdout+stderr to the log so the backend's own output survives the launching console.
+    # A launcher's stdout is the one exception: it is how it names what it started.
     with rundir.open_log(log_path.parent, log_path.name) as log:
         proc = subprocess.Popen(
-            child_python.module_command(module, *args, python=code.python),
+            command,
             env=child_env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            **new_process_group_kwargs(),
+            stdout=subprocess.PIPE if through_launcher else log,
+            stderr=log if through_launcher else subprocess.STDOUT,
+            **_group_kwargs(
+                windows=os.name == "nt",
+                no_window=experiment_lock.process_kind() == SCHEDULER_KIND,
+            ),
         )
     _own_child(proc)
+    started = proc.pid
     try:
-        code_copies.record_in_use(code, proc.pid)
+        if through_launcher:
+            started = _launched_pid(proc, module, log_path)
+        code_copies.record_in_use(code, started)
     except BaseException:
         # The process is running and no handle to it has left this call, so nothing
         # else could ever stop it: a launch would record "failed to launch" over a
         # live coordinator, and a worker would run with no pid recorded (#260).
         _stop_unreturned(proc)
+        if started != proc.pid:
+            # What a launcher started is no part of the launcher's tree, by design.
+            _kill_tree(started, force=True)
         raise
+    if through_launcher:
+        _LAUNCHED[proc] = started
     return proc
+
+
+def _launched_pid(launcher: subprocess.Popen, module: str, log_path: Path) -> int:
+    """The pid of the process ``launcher`` started to run ``module``: the one line it
+    prints before it ends. Waits for the launcher to end.
+
+    Raises:
+        OSError: the launcher did not end in time, or printed no pid. ``log_path``
+            holds what it said: its error output goes there.
+    """
+    try:
+        printed, _ = launcher.communicate(timeout=_LAUNCHER_WAIT_S)
+    except subprocess.TimeoutExpired:
+        raise OSError(
+            f"Detail's launcher did not start {module} within {_LAUNCHER_WAIT_S:g} "
+            f"seconds. See {log_path} for why."
+        ) from None
+    named = printed.decode("ascii", errors="replace").strip()
+    # A pid it printed is a process it started, whatever happened to it afterwards.
+    if not named.isdigit():
+        raise OSError(
+            f"Detail's launcher could not start {module}: it ended with status "
+            f"{launcher.returncode} and named no process. See {log_path} for why."
+        )
+    return int(named)
+
+
+#: Every scheduler this process started as its own child that may still run, kept so a
+#: running one is never garbage-collected with a warning. Pruned at the next start,
+#: under ``_SPAWNED_LOCK``.
+_SPAWNED_SCHEDULERS: list[subprocess.Popen] = []
+
+
+def start_scheduler(queue_dir: Path | str, *, code: CodeCopy) -> int:
+    """Start the scheduler of the queue folder ``queue_dir`` from ``code``, and return
+    its pid (``DESIGN_PLAN.md`` §6 *The scheduler process*).
+
+    The one call that starts a scheduler. Its command is ``[code.python, "-P", "-m",
+    "detail.executor.scheduler", <queue_dir>]``, its output goes to ``scheduler.log`` in
+    the folder, and it is a process of no run (:data:`SCHEDULER_KIND`): its own root on
+    every system, with no experiment, no runner modules and nothing of the run whose
+    process starts it.
+
+    Returns:
+        The scheduler's pid. Where a launcher started it (Windows), that is the pid the
+        launcher printed: the scheduler is then no child of this process.
+
+    Raises:
+        OSError: the scheduler could not be started.
+    """
+    queue_dir = Path(queue_dir)
+    proc = start_detached(
+        SCHEDULER_MODULE,
+        [str(queue_dir)],
+        code=code,
+        experiment_dir=None,
+        runner_modules=(),
+        log_path=queue_dir / SCHEDULER_LOG_FILENAME,
+        kind=SCHEDULER_KIND,
+    )
+    launched = _LAUNCHED.pop(proc, None)
+    if launched is not None:
+        return launched  # the launcher has ended and was reaped; nothing to keep
+    with _SPAWNED_LOCK:
+        _SPAWNED_SCHEDULERS[:] = [p for p in _SPAWNED_SCHEDULERS if p.poll() is None]
+        _SPAWNED_SCHEDULERS.append(proc)
+    return proc.pid
 
 
 def _stop_unreturned(proc: subprocess.Popen) -> None:
@@ -364,6 +621,8 @@ def _stop_unreturned(proc: subprocess.Popen) -> None:
         proc.wait(timeout=_REAP_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         pass  # unreapable; the caller's error is the one to report
+    if proc.stdout is not None:
+        proc.stdout.close()  # a launcher's pipe, when its wait was cut short
 
 
 def spawn_coordinator(
