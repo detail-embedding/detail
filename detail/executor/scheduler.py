@@ -125,6 +125,9 @@ _LATER_KINDS = ("reserved", "checked", "replace_step")
 
 _ACTIVE = ("starting", "running")
 _ENDED = ("done", "cancelled")
+#: The states in which a piece is at work on nothing. In any other state, one this
+#: scheduler does not know included, it may be at work on its recording.
+_NOT_AT_WORK = ("waiting", "cut_off", *_ENDED)
 _TERMINAL = ("complete", "failed", "cancelled", "partial")
 
 #: The module each kind of entry is started as, and the name of its log in the run's
@@ -282,11 +285,19 @@ def _entry_problem(entry: Mapping) -> str | None:
 
 
 def _steps(entry: Mapping) -> list[dict]:
-    return [step for step in entry.get("steps") or [] if isinstance(step, dict)]
+    """The steps of any entry. A member that is no list gives none."""
+    steps = entry.get("steps")
+    if not isinstance(steps, list):
+        return []
+    return [step for step in steps if isinstance(step, dict)]
 
 
 def _pieces(step: Mapping) -> list[dict]:
-    return [piece for piece in step.get("pieces") or [] if isinstance(piece, dict)]
+    """The pieces of any step. A member that is no list gives none."""
+    pieces = step.get("pieces")
+    if not isinstance(pieces, list):
+        return []
+    return [piece for piece in pieces if isinstance(piece, dict)]
 
 
 def _all_pieces(entry: Mapping) -> Iterator[tuple[dict, dict]]:
@@ -296,14 +307,53 @@ def _all_pieces(entry: Mapping) -> Iterator[tuple[dict, dict]]:
             yield step, piece
 
 
+def _gpu_numbers(piece: Mapping) -> list[int]:
+    """The GPU numbers a piece lists, of any entry. A member that is no list gives
+    none, and what is no whole number in it is left out."""
+    listed = piece.get("gpus")
+    if not isinstance(listed, list):
+        return []
+    return [number for number in listed if _whole(number)]
+
+
+def _given_before(piece: Mapping) -> bool:
+    """Whether the piece was ever given something: it carries a reason or the time."""
+    return piece.get("reason") is not None or piece.get("granted_at") is not None
+
+
 def _started(piece: Mapping) -> bool:
     """Whether the piece ever left ``waiting``. A piece a restart cut off and a resume
-    set waiting again has: it keeps its reason."""
-    return (
-        piece.get("state") != "waiting"
-        or piece.get("reason") is not None
-        or piece.get("granted_at") is not None
-    )
+    set waiting again has: it keeps its reason. A state this scheduler does not know
+    counts as started."""
+    return piece.get("state") != "waiting" or _given_before(piece)
+
+
+def _why_not_removed(entry: Mapping) -> str | None:
+    """Why Remove is refused for ``entry``, of any entry: ``"started"``;
+    ``"cancelled"`` when nothing of it started and a recording of it was cancelled
+    while it waited; ``None`` when every piece reads as never started.
+
+    It reads three members of each piece (``state``, ``reason``, ``granted_at``), so
+    it needs no knowledge of what else the entry holds. What it cannot read counts as
+    started: steps or pieces that are no list, a step or a piece that is no object.
+    """
+    steps = entry.get("steps")
+    if not isinstance(steps, list):
+        return "started"
+    cancelled = False
+    for step in steps:
+        pieces = step.get("pieces") if isinstance(step, Mapping) else None
+        if not isinstance(pieces, list):
+            return "started"
+        for piece in pieces:
+            if not isinstance(piece, Mapping):
+                return "started"
+            if not _started(piece):
+                continue
+            if piece.get("state") != "cancelled" or _given_before(piece):
+                return "started"
+            cancelled = True
+    return "cancelled" if cancelled else None
 
 
 def _reason(code: str, text: str) -> dict:
@@ -319,11 +369,22 @@ class _GpuWatch:
 
     One ``GpuReader`` keeps the driver's library open for the scheduler's life. A read
     that has not returned after :data:`GPU_READ_TIMEOUT_S` makes the reading
-    ``READ_TOO_LONG`` until one returns.
+    ``READ_TOO_LONG`` until one returns. A read that raises makes the reading
+    ``UNREADABLE`` with the error's text, and the thread reads again: no error of a
+    read ends it.
+
+    Args:
+        reader: What is read.
+        log: What a line for ``scheduler.log`` is given to: an error of a read, once
+            for each text.
     """
 
-    def __init__(self, reader: gpu_state.GpuReader) -> None:
+    def __init__(
+        self, reader: gpu_state.GpuReader, log: Callable[[str], None] = _say
+    ) -> None:
         self._reader = reader
+        self._log = log
+        self._logged: set[str] = set()
         self._lock = threading.Lock()
         self._read = threading.Condition(self._lock)
         self._wake = threading.Event()
@@ -344,19 +405,31 @@ class _GpuWatch:
                 if self._stopped:
                     return
                 self._reading_since = time.monotonic()
-            try:
-                reading = self._reader.read()
-            except ValueError as refused:  # the test seam names a file with no reading
-                reading = gpu_state.GpuReading(
-                    gpu_state.GpuReadingState.UNREADABLE, error=str(refused)
-                )
+            reading, failed = self._read_once()
             with self._read:
                 self._last = reading
                 self._reading_since = None
                 self._reads += 1
                 self._read.notify_all()
+            if failed is not None and failed not in self._logged:
+                self._logged.add(failed)
+                self._log(f"the GPUs could not be read: {failed}")
             self._wake.wait(GPU_READ_S)
             self._wake.clear()
+
+    def _read_once(self) -> tuple[gpu_state.GpuReading, str | None]:
+        """One read: ``(reading, None)``, or an ``UNREADABLE`` reading with the text of
+        the error that the read raised, and that text."""
+        try:
+            return self._reader.read(), None
+        except Exception as raised:
+            # The isolation boundary of this thread. Whatever a read raises (the
+            # driver's library, or the test seam naming a file with no reading), the
+            # thread goes on: one that ended here would leave "a read is running" set,
+            # and the scheduler without a reading of its GPUs for the rest of its life.
+            text = str(raised) or type(raised).__name__
+            unreadable = gpu_state.GpuReadingState.UNREADABLE
+            return gpu_state.GpuReading(unreadable, error=text), text
 
     def read_now(self, timeout_s: float) -> None:
         """Ask for a read at once and wait for it, at most ``timeout_s``."""
@@ -427,6 +500,9 @@ class Scheduler:
         # Kept between ticks, and lost with the process: nothing depends on them after
         # a restart.
         self._believed: dict[int, float] = {}
+        # pid -> (its start, the GPUs its piece was given): the processes that keep
+        # their GPUs taken until they are gone, whatever became of their piece.
+        self._gpu_processes: dict[int, tuple[float, frozenset[int]]] = {}
         self._children: list = []
         self._progress_at: dict[str, float] = {}
         self._progress_text: dict[str, str] = {}
@@ -474,7 +550,7 @@ class Scheduler:
         write_queue_file(path, self.queue)
         self._note_cut_order()
         experiment_lock.on_hold_lost(self._hold_lost)
-        self._watch = _GpuWatch(gpu_state.GpuReader())
+        self._watch = _GpuWatch(gpu_state.GpuReader(), self._log)
         self._watch.start()
         self._watch.read_now(GPU_READ_TIMEOUT_S)
         self._take_reading()
@@ -593,7 +669,11 @@ class Scheduler:
     def _delete_stale_env_files(self) -> None:
         """An environment file a killed launch left: older than the pickup time, and
         named by no entry and by no ``add`` still waiting."""
-        named = {str(entry.get("id")) for entry in self._entries()}
+        named = {
+            str(entry.get("id"))
+            for entry in self._entries()
+            if isinstance(entry, Mapping)
+        }
         for path in queue_store.request_paths():
             try:
                 request = queue_store.read_request(path)
@@ -634,6 +714,9 @@ class Scheduler:
             Whether to go on. False once this scheduler has exited cleanly, or found
             that another scheduler took the queue.
         """
+        # Before the requests: one of them may end a piece whose process is still
+        # there, and its GPUs stay taken until that process is gone.
+        self._note_gpu_processes()
         applied = self._read_requests()  # 1
         if self._restart_pass:
             # Once, in place of step 2: what a scheduler that was not there to see
@@ -688,6 +771,7 @@ class Scheduler:
 
     def _drop(self, entry: dict) -> None:
         """The entry leaves the queue, and its environment file goes with it."""
+        self._note_coordinators_pieces(entry)
         self.queue["entries"] = [e for e in self._entries() if e is not entry]
         entry_id = str(entry.get("id"))
         for kept in (self._progress_at, self._progress_text, self._cut_order):
@@ -978,10 +1062,18 @@ class Scheduler:
         entry, refusal = self._named_entry(body)
         if entry is None:
             return refusal
-        if knows(entry) and any(_started(piece) for _s, piece in _all_pieces(entry)):
+        # Also for an entry this scheduler does not act on: the rule reads nothing of
+        # a piece that it cannot read on any entry.
+        why = _why_not_removed(entry)
+        if why == "started":
             return False, (
                 f"{entry.get('label')} has started, so it cannot be removed. Cancel "
                 "it instead."
+            )
+        if why == "cancelled":
+            return False, (
+                f"{entry.get('label')} has a cancelled recording, so it cannot be "
+                "removed. Cancel the run instead."
             )
         self._drop(entry)
         return True, None
@@ -1007,8 +1099,8 @@ class Scheduler:
             piece["ended_at"] = now
         if recording_id is None:
             # At once, as the design text says: a piece of it that still runs is the
-            # caller's to stop, and its GPU reads as in use by another program until
-            # it has.
+            # caller's to stop, and its GPUs stay taken until its process is gone
+            # (``_gpu_processes``).
             self._drop(entry)
         else:
             self._leave_if_ended(entry)
@@ -1066,6 +1158,8 @@ class Scheduler:
         piece["run_dir"] = body.get("run_dir")
         piece["started_at"] = utc_timestamp()
         piece["reason"] = None
+        # Now, and not at the next tick: its ``finished`` may be the next request.
+        self._note_gpu_process(piece)
         return True, None
 
     def _apply_finished(self, body: dict) -> tuple[bool, str | None]:
@@ -1409,6 +1503,7 @@ class Scheduler:
         """The last reading of the GPUs, and each GPU's ``use`` for ``queue.json``."""
         reading = self._watch.latest() if self._watch is not None else self._reading
         self._reading = reading
+        self._forget_gone_gpu_processes()
         taken = self._taken_gpus()
         # Whose memory is whose matters only where the driver lists a process.
         listed = any(gpu.compute_processes for gpu in reading.gpus)
@@ -1447,15 +1542,82 @@ class Scheduler:
             "error": reading.error,
         }
 
+    def _every_piece(self) -> Iterator[tuple[dict, dict, dict]]:
+        """Each ``(entry, step, piece)`` of every entry, those this scheduler does not
+        act on included. For what is only read, never for what is acted on: such an
+        entry may lack any member or hold another type, and nothing here raises on
+        one."""
+        for entry in self._entries():
+            if isinstance(entry, dict):
+                for step, piece in _all_pieces(entry):
+                    yield entry, step, piece
+
     def _taken_gpus(self) -> set[int]:
-        """The GPUs a starting or running piece has."""
-        return {
+        """The GPUs that are not to be given to anything: those of every piece that
+        has not ended, in every entry, and those a process is still on after its piece
+        ended or left the queue.
+
+        A piece of an entry this scheduler does not act on counts like any other, and
+        one in a state it does not know counts as not ended: the other side would
+        start a second job on a GPU a newer Detail's piece is running on.
+        """
+        taken = {
             number
-            for entry in self._acted()
-            for _step, piece in _all_pieces(entry)
-            if piece.get("state") in _ACTIVE
-            for number in piece.get("gpus") or []
+            for _entry, _step, piece in self._every_piece()
+            if piece.get("state") not in _ENDED
+            for number in _gpu_numbers(piece)
         }
+        for _started_at, numbers in self._gpu_processes.values():
+            taken.update(numbers)
+        return taken
+
+    def _note_gpu_processes(self) -> None:
+        for _entry, _step, piece in self._every_piece():
+            self._note_gpu_process(piece)
+
+    def _note_gpu_process(self, piece: Mapping) -> None:
+        """Remember the process of a piece that has GPUs, with its start. Its GPUs
+        then stay taken for as long as that process is there, whatever becomes of the
+        piece: it reports ``finished``, its entry is cancelled, its step is done.
+
+        Kept in memory only. After a scheduler's restart such a process is no longer
+        one this scheduler started, so the memory it holds on a GPU counts as another
+        program's (``_own_pids``).
+        """
+        pid, numbers = piece.get("pid"), _gpu_numbers(piece)
+        if not _whole(pid) or not numbers or piece.get("state") in _ENDED:
+            return
+        started = processes.process_start(pid)
+        if started is not None:
+            self._gpu_processes[pid] = (started, frozenset(numbers))
+
+    def _note_coordinators_pieces(self, entry: Mapping) -> None:
+        """For an entry that leaves: a piece that was given GPUs and names no process
+        of its own yet. Its coordinator may have started its worker without having
+        said so, so its GPUs stay taken while that coordinator is there."""
+        for _step, piece in _all_pieces(entry):
+            pid, numbers = piece.get("coordinator_pid"), _gpu_numbers(piece)
+            if not _whole(pid) or not numbers or _whole(piece.get("pid")):
+                continue
+            if piece.get("state") in _ENDED:
+                continue
+            started = processes.process_start(pid)
+            if started is None:
+                continue
+            _noted, before = self._gpu_processes.get(pid, (started, frozenset()))
+            self._gpu_processes[pid] = (started, before | frozenset(numbers))
+
+    def _forget_gone_gpu_processes(self) -> None:
+        """Let go of the GPUs of a remembered process that is gone, or whose pid now
+        belongs to another process. One whose start cannot be read stays."""
+        for pid, (started, _numbers) in list(self._gpu_processes.items()):
+            now = processes.process_start(pid)
+            if now is None:
+                del self._gpu_processes[pid]
+            elif processes.start_unknown(now) or processes.start_unknown(started):
+                continue
+            elif abs(now - started) > _START_SLACK_S:
+                del self._gpu_processes[pid]
 
     def _own_pids(self) -> frozenset[int]:
         """Detail's own processes, whose GPU memory is not "another program's": this
@@ -1558,16 +1720,12 @@ class Scheduler:
         acted = self._acted()
         use = {row["index"]: row["use"] for row in queue["gpus"]}
         taken = self._taken_gpus()
-        busy = {}  # (experiment, recording, module) -> the run that has it
+        busy = self._busy_recordings()
         without_gpu = 0
         for entry in acted:
             for step, piece in _all_pieces(entry):
-                if piece.get("state") not in _ACTIVE:
-                    continue
-                if not piece.get("gpus_wanted"):
+                if piece.get("state") in _ACTIVE and not piece.get("gpus_wanted"):
                     without_gpu += 1
-                if piece.get("recording_id") is not None:
-                    busy[self._same_work(entry, step, piece)] = step
         slots = int(queue["settings"].get("cpu_slots") or 0) - without_gpu
         readable = self._reading.state in (
             gpu_state.GpuReadingState.READ,
@@ -1588,7 +1746,7 @@ class Scheduler:
                     continue
                 key = (entry.get("id"), step.get("index"), piece.get("key"))
                 same = self._same_work(entry, step, piece)
-                if piece.get("recording_id") is not None and same in busy:
+                if same is not None and same in busy:
                     other = busy[same]
                     self._reasons[key] = _reason(
                         "same_recording",
@@ -1646,12 +1804,31 @@ class Scheduler:
                 self._reasons[key] = self._gpu_reason(allowed, taken, use)
 
     @staticmethod
-    def _same_work(entry: Mapping, step: Mapping, piece: Mapping) -> tuple:
-        return (
-            entry.get("experiment_dir"),
-            piece.get("recording_id"),
-            step.get("module_id"),
-        )
+    def _same_work(entry: Mapping, step: Mapping, piece: Mapping) -> tuple | None:
+        """What a piece works on, ``(experiment, recording, module)``, of any entry.
+        ``None`` for a piece that has no recording, and where the three cannot be
+        read."""
+        experiment, recording = entry.get("experiment_dir"), piece.get("recording_id")
+        module = step.get("module_id")
+        if not isinstance(experiment, str) or not isinstance(recording, str):
+            return None
+        if module is not None and not isinstance(module, str):
+            return None
+        return experiment, recording, module
+
+    def _busy_recordings(self) -> dict[tuple, Mapping]:
+        """``(experiment, recording, module)`` -> the step of the piece at work on it,
+        over every entry. A piece of an entry this scheduler does not act on counts
+        like any other, and one in a state it does not know counts as at work: the
+        other side would start a second job of one stage on one recording."""
+        busy = {}
+        for entry, step, piece in self._every_piece():
+            if piece.get("state") in _NOT_AT_WORK:
+                continue
+            same = self._same_work(entry, step, piece)
+            if same is not None:
+                busy[same] = step
+        return busy
 
     def _give(
         self, entry: Mapping, step: Mapping, piece: dict, given: list[int], busy: dict
@@ -1660,8 +1837,9 @@ class Scheduler:
         piece["gpus"] = given
         piece["granted_at"] = utc_timestamp()
         self._just_given.add((entry.get("id"), step.get("index"), piece.get("key")))
-        if piece.get("recording_id") is not None:
-            busy[self._same_work(entry, step, piece)] = step
+        same = self._same_work(entry, step, piece)
+        if same is not None:
+            busy[same] = step
 
     def _gpu_reason(
         self, allowed: list[gpu_state.GpuState], taken: set[int], use: Mapping
@@ -1970,6 +2148,9 @@ class Scheduler:
                 f"{entry_id}: no environment was kept for this entry, so its process "
                 "starts with the scheduler's own"
             )
+            # Less what a launch would have left out of the file, so that a run gets
+            # no secret either way.
+            base_env = local.without_secrets(os.environ)
         try:
             proc = _start_process(
                 module,
@@ -2014,7 +2195,11 @@ class Scheduler:
             if queue_store.request_paths():
                 self._idle_since = None
                 return False
-            self.queue["scheduler"]["exited_at"] = utc_timestamp()
+            if all(knows(entry) for entry in self._entries()):
+                self.queue["scheduler"]["exited_at"] = utc_timestamp()
+            # Else an entry this scheduler does not act on remains, and no scheduler
+            # that acts on it saw what became of its processes: with no ``exited_at``
+            # the one that follows makes the pass after a restart for it.
             self.queue["rebuilt_at"] = None
             if not self._write_if_changed(force=True):
                 return True

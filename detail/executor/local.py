@@ -345,6 +345,42 @@ def inheritable_env(env: Mapping[str, str]) -> dict[str, str]:
     return {name: value for name, value in env.items() if name not in removed}
 
 
+#: The parts of a variable's name that say it holds a secret. A name is upper-cased and
+#: split on ``_``, so ``HF_TOKEN`` has the part ``TOKEN``, and ``MONKEY_PATH`` and
+#: ``KEYBOARD_LAYOUT`` have no part ``KEY``.
+SECRET_NAME_PARTS = frozenset(
+    {
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "CREDENTIALS",
+        "KEY",
+        "APIKEY",
+    }
+)
+
+
+def _names_a_secret(name: str) -> bool:
+    upper = name.upper()
+    return "API_KEY" in upper or not SECRET_NAME_PARTS.isdisjoint(upper.split("_"))
+
+
+def without_secrets(env: Mapping[str, str]) -> dict[str, str]:
+    """``env`` less every variable whose name says it holds a secret: one part of the
+    name is in :data:`SECRET_NAME_PARTS`, or the name contains ``API_KEY``.
+
+    What the job queue keeps of a launch's environment (§6 *The environment of a run's
+    processes*), so that a token is never written to disk. A run needs none: only the
+    install of a model and its readiness check read one, and a run never uses the
+    network. The rule goes by the name alone, so a secret under a name that says
+    nothing is kept, and a custom runner that reads an API key from its environment
+    does not get it.
+    """
+    return {name: value for name, value in env.items() if not _names_a_secret(name)}
+
+
 def _check_kind(
     kind: str | None,
     experiment_dir: Path | str | None,

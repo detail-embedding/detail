@@ -337,8 +337,9 @@ def test_every_shape_change_has_its_saved_shape_and_its_set():
 def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
     """The exceptions are named lines, and each goes when a set holds its file: the
     experiment at 2, and the job queue's two files, which the set built by the queue's
-    last part (#287) will hold. An entry's environment file stays: it can hold a token,
-    so no set holds one. The experiment lock's two files were one until v1.2.0's set."""
+    last part (#287) will hold. An entry's environment file stays: it is a user's own
+    environment, so no set holds one. The experiment lock's two files were one until
+    v1.2.0's set."""
     assert sorted(shapes.NO_SAMPLE_YET) == [
         ("experiment_config", 2, 1),
         ("queue_env", 1, 1),

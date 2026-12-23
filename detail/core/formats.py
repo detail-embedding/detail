@@ -617,7 +617,8 @@ _ROWS: tuple[Format, ...] = (
             "": _QUEUE_OPEN,
             ".*": "the names of the variables are the user's own",
         },
-        # It can hold a token, so no sample set holds one: the change names no set.
+        # It is a user's own environment (private paths and names), so no sample set
+        # holds one: the change names no set.
         shapes=(
             ShapeChange(1, 1, "The shape when the job queue was added.", raises=False),
         ),

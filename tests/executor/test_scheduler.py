@@ -21,6 +21,21 @@ worker.
   scheduler.
 - *Work interrupted twice.* After a restart what was cut off waits for a person, and
   what had not started goes on.
+- *A GPU or a recording counted free from a list that names only part of what has
+  it.* The scheduler counted the GPUs of the starting and running pieces of the
+  entries it acts on, and nothing else. A worker whose entry was cancelled, or that
+  had just reported ``finished``, was still on its GPU, and its memory was Detail's
+  own in the reading, so the next piece got that GPU at once. A newer Detail's entry,
+  which an older scheduler does not act on, was not counted at all. A GPU stays taken
+  until the process that was on it is gone, and every entry's pieces count, whatever
+  they hold.
+- *A rule skipped for an entry the scheduler does not act on, where what the rule
+  reads can be read all the same.* Remove was allowed for such an entry whatever had
+  started, and an exit that left one made the next scheduler judge its lost
+  processes as ones it had seen die.
+- *A thread that ends on an error and leaves its flag set.* The GPU reader caught
+  one kind of error. Any other ended it with "a read is running" still set, and the
+  scheduler had no reading of its GPUs for the rest of its life.
 
 Every wait on another process has a hang detector, and every process started here is
 stopped and reaped by the test that started it.
@@ -211,6 +226,21 @@ def _reread_gpus(sched) -> None:
 def _waiting_for(entry: dict) -> tuple[str, str] | None:
     held = _entry(entry)["waiting_for"]
     return None if held is None else (held["code"], held["text"])
+
+
+def _process_ends(sched, pid: int) -> None:
+    """The stand-in process ``pid`` that the scheduler started ends, as a real worker
+    does once its ``finished`` was sent, and a real coordinator once it was killed."""
+    queue_stand_in.stop(
+        next(call.proc for call in sched.starts.calls if call.proc.pid == pid)
+    )
+
+
+def _write_entries(entries: list) -> None:
+    """A ``queue.json`` whose entries are written as they are given: for what no
+    Detail of this version writes, and an older scheduler may still meet."""
+    body = {"schema_version": 1, "scheduler": None, "entries": entries}
+    _queue_path().write_text(json.dumps(body), encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- #
@@ -557,6 +587,26 @@ def test_remove_drops_a_waiting_entry_and_refuses_one_that_started(
     assert _entry(waiting) is None and not env_file.exists()
 
 
+def test_remove_of_an_entry_with_a_cancelled_recording_is_refused_in_its_own_words(
+    make, exp
+):
+    """Nothing of it started, so "has started" would be untrue: a ``cancelled`` piece
+    has left ``waiting``, and the sentence says that."""
+    sched = make()
+    assert _send(sched, "pause_queue")["ok"]
+    entry = queue_stand_in.run_entry(exp, ("recording_001", "recording_002"))
+    _add(sched, entry)
+    body = {"entry_id": entry["id"], "recording_id": "recording_002"}
+    assert _send(sched, "cancel", body)["ok"]
+    answer = _send(sched, "remove", {"entry_id": entry["id"]})
+    assert (answer["ok"], answer["message"]) == (
+        False,
+        "detection has a cancelled recording, so it cannot be removed. Cancel the "
+        "run instead.",
+    )
+    assert _states_of(entry) == ["waiting", "cancelled"]
+
+
 def test_cancel_of_one_recording_of_a_whole_entry_and_of_one_that_is_gone(make, exp):
     sched = make()
     assert _send(sched, "pause_queue")["ok"]
@@ -685,7 +735,12 @@ def test_started_finished_and_step_done_as_a_coordinator_sends_them(
             "out of memory",
         )
         assert isinstance(first["ended_at"], str)
-        # Its GPU is free from the same hand-out: the next recording has it.
+        # Its GPU is not given while its worker is still there.
+        assert (second["state"], second["gpus"]) == ("waiting", [])
+        queue_stand_in.stop(worker)
+        # The worker is gone: the next recording has its GPU, from the next hand-out.
+        assert sched.tick()
+        second = _pieces(_entry(entry))[1]
         assert (second["state"], second["gpus"]) == ("starting", [0])
         assert _entry(entry)["status_text"] == "detection · 1 of 2"
         assert len(sched.starts.calls) == 1  # one coordinator for the entry
@@ -874,19 +929,176 @@ def test_an_entry_it_does_not_know_is_kept_and_never_acted_on(
     assert kept == before
     assert sched.starts.calls == []
     assert not experiment_lock.lock_dir(exp).exists()
-    # Idle, though the entry is there: it exits, cleanly.
+    # Idle, though the entry is there: it exits. It writes no ``exited_at``, so that
+    # the scheduler that follows makes the pass after a restart for the entry.
     assert sched.tick() is False
-    assert _read()["scheduler"]["exited_at"] and len(_read()["entries"]) == 1
+    assert not queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
+    assert "exited_at" not in _read()["scheduler"] and len(_read()["entries"]) == 1
 
 
-def test_an_entry_it_does_not_know_can_still_be_moved_and_removed(make, exp):
-    entry = _unknown(queue_stand_in.job_entry(exp), "kind chain")
-    _set_piece(entry, state="running", pid=_free_pid())
-    _write_queue([entry])
+def test_an_entry_it_does_not_know_can_still_be_moved_removed_and_cancelled(make, exp):
+    """Remove is held to "nothing started" for it as for any entry: the rule reads a
+    piece's ``state``, ``reason`` and ``granted_at``, which can be read on any piece,
+    and a state this scheduler does not know counts as started."""
+
+    def newer(label: str, what: str = "kind chain", **members) -> dict:
+        entry = queue_stand_in.job_entry(exp, run_id=f"an_{label}", label=label)
+        return _set_piece(_unknown(entry, what), **members)
+
+    waits = newer("waits")
+    runs = newer("runs", state="running", pid=_free_pid())
+    later_state = newer("later", what="piece state")
+    waits_again = newer("again", reason="cut off by a restart")
+    _write_queue([waits, runs, later_state, waits_again])
     sched = make()
-    assert _send(sched, "move", {"entry_id": entry["id"], "to": 1})["ok"]
-    assert _send(sched, "remove", {"entry_id": entry["id"]})["ok"]
+    assert _send(sched, "move", {"entry_id": runs["id"], "to": 1})["ok"]
+    assert _read()["entries"][0]["id"] == runs["id"]
+    assert _send(sched, "remove", {"entry_id": waits["id"]})["ok"]
+    assert _entry(waits) is None
+    for entry in (runs, later_state, waits_again):
+        answer = _send(sched, "remove", {"entry_id": entry["id"]})
+        assert (answer["ok"], answer["message"]) == (
+            False,
+            f"{entry['label']} has started, so it cannot be removed. Cancel it "
+            "instead.",
+        )
+        assert _entry(entry) is not None
+        # A cancel of the whole entry is the way out, as the sentence says.
+        assert _send(sched, "cancel", {"entry_id": entry["id"]})["ok"]
     assert _read()["entries"] == []
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        None,
+        5,
+        ["a step"],
+        [{"pieces": 7}],
+        [{"pieces": ["a piece"]}],
+        [{"pieces": [{}]}],
+    ],
+)
+def test_remove_counts_what_it_cannot_read_of_an_entry_as_started(make, steps):
+    """An entry this scheduler does not act on may lack any member, or hold another
+    type. Nothing raises on one, and what cannot be read is on the safe side."""
+    entry = {"id": "q00000a", "label": "odd"}
+    if steps is not None:
+        entry["steps"] = steps
+    _write_entries([entry])
+    sched = make()
+    answer = _send(sched, "remove", {"entry_id": "q00000a"})
+    assert (answer["ok"], answer["message"]) == (
+        False,
+        "odd has started, so it cannot be removed. Cancel it instead.",
+    )
+    assert [each["id"] for each in _read()["entries"]] == ["q00000a"]
+    assert _send(sched, "cancel", {"entry_id": "q00000a"})["ok"]
+    assert _read()["entries"] == []
+
+
+def _newer(entry: dict, **members) -> dict:
+    """``entry`` as a newer Detail's scheduler left it: of a place this scheduler does
+    not know, its first piece holding ``members``."""
+    return _set_piece(_unknown(entry, "place"), **members)
+
+
+@pytest.mark.parametrize(
+    "state, kept",
+    [
+        ("running", True),
+        ("from_a_later_detail", True),
+        ("done", False),
+        ("cancelled", False),
+    ],
+)
+def test_the_gpu_of_a_piece_of_an_entry_it_does_not_act_on_is_not_given_again(
+    make, exp, monkeypatch, tmp_path, state, kept
+):
+    """Two Detail versions on one computer: a newer one's piece runs on GPU 0 while
+    an older scheduler has the queue. A state it does not know counts as not ended."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    theirs = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    _write_queue([_newer(theirs, state=state, gpus=[0], pid=_free_pid())])
+    sched = make()
+    mine = queue_stand_in.job_entry(exp, run_id="an_02", gpus_wanted=1)
+    _add(sched, mine)
+    if kept:
+        assert _gpus_of(mine) == [[]]
+        assert _waiting_for(mine) == ("gpu", "waiting for a GPU")
+        assert _read()["gpus"][0]["use"] == "detail"
+    else:
+        assert _gpus_of(mine) == [[0]]
+
+
+@pytest.mark.parametrize(
+    "state, at_work",
+    [
+        ("running", True),
+        ("from_a_later_detail", True),
+        ("waiting", False),
+        ("done", False),
+    ],
+)
+def test_a_recording_a_piece_of_an_entry_it_does_not_act_on_works_on_is_left_to_it(
+    make, exp, monkeypatch, tmp_path, state, at_work
+):
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
+    theirs = queue_stand_in.run_entry(exp, ("recording_001",), run_id="run_001")
+    _write_queue([_newer(theirs, state=state, gpus=[0] if at_work else [])])
+    sched = make()
+    mine = queue_stand_in.run_entry(
+        exp, ("recording_001", "recording_002"), run_id="run_002"
+    )
+    _add(sched, mine)
+    if at_work:
+        assert _states_of(mine) == ["waiting", "starting"]
+        assert _gpus_of(mine) == [[], [1]]
+        assert _waiting_for(mine) == (
+            "same_recording",
+            "waiting for run_001, which runs detection on the same recording",
+        )
+    else:
+        assert _states_of(mine) == ["starting", "starting"]
+
+
+def test_whatever_an_entry_it_does_not_act_on_holds_the_tick_goes_on(
+    make, exp, monkeypatch, tmp_path
+):
+    """Members of another type, and members that are missing, in what is only read:
+    the GPUs that are taken and the recordings that are worked on. What can be read
+    of it still counts: the one whole number among a piece's ``gpus`` (``False`` is
+    no GPU 0)."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
+    odd_piece = {
+        "gpus": [False, "0", 1],
+        "state": ["running"],
+        "pid": "12",
+        "recording_id": ["recording_001"],
+    }
+    odd = [
+        "not an entry",
+        {"id": "q00000a"},
+        {"id": "q00000b", "steps": 5},
+        {"id": "q00000c", "steps": ["a step", {"pieces": 7}]},
+        {
+            "id": "q00000d",
+            "experiment_dir": 3,
+            "steps": [{"module_id": {}, "pieces": ["a piece", {"gpus": 5}]}],
+        },
+        {"id": "q00000e", "steps": [{"pieces": [odd_piece]}]},
+    ]
+    _write_entries(odd)
+    sched = make()
+    first = queue_stand_in.run_entry(exp, ("recording_001",), run_id="run_001")
+    second = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    _add(sched, first)
+    _add(sched, second)
+    # GPU 1 is the odd piece's, GPU 0 the first entry's: the second waits.
+    assert _gpus_of(first) == [[0]] and _gpus_of(second) == [[]]
+    assert [row["use"] for row in _read()["gpus"]] == ["detail", "detail"]
+    assert _read()["entries"][0] == "not an entry"
+    assert sched.tick()
 
 
 def _second_copy(tmp_path: Path, key: str = "b" * 16) -> dict:
@@ -1214,12 +1426,163 @@ def test_a_gpu_another_program_uses_is_not_given_until_the_user_says_start_anywa
         "status": "complete",
         "error": None,
     }
+    worker = _pieces(_entry(first))[0]["pid"]
     assert _send(sched, "finished", done)["ok"]
+    _process_ends(sched, worker)
+    assert sched.tick()
     assert _waiting_for(second) == ("gpu_other", text + " or by Detail's own tools")
     # The other program ends: the GPU is free, and given.
     gpu_readings.write(reading, gpu_readings.gpu(0))
     _reread_gpus(sched)
     assert sched.tick() and _gpus_of(second) == [[0]]
+
+
+@pytest.mark.parametrize("file", ["missing", "unreadable", "no variables"])
+def test_a_process_started_with_no_environment_file_gets_no_secret_of_the_schedulers(
+    make, exp, monkeypatch, file
+):
+    """A run gets the same environment either way: what a launch leaves out of the
+    file is left out of the scheduler's own as well."""
+    monkeypatch.setenv("HF_TOKEN", "hf_the-schedulers-own")
+    monkeypatch.setenv("ONLY_THE_SCHEDULER_HAS_THIS", "1")
+    sched = make()
+    entry = queue_stand_in.job_entry(exp)
+    if file != "missing":
+        path = queue_store.write_launch_env(entry["id"])
+        body = "{not json" if file == "unreadable" else '{"schema_version": 1}'
+        path.write_text(body, encoding="utf-8")
+    _add(sched, entry)
+    (start,) = sched.starts.calls
+    given = start.kwargs["base_env"]
+    assert "HF_TOKEN" not in given and "hf_the-schedulers-own" not in given.values()
+    assert given["ONLY_THE_SCHEDULER_HAS_THIS"] == "1"
+    assert any("no environment was kept" in line for line in sched.lines)
+
+
+# --------------------------------------------------------------------------- #
+# a GPU stays taken until the process that was on it is gone
+# --------------------------------------------------------------------------- #
+def _one_gpu_in_use_by(path: Path, pid: int | None) -> None:
+    """The reading of one 11 GB GPU: 9 GB of it used by ``pid``, or none of it."""
+    if pid is None:
+        gpu_readings.write(path, gpu_readings.gpu(0, total=11 * GIB, used=0))
+        return
+    held = ((pid, 9 * GIB),)
+    gpu_readings.write(
+        path, gpu_readings.gpu(0, total=11 * GIB, used=9 * GIB, processes=held)
+    )
+
+
+def test_a_cancelled_runs_gpu_is_not_given_while_its_worker_still_uses_it(
+    make, exp, monkeypatch, tmp_path
+):
+    """A worker the scheduler started is its child, so the memory it holds is
+    Detail's own and never reads as another program's. Once its entry has left, only
+    the scheduler's own count keeps its GPU from the next piece."""
+    path = gpu_readings.use(
+        monkeypatch, tmp_path, gpu_readings.gpu(0, total=11 * GIB, used=0)
+    )
+    sched = make()
+    a = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1, label="A")
+    b = queue_stand_in.job_entry(exp, run_id="an_02", gpus_wanted=1, label="B")
+    piece_a = _add(sched, a)["steps"][0]["pieces"][0]
+    _one_gpu_in_use_by(path, piece_a["pid"])
+    _reread_gpus(sched)
+    assert _add(sched, b)["steps"][0]["pieces"][0]["state"] == "waiting"
+    assert _send(sched, "cancel", {"entry_id": a["id"]})["ok"]
+    assert _entry(a) is None
+    assert _entry(b)["steps"][0]["pieces"][0]["state"] == "waiting"
+    # It waits as for any GPU that Detail's own work has, tick after tick.
+    assert sched.tick() and _states_of(b) == ["waiting"]
+    assert _waiting_for(b) == ("gpu", "waiting for a GPU")
+    assert _read()["gpus"][0]["use"] == "detail"
+    # The caller stopped the worker: the hand-out of the next tick gives its GPU.
+    _process_ends(sched, piece_a["pid"])
+    _one_gpu_in_use_by(path, None)
+    _reread_gpus(sched)
+    assert sched.tick() and _gpus_of(b) == [[0]]
+
+
+def test_a_finished_pieces_gpu_is_not_given_until_its_process_is_gone(
+    make, exp, monkeypatch, tmp_path
+):
+    """A worker reports ``finished`` and then exits: between the two it still holds
+    the GPU's memory."""
+    path = gpu_readings.use(
+        monkeypatch, tmp_path, gpu_readings.gpu(0, total=11 * GIB, used=0)
+    )
+    sched = make()
+    a = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    b = queue_stand_in.job_entry(exp, run_id="an_02", gpus_wanted=1)
+    worker = _add(sched, a)["steps"][0]["pieces"][0]["pid"]
+    _one_gpu_in_use_by(path, worker)
+    _reread_gpus(sched)
+    _add(sched, b)
+    done = {"entry_id": a["id"], "step": 1, "key": "job", "status": "complete"}
+    assert _send(sched, "finished", done)["ok"]
+    assert _entry(a) is None  # a single job leaves at its finished
+    assert _states_of(b) == ["waiting"]
+    assert _waiting_for(b) == ("gpu", "waiting for a GPU")
+    _process_ends(sched, worker)
+    _one_gpu_in_use_by(path, None)
+    _reread_gpus(sched)
+    assert sched.tick() and _gpus_of(b) == [[0]]
+
+
+def test_a_piece_that_started_and_ended_between_two_ticks_keeps_its_gpu_as_well(
+    make, exp, monkeypatch, tmp_path
+):
+    """Its ``started`` and its run's ``step_done`` are read in one tick: the worker's
+    pid is known for the length of one request, and its GPU still waits for it."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    sched = make()
+    run = queue_stand_in.run_entry(exp, ("recording_001",))
+    job = queue_stand_in.job_entry(exp, gpus_wanted=1)
+    _add(sched, run)
+    _add(sched, job)
+    (coordinator,) = sched.starts.calls
+    worker = queue_stand_in.sleeper(tmp_path)
+    try:
+        piece = {"entry_id": run["id"], "step": 1, "key": "recording_001"}
+        queue_store.send_request("started", {**piece, "pid": worker.pid})
+        _send(sched, "step_done", {"entry_id": run["id"], "step": 1, "status": "x"})
+        assert _entry(run) is None and _states_of(job) == ["waiting"]
+        _process_ends(sched, coordinator.proc.pid)
+        assert sched.tick() and _states_of(job) == ["waiting"]
+    finally:
+        queue_stand_in.stop(worker)
+    assert sched.tick() and _gpus_of(job) == [[0]]
+
+
+def test_a_cancelled_runs_gpu_waits_for_the_coordinator_of_a_piece_with_no_worker_yet(
+    make, exp, monkeypatch, tmp_path
+):
+    """A piece that was given its GPU and has reported no worker: its coordinator may
+    have started one. The GPU waits until that coordinator is gone."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    sched = make()
+    run = queue_stand_in.run_entry(exp, ("recording_001",))
+    job = queue_stand_in.job_entry(exp, gpus_wanted=1)
+    (piece,) = _pieces(_add(sched, run))
+    assert (piece["state"], piece["gpus"], piece["pid"]) == ("starting", [0], None)
+    _add(sched, job)
+    assert _send(sched, "cancel", {"entry_id": run["id"]})["ok"]
+    assert _entry(run) is None and _states_of(job) == ["waiting"]
+    _process_ends(sched, piece["coordinator_pid"])
+    assert sched.tick() and _gpus_of(job) == [[0]]
+
+
+def test_a_remembered_pid_that_now_belongs_to_another_process_keeps_no_gpu(
+    make, exp, monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    sched = make()
+    # This process's pid, remembered as a process that started an hour before it.
+    started = processes.process_start(os.getpid()) - 3600
+    sched._gpu_processes[os.getpid()] = (started, frozenset({0}))
+    job = queue_stand_in.job_entry(exp, gpus_wanted=1)
+    _add(sched, job)
+    assert _gpus_of(job) == [[0]] and os.getpid() not in sched._gpu_processes
 
 
 # --------------------------------------------------------------------------- #
@@ -1336,7 +1699,7 @@ def test_what_a_coordinator_is_started_with_once_for_its_entry(
         "DETAIL_QUEUE_STEP": "1",
     }
     # No file was kept for this entry: the scheduler's own environment, and it says so.
-    assert start.kwargs["base_env"] is None
+    assert start.kwargs["base_env"] == local.without_secrets(os.environ)
     assert any("no environment was kept" in line for line in sched.lines)
     assert [(p["state"], p["pid"], p["coordinator_pid"]) for p in _pieces(listed)] == [
         ("starting", None, start.proc.pid)
@@ -1965,6 +2328,32 @@ def test_it_exits_once_idle_and_a_request_written_while_it_decides_is_not_lost(
     assert any("exits: the queue is empty" in line for line in sched.lines)
 
 
+def test_an_exit_that_leaves_an_entry_it_does_not_act_on_is_followed_by_the_restart_pass(
+    make, exp, monkeypatch, ended
+):
+    """A computer restart, then an older Detail's scheduler, then the newer one it
+    starts as it exits. No scheduler that acts on the newer entry was there while its
+    worker was lost, so the one that follows must treat it as after a restart: cut
+    off and paused for a person, not failed as a process it saw die."""
+    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "0")
+    monkeypatch.setattr(scheduler, "_start_scheduler", lambda folder, code: 1)
+    theirs = queue_stand_in.job_entry(exp, gpus_wanted=1)
+    _write_queue([_newer(theirs, state="running", gpus=[0], pid=_free_pid())])
+    older = make()
+    assert older.tick() is False
+    assert "exited_at" not in _read()["scheduler"]
+    assert not queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
+    # The newer Detail's scheduler: one that knows the entry's place.
+    monkeypatch.setattr(scheduler, "_PLACES", (*scheduler._PLACES, "elsewhere"))
+    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "3600")
+    newer = make()
+    assert any("after a restart" in line for line in newer.lines)
+    assert newer.tick()
+    kept = _entry(theirs)
+    assert (kept["paused"], kept["paused_reason"]) == (True, "restart")
+    assert _states_of(theirs) == ["cut_off"] and ended == []
+
+
 # --------------------------------------------------------------------------- #
 # a queue file that cannot be read
 # --------------------------------------------------------------------------- #
@@ -2197,6 +2586,40 @@ def test_a_read_of_the_gpus_that_does_not_return_makes_them_unreadable_and_the_t
     monkeypatch.setattr(scheduler, "GPU_READ_TIMEOUT_S", 10)
     code_stand_in.until(lambda: len(reads) > 3, "the next read")
     assert sched.tick() and _read()["gpu_reading"]["state"] == "read"
+
+
+def test_a_read_of_the_gpus_that_raises_makes_them_unreadable_and_the_reader_goes_on(
+    make, monkeypatch
+):
+    """Whatever a read raises, the reader's thread reads again. Ended by an error it
+    would leave "a read is running" set, and the scheduler with no reading of its
+    GPUs for the rest of its life."""
+
+    class Reader:
+        raises: Exception | None = RuntimeError("the driver fell over")
+
+        def read(self):
+            if self.raises is not None:
+                raise self.raises
+            return gpu_state.GpuReading(gpu_state.GpuReadingState.READ, gpus=())
+
+        def close(self):
+            pass
+
+    reader = Reader()
+    monkeypatch.setattr(gpu_state, "GpuReader", lambda: reader)
+    sched = make()
+    unreadable = {"state": "unreadable", "error": "the driver fell over"}
+    assert _read()["gpu_reading"] == unreadable
+    _reread_gpus(sched)
+    assert sched.tick() and _read()["gpu_reading"] == unreadable
+    reader.raises = None
+    _reread_gpus(sched)
+    assert sched.tick() and _read()["gpu_reading"] == {"state": "read", "error": None}
+    assert sched._watch._thread.is_alive()
+    # Said once, however many reads raised it.
+    said = [line for line in sched.lines if "the driver fell over" in line]
+    assert said == ["the GPUs could not be read: the driver fell over"]
 
 
 # --------------------------------------------------------------------------- #

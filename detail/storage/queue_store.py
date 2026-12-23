@@ -21,8 +21,9 @@ file (:func:`send_request`), which the scheduler applies and answers in ``queue.
 (:func:`wait_answer`, :func:`ask`).
 
 **The folder is the user's alone** (mode ``0o700``): a request names the Python and the
-code a scheduler starts, and an environment file can hold a token. It is this computer's
-own and never part of an experiment, so its files may hold absolute paths.
+code a scheduler starts, and an environment file holds the user's own environment
+(private paths and names; no variable whose name says it holds a secret). It is this
+computer's own and never part of an experiment, so its files may hold absolute paths.
 
 **Both files change only by adding.** They pass between processes that run different
 copies of Detail, so a reader here takes the keys it knows by name and ignores the rest,
@@ -561,7 +562,10 @@ def write_launch_env(entry_id: str) -> Path:
     A launch calls it before it sends its ``add``. ``variables`` holds every variable of
     this process but those no process inherits (``local.inheritable_env``: the run's own
     variables, and a ``CUDA_VISIBLE_DEVICES`` that was this process's grant of GPUs, never
-    one the user set). The file can hold a token, so it is written with mode ``0o600``.
+    one the user set), less those whose names say they hold a secret
+    (``local.without_secrets``), so a token is never written to disk. What is left is
+    still the user's own (private paths and names), so the file is written with mode
+    ``0o600``.
 
     Returns:
         The file's path.
@@ -570,7 +574,7 @@ def write_launch_env(entry_id: str) -> Path:
     from detail.executor import local
 
     path = _env_path(entry_id, create=True)
-    variables = local.inheritable_env(os.environ)
+    variables = local.without_secrets(local.inheritable_env(os.environ))
     records.write_record(
         path,
         _ENV_FORMAT,

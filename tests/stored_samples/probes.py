@@ -731,7 +731,7 @@ PROBES: tuple[Probe, ...] = (
         (CODE_COPIES + "/{key}/detail/_copy/dependencies.yaml",),
         _record("copy_dependencies"),
     ),
-    # The job queue's files. No set holds an environment file, which can hold a token:
+    # The job queue's files. No set holds an environment file, which is a user's own:
     # its probe reads the one a test writes (tests/storage/test_queue_store.py).
     Probe(
         "queue_file",

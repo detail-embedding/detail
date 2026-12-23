@@ -264,7 +264,7 @@ def wait_queue(condition, what: str, timeout: float = WAIT_S) -> dict:
 def entry_of(queue: dict, entry_id: str) -> dict | None:
     """The entry ``entry_id`` of a reading of the queue, or ``None`` once it left."""
     for entry in queue["entries"]:
-        if entry["id"] == entry_id:
+        if isinstance(entry, dict) and entry.get("id") == entry_id:
             return entry
     return None
 
@@ -307,8 +307,10 @@ def left_running(folder: Path) -> list[int]:
     for entry in queue.get("entries") or []:
         if not isinstance(entry, dict):
             continue
-        for step in entry.get("steps") or []:
-            for piece in (step.get("pieces") or []) if isinstance(step, dict) else []:
+        steps = entry.get("steps")
+        for step in steps if isinstance(steps, list) else []:
+            pieces = step.get("pieces") if isinstance(step, dict) else None
+            for piece in pieces if isinstance(pieces, list) else []:
                 for name in ("pid", "coordinator_pid"):
                     pid = piece.get(name) if isinstance(piece, dict) else None
                     if isinstance(pid, bool) or not isinstance(pid, int):

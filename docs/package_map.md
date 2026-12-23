@@ -231,6 +231,8 @@ detail/
 │   │                     # start_detached: THE one start of a run's process, whose `code` (the
 │   │                     # run's copy of Detail's code) is required and has no default;
 │   │                     # copy_process_env: the environment of a process started from a copy;
+│   │                     # without_secrets: what the job queue keeps of a launch's environment
+│   │                     # (no variable whose name says it holds a secret);
 │   │                     # start_scheduler: the one call that starts the job queue's scheduler
 │   ├── scheduler.py      # §6 *The job queue*: the scheduler process, one per queue folder, and
 │   │                     # THE one writer of queue.json (write_queue_file). Applies requests,

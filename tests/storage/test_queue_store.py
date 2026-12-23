@@ -19,9 +19,10 @@ test has its own config folder (``conftest._isolate_machine_storage``).
 - *A request that is applied out of order, or twice.* One sender's requests sort in the
   order it sent them, whatever the clock does.
 - *A reader that gets in a scheduler's way.* Reading creates nothing and takes no lock.
-- *A secret left readable.* The folder is the user's alone, and an environment file,
-  which can hold a token, is written for its owner only and holds no variable that says
-  which run a process belongs to.
+- *A secret left readable.* An environment file holds no variable whose name says it
+  is a secret, so no token is written to disk. It is still a user's own environment,
+  so the folder is the user's alone and the file is written for its owner only. It
+  holds no variable that says which run a process belongs to.
 """
 
 from __future__ import annotations
@@ -775,14 +776,34 @@ def test_a_launch_keeps_its_environment_for_its_entry(monkeypatch, tmp_path):
     assert variables["DETAIL_TEST_OF_THE_LAUNCHER"] == "set where the run was launched"
     assert local.RUN_ENV_VARIABLES
     assert not set(local.RUN_ENV_VARIABLES) & set(variables)
-    kept = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in local.RUN_ENV_VARIABLES
-    }
+    kept = local.without_secrets(
+        {
+            name: value
+            for name, value in os.environ.items()
+            if name not in local.RUN_ENV_VARIABLES
+        }
+    )
     assert variables == kept
     assert queue_store.read_launch_env("q3f9a1c") == kept
     assert queue_store.read_launch_env("q000000") is None
+
+
+def test_a_launch_keeps_no_variable_whose_name_says_it_holds_a_secret(monkeypatch):
+    """A token is never written to disk: its value is nowhere in the file's bytes,
+    whatever the file's shape. A variable whose name only looks like one is kept."""
+    monkeypatch.setenv("HF_TOKEN", "hf_a-value-that-must-not-reach-the-disk")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "another-value-kept-off-the-disk")
+    monkeypatch.setenv("MONKEY_PATH", "/a/value/that/is/kept")
+    path = queue_store.write_launch_env("q3f9a1c")
+    written = path.read_bytes().decode("utf-8-sig")
+    assert "hf_a-value-that-must-not-reach-the-disk" not in written
+    assert "another-value-kept-off-the-disk" not in written
+    assert "HF_TOKEN" not in written and "AWS_SECRET_ACCESS_KEY" not in written
+    assert "/a/value/that/is/kept" in written
+    assert queue_store.read_launch_env("q3f9a1c")["MONKEY_PATH"] == (
+        "/a/value/that/is/kept"
+    )
+    assert _tree(path.parent) == ["q3f9a1c.json"]  # and no temporary file holds it
 
 
 def test_a_grant_of_gpus_is_not_kept_as_if_the_user_had_set_it(monkeypatch):

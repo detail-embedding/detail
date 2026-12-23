@@ -388,6 +388,46 @@ def test_what_a_process_may_inherit_of_an_environment(held, passed_on):
     assert env == before  # a copy is built; the environment given is not changed
 
 
+_SECRET_NAMES = [
+    "DETAIL_HF_TOKEN",
+    "HF_TOKEN",
+    "GITHUB_TOKEN",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "OPENAI_API_KEY",
+    "SSH_PRIVATE_KEY",
+    # One for each part the seven above do not have, and the two other spellings.
+    "DB_PASSWORD",
+    "DB_PASSWD",
+    "AZURE_CREDENTIAL",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "WANDB_APIKEY",
+    "MYAPI_KEYS",
+    "hf_token",
+]
+_PLAIN_NAMES = [
+    "MONKEY_PATH",
+    "PATH",
+    "HOME",
+    "KEYBOARD_LAYOUT",
+    "CUDA_VISIBLE_DEVICES",
+    "TOKENIZERS_PARALLELISM",
+]
+
+
+@pytest.mark.parametrize(
+    "name, kept",
+    [(name, False) for name in _SECRET_NAMES] + [(name, True) for name in _PLAIN_NAMES],
+)
+def test_a_variable_whose_name_says_it_holds_a_secret_is_left_out(name, kept):
+    """The rule goes by the parts of the name, split on ``_``: ``MONKEY_PATH`` and
+    ``KEYBOARD_LAYOUT`` have no part ``KEY``."""
+    env = {"LANG": "C", name: "its value"}
+    before = dict(env)
+    assert local.without_secrets(env) == (before if kept else {"LANG": "C"})
+    assert env == before  # a copy is built; the environment given is not changed
+
+
 def test_a_grant_named_by_the_caller_arrives(tmp_path, probe, starts, stale):
     # The one way GPUs reach a process: its starter names them, through `grant_env`.
     # The starter's own grant (`stale`) is not among them.
