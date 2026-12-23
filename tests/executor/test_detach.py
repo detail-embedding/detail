@@ -22,9 +22,10 @@ Three things are tested on every system:
   output, the in-use file written for it, the log and the failures are the real ones;
 - ``start_scheduler`` returning the pid the launcher printed.
 
-Not tested by any run of this file: that a process started with those flags survives
-``taskkill /T`` of the process tree it was started from. That is checked by hand on
-Windows before the queue is merged (#284, the measurements).
+That a scheduler survives ``taskkill /T`` of the process tree it was started from is
+``tests/executor/test_scheduler.py::
+test_a_scheduler_a_runs_process_started_outlives_the_kill_of_that_run``, which shows it
+for Windows only when it is run there. So does this file for the console window.
 """
 
 import json
@@ -47,13 +48,13 @@ from tests import code_stand_in
 
 # --- the launcher's own rules -------------------------------------------------------- #
 
-_DETACHED_PROCESS = 0x00000008
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
+_CREATE_NO_WINDOW = 0x08000000
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 
 def test_the_creation_flags_of_a_process_started_as_its_own_root():
-    own_root = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP
+    own_root = _CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP
     assert detach._own_root_kwargs(windows=True, breakaway=True) == {
         "creationflags": own_root | _CREATE_BREAKAWAY_FROM_JOB
     }
@@ -62,7 +63,7 @@ def test_the_creation_flags_of_a_process_started_as_its_own_root():
     }
     # The values are Windows' own, wherever `subprocess` has the names.
     for name, value in (
-        ("DETACHED_PROCESS", _DETACHED_PROCESS),
+        ("CREATE_NO_WINDOW", _CREATE_NO_WINDOW),
         ("CREATE_NEW_PROCESS_GROUP", _CREATE_NEW_PROCESS_GROUP),
         ("CREATE_BREAKAWAY_FROM_JOB", _CREATE_BREAKAWAY_FROM_JOB),
     ):
@@ -169,6 +170,11 @@ _STAND_IN = """
 import json, os, sys, time
 folder = sys.argv[1]
 told = {"pid": os.getpid(), "argv": sys.argv[1:], "env": dict(os.environ)}
+told["window"] = False
+if os.name == "nt":
+    import ctypes
+    # Whether there is one, not whether it is shown yet: a terminal takes a moment.
+    told["window"] = bool(ctypes.windll.kernel32.GetConsoleWindow())
 with open(os.path.join(folder, "told.json.tmp"), "w", encoding="utf-8") as handle:
     json.dump(told, handle)
 os.replace(os.path.join(folder, "told.json.tmp"), os.path.join(folder, "told.json"))
@@ -304,7 +310,8 @@ def test_through_the_launcher_a_scheduler_is_no_child_of_the_process_that_starte
     pid = local._LAUNCHED[proc]
     launched.append(pid)
     told = _told(folder)
-    assert told["pid"] == pid != proc.pid
+    assert code_stand_in.is_process(told["pid"], started=pid) and pid != proc.pid
+    assert told["window"] is False, "a console window on the user's screen"
     assert told["argv"] == [str(folder)]
 
     # The scheduler runs on, with a parent that is gone: no child of this process, and
@@ -347,7 +354,7 @@ def test_start_scheduler_returns_the_pid_the_launcher_printed(
 
     (launcher,) = launchers
     assert pid != launcher.pid
-    assert _told(folder)["pid"] == pid
+    assert code_stand_in.is_process(_told(folder)["pid"], started=pid)
     assert psutil.Process(pid).is_running()
     # Nothing is kept: the launcher has ended, and the scheduler is no child to reap.
     assert local._SPAWNED_SCHEDULERS == []

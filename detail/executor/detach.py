@@ -17,10 +17,16 @@ has ended, and no ``taskkill /T`` on a run's process, or on the app, reaches it.
 ``start_detached`` built it for the scheduler (the copy first on ``PYTHONPATH``,
 ``DETAIL_CODE_COPY``). This process's error output as its output: ``start_detached`` gave
 the launcher the scheduler's log there, and reads the pid from the launcher's standard
-output. No console and its own process group. And, when the job this process runs in lets
+output. A console with no window, and its own process group. And, when the job this process runs in lets
 a process leave it, no job: a terminal or a tool that ends its job when it closes then
 does not end the scheduler. Where leaving is refused the scheduler stays in the job, and
 ends with it.
+
+**Why a hidden console, and not none.** The Python of a virtual environment can be a
+small launcher itself (uv's is), which starts the real Python as its child. A console
+program started by a process that has no console gets a new one, with a window: a terminal
+then stood on the user's screen for as long as the scheduler ran. A console with no window
+is passed on to every child instead.
 
 The launcher runs from the same copy of the code as what it starts, and checks that
 first, like every process started from a copy (§6 *The copy guard*).
@@ -36,8 +42,8 @@ from detail.core.errors import CodeCopyMissingError
 
 #: Windows' process creation flags, by value: ``subprocess`` has these names on Windows
 #: only, and the flags of a start are checked by tests on every system.
-_DETACHED_PROCESS = 0x00000008
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
+_CREATE_NO_WINDOW = 0x08000000
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 #: This process's error output, which the started process writes to.
@@ -54,7 +60,7 @@ def _own_root_kwargs(*, windows: bool, breakaway: bool) -> dict:
     """
     if not windows:
         return {"start_new_session": True}
-    flags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP
+    flags = _CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP
     if breakaway:
         flags |= _CREATE_BREAKAWAY_FROM_JOB
     return {"creationflags": flags}

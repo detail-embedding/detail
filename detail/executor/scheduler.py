@@ -1299,13 +1299,16 @@ class Scheduler:
         no pid: its process may have been started all the same."""
         import psutil
 
-        for process in psutil.process_iter(["pid", "cmdline", "status"]):
+        wanted = os.path.normcase(mark)
+        for process in psutil.process_iter(["pid", "cmdline"]):
             pid = process.info["pid"]
-            if pid == os.getpid() or process.info["status"] == psutil.STATUS_ZOMBIE:
+            arguments = process.info["cmdline"] or []
+            if pid == os.getpid() or wanted not in map(os.path.normcase, arguments):
                 continue
-            if mark in (process.info["cmdline"] or []) and local.process_is_ours(
-                pid, mark
-            ):
+            # Asked of a match only: on Windows a status takes about 10 ms a process.
+            if processes.process_start(pid) is None:
+                continue  # it ended, or is a zombie
+            if local.process_is_ours(pid, mark):
                 return pid
         return None
 

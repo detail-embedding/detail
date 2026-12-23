@@ -16,6 +16,7 @@ import os
 import time
 from pathlib import Path
 
+import psutil
 import yaml
 
 from detail.core import atomic
@@ -140,3 +141,11 @@ def wait_for_coordinator(pid: int, timeout: float = WAIT_S) -> None:
         if proc.poll() is None:
             local._kill_tree(pid, force=True)
         local.reap_coordinator(pid)
+
+
+def is_process(reported: int, *, started: int) -> bool:
+    """Whether the live process that gives its pid as ``reported`` is the one whose
+    start gave ``started``. They differ where the Python of a virtual environment is a
+    launcher (uv's on Windows): the pid a start returns is the launcher's, and the
+    Python that runs the module is its child."""
+    return reported == started or psutil.Process(reported).ppid() == started

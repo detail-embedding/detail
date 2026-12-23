@@ -2363,7 +2363,9 @@ def test_a_starting_piece_with_no_pid_whose_process_lives_is_taken_not_started_a
     for entry in (found_by_run_dir, found_by_job_json, not_started, run):
         _set_piece(entry, state="starting", granted_at="2026-12-15T09:43:11Z")
     one = queue_stand_in.sleeper(
-        tmp_path, str(queue_stand_in.make_run_dirs(found_by_run_dir))
+        # As the disk spells it, where the entry's spelling is the queue's.
+        tmp_path,
+        str(queue_stand_in.make_run_dirs(found_by_run_dir).resolve()),
     )
     two_dir = queue_stand_in.make_run_dirs(found_by_job_json)
     two = queue_stand_in.sleeper(tmp_path, "worker", str(two_dir), "--restarted")
@@ -2379,17 +2381,14 @@ def test_a_starting_piece_with_no_pid_whose_process_lives_is_taken_not_started_a
         )
         sched = make()
         assert sched.tick()
-        assert [
-            (_states_of(e), _pieces(_entry(e))[0]["pid"])
-            for e in (found_by_run_dir, found_by_job_json)
-        ] == [
-            (["running"], one.pid),
-            (["running"], two.pid),
-        ]
+        for entry, proc in ((found_by_run_dir, one), (found_by_job_json, two)):
+            assert _states_of(entry) == ["running"]
+            taken = _pieces(_entry(entry))[0]["pid"]
+            assert code_stand_in.is_process(taken, started=proc.pid)
         piece = _pieces(_entry(run))[0]
-        assert (piece["state"], piece["coordinator_pid"]) == (
-            "starting",
-            coordinator.pid,
+        assert piece["state"] == "starting"
+        assert code_stand_in.is_process(
+            piece["coordinator_pid"], started=coordinator.pid
         )
         # Only the one with no process anywhere was started.
         (start,) = sched.starts.calls
@@ -2692,6 +2691,17 @@ def _holder_kinds(experiment_dir: Path) -> list[str]:
     ]
 
 
+def _link_folder(link: Path, folder: Path) -> None:
+    """A second path to ``folder``: a junction on Windows, where a symbolic link takes a
+    right most accounts do not have."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(folder), str(link))
+    else:
+        link.symlink_to(folder, target_is_directory=True)
+
+
 def test_it_holds_the_experiment_of_every_unfinished_entry_a_paused_one_included(
     make, exp, tmp_path
 ):
@@ -2700,7 +2710,7 @@ def test_it_holds_the_experiment_of_every_unfinished_entry_a_paused_one_included
     sched = make()
     assert _send(sched, "pause_queue")["ok"]
     # Sent under another spelling of the folder: one experiment all the same.
-    (tmp_path / "link").symlink_to(exp, target_is_directory=True)
+    _link_folder(tmp_path / "link", exp)
     entry = queue_stand_in.job_entry(tmp_path / "link")
     second = queue_stand_in.job_entry(other_exp)
     _add(sched, entry)
@@ -3045,8 +3055,8 @@ def test_a_real_job_is_started_from_its_copy_with_its_gpu_and_its_launchers_envi
         "the first job's pid",
     )
     piece = queue_stand_in.piece_of(queue, first["id"])
-    assert (piece["pid"], piece["gpus"], piece["run_dir"]) == (
-        told["pid"],
+    assert code_stand_in.is_process(told["pid"], started=piece["pid"])
+    assert (piece["gpus"], piece["run_dir"]) == (
         [3],
         "analysis/an_01",
     )
@@ -3062,7 +3072,7 @@ def test_a_real_job_is_started_from_its_copy_with_its_gpu_and_its_launchers_envi
     # The worker's own in-use file keeps the copy, and the scheduler and the worker
     # each hold the experiment.
     in_use = code.root.parent / code_copies.IN_USE_DIRNAME
-    assert any(path.name.startswith(f"{told['pid']}-") for path in in_use.iterdir())
+    assert any(path.name.startswith(f"{piece['pid']}-") for path in in_use.iterdir())
     assert sorted(_holder_kinds(exp)) == ["scheduler", "worker"]
 
     (first_dir / "hold").unlink()
@@ -3166,9 +3176,6 @@ time.sleep(120)
 """
 
 
-@pytest.mark.skipif(
-    os.name == "nt", reason="on Windows the launcher keeps it apart; checked by hand"
-)
 def test_a_scheduler_a_runs_process_started_outlives_the_kill_of_that_run(
     real, exp, monkeypatch, tmp_path
 ):

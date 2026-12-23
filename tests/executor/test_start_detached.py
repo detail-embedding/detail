@@ -26,7 +26,9 @@ stand-in process that writes down the environment it was really given.
 import contextlib
 import dataclasses
 import json
+import ntpath
 import os
+import posixpath
 import re
 import shlex
 import signal
@@ -533,6 +535,8 @@ def test_a_scheduler_is_told_its_copy_and_nothing_of_a_run(
     # Started by a run's process (`stale`: a coordinator with a grant and a place in the
     # queue), as the first scheduler of a queue can be.
     monkeypatch.setenv("PROBE_UNRELATED", "kept")
+    # The direct start; the one through a launcher is `test_detach.py`'s.
+    monkeypatch.setattr(local, "_needs_launcher", lambda: False)
     code = code_stand_in.session_copy()
     before = _in_use_files(code)
 
@@ -758,6 +762,8 @@ def test_process_is_ours_matches_a_mark_on_a_live_command_line_and_no_other(
     assert not local.process_is_ours(os.getpid(), str(one))
     # Any text of the command line is a mark, the module's name too.
     assert local.process_is_ours(proc_one.pid, "env_probe")
+    # The spelling the job queue gives a path: in lower case on Windows.
+    assert local.process_is_ours(proc_one.pid, os.path.normcase(str(one)))
     # The run directory of a worker or a coordinator is the mark `_is_our_worker` asks by.
     assert local._is_our_worker(proc_one.pid, one)
     assert not local._is_our_worker(proc_one.pid, two)
@@ -1087,3 +1093,14 @@ def test_a_real_failure_to_write_the_in_use_file_stops_the_process(
             in_use.chmod(0o700)
     (proc,) = started
     assert proc.poll() is not None
+
+
+def test_two_spellings_of_a_path_are_one_where_the_system_folds_case(monkeypatch):
+    """The job queue names an experiment in lower case on Windows and its worker may
+    have it as the disk spells it. Taken for two, a live worker read as gone."""
+    line = "python.exe -P -m detail.executor.worker C:\\Data\\Study\\runs\\run_001"
+    monkeypatch.setattr(local, "_fold_path", ntpath.normcase)
+    assert local.on_command_line("c:\\data\\study\\runs\\run_001", line)
+    assert not local.on_command_line("c:\\data\\study\\runs\\run_002", line)
+    monkeypatch.setattr(local, "_fold_path", posixpath.normcase)
+    assert not local.on_command_line("/data/study", "worker /Data/Study")

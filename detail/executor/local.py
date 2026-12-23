@@ -146,6 +146,21 @@ def _kill_tree(pid: int, *, force: bool) -> None:
 _PS_TIMEOUT_S = 10
 
 
+#: Letter case (and the slash) folded where the system does not tell two spellings of a
+#: path apart: on Windows. A name of this module's own, so a test can fold on any system.
+_fold_path = os.path.normcase
+
+
+def on_command_line(mark: str, command_line: str) -> bool:
+    """Whether ``mark``, a path or a name, is in ``command_line``.
+
+    On Windows letter case does not count: the job queue spells an experiment in lower
+    case (``queue_store.experiment_key``), and a process that resolved the same folder
+    has it as the disk spells it.
+    """
+    return _fold_path(mark) in _fold_path(command_line)
+
+
 def process_is_ours(pid: int, mark: str) -> bool:
     """Whether ``mark`` is on the command line of process ``pid``.
 
@@ -215,7 +230,7 @@ def process_is_ours(pid: int, mark: str) -> bool:
             )
         except binascii.Error:
             return True  # an unreadable answer is "can't check", not "not ours"
-    return mark in command_line
+    return on_command_line(mark, command_line)
 
 
 def _is_our_worker(pid: int, run_dir: Path) -> bool:
@@ -569,7 +584,9 @@ def start_detached(
             stderr=log if through_launcher else subprocess.STDOUT,
             **_group_kwargs(
                 windows=os.name == "nt",
-                no_window=experiment_lock.process_kind() == SCHEDULER_KIND,
+                # The launcher too: an app started without a console would show one.
+                no_window=through_launcher
+                or experiment_lock.process_kind() == SCHEDULER_KIND,
             ),
         )
     _own_child(proc)
