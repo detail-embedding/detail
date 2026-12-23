@@ -674,7 +674,9 @@ def test_a_coordinator_that_loses_its_hold_cancels_its_run_and_says_why(
 def _stale_distill(experiment):
     """An active distill run whose coordinator is gone: what reconcile would settle."""
     run_dir = _distill_run(experiment)
-    distill_store.set_coordinator_pid(experiment.dir, run_dir.name, 99999999)
+    runs_store.set_coordinator_pid(
+        distill_store.run_dir(experiment.dir, run_dir.name), 99999999
+    )
     return run_dir
 
 

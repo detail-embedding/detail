@@ -33,6 +33,8 @@ from detail.executor import local
 from detail.executor.runners import JOB_RUNNERS
 from detail.executor.runners import register_runner
 from detail.storage import code_copies
+from detail.storage import distill_runs as distill_store
+from detail.storage import runs as runs_store
 from tests import code_stand_in
 
 #: Hang detector for a stand-in to write what it was told, which takes it a moment.
@@ -563,6 +565,39 @@ def test_a_coordinator_whose_start_fails_is_not_kept(
         )
     (proc,) = started
     assert proc.poll() is not None
+    assert local._SPAWNED_COORDINATORS == kept
+
+
+@pytest.mark.parametrize(
+    "store", [runs_store, distill_store], ids=["processing run", "distill run"]
+)
+def test_a_coordinators_start_records_its_pid(tmp_path, probe, starts, store):
+    run_dir = store.run_dir(tmp_path / "experiment", "run_001")
+    run_dir.mkdir(parents=True)
+    pid = local.spawn_coordinator(
+        run_dir, (), entrypoint="env_probe", code=code_stand_in.session_copy()
+    )
+    assert store.read_coordinator_pid(tmp_path / "experiment", "run_001") == pid
+
+
+def test_a_coordinator_whose_pid_cannot_be_recorded_is_stopped(
+    tmp_path, probe, started
+):
+    """The step after the in-use file, and the same class. Each launch recorded the pid
+    itself, once the start had returned: a failed write raised out of the launch with
+    the coordinator still running, and reconcile reads a run with no pid as just
+    launched, so it stayed "running" for good. Nothing is replaced here: the name the
+    pid is first written under is taken by a folder."""
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    (run_dir / "coordinator.pid.tmp").mkdir(parents=True)
+    (run_dir / "hold").touch()  # the stand-in would outlive the test
+    kept = list(local._SPAWNED_COORDINATORS)
+    with pytest.raises(OSError):
+        local.spawn_coordinator(
+            run_dir, (), entrypoint="env_probe", code=code_stand_in.session_copy()
+        )
+    (proc,) = started
+    assert proc.poll() is not None, "the coordinator outlived the start that failed"
     assert local._SPAWNED_COORDINATORS == kept
 
 

@@ -804,7 +804,7 @@ def distill_keypoints(
             },
         )
         try:
-            pid = spawn_coordinator(
+            spawn_coordinator(
                 distill_store.run_dir(experiment.dir, run_id),
                 tuple(_PIPELINE_RUNNERS),
                 entrypoint="detail.executor.distill_coordinator",
@@ -816,7 +816,6 @@ def distill_keypoints(
                 run_id, f"coordinator failed to launch: {exc}"
             )
             raise
-    distill_store.set_coordinator_pid(experiment.dir, run_id, pid)
     return experiment.attach_distill_run(run_id)
 
 

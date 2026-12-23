@@ -3317,7 +3317,7 @@ class Experiment:
                     },
                 )
             try:
-                pid = spawn_coordinator(
+                spawn_coordinator(
                     runs_store.run_dir(self._dir, run_id),
                     tuple(_PIPELINE_RUNNERS),
                     code=code,
@@ -3329,7 +3329,6 @@ class Experiment:
                 # reserved record failed here rather than leave it stuck "running".
                 self._fail_run_record(run_id, f"coordinator failed to launch: {exc}")
                 raise
-        runs_store.set_coordinator_pid(self._dir, run_id, pid)
         return self.attach_run(run_id)
 
     def retry_run(
@@ -3429,7 +3428,7 @@ class Experiment:
                 ),
             )
             try:
-                pid = spawn_coordinator(
+                spawn_coordinator(
                     runs_store.run_dir(self._dir, run_id),
                     tuple(_PIPELINE_RUNNERS),
                     code=code,
@@ -3438,7 +3437,6 @@ class Experiment:
             except Exception as exc:  # noqa: BLE001
                 self._fail_run_record(run_id, f"coordinator failed to launch: {exc}")
                 raise
-        runs_store.set_coordinator_pid(self._dir, run_id, pid)
         return self.attach_run(run_id)
 
     def _validate_retry_recordings(
@@ -3676,7 +3674,7 @@ class Experiment:
                 },
             )
             try:
-                pid = spawn_coordinator(
+                spawn_coordinator(
                     distill_store.run_dir(self._dir, run_id),
                     tuple(_PIPELINE_RUNNERS),
                     entrypoint="detail.executor.distill_coordinator",
@@ -3688,7 +3686,6 @@ class Experiment:
                     run_id, f"coordinator failed to launch: {exc}"
                 )
                 raise
-        distill_store.set_coordinator_pid(self._dir, run_id, pid)
         return self.attach_distill_run(run_id)
 
     def resume_distill(self, run_id: str) -> "AttachedDistillRun":
@@ -3730,7 +3727,7 @@ class Experiment:
             # doesn't stop on its first stage (cf. retry_run / resume_training).
             distill_store.clear_cancel(self._dir, run_id)
             try:
-                pid = spawn_coordinator(
+                spawn_coordinator(
                     distill_store.run_dir(self._dir, run_id),
                     tuple(_PIPELINE_RUNNERS),
                     entrypoint="detail.executor.distill_coordinator",
@@ -3742,7 +3739,6 @@ class Experiment:
                     run_id, f"coordinator failed to launch: {exc}"
                 )
                 raise
-        distill_store.set_coordinator_pid(self._dir, run_id, pid)
         return self.attach_distill_run(run_id)
 
     def cancel_distill(self, run_id: str) -> None:
