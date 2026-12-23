@@ -1,3 +1,13 @@
+"""``core.atomic``: a file one process replaces, deletes or reads while another has it open.
+
+**The class: an operation Windows refuses for an instant, tried once.** Windows will not open,
+replace or delete a file at the moment another process is moving a new one into its place or
+holds it open; Linux and macOS never refuse, so nothing fails there. Every such operation goes
+through this module's retry: ``replace``, ``read_text``, ``open_text`` for a table, ``unlink``.
+``tests/pipeline/test_atomic_write_seam.py`` finds code that goes round it; these tests hold the
+retry itself, with refusals made on purpose so that they fail on every platform.
+"""
+
 import csv
 
 import pytest
@@ -77,10 +87,10 @@ def test_open_text_waits_out_an_open_refused_for_an_instant(tmp_path, monkeypatc
     patch_module_time(monkeypatch, atomic, sleep=lambda _s: None)
     refusals = [PermissionError(13, "Permission denied")] * 2
 
-    def refused_twice(*args, **kwargs):
+    def refused_twice(path, *, newline, encoding):
         if refusals:
             raise refusals.pop()
-        return open(*args, **kwargs)
+        return open(path, newline=newline, encoding=encoding)
 
     monkeypatch.setattr(atomic, "open", refused_twice, raising=False)
     with atomic.open_text(path) as handle:
