@@ -37,9 +37,9 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 |-----------|--------|
 | Experiment Creation | Approved |
 | Recording Structure | Approved |
-| Storage Abstraction | Approved; **not built** beyond local paths. `storage/locations.py` resolves the `default` alias's local `root`, `model_cache` and `preview_cache`, plus the `video_roots` / `export_roots` aliases; the `StorageLocation` abstraction (`video_uri` / `fs_store`), cloud aliases (`type: s3` / `gdrive`), `volume_label` and zarr sharding are design only. **Being built (#272):** the folder of the code copies and `DETAIL_CODE_COPIES_DIR` (§2 *Two-level config*). |
+| Storage Abstraction | Approved; **not built** beyond local paths. `storage/locations.py` resolves the `default` alias's local `root`, `model_cache` and `preview_cache`, plus the `video_roots` / `export_roots` aliases; the `StorageLocation` abstraction (`video_uri` / `fs_store`), cloud aliases (`type: s3` / `gdrive`), `volume_label` and zarr sharding are design only. **Built (#272):** the folder of the code copies and `DETAIL_CODE_COPIES_DIR` (§2 *Two-level config*). |
 | Model Abstraction | Approved |
-| Executor / Cloud Compute | Approved. **Built (#187):** *The experiment lock* and `local.start_detached` (§6): one computer works on an experiment at a time. **Being built (#272):** *A run keeps its code* (§6), with the keyword `code` of `local.start_detached`: every run copies Detail's code when it is started, and every process of the run uses that copy to the end. |
+| Executor / Cloud Compute | Approved. **Built (#187):** *The experiment lock* and `local.start_detached` (§6): one computer works on an experiment at a time. **Built (#272):** *A run keeps its code* (§6), with the keyword `code` of `local.start_detached`: every run copies Detail's code when it is started, and every process of the run uses that copy to the end. |
 | Detection Jobs | Approved |
 | Detection Outputs | Approved |
 | Spatial Definitions | Approved |
@@ -47,7 +47,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Custom Model Training | Approved |
 | Tracking | Approved |
 | Embedding Generation | Approved |
-| Python API and CLI | Approved. **Built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, read_only=)`, `Experiment.force_take_over`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. **Being built (#272):** *A run's code in the API, the CLI and the app* (§15): `CodeChangedError` and `CodeCopyError` from every launch method, the entry points recording the code they started with, the update notice in the main window, the refusal of a video import, and `detail doctor`'s Code copies row and Library versions check. |
+| Python API and CLI | Approved. **Built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, read_only=)`, `Experiment.force_take_over`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. **Built (#272):** *A run's code in the API, the CLI and the app* (§15): `CodeChangedError` and `CodeCopyError` from every launch method, the entry points recording the code they started with, the update notice in the main window, the refusal of a video import, and `detail doctor`'s Code copies row and Library versions check. |
 | Processing Modules (§6.5) | Approved |
 | Module Families & Analysis Modules (§16) | **Implemented.** Three modules in `ANALYSIS_MODULES`: `location_export`, `query`, `temporal_clustering`. `query` / `temporal_clustering` pool across the cohort. A fourth, `query_eval` (retrieval scored against a behavior stream, §3), has since been removed, and with it the only module that joined a stream. |
 | Annotation Import/Export (§17) | **COCO masks export built** — the `masks` export target on a detection run (`api/export_targets.py`), through the export backbone. Not built: MOTS / MOT for tracked runs, the `with_frames` bundle, and import (Phase 2). |
@@ -61,8 +61,8 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Surface Visibility (§25) | **Built** (#203) — `detail/surfaces.py`, sections declared once in `gui/sections.py`, fifteen enumeration points, `DETAIL_SHOW_ALL` escape hatch. Nothing is hidden: the capabilities it hid were removed from the tree on 2026-11-10; the mechanism stays. Nothing is staged. This sentence is a copy of `surfaces.HIDDEN` and had already drifted once, so `tests/test_surfaces.py` now checks it against the table. Hiding a *module or method* still needs the docs generator and the static `mkdocs.yml` nav taught about it. |
 | Keypoints (§26) | **Built; audit not kept** — spec rewritten 2026-10-07 from the keypoints review, replacing the integration branch `keypoints` (#626) rather than merging it: `dinov3_match` on a shared patch-matching engine plus a distilled YOLO-pose student; two stages, `keypoint_detect → keypoint_track`; alignment is §14's, distill §12's, the shared model layer §5's. Every planned piece landed except the audit, which was parked by the user (2026-10-09) and its API and CLI later removed, so the verdict reads built without it; the detect form's *Test keypoints* (no cut-off field, by the user's decision) has landed too. **The 2026-10-21 revision is built:** detect stores unassigned instances per part on a detection run (`keypoint_detect`'s `upstream` is `"detection"`); keypoint track assigns them to a tracking run's subjects by mask (`pipeline/pose_match.py`; §26 *Assignment*). |
 | Tools (§27) | **Built** — the `Tool` protocol, the `TOOLS` registry, `storage/tool_runs.py` (machine-global `tools/<tool_id>/run_NNN/tool.yaml`), `api/tools.py`, the GUI's Quick tools mode, and CLI `detail tools`. One tool is registered: Quick segment. Each tool's CLI command is hand-written. |
-| Stored formats (§2 *Stored formats*, §3 *Old data*) | Approved; built by #175 — the table of formats (`core/formats.py`), the saved shapes, the record and zarr doorways, members a copy does not know read past and kept, the experiment's number, unreadable items on every surface, and the file check (§15). **Being built (#272):** the root `code_copies`, and the lines of a code copy's files and of a run's `build.yaml` and `libraries.yaml` (§6 *A run keeps its code*, *Stored formats*). |
-| Testing old data (§28) | Approved. Built by #170: the stored samples, the script that builds them and its stand-ins, placing a set, and the three tests that read the sets. Built by #175: the samples check and its CI job, the comparison with the table of formats, and the tests of the doorways. **Being built (#272):** the build's code copy in a sample set, and the probes of the new files. |
+| Stored formats (§2 *Stored formats*, §3 *Old data*) | Approved; built by #175 — the table of formats (`core/formats.py`), the saved shapes, the record and zarr doorways, members a copy does not know read past and kept, the experiment's number, unreadable items on every surface, and the file check (§15). **Built (#272):** the root `code_copies`, and the lines of a code copy's files and of a run's `build.yaml` and `libraries.yaml` (§6 *A run keeps its code*, *Stored formats*). |
+| Testing old data (§28) | Approved. Built by #170: the stored samples, the script that builds them and its stand-ins, placing a set, and the three tests that read the sets. Built by #175: the samples check and its CI job, the comparison with the table of formats, and the tests of the doorways. **Built (#272):** the build's code copy in a sample set, and the probes of the new files. |
 | GUI | Built: shell + navigation, launch/run-progress, per-module config UIs, prompt-test (matrix), arena editor (time-varying), detection + tracking run previews; embedding input-image constructors + scrubber; embedding result view (Stage 1: a PCA point cloud beside the clicked point's frame and model input); deletion at every level (experiment/recording/run/arena) with a cohesive strategy (gui_design §1.1); run-table navigation + rich run labels; smooth import progress; the model manager + readiness/CUDA-doctor onboarding; every analysis module's config and result UI; the training surface (datasets, trained models, distill); the §21 authored-run workspaces (query calibration, temporal INTERPRET); the §19 reliability audit, which both of them share by emitting the artifact; and §24's comparison screen (`gui/comparison.py`: a list page, a launch dialog and a saved result). Pending: embedding result view Stage 2 (linked scrub). |
 
 
@@ -420,7 +420,7 @@ The `default` alias's optional `model_cache` key is where auto-downloaded model 
 
 The `default` alias's optional `preview_cache` key is where this machine keeps its display-only video previews (§3 *Video preview cache*). Resolution order: the `DETAIL_PREVIEW_DIR` env var, then `default.preview_cache`, then `~/.cache/detail/previews/` (`storage/locations.py::preview_cache_dir`, resolved on every call).
 
-*Being built (#272).* The machine folder also holds **the copies of Detail's code that runs start from** (§6 *A run keeps its code*): `<CONFIG_DIR>/code/<computer_id>/`, one folder per computer (`experiment_lock.computer_id()`, §6 *The computer id*), because a home folder can be shared by several computers and each judges only its own copies. The `DETAIL_CODE_COPIES_DIR` env var, when set, is the copies folder itself, with no computer level added under it. It is read on every call, as `DETAIL_PREVIEW_DIR` is (`storage/code_copies.py::copies_dir`), and the test suite sets it. The copies are in the machine folder and not in a cache folder, because a cache may be cleaned by the system or the user while a run still needs its copy; and they are not experiment data, so their files may hold absolute paths (Tenet 6 covers experiment files).
+*Built (#272).* The machine folder also holds **the copies of Detail's code that runs start from** (§6 *A run keeps its code*): `<CONFIG_DIR>/code/<computer_id>/`, one folder per computer (`experiment_lock.computer_id()`, §6 *The computer id*), because a home folder can be shared by several computers and each judges only its own copies. The `DETAIL_CODE_COPIES_DIR` env var, when set, is the copies folder itself, with no computer level added under it. It is read on every call, as `DETAIL_PREVIEW_DIR` is (`storage/code_copies.py::copies_dir`), and the test suite sets it. The copies are in the machine folder and not in a cache folder, because a cache may be cleaned by the system or the user while a run still needs its copy; and they are not experiment data, so their files may hold absolute paths (Tenet 6 covers experiment files).
 
 **`storage.yaml` has one reader, and it parses the file once.** `locations.read_storage()` is what every lookup above goes through (the experiments root, the model cache, the preview cache, a `video_roots` / `export_roots` alias). It is cached on the file's `(mtime, size)` (`read_cache.cached_document`), so a lookup costs one `stat` and the file is parsed again only when it changes on disk — an edit by hand or by another process is seen by the next call, with no restart. The one writer (`roots.register_root`) reads the file fresh under its lock (`read_storage_fresh`), because a merge into a cached copy can drop another process's entry, and drops the cached entry after its replace (`read_cache.forget_document`). The resolved *location* is still never cached: the environment variable is read on every call. A lookup sits under per-item paths — a montage tile asks for the preview cache location at least twice — so a parse per lookup made a tile's cost grow with the file's size (two 82 ms parses per tile on a 227 KB file). Guard: `tests/storage/test_machine_config_reads.py`.
 
@@ -537,7 +537,7 @@ def match(rel_path: str, root: str) -> Format | None: ...
 **Roots.** A place is a root and a pattern from that root: `experiment` (an experiment folder),
 `config_dir` (§2 *Two-level config*), `model_cache`, `preview_cache`, `workspace` (the default
 storage root, above the experiments), `export_folder` (a folder an export wrote), `code_copies` (the folder of the code copies, §2
-*Two-level config*; being built, #272), and `user_file`
+*Two-level config*; built, #272), and `user_file`
 (a file a person hands in or Detail writes for handing on; it has no pattern, and the code that
 reads it names the format).
 
@@ -948,7 +948,7 @@ run's own outputs, with how and why. It is §28's table (*Using the app rewrites
 reads it from here, with two additions: `run.yaml` "at start" (a retry or a resume sets `status`
 back and resets each rerun recording's entry), and `tool.pid` among the logs and locks. An entry
 whose `how` starts with "at start" permits no change in the rewrite test, which starts no run.
-*Being built (#272):* `libraries.yaml` and `build.yaml` are "at start" entries too. Both are
+*Built (#272):* `libraries.yaml` and `build.yaml` are "at start" entries too. Both are
 replaced when a run starts again in the same run folder (a retry, a resume; §6 *A run keeps its
 code*).
 
@@ -2386,7 +2386,7 @@ The Executor protocol separates **what** a job does from **where** it runs. The 
 
 ```python
 class Executor(ABC):
-    def submit(self, job: Job, *, code: CodeCopy) -> str:   # returns job_id; `code`: being built (#272), *A run keeps its code*
+    def submit(self, job: Job, *, code: CodeCopy) -> str:   # returns job_id; `code`: *A run keeps its code*
     def status(self, job_id: str) -> JobStatus: ...
     def cancel(self, job_id: str) -> None: ...
     def stream_progress(self, job_id: str) -> Iterator[ProgressEvent]: ...
@@ -2493,7 +2493,7 @@ Cloud execution (not built) would write progress events to a status channel (S3 
 
 ### Run directory and `job.json`
 
-`LocalExecutor` IPC is filesystem-only. `submit` resolves the job's **run directory** — co-located with the stage's outputs; each runner registers a `run_dir_for(experiment_root, job)` resolver alongside its runner in `JOB_RUNNERS` — writes `job.json`, and spawns one worker subprocess (`python -P -m detail.executor.worker <run_dir>`). Every child Python that imports `detail` is started through `core/child_python.py` (`module_command`, `module_env`): `-P` keeps the folder the child was started in off its import path, and, unless the package is a regular site-packages install, this process's package folder goes first on `PYTHONPATH`, so the child imports the same `detail` (`docs/recorded_classes.md`; guard `tests/core/test_child_python.py`). Stages self-register their runners via the modules named in `DETAIL_RUNNER_MODULES`, which each spawn sets from its executor's own tuple; they are imported by the executor, the worker and both coordinators (`executor/coordinator.py`, `executor/distill_coordinator.py`). *Being built (#272):* a process of a run is started from the run's copy of Detail's code, so the copy's root, not the launching process's package folder, goes first on its `PYTHONPATH`, and the interpreter is named through `child_python.interpreter()` (*A run keeps its code*).
+`LocalExecutor` IPC is filesystem-only. `submit` resolves the job's **run directory** — co-located with the stage's outputs; each runner registers a `run_dir_for(experiment_root, job)` resolver alongside its runner in `JOB_RUNNERS` — writes `job.json`, and spawns one worker subprocess (`python -P -m detail.executor.worker <run_dir>`). Every child Python that imports `detail` is started through `core/child_python.py` (`module_command`, `module_env`): `-P` keeps the folder the child was started in off its import path, and, unless the package is a regular site-packages install, this process's package folder goes first on `PYTHONPATH`, so the child imports the same `detail` (`docs/recorded_classes.md`; guard `tests/core/test_child_python.py`). Stages self-register their runners via the modules named in `DETAIL_RUNNER_MODULES`, which each spawn sets from its executor's own tuple; they are imported by the executor, the worker and both coordinators (`executor/coordinator.py`, `executor/distill_coordinator.py`). *Built (#272):* a process of a run is started from the run's copy of Detail's code, so the copy's root, not the launching process's package folder, goes first on its `PYTHONPATH`, and the interpreter is named through `child_python.interpreter()` (*A run keeps its code*).
 
 `job.json` is a **generic envelope** the executor reads, plus **stage-specific payload** keys it never touches:
 
@@ -2524,7 +2524,7 @@ Writes are atomic — a unique temp file per write (`tempfile.mkstemp`), moved i
 
 ### A run keeps its code
 
-*Being built (#272).*
+*Built (#272).*
 
 `git pull` and a reinstall rewrite the files of the checkout Detail runs from. Without a copy, a worker started after that would run the new code, and a running process that imports a module late (backend imports are lazy, Tenet 13) would read the new file, so one run could mix two versions between its processes and inside one. **Every run keeps the code it started with.** When the user starts a run, Detail copies its own code, and every process of that run (its coordinator, its workers and the children they start) uses that copy to the end. An update reaches new runs only, and only after Detail is restarted.
 
@@ -2999,6 +2999,7 @@ All four keys are required.
 | a single job (`generate_dataset`, `label_dataset`, `train_model`, `resume_training`, `run_export`, `run_analysis`, `keypoint_dataset`, and `Recording.run` as a one-recording run) | `libraries.yaml` in the job's own run folder | its launch, with the record, before it starts the worker |
 
 - A launch made inside a run's own process (a coordinator starting a recording, a distill coordinator starting its labeling and training) writes none: its workers check against their run's reference.
+- **Where the code writes it.** In the two functions every launch starts its process through, not in each launch method, so a new launch cannot leave it out: `local.spawn_coordinator` writes a run's reference before it starts the coordinator, and `LocalExecutor.submit` writes a single job's before it starts the worker. `submit` writes none when its own process holds `DETAIL_LIBRARIES_FILE`: that process is a run's coordinator, and the worker is named the run's reference.
 - **Written by Detail only, at the click.** A retry and a resume are new clicks with their own copies, and write the reference again. No worker or coordinator records the libraries installed at its own start, nothing writes a reference after the click, and the app never writes one. Each job's own `build.yaml`, written at each start of the job, keeps what that job ran with.
 
 ```python
@@ -3141,6 +3142,8 @@ What the table of formats requires of these lines:
 | `package_files` lists package data and untracked files and leaves out bytecode, `_copy/` and editor files; no file of the package has a left-out name; `package_fingerprint` is equal for two copies of one package and differs after one byte | `tests/core/test_buildinfo.py` |
 | `write_copy_facts` writes both files through the doorway; `described()` in each kind of checkout; git only in the package's own checkout; `package_versions(names_from=)`, `dependency_problems()`, `libraries_changed` | `tests/core/test_buildinfo.py`, `tests/core/test_hostinfo.py` |
 | `record_build`, `record_libraries`, `read_libraries` and `check_libraries`, with both messages | `tests/storage/test_run_facts.py` |
+| through real processes: a reference changed under a run stops its next recording with *Libraries changed*, the finished recording is kept and a retry completes the rest; a single job's reference is written before its worker starts and is not rewritten; a changed, missing or unreadable reference fails the job before its runner, with `build.yaml` written and `running` never written; a coordinator names its own run's reference whatever its starter held; a launch inside a run writes no reference of its own | `tests/executor/test_libraries_check_processes.py` (slow tier) |
+| the update line in the main window's status bar, with an experiment open and with none; Add recordings and Import bundle show the refusal and create nothing; a batch queued before the update is reported as not imported | `tests/gui/test_status_notices.py` |
 | `read_state` uses `package_files` and `package_fingerprint` (by identity); `code_changed()` is false at the start and after a touch, true after a content change, an added file and a removed file, false again when the content is put back; a process running from a copy records no start | `tests/core/test_codefiles.py` |
 | a launch makes a copy with the source's fingerprint and the two facts files; a second launch of the same code reuses it, also when nothing held it in between; other code makes a second copy; a symbolic link arrives as a regular file | `tests/storage/test_code_copies.py` |
 | a damaged copy (a file edited, a file removed, facts that are not YAML) that nothing uses is replaced, and one a live process uses is refused with *Copy damaged* and left as it was; the edited copy's `build.yaml` still holds the right fingerprint, so comparing the recorded facts alone would pass | `tests/storage/test_code_copies.py`, `tests/storage/test_code_copies_processes.py` |
@@ -3184,7 +3187,7 @@ Its cadence is its own: `ACTIVITY_INTERVAL_S = 5.0`, not `PROGRESS_INTERVAL_S` (
 
 The worker (`executor/worker.py`) writes both into its run directory when the job ends, whatever its status, through `storage/run_facts.py::record`, which is `best_effort` for the reason above. They sit with the **worker**, not with whatever wrote `activity.csv`: a processing run's log belongs to its coordinator, which only relays, while each recording ran in its own worker under `recordings/<id>/<output_path>`; a distill's stages ran as a dataset job (`datasets/<id>/`) and a training job (`models/<id>/`). The Performance report export maps each logged unit to that directory (`export_targets._job_dirs`). It prints frames and fps only for a module declaring `progress_counts_frames = True` (required on every `ProcessingModule` / `AnalysisModule`, no default): an analysis's `frames_total` is usually a per-mille fraction (`split_units`), and a multi-pass stage folds its passes into one frame count rather than reporting steps (keypoint tracking reported twice its frames until it did). Guard: `tests/executor/test_progress_counts_frames.py`.
 
-- `machine.yaml` — `core/hostinfo.collect(load_torch=False)`, the same flat facts the report prints. Read at the end so a GPU job's already-imported torch is described; a job that never imported torch writes `not loaded by this run` for the torch fields rather than importing it. The report prefers this over the exporting computer, and says so when a run has none. *Being built (#272):* its `detail` key holds the build's name (`BuildInfo.described()`, *How a build names itself*) in place of the bare version, and the worker also writes `build.yaml` at each start of the job (*What each run records*).
+- `machine.yaml` — `core/hostinfo.collect(load_torch=False)`, the same flat facts the report prints. Read at the end so a GPU job's already-imported torch is described; a job that never imported torch writes `not loaded by this run` for the torch fields rather than importing it. The report prefers this over the exporting computer, and says so when a run has none. *Built (#272):* its `detail` key holds the build's name (`BuildInfo.described()`, *How a build names itself*) in place of the bare version, and the worker also writes `build.yaml` at each start of the job (*What each run records*).
 - `resources.yaml` — `core/resource_peaks.PeakSampler`, a daemon thread sampling once a second: `peak_ram_bytes` (RSS of the worker **plus every descendant**, summed — DataLoader workers and multi-GPU spawn children included), `gpu_backend`, `peak_gpu_reserved_bytes`, `peak_gpu_allocated_bytes` (CUDA's own peak counters, or sampled `torch.mps.driver_allocated_memory`), `sample_interval_s`. GPU fields are `null` — not measured — when the worker never imported torch or did its GPU work in spawned children.
 
 The report's per-phase table (`activity.phase_timings`) charges each phase until the next one starts in the same unit, normalises `epoch N/M` to `training epochs` and a `" · "` detail away, and names blank rows before a unit's first named phase `starting` and blank rows after it `processing`.
@@ -3192,7 +3195,7 @@ The report's per-phase table (`activity.phase_timings`) charges each phase until
 
 ### `local.start_detached` — the one way a detached Detail process starts
 
-*Being built (#272):* the required keyword `code`, `RUN_ENV_VARIABLES`, `copy_process_env`, the copy root on `PYTHONPATH`, `DETAIL_CODE_COPY` and the in-use file (*A run keeps its code*). Until they land, the function takes no `code`, and every process it starts imports `detail` from the launching process's package folder.
+*Built (#272):* the required keyword `code`, `RUN_ENV_VARIABLES`, `copy_process_env`, the copy root on `PYTHONPATH`, `DETAIL_CODE_COPY` and the in-use file (*A run keeps its code*).
 
 A detached process is one that outlives whatever launched it: a run's coordinator, and the worker of a single job. Both start through one function in `executor/local.py`, so every one of them is told which experiment it works in, and starts from its run's copy of Detail's code:
 
@@ -6908,7 +6911,7 @@ except ExperimentLeftOpenError as exc:       # the other computer stopped withou
 
 ### A run's code in the API, the CLI and the app
 
-*Being built (#272).* The mechanism, the files and the message texts are §6, *A run keeps its code*. This section is what a caller sees.
+*Built (#272).* The mechanism, the files and the message texts are §6, *A run keeps its code*. This section is what a caller sees.
 
 **No new public method and no new command.** A run keeps its code without being asked: copies are made and removed by Detail alone, and nothing about them is the user's to choose. What changes for a caller:
 
@@ -7145,7 +7148,7 @@ class FileCheckReport:
 
 ### CLI entry points
 
-Each command is a thin click wrapper over the `Experiment` / `Recording` API. The CLI lives in `detail/cli.py`, with the `keypoints` and `skeleton` groups in `detail/cli_keypoints.py` and `detail/cli_skeletons.py`; the entry point `detail` is registered via `[project.scripts]` in `pyproject.toml`, and `python -m detail` works the same way. The same table registers the GUI's entry point, `detail-gui` (`detail.gui.__main__:main`), which `python -m detail.gui` also runs. *Being built (#272):* both entry points record the code the process started with, first thing (§6, *The code a process started with*), so a launch after an update can be refused.
+Each command is a thin click wrapper over the `Experiment` / `Recording` API. The CLI lives in `detail/cli.py`, with the `keypoints` and `skeleton` groups in `detail/cli_keypoints.py` and `detail/cli_skeletons.py`; the entry point `detail` is registered via `[project.scripts]` in `pyproject.toml`, and `python -m detail` works the same way. The same table registers the GUI's entry point, `detail-gui` (`detail.gui.__main__:main`), which `python -m detail.gui` also runs. *Built (#272):* both entry points record the code the process started with, first thing (§6, *The code a process started with*), so a launch after an update can be refused.
 
 **MVP commands (built):**
 
@@ -13594,7 +13597,7 @@ the edit that makes it older, and what it stands for. Each is its own item (its 
 run, recording or record), so the current shape stays in the set beside it. A shape written only
 before the first public release (2026-11-11) is not added.
 
-**The build's code copy** *(being built, #272)*. The build holds one copy of Detail's code for its
+**The build's code copy** *(built, #272)*. The build holds one copy of Detail's code for its
 whole life (`code_copies.for_launch()`, §6 *A run keeps its code*), so every run it starts runs
 from that copy, and it zips the set while it still holds it. The copies folder is in its default
 place under the build's config folder, so a placed set holds it at
@@ -13701,7 +13704,7 @@ through the loaders the run pages use, and each run's stored settings checked ag
 config model the way "Start from" takes them: summarized against the model, then each stored
 setting validated against its own field. (A stored config names what a run resolved, a
 `detection_spec` where the form asks for a `detection_run_id`, so the whole model refuses it.) A kind Detail writes but a set cannot hold (Qt's settings, the model weights, the
-files a person hands in) has no probe. Every set holds a file of every kind with a probe, except a kind first written after the set was built: its first `ShapeChange` names a later set (the experiment lock's two files name `v1.2.0`), and the newest set holds every kind. *Being built (#272):* the in-use file, a copy's two facts files, and a run's `build.yaml` and `libraries.yaml` each get a probe, and the set built in that feature's last part is the first that holds them (§6 *A run keeps its code*, *Stored formats*).
+files a person hands in) has no probe. Every set holds a file of every kind with a probe, except a kind first written after the set was built: its first `ShapeChange` names a later set (the experiment lock's two files name `v1.2.0`), and the newest set holds every kind. *Built (#272):* the in-use file, a copy's two facts files, and a run's `build.yaml` and `libraries.yaml` each get a probe, and the set built in that feature's last part is the first that holds them (§6 *A run keeps its code*, *Stored formats*).
 
 **Using the app rewrites no result** (`tests/storage/test_old_results_unchanged.py` and
 `tests/gui/test_old_results_unchanged_gui.py`). The test records the sha256 of every file in every
