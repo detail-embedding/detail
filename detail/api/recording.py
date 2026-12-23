@@ -2479,6 +2479,7 @@ class Recording:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._experiment_dir, config)
             # Reserve the id + record atomically (under the recording lock) so concurrent runs on
             # this recording — e.g. several embeddings pinned to different GPUs — never collide on the
             # id or lose-update the record. The record is committed as PENDING, then submitted, then
@@ -2772,6 +2773,12 @@ class Recording:
             compute=compute,
             model_variant=model_variant,
         )
+        # A saved preview stores its compute in `test.json`. This call takes no copy of
+        # the code (it runs in the caller's process), so the experiment's number is
+        # raised here: after the check, before the file. With `on_result` too the
+        # pipeline refuses the call and writes nothing, so nothing is raised.
+        if save_as is not None and on_result is None:
+            experiment_store.require_features(self._experiment_dir, job.compute)
         return _prompt_test_pipeline.run_prompt_test(
             self.dir,
             job,

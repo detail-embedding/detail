@@ -584,7 +584,8 @@ UNIT_EXEMPTIONS = {
     "tests/api/test_experiment_number.py": "two spawned interpreters write config.yaml at "
     "once, no workload: a lost update needs two processes, and the guard of the "
     "experiment's number belongs where it runs at every stage. 0.7 s for that test, 1.4 s "
-    "for the file on Windows",
+    "for the file on Windows. The launch tests of #283 start no process (the executor and "
+    "the coordinator are stood in) and add 1.2 s; 4 s for the file on Linux",
     "tests/api/test_recording_identity.py": "cv2.VideoWriter writes 16x16 stub clips so a "
     "recording has a video part at all — 0.4 s for the file, no decode, no pipeline",
     "tests/models/test_dinov3.py": "torch is imported to build tiny fake tensors for the "
