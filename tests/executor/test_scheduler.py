@@ -3181,6 +3181,9 @@ def test_a_scheduler_a_runs_process_started_outlives_the_kill_of_that_run(
 ):
     """Its own root: it starts the processes of every later run, so no cancel of the
     run whose process started it may reach it. And it carries nothing of that run."""
+    # Its queue is empty: with a test's one second it can exit, cleanly, during the kill
+    # (a second or more on Windows), which reads the same as being killed.
+    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "120")
     stand_ins = tmp_path / "stand_ins"
     stand_ins.mkdir()
     (stand_ins / "queue_coordinator.py").write_text(_COORDINATOR, encoding="utf-8")
