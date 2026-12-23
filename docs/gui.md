@@ -72,7 +72,8 @@ Inside a project (rail on the left):
 
 The right end of the mode banner shows the build you are running, such as `v1.0.0 · 2026-12-18 · 99a0378`:
 the date of the commit your copy is at, and that commit. The date is the quick answer to "is my copy
-current?". A trailing `+` means Detail's code has local edits on top of that commit: a file
+current?". When your copy is past the release its number names, the name says by how much:
+`v1.0.0 plus 14 changes · 2026-12-18 · 99a0378`. A trailing `+` means Detail's code has local edits on top of that commit: a file
 changed or added in the `detail` folder inside the Detail folder, or a changed `pyproject.toml`.
 Edits elsewhere in the Detail folder (the docs, the tests) are not marked, because no run uses them.
 
