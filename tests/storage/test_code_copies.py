@@ -57,6 +57,13 @@ from tests.stored_samples import shapes
 _HOUR_MS = 3_600_000
 
 
+@pytest.fixture(autouse=True)
+def _no_scheduler_is_started(monkeypatch):
+    """A request sent here is only a file in the folder: the sweep reads it, and no
+    scheduler is started to apply it."""
+    monkeypatch.setattr(queue_store, "ensure_scheduler", lambda code=None: None)
+
+
 @pytest.fixture
 def package(tmp_path, monkeypatch):
     package = code_package.make_package(tmp_path / "source")

@@ -126,6 +126,8 @@ detail/
 │   ├── windows.py        # §23 the window model: where a measure is evaluated
 │   ├── compute.py        # ComputeChoice: the one model of the compute choice (backend, GPUs),
 │   │                     # and the ComputeTarget it names (§5 *Compute targeting*)
+│   ├── queue.py          # QueueSettings: the job queue's one setting, cpu_slots (§6 *The queue's
+│   │                     # settings*); not a module's run config
 │   ├── display.py        # view parameters: what a finished result shows, not what a run computes
 │   ├── describe.py       # renders the generated parameter reference from the models (§7)
 │   ├── baselines.py      # loads named presets from configs/baselines/ (none ship today)
@@ -140,6 +142,12 @@ detail/
 │   │                     # Detail's code runs start from (for_launch, record_in_use, sweep);
 │   │                     # copies_dir (DETAIL_CODE_COPIES_DIR), and copies_summary, which
 │   │                     # `detail doctor`'s Code copies row reads
+│   ├── queue_store.py    # §6 *The job queue*: this computer's queue folder, and what every
+│   │                     # process but the scheduler does with it: read_queue, send_request /
+│   │                     # wait_answer / ask (a request file; never a write of queue.json),
+│   │                     # entry_for_run (THE builder of an entry), write_launch_env, and
+│   │                     # ensure_scheduler (THE one place a scheduler is started from), with
+│   │                     # pick_up_requests and wake
 │   ├── example_sets.py   # §26: examples/<id>/examples.yaml + content-hash PNGs; the delete guard
 │   │                     # reads detect.yaml, never a marker
 │   ├── skeleton_library.py  # §26: the machine-wide skeleton library, <model cache>/skeletons/sk_NN/
@@ -222,7 +230,13 @@ detail/
 │   ├── local.py          # LocalExecutor (subprocess-based, zero Qt dependency); §6
 │   │                     # start_detached: THE one start of a run's process, whose `code` (the
 │   │                     # run's copy of Detail's code) is required and has no default;
-│   │                     # copy_process_env: the environment of a process started from a copy
+│   │                     # copy_process_env: the environment of a process started from a copy;
+│   │                     # start_scheduler: the one call that starts the job queue's scheduler
+│   ├── scheduler.py      # §6 *The job queue*: the scheduler process, one per queue folder, and
+│   │                     # THE one writer of queue.json (write_queue_file). Applies requests,
+│   │                     # hands out GPUs, starts each run's first process from the run's
+│   │                     # copy. Imports nothing under pipeline/
+│   ├── detach.py         # the launcher that starts the scheduler as its own root on Windows
 │   └── handles.py        # RunHandle implementations
 ├── pipeline/             # one module per registered stage / analysis module; a module's
 │   │                     # `config_model` lives in configs/, its UI in gui/modules/

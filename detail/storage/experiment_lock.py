@@ -72,7 +72,7 @@ _PID_REUSE_SLACK_S = 5.0
 _RETRY_S = 0.1
 _MAX_ATTEMPTS = 200
 
-PROCESS_KINDS = ("app", "command", "script", "coordinator", "worker")
+PROCESS_KINDS = ("app", "command", "script", "coordinator", "worker", "scheduler")
 
 COMPUTER_ID_ENV = "DETAIL_COMPUTER_ID"
 COMPUTER_NAME_ENV = "DETAIL_COMPUTER_NAME"

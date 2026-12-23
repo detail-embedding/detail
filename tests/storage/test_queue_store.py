@@ -2,7 +2,10 @@
 the queue (``DESIGN_PLAN.md`` §6 *The job queue*).
 
 **Nothing is started here**, and nothing answers a request: the scheduler is another
-module, tested in ``tests/executor/test_scheduler.py``. Where a test needs a
+module, tested in ``tests/executor/test_scheduler.py``. Where a request would start a
+scheduler, the copy it would start from is written down instead (the ``asked``
+fixture), and the one call that starts a scheduler is stood in for where the test is of
+which copy that is. Where a test needs a
 ``queue.json`` it writes one by hand, as a scheduler would have left it; where it needs a
 request it sends one with the store itself. The queue folder is the test's own: every
 test has its own config folder (``conftest._isolate_machine_storage``).
@@ -40,17 +43,21 @@ from detail.configs.queue import QueueSettings
 from detail.core import atomic
 from detail.core import formats
 from detail.core import processes
+from detail.core.errors import CodeChangedError
 from detail.core.errors import NewerFormatError
 from detail.core.errors import QueueError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
 from detail.core.errors import UnreadableFileError
 from detail.executor import local
+from detail.storage import code_copies
 from detail.storage import experiment_lock
 from detail.storage import format_shapes
 from detail.storage import locations
 from detail.storage import queue_store
 from detail.storage import records
+from detail.storage.code_copies import CodeCopy
+from tests import code_stand_in
 from tests.stored_samples import probes
 from tests.stored_samples import shapes
 
@@ -169,6 +176,21 @@ def _write_queue(body: object) -> Path:
     text = body if isinstance(body, str) else json.dumps(body)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+#: The store's own, before the fixture below stands in for it.
+_ENSURE_SCHEDULER = queue_store.ensure_scheduler
+
+
+@pytest.fixture(autouse=True)
+def asked(monkeypatch) -> list:
+    """Each time the store would have made sure a scheduler runs: the copy it would
+    have started one from. Nothing is started in this file."""
+    codes: list = []
+    monkeypatch.setattr(
+        queue_store, "ensure_scheduler", lambda code=None: codes.append(code)
+    )
+    return codes
 
 
 def _read_json(path: Path) -> dict:
@@ -399,29 +421,186 @@ def test_a_request_with_a_higher_number_is_refused_by_the_read_and_still_names_i
     assert records.parse_record(path, "queue_request")["id"] == body["id"]
 
 
-def test_every_request_but_hello_and_bye_reaches_the_one_place_that_starts_a_scheduler(
-    monkeypatch,
-):
-    """Until the scheduler is built that place is empty, and a request only writes its
-    file. ``hello`` and ``bye`` never reach it: with no scheduler running they wait in
-    the folder for the next one."""
-    assert queue_store._after_request is None
+def test_every_request_but_hello_and_bye_makes_sure_a_scheduler_runs(asked):
+    """``hello`` and ``bye`` never start one: with no scheduler running they wait in
+    the folder for the next."""
     assert queue_store.KINDS_THAT_START_NOTHING == {"hello", "bye"}
-    reached = []
-    monkeypatch.setattr(queue_store, "_after_request", reached.append)
     code = object()
     queue_store.send_request("hello", {"pid": os.getpid(), "kind": "app"})
     queue_store.send_request("bye", {"pid": os.getpid()})
-    assert reached == [] and len(_requests()) == 2
+    assert asked == [] and len(_requests()) == 2
     queue_store.send_request("pause_queue")
     queue_store.send_request("add", {"id": "q3f9a1c"}, code=code)
-    assert reached == [None, code]
+    assert asked == [None, code]
     assert [_read_json(path)["kind"] for path in _requests()] == [
         "hello",
         "bye",
         "pause_queue",
         "add",
     ]
+
+
+# --------------------------------------------------------------------------- #
+# making sure a scheduler runs
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def started(monkeypatch) -> list:
+    """Stand in for the one call that starts a scheduler: each ``(folder, code)`` it
+    was asked to start is written down, and nothing is started."""
+    calls: list = []
+
+    def start_scheduler(folder, *, code):
+        calls.append((Path(folder), code))
+        return os.getpid()
+
+    monkeypatch.setattr(local, "start_scheduler", start_scheduler)
+    monkeypatch.setattr(queue_store, "SCHEDULER_START_WAIT_S", 0)
+    return calls
+
+
+def _copy_under_another_key(tmp_path: Path, key: str) -> dict:
+    """The ``launch`` of a second stand-in copy of Detail's code: a folder that holds
+    the facts file of the session's copy, under another key."""
+    session = code_stand_in.session_copy()
+    root = tmp_path / "copies" / key
+    facts = Path("detail") / "_copy" / "build.yaml"
+    (root / facts).parent.mkdir(parents=True)
+    (root / facts).write_bytes((session.root / facts).read_bytes())
+    launch = session.to_launch(runner_modules=())
+    return {**launch, "pythonpath": str(root), "code_key": key}
+
+
+def test_a_scheduler_for_an_add_starts_from_the_added_entrys_copy(started):
+    code = code_stand_in.session_copy()
+    _ENSURE_SCHEDULER(code)
+    assert started == [(queue_store.queue_dir(), code)]
+
+
+def test_no_scheduler_is_started_while_one_has_the_folder(started):
+    with atomic.file_lock(queue_store.queue_dir() / "scheduler.lock"):
+        _ENSURE_SCHEDULER(code_stand_in.session_copy())
+        _ENSURE_SCHEDULER()
+    assert started == []
+
+
+def test_for_another_request_it_starts_from_the_copy_of_the_entry_added_last(
+    started, tmp_path
+):
+    """The most recently added entry whose copy is still there: the queue keeps the
+    copies its entries name, and one deleted by hand is passed over."""
+    entries = [
+        _entry_naming("a" * 16, added_at="2026-12-15T09:00:00Z"),
+        _entry_naming("b" * 16, added_at="2026-12-17T09:00:00Z"),
+        _entry_naming("c" * 16, added_at="2026-12-16T09:00:00Z"),
+        _entry_naming("d" * 16, added_at="2026-12-18T09:00:00Z"),
+    ]
+    for entry in entries[:3]:
+        entry["launch"] = _copy_under_another_key(tmp_path, entry["launch"]["code_key"])
+    entries[3]["launch"] = dict(_LAUNCH)  # added last, and its copy is gone
+    _write_queue(_queue_body(entries=entries, scheduler=None))
+    _ENSURE_SCHEDULER()
+    ((folder, code),) = started
+    assert folder == queue_store.queue_dir()
+    assert code == CodeCopy.from_launch(entries[1]["launch"]) and code.key == "b" * 16
+
+
+def test_with_no_entry_to_start_from_it_starts_from_the_senders_own_code(started):
+    _ENSURE_SCHEDULER()
+    ((_folder, code),) = started
+    assert code == code_stand_in.session_copy()
+
+
+def test_a_sender_whose_code_changed_starts_nothing_and_leaves_no_request(
+    started, monkeypatch
+):
+    """No entry names a copy to start a scheduler from, and this process's own code
+    is no longer what it started with: the request is not sent."""
+
+    def changed():
+        raise CodeChangedError("Detail was updated. Restart Detail to start new runs.")
+
+    monkeypatch.setattr(queue_store, "ensure_scheduler", _ENSURE_SCHEDULER)
+    monkeypatch.setattr(code_copies.codefiles, "require_unchanged", changed)
+    monkeypatch.setattr(code_copies, "current_copy", lambda: None)
+    with pytest.raises(CodeChangedError) as refused:
+        queue_store.send_request("pause_queue")
+    assert str(refused.value) == "Detail was updated. Restart Detail to start new runs."
+    assert started == [] and _requests() == []
+    # hello and bye start nothing, so they are sent whatever the sender's code is.
+    queue_store.send_request("hello", {"pid": os.getpid()})
+    assert len(_requests()) == 1
+
+
+def _write_old_request(kind: str, body: dict, *, age_s: float) -> Path:
+    """A request file as a sender killed ``age_s`` seconds ago left it."""
+    sent_ns = queue_store._clock_ns() - int(age_s * 1_000_000_000)
+    path = queue_store.queue_dir() / "requests" / f"{sent_ns:020d}_1_abcdef.json"
+    records.write_record(
+        path,
+        "queue_request",
+        {"id": "r-00000000dd", "kind": kind, "pid": 1, "sent_at": "", "body": body},
+    )
+    return path
+
+
+def test_a_request_left_with_no_scheduler_is_picked_up_once_it_is_old_enough(
+    asked, tmp_path
+):
+    queue_store.pick_up_requests()
+    assert asked == []  # nothing waits
+    path = _write_old_request("pause_queue", {}, age_s=queue_store.REQUEST_PICKUP_S - 2)
+    queue_store.pick_up_requests()
+    assert asked == []  # its sender may still be about to start one
+    path.unlink()
+    _write_old_request("hello", {"pid": 1}, age_s=600)
+    queue_store.pick_up_requests()
+    assert asked == []  # hello and bye alone start nothing
+    _write_old_request("pause_queue", {}, age_s=queue_store.REQUEST_PICKUP_S + 1)
+    queue_store.pick_up_requests()
+    assert asked == [None]
+
+
+def test_an_add_left_with_no_scheduler_is_picked_up_with_its_own_copy(asked, tmp_path):
+    launch = _copy_under_another_key(tmp_path, "e" * 16)
+    _write_old_request("add", {"id": "q3f9a1c", "launch": launch}, age_s=60)
+    queue_store.pick_up_requests()
+    assert asked == [CodeCopy.from_launch(launch)]
+    # While a scheduler is alive, what waits is its to apply.
+    _write_queue(_queue_body())
+    queue_store.pick_up_requests()
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize(
+    "entries, scheduler_runs, wakes",
+    [
+        ([], False, False),
+        ([{"paused": True}, {"paused": True}], False, False),
+        ([{"paused": True}, {"paused": False}], False, True),
+        ([{}], False, True),
+        ([{"paused": False}], True, False),
+    ],
+)
+def test_wake_starts_a_scheduler_only_for_work_that_is_not_paused(
+    asked, entries, scheduler_runs, wakes
+):
+    """After a restart of the computer nothing else starts one. What a restart cut off
+    is paused, and waits for a person."""
+    gone = {"pid": _free_pid(), "create_time": 1.0}
+    listed = [_entry_naming("a" * 16, **entry) for entry in entries]
+    body = _queue_body(entries=listed)
+    if not scheduler_runs:
+        body["scheduler"] = gone
+    _write_queue(body)
+    queue_store.wake()
+    assert asked == ([None] if wakes else [])
+
+
+def test_wake_does_nothing_with_no_queue_file_or_one_that_cannot_be_read(asked):
+    queue_store.wake()
+    _write_queue("{not json")
+    queue_store.wake()
+    assert asked == []
 
 
 # --------------------------------------------------------------------------- #

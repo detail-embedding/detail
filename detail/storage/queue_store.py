@@ -32,32 +32,38 @@ at every level.
 :func:`step_entry`. A launch builds the entry its ``add`` request carries with them and
 with nothing else (guard: ``tests/executor/test_spawn_seam.py``).
 
-**What makes sure a scheduler runs is not here yet.** ``ensure_scheduler``,
-``pick_up_requests`` and ``wake`` come with the scheduler itself (#284). Until then
-:func:`send_request` writes its file and starts nothing; the one line where it will call
-``ensure_scheduler`` is marked there.
+**A scheduler is started when work is added, and is never missing while a request
+waits.** Every request but ``hello`` and ``bye`` is followed, right after its file is
+written, by :func:`ensure_scheduler`, the one place a scheduler is started from. Two
+more calls make up for what that cannot cover: :func:`pick_up_requests`, for a request
+whose sender was killed before it got that far, and :func:`wake`, after a restart of
+the computer.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import secrets
 import threading
 import time
-from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from detail.core import atomic
 from detail.core import gpus
 from detail.core import processes
+from detail.core.errors import CodeChangedError
+from detail.core.errors import CodeCopyMissingError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
 from detail.core.errors import StoredFormatError
 from detail.core.errors import UnreadableFileError
 from detail.core.utils import utc_timestamp
+from detail.storage import code_copies
 from detail.storage import experiment
 from detail.storage import experiment_lock
 from detail.storage import locations
@@ -112,11 +118,6 @@ _sleep = time.sleep
 
 _sent_lock = threading.Lock()
 _last_sent_ns = 0
-
-#: What :func:`send_request` calls, with its ``code``, after it has written a request
-#: that needs a scheduler. ``None`` until the scheduler is built (#284): that change
-#: defines ``ensure_scheduler`` in this module and calls it at that line instead.
-_after_request: Callable[[CodeCopy | None], None] | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -242,14 +243,24 @@ def send_request(
         code: The copy a scheduler is started from when none runs: for an ``add``, the
             added entry's copy, which the launch still holds.
 
+    Every kind but ``hello`` and ``bye`` then makes sure a scheduler runs
+    (:func:`ensure_scheduler`). Those two never start one: with none running they wait
+    in the folder for the next.
+
     Returns:
         The request's id, ``r-`` and 10 hexadecimal characters: the key of its answer.
+
+    Raises:
+        CodeChangedError: no scheduler runs, no entry of the queue names a copy to
+            start one from, and this process's own code changed since it started. No
+            request file is left.
     """
     request_id = f"r-{secrets.token_hex(5)}"
     pid = os.getpid()
     name = f"{_next_sent_ns():020d}_{pid}_{secrets.token_hex(3)}.json"
+    path = queue_dir() / REQUESTS_DIRNAME / name
     records.write_record(
-        queue_dir() / REQUESTS_DIRNAME / name,
+        path,
         _REQUEST_FORMAT,
         {
             "id": request_id,
@@ -259,9 +270,15 @@ def send_request(
             "body": dict(body or {}),
         },
     )
-    if kind not in KINDS_THAT_START_NOTHING and _after_request is not None:
-        # The scheduler's change (#284) makes this line ``ensure_scheduler(code)``.
-        _after_request(code)
+    if kind not in KINDS_THAT_START_NOTHING:
+        try:
+            ensure_scheduler(code)
+        except CodeChangedError:
+            # No scheduler runs, and none can be started from this sender's code: the
+            # request is not sent.
+            with contextlib.suppress(OSError):
+                atomic.unlink(path)
+            raise
     return request_id
 
 
@@ -345,6 +362,189 @@ def ask(
     if not answer.get("ok"):
         raise QueueRefusedError(str(answer.get("message") or ""))
     return answer
+
+
+# --------------------------------------------------------------------------- #
+# making sure a scheduler runs
+# --------------------------------------------------------------------------- #
+class _LockTaken(Exception):
+    """Another process has the lock that was tried."""
+
+
+def _lock_taken(path: Path) -> bool:
+    """Whether another process has the lock at ``path``: it is taken without waiting,
+    and let go at once."""
+
+    def taken() -> None:
+        raise _LockTaken
+
+    try:
+        with atomic.file_lock(path, waiting=taken):
+            return False
+    except _LockTaken:
+        return True
+
+
+def _unfinished_entries() -> list[Mapping]:
+    """The entries of ``queue.json``; none when there is no file or it cannot be read."""
+    try:
+        queue = read_queue()
+    except StoredFormatError:
+        return []
+    entries = None if queue is None else queue.get("entries")
+    if not isinstance(entries, list):
+        return []
+    return [entry for entry in entries if isinstance(entry, Mapping)]
+
+
+def _copy_the_queue_names() -> CodeCopy | None:
+    """The copy of the most recently added entry of ``queue.json`` whose copy is still
+    there, or ``None``. The queue keeps the copies its entries name."""
+    entries = _unfinished_entries()
+    entries.sort(key=lambda entry: str(entry.get("added_at")), reverse=True)
+    for entry in entries:
+        launch = entry.get("launch")
+        if not isinstance(launch, Mapping):
+            continue
+        try:
+            return CodeCopy.from_launch(launch)
+        except CodeCopyMissingError:
+            continue
+    return None
+
+
+def _named_itself(pid: int, asked_at: float) -> bool:
+    """Whether ``queue.json`` names a live scheduler that is the one just started: its
+    pid, or one that started after it was asked for (where the Python a scheduler is
+    started with is itself a launcher, the pid that was started is not the
+    scheduler's)."""
+    try:
+        queue = read_queue()
+    except StoredFormatError:
+        return False
+    named = None if queue is None else queue.get("scheduler")
+    if not isinstance(named, Mapping) or named.get("exited_at"):
+        return False
+    created = named.get("create_time")
+    if named.get("pid") != pid:
+        if isinstance(created, bool) or not isinstance(created, (int, float)):
+            return False
+        if created < asked_at - _START_SLACK_S:
+            return False
+    return scheduler_alive()
+
+
+def ensure_scheduler(code: CodeCopy | None = None) -> None:
+    """Make sure a scheduler runs for this process's queue folder: start one when none
+    does (``DESIGN_PLAN.md`` §6 *The scheduler process*).
+
+    Under ``start.lock``, kept only for this start, so two senders start one scheduler
+    and not two. A scheduler that is deciding to exit takes the same lock, so a request
+    written meanwhile is either seen by it, or finds it gone here and starts another.
+
+    **Which copy the scheduler starts from**, never the checkout: ``code`` when given
+    (an ``add``: the added entry's copy); else the copy of the most recently added
+    entry of ``queue.json`` whose copy is still there; else a copy of this process's
+    own code (``code_copies.for_launch``), held here until the started scheduler holds
+    it itself.
+
+    Returns once ``queue.json`` names the new scheduler, or after
+    ``SCHEDULER_START_WAIT_S``: a sender that waits for an answer is then told the
+    queue did not answer.
+
+    Raises:
+        CodeChangedError: the scheduler would start from this process's own code, and
+            that code changed since the process started.
+        CodeCopyError: the copy of this process's code could not be made.
+        OSError: the scheduler could not be started.
+        ComputerIdError: the queue folder cannot be named.
+    """
+    # storage/ imports nothing else from executor/: these two start and log a process.
+    from detail.executor import local
+    from detail.executor import scheduler
+
+    folder = queue_dir()
+    with atomic.file_lock(folder / START_LOCK_FILENAME):
+        if _lock_taken(folder / SCHEDULER_LOCK_FILENAME):
+            return  # a scheduler runs
+        with contextlib.ExitStack() as held:
+            if code is None:
+                code = _copy_the_queue_names()
+            if code is None:
+                code = held.enter_context(code_copies.for_launch())
+            # Before the start: Windows does not rename a log its scheduler has open.
+            scheduler.rotate_log(folder)
+            asked_at = time.time()
+            pid = local.start_scheduler(folder, code=code)
+            deadline = time.monotonic() + SCHEDULER_START_WAIT_S
+            while not _named_itself(pid, asked_at):
+                if time.monotonic() >= deadline:
+                    return
+                if os.name != "nt" and not local.pid_alive(pid):
+                    return  # it ended at once; its log says why
+                _sleep(_ANSWER_POLL_S)
+
+
+def _waiting_requests_need_a_scheduler() -> tuple[bool, CodeCopy | None]:
+    """Whether a request older than ``REQUEST_PICKUP_S`` waits that a scheduler must
+    apply, and the copy to start one from when the first such request is an ``add``."""
+    now_ns = _clock_ns()
+    for path in request_paths():
+        sent_ns = int(REQUEST_NAME.fullmatch(path.name)["sent_ns"])
+        if now_ns - sent_ns < REQUEST_PICKUP_S * 1_000_000_000:
+            continue
+        try:
+            request = read_request(path)
+        except FileNotFoundError:
+            continue
+        except StoredFormatError:
+            return True, None  # a scheduler answers it, or deletes it
+        kind = request.get("kind")
+        if kind in KINDS_THAT_START_NOTHING:
+            continue
+        body = request.get("body")
+        launch = body.get("launch") if isinstance(body, Mapping) else None
+        if kind == "add" and isinstance(launch, Mapping):
+            try:
+                return True, CodeCopy.from_launch(launch)
+            except CodeCopyMissingError:
+                return True, None
+        return True, None
+    return False, None
+
+
+def pick_up_requests() -> None:
+    """Start a scheduler for requests that were left with none.
+
+    A request file older than ``REQUEST_PICKUP_S`` while no scheduler is alive was not
+    applied: its sender was killed before it could start a scheduler, or the scheduler
+    stopped with requests waiting. :func:`ensure_scheduler` is called, for an ``add``
+    with that request's own copy. ``hello`` and ``bye`` alone start nothing.
+
+    Raises:
+        What :func:`ensure_scheduler` raises.
+    """
+    if scheduler_alive():
+        return
+    needed, code = _waiting_requests_need_a_scheduler()
+    if needed:
+        ensure_scheduler(code)
+
+
+def wake() -> None:
+    """Start a scheduler when the queue holds work that is not paused and none runs.
+
+    After a restart of the computer nothing else starts one: Detail installs nothing
+    that starts at login. A queue whose every entry is paused (each was cut off by the
+    restart, or paused by the user) waits for a person, and starts none.
+
+    Raises:
+        What :func:`ensure_scheduler` raises.
+    """
+    if not any(not entry.get("paused") for entry in _unfinished_entries()):
+        return
+    if not scheduler_alive():
+        ensure_scheduler()
 
 
 # --------------------------------------------------------------------------- #

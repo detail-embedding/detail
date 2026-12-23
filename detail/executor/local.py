@@ -33,6 +33,7 @@ from detail.executor.runners import (
 )
 from detail.storage import code_copies
 from detail.storage import experiment_lock
+from detail.storage import queue_store
 from detail.storage import run_facts
 from detail.storage.code_copies import CodeCopy
 
@@ -319,7 +320,7 @@ RUN_ENV_VARIABLES = (
 SCHEDULER_KIND = "scheduler"
 #: The module a scheduler runs, and the name of its log in its queue folder.
 SCHEDULER_MODULE = "detail.executor.scheduler"
-SCHEDULER_LOG_FILENAME = "scheduler.log"
+SCHEDULER_LOG_FILENAME = queue_store.SCHEDULER_LOG_FILENAME
 
 #: The launcher that starts a scheduler as its own root where a process group is not
 #: enough for that (:func:`_needs_launcher`).

@@ -585,8 +585,7 @@ _ROWS: tuple[Format, ...] = (
         "queue",
         "json",
         _at("config_dir", _QUEUE_DIR + "/queue.json", _QUEUE_DIR + "/queue.prev.json"),
-        # Its one writer is the scheduler's writing function, named here by the change
-        # that builds the scheduler (#284).
+        writer="detail.executor.scheduler:write_queue_file",
         readers=("detail.storage.queue_store:read_queue",),
         spec="6",
         rewritten=True,
