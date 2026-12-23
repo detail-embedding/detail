@@ -136,6 +136,11 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "api/checks.py": (1, "a probe subprocess's output line, not a file"),
     "api/export_targets.py": (1, "a COCO JSON export: another program's format"),
     "configs/baselines.py": (1, "the baselines shipped inside the package"),
+    "core/gpu_state.py": (
+        1,
+        "the GPU reading a test gives through DETAIL_GPU_STATE_FILE: a test's input, "
+        "never a stored record and never written by Detail, so it has no format number",
+    ),
     "storage/datasets.py": (1, "Ultralytics' data.yaml: its format, its reader"),
     "trainers/ultralytics_yolo.py": (
         4,

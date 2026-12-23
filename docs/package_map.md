@@ -63,6 +63,9 @@ detail/
 │   │                     # `detail doctor`'s System section; the one NVIDIA driver reader (NVML);
 │   │                     # §6 the library facts: dependency_problems (doctor's Library versions
 │   │                     # check) and libraries_changed (a run's check before each recording)
+│   ├── gpu_state.py      # the one reader of the computer's GPUs (NVML): read_gpus, whose GPU
+│   │                     # numbers are the ones nvidia-smi shows, and in_use_by_others, the one
+│   │                     # rule for a GPU that something other than Detail is using
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
 │   │                     # miss so an editable install made with the app open is seen;
 │   │                     # torch_reinstall_command: the one PyTorch reinstall, with the
