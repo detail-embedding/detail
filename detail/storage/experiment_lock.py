@@ -579,6 +579,12 @@ def set_process_kind(kind: str) -> None:
     _kind = kind
 
 
+def process_kind() -> str:
+    """What this process said it is (:func:`set_process_kind`); ``script`` when it said
+    nothing."""
+    return _kind
+
+
 def on_hold_lost(handler: Callable[[Path], None] | None) -> None:
     """Register what this process does when a hold is lost; a later call replaces it.
 

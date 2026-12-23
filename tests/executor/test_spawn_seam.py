@@ -15,15 +15,30 @@ without a failing behaviour test, since the run still works, on the installed co
 - a ``main`` that imports its runner modules, or holds its experiment, before it has
   asked whether it runs the copy, or that never asks.
 
+The job queue (§6 *The job queue*) adds two processes that are no run's, and three ways
+to break the same thing:
+
+- its scheduler, and the launcher that starts the scheduler on Windows
+  (``executor/detach.py``). The launcher holds the one other start of a Python: it is
+  counted, in the one function it is in, and a second one fails. Each of the two is
+  started from a copy, so each asks ``codefiles.require_copy()`` before anything else in
+  its ``main``, and so does any module of ``detail/executor/`` with a ``main`` that is
+  not a run's process;
+- an entry of the queue says how its processes are started, in its ``launch`` member:
+  the Python, the copy and the runner modules. A second place that writes one could
+  name the installed code. So a mapping with a ``launch`` key is built in
+  ``queue_store.entry_for_run`` and in the scheduler, and nowhere else in ``detail/``.
+
 What the scan reads as "starts a process", and as "names a Python", is in
 :func:`process_starts` and :func:`python_references`. Nothing is started here, so the
 file runs in the guard tier; the behaviour is in
-``tests/executor/test_start_detached.py``.
+``tests/executor/test_start_detached.py`` and ``tests/executor/test_detach.py``.
 """
 
 import ast
 import functools
 import inspect
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -32,9 +47,16 @@ from detail.executor import base
 from detail.executor import local
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_EXECUTOR = _REPO_ROOT / "detail" / "executor"
+_PACKAGE = _REPO_ROOT / "detail"
+_EXECUTOR = _PACKAGE / "executor"
 _LOCAL = "detail/executor/local.py"
 _THE_ONE_START = (_LOCAL, "start_detached")
+_DETACH = "detail/executor/detach.py"
+#: The launcher's one start: what ``start_detached`` asks it to start, on Windows, so
+#: that the scheduler is no child of a run's process. The same Python, the same copy.
+_THE_LAUNCHERS_START = (_DETACH, "_start")
+#: Where the launcher names the Python it starts: its ``main``, through ``child_python``.
+_THE_LAUNCHERS_COMMAND = (_DETACH, "main")
 
 #: The modules whose calls start a process, and which of their functions do. Every call
 #: of ``multiprocessing`` and of its submodules counts, whatever its name.
@@ -60,7 +82,7 @@ _OTHER_STARTS = {
     # `taskkill /T /PID`, Windows' way to stop a process and its children.
     (_LOCAL, "_kill_tree", "subprocess.run"): 1,
     # `ps`, or PowerShell on Windows: reads one process's command line.
-    (_LOCAL, "_is_our_worker", "subprocess.run"): 1,
+    (_LOCAL, "process_is_ours", "subprocess.run"): 1,
 }
 
 #: The three modules a run's processes are, by the function each starts in.
@@ -198,8 +220,13 @@ def unexpected_starts(
     starts: dict[str, list[tuple[str, str]]],
 ) -> list[tuple[str, str, str]]:
     """What ``starts`` (file -> :func:`process_starts`) holds beyond the one ``Popen``
-    of ``start_detached`` and the counted other starts, and what it lacks of them."""
-    expected = {(*_THE_ONE_START, "subprocess.Popen"): 1, **_OTHER_STARTS}
+    of ``start_detached``, the launcher's one and the counted other starts, and what it
+    lacks of them."""
+    expected = {
+        (*_THE_ONE_START, "subprocess.Popen"): 1,
+        (*_THE_LAUNCHERS_START, "subprocess.Popen"): 1,
+        **_OTHER_STARTS,
+    }
     counts: dict[tuple[str, str, str], int] = {}
     for path, found in starts.items():
         for function, call in found:
@@ -215,12 +242,13 @@ def unexpected_starts(
 def references_outside_the_one_start(
     references: dict[str, list[tuple[str, str]]],
 ) -> list[tuple[str, str, str]]:
-    """Each ``(file, function, name)`` naming a Python outside ``start_detached``."""
+    """Each ``(file, function, name)`` naming a Python outside ``start_detached`` and
+    the launcher's ``main``."""
     return sorted(
         (path, function, name)
         for path, found in references.items()
         for function, name in found
-        if (path, function) != _THE_ONE_START
+        if (path, function) not in (_THE_ONE_START, _THE_LAUNCHERS_COMMAND)
     )
 
 
@@ -238,8 +266,9 @@ def _executor_sources() -> dict[str, str]:
 def test_the_only_python_the_executor_starts_is_started_by_start_detached():
     sources = _executor_sources()
     starts = {path: process_starts(source) for path, source in sources.items()}
-    # The scan reads the package: it sees the start that is there.
+    # The scan reads the package: it sees the starts that are there.
     assert ("start_detached", "subprocess.Popen") in starts[_LOCAL]
+    assert ("_start", "subprocess.Popen") in starts[_DETACH]
     assert unexpected_starts(starts) == []
 
 
@@ -249,6 +278,9 @@ def test_the_executor_names_a_python_only_in_start_detached():
     # Both are there to find: the command, and the copy's interpreter given to it.
     assert ("start_detached", "module_command") in references[_LOCAL]
     assert ("start_detached", "python") in references[_LOCAL]
+    # The launcher starts what it is told with its own Python, the copy's: it names the
+    # command through `child_python`, and no interpreter of its own.
+    assert references[_DETACH] == [("main", "module_command")]
     assert references_outside_the_one_start(references) == []
 
 
@@ -325,21 +357,35 @@ def test_the_scan_passes_calls_that_start_nothing():
 def test_the_table_would_catch_a_second_start_and_a_missing_one():
     popen = ("start_detached", "subprocess.Popen")
     others = [(function, call) for _path, function, call in _OTHER_STARTS]
-    today = {_LOCAL: [popen, *others]}
+    launchers = ("_start", "subprocess.Popen")
+    today = {_LOCAL: [popen, *others], _DETACH: [launchers]}
     assert unexpected_starts(today) == []
     # A worker started beside `start_detached`, in the same file or another.
     submit = ("submit", "subprocess.Popen")
-    assert unexpected_starts({_LOCAL: [*today[_LOCAL], submit]}) == [(_LOCAL, *submit)]
+    assert unexpected_starts({**today, _LOCAL: [*today[_LOCAL], submit]}) == [
+        (_LOCAL, *submit)
+    ]
     other_file = "detail/executor/coordinator.py"
     assert unexpected_starts({**today, other_file: [popen]}) == [(other_file, *popen)]
     # A second start inside `start_detached` itself.
-    assert unexpected_starts({_LOCAL: [*today[_LOCAL], popen]}) == [(_LOCAL, *popen)]
+    assert unexpected_starts({**today, _LOCAL: [*today[_LOCAL], popen]}) == [
+        (_LOCAL, *popen)
+    ]
     # One more `subprocess.run` in a function that is allowed one.
-    assert unexpected_starts({_LOCAL: [*today[_LOCAL], others[0]]}) == [
+    assert unexpected_starts({**today, _LOCAL: [*today[_LOCAL], others[0]]}) == [
         (_LOCAL, *others[0])
     ]
     # The one start gone: the table is then describing nothing.
-    assert unexpected_starts({_LOCAL: others}) == [(_LOCAL, *popen)]
+    assert unexpected_starts({**today, _LOCAL: others}) == [(_LOCAL, *popen)]
+    # The launcher: a second start in it, one in another of its functions, and none.
+    assert unexpected_starts({**today, _DETACH: [launchers, launchers]}) == [
+        (_DETACH, *launchers)
+    ]
+    in_main = ("main", "subprocess.Popen")
+    assert unexpected_starts({**today, _DETACH: [launchers, in_main]}) == [
+        (_DETACH, *in_main)
+    ]
+    assert unexpected_starts({_LOCAL: today[_LOCAL]}) == [(_DETACH, *launchers)]
 
 
 @pytest.mark.parametrize(
@@ -365,6 +411,10 @@ def test_the_scan_would_catch_each_way_to_name_a_python(source, name):
     assert references_outside_the_one_start({_LOCAL: [("start_detached", name)]}) == []
     elsewhere = {"detail/executor/worker.py": [("start_detached", name)]}
     assert references_outside_the_one_start(elsewhere) != []
+    # The launcher's `main` is the one other place, and only that function of it.
+    assert references_outside_the_one_start({_DETACH: [("main", name)]}) == []
+    assert references_outside_the_one_start({_DETACH: [("_start", name)]}) != []
+    assert references_outside_the_one_start({_LOCAL: [("main", name)]}) != []
 
 
 # --- no launch path can leave the copy out ------------------------------------------ #
@@ -616,120 +666,326 @@ def test_the_guard_scan_would_catch_each_way_to_get_it_wrong(source, problem):
     assert any(problem in found for found in problems), problems
 
 
-# --- an entry of the job queue has one builder -------------------------------------- #
-# The class: **an entry of the queue built by hand, somewhere other than its one builder,
-# lacks a key the scheduler or a reader relies on, and nothing fails where it is
-# written.** The queue's files pass between processes that run different copies of Detail
-# (``DESIGN_PLAN.md`` §6 *The job queue*), so an entry's shape has two writers and no
-# more: ``queue_store.entry_for_run``, which builds the entry an ``add`` request carries,
-# and the scheduler, which writes what it knows of the entry afterwards. A launch that
-# wrote its own dict would work today and go wrong the day a key is added to one of the
-# two. An entry is the one dict in ``detail/`` with a ``launch`` key, so the scan looks
-# for a ``launch`` key being written, in any of the three ways a dict gets one.
-_DETAIL = _REPO_ROOT / "detail"
-_ENTRY_BUILDER = ("detail/storage/queue_store.py", "entry_for_run")
-#: The scheduler rewrites the entries it holds; every function of it may.
+# --- a process of no run asks first too --------------------------------------------- #
+
+_COPY_GUARD = "require_copy"
+#: What such a ``main`` may call before the guard: reading its own arguments.
+_BEFORE_THE_COPY_GUARD = _BEFORE_THE_GUARD | {"len"}
+#: The calls that end a process, for a handler that ends in one.
+_ENDS_THE_PROCESS = {"sys.exit", "os._exit"}
+
+
+def _ends_the_work(statement: ast.stmt) -> bool:
+    """Whether a handler that ends in ``statement`` does no work after a refusal."""
+    if isinstance(statement, (ast.Return, ast.Raise)):
+        return True
+    return (
+        isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Call)
+        and _dotted(statement.value.func) in _ENDS_THE_PROCESS
+    )
+
+
+def _main_of(tree: ast.AST) -> ast.FunctionDef | None:
+    mains = [
+        node
+        for node in getattr(tree, "body", [])
+        if isinstance(node, ast.FunctionDef) and node.name == "main"
+    ]
+    return mains[0] if len(mains) == 1 else None
+
+
+def _where(node: ast.AST) -> tuple[int, int]:
+    return (node.lineno, node.col_offset)
+
+
+def copy_guard_problems(source: str) -> list[str]:
+    """What is wrong with how the module ``source`` checks that it runs the copy it was
+    started from, for a process that is no run's (the scheduler, its launcher).
+
+    Right is: ``main`` calls ``codefiles.require_copy()``; nothing is imported and
+    nothing is called before it in ``main`` but ``Path``, ``SystemExit`` and ``len``,
+    which read its arguments; and when the call is in a ``try``, each handler of that
+    ``try`` ends in a ``return``, a ``raise`` or ``sys.exit(...)``, so a process that is
+    not running its copy does no work.
+    """
+    tree = ast.parse(source)
+    main = _main_of(tree)
+    if main is None:
+        return ["no main"]
+    asks = [
+        node
+        for node in ast.walk(main)
+        if isinstance(node, ast.Call)
+        and (_dotted(node.func) or "").split(".")[-1] == _COPY_GUARD
+    ]
+    if not asks:
+        return [f"main never calls {_COPY_GUARD}"]
+    first = min(asks, key=_where)
+    problems = []
+    for node in ast.walk(main):
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and _where(node) < _where(
+            first
+        ):
+            problems.append(f"line {node.lineno}: an import before {_COPY_GUARD}")
+        elif isinstance(node, ast.Call) and _where(node) < _where(first):
+            called = _dotted(node.func)
+            if called not in _BEFORE_THE_COPY_GUARD:
+                problems.append(f"line {node.lineno}: {called} before {_COPY_GUARD}")
+    for node in ast.walk(main):
+        if not isinstance(node, ast.Try):
+            continue
+        if not any(first is inner for part in node.body for inner in ast.walk(part)):
+            continue
+        for handler in node.handlers:
+            if not _ends_the_work(handler.body[-1]):
+                problems.append(
+                    f"line {handler.lineno}: a refusal of {_COPY_GUARD} is caught "
+                    "and the work goes on"
+                )
+    return sorted(problems)
+
+
+def _processes_of_no_run() -> dict[str, str]:
+    """Each module of ``detail/executor/`` that has a ``main`` and is not one of a
+    run's three processes, with its source: found, not listed, so a new one is checked
+    the day it is added."""
+    return {
+        path: source
+        for path, source in _executor_sources().items()
+        if _main_of(ast.parse(source)) is not None
+        and Path(path).name not in _RUN_PROCESSES
+    }
+
+
+def test_every_process_of_no_run_asks_for_its_copy_before_anything_else():
+    found = _processes_of_no_run()
+    # The sweep reads the package: it sees the launcher, and passes over a run's.
+    assert _DETACH in found
+    assert not {f"detail/executor/{name}" for name in _RUN_PROCESSES} & set(found)
+    assert {path: copy_guard_problems(source) for path, source in found.items()} == {
+        path: [] for path in found
+    }
+
+
+#: A ``main`` shaped like the launcher's, to plant each mistake in.
+_NO_RUN_MAIN = """
+import sys
+from detail.core import codefiles
+from detail.core.errors import CodeCopyMissingError
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        raise SystemExit("usage: python -m detail.executor.detach <module>")
+    try:
+        codefiles.require_copy()
+    except CodeCopyMissingError as refused:
+        print(refused, file=sys.stderr)
+        return 1
+    proc = _start(command(argv))
+    print(proc.pid)
+    return 0
+"""
+_TRY = "    try:\n        codefiles.require_copy()\n"
+_REFUSED = "        return 1\n"
+
+
+def _planted_in_no_run_main(old: str, new: str) -> str:
+    assert old in _NO_RUN_MAIN
+    return _NO_RUN_MAIN.replace(old, new)
+
+
+def test_the_copy_guard_scan_passes_a_main_that_asks_first():
+    assert copy_guard_problems(_NO_RUN_MAIN) == []
+    # Asked outside any `try`: a refusal then ends the process by itself.
+    bare = _planted_in_no_run_main(
+        _TRY + "    except CodeCopyMissingError as refused:\n"
+        "        print(refused, file=sys.stderr)\n" + _REFUSED,
+        "    codefiles.require_copy()\n",
+    )
+    assert copy_guard_problems(bare) == []
+    # A refusal that ends the process another way, and arguments counted first.
+    exits = _planted_in_no_run_main(_REFUSED, "        sys.exit(1)\n")
+    assert copy_guard_problems(exits) == []
+    counted = _planted_in_no_run_main(
+        _TRY, "    if len(argv) != 1:\n        return 2\n" + _TRY
+    )
+    assert copy_guard_problems(counted) == []
+
+
+@pytest.mark.parametrize(
+    "source, problem",
+    [
+        # The check taken out.
+        (
+            _planted_in_no_run_main(
+                "        codefiles.require_copy()\n", "        pass\n"
+            ),
+            "main never calls",
+        ),
+        # Something started, taken or imported before asking.
+        (
+            _planted_in_no_run_main(_TRY, "    proc = _start(command(argv))\n" + _TRY),
+            "_start before",
+        ),
+        (
+            _planted_in_no_run_main(_TRY, "    lock = file_lock(argv[0])\n" + _TRY),
+            "file_lock before",
+        ),
+        (
+            _planted_in_no_run_main(
+                _TRY, "    import detail.storage.queue_store\n" + _TRY
+            ),
+            "an import before",
+        ),
+        (
+            _planted_in_no_run_main(
+                _TRY, "    try:\n        set_process_kind('scheduler')\n" + _TRY[9:]
+            ),
+            "set_process_kind before",
+        ),
+        # Asked, refused, and the work done all the same.
+        (
+            _planted_in_no_run_main(_REFUSED, "        status = 1\n"),
+            "the work goes on",
+        ),
+        (
+            _planted_in_no_run_main(_REFUSED, "        pass\n"),
+            "the work goes on",
+        ),
+        # Asked somewhere a start by hand would not reach.
+        (
+            _planted_in_no_run_main("def main(argv=None):", "def run(argv=None):"),
+            "no main",
+        ),
+    ],
+)
+def test_the_copy_guard_scan_would_catch_each_way_to_get_it_wrong(source, problem):
+    problems = copy_guard_problems(source)
+    assert any(problem in found for found in problems), problems
+
+
+# --- how an entry's processes are started is written in one place -------------------- #
+
+_LAUNCH = "launch"
+_QUEUE_STORE = "detail/storage/queue_store.py"
 _SCHEDULER = "detail/executor/scheduler.py"
+#: Where a mapping with a ``launch`` key may be built: the one builder of a queue entry,
+#: and the scheduler, the one writer of ``queue.json``.
+_MAY_BUILD_A_LAUNCH = ((_QUEUE_STORE, "entry_for_run"), (_SCHEDULER, None))
 
 
-def launch_keys(source: str) -> list[tuple[str, int]]:
-    """``(function, line)`` for each place ``source`` writes a ``launch`` key into a
-    dict: a dict literal that holds one, ``dict(launch=...)``, and ``x["launch"] = ...``.
-    Reading the key, and a keyword ``launch=`` of any other call, are not writes."""
+def launch_mappings(source: str) -> list[tuple[str, int]]:
+    """``(function, line)`` for each place ``source`` builds a mapping with a ``launch``
+    key: a dict literal that has the key, ``dict(launch=...)``, an ``update`` or a
+    ``setdefault`` with it, and an assignment to ``x["launch"]``.
+    """
+    tree = ast.parse(source)
     found = []
-    for function, node in _functions(ast.parse(source)):
+    for function, node in _functions(tree):
         for child in _own_nodes(node):
+            hit = False
             if isinstance(child, ast.Dict):
-                written = any(
-                    isinstance(key, ast.Constant) and key.value == "launch"
+                hit = any(
+                    isinstance(key, ast.Constant) and key.value == _LAUNCH
                     for key in child.keys
                 )
             elif isinstance(child, ast.Call):
-                written = _dotted(child.func) == "dict" and any(
-                    keyword.arg == "launch" for keyword in child.keywords
+                name = (_dotted(child.func) or "").split(".")[-1]
+                hit = any(keyword.arg == _LAUNCH for keyword in child.keywords) and (
+                    name in ("dict", "update")
                 )
-            elif isinstance(child, ast.Subscript):
-                written = (
-                    isinstance(child.ctx, ast.Store)
-                    and isinstance(child.slice, ast.Constant)
-                    and child.slice.value == "launch"
+                hit = hit or (
+                    name == "setdefault"
+                    and bool(child.args)
+                    and isinstance(child.args[0], ast.Constant)
+                    and child.args[0].value == _LAUNCH
                 )
-            else:
-                written = False
-            if written:
+            elif isinstance(child, ast.Subscript) and isinstance(child.ctx, ast.Store):
+                hit = (
+                    isinstance(child.slice, ast.Constant)
+                    and child.slice.value == _LAUNCH
+                )
+            if hit:
                 found.append((function, child.lineno))
     return sorted(found)
 
 
-def launch_keys_outside_the_builder(
-    written: dict[str, list[tuple[str, int]]],
-) -> list[str]:
-    """``file:line in function`` for each ``launch`` key written anywhere but in the
-    entry's builder and the scheduler."""
+def launches_built_elsewhere(
+    mappings: dict[str, list[tuple[str, int]]],
+) -> list[tuple[str, str, int]]:
+    """Each ``(file, function, line)`` of ``mappings`` (file ->
+    :func:`launch_mappings`) outside ``entry_for_run`` and the scheduler."""
     return sorted(
-        f"{path}:{line} in {function}"
-        for path, found in written.items()
-        if path != _SCHEDULER
+        (path, function, line)
+        for path, found in mappings.items()
         for function, line in found
-        if (path, function) != _ENTRY_BUILDER
+        if (path, function) not in _MAY_BUILD_A_LAUNCH
+        and (path, None) not in _MAY_BUILD_A_LAUNCH
     )
 
 
-def test_only_the_entry_builder_and_the_scheduler_write_a_queue_entry():
-    written = {
-        path.relative_to(_REPO_ROOT).as_posix(): launch_keys(
-            path.read_text(encoding="utf-8-sig")
-        )
-        for path in sorted(_DETAIL.rglob("*.py"))
+@functools.cache
+def _package_sources() -> dict[str, str]:
+    return {
+        path.relative_to(_REPO_ROOT).as_posix(): path.read_text(encoding="utf-8-sig")
+        for path in sorted(_PACKAGE.rglob("*.py"))
     }
-    assert len(written) > 100, "the scan did not read the package"
-    # The scan reads the package: it sees the one builder that is there.
-    builder_file, builder = _ENTRY_BUILDER
-    assert [function for function, _line in written[builder_file]] == [builder]
-    assert launch_keys_outside_the_builder(written) == []
+
+
+def test_only_the_entry_builder_and_the_scheduler_build_a_launch():
+    sources = _package_sources()
+    assert _LOCAL in sources  # the scan reads the package
+    mappings = {path: launch_mappings(source) for path, source in sources.items()}
+    assert launches_built_elsewhere(mappings) == []
 
 
 @pytest.mark.parametrize(
     "source",
     [
-        'entry = {"id": new_id(), "launch": code.to_launch(runner_modules=())}\n',
-        "entry = {'launch': launch, **rest}\n",
-        'body = {"kind": "add", "body": {"launch": launch}}\n',
-        "entry = dict(id=new_id(), launch=launch)\n",
-        'entry = dict(base)\nentry["launch"] = launch\n',
-        'request["body"]["launch"] = code.to_launch(runner_modules=modules)\n',
+        'entry = {"id": entry_id, "launch": {"python": python, "pythonpath": root}}',
+        "entry = {\n    'kind': 'job',\n    'launch': code.to_launch(),\n}",
+        "entry = dict(kind='job', launch=launch)",
+        "entry.update(launch=launch)",
+        'entry.setdefault("launch", {})',
+        'entry["launch"] = {"python": sys.executable}',
+        'body["entry"]["launch"] = launch',
     ],
 )
-def test_the_scan_would_catch_each_way_to_write_a_launch_key(source):
-    assert [function for function, _line in launch_keys(source)] == ["<module>"]
-
-
-def test_the_scan_passes_what_only_reads_a_launch_or_passes_one_on():
-    source = (
-        'launch = entry["launch"]\n'
-        'key = entry.get("launch", {}).get("code_key")\n'
-        "entry = entry_for_run(folder, kind, steps, label=label, launch=launch)\n"
-        'names = {"launcher": 1, "relaunch": 2}\n'
-        'del entry["launch"]\n'
-        'if "launch" in entry:\n    pass\n'
+def test_the_launch_scan_would_catch_each_way_to_build_one(source):
+    assert launch_mappings(source) == [("<module>", 1)]
+    in_a_launch_path = (
+        f"def add_run(entry_id, code):\n{textwrap.indent(source, '    ')}\n"
     )
-    assert launch_keys(source) == []
-
-
-def test_the_launch_key_scan_names_the_function_and_spares_only_the_two_writers():
-    source = (
-        "def add_run(run_dir, code):\n"
-        "    def build():\n"
-        '        return {"launch": code.to_launch(runner_modules=())}\n'
-        "    return build()\n"
-    )
-    assert launch_keys(source) == [("build", 3)]
-    written = {
-        "detail/api/experiment.py": [("run_processing", 10)],
-        _SCHEDULER: [("_apply_add", 5), ("tick", 9)],
-        _ENTRY_BUILDER[0]: [("entry_for_run", 3), ("send_request", 9)],
-    }
-    assert launch_keys_outside_the_builder(written) == [
-        "detail/api/experiment.py:10 in run_processing",
-        "detail/storage/queue_store.py:9 in send_request",
+    assert [function for function, _line in launch_mappings(in_a_launch_path)] == [
+        "add_run"
     ]
+    for path in ("detail/api/queue.py", "detail/executor/local.py", _QUEUE_STORE):
+        found = {path: launch_mappings(in_a_launch_path)}
+        assert launches_built_elsewhere(found) == [(path, "add_run", 2)]
+
+
+def test_the_launch_scan_passes_the_two_writers_and_every_reader():
+    builder = (
+        "def entry_for_run(experiment_dir, kind, steps, *, launch):\n"
+        '    return {"id": new_id(), "kind": kind, "launch": dict(launch)}\n'
+    )
+    assert launch_mappings(builder) == [("entry_for_run", 2)]
+    assert launches_built_elsewhere({_QUEUE_STORE: launch_mappings(builder)}) == []
+    # The scheduler rewrites entries whole, in any of its functions.
+    rewrite = (
+        "def _apply_add(self, entry):\n"
+        '    kept = {**entry, "launch": entry["launch"]}\n'
+    )
+    assert launch_mappings(rewrite) == [("_apply_add", 2)]
+    assert launches_built_elsewhere({_SCHEDULER: launch_mappings(rewrite)}) == []
+    # Reading one, naming the key, and a keyword of the same name are not building one.
+    readers = (
+        "def start(entry, code):\n"
+        '    launch = entry["launch"]\n'
+        '    code = CodeCopy.from_launch(entry.get("launch"))\n'
+        '    keys = ("python", "pythonpath", "launch")\n'
+        "    return entry_for_run(experiment_dir, kind, steps, launch=launch)\n"
+    )
+    assert launch_mappings(readers) == []

@@ -73,6 +73,10 @@ _ORPHANS_WITH_REASONS = {
     "ask": "send a request to the queue, wait for the answer, raise on a refusal. The "
     "launches (#285) and the Queue class (#286) send every request they wait for "
     "through it",
+    "start_scheduler": "the one call that starts the job queue's scheduler and returns its "
+    "pid on every system (executor/local.py, #284). Its caller is "
+    "queue_store.ensure_scheduler, which the same issue builds; drop this entry when it "
+    "calls it",
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",
