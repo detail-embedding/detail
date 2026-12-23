@@ -2475,8 +2475,9 @@ class Recording:
         config = module.resolve_upstream_spec(self.dir, data, config)
         config = module.validate(self.dir, data, config)
 
-        # The copy is taken once the launch has passed its checks, and before its
-        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
         with code_copies.for_launch() as code:
             # Reserve the id + record atomically (under the recording lock) so concurrent runs on
             # this recording — e.g. several embeddings pinned to different GPUs — never collide on the

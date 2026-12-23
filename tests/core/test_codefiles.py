@@ -207,3 +207,25 @@ def test_the_copy_guard_refuses_a_python_that_imported_another_detail(
     )
     assert str(tmp_path) not in str(refused.value)
     assert str(package.parent) in caplog.text
+
+
+def test_a_file_that_goes_while_the_code_is_read_is_an_update(package, monkeypatch):
+    """An update rewrites files while a process looks. A listed file that is gone by the
+    time it is read never crashes the look: it reads as a change."""
+    real = buildinfo.package_files
+    codefiles.note_started_code()
+
+    def with_one_that_went(folder):
+        return sorted([*real(folder), "core/went.py"])
+
+    monkeypatch.setattr(buildinfo, "package_files", with_one_that_went)
+    assert "core/went.py" not in codefiles._stats(package)
+    # Before the first launch: the fingerprint cannot be taken from files that are going.
+    with pytest.raises(CodeChangedError):
+        codefiles.started_fingerprint()
+
+    monkeypatch.setattr(buildinfo, "package_files", real)
+    codefiles.started_fingerprint()  # a first launch, on files that are all there
+    (package / "core" / "new.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(buildinfo, "package_files", with_one_that_went)
+    assert codefiles.code_changed() is True

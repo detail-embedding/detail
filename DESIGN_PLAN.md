@@ -3094,7 +3094,7 @@ A coordinator's `main` has the same first steps: the guard, kept; `Experiment.op
 
 **A launch:** `require_experiment_lock` → refuse an update (`require_unchanged`) → the full check, as today → take the copy (refuse an update again; reuse, repairing a damaged copy, or make; hold; sweep) → the run's record, as today, and the run's `libraries.yaml` → start the first process (`start_detached`, which writes its in-use file) → let go of the launch's hold.
 
-**Progress phases.** A launch with a progress callback (`run_processing`, `retry_run`) reports `Waiting for Detail's code folder` while another process holds `code.lock`, and `Copying Detail's code` before it makes a new copy, each with fraction 0 and no detail. Then come its own stages, as today (`Resolving shared settings`, `Validating`). Reusing a copy reports nothing: it takes milliseconds.
+**Progress phases.** A launch with a progress callback (`run_processing`, `retry_run`) reports its own stages first, as today (`Resolving shared settings`, `Validating`), since its checks come before the copy. Then, when it takes the copy, it reports `Waiting for Detail's code folder` while another process holds `code.lock`, and `Copying Detail's code` before it makes a new copy, each with fraction 0 and no detail. Reusing a copy reports nothing: it takes milliseconds.
 
 | failure | left on disk |
 |---|---|
