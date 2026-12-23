@@ -20,6 +20,7 @@ from detail.configs.keypoint_track import (
     TemporalDecodeConfig,
 )
 from detail.core import progress as progress_mod
+from detail.core.dataclasses import ComputeTarget
 from detail.core.registries import KEYPOINT_TRACK_METHODS
 from detail.core.skeleton import Skeleton
 from detail.core.errors import PreReleaseFormatError
@@ -619,3 +620,34 @@ def test_a_keypoint_track_run_is_a_dependent_of_its_tracking_run():
         "keypoint_track_runs",
         "tracking_run_id",
     ) in recording_api._downstream_edges("tracking")
+
+
+# --- `compute` on a keypoint track job (#283) ------------------------------------------- #
+def test_a_compute_that_names_a_gpu_is_refused(detect_runs):
+    """Every track method runs on the CPU. Before #283 the config had no compute at all,
+    so one that names a GPU is refused in place of being ignored."""
+    _it, recording = detect_runs
+    with pytest.raises(ValueError) as refused:
+        _validate(recording, _config(compute=ComputeTarget("mps", None, None, None)))
+    assert str(refused.value) == (
+        "keypoint tracking does not support the 'mps' backend; it runs on ['cpu']"
+    )
+
+
+def test_a_job_carries_this_computers_cpu_given_or_not(detect_runs):
+    _it, recording = detect_runs
+    module = keypoint_track.KeypointTrackModule()
+    data = recording_store.read_recording(recording.dir)
+
+    resolved = _validate(recording, _config())
+    assert "compute" not in resolved  # a config with no compute is left without one
+    job = module.build_job(recording.id, "kt_01", resolved)
+    assert job.compute == ComputeTarget.cpu()
+    assert "compute" not in job.to_dict()
+    assert module.gpus_wanted(recording.dir, data, resolved) == 0
+
+    given = _validate(recording, _config(compute=ComputeTarget.cpu()))
+    job = module.build_job(recording.id, "kt_01", given)
+    assert job.compute == ComputeTarget.cpu()
+    assert "compute" not in job.to_dict()
+    assert module.gpus_wanted(recording.dir, data, given) == 0

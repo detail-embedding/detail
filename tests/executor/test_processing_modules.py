@@ -6,6 +6,7 @@ import pytest
 
 from detail.api._runner_modules import PIPELINE_RUNNERS
 from detail.api.experiment import Experiment
+from detail.core.dataclasses import ComputeTarget
 from detail.core.dataclasses import _JOB_TAGS, _JOB_TYPES
 from detail.executor.runners import (
     JOB_RUNNERS,
@@ -125,3 +126,46 @@ def test_run_rejects_unknown_module_id(tmp_path):
     recording = proj.create_recording("recording_001")
     with pytest.raises(ValueError, match="unknown module_id"):
         recording.run("nope", {})
+
+
+# --- gpus_wanted (#283): how many GPUs one recording's job can use ---------------------- #
+@pytest.mark.parametrize(
+    "config,wanted",
+    [
+        ({}, 0),  # no compute: a module whose work needs no GPU
+        ({"compute": ComputeTarget.cpu()}, 0),
+        ({"compute": ComputeTarget("mps", None, None, None)}, 1),
+        ({"compute": ComputeTarget("cuda", None, None, None)}, 1),
+        ({"compute": ComputeTarget("cuda", [0, 1], None, None)}, 1),
+        ({"compute": ComputeTarget("cuda", None, None, None, any_free_gpu=True)}, 1),
+    ],
+    ids=["none", "cpu", "mps", "cuda-old-null", "cuda-two-named", "cuda-any-free"],
+)
+def test_gpus_wanted_defaults_to_one_on_cuda_or_mps_and_none_otherwise(config, wanted):
+    module = _dummy_module_cls()()
+    assert (
+        module.gpus_wanted("recording_dir", {"video": {"files": []}}, config) == wanted
+    )
+
+
+def test_only_detection_and_embedding_spread_a_job_over_several_gpus():
+    """The table of #283 step 9: detection and embedding override the hook; keypoint
+    detect, tracking and keypoint tracking take the default."""
+    import_runner_modules(PIPELINE_RUNNERS)
+    overriding = {
+        module_id
+        for module_id, module in PROCESSING_MODULES.items()
+        if type(module).gpus_wanted is not ProcessingModule.gpus_wanted
+        and type(module).__module__.startswith("detail.")
+    }
+    assert overriding == {"detection", "embedding"}
+
+    cuda = {"compute": ComputeTarget("cuda", None, None, None, any_free_gpu=True)}
+    parts = {"video": {"files": [{"id": "part_001"}, {"id": "part_002"}]}}
+    assert PROCESSING_MODULES["keypoint_detect"].gpus_wanted("r", parts, cuda) == 1
+    # Today's trackers and track methods run on the CPU: their checked config holds no
+    # compute, or this computer's CPU.
+    for module_id in ("tracking", "keypoint_track"):
+        module = PROCESSING_MODULES[module_id]
+        assert module.gpus_wanted("r", parts, {}) == 0
+        assert module.gpus_wanted("r", parts, {"compute": ComputeTarget.cpu()}) == 0

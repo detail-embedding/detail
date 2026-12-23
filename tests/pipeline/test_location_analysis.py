@@ -12,6 +12,7 @@ from pycocotools import mask as mask_utils
 import detail.pipeline.location_analysis  # noqa: F401 (registers the module)
 from detail.api.experiment import Experiment
 from detail.core import progress as progress_mod
+from detail.core.dataclasses import ComputeTarget
 from detail.executor.runners import ANALYSIS_MODULES
 from detail.storage import analysis_runs as ar
 from detail.storage import recording as recording_store
@@ -451,3 +452,39 @@ def test_validate_refuses_a_config_asking_for_thin_parts_removed(tmp_path):
         )
     # an older record's explicit "off" is what it measures anyway, so it still runs
     module.validate(proj.dir, {**_config("recording_001"), "remove_thin_parts": False})
+
+
+# --- `compute` on a location export job (#283) ------------------------------------------ #
+def test_validate_refuses_a_compute_that_names_a_gpu(tmp_path):
+    """The export runs on the CPU. Before #283 its config had no compute at all, so one
+    that names a GPU is refused in place of being ignored."""
+    proj = Experiment.create("p", tmp_path)
+    _add_tracked_recording(proj, "recording_001")
+    module = ANALYSIS_MODULES["location_export"]
+    config = {
+        **_config("recording_001"),
+        "compute": ComputeTarget("cuda", None, None, None),
+    }
+    with pytest.raises(ValueError) as refused:
+        module.validate(proj.dir, config)
+    assert str(refused.value) == (
+        "location export does not support the 'cuda' backend; it runs on ['cpu']"
+    )
+
+
+def test_a_location_job_carries_this_computers_cpu_given_or_not(tmp_path):
+    proj = Experiment.create("p", tmp_path)
+    _add_tracked_recording(proj, "recording_001")
+    module = ANALYSIS_MODULES["location_export"]
+
+    resolved = module.validate(proj.dir, _config("recording_001"))
+    assert "compute" not in resolved  # a config with no compute is left without one
+    job = module.build_job("an_01", resolved)
+    assert job.compute == ComputeTarget.cpu()
+    assert "compute" not in job.to_dict()
+
+    given = {**_config("recording_001"), "compute": ComputeTarget.cpu()}
+    job = module.build_job("an_01", module.validate(proj.dir, given))
+    assert job.compute == ComputeTarget.cpu()
+    assert "compute" not in job.to_dict()
+    assert module.gpus_wanted(given) == 0

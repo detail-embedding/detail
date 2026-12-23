@@ -601,6 +601,13 @@ class DetectionModule(ProcessingModule):
                 )
         return config
 
+    def gpus_wanted(self, recording_dir, recording_data: dict, config: dict) -> int:
+        """On cuda a GPU per video part, the most its parts can spread over; else the
+        default (1 on mps, 0 on the CPU)."""
+        if config["compute"].backend != "cuda":
+            return super().gpus_wanted(recording_dir, recording_data, config)
+        return len(recording_store.video_files(recording_data))
+
     def build_job(self, recording_id: str, run_id: str, config: dict) -> DetectionJob:
         return DetectionJob(
             job_id=run_id,

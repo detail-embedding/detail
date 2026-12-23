@@ -326,6 +326,11 @@ def test_the_scan_catches_a_planted_copy():
 #: and why. An entry that no longer picks one fails (``test_every_pick_entry_still_picks``).
 MAY_PICK_A_DEFAULT = {
     "core/utils.py": "default_compute and resolve_compute themselves",
+    "configs/compute.py": (
+        "ComputeChoice.to_target is the pick itself, for a choice whose backend was left "
+        "empty: #285 makes default_compute return ComputeChoice().to_target(...), and its "
+        "target is checked by resolve_compute like any other"
+    ),
     "gui/compute_target.py": (
         "the app's compute row shows its pick before the run, where the user can change it, "
         "and hands the run an explicit target"
