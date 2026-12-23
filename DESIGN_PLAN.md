@@ -37,9 +37,9 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 |-----------|--------|
 | Experiment Creation | Approved |
 | Recording Structure | Approved |
-| Storage Abstraction | Approved; **not built** beyond local paths. `storage/locations.py` resolves the `default` alias's local `root`, `model_cache` and `preview_cache`, plus the `video_roots` / `export_roots` aliases; the `StorageLocation` abstraction (`video_uri` / `fs_store`), cloud aliases (`type: s3` / `gdrive`), `volume_label` and zarr sharding are design only. **Built (#272):** the folder of the code copies and `DETAIL_CODE_COPIES_DIR` (§2 *Two-level config*). |
-| Model Abstraction | Approved |
-| Executor / Cloud Compute | Approved. **Built (#187):** *The experiment lock* and `local.start_detached` (§6): one computer works on an experiment at a time. **Built (#272):** *A run keeps its code* (§6), with the keyword `code` of `local.start_detached`: every run copies Detail's code when it is started, and every process of the run uses that copy to the end. |
+| Storage Abstraction | Approved; **not built** beyond local paths. `storage/locations.py` resolves the `default` alias's local `root`, `model_cache` and `preview_cache`, plus the `video_roots` / `export_roots` aliases; the `StorageLocation` abstraction (`video_uri` / `fs_store`), cloud aliases (`type: s3` / `gdrive`), `volume_label` and zarr sharding are design only. **Built (#272):** the folder of the code copies and `DETAIL_CODE_COPIES_DIR` (§2 *Two-level config*). **Being built (#281):** the job queue's folder, `<CONFIG_DIR>/queue/<computer_id>/` (§2 *Two-level config*). |
+| Model Abstraction | Approved. **Being built (#281):** the compute choice (§5 *Compute targeting*; §6 *The compute choice*): any free GPU as the default, GPU numbers as `nvidia-smi` shows them, and `ComputeChoice`. |
+| Executor / Cloud Compute | Approved. **Built (#187):** *The experiment lock* and `local.start_detached` (§6): one computer works on an experiment at a time. **Built (#272):** *A run keeps its code* (§6), with the keyword `code` of `local.start_detached`: every run copies Detail's code when it is started, and every process of the run uses that copy to the end. **Being built (#281):** *The job queue* (§6): every run waits in one queue per user account and computer, and a scheduler gives it a free GPU and starts it; with the reader of the GPUs, the keyword `kind` of `local.start_detached`, and the copy store's rules for queued work. |
 | Detection Jobs | Approved |
 | Detection Outputs | Approved |
 | Spatial Definitions | Approved |
@@ -47,8 +47,8 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Custom Model Training | Approved |
 | Tracking | Approved |
 | Embedding Generation | Approved |
-| Python API and CLI | Approved. **Built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, read_only=)`, `Experiment.force_take_over`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. **Built (#272):** *A run's code in the API, the CLI and the app* (§15): `CodeChangedError` and `CodeCopyError` from every launch method, the entry points recording the code they started with, the update notice in the main window, the refusal of a video import, and `detail doctor`'s Code copies row and Library versions check. |
-| Processing Modules (§6.5) | Approved |
+| Python API and CLI | Approved. **Built (#187):** *The experiment lock in the API and the CLI* (§15): `require_experiment_lock` on every launch path, `Experiment.open(take_over=, read_only=)`, `Experiment.force_take_over`, `hold`, `close`, `lock_holder`, `runs_in_progress`, `READ_ONLY_COMMANDS`, `detail experiment take-over`. **Built (#272):** *A run's code in the API, the CLI and the app* (§15): `CodeChangedError` and `CodeCopyError` from every launch method, the entry points recording the code they started with, the update notice in the main window, the refusal of a video import, and `detail doctor`'s Code copies row and Library versions check. **Being built (#281):** *The job queue in the API, the CLI and the app* (§15): `Queue`, `detail queue`, one-recording runs as queued processing runs with `RecordingRun`, `--no-wait`, and Active processes as the queue's screen. |
+| Processing Modules (§6.5) | Approved. **Being built (#281):** the hook `gpus_wanted`; `recording_parallelism` removed (§6 *The job queue*). |
 | Module Families & Analysis Modules (§16) | **Implemented.** Three modules in `ANALYSIS_MODULES`: `location_export`, `query`, `temporal_clustering`. `query` / `temporal_clustering` pool across the cohort. A fourth, `query_eval` (retrieval scored against a behavior stream, §3), has since been removed, and with it the only module that joined a stream. |
 | Annotation Import/Export (§17) | **COCO masks export built** — the `masks` export target on a detection run (`api/export_targets.py`), through the export backbone. Not built: MOTS / MOT for tracked runs, the `with_frames` bundle, and import (Phase 2). |
 | Export and provenance (§18) | **Built** — `report/` (`style.py`, `tables.py`, `figures.py`, `exporter.py`) and `analysis/provenance.py` (`capture` / `drift`); §24's comparison export is the writer. A Query run's §19 artifact carries a captured provenance block; a temporal clustering run's block is empty, and only a saved comparison is checked for drift (`Comparison.drift`). |
@@ -61,8 +61,8 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Surface Visibility (§25) | **Built** (#203) — `detail/surfaces.py`, sections declared once in `gui/sections.py`, fifteen enumeration points, `DETAIL_SHOW_ALL` escape hatch. Nothing is hidden: the capabilities it hid were removed from the tree on 2026-11-10; the mechanism stays. Nothing is staged. This sentence is a copy of `surfaces.HIDDEN` and had already drifted once, so `tests/test_surfaces.py` now checks it against the table. Hiding a *module or method* still needs the docs generator and the static `mkdocs.yml` nav taught about it. |
 | Keypoints (§26) | **Built; audit not kept** — spec rewritten 2026-10-07 from the keypoints review, replacing the integration branch `keypoints` (#626) rather than merging it: `dinov3_match` on a shared patch-matching engine plus a distilled YOLO-pose student; two stages, `keypoint_detect → keypoint_track`; alignment is §14's, distill §12's, the shared model layer §5's. Every planned piece landed except the audit, which was parked by the user (2026-10-09) and its API and CLI later removed, so the verdict reads built without it; the detect form's *Test keypoints* (no cut-off field, by the user's decision) has landed too. **The 2026-10-21 revision is built:** detect stores unassigned instances per part on a detection run (`keypoint_detect`'s `upstream` is `"detection"`); keypoint track assigns them to a tracking run's subjects by mask (`pipeline/pose_match.py`; §26 *Assignment*). |
 | Tools (§27) | **Built** — the `Tool` protocol, the `TOOLS` registry, `storage/tool_runs.py` (machine-global `tools/<tool_id>/run_NNN/tool.yaml`), `api/tools.py`, the GUI's Quick tools mode, and CLI `detail tools`. One tool is registered: Quick segment. Each tool's CLI command is hand-written. |
-| Stored formats (§2 *Stored formats*, §3 *Old data*) | Approved; built by #175 — the table of formats (`core/formats.py`), the saved shapes, the record and zarr doorways, members a copy does not know read past and kept, the experiment's number, unreadable items on every surface, and the file check (§15). **Built (#272):** the root `code_copies`, and the lines of a code copy's files and of a run's `build.yaml` and `libraries.yaml` (§6 *A run keeps its code*, *Stored formats*). |
-| Testing old data (§28) | Approved. Built by #170: the stored samples, the script that builds them and its stand-ins, placing a set, and the three tests that read the sets. Built by #175: the samples check and its CI job, the comparison with the table of formats, and the tests of the doorways. **Built (#272):** the build's code copy in a sample set, and the probes of the new files. |
+| Stored formats (§2 *Stored formats*, §3 *Old data*) | Approved; built by #175 — the table of formats (`core/formats.py`), the saved shapes, the record and zarr doorways, members a copy does not know read past and kept, the experiment's number, unreadable items on every surface, and the file check (§15). **Built (#272):** the root `code_copies`, and the lines of a code copy's files and of a run's `build.yaml` and `libraries.yaml` (§6 *A run keeps its code*, *Stored formats*). **Being built (#281):** the lines `queue_file` and `queue_request`, the first experiment feature, `compute_field`, and the envelope key `gpus` (§6 *The job queue*, *Stored formats*). |
+| Testing old data (§28) | Approved. Built by #170: the stored samples, the script that builds them and its stand-ins, placing a set, and the three tests that read the sets. Built by #175: the samples check and its CI job, the comparison with the table of formats, and the tests of the doorways. **Built (#272):** the build's code copy in a sample set, and the probes of the new files. **Being built (#281):** the queue's two files in a sample set, and the first set that holds an experiment at number 2. |
 | GUI | Built: shell + navigation, launch/run-progress, per-module config UIs, prompt-test (matrix), arena editor (time-varying), detection + tracking run previews; embedding input-image constructors + scrubber; embedding result view (Stage 1: a PCA point cloud beside the clicked point's frame and model input); deletion at every level (experiment/recording/run/arena) with a cohesive strategy (gui_design §1.1); run-table navigation + rich run labels; smooth import progress; the model manager + readiness/CUDA-doctor onboarding; every analysis module's config and result UI; the training surface (datasets, trained models, distill); the §21 authored-run workspaces (query calibration, temporal INTERPRET); the §19 reliability audit, which both of them share by emitting the artifact; and §24's comparison screen (`gui/comparison.py`: a list page, a launch dialog and a saved result). Pending: embedding result view Stage 2 (linked scrub). |
 
 
@@ -422,6 +422,8 @@ The `default` alias's optional `preview_cache` key is where this machine keeps i
 
 *Built (#272).* The machine folder also holds **the copies of Detail's code that runs start from** (§6 *A run keeps its code*): `<CONFIG_DIR>/code/<computer_id>/`, one folder per computer (`experiment_lock.computer_id()`, §6 *The computer id*), because a home folder can be shared by several computers and each judges only its own copies. The `DETAIL_CODE_COPIES_DIR` env var, when set, is the copies folder itself, with no computer level added under it. It is read on every call, as `DETAIL_PREVIEW_DIR` is (`storage/code_copies.py::copies_dir`), and the test suite sets it. The copies are in the machine folder and not in a cache folder, because a cache may be cleaned by the system or the user while a run still needs its copy; and they are not experiment data, so their files may hold absolute paths (Tenet 6 covers experiment files).
 
+*Being built (#281).* The machine folder also holds **the job queue** (§6 *The job queue*): `<CONFIG_DIR>/queue/<computer_id>/`, one folder per computer for the reason the code copies have one, with `queue.json`, the requests folder, one file per waiting run with the environment of the process that launched it, the scheduler's two lock files and its log. It is the user's alone (mode `0o700` on POSIX), since an environment can hold a token. No environment variable moves it apart from `DETAIL_CONFIG_DIR`; a process the scheduler started is told the folder in `DETAIL_QUEUE_DIR`. Like the copies it is neither a cache nor experiment data, so its files may hold absolute paths.
+
 **`storage.yaml` has one reader, and it parses the file once.** `locations.read_storage()` is what every lookup above goes through (the experiments root, the model cache, the preview cache, a `video_roots` / `export_roots` alias). It is cached on the file's `(mtime, size)` (`read_cache.cached_document`), so a lookup costs one `stat` and the file is parsed again only when it changes on disk — an edit by hand or by another process is seen by the next call, with no restart. The one writer (`roots.register_root`) reads the file fresh under its lock (`read_storage_fresh`), because a merge into a cached copy can drop another process's entry, and drops the cached entry after its replace (`read_cache.forget_document`). The resolved *location* is still never cached: the environment variable is read on every call. A lookup sits under per-item paths — a montage tile asks for the preview cache location at least twice — so a parse per lookup made a tile's cost grow with the file's size (two 82 ms parses per tile on a 227 KB file). Guard: `tests/storage/test_machine_config_reads.py`.
 
 ### `StorageLocation` abstraction (not built)
@@ -648,6 +650,13 @@ that test finds a file this table does not place, the line is added here in the 
 Qt's own settings live in the operating system's store and have no line. A folder kind
 (`prompt_test`, `render_preview`) is one line because its files are written and read together; its
 record (`test.json`, `preview.json`) is the part with a shape.
+
+*Being built (#281):* the table gains the job queue's lines, all under `config_dir`: `queue_file`
+(`queue/{computer}/queue.json` and `queue.prev.json`, json, 1) and `queue_request`
+(`queue/{computer}/requests/{name}.json`, json, 1), every part of both open because the two files are
+exchanged between processes that run different copies of Detail; `queue_env`
+(`queue/{computer}/env/{entry}.json`, json, 1); `queue_set_aside`; and the
+scheduler's lock files and log among `markers` and `run_logs` (§6 *The job queue*, *Stored formats*).
 
 **Open parts today**, each with the reason on its line: `recordings_table`'s columns (the user's);
 `recording_record`'s `streams[].metadata` (an importer's own); a canonical stream's columns (an
@@ -951,9 +960,15 @@ whose `how` starts with "at start" permits no change in the rewrite test, which 
 *Built (#272):* `libraries.yaml` and `build.yaml` are "at start" entries too. Both are
 replaced when a run starts again in the same run folder (a retry, a resume; §6 *A run keeps its
 code*).
+*Being built (#281):* the job queue adds the keys of its own table (§6 *The job queue*, *Stored
+formats*): `status: pending` at the add, the worker's `pid` and `gpus` at its start, and what the
+settling of a cut-off piece and Remove from queue write.
 
 `EXPERIMENT_FEATURES: dict[str, ExperimentFeature]` lists the features that raise the experiment's
-number (§3 *Old data*). It has no row as of `v1.1.0`.
+number (§3 *Old data*). It has no row as of `v1.1.0`. *Being built (#281):* its first row is `compute_field`, a
+stored `ComputeTarget` that holds `any_free_gpu` (§6 *The compute choice*), with its case in
+`job_features`. A launch raises it inside its copy block, after the copy is taken and just before
+the record is written (§6 *Adding work*), so a launch refused at the copy raises nothing.
 
 ```python
 @dataclass(frozen=True)
@@ -2094,6 +2109,8 @@ class ComputeTarget:
 
 The `ComputeTarget` rides on the job (no `config.yaml` default; §1). Left out (`None`, from a CLI command with no `--backend` or an API call with no `compute`), it is resolved by `core/utils.resolve_compute` to the fastest backend this machine has that the component runs on, in the stage's `validate()` (written back, Tenet 9) or in the API method that launches without a stage. No CLI command or API path picks one of its own; the app's compute row shows its pick before the run, where the user can change it (`tests/test_cli_compute.py`). The model receives only the resolved device string from `core/utils.resolve_device`: Ultralytics-style indices for CUDA (`"0"`, `"0,1"`), or `"mps"` / `"cpu"`. A torch-backed model's `load` turns that into a torch device with `core/utils.torch_device` (`"0,1"` → `"cuda:0"`). `device_indices: None` resolves to GPU 0 — spreading a run over every available GPU when none are named is not built; name the indices to use more than one. The `"cloud"` backend and the two `cloud_*` fields are design (§6): `resolve_device` refuses `"cloud"`.
 
+*Being built (#281):* with the job queue (§6 *The compute choice*) a run chooses the set of GPUs it may use, and the queue gives it one when it starts. `ComputeTarget` gains `any_free_gpu: bool = False`, written only when true; the default for cuda becomes any free GPU, where it is GPU 0 today; `device_indices: None` without it keeps meaning GPU 0, in every record written before. Every GPU number is the one `nvidia-smi` shows (§6 *One GPU numbering*): `check_cuda_indices` reads `core/gpu_state.read_gpus()`, and `cuda_device_names` is removed. `resolve_device` returns the GPUs a process was given when the queue gave it any. `resolve_compute` gains the checks of the new field, every job class carries a `compute`, and one config model, `configs/compute.py::ComputeChoice`, is the source of the choice's labels, help and defaults on every surface.
+
 ### Model variants (size axis)
 
 A model family that ships in several sizes/backbones declares them on the class
@@ -2513,6 +2530,7 @@ Cloud execution (not built) would write progress events to a status channel (S3 
 - `progress` — the latest tagged `ProgressEvent` (`progress_event_to_dict`) or `null`; `stream_progress()` polls and yields it on change until `status` is terminal.
 - `error` — message recorded if the worker catches an exception.
 - `pid` — the worker's process id, recorded by `LocalExecutor.submit` right after the spawn; what Cancel signals and the PID-reuse guard checks.
+- *Being built (#281):* with the job queue (*The job queue*), `submit` writes `job.json` with `status: pending`, adds the job to the queue and starts nothing; the scheduler starts a single job's worker, and a coordinator starts a recording's (`LocalExecutor.start`). The worker writes its own `pid` at its start, and the envelope gains `gpus`, the GPUs the worker was given (*How a piece gets its GPUs*).
 - stage payload (e.g. detection's `parts[]` and `mask_resolution`, Section 7/9) lives alongside these keys and is managed entirely by the runner.
 
 Writes are atomic — a unique temp file per write (`tempfile.mkstemp`), moved into place with `core.atomic.replace` — so the polling reader never sees a torn file. Two processes write it during a run's startup (the executor records the worker's `pid` while the worker writes `status: running`); the unique temp name is what keeps one writer's replace from consuming the other's temp, and the last replace wins. Once running, the worker is the only writer and the executor only reads, so no locking is needed. One worker subprocess runs per job; multi-GPU parallelism lives inside the detection and embedding runners, not the executor.
@@ -2800,6 +2818,8 @@ def for_launch(progress: Callable[[str, float, str], None] | None = None) -> Ite
 
 **The launch sites** refuse an update before their checks, and take the copy around their first write and the start of the run's first process, to which they pass it:
 
+*Being built (#281):* with the job queue the order of a launch stays as it is here, and its last step changes: in place of starting the run's first process, the launch writes the record as `pending`, adds the run to the queue, and waits for the scheduler's answer before it lets go of the copy (*The job queue*, *Adding work*). `spawn_coordinator` gives way to `add_run`, `LocalExecutor.submit` gains `entry`, and `Recording.run` becomes a one-recording `run_processing`, so the table's last row goes: a coordinator starts each recording through `Recording._start` and `LocalExecutor.start`.
+
 ```python
 experiment_lock.require_experiment_lock(self.dir)
 codefiles.require_unchanged()          # before any check: quick, and nothing is written
@@ -2898,6 +2918,8 @@ The second case is what survives a change of the clock. On Linux `create_time()`
 - The test is `code_copies.in_use_keys(folder)`: a live file's key; none for a file whose process is gone or whose pid was reused; every copy of the folder for a live file the doorway refuses.
 
 **Until the job queue lands, one more rule stands in for it.** The job queue, a later feature, will need copies that the rule above alone would remove: those of work that waits between its launch and its start. So that this Detail never removes a copy a later Detail's queue needs, **the sweep removes no copy when this computer's queue folder exists** (`<CONFIG_DIR>/queue/<computer_id>/`). It only asks whether the folder is there and reads nothing in it. When the computer's id cannot be read, the folder cannot be named, and no copy is removed either. The sweep still deletes the in-use files of processes that are gone and the leftover staged and `.removing-*` folders. The job queue replaces this rule with its own.
+
+*Being built (#281):* the job queue replaces that rule with two of its own: a copy is also kept while an unfinished entry of `queue.json` names it, and while an `add` request not yet applied names it (*The job queue*, *When a copy is removed, with the queue*). The queue folder's presence then keeps nothing by itself.
 
 **One helper says whether a pid is still that process.** The owner file (`storage/owner_file.py`) and the experiment lock (`storage/experiment_lock.py`) each read a process's start themselves, and this rule would be the third copy of that question. So one helper is added in `core/`, and all three use it:
 
@@ -3172,6 +3194,1485 @@ What the table of formats requires of these lines:
 
 **The test session's copies.** `DETAIL_CODE_COPIES_DIR` joins the session floor (`_MACHINE_STATE_ENV` in `tests/conftest.py`), so each test process has its own copies folder inside its own `getbasetemp()`, and the machine-state isolation guard (`tests/test_machine_state_isolation.py`) gains the copies folder: no test writes the real `~/.config/detail/code`. A session-scoped fixture holds `for_launch()` for the session's life, so each process makes one copy, not one per test, and no test's sweep removes it. A test that counts copies or sweeps sets its own folder. Tests that reach the worker and the coordinators below the launch use one shared helper, `tests/code_stand_in.py::prepare_run(run_dir, monkeypatch) -> CodeCopy`: it gives a hand-built run its libraries reference, sets `DETAIL_CODE_COPY` for a `main` called in the test's own process, and returns the session's copy for `submit(job, code=)` and `spawn_coordinator(..., code=)`. A file in `detail/` changed while the suite runs makes later launches in that run refuse: the rule applies to tests too.
 
+### The job queue
+
+*Being built (#281).* Chains of steps and remote compute are later features. The queue's two files are specified here once, with the members a chain needs already in their tables, each marked; this feature's scheduler does not build them (*Members a later feature builds*).
+
+Today every run starts the moment it is launched, so two GPU runs started together fight over one GPU. **Every run joins one queue and starts when a GPU is free.** There is one queue per user account on each computer. One GPU job runs per GPU, in the order the runs were added; work that needs no GPU runs beside it. A small background process, the scheduler, hands out the GPUs and starts each run's processes from the run's copy of Detail's code (*A run keeps its code*). The queue is managed from the app's Active processes screen, from the command line (`detail queue …`) and from Python (§15 *The job queue in the API, the CLI and the app*).
+
+Seven rules hold everywhere below:
+
+1. **A launch starts nothing.** It makes its checks, writes the run's record with `status: pending`, and adds the run to the queue. Only the scheduler starts a run's first process, and only a coordinator that was given a GPU or a slot for a recording starts that recording's worker.
+2. **Only the scheduler writes `queue.json`.** Every other process asks by writing one request file, which the scheduler applies and answers.
+3. **`pending` means waiting.** No status is added. Why a run waits is said by the queue and is never stored in a run's files.
+4. **The scheduler hands out GPUs and starts processes, and nothing else.** It runs no module's code: it never imports a pipeline module (anything under `detail.pipeline`) and never calls `import_runner_modules`, so no module registers itself in its process. Every check and every record is made by the run's own code, started from the run's copy. So the version of the scheduler's own code does not matter to a run.
+5. **The queue's files change only by adding.** They are exchanged between processes that run different copies of Detail. A reader ignores what it does not know, the scheduler keeps it when it rewrites the file, and what the scheduler does not know it never acts on.
+6. **A GPU number is always the number `nvidia-smi` shows** (*One GPU numbering*).
+7. **Nothing waits without a reason a person can read, and nothing waits for ever.** Every waiting run has a waiting text. A record that says `pending` while no queue lists it is failed by reconcile with `not in the queue`.
+
+The modules: `storage/queue_store.py` (the folder, reading the queue, sending a request, the one builder of an entry), `executor/scheduler.py` (the scheduler), `executor/detach.py` (the scheduler's launcher on Windows), `core/gpu_state.py` (the reader of the GPUs), `core/gpus.py` (the GPUs a process was given), `configs/queue.py` (the queue's one setting), `configs/compute.py` (the compute choice) and `api/queue.py` (`Queue`, §15).
+
+#### The parts, and who writes what
+
+```
+the app / a command / a script   (holds the experiment)
+  │ require_experiment_lock; refuse an update; the full check; the code copy taken;
+  │ the experiment's number; the run's record with status pending, and its libraries reference;
+  │ one "add" request, whose entry's `launch` names the copy and the runner modules;
+  │ makes sure a scheduler runs; waits for the answer; lets go of its own hold on the copy
+  ▼
+<queue folder>/requests/*.json ──► the scheduler   (one per queue folder; its own root,
+                                     │              never in a run's process tree)
+                                     │ applies the requests in order
+                                     │ reads the GPUs (Reading the GPUs)
+                                     │ hands out GPUs in queue order (Handing out GPUs)
+                                     │ writes queue.json (its only writer)
+                                     ▼
+                starts, with local.start_detached from the entry's copy, the GPUs it
+                gave in the environment:   a run's coordinator   or   a single job's worker
+                     │
+                     │ a coordinator reads what its recordings were given in queue.json; for
+                     │ each: the full check, the recording.yaml entry, a worker started from
+                     │ its own copy; it reports `started` and `finished` as requests
+                     ▼
+                  the workers, as today
+```
+
+| file | written by | read by |
+|---|---|---|
+| `queue.json` | the scheduler only, atomically | every Detail process |
+| `requests/*.json` | any Detail process, one file per request, atomically | the scheduler, which deletes each once applied |
+| `env/<entry_id>.json` | the launch, once, before its `add`; deleted by the scheduler when the entry leaves the queue | the scheduler, when it starts a process of that entry |
+| `scheduler.lock` | kept open and locked by the live scheduler | `ensure_scheduler`, under `start.lock` |
+| `start.lock` | taken briefly by a sender that starts a scheduler, and by a scheduler deciding to exit | nothing |
+| `queue.prev.json` | the scheduler: the last good `queue.json`, at most a minute old | a scheduler whose `queue.json` cannot be read |
+| `scheduler.log` | the scheduler | people |
+| run records, `recording.yaml`, `job.json` | as today: the API, the coordinators, the workers. The scheduler writes no experiment file except the header line of the log of a process it starts, and its own holder files in `.detail_lock/` (*The experiment lock*) | as today |
+| the in-use files of the code copies | `local.start_detached`, for every process it starts | the copy store's sweep |
+
+A **piece** is the unit the scheduler hands a GPU or a slot to: one recording of a processing run, a single job, or one stage of a distill. An **entry** is one run in the queue. An entry has **steps**; every entry this feature adds has exactly one.
+
+#### The queue folder
+
+```
+<CONFIG_DIR>/queue/<computer_id>/
+  queue.json                    the queue (format 1)
+  requests/                     one file per request: <sent_ns:020d>_<pid>_<rand6>.json (format 1)
+  env/<entry_id>.json           the environment of the process that launched an entry (format 1)
+  scheduler.lock                locked by the live scheduler
+  start.lock                    taken while a scheduler is started or decides to exit
+  queue.prev.json               the queue as it was up to a minute ago
+  queue.unreadable-<utc>.json   a queue.json that could not be read, set aside by a starting scheduler
+  scheduler.log                 the scheduler's output; one header line per start, as rundir.open_log writes
+  scheduler.log.1               the log before it: a scheduler that finds scheduler.log over 5 MB at its start renames it
+```
+
+- **`<computer_id>`** is `experiment_lock.computer_id()` (*The computer id*). A home folder can be shared by several computers; without this level two computers would run one queue file and read each other's process ids.
+- **The folder is the user's alone.** It is made with mode `0o700` on POSIX, because a request names the Python and the code a scheduler starts, and because an environment file (*The environment of a run's processes*) can hold whatever the user's environment holds, tokens included. On Windows it is under the user's profile.
+- **Machine-local, never in an experiment**, so its files may hold absolute paths (Tenet 6 covers experiment files). It is in the machine folder and not in a cache folder, for the reason the code copies are (§2 *Two-level config*).
+- **JSON, not YAML**, as `job.json` and `progress.json` are: written by Detail and polled.
+- **Both files go through the record doorway** (§2 *Stored formats*; formats `queue_file` and `queue_request`): `read_record` to read, `write_record` to write. Only `executor/scheduler.py` calls `write_record` for `queue_file`.
+- **The scheduler's log is bounded:** `SCHEDULER_LOG_MAX_BYTES = 5 * 1024 * 1024`. One earlier log is kept; a second rename replaces it.
+
+```python
+# storage/queue_store.py
+
+QUEUE_DIR_ENV = "DETAIL_QUEUE_DIR"
+ANSWER_WAIT_S = 10              # how long a sender waits for its answer
+ANSWER_KEEP_S = 600             # how long the scheduler keeps an answer in queue.json, once
+                                # the request's file is gone
+REQUEST_PICKUP_S = 5            # a request this old with no scheduler alive was left behind
+SCHEDULER_START_WAIT_S = 10     # how long ensure_scheduler waits for a new scheduler to name itself
+
+def queue_dir(*, create: bool = True) -> Path:
+    """This process's queue folder: DETAIL_QUEUE_DIR when set (a process the scheduler
+    started), else <CONFIG_DIR>/queue/<computer_id>. Made, with requests/ and env/, mode
+    0o700, when missing, unless create is False.
+
+    Raises:
+        ComputerIdError: this computer's id cannot be read and DETAIL_QUEUE_DIR is not set."""
+
+def experiment_key(path: Path | str) -> str:
+    """os.path.normcase(os.path.realpath(path)): symbolic links resolved, a relative path
+    made absolute, letter case folded on Windows. The one spelling of an experiment in the
+    queue's files."""
+
+def read_queue() -> dict | None:
+    """queue.json through the record doorway (riding out a Windows sharing violation as
+    core.atomic.read_text does); None when there is no file. Raises what the doorway raises
+    for a file that cannot be read. Creates nothing."""
+
+def send_request(kind: str, body: Mapping | None = None, *, code: CodeCopy | None = None) -> str:
+    """Write one request file and return the request's id. Every kind but hello and bye
+    then calls ensure_scheduler(code)."""
+
+def wait_answer(request_id: str, timeout_s: float = ANSWER_WAIT_S) -> dict:
+    """The scheduler's answer to a request, {ok, message, at}, read from queue.json.
+
+    Raises:
+        QueueNotAnsweringError: no answer within timeout_s."""
+
+def write_launch_env(entry_id: str) -> Path           # env/<entry_id>.json, from this process's environment
+def read_launch_env(entry_id: str) -> dict[str, str] | None   # None when there is no file
+def scheduler_alive() -> bool                       # reads queue.json; takes no lock
+def ensure_scheduler(code: CodeCopy | None = None) -> None
+def pick_up_requests() -> None
+def wake() -> None
+def entry_for_run(...) -> dict                      # the one builder of an entry (Adding work)
+def step_entry(index: int, spec: StepSpec) -> dict
+```
+
+Every lookup by experiment (`Queue.find`, the delete refusals, the scheduler's holds, reconcile) compares keys made by `experiment_key`, so two spellings of one folder are one experiment.
+
+#### `queue.json`
+
+Format 1.
+
+```json
+{
+  "schema_version": 1,
+  "computer": "<computer name>",
+  "scheduler": {"pid": 4242, "create_time": 1765791723.41, "started_at": "2026-12-15T09:42:03Z",
+                "code": "v1.3.0 plus 14 changes", "code_key": "9f2c41d07a6be315"},
+  "paused": false,
+  "paused_reason": null,
+  "paused_at": null,
+  "rebuilt_at": null,
+  "settings": {"cpu_slots": 2},
+  "gpus": [
+    {"index": 0, "uuid": "GPU-8932f937-…", "name": "NVIDIA RTX A6000",
+     "memory_gb": 48.0, "memory_used_gb": 21.4, "use": "detail", "other_pids": []},
+    {"index": 1, "uuid": "GPU-1c0e…", "name": "NVIDIA RTX A6000",
+     "memory_gb": 48.0, "memory_used_gb": 11.2, "use": "other", "other_pids": [8812]}
+  ],
+  "gpu_reading": {"state": "read", "error": null},
+  "interactive": [{"pid": 3101, "create_time": 1765791600.12, "kind": "app",
+                   "since": "2026-12-15T09:40:00Z"}],
+  "entries": [
+    {"id": "q3f9a1c", "kind": "run", "experiment_dir": "<absolute folder>",
+     "experiment_name": "Open field", "label": "detection", "added_at": "2026-12-15T09:43:10Z", "added_from": "gui",
+     "place": "local", "paused": false, "paused_reason": null, "record_before": null,
+     "launch": {"python": "<environment>/bin/python",
+                "pythonpath": "<CONFIG_DIR>/code/3f9a1c0d2e4b/9f2c41d07a6be315",
+                "code": "v1.3.0 plus 14 changes", "code_key": "9f2c41d07a6be315",
+                "code_fingerprint": "sha256:9f2c41d07a6be315…",
+                "runner_modules": ["detail.pipeline.tracking", "detail.pipeline.detection", "…"]},
+     "state": "running", "waiting_for": null, "status_text": "detection · 0 of 2",
+     "steps": [
+       {"index": 1, "kind": "processing", "module_id": "detection", "run_id": "run_014",
+        "run_dir": "runs/run_014", "inputs": [], "allowed_gpus": "any", "state": "ready",
+        "check_pid": null, "config": null, "reads": {}, "unfit_gpus": [],
+        "pieces": [
+          {"key": "recording_001", "recording_id": "recording_001", "gpus_wanted": 1,
+           "state": "running", "gpus": [0], "pid": 5120, "coordinator_pid": 5101,
+           "stage_run_id": "det_04", "run_dir": "recordings/recording_001/detections/det_04",
+           "status": null, "reason": null,
+           "granted_at": "2026-12-15T09:43:11Z", "started_at": "2026-12-15T09:43:14Z",
+           "ended_at": null},
+          {"key": "recording_002", "recording_id": "recording_002", "gpus_wanted": 1,
+           "state": "waiting", "gpus": [], "pid": null, "coordinator_pid": 5101,
+           "stage_run_id": null, "run_dir": null, "status": null, "reason": null,
+           "granted_at": null, "started_at": null, "ended_at": null}
+        ]}
+     ],
+     "chain": null}
+  ],
+  "answers": {"r-5b2f0c9e1d": {"ok": true, "message": null, "at": "2026-12-15T09:43:10Z"}}
+}
+```
+
+(`<absolute folder>`, `<environment>` and `<CONFIG_DIR>` stand for absolute folders on that computer.)
+
+| key | type | meaning |
+|---|---|---|
+| `schema_version` | int | `1`, the first key |
+| `computer` | str | the computer's name (`experiment_lock.computer_name()`) |
+| `scheduler` | object or null | the live scheduler, or the last one: `pid`; `create_time` (`psutil.Process(pid).create_time()`); `started_at` (UTC, as `utc_timestamp()` writes it); `exited_at` (UTC, written at a clean exit and absent while it runs: a scheduler that finds it absent treats what it finds as after a restart); `code` (how its code copy names itself, `CodeCopy.described`); `code_key` (the key of the copy it runs from). `scheduler_alive()` reads `pid` and `create_time`. What keeps the scheduler's copy is its own in-use file, not this block |
+| `paused` | bool | the whole queue is paused |
+| `paused_reason` | `"user"` or null | why the whole queue is paused. A restart pauses no queue: it pauses the entries it cut off (an entry's own `paused_reason`) |
+| `paused_at` | str or null | UTC |
+| `rebuilt_at` | str or null | UTC; set by a scheduler that could not read `queue.json` and started from `queue.prev.json` or from nothing: the time of the state it started from. Cleared by the next clean exit of a scheduler (*The scheduler process*, a queue file that cannot be read) |
+| `settings.cpu_slots` | int, 1 to 64, default 2 | how many pieces that need no GPU may run at once (*The queue's settings*) |
+| `gpus[]` | list | the last reading (*Reading the GPUs*): `index` (the number `nvidia-smi` shows), `uuid`, `name`, `memory_gb` (the GPU's memory) and `memory_used_gb` (the memory in use at the reading), each a float rounded to one decimal, `use` (`free`, `detail`, `other`), `other_pids`. On a Mac with Apple silicon, one entry: `{"index": 0, "uuid": "mps", "name": "Apple GPU", "memory_gb": null, "memory_used_gb": null, "use": "free" or "detail", "other_pids": []}` |
+| `gpu_reading` | object | `state`: `read`, `none` (no NVIDIA driver library), `unreadable`, `skipped` (macOS: no busy check); and `error` (str or null) |
+| `interactive[]` | list | Detail processes that may hold a GPU without being queued (*Interactive tools*): `pid`, `create_time` (the process's start, as in `scheduler`), `kind` (`app` or `command`), `since`. Each tick drops a row whose process is gone, or whose pid now belongs to another process |
+| `entries[]` | list | the unfinished entries, in queue order |
+| `answers` | object | request id → `{ok, message, at}`. An answer is kept for as long as its request's file is in the folder, and `ANSWER_KEEP_S` after |
+
+**An entry:**
+
+| key | type | meaning |
+|---|---|---|
+| `id` | str | `q` and 6 hexadecimal characters, made by the sender; never reused in a queue |
+| `kind` | str | `run` (a processing run), `job` (a single job), `distill`; and `chain`, which chains, a later feature, build |
+| `experiment_dir` | str | the experiment's folder, as `queue_store.experiment_key` spells it |
+| `experiment_name` | str | for listing |
+| `label` | str | what the queue's What column says (`detection`, `training`), and the `{label}` of the queue's messages |
+| `added_at` | str | UTC |
+| `added_from` | str | `gui`, `cli`, `api` |
+| `place` | str | `local`: this computer. The one value of format 1 |
+| `paused` | bool | the entry is kept from starting: by the user (Pause on one entry), or by a restart that cut it off (*Restarts*) |
+| `paused_reason` | `"user"`, `"restart"` or null | why |
+| `use_busy_gpus` | bool; absent means false | the user said Start anyway (*Managing the queue*): this entry's pieces may be given a GPU that something else is using. Never copied into a retry's entry. A scheduler that does not know the key keeps waiting, which is the safe side |
+| `record_before` | object or null | null when the launch created the run's record. Else what a launch that queued an existing run again replaced, in that record and in the run's libraries reference, so that Remove from queue can put it back (*Adding work*, the entry builder) |
+| `launch` | object | how to start this entry's processes (below) |
+| `state` | str | *States* |
+| `waiting_for` | object or null | `{code, text}` (*Handing out GPUs*, the waiting reasons) |
+| `status_text` | str | what the status column says |
+| `steps[]` | list | one step for a `run`, `job` or `distill` entry |
+| `chain` | object or null | null. Chains, a later feature, write it |
+
+**`launch`** is the run's code copy taken at the click, written by `CodeCopy.to_launch()` and read back by `CodeCopy.from_launch()`:
+
+| key | type | meaning |
+|---|---|---|
+| `python` | str | absolute path of the interpreter: the launching process's `child_python.interpreter()` (`CodeCopy.python`) |
+| `pythonpath` | str | absolute path of the copy root (`CodeCopy.root`), first on `PYTHONPATH`. Never null: every run has a copy |
+| `code` | str | how the copy names itself (`CodeCopy.described`), for display |
+| `code_key` | str | the copy's key (`CodeCopy.key`). The sweep keeps every copy an unfinished entry names (*When a copy is removed, with the queue*) |
+| `code_fingerprint` | str | the copy's full fingerprint, `sha256:<64 hex>`. `from_launch` refuses a copy whose `_copy/build.yaml` holds another |
+| `runner_modules` | list of str | the runner modules the launch passes on: `executor/runners.py::launch_runner_modules(PIPELINE_RUNNERS)` (*Adding work*). The scheduler passes the list to `start_detached` for every process it starts, which sets it as `DETAIL_RUNNER_MODULES`, and a coordinator passes the same list to every worker it starts |
+| `libraries` | object; chain entries only | not written by this feature. Chains, a later feature, write the click's libraries here for their later steps |
+
+```python
+# storage/code_copies.py, on CodeCopy
+
+def to_launch(self, *, runner_modules: Sequence[str]) -> dict:
+    """The entry's `launch`: python, pythonpath, code, code_key, code_fingerprint and
+    runner_modules."""
+
+@classmethod
+def from_launch(cls, launch: Mapping) -> "CodeCopy":
+    """The copy a `launch` names, checked: the folder is there, its _copy/build.yaml can be
+    read and holds `code_fingerprint`.
+
+    Raises:
+        CodeCopyMissingError: the copy is gone, or holds another fingerprint."""
+```
+
+**A step:**
+
+| key | type | meaning |
+|---|---|---|
+| `index` | int | 1-based |
+| `kind` | str | `processing`, `analysis`, `dataset`, `model`, `export`, `distill` |
+| `module_id` | str | the module, the trainer job or the runner type |
+| `run_id` | str or null | the run record's id: `run_014`, `an_03`, `model_002`, `dataset_004`. A per-recording id (`det_04`) is never here |
+| `run_dir` | str or null | the run's directory, as a POSIX path from the experiment folder |
+| `inputs` | list | the existing runs the step reads, resolved when the entry is added: `{recording_id, module_id, run_id}`. The deletion refusals read it (*What waits is protected from deletion*) |
+| `allowed_gpus` | `"any"`, a list of int, `[]`, or `["mps"]` | from the step's compute choice: `"any"` for any free GPU; GPU numbers; `[]` for work that needs no GPU; `["mps"]` for work on a Mac's GPU |
+| `state` | str | *States* |
+| `pieces[]` | list | one per recording (a processing run), one piece `job` (a single job), one per stage (a distill) |
+| `check_pid`, `config`, `reads`, `unfit_gpus` | int or null, object or null, object, list of int | chains, a later feature. This feature writes `null`, `null`, `{}` and `[]` and reads none of them |
+
+**A piece:**
+
+| key | type | meaning |
+|---|---|---|
+| `key` | str | the recording id; `job` (a single job); `label` or `train` (a distill's stages); `all` (a batch module, §6.5 *Scope*) |
+| `recording_id` | str or null | |
+| `gpus_wanted` | int | 0: it needs no GPU. Else the most GPUs it can use (*Handing out GPUs*) |
+| `state` | str | *States* |
+| `gpus` | list of int | the GPUs it was given, by number; `[0]` for the `mps` GPU on a Mac |
+| `pid` | int or null | the process doing it: the worker |
+| `coordinator_pid` | int or null | the entry's coordinator, when it has one |
+| `stage_run_id` | str or null | the per-recording run id (`det_04`), once started |
+| `run_dir` | str or null | the piece's own run directory, as a POSIX path from the experiment folder, once started (from `started`; for a single job, the step's). It is what the piece's worker has on its command line, and where its `job.json` is |
+| `status` | str or null | the terminal status the piece ended with (`complete`, `failed`, `cancelled`, `partial`) |
+| `reason` | str or null | why it was cut off, failed or not run |
+| `granted_at`, `started_at`, `ended_at` | str or null | UTC |
+
+**One table maps the names a kind of run has.** Four places name it, each for its own reader:
+
+| the run | an entry's `kind` | its step's `kind` | the kind in `api/active.py::RUN_KINDS` (what `Queue.find` and `Queue.readers_of` take, and `ActiveRun.kind`) | `QueueEntrySpec.record_kind` |
+|---|---|---|---|---|
+| a processing run | `run` | `processing` | `run` | none: it is added through `add_run` |
+| an analysis run | `job` | `analysis` | `analysis_run` | `analysis` |
+| a dataset (from a run, labeling, the keypoint dataset) | `job` | `dataset` | `dataset` | `dataset` |
+| a training | `job` | `model` | `model` | `model` |
+| an export | `job` | `export` | `export` | `export` |
+| a distill | `distill` | `distill` | `distill` | none: it is added through `add_run` |
+
+**Every part of `queue.json` and of a request file is open** (§2 *Members this Detail does not know*): a reader ignores a key it does not know, at every level (the top, an entry, a step, a piece, a request's `body`). These files are exchanged between processes that run different copies of Detail: each run starts from its own copy, and the scheduler from the copy of the run that started it. So they change only by adding, and the table of formats lists them as open on purpose, with this reason. A higher `schema_version` is the one refusal. **A scheduler that rewrites `queue.json` keeps every key and every entry it does not know, unchanged.**
+
+**What a scheduler does not know, it keeps and does not act on.** Some members say what the scheduler must do, and an older scheduler that ignored a new value of one would do the wrong work. These **acted-on members** have closed lists of values in format 1:
+
+| member | its values in format 1 |
+|---|---|
+| an entry's `kind` | `run`, `chain`, `job`, `distill` |
+| an entry's `place` | `local` |
+| a step's `kind` | the six of the step table |
+| a step's `allowed_gpus` | `"any"`, a list of int, `[]`, `["mps"]` |
+| a step's `unfit_gpus` | a list of int |
+| a step's `state` | `waiting`, `checking`, `ready`, `done` |
+| a piece's `state` | `waiting`, `starting`, `running`, `done`, `left_out`, `cut_off`, `cancelled` |
+| a request's `kind` | the kinds of the table in *Request files* |
+
+- **A request that carries a value outside those lists is written with a higher `schema_version`** by the Detail that adds the value. A scheduler that knows only format 1 answers it with the *Older queue* text (*The checks and their messages*), the sender raises `QueueRefusedError`, and nothing is added. A request of a `kind` the scheduler does not know is answered the same way.
+- **An `add` whose entry holds an acted-on value the scheduler does not know is refused with that text, whatever number the request carries.**
+- **An entry of `queue.json` that holds such a value** (written by a newer scheduler that has since stopped, then read by an older one) is kept unchanged and never acted on: none of its pieces is given a GPU, started, cut off or settled. Its waiting reason is `newer_queue`. It does not count as unfinished for the idle exit: the older scheduler exits once its own work is done and, as it exits, starts a scheduler from that entry's copy, newer code that can run it (*The scheduler process*). An entry no copy on the computer can run waits with that text until it is removed.
+- A member that only adds information the scheduler does not act on is applied and kept.
+
+**Members a later feature builds.** Format 1 already holds what chains need, so that the files and their keys do not change when chains are built: the entry kind `chain`; the step state `checking`; the piece state `left_out`; the request kinds `reserved`, `checked` and `replace_step`; a `finished` request's `unfit_gpus` and `run_again`; and the keys marked in the tables above. **This feature's scheduler treats each as a value it does not know**, by the rules above: an `add` of a `chain` entry and a request of one of the three kinds are refused with the *Older queue* text; an entry of `queue.json` that holds one waits with `newer_queue` and is never acted on. One more rule holds for every scheduler: a `finished` whose `unfit_gpus` or `run_again` it does not know is applied as a plain `finished`, and the piece ends with its error. So a chain added by a later Detail, while this feature's scheduler is still finishing its work, is refused with that sentence, and is added again once that scheduler has exited.
+
+#### Request files
+
+`requests/<sent_ns:020d>_<pid>_<rand6>.json`, format 1, written through the record doorway (`write_record(path, "queue_request", body)`: a temporary file in the same folder, moved into place with `core.atomic.replace`). `pid` is the sender's and `rand6` six random hexadecimal characters. `sent_ns` is strictly increasing within one process: `max(time.time_ns(), last + 1)`, since the clock can repeat a value or go back. So one sender's requests sort in the order it sent them. Nothing depends on the order between different senders. The scheduler reads only names of the form `<20 digits>_<pid>_<6 hex>.json`, so a doorway temporary file is never read.
+
+```json
+{"schema_version": 1, "id": "r-5b2f0c9e1d", "kind": "pause_entry", "pid": 3101,
+ "sent_at": "2026-12-15T09:43:10Z", "body": {"entry_id": "q3f9a1c"}}
+```
+
+| key | type | meaning |
+|---|---|---|
+| `schema_version` | int | `1`, the first key |
+| `id` | str | `r-` and 10 hexadecimal characters, made by the sender; the key of the answer |
+| `kind` | str | the table below |
+| `pid` | int | the sender |
+| `sent_at` | str | UTC |
+| `body` | object | by kind; `{}` when the kind takes none |
+
+| `kind` | sent by | `body` | the scheduler |
+|---|---|---|---|
+| `add` | a launch (*Adding work*) | a whole entry, its `launch` included; optionally `position` (1-based) | appends the entry at the end, or puts it at `position` |
+| `pause_queue`, `resume_queue` | `Queue` | none | sets or clears `paused`, `paused_reason` and `paused_at`. A resume also releases every entry a restart paused and moves them to the front, in their order (*Restarts*) |
+| `pause_entry`, `resume_entry` | `Queue` | `entry_id` | sets or clears the entry's `paused` and `paused_reason`. A resumed entry that a restart paused moves to the front |
+| `start_anyway` | `Queue` | `entry_id` | accepts only while a piece of the entry waits with `gpu_other`; sets the entry's `use_busy_gpus` |
+| `move` | `Queue` | `entry_id`, and `by` (int) or `to` (1-based) | reorders the unfinished entries |
+| `remove` | `Queue` | `entry_id` | accepts only if no piece of the entry ever left `waiting`; drops the entry |
+| `cancel` | every cancel path (*Every cancel tells the queue first*) | `entry_id`, optionally `recording_id` | stops giving the entry anything; its waiting pieces become `cancelled`. The API then cancels what runs. An entry already cancelled or gone is answered `ok: true` |
+| `set` | `Queue` | `cpu_slots` | changes the setting |
+| `hello`, `bye` | the app, and a command that runs an interactive tool | `pid`, `create_time`, `kind` | adds or drops an `interactive[]` row. These two never start a scheduler: with none running they wait in the folder for the next one, which applies them. A `hello` whose pid is gone by then is dropped |
+| `started` | a coordinator | `entry_id`, `step`, `key`, `pid`, `stage_run_id`, `run_dir` | the piece becomes `running` |
+| `finished` | a coordinator; a single job's worker | `entry_id`, `step`, `key`, `status`, `error` | the piece becomes `done`; its GPUs or its slot are free. (`unfit_gpus` and `run_again`: chains, a later feature) |
+| `moved` | a single job's worker that runs a cut-off job again as a new run (*Restarts*) | `entry_id`, `step`, `key`, `run_id`, `run_dir` | the step names the new run |
+| `step_done` | a coordinator | `entry_id`, `step`, `status` | the step becomes `done`, and the entry leaves the queue |
+| `progress` | nothing in this feature | `entry_id`, `step`, `text` | sets the entry's `status_text`, at most once every 2 s |
+| `reserved`, `checked`, `replace_step` | chains, a later feature | | refused with the *Older queue* text |
+
+- **Every request is answered** in `answers[id]`. A request the scheduler cannot apply (a `remove` of an entry that started, an entry it does not have) gets `ok: false` and a message, and the refusal is written to `scheduler.log`. A sender that needs the outcome calls `queue_store.wait_answer(id)`.
+- **A request file is deleted only after the write of `queue.json` that records its effect and its answer**, so a scheduler that dies, or finds it is no longer the writer, between applying a request and writing loses nothing: the file is still there for the next one.
+- **A request is applied at most once.** A request whose id already has an answer in `answers` was applied by a write whose delete did not happen: it is skipped, and its file deleted. Two things make that hold however long the gap, a restart overnight included: an answer is never dropped for its age while its request's file is still in the folder, and an `add` whose entry id is already in `entries` adds nothing and is answered `ok: true`.
+- **A request with a higher number** is refused by the doorway's read. The scheduler then reads the file's `id` with `records.parse_record` and answers `ok: false` with the *Older queue* text.
+- **A request file that cannot be parsed at all** has no id to answer. It is deleted and logged, and its sender, if it waits, gets `QueueNotAnsweringError`.
+
+#### The scheduler process
+
+`python -P -m detail.executor.scheduler <queue_dir>` (`executor/scheduler.py`). It is started the way a run's processes are, from a code copy, through `local.start_detached` (*`local.start_detached`*, the keyword `kind`):
+
+```python
+local.start_detached(
+    "detail.executor.scheduler", [str(queue_dir)],
+    code=code, experiment_dir=None, runner_modules=(),
+    log_path=queue_dir / "scheduler.log", kind="scheduler",
+)
+```
+
+So its command is `[code.python, "-P", "-m", "detail.executor.scheduler", <queue_dir>]`, the copy root is first on its `PYTHONPATH`, and its in-use file keeps its copy for its whole life. The first thing its `main` does is the copy guard, `codefiles.require_copy()` (*The copy guard*); on failure it writes the guard's message to `scheduler.log` and exits. It calls `set_process_kind("scheduler")`.
+
+```python
+# executor/scheduler.py
+
+SCHEDULER_TICK_S = 0.5          # one pass of the loop
+GPU_READ_S = 2                  # how often the GPUs are read
+GPU_READ_TIMEOUT_S = 10         # a read that has not returned by then: the reading is UNREADABLE
+SCHEDULER_LOCK_TRY_S = 2        # how long a starting scheduler tries scheduler.lock
+SCHEDULER_IDLE_EXIT_S = 30      # idle this long, it exits; DETAIL_SCHEDULER_IDLE_EXIT_S, read at start, changes it
+QUEUE_PREV_S = 60               # queue.prev.json is at most this old
+SCHEDULER_LOG_MAX_BYTES = 5 * 1024 * 1024
+```
+
+**Its own root, never in a run's process tree.** A scheduler outlives the run whose launch started it and starts the processes of every later run, so no cancel of a run may reach it.
+
+- **On POSIX** its own session (`start_new_session`, which `new_process_group_kwargs()` sets) keeps every other group's kill (`os.killpg`) away from it.
+- **On Windows** `taskkill /T` ends a process and every process it started, whatever the process group (`executor/local.py::_kill_tree`). A scheduler that a coordinator started would die with that coordinator's cancel, and take with it every process it had started since. So there `start_detached` with `kind="scheduler"` starts the scheduler in two steps. It starts a short launcher from the same copy, `[code.python, "-P", "-m", "detail.executor.detach", module, *args]` (`executor/detach.py`: a few lines, with the copy guard first). The launcher starts the scheduler with `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`, and starts it again without the last flag when the job it runs in does not allow breaking away (`OSError`). It prints the scheduler's pid on its standard output and exits at once. `start_detached` reads that pid, waits for the launcher to end, and writes the scheduler's in-use file. The scheduler's recorded parent is then a process that has ended, so no `taskkill /T` on a run's process, or on the app, reaches it or the processes it started. Leaving the starter's job keeps a terminal or a tool that ends its job on close from ending the scheduler. **When breaking away is refused**, the scheduler stays in that job: a tool that ends its job on close then ends the scheduler with it, the processes it started carry on, and what follows is *After a restart*.
+- **No console window on Windows.** The scheduler has no console, and a console program started by a process without one gets a window of its own. So for every process the scheduler starts, `start_detached` passes `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` on Windows. It knows the case from the starting process's own kind, `scheduler` (`set_process_kind`), so no caller passes a flag.
+- One case is left open: Windows giving the ended launcher's pid to a later child of the same run's process before that run is killed. The scheduler then dies as any killed process does (*After a restart*).
+- **No run's variables.** For `kind="scheduler"`, `start_detached` passes on no variable of `RUN_ENV_VARIABLES` and no `CUDA_VISIBLE_DEVICES` that was a grant (*How a piece gets its GPUs*). So a scheduler started by a run's process carries nothing of that run. The processes it starts do not get its environment at all, but their own launcher's (*The environment of a run's processes*).
+
+**One per queue folder.**
+
+- At start it takes `core.atomic.file_lock` on `scheduler.lock` with a `waiting` callback (the lock is tried every 0.25 s) that gives up after `SCHEDULER_LOCK_TRY_S`. So a sender's momentary probe never makes a new scheduler exit. If another scheduler still has the lock then, this one exits.
+- It keeps the lock for its life, and writes its `pid` and `create_time` into `queue.json` at once.
+- **The lock is not the only guard.** The folder is normally on the computer's own disk, where the advisory lock is reliable. Where the home folder is on a network drive the queue folder is too, and a lock there can be lost. So **before every write of `queue.json` the scheduler reads the file's `scheduler` member and checks that it still names itself** (its pid and `create_time`). When it names another live scheduler, this one stops handing out, writes nothing, logs `another scheduler took this queue ({pid}); this one is stopping` and exits. The processes it started carry on and report to the other, and so do the requests it had applied in memory and not yet written: their files are still in the folder (*Request files*). When the file cannot be read at this check, the running scheduler is still its only writer, so it writes what it holds in memory.
+
+**Started when work is added, and never missing while a request waits.** Every request but `hello` and `bye` is followed, right after its file is written, by `queue_store.ensure_scheduler(code)`:
+
+1. take `start.lock` (`file_lock`, blocking; kept only for this start);
+2. probe `scheduler.lock`: take it without blocking and let go at once. Taken by another: a scheduler runs; let go of `start.lock` and return;
+3. otherwise start a scheduler (which copy: below) and wait, up to `SCHEDULER_START_WAIT_S`, until `queue.json` names the new pid; then let go of `start.lock`.
+
+- `start.lock` makes two senders start one scheduler, not two. A scheduler's exit takes the same lock (below), so a request written while a scheduler is deciding to exit is either seen by it, or finds it gone and starts another.
+- **A request left with no scheduler** (its sender was killed between writing it and step 1, or the scheduler crashed with requests waiting) is picked up by `queue_store.pick_up_requests()`: a request file older than `REQUEST_PICKUP_S` while `scheduler_alive()` is false is treated as not applied, and `ensure_scheduler` is called (for an `add`, with that request's own copy, `CodeCopy.from_launch` of its entry's `launch`). `hello` and `bye` alone start nothing. Reconcile on open calls it on both surfaces (*Reconcile on open*).
+- **`scheduler_alive()`** is how a surface that only shows the queue learns whether a scheduler runs. It reads `queue.json`'s `scheduler.pid` and `create_time` and asks `psutil` whether that process still runs with that start time (`core/processes.py::process_start`). It takes no lock, so it cannot get in a starting scheduler's way.
+
+**Which copy a scheduler starts from.** Never the checkout:
+
+1. for an `add`: the added entry's copy (`code`, the copy the launch holds);
+2. for any other request: the copy of the most recently added unfinished entry of `queue.json` that `CodeCopy.from_launch` accepts. The queue keeps those copies (*When a copy is removed, with the queue*). The entry added last need not hold the newest code; a scheduler that meets an entry it cannot act on leaves it alone and, at its exit, starts a scheduler from that entry's copy (*Exit*);
+3. when no unfinished entry has such a copy: a copy of the sender's own code, taken with `code_copies.for_launch()` and kept until the answer arrives, as a launch keeps its copy. In a process that runs from a copy (a coordinator) that is its own copy. When `for_launch` refuses because the sender's code changed since it started (`CodeChangedError`), the request is not sent and the error is raised.
+
+**It is never restarted for new code.** It keeps the code it started with, exits when the queue is empty, and the next start uses the code of the run that starts it.
+
+**Each tick** (`SCHEDULER_TICK_S`), in this order:
+
+1. **Read the request files**, in name order. A request whose id already has an answer in `answers` is skipped: it was applied before. The others are applied in memory, each with its answer.
+2. **Look at the processes it knows.** A pid that is not alive (`local.pid_alive(pid)`) is gone. A pid that is alive is believed only when it is still that process: `local.process_is_ours(pid, mark)`, which is today's `_is_our_worker` made general, is true when the process's command line holds `mark`, the run directory for a worker and for a run's coordinator. So a pid that the system gave to another process counts as gone. An `interactive[]` row whose process is gone, or whose pid now belongs to another process (its `create_time` differs), is dropped.
+3. **Take the last reading of the GPUs** (*Reading the GPUs*). A read never runs inside a tick.
+4. **Hand out GPUs and slots**, in memory (*Handing out GPUs*): a piece that is given something becomes `starting`, with its `gpus` and `granted_at`.
+5. **Take the experiment of every unfinished entry** (`experiment_lock.hold`, process kind `scheduler`), and let go of one that has no entry left. A paused entry is unfinished: its experiment stays this computer's for as long as the pause lasts.
+6. **Write `queue.json`**, if anything changed, after the check that the file still names this scheduler. Before the write, when `queue.prev.json` is older than `QUEUE_PREV_S`, the current `queue.json` is copied over it (a copy, moved into place with `core.atomic.replace`).
+7. **Delete the request files it applied or skipped.** Their effects and answers are now in the file.
+8. **Start what was given** in step 4 and needs a process from the scheduler (*What it starts*).
+9. **Write `queue.json` again**, with the pids of what it started.
+
+Three rules follow from that order, and a builder must keep them:
+
+- **A piece is `starting` in `queue.json`, with its `gpus` and `granted_at`, before its process is started.** A scheduler that dies between steps 6 and 9 leaves a `starting` piece with no pid, never a process nothing knows about.
+- **A `starting` piece with no pid is never simply given again.** The scheduler first looks for its process: the pid in the piece's `job.json`, when its run directory is known, or a process that `process_is_ours` finds by that run directory (for a run's first piece, the entry's coordinator by the run's directory). A live one is taken as its own, and its pid written. Only when there is none is the process started.
+- **Nothing is lost when a tick stops half way.** Until step 6 nothing was deleted and nothing started; after it, what was decided is in the file.
+
+**An experiment the scheduler cannot take, or loses** (another computer took it over: *A hold that is lost, and a hold refused at start*). Its entries are given nothing more, and their waiting reason is `other_computer`. The scheduler's `on_hold_lost` handler does this and nothing else: the entry's own coordinator and workers stop their work through their own handlers. The hold is tried again at each tick, so the entries go on once this computer can take the experiment again. Their records may by then have been failed on the other computer as `not in the queue`; a coordinator started for a record that is already terminal starts nothing (*Coordinators under the queue*).
+
+**What it starts.**
+
+- A single job's worker, when it gives the job its GPUs or its slot.
+- A run's or a distill's coordinator, whenever it gives something to a piece of an entry and the entry has no live coordinator. That is the first piece of a new run, and also a piece of an entry whose coordinator was lost to a restart.
+- Nothing else. A recording's worker is started by its run's coordinator.
+
+Every process the scheduler starts goes through one call. The scheduler names no interpreter and builds no `PYTHONPATH` itself:
+
+```python
+local.start_detached(
+    module, args,
+    code=CodeCopy.from_launch(entry["launch"]),
+    experiment_dir=entry["experiment_dir"],
+    runner_modules=entry["launch"]["runner_modules"],
+    log_path=...,
+    base_env=queue_store.read_launch_env(entry["id"]),
+    env=...,
+)
+```
+
+| process | `module`, `args` | `log_path` |
+|---|---|---|
+| a single job's worker | `detail.executor.worker`, `[<run_dir>]`; `[<run_dir>, "--restarted"]` for a cut-off job on resume (*Restarts*) | `<run_dir>/worker.log` |
+| a processing run's coordinator | `detail.executor.coordinator`, `[<run_dir>]` | `<run_dir>/coordinator.log` |
+| a distill's coordinator | `detail.executor.distill_coordinator`, `[<run_dir>]` | `<run_dir>/coordinator.log` |
+
+- **Which module.** The scheduler imports no pipeline module and so has no registry to ask; it reads the module off the entry: `detail.executor.worker` for a `job` entry, `detail.executor.coordinator` for a `run` entry, `detail.executor.distill_coordinator` for a `distill` entry.
+- **The environment** starts from the entry's own, the one its launcher had (`base_env=`, *The environment of a run's processes*), not from the scheduler's. **`env`** adds over it: `DETAIL_QUEUE_DIR`, `DETAIL_QUEUE_ENTRY`, `DETAIL_QUEUE_STEP`; and, for a single job, `DETAIL_QUEUE_PIECE` and the GPUs it was given (`gpus.grant_env`, *How a piece gets its GPUs*). `start_detached` adds `PYTHONPATH`, `DETAIL_CODE_COPY`, `DETAIL_EXPERIMENT_DIR` and `DETAIL_RUNNER_MODULES`.
+- **The scheduler never sets `DETAIL_LIBRARIES_FILE`.** A single job's worker finds it unset and reads the reference in its own run folder; a coordinator sets it for its workers itself (*The libraries check before each recording*).
+- **`rundir.open_log` appends one header line per start.** With the scheduler's holder files in `.detail_lock/`, these are the only experiment files the scheduler touches.
+- **A run's coordinator has its run directory on its command line**, like every coordinator today, so `kill_coordinator`, `coordinator_alive` and reconcile match it as they do now, and an older copy that reconciles the run reads it the same way.
+- **`CodeCopy.from_launch` refusing** (the copy was deleted by hand, or holds another fingerprint) starts nothing: the piece ends `failed` with the *Copy missing* text, as a process that could not be started. Nothing is ever started from the installed code.
+
+**A process that dies while the scheduler is alive is a failure, not a restart.**
+
+- A recording's worker that dies is settled by its coordinator, which sends `finished` as today's handle sees it.
+- A single job's worker, or a piece whose coordinator is gone as well, ends with the terminal status its `job.json` holds when the worker wrote one before it stopped (a worker refused by the copy guard or the libraries check writes `failed` and exits); else `failed` with `the process stopped without reporting (it may have been killed)`. The run's record is then settled by reconcile.
+- An entry whose coordinator died ends `failed`, its waiting pieces with the reason `not run: the run's coordinator stopped`. This holds only while a scheduler was alive to see it die. A coordinator that a starting scheduler finds gone was lost to a restart, and *After a restart* decides.
+- Nothing is started again by itself.
+
+**Exit.** When no entry is unfinished and the requests folder has been empty for `SCHEDULER_IDLE_EXIT_S`:
+
+1. it takes `start.lock`;
+2. it reads the requests folder once more. A request there: it lets go of `start.lock` and carries on;
+3. it writes `queue.json` with `scheduler.exited_at` and with `rebuilt_at` cleared, and lets go of its experiments and of `scheduler.lock`;
+4. when an entry it does not act on remains whose copy is not its own (another `launch.code_key`), it starts a scheduler from the copy of the most recently added such entry: newer code that can run it. It never starts one from its own copy, so two schedulers never hand an entry back and forth;
+5. it lets go of `start.lock` and exits.
+
+Unfinished includes paused and cut-off entries. It does not include an entry the scheduler does not act on. The environment variable `DETAIL_SCHEDULER_IDLE_EXIT_S`, read at start, changes the wait: it is the seam that lets a test shorten it.
+
+**After a restart.** A scheduler that starts and finds unfinished entries left by a scheduler that did not exit cleanly (`queue.json`'s `scheduler.exited_at` is absent: the computer restarted, or the scheduler died) makes one pass before its first tick, in this order:
+
+1. **It applies the requests already in the folder.** A coordinator or a worker that outlived the scheduler sent its `started`, `finished` and `step_done` there, and they are true whatever the processes look like now. A `resume_queue` or `resume_entry` waiting there is applied like any other.
+2. **It marks what was cut off.** Every `running` piece whose process is not alive is `cut_off`, unless the piece's `job.json` already holds a terminal status: that piece is `done`, with that status. A `starting` piece has no pid of its own, so its coordinator decides it: with the entry's coordinator alive it stays `starting`, and with it gone it is `cut_off`. A single job's `starting` piece is decided by the worker the scheduler started for it, looked for as a tick looks for the process of a `starting` piece with no pid.
+3. **It pauses each entry that has a cut-off piece:** the entry's `paused` is set, with `paused_reason: "restart"`.
+4. **It forgets the dead coordinator of an entry that has nothing cut off.** Such an entry is not failed. Its waiting pieces go on in the entry's order, and the scheduler starts a coordinator for it when it next gives one of them something (*What it starts*).
+5. **It does not pause the queue.** An entry nothing of which was cut off is given its GPUs in its order, at once. Work that was interrupted may be interrupted again for the same reason, so it waits for a person; work that had not started has no such reason to wait.
+
+Pieces whose processes are still alive stay as they are, and their coordinator goes on reporting to the new scheduler.
+
+**Woken by the next Detail.** After a restart nothing starts a scheduler by itself: Detail installs no item that starts at login. `queue_store.wake()` does: when `queue.json` holds an unfinished entry that is not paused and `scheduler_alive()` is false, it calls `ensure_scheduler()` (which copy: rule 2 above). The app calls it when it starts, and so do every command that writes or launches and every `detail queue` command (*Reconcile on open*).
+
+**A queue file that cannot be read.** The whole queue is one file, so the scheduler keeps its last good state beside it (`queue.prev.json`, step 6 of the tick). A scheduler that starts and cannot read `queue.json` (not JSON, cut short, a disk error; a higher `schema_version` is not this case):
+
+1. renames it `queue.unreadable-<utc>.json`;
+2. starts from `queue.prev.json` when that reads, and from an empty queue when it does not;
+3. treats what it finds as after a restart (above);
+4. sets `rebuilt_at` in the `queue.json` it writes: the time `queue.prev.json` was last written, or its own start when it started from nothing.
+
+While `rebuilt_at` is set, Detail says so with the *Queue put back* text (*The checks and their messages*): the app in the status bar's notice and in the line above Active processes' table, and every command in one line on standard error. The next clean exit of a scheduler clears it, so the sentence stays while that scheduler has work and for as long as the queue then sits idle with it.
+
+A `pending` record that the rebuilt queue does not list is failed by reconcile as `not in the queue`, so nothing waits for ever. A reader that cannot read the file changes nothing (*Reconcile on open*).
+
+**A newer request.** A scheduler that meets a request with a higher `schema_version` than it knows answers `ok: false` with the *Older queue* text. It keeps going and exits when its work is done; the next add starts a scheduler with the newer code. Which additions raise a request's number, and what a scheduler does with an entry it does not know, is *`queue.json`*, the acted-on members.
+
+**The scheduler runs from a copy, and is no run's process.** With the Windows launcher it is a third kind of process, beside a launch and a run's process. `codefiles.running_copy()` is not `None` in it, and the code that tells "a run's own process" by that test meets it as follows:
+
+| function | what it does in a run's process | in the scheduler |
+|---|---|---|
+| the copy guard, `codefiles.require_copy()` | refuses a process that does not run its copy | the same: `start_detached` sets `DETAIL_CODE_COPY` for the scheduler and for its launcher, and both call the guard first |
+| `local._run_libraries_file()` (called where a worker is started) | returns the run's libraries reference, and raises when the process names none | never called: the scheduler starts processes through `start_detached` itself, with no libraries reference, and never through `LocalExecutor` |
+| `executor/runners.py::launch_runner_modules` | returns the list the process was started with | never called: `DETAIL_RUNNER_MODULES` is not set for the scheduler, and it passes each entry's own `launch.runner_modules` |
+| `code_copies.for_launch`, and rule 3 of *Which copy a scheduler starts from* | yields the process's own copy | never called: the scheduler sends no request. At its exit it may start a scheduler, always from another entry's copy and never from its own |
+| `code_copies.sweep` | never called by a process that runs from a copy | the same: the scheduler never sweeps |
+| `codefiles.note_started_code`, `code_changed` | do nothing; always false | the same |
+
+The launcher (`detail.executor.detach`) calls the guard, starts the scheduler and exits. It calls none of the others.
+
+#### The environment of a run's processes
+
+Today a run's processes inherit the environment of the process that launched the run. Under the queue they would get the environment of whatever process happened to start the scheduler, perhaps for another run, days before. **A run keeps getting its launcher's environment**, as a cluster's scheduler and a task spooler give a job the environment it was submitted from.
+
+```json
+{"schema_version": 1, "entry_id": "q3f9a1c", "written_at": "2026-12-15T09:43:10Z",
+ "variables": {"PATH": "…", "HF_HOME": "…"}}
+```
+
+- **The launch writes it** to a file of its own, `env/<entry_id>.json` in the queue folder, before it sends its `add`: `queue_store.write_launch_env(entry_id)`, called by `add_run` and `LocalExecutor.submit`. `variables` holds every variable of the launching process but those of `RUN_ENV_VARIABLES`. The file goes through the record doorway (format `queue_env`, number 1, every part open) with mode `0o600`.
+- **It is not in `queue.json` and not in the request**, so those stay small and hold nothing secret.
+- **The file can hold whatever the user's environment holds, tokens included.** That is why the queue folder is the user's alone, and why no sample set holds one.
+- **The scheduler builds a started process's environment from that file, not from its own.** `start_detached` and `copy_process_env` gain the keyword `base_env: Mapping[str, str] | None = None`: when given, step 1 of the environment starts from it in place of `os.environ`, and the other steps follow as today. A coordinator's workers inherit the coordinator's environment, which came from the launcher's.
+- **A missing file means the scheduler's own environment**, and a line in `scheduler.log` that says so.
+- **Deleted when the entry leaves the queue**, by the scheduler. A launch whose `add` is refused deletes its own. A file that a killed launch left is deleted by a starting scheduler, once it is older than `REQUEST_PICKUP_S` and neither an entry nor a waiting `add` names it.
+- A resume of the same entry after a restart uses the same file. A retry is a new entry, with the environment of its own click.
+
+#### States
+
+No status is added to a run's files. `pending` means waiting; why something waits is said by the queue.
+
+**A piece:**
+
+| state | meaning | the piece's record |
+|---|---|---|
+| `waiting` | not started | no `recording.yaml` entry yet. The run's `per_recording` has none for it, or `pending` with `run_id: null` after a retry or after a restart cut it off (that attempt keeps its own `recording.yaml` entry, `failed`) |
+| `starting` | given its GPUs or its slot; its coordinator is starting it | the coordinator's check of the recording runs; then the `recording.yaml` entry is reserved, `pending` |
+| `running` | its worker runs | `running` |
+| `done` | ended | the job's own terminal status, adopted as today |
+| `cut_off` | its process was lost while no scheduler was running | left as it was; the queue owns it (*Reconcile on open*) |
+| `cancelled` | cancelled before it started | the `per_recording` entry is `cancelled`: `not run: cancelled before it started` when one recording is cancelled; today's `not run: the run was cancelled first` when the whole run is (`Experiment.cancel_run`) |
+| `left_out` | chains, a later feature | |
+
+**A step:** `ready` (its record is written; its pieces wait or run) and `done`. `waiting` and `checking` belong to chains, a later feature: every step this feature adds is `ready` from the start.
+
+**An entry's state** is derived by the scheduler, for readers:
+
+| state | when | the run record's status |
+|---|---|---|
+| `waiting` | no piece has left `waiting` | `pending` |
+| `running` | some piece is `starting` or `running` | `running` (the coordinator writes it when its first piece starts; for a single job, the worker) |
+| `paused` | `paused` is set, by the user or by a restart | as it was |
+| `cut_off` | some piece is `cut_off` | left as it was until the entry is resumed or cancelled |
+| `failed` | chains, a later feature: a chain kept for a retry | |
+
+When several hold, the first of `cut_off`, `paused`, `running`, `waiting` is the state.
+
+**An entry leaves `queue.json` when it has nothing left to run and nothing only the queue knows:** a run or a single job when it ends (its record holds the outcome); a removed or cancelled entry at once.
+
+**The buckets of the app and the command line.** `pending` is counted as **waiting**, a new bucket of `gui/active_processes.py::SUMMARY_BUCKET`. Today it is counted as running. In every text the running count comes first and the waiting count second (`1 running · 4 waiting · 1 failed`), so the bucket order is `running`, `waiting`, `failed`, `cancelled`, `partial`, `finished`. A video import that waits in the app's own import queue also reads `pending`; it is an import, and is counted as today, never as the queue's.
+
+#### Handing out GPUs
+
+**What a piece wants.** A new hook says how many GPUs one recording's job can use:
+
+```python
+class ProcessingModule(ABC):
+    def gpus_wanted(self, recording_dir: Path, recording_data: dict, config: dict) -> int:
+        """The most GPUs one recording's job can use; 0 when it needs none.
+        Default: 1 when config["compute"] is a cuda or mps target, else 0."""
+
+class AnalysisModule(ABC):
+    def gpus_wanted(self, config: dict) -> int:
+        """Default 0."""
+```
+
+| module or job | `gpus_wanted` |
+|---|---|
+| detection | on cuda, the recording's number of video parts (§7 *Multi-GPU parallel processing*); 1 on mps; 0 on cpu |
+| embedding | on cuda, the number of (track, part) units (§14 *Multi-GPU embedding*); 1 on mps; 0 on cpu |
+| keypoint detect | 1 on cuda or mps; 0 on cpu |
+| tracking, keypoint tracking | the default rule: their work runs on the CPU, so 0 |
+| analysis modules | 0 |
+| training, labeling, the keypoint dataset | 1 on cuda or mps (training: the number of GPUs the user named, when several); 0 on cpu, or with no compute |
+| a dataset from a run, export | 0 |
+| distill | its `label` piece by the labeling compute, its `train` piece by the training compute |
+
+The launch calls the hook on each recording's checked config and writes the answer into the entry (`gpus_wanted`); the scheduler only reads the number.
+
+**Which GPUs a step may use** (`allowed_gpus`) comes from its compute choice (*The compute choice*): `"any"` for any free GPU, every GPU of the reading; a list, those GPU numbers; `[]`, none; `["mps"]`, the `mps` GPU. An old record keeps its old meaning: `device_indices: null` with no `any_free_gpu` means GPU 0, so a retry of an old run has `allowed_gpus: [0]` and still uses GPU 0.
+
+**On macOS** (Apple silicon) the `mps` device is one GPU, given to one piece at a time. A step whose compute is `mps` has `allowed_gpus: ["mps"]`, and the reading lists one GPU, `{index: 0, uuid: "mps", name: "Apple GPU"}`, free unless a Detail piece has it. No other program is detected on it. So a second `mps` piece waits (`gpu`) until the first ends.
+
+**The rule, each tick.** Runs take GPUs in the order they were added, and a run uses every GPU it is allowed until it finishes:
+
+```
+free  = the GPUs whose use is "free" and that no starting or running piece has;
+        for an entry with use_busy_gpus, also those whose use is "other"
+slots = cpu_slots, less the starting and running pieces that want no GPU
+if the queue is paused: give nothing
+for each entry, in queue order, that is not paused, whose experiment this scheduler holds,
+        and that it acts on:
+    for each waiting piece of its step, in order:
+        if it has a recording_id, and another piece with the same
+                (experiment, recording, module_id) is starting or running: skip it
+        if it wants no GPU: give it a slot, if slots > 0
+        else: give it up to gpus_wanted of the free GPUs it is allowed, in the order below;
+              none free for it: stop giving this entry's GPU pieces anything this tick
+```
+
+- **Which free GPU.** Among the allowed free GPUs: first one on which no `interactive[]` process has memory, then the one with the most free memory, then the lowest number.
+- **A later entry still gets a GPU that no earlier entry can use or wants.**
+- **A piece's GPUs are fixed when it starts.** A single job is one piece.
+- **Giving is greedy:** a piece takes as many allowed free GPUs as it can use, at once.
+- **Still one Detail piece per GPU**, also for an entry with `use_busy_gpus`: a GPU a starting or running piece has is never given again.
+- A piece that is given something becomes `starting`, with `gpus` and `granted_at` set.
+
+**One piece per (experiment, recording, module) at a time.** The rule applies only to a piece that has a `recording_id`. A piece with none (a single job's `job`, a distill's `label` and `train`, a batch module's `all`) waits on no other piece: two trainings, or two analysis runs, run side by side as today. The rule replaces today's two second-run refusals, which are removed from `validate`:
+
+- `DetectionModule.validate`: "No active detection run already on this recording" (§7 *Validation checks*);
+- `TrackingModule.validate`: "No active tracking run already running on this detection run" (§13 *Validation checks*).
+
+A second run of a stage on a recording is accepted and **waits** (`same_recording`) while a piece of that stage runs on that recording. **For tracking the new rule is wider than the check it replaces**, which was per detection run: two tracking runs on one recording now wait on each other, whatever detection run each reads. What the two checks were for, no two runs of one stage at once on one recording and one GPU, is kept by this rule and by one GPU job per GPU.
+
+**The waiting reasons** (`waiting_for.code` and its `text`):
+
+| code | text |
+|---|---|
+| `gpu` | `waiting for a GPU` |
+| `gpu_other` | `waiting for GPU {n}, in use by another program`: every GPU the piece may use is free of Detail's work and in use by something else. `{n}` is the lowest-numbered of them. On Windows, while `interactive[]` is not empty, the text is `waiting for GPU {n}, in use by another program or by Detail's own tools`, since nothing of Detail's can be subtracted there (*Reading the GPUs*). The only reason Start anyway is offered for |
+| `queue_paused` | `waiting: the queue is paused` |
+| `paused` | `paused` |
+| `same_recording` | `waiting for {run_id}, which runs {module} on the same recording` |
+| `cpu_slot` | `waiting for a free slot ({n} runs without a GPU are running)` |
+| `cut_off` | `cut off by a restart; resume it to run it again` |
+| `other_computer` | `paused: this experiment is now open on {computer}` |
+| `gpus_unreadable` | `waiting: Detail cannot read this computer's GPUs ({error})` |
+| `newer_queue` | `waiting for a newer Detail: this work was added by {code}, and the queue is run by an older one` (an entry the scheduler does not act on; `{code}` is the entry's `launch.code`) |
+| `step`, `checking` | chains, a later feature |
+
+An entry's `waiting_for` is that of its first waiting piece, or the entry's own reason when it has one (`queue_paused`, `paused`, `cut_off`, `other_computer`, `newer_queue`). Its `status_text` is the waiting text while it waits. A running entry's is `{module} · {done} of {total}` (the recordings of its step: `detection · 14 of 50`); a single job's is `{label} · running`.
+
+#### Reading the GPUs, and when a GPU is in use
+
+`core/gpu_state.py` is the one reader, through NVML (`pynvml`, a core dependency, which `hostinfo.nvidia_driver` already uses). `core/hostinfo.py` keeps reading only the driver and the PyTorch facts.
+
+```python
+# core/gpu_state.py
+
+GPU_BUSY_FRACTION = 0.10
+STATE_FILE_ENV = "DETAIL_GPU_STATE_FILE"
+
+class GpuReadingState(enum.Enum):
+    NONE = "none"              # no NVIDIA driver library: every Mac and every AMD or Intel machine
+    UNREADABLE = "unreadable"  # the library loaded but a call failed (error says which)
+    READ = "read"
+    SKIPPED = "skipped"        # macOS: no busy check; gpus holds the mps GPU on Apple silicon
+
+@dataclass(frozen=True)
+class GpuProcess:
+    pid: int
+    used_memory_bytes: int | None     # None where NVML gives no figure
+
+@dataclass(frozen=True)
+class GpuState:
+    index: int                        # the number nvidia-smi shows
+    uuid: str                         # "GPU-…", as nvidia-smi -L prints it; "mps" on a Mac
+    name: str
+    memory_total_bytes: int
+    memory_used_bytes: int            # the figure nvidia-smi shows (below)
+    display_memory_bytes: int | None  # memory of the processes NVML lists as graphics and not as
+                                      # compute: the desktop, and any other graphics-only program;
+                                      # None where it gives no figure
+    compute_processes: tuple[GpuProcess, ...]
+
+@dataclass(frozen=True)
+class GpuReading:
+    state: GpuReadingState
+    gpus: tuple[GpuState, ...] = ()
+    error: str | None = None
+
+def read_gpus() -> GpuReading: ...              # one read: opens NVML, reads, closes it
+def in_use_by_others(gpu: GpuState, own_pids: frozenset[int]) -> bool: ...
+
+class GpuReader:
+    """A reader that keeps NVML open between reads, for a process that reads often."""
+    def read(self) -> GpuReading: ...
+    def close(self) -> None: ...
+```
+
+- **`read_gpus`** calls `nvmlInit`, `nvmlDeviceGetCount`, and for each device `nvmlDeviceGetHandleByIndex`, `nvmlDeviceGetUUID`, `nvmlDeviceGetName`, `nvmlDeviceGetMemoryInfo`, `nvmlDeviceGetComputeRunningProcesses` and `nvmlDeviceGetGraphicsRunningProcesses` (for the display's memory), then `nvmlShutdown`. Every call is guarded, and a failure gives `UNREADABLE` with NVML's message, never "no GPU". With no driver library it gives `NONE`, with the error `no NVIDIA driver library (NVML) was found`. `nvmlShutdown` runs after any failure that follows a successful `nvmlInit`, and not after a failed one, as in `hostinfo.nvidia_driver`.
+- **`memory_used_bytes` is the figure `nvidia-smi` shows:** NVML's version-2 memory information (`nvmlDeviceGetMemoryInfo(handle, version=nvmlMemory_v2)`), which leaves out the memory the driver keeps for itself. The plain call is the fallback where version 2 is not there, and may then count that memory. Measured on idle 11 GB cards: about 444 MiB used by the plain call (3.9%), about 1 MiB by version 2.
+- **`display_memory_bytes` is the memory of the graphics-only processes.** A 3D viewer counts with the desktop, and its memory is subtracted too. That is accepted: the driver does not tell the display from another graphics program.
+- **The scheduler keeps NVML open for its life**, through one `GpuReader`; `read_gpus()` stays the one-shot for everything else. A read runs off the tick, every `GPU_READ_S`, and the tick uses the last reading. A read that has not returned after `GPU_READ_TIMEOUT_S` makes the reading `UNREADABLE`, with the error `reading the GPUs is taking too long`, until one returns. How long one read takes is measured when the scheduler is built.
+- **On macOS** it calls no NVML and returns `SKIPPED`: on Apple silicon (`platform.machine() == "arm64"`) with one `GpuState(index=0, uuid="mps", name="Apple GPU", memory_total_bytes=0, memory_used_bytes=0, display_memory_bytes=None, compute_processes=())`, on an Intel Mac with none. Its memory is not read, and `queue.json` shows `memory_gb: null`. No process is listed on it, so `in_use_by_others` is always false for it: it is free unless a piece has it.
+- **A GPU with MIG turned on is not supported, and not detected.** It is read as one GPU, and a GPU in that mode cannot be given to a process by its GPU id, so work given such a GPU does not find it. A known limit, which the user docs state.
+
+**The rule: a GPU is in use by something else when more than a tenth of its memory is used by something that is not Detail's and not the desktop's.** `in_use_by_others` takes the GPU's `memory_used_bytes`, subtracts the memory NVML attributes to the processes in `own_pids` and the display's memory (`display_memory_bytes`), each where NVML gives a figure, and compares what is left with `GPU_BUSY_FRACTION` of `memory_total_bytes`.
+
+- **Which programs are listed is not part of the rule.** On Windows a desktop's ordinary programs appear in NVML's lists without doing any compute, and a rule that went by the list would keep such a GPU in use for ever. A program that uses a few megabytes blocks nothing. A desktop always uses some GPU memory for its display, which is why that memory is subtracted where the driver says how much it is.
+- **`own_pids`** is the scheduler, the coordinator and worker pids of every starting or running piece, all their descendants (`psutil.Process(pid).children(recursive=True)`: pool children, data loader workers), and every `interactive[]` pid (*Interactive tools*).
+- **Windows.** In WDDM mode NVML gives no memory figure per process, so nothing is subtracted there, the display's memory included: a desktop's own use, and a Detail interactive tool that has a model loaded, count like any other program. The fraction therefore has to sit above what an idle desktop uses, and Start anyway (*Managing the queue*) is the way past it for one run. The GPU's own figures (`nvmlDeviceGetMemoryInfo`) are read in every driver mode.
+- **A program that has just started** and has not filled its memory yet reads as free for a moment. That is the risk a person takes who looks before starting a run; the rule does not try to close it.
+- **The fraction is set by a measurement** made before this feature is merged. It includes an idle Windows desktop whose display runs on the GPU, on a card with little memory: its idle use must stay under the fraction, or the fraction changes.
+
+**`use`, for each GPU in `queue.json`:** `detail` (a starting or running piece has it), `other` (in use by something else), `free`. `other_pids` lists the compute processes NVML names that are not Detail's, for the waiting text and `detail queue list`. It is never part of the rule.
+
+**No reading.** With `NONE` or `UNREADABLE`, the GPU pieces of a cuda step wait with `gpus_unreadable`; pieces that need no GPU go on. So a computer where CUDA works but NVML cannot be loaded (a container started without NVIDIA's utility capability) runs no GPU work through the queue, and the waiting text says why.
+
+**The test seam.** `DETAIL_GPU_STATE_FILE`, when set, names a JSON file in `GpuReading`'s shape that `read_gpus` returns in place of asking NVML. CI has no GPU; this is how the queue's tests give it some. The file is a test's input, never a stored record and never written by Detail, so it has no format number: `core/gpu_state.py` reads it with `json.loads(atomic.read_text(path))`, the one entry this feature adds to the record doorway's allowlist (`tests/storage/test_record_doorway.py`), with that reason. In code the name of the variable is `gpu_state.STATE_FILE_ENV`.
+
+#### One GPU numbering
+
+**Every GPU number Detail shows, stores or checks is the number `nvidia-smi` shows**, as `read_gpus()` reports it in `GpuState.index`. PyTorch's own numbering is used only inside a process, never shown or stored. Detail never sets `CUDA_DEVICE_ORDER`. Today the numbers are PyTorch's, whose default order puts the fastest GPU first, which is not always the order `nvidia-smi` shows.
+
+| where a GPU number appears | rule |
+|---|---|
+| `ComputeTarget.device_indices`, in every job and record | the numbers `nvidia-smi` shows |
+| the check that the GPUs a run names exist (`core/utils.py::check_cuda_indices`) | each number must be a `GpuState.index` of a `READ` reading (*The compute choice*, the checks). It no longer counts `torch.cuda.device_count()` |
+| the app's GPUs control, `detail doctor`'s GPU row, the app's GPU / CUDA page (`gui/cuda_doctor.py`), and the other GPUs `hostinfo` lists (`core/hostinfo.py::_gpu_line`) | `read_gpus().gpus`. `core/utils.py::cuda_device_names()`, which lists PyTorch's order, is removed. When the reading is not `READ`, no GPU is listed by number |
+| what the scheduler gives, `queue.json`'s `gpus`, `DETAIL_GPUS`, `job.json`'s `gpus`, the waiting texts, messages | the same numbers |
+| a worker the queue gave GPUs to | it gets them as UUIDs and numbers them 0 to n-1 inside (*How a piece gets its GPUs*) |
+| a process the queue gave no GPUs (a tool run in the app's or a command's own process, a test, a script that calls a runner) | the numbers become this process's CUDA numbers by UUID, through `cuda_ordinals` (below) |
+
+```python
+# core/utils.py
+
+def cuda_ordinals(nvml_indices: list[int]) -> list[int]:
+    """The CUDA device numbers this process uses for the GPUs nvidia-smi numbers
+    ``nvml_indices``: for each, the device whose UUID
+    (``torch.cuda.get_device_properties(i).uuid``) equals the reading's UUID for that number,
+    compared without NVML's ``GPU-`` prefix and ignoring case. Lazy torch import (Tenet 13).
+    When the reading is not READ, the numbers are returned as they are (today's behaviour).
+
+    Raises:
+        ValueError: a listed GPU is not visible to this process.
+    """
+
+def match_uuids(wanted: list[str], visible: list[str]) -> list[int]:
+    """The positions in ``visible`` of each UUID in ``wanted``: the pure core of
+    cuda_ordinals, tested without a GPU."""
+
+def pick_free_gpu(own_pids: frozenset[int]) -> int | None:
+    """The number of the GPU with the most free memory (memory_total_bytes -
+    memory_used_bytes) among the GPUs read_gpus() reads that are not in use by another
+    program (in_use_by_others, own_pids being this process and its children); when every
+    GPU is in use by another program, the one with the most free memory; the lowest number
+    on a tie. None when the reading is not READ."""
+```
+
+- There is no second conversion from `nvidia-smi`'s numbers to CUDA's: `core/gpus.py::devices_for` and `pin_child` use `cuda_ordinals` in their branch for a process that was given nothing.
+- **A process the queue did not start** (an interactive tool: the prompt preview, Quick segment, the image previews; a script that calls a runner) whose compute is any free GPU gets its GPU picked inside `resolve_device` and `devices_for` (*The compute choice*, rule 4), with `pick_free_gpu`. There is no separate function for the interactive tools, and no caller picks for itself.
+- **Older forms.** A GPU number in a record written before this feature was PyTorch's. It is read as `nvidia-smi`'s. On a computer with one GPU, or several of one model, the two agree. With mixed models they can differ, so a retried old run may use another card. The work and its results are the same.
+
+#### The compute choice
+
+What the user chooses is **the set of GPUs a run may use**: any free GPU, or GPU numbers. The GPUs each piece is actually given are chosen by the scheduler when the piece starts and recorded by the worker in `job.json` (`gpus`, below).
+
+```python
+@dataclass
+class ComputeTarget:
+    backend: str                        # "cpu" | "cuda" | "mps" | "cloud"
+    device_indices: list[int] | None    # cuda: the GPUs this run may use, by the numbers nvidia-smi
+                                        # shows. None with any_free_gpu False is GPU 0 alone: the
+                                        # meaning of every record written before the queue
+    cloud_provider: str | None          # unchanged; never set (§6 Data access and cloud compute)
+    cloud_instance: str | None          # unchanged; never set
+    any_free_gpu: bool = False          # cuda: any GPU that is free when the work starts
+
+    @classmethod
+    def cpu(cls) -> "ComputeTarget":
+        """This computer's CPU: what a job that needs no GPU carries, and what a stored job
+        with no compute reads as."""
+```
+
+- **"Any free GPU" is its own field**, not a new meaning of `device_indices: null`, because null already means GPU 0 in every record on disk.
+- **Serialization.** `to_dict` writes today's four keys in today's order, then `any_free_gpu` only when it is true. So a job that does not use it keeps today's shape. `from_dict` reads as today (`records.known_keys`).
+- **The default becomes any free GPU.** `core/utils.py::default_compute` returns, for cuda, `any_free_gpu=True, device_indices=None` (today `device_indices=[0]`). Only the scheduler can choose a free GPU, which is why the default changes with this feature and not before.
+- **Older forms.** A record from before has no `any_free_gpu`, so `device_indices: null` reads as GPU 0 alone and `[n, …]` as those GPUs. A retry, or a script built from an old record's stored config, keeps that meaning. Only a new choice made on a surface defaults to any free GPU. The app's **Start from** has never restored where a run runs, so it shows the form's own choice, Any free GPU.
+- **`any_free_gpu` is an experiment feature**, the first row of `EXPERIMENT_FEATURES` (§2 *Stored formats*; §3 *The experiment's number*): id `compute_field`, a stored `ComputeTarget` that holds `any_free_gpu`, in any record that stores one. A copy older than `v1.1.0` builds the class with `cls(**d)` and stops with a `TypeError` on every read of the job. It is raised by the launch, inside its copy block and just before its record (*Adding work*, step 5). `core/stored_features.py::job_features` gains its case: `compute_field` for a compute block that holds `any_free_gpu`. So **the first GPU run started with the default choice raises the experiment's number**; an experiment used only on the CPU, or only with GPU numbers named, stays at 1. A copy from `v1.1.0` up to this feature reads past the key: a retry made there runs on GPU 0, at once, with no queue.
+- **On macOS** a job with backend `mps` carries `device_indices: None` and `any_free_gpu: False`. GPU numbers and any free GPU are for cuda only.
+
+**Resolving the device.** `resolve_device(compute, supported_backends) -> str` keeps its signature:
+
+| backend | rule |
+|---|---|
+| `cuda` | (1) The process was given GPUs (`core/gpus.given_devices()` is not `None`): those devices, `"0"` or `"0,1"`. `resolve_device` reads them itself, so no caller passes them and none can forget to. (2) Nothing given, `device_indices` listed: `cuda_ordinals(device_indices)`, joined the same way. (3) Nothing given, `device_indices` `None`, `any_free_gpu` false: `cuda_ordinals([0])`, GPU 0, the old meaning. (4) Nothing given, `any_free_gpu` true. In a process the queue started (`DETAIL_QUEUE_ENTRY` is set): `ValueError("this job asks for any free GPU but was given none; it must be started through the queue")`, which is a bug, never a user's path. In any other process (an interactive tool, a script that calls a runner): the GPU `pick_free_gpu(own_pids)` picks, `own_pids` being this process and its children, as `cuda_ordinals([n])`; and PyTorch's device 0 when it returns `None` (the reading is not `READ`). The picking is inside `resolve_device`, so no caller has to remember it |
+| `mps`, `cpu` | unchanged |
+
+A job that can use several GPUs (detection and embedding, one per part or unit; training with several GPU numbers named, in the `"0,1"` form Ultralytics takes) uses every GPU it was given. With any free GPU, training takes one.
+
+**Every job class carries a `compute`**, so the queue reads what a job needs from one field:
+
+| job class | `compute` today | with this feature |
+|---|---|---|
+| `DetectionJob`, `LabelingJob`, `TrainingJob`, `EmbeddingJob`, `KeypointDetectJob` | required | the same field |
+| `KeypointDatasetJob` | optional | unchanged: `None` reads as `ComputeTarget.cpu()` |
+| `TrackingJob`, `KeypointTrackJob`, `DatasetExportJob`, `ExportJob`, `LocationAnalysisJob`, `QueryJob`, `TemporalClusteringJob` | none | `compute: ComputeTarget = ComputeTarget.cpu()` |
+| `PromptTestJob`, Quick segment's config | required | the same field |
+| `RenderPreviewJob` | none | none: it is not an executor job; it renders in the app's process |
+
+- **Written only when it is not `ComputeTarget.cpu()`**, for the classes that had none: `to_dict` leaves the key out, so such a job keeps today's dict. A stored job with no `compute` key reads as `ComputeTarget.cpu()`.
+- `compute` reaches a record's `params` through `job_params` where a record has `params`. It is not an identity field.
+- No method and no command gains a compute argument for these classes: their work runs on the CPU. `build_job` takes `config.get("compute") or ComputeTarget.cpu()`.
+- Guard: `tests/core/test_job_fields.py` sweeps the job registry and fails when a registered job type has no `compute` field.
+
+**One config model** is the single source of the choice's labels, help and defaults, which the app's compute row (`gui/compute_target.py::ComputeTargetRow`) and the command line's `--backend` and `--device` (`cli_compute.py::backend_options`) hand-write today:
+
+```python
+# configs/compute.py
+
+class ComputeChoice(BaseModel):
+    backend: Literal["cuda", "mps", "cpu"] | None = Field(
+        None,
+        description="What runs the model: an NVIDIA GPU (cuda), an Apple GPU (mps) or the "
+        "CPU. Left empty: the fastest one this computer has that the model can run on.",
+        json_schema_extra={"label": "Backend", "advanced": True},
+    )
+    gpus: Literal["any"] | list[int] = Field(      # each >= 0, no repeats
+        "any",
+        description="Which GPUs this run may use: any free GPU, or the GPU numbers listed, "
+        "as `nvidia-smi` and `detail doctor` show them. The run waits until one is free. "
+        "Only for cuda.",
+        json_schema_extra={"label": "GPUs", "advanced": True},
+    )
+
+    def to_target(self, supported_backends: Sequence[str]) -> ComputeTarget:
+        """backend None becomes best_supported_backend(supported_backends); for cuda,
+        gpus "any" becomes any_free_gpu=True and a list becomes device_indices."""
+```
+
+`default_compute(supported_backends)` returns what `ComputeChoice().to_target(supported_backends)` returns.
+
+**The checks** stay in the one place every stage already calls from its `validate()` (Tenet 10), `core/utils.py::resolve_compute`, which gains:
+
+| check | action | message |
+|---|---|---|
+| `any_free_gpu` only with `cuda`, and not with GPU numbers | `ValueError` | `any free GPU applies only to the cuda backend` / `choose any free GPU or GPU numbers, not both` |
+| GPU numbers only with `cuda`, and none twice | `ValueError` | `GPU numbers apply only to the cuda backend` / `GPU {n} is listed twice` |
+| each GPU number named is one `read_gpus()` reads (`check_cuda_indices`, below) | `ValueError` | below |
+| `cuda` with any free GPU: PyTorch sees at least one GPU | `ValueError` | ``this run asks for an NVIDIA GPU (cuda), but PyTorch on this computer sees none. Choose another backend, or see `detail doctor`.`` |
+
+`check_cuda_indices(device_indices: list[int]) -> None` keeps its name and its place and reads `read_gpus()` in place of `torch.cuda.device_count()`; it no longer imports torch. NVML does not follow `CUDA_VISIBLE_DEVICES`, so the check gives the same answer in the API process, a coordinator and a worker. CI gives it GPUs through `DETAIL_GPU_STATE_FILE`.
+
+| reading | result | message |
+|---|---|---|
+| `READ`, every number read | passes | |
+| `READ`, a number not read | `ValueError` | ``GPU {n} is not on this computer; its GPUs are {list} (the numbers `nvidia-smi` and `detail doctor` show)``, `{list}` as `0 (NVIDIA RTX A6000), 1 (NVIDIA RTX A6000)` |
+| `NONE` | `ValueError` | ``this run names GPU {n}, but this computer has no NVIDIA driver. Choose another backend, or see `detail doctor`.`` |
+| `UNREADABLE` | `ValueError` | ``Detail cannot read this computer's GPUs ({error}), so it cannot check GPU {n}. See `detail doctor`.`` |
+| `SKIPPED` (macOS) | GPU numbers were already refused there: no cuda | |
+
+Refusing GPU numbers on a reading that cannot be read keeps a run that names GPUs from waiting for a GPU that may not exist. The check that PyTorch sees a GPU is new: today a cuda run with no GPU fails when the model loads.
+
+#### How a piece gets its GPUs
+
+The GPUs a piece was given travel in the environment of the process that does the piece, as a cluster's scheduler gives them:
+
+| variable | value |
+|---|---|
+| `CUDA_VISIBLE_DEVICES` | the UUIDs of the GPUs given, comma-separated, in the order given. CUDA accepts UUIDs as `nvidia-smi -L` prints them, and a UUID cannot be misread under `CUDA_DEVICE_ORDER`, whose default orders by speed and not as `nvidia-smi` does |
+| `DETAIL_GPUS` | the same GPUs by number, comma-separated, for the record and for messages |
+| `DETAIL_QUEUE_DIR`, `DETAIL_QUEUE_ENTRY`, `DETAIL_QUEUE_STEP`, `DETAIL_QUEUE_PIECE` | where to send `started` and `finished` |
+| `DETAIL_EXPERIMENT_DIR`, `DETAIL_RUNNER_MODULES`, `PYTHONPATH`, `DETAIL_CODE_COPY` | set by `start_detached`, as today. The runner modules are the entry's `launch.runner_modules` for every process the scheduler starts, and the list a coordinator was started with for every worker it starts |
+| `DETAIL_LIBRARIES_FILE` | set by a coordinator in its own environment, so every worker it starts gets it (*The libraries check before each recording*); never set by the scheduler |
+
+- The scheduler sets the queue's variables for a single job's worker; a coordinator sets them for each piece's worker (`LocalExecutor.start`). On macOS nothing about a GPU is set.
+- **`DETAIL_GPUS` marks a process the queue gave GPUs to**, so a `CUDA_VISIBLE_DEVICES` the user set for their own reasons is never mistaken for a grant.
+- **Nothing stale is passed on.** `RUN_ENV_VARIABLES` gains `DETAIL_QUEUE_DIR`, `DETAIL_QUEUE_ENTRY`, `DETAIL_QUEUE_STEP`, `DETAIL_QUEUE_PIECE` and `DETAIL_GPUS`, so `start_detached` removes them from what a process inherits, and it also removes `CUDA_VISIBLE_DEVICES` when the starting process has `DETAIL_GPUS` (it is then a grant of that process's). So a piece that needs no GPU, started by a process that had a grant, gets no `CUDA_VISIBLE_DEVICES` and no `DETAIL_GPUS`, and its `job.json` records `gpus: []`. A `CUDA_VISIBLE_DEVICES` the user set (no `DETAIL_GPUS`) is passed on as today.
+
+**Inside the worker the GPUs it was given are numbered 0 to n-1.** One module builds and reads a grant's variables:
+
+```python
+# core/gpus.py
+
+@dataclass(frozen=True)
+class GrantedGpu:
+    index: int            # the number nvidia-smi shows
+    uuid: str             # "GPU-…", or "mps"
+    name: str
+
+def grant_env(gpus: Sequence[GrantedGpu]) -> dict[str, str]:
+    """CUDA_VISIBLE_DEVICES and DETAIL_GPUS for the GPUs given; {} on macOS or for no GPU.
+    The one place that builds them: the scheduler and LocalExecutor.start both call it."""
+
+def given_gpus() -> list[str] | None:
+    """The GPUs the queue gave this process, as UUIDs in the order given: the entries of
+    CUDA_VISIBLE_DEVICES when DETAIL_GPUS is set; None otherwise (a process the queue did
+    not start, such as the app running a tool)."""
+
+def given_devices() -> list[int] | None:
+    """PyTorch's device numbers for the GPUs given, 0..n-1; None when nothing was given.
+    The positions resolve_device returns in a process the queue gave GPUs to."""
+
+def devices_for(compute: ComputeTarget) -> list[int]:
+    """The CUDA device numbers a multi-GPU job spreads over.
+
+    Given GPUs: given_devices(). Nothing given: utils.cuda_ordinals(compute.device_indices),
+    or utils.cuda_ordinals([0]) when device_indices is None and any_free_gpu is false (the
+    old meaning, GPU 0). Nothing given and any_free_gpu: resolve_device's rule 4, so one GPU
+    picked with pick_free_gpu in a process the queue did not start.
+
+    Raises:
+        ValueError: any_free_gpu with nothing given in a process the queue started, with
+            resolve_device's message for its rule 4; and what cuda_ordinals raises for a
+            listed GPU this process cannot see.
+    """
+
+def pin_child(device: int) -> None:
+    """In a pool child, before torch is imported: pin the child to the GPU its parent numbers
+    ``device`` (one of devices_for's numbers).
+
+    CUDA_VISIBLE_DEVICES becomes the entry at position ``device`` of the inherited
+    CUDA_VISIBLE_DEVICES when one is set: one of the UUIDs the queue gave, so the child uses
+    one of its run's GPUs and never another GPU of the machine; or, in a process the queue did
+    not start, an entry of a list the user set. With none set it becomes str(device), today's
+    behaviour: the child inherits CUDA_DEVICE_ORDER, so the number means the same device as in
+    the parent, whose numbers came from cuda_ordinals."""
+```
+
+**Workers choose among the GPUs their run was given, not among all GPUs:**
+
+| site | today | with this feature |
+|---|---|---|
+| `pipeline/detection.py::_resolve_device_indices` | `device_indices` or `[0]` | `gpus.devices_for(job.compute)` |
+| `pipeline/embedding.py::_resolve_device_indices` | the same | the same change |
+| `pipeline/_detection_worker.py::pool_initializer` | `os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_idx)` | `gpus.pin_child(gpu_idx)` |
+| `pipeline/_embedding_worker.py::pool_initializer` | the same | `gpus.pin_child(gpu_idx)` |
+| `core/utils.py::resolve_device` (training, keypoint detect, detection and embedding on one device; every interactive tool) | `device_indices or [0]` as the device string | the four rules of *The compute choice* |
+
+Guard: no assignment to `CUDA_VISIBLE_DEVICES`, and no environment entry of that name, outside `core/gpus.py` (a source scan, with a negative case).
+
+**Recorded when it starts** (Tenet 9). Every worker writes, before its runner starts, an envelope key `gpus` into its `job.json`:
+
+```json
+"gpus": [{"index": 0, "uuid": "GPU-8932f937-…", "name": "NVIDIA RTX A6000"}]
+```
+
+`[]` for work on the CPU; `[{"index": 0, "uuid": "mps", "name": "Apple GPU"}]` on macOS; absent in a `job.json` made before this feature, whose GPU was whatever `compute.device_indices` named, `null` meaning GPU 0. This key is the one record of the GPUs a piece used. The worker reads it off its environment (`DETAIL_GPUS` and `CUDA_VISIBLE_DEVICES`) and the reading. The worker also writes its own `pid` at start (`rundir.set_pid`; today the launching process writes it after the spawn), so a worker the scheduler started is found by a later cancel without the scheduler writing an experiment file.
+
+#### What a worker does when it starts
+
+`executor/worker.py::main`, in this order. All of it is in `main`, before `run_job`, which tests call directly:
+
+1. **The copy guard** (`codefiles.require_copy()`), before any runner module is imported. It writes nothing: a failure is kept.
+2. **Hold the experiment** (`experiment_lock.hold(DETAIL_EXPERIMENT_DIR)`). Refused: it writes nothing in the experiment, sends `finished` with `status: cancelled` and the refusal's text when the queue started it as a single job, and exits with status 1.
+3. A kept failure of the guard is recorded now: `failed` with the guard's text; `finished` follows; exit status 1.
+4. **Write its `pid`** (`rundir.set_pid`).
+5. **A job already cancelled runs nothing.** When `job.json`'s status is terminal, or the run's cancel marker is set (a cancel that reached the run while it waited), it leaves the status as it is, writing `cancelled` with `cancelled before it started` if it was not terminal, and exits. Today `run_job` sets `running` without looking.
+6. `run_facts.record_build(run_dir)`.
+7. **The libraries check**, `run_facts.check_libraries(rundir.libraries_reference(run_dir))`, against the reference the launch wrote at the click. So a reinstall between the click and the start is caught at the start, and a resume of the same entry after a restart compares with the same reference: for a cut-off job, the cut-off run's own.
+8. **A cut-off job run again** (`--restarted`; *Restarts*), only now, so that a cancelled job and one whose libraries changed make no new run. When the job's runner has `RunnerSpec.run_again`, the worker calls it: it makes the new run, marks the cut-off run `failed` (its record and its `job.json`) with `cut off by a restart; run again as {new_id}`, sends `moved`, and carries on as the worker of the new run directory, where it writes its `pid` and `build.yaml` again. A runner without `run_again` (training) carries on in its own run directory, which resumes as today.
+9. **Write `gpus`** into `job.json`.
+10. `run_job`: `status: running`, the record's status through `RunnerSpec.set_record_status` (*Adding work*), and the runner, as today.
+
+**`finished` always follows.** A single job's worker sends it itself, however it ended (complete, failed, cancelled, refused by a check); for a recording of a run, the coordinator sends it. A `finished` frees the piece's GPUs. A worker that dies before it can send one is seen by the scheduler (*The scheduler process*).
+
+#### Adding work: every launch goes through the queue
+
+**Every launch, in this order:**
+
+1. **`require_experiment_lock`** (*The experiment lock*). A process that already holds the experiment returns at once; one that cannot have it is refused and writes nothing.
+2. **The update check:** `codefiles.require_unchanged()`. It refuses when Detail's code changed since this process started (`CodeChangedError`, the *Updated* text). A quick look that writes nothing.
+3. **The full check, as today** (Tenet 10), run by the code this process loaded, which step 2 has just found unchanged. No copy is taken yet: a launch refused for a mistyped setting makes no copy and waits for none.
+4. **The copy.** `with code_copies.for_launch(progress) as code:` is taken here, around every later step. It refuses again if the code changed during the checks, and otherwise reuses or makes the copy of the code this process started with and holds it. **Nothing is written in the experiment before it**: no record, no run file, and not the experiment's number.
+5. **Inside the block: the experiment's number, then the record.** First `storage/experiment.py::require_number`, for every feature that `job_features` finds in a job dict or a config the launch is about to write. The launch keeps each recording's checked config for this. It is the one place every launch raises a feature, and a later feature adds its own call here. It comes after the copy because it writes `config.yaml`: a launch refused at the copy must not leave a raised number for a run that was never added. The scan that holds "no launch writes in the experiment before it takes its copy" (`tests/api/test_launch_after_update.py`) counts `require_number` among the writes. Then the record is written with `status: pending`, with the run's libraries reference beside it. A run queued again (`retry_run`, `resume_training`, `resume_distill`) first removes its old `coordinator.pid` (for a single job, the `pid` in its `job.json`), so a waiting run never carries the pid of an attempt that is gone, and reconcile can tell "never ran".
+6. **The `add`:** first the entry's environment file (`queue_store.write_launch_env`, *The environment of a run's processes*), then one request whose entry is built by `queue_store.entry_for_run` (below), with `code.to_launch(runner_modules=...)` as its `launch`, followed by `queue_store.ensure_scheduler(code)`. The launch waits for the answer (`queue_store.wait_answer`).
+7. **The `for_launch` block ends**, and the launch's own hold on the copy is let go. From the answer on, the queue names the copy, which keeps it (*When a copy is removed, with the queue*).
+
+The launch starts nothing itself. The run then waits, starts and ends as the queue says.
+
+- **A launch whose full check fails** leaves no record and makes no copy. **A launch refused at the copy** (*Updated*, *Copy failed*, *Copy damaged*) has written nothing in the experiment: no record, and no raised number.
+- **A launch the scheduler does not answer** within `ANSWER_WAIT_S` raises `QueueNotAnsweringError` with the *Added, not answered* text, which says that the run was added and must not be added again. Its record stays `pending` and its request stays in the folder: the next scheduler to start applies it, and reconcile treats the record as listed meanwhile. The sweep does not remove the copy meanwhile, though the launch no longer holds it: an `add` request that no scheduler has applied yet keeps the copy it names.
+- **When the queue refuses an `add`** (an older scheduler: the *Older queue* text), the launch undoes its step 5 as Remove from queue does (*Managing the queue*): a record it created is deleted, with the libraries reference beside it, and a record it set back to `pending` is put back as it was, with the libraries reference it had. It also deletes its environment file. It then raises `QueueRefusedError` with the scheduler's message. The experiment's number, if step 5 raised it, stays raised: it never goes back.
+- **Stored settings are read as they were stored.** `retry_run` starts from a run's stored settings. It refuses no setting this Detail does not know: a record's format number is what refuses a record a newer Detail wrote, and a key this Detail does not know is kept and not acted on (§2 *Members this Detail does not know*). The module's full check then runs on the settings, as today.
+
+| launch | today | with the queue |
+|---|---|---|
+| `Experiment.run_processing` | full check; `run.yaml` `running`; starts the coordinator | the order above, with the stage `Adding to the queue` after today's stages; `run.yaml` with `status: pending`; an `add` of kind `run`, one piece per recording; returns an `AttachedRun` |
+| `Recording.run`, and `run_detection`, `run_tracking`, `run_embedding`, `run_keypoint_detect`, `run_keypoint_track` | check, reserve the `recording.yaml` entry, start a worker | `Experiment.run_processing(module_id, [self.id], config)`: a run record `run_NNN` is made, and the run waits in the queue like every run; returns a `RecordingRun` (*One-recording runs*) |
+| `retry_run` | starts the coordinator | a new click with its own copy; resets the incomplete recordings as today; `status: pending`; removes `coordinator.pid`; an `add` (a new entry, whose pieces are the incomplete recordings) |
+| `run_analysis`, `generate_dataset`, `label_dataset`, `keypoint_dataset`, `train_model`, `run_export` | the record `running`; `LocalExecutor.submit` starts the worker | the record `pending`; `LocalExecutor.submit(job, code=code, entry=...)` writes `job.json` (`pending`) and sends an `add` of kind `job` |
+| `resume_training` | the record `running`; submit | a new click with its own copy; the record `pending`; `job.json`'s status set back to `pending`, its `pid` removed, its cancel marker cleared as today; an `add` of kind `job` (a new entry, the same run directory) |
+| `distill`, `distill_keypoints`, `resume_distill` | the record `running`; starts the distill coordinator | the record `pending` (`resume_distill` also removes `coordinator.pid`); an `add` of kind `distill`, one piece per stage that needs one (`label`, `train`) |
+| the interactive tools (the prompt test, the render preview, the input image preview, Quick segment and every tool of §27), installing a model, the model archive export | in the caller's process | unchanged, not queued (*Interactive tools*) |
+| the video import, preview building | their own queues in the app | not queued; they keep their own queues. A video import is still refused after an update (§15) |
+
+**`LocalExecutor` splits in two.** Both forms take the required `code`, so no path can start or queue a run without a copy:
+
+```python
+# executor/local.py
+
+class LocalExecutor(Executor):
+    def submit(self, job: Job, *, code: CodeCopy, entry: QueueEntrySpec) -> str:
+        """Write the run directory's job.json (pending) and the job's libraries reference,
+        and add the job to the queue (kind "job", its `launch` from
+        code.to_launch(runner_modules=...) with this executor's runner modules); wait for the
+        scheduler's answer. Starts nothing. `entry` carries what the queue needs beyond the
+        job and its copy.
+
+        Raises:
+            QueueRefusedError, QueueNotAnsweringError."""
+
+    def start(self, job: Job, grant: Grant, *, code: CodeCopy) -> str:
+        """Write job.json and start the worker now, through
+        start_detached(code=code, ...), with the grant's GPUs and the queue's variables in
+        its environment. Only a coordinator that was given a piece calls this; `code` is the
+        copy the coordinator runs from."""
+
+def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
+    """Add a run that a coordinator runs (a processing run, a distill) to the queue: write the
+    run's libraries reference in run_dir, send the `add` with ensure_scheduler(code), wait
+    for the answer, and return the entry's id. Starts nothing.
+
+    Raises:
+        QueueRefusedError, QueueNotAnsweringError."""
+
+@dataclass(frozen=True)
+class Grant:
+    entry_id: str
+    step: int
+    key: str                        # the piece
+    gpus: tuple[GrantedGpu, ...]    # () for a piece that needs no GPU
+
+@dataclass(frozen=True)
+class QueueEntrySpec:
+    experiment_dir: Path
+    record_kind: str      # "analysis" | "dataset" | "model" | "export"
+    run_id: str
+    label: str            # what the queue's What column says
+    gpus_wanted: int
+    allowed_gpus: str | list[int] | list[str]   # "any", GPU numbers, [] or ["mps"], read off the job's compute
+    inputs: list[dict]    # the existing runs it reads (What waits is protected from deletion)
+    resume: bool = False  # resume_training: start the worker on the existing run directory
+    record_before: Mapping | None = None   # what a resume replaced (below); None for a new run
+```
+
+- **The copy travels as `submit`'s own `code` argument**, not inside `QueueEntrySpec`: one required parameter, which the spawn-seam guard checks has no default, on every function that starts or queues a run (`start_detached`, `LocalExecutor.submit`, `LocalExecutor.start`, `add_run`).
+- **`add_run` takes the place of `spawn_coordinator` at the launch sites**, and `spawn_coordinator` goes: the scheduler starts coordinators through `start_detached` itself. The libraries reference is still written in the two functions every launch adds its run through (`add_run` and `submit`), not in each launch method, so a new launch cannot leave it out. Its `entry` key holds the queue entry's id.
+- **`Executor.submit`** in the protocol keeps its two parameters; `LocalExecutor.submit` takes the keyword `entry` as well.
+- **The runner modules a launch passes on:**
+
+  ```python
+  # executor/runners.py
+  def launch_runner_modules(default: Sequence[str]) -> tuple[str, ...]:
+      """The runner modules the processes this process starts import. In a process running
+      from a copy that was started with DETAIL_RUNNER_MODULES (a coordinator): that list, so a
+      run's workers import what its launch chose. Otherwise (a launch): ``default``, the launch
+      site's PIPELINE_RUNNERS, which already holds each stand-in module that
+      DETAIL_EXTRA_RUNNER_MODULES names."""
+  ```
+
+  Every launch site passes `launch_runner_modules(PIPELINE_RUNNERS)`. The result is what `CodeCopy.to_launch(runner_modules=…)` writes into the entry, and what `LocalExecutor.start` passes to `start_detached`.
+
+**One entry builder.** Every entry of an `add` request is made by one function, so the entry's shape has one writer besides the scheduler:
+
+```python
+# storage/queue_store.py
+
+@dataclass(frozen=True)
+class StepSpec:
+    kind: str                                         # a step's kind (queue.json)
+    module_id: str
+    run_id: str | None
+    run_dir: str | None                               # POSIX, from the experiment folder
+    allowed_gpus: str | list[int] | list[str]         # "any", GPU numbers, [] or ["mps"]
+    pieces: tuple[tuple[str, str | None, int], ...]   # (key, recording_id, gpus_wanted)
+    inputs: tuple[dict, ...] = ()
+
+def entry_for_run(experiment_dir: Path | str, kind: str, steps: Sequence[StepSpec], *,
+                  label: str, launch: Mapping, added_from: str,
+                  record_before: Mapping | None = None) -> dict:
+    """The entry an `add` request carries: a new id, experiment_dir through experiment_key,
+    experiment_name from config.yaml, label, added_at, place "local", chain null,
+    record_before, every piece `waiting` and every step `ready`. Computes nothing from a
+    module: the caller passes each piece's gpus_wanted and each step's inputs, read off its
+    checked configs."""
+
+def step_entry(index: int, spec: StepSpec) -> dict:
+    """One step of an entry, its pieces `waiting`."""
+```
+
+- Its callers: `run_processing` (and through it `Recording.run`), `retry_run`, `LocalExecutor.submit` (from its `QueueEntrySpec`) and the distill launches.
+- `added_from` is `gui`, `cli` or `api`, by the process's kind (`app`, `command`, anything else).
+- **`record_before`** is what a launch that queues an existing run again replaced in step 5, so that Remove from queue can put it back: `status` (the record's status before); for `retry_run`, `per_recording` (each reset recording's entry as it was); for `resume_training`, `job_status` (the status `job.json` had); and `libraries`, the run's libraries reference as it was before this click replaced it (its whole body, or `null` when the run had none). It is `null` for a launch that created its record.
+- Guard: no dict literal holding a `launch` key in `detail/` outside `entry_for_run` and `executor/scheduler.py` (a scan, with a negative case).
+
+**A waiting single job's handle works as today.** `ExecutorRunHandle` over a job that waits polls `job.json`, whose `pid` is absent until the worker starts, and `stream_progress` already treats an absent pid as nothing to conclude.
+
+**A single job's record turns `running` when its worker starts.** `RunnerSpec` gains `set_record_status: Callable[[Path, str], None] | None = None`. The worker calls it with `running` right after it writes `status: running` into `job.json`. It is registered from the existing setters: the analysis modules (`analysis_store.set_analysis_status`), training (`models_store.set_model_status`), the dataset export, labeling and the keypoint dataset (`datasets_store.set_dataset_status`), and export (`export_runs_store.set_export_status`).
+
+**A cut-off single job that cannot resume runs again as a new run.** `RunnerSpec` also gains `run_again: Callable[[Path, Path], Path] | None = None`, `(experiment_root, cut_off_run_dir) -> new run directory`. It claims a new run id from the kind's own allocator, writes the new run's record and `job.json` (`pending`) with the cut-off job's settings (a new `job_id` and `created_at`), and copies the cut-off run's libraries reference into the new run folder unchanged, since it is the same click (`run_facts.copy_libraries`, below). It is registered for the analysis modules, the dataset export, labeling, the keypoint dataset and export, beside `set_record_status`; `None` for training, whose runner resumes in its own folder. The worker calls it when the scheduler starts it with `--restarted`.
+
+```python
+# storage/run_facts.py
+def copy_libraries(path: Path, recorded: Mapping, *, entry: str | None) -> None:
+    """Write ``recorded`` (a click's python and libraries, as a run's own reference holds
+    them) as the reference at ``path``, unchanged, never reading the libraries installed now.
+    Its two uses: the new run of a cut-off single job, and putting a run's earlier reference
+    back when a retry's or a resume's entry is removed."""
+```
+
+**What waits does not read a recording that changes.** While work is queued, the deletes refuse to remove what it reads (*What waits is protected from deletion*), so the full check made at the add stays true. A recording of a processing run is checked again when it starts, as today. A single job is not checked again at its start.
+
+#### One-recording runs
+
+Running one recording from the command line or from Python goes through the queue like every other run, by one start path:
+
+- **A run record is made.** `Recording.run`, and every `run_<module>` wrapper, is `Experiment.run_processing(module_id, [self.id], config)`: the same checks, a `run_NNN` with `status: pending`, an `add` of kind `run` with one piece. The run appears on the experiment's Runs page and in Active processes like any other. Today these calls go straight to a worker and write no `run.yaml`.
+- **Python returns at once, as today.** The `RecordingRun` handle's `wait()` waits. Its `id` is the per-recording run id (`det_04`) once the piece has started, and `None` before, so a script that waits and then passes `run.id` to the next stage works as today. Its `processing_run_id` is the `run_NNN`, from the start.
+- **The command waits and shows progress.** `detection run`, `tracking run` and `embedding run` print the queued run, the waiting text while it waits, then today's bar (§15).
+- **Ctrl-C cancels the run, as today.** `RecordingRun.owns_worker` is true, so the command line's `_interrupted` cancels: `RecordingRun.cancel()` is `Experiment.cancel_run(processing_run_id)`, which tells the queue first (below). A run still waiting ends `cancelled`, with its recording `not run: the run was cancelled first`, and its record stays, as a cancel leaves one today. A running one is cancelled as today (graceful, then force).
+- **`--no-wait`** prints the queued run and returns, while the run waits and runs on.
+- The `process <module>` commands keep today's Ctrl-C, which detaches (`AttachedRun.owns_worker` is false); their new `--no-wait` returns at once.
+
+#### Every cancel tells the queue first
+
+A cancel that reaches a run while it waits must stop the queue from starting it, not only mark the record:
+
+- `Experiment.cancel_run` sends `cancel` for the run's entry (its waiting pieces become `cancelled`), then does today's work: the cancel marker, the kill of the coordinator, the cancel of each recording.
+- `local.cancel_run_dir`, the path of every single-job cancel and of `Recording.cancel_run`, first sends `cancel` for the entry whose single job's run directory it is, when `queue.json` lists one, then does today's work.
+- **A scheduler that does not answer does not stop a cancel.** The record and the cancel marker are still written, and a worker or a coordinator started later finds the marker and runs nothing.
+
+#### Coordinators under the queue
+
+The coordinators stay. They no longer decide when a recording starts. What changes in `executor/coordinator.py`, `RunOrchestrator`, `executor/distill_coordinator.py` and `DistillOrchestrator`:
+
+1. **Started by the scheduler**, from the entry's code copy, through `local.start_detached`. A coordinator's `main`, in this order:
+   1. the copy guard (`codefiles.require_copy()`), kept;
+   2. `Experiment.open`, which holds the experiment. Refused: it writes nothing in the experiment, sends `step_done` with status `cancelled` and the refusal's text, and exits with status 1;
+   3. a kept failure of the guard is recorded on the run (`failed`, the *Copy missing* text); `step_done` follows;
+   4. it writes its pid file: `runs/<id>/coordinator.pid` (`runs_store.set_coordinator_pid(..., os.getpid())`; today `run_processing` writes it after the spawn) or `distill/<id>/coordinator.pid`. It is still a bare integer, so `kill_coordinator`, `coordinator_alive` and reconcile find it and match it by the run directory on its command line, as today;
+   5. a run whose cancel marker is already set (cancelled while it waited), or whose record is already terminal (failed by reconcile while its `add` waited for a scheduler), starts nothing: it rolls up as `Experiment.cancel_run` does, sends `step_done` and exits. The pid file is written before this look, and a cancel writes its marker before it looks for the pid file, so one of the two always sees the other;
+   6. it sets `os.environ["DETAIL_LIBRARIES_FILE"]` to the reference the launch wrote at the click, so every worker it starts compares with it. A resume of the same entry after a restart keeps it.
+2. **It settles what a restart cut off**, before it starts anything: for each recording whose `per_recording` entry is active, it reads that piece's `job.json`. A terminal status is adopted, and sent as `finished`. A worker still alive (`local.worker_alive`) is followed to its end. Otherwise the `recording.yaml` entry is set `failed` with `cut off: the computer restarted or Detail stopped while it ran`, and the `per_recording` entry is reset to `pending` with `run_id: null`, so the piece runs again under a fresh per-recording id, as `retry_run` does today.
+3. **It starts what its pieces were given.** Every `SCHEDULER_TICK_S` it reads `queue.json`. For each piece of its step that is `starting` and that it has not taken since that `granted_at`, it starts a thread that:
+   1. calls the recording's start path, `Recording._start(module_id, config, grant, *, code)`, which is the body of today's `Recording.run`: resolve the upstream spec; the full `validate`; the experiment's number for the checked config (a no-op, since the click raised it); reserve the `recording.yaml` entry `pending` under a new id; build the job; `LocalExecutor.start(job, grant, code=code)`, `code` being the copy the coordinator runs from;
+   2. sends `started`;
+   3. pumps progress into `progress.json`, as today;
+   4. waits (`_RecordedRun.wait`, which adopts the job's status into `recording.yaml` through `Recording._set_run_status`);
+   5. sends `finished`. So everything `_set_run_status` does when a piece ends is done before its `finished`.
+
+   A piece whose check fails at its start ends `failed` with the check's message and never starts a worker. `run.yaml` turns `running` when the first piece starts.
+4. **How many pieces run at once is what the scheduler gave.** `ProcessingModule.recording_parallelism()` is no longer read and is removed.
+5. **It ends** when every piece of its step is `done` or `cancelled`: it rolls up `run.yaml` with `roll_up_run_status` (unchanged), sends `step_done` and exits.
+6. **Cancel is as today:** the run's cancel marker stops it starting pieces it was given, and the API cancels the live pieces (*Managing the queue*).
+7. **With no scheduler answering** (it died), the coordinator keeps waiting and keeps the experiment's lock fresh. Its requests wait in the folder.
+
+`DistillOrchestrator` starts its `label` and `train` pieces the same way, through internal start forms of labeling and training that take a grant and the coordinator's copy (`Experiment._start_label_dataset`, `Experiment._start_train_model`, each `(…, grant, *, code)`) in place of the public, queued `label_dataset` and `train_model`. Its `register` stage needs no piece. A batch module (none is registered, §6.5 *Scope*) is one piece, with the key `all`.
+
+#### Managing the queue
+
+On every surface: see what is running, waiting and failed, in order, and which GPU each running piece is on; pause and resume the queue; pause and resume one run; move an entry; remove a waiting entry; cancel a running one.
+
+| action | applies to | what happens |
+|---|---|---|
+| Pause the queue | the queue | nothing more is given. Running pieces finish; nothing is frozen midway. A piece that is already `starting` keeps what it was given |
+| Resume the queue | the queue | the user's pause ends, and giving goes on, in order. Every entry a restart cut off is released too, and goes first (*Restarts*) |
+| Pause (one entry) | a waiting or running entry | its waiting pieces are given nothing; its running pieces finish |
+| Resume (one entry) | a paused entry | it takes its place again; one a restart paused goes to the front |
+| Start anyway | an entry with a piece waiting for a GPU that another program is using (`gpu_other`) | after the confirmation `GPU {n} is being used by another program ({used} of {total} GB in use). Starting {label} there may make it, or the other program, run out of memory. Start anyway?`, a `start_anyway` request: this entry's pieces may take such a GPU, for the rest of this run. Still one Detail piece per GPU. Not offered for any other waiting reason, and not kept by a retry |
+| Move up, down, or to a position | any unfinished entry | changes which entry gets the next free GPU; running pieces are untouched |
+| Remove from queue | an entry none of whose pieces ever left `waiting` | the entry is dropped, and the launch's own changes are undone (below). An entry a restart cut off has started, so Remove is refused for it as for any entry that started |
+| Cancel run | an entry with something starting, running or cut off | a `cancel` request (nothing more is given; waiting pieces `cancelled`), then today's cancel of the run: `cancel_run` (a processing run; it also kills the coordinator), `cancel_analysis`, `cancel_model`, `cancel_dataset`, `cancel_export`, `cancel_distill` |
+| Cancel one recording | a piece of a running processing entry | waiting: `cancelled`, `not run: cancelled before it started`. Running: today's `Recording.cancel_run` |
+
+- **The confirmation's figures** are those of GPU `{n}` in `queue.json`'s `gpus[]`: `{used}` is its `memory_used_gb` and `{total}` its `memory_gb`, each with one decimal (`11.2 of 48.0 GB`). `{n}` is the GPU of the entry's waiting text.
+- **There is no standing "ignore other programs" setting.** Start anyway is said for one entry, after the confirmation, and ends with that run.
+- **What Remove from queue undoes.** Only a record that the removed launch itself created is deleted: `runs_store.delete_run` or the single-job delete, which are allowed for a `pending` record whose job never started, and nothing else of it is on disk. An entry made by `retry_run`, `resume_training` or `resume_distill` is of a run that already holds results: Remove drops the entry and puts the record back as it was before that retry or resume was added, from the entry's `record_before` (the record's status; each reset recording's `per_recording` entry; a single job's `job.json` status). **The libraries reference is put back too**: the click replaced the run's `libraries.yaml`, so Remove writes `record_before.libraries` back through the one writer of a copied reference (`run_facts.copy_libraries`, with the `entry` it named), or deletes the file when the run had none. The cancel marker that `retry_run` cleared is not put back; that is harmless, because the record is terminal again and nothing reads the marker of a terminal run. The run's outputs are never touched.
+- **Cancel run is the other way out of a cut-off entry**, beside Resume, and the app offers it. It sends `cancel`, then today's cancel of the run, which finds no process to stop. What still says `running` ends `cancelled` with `cut off by a restart, then cancelled`: each cut-off recording's entry in `recording.yaml`, the run's record, and a single job's `job.json`. Waiting recordings end `cancelled` with today's `not run: the run was cancelled first`. The entry leaves the queue.
+- **A remove reaches the scheduler first and the disk second:** the scheduler first, so that nothing can start; the record second. A record left `pending` with no entry (the API process died between the two) is failed by reconcile with `not in the queue`.
+- **The API's cancels also accept a run that has not started** (Ctrl-C on a one-recording run): it ends `cancelled` and its record stays, as after any cancel. Only the app greys Cancel run for such an entry and offers Remove from queue.
+
+#### The listing (`api/active.py`)
+
+`api/active.list_active` stays the one listing across experiments, and the queue joins it:
+
+- `ActiveRun` gains `position: int | None`, `gpus: tuple[int, ...]`, `status_text: str` and `entry_id: str | None`, all with defaults, so a record not in the queue keeps today's row.
+- A record the queue lists takes the entry's position, GPUs and status text.
+- Rows sort by queue position first; then, for the rows not in the queue, newest first (today's order).
+- `api/active.py::waiting_ids(experiment) -> dict[str, list[str]]` is new, beside `active_ids` and over the same `RUN_KINDS`, less the kinds that do not survive a quit (`survives_quit` false): the records whose status is `pending`. So a video import that waits in the app's own import queue, which also reads `pending`, is not counted: it is not the queue's. The quit prompt uses it to tell waiting work from running work.
+- Active processes polls `queue.json` (a cheap read) every 2 s while it is shown, and scans the records as today.
+
+#### The queue's settings
+
+`configs/queue.py` is the single source for the one setting, read by the command line's `--help`, the app and `Queue.set_cpu_slots`:
+
+```python
+class QueueSettings(BaseModel):
+    cpu_slots: int = Field(
+        2, ge=1, le=64,
+        description="How many runs that need no GPU may run at once, beside GPU work.",
+        json_schema_extra={"label": "Runs without a GPU at once", "advanced": True},
+    )
+```
+
+The default, 2, stands until a measurement made before this feature is merged settles it.
+
+#### Restarts, the scheduler stopping, the app closing
+
+- **The app closing changes nothing.** The scheduler, the coordinators and the workers are detached, and they keep the experiments' locks fresh. The quit prompt adds `1 run is waiting in the queue. It starts when a GPU is free, with Detail closed.` or `{n} runs are waiting in the queue. They start when a GPU is free, with Detail closed.`
+- **The scheduler stopping:** running pieces carry on, each being its own process. Nothing new starts until the next scheduler, which pauses what was cut off (*After a restart*).
+- **After a restart, or if the scheduler died:** the next time Detail is opened or a command is run, waiting runs carry on by themselves (`queue_store.wake()`), and each run that was cut off stays paused until the user resumes it or cancels it (*Managing the queue*). Detail installs nothing that starts at login.
+- **Detail says what was cut off, from `queue.json` alone, in one wording everywhere,** until no entry is paused by a restart. A user's own pause is not announced.
+
+| surface | one run | `{c}` runs |
+|---|---|---|
+| the app: the status bar, and the line above Active processes' table | `1 run was cut off by a restart. Resume it to run it again.` | `{c} runs were cut off by a restart. Resume them to run them again.` |
+| every command: one line on standard error | `1 run was cut off by a restart. Run "detail queue resume" to run it again.` | `{c} runs were cut off by a restart. Run "detail queue resume" to run them again.` |
+
+**On the resume** of an entry a restart paused (`resume_entry`, or `resume_queue` for all of them):
+
+| state at the restart | on resume |
+|---|---|
+| finished | nothing |
+| waiting | it was never paused: it starts in its order, once a Detail has woken the queue |
+| running, cut off: detection, embedding, keypoint detect, keypoint track, tracking | the entry moves to the front, keeping the order among cut-off entries, and each cut-off recording runs again from its start, under a fresh per-recording id (the coordinator's settling, *Coordinators under the queue*) |
+| running, cut off: training | from its last checkpoint: the worker is started again with `--restarted` on the same run directory, as `resume_training` runs it |
+| running, cut off: distill | by `resume_distill`'s rules: a complete labeled dataset is reused, and training resumes |
+| running, cut off: analysis, a dataset from a run, labeling, the keypoint dataset, export | none of them can run again into its own folder, so each runs again as **a new run with the same settings**: the scheduler starts the entry's worker with `--restarted`; it makes the new run through `RunnerSpec.run_again`, marks the cut-off run `failed` with `cut off by a restart; run again as {new_id}`, sends `moved` so that the entry names the new run, and runs it. Its settings are not checked again |
+| running, but its terminal status was written before the restart | finished, and never cut off: adopted by its coordinator, or for a single job by the scheduler from its `job.json`. A single job's record that its runner did not finish writing is settled by reconcile, as today, once the entry has left the queue |
+| failed with an error | stays failed until the user retries |
+
+No job's own resume behaviour changes. Resumed work runs from the entry's copy, which the queue kept while the entry was cut off, and compares with the libraries reference of the same start, since the entry is the same. A retry or a resume the user starts is a new click with its own copy and reference.
+
+#### Reconcile on open and the attach backstops
+
+Every backstop that fails an active record because its process is gone (§15) first asks the queue. **A record that this computer's queue lists as unfinished is the queue's to settle** (waiting, starting, running, paused or cut off): it is left alone.
+
+| backstop | today | with the queue |
+|---|---|---|
+| `Experiment._reconcile_run` | the coordinator is gone: adopt, fail, roll up | skipped for a run the queue lists. A `pending` record that the queue does not list and that has no `coordinator.pid` (its coordinator never ran) is `failed`, `not in the queue` |
+| `Experiment._reconcile_one_recording` | a `pending` or `running` entry with no live worker is `failed` | skipped when its run (`processing_run_id`) is listed by the queue |
+| `Experiment._reconcile_job_run` | a dead pid: `failed`; no pid: left | skipped for a listed job. A `pending` job with no pid that is not listed is `failed`, `not in the queue` |
+| `Experiment._reconcile_distill_run` | the coordinator is gone: fail; no pid: left | skipped for a listed distill run. A `pending` record that is not listed and has no `coordinator.pid` is `failed`, `not in the queue` |
+| `AttachedRun.progress`, `AttachedJobRun.progress`, `AttachedDistillRun.progress` | two dead reads: reconcile, or fail | the same question first; a listed run keeps being polled |
+| `Experiment.reconcile_imports` | unchanged (imports are not queued) | unchanged |
+
+- **"Listed"** is `api/queue.py::Queue.find(experiment_dir, kind, run_id)`: a read of `queue.json` and of the `add` requests still waiting in the requests folder (a launch the scheduler has not answered yet). It compares experiments by `queue_store.experiment_key`.
+- **A record is failed as `not in the queue` only when it was last written more than `NOT_LISTED_AFTER_S = 60` seconds ago**, by the record file's modification time, so a launch between writing its record and sending its `add` is never caught. The time is not counted from the record's `created_at`: a retry or a resume sets an old record back to `pending`.
+- **When the queue file cannot be read at all**, reconcile leaves every `pending` record alone this time, since it cannot tell, and logs `The queue file could not be read ({error}); waiting runs were left as they are.`
+- **Reconcile writes only in a process that holds the experiment** (*The experiment lock*), so another computer's queue never has its work failed here. After a take-over, the old computer's entries for that experiment wait there (`other_computer`), and their records may be failed here as `not in the queue`.
+
+Reconcile on open runs on two surfaces, each after it took the experiment:
+
+| surface | reconcile on open | the queue adds, first |
+|---|---|---|
+| the app, an experiment becoming active (`gui/app.py::_activate_experiment`, once its hold succeeded) | `reconcile_imports`, `reconcile_runs`, `reconcile_job_runs`, `reconcile_recording_runs`, each asking the queue as above | `queue_store.pick_up_requests()`, then `queue_store.wake()`, which the app also calls once when it starts, off the UI thread |
+| a command that writes or launches (`cli.py::_open_experiment`) | `reconcile_recording_runs`, asking the queue as above | `queue_store.pick_up_requests()`, then `queue_store.wake()`. Every `detail queue` command calls `wake()` too |
+
+The read-only commands reconcile nothing. A later feature that adds a step to reconcile on open adds it on both surfaces and says where in this order.
+
+#### What waits is protected from deletion
+
+"Refuse, don't orphan" (`docs/gui_design.md`) extends to queued work. Each delete that refuses while an active run depends on its target also refuses while an unfinished queue entry lists the target in a step's `inputs`. The entry's experiment is matched by `queue_store.experiment_key`:
+
+| delete | refused while |
+|---|---|
+| `Experiment.delete_run`, `Recording.delete_run` | a queued step reads the run |
+| `Experiment.delete_recording` | any unfinished queued piece is on the recording |
+| `Experiment.delete_dataset` | a queued training reads it |
+| `Experiment.delete_model` | a queued detection, training resume or keypoint run uses it |
+| `Experiment.delete_analysis`, `delete_export`, `delete_distill` | their own entry is unfinished (cancel or remove it first) |
+| `Experiment.delete` | any unfinished entry belongs to the experiment |
+| a later feature's delete or clear of stored data that a step reads | a queued step reads it; the feature that adds the delete adds its row here |
+
+The message, in the style of today's refusals: `{target} is used by {what} waiting in the queue ({entry_label}). Remove that work from the queue, or let it finish, first.`
+
+One call answers every row: `Queue.readers_of(experiment_dir, *, recording_id=None, run=None) -> list[QueueEntry]`, the unfinished entries that read the target: a step whose `inputs` name the run (`run` is `(module_id, run_id)`, or a single job's `(kind, run_id)`), or, for a recording, any unfinished piece on it. A step's `inputs` are resolved at the add by the one resolver of what a run reads (`api/run_spec.py`, through each module's `lineage_ref` and `aux_refs`), so a later change to how a record names the run it reads changes `inputs` with it.
+
+#### When a copy is removed, with the queue
+
+The copy store's rule "a copy is kept while a live in-use file names it" (*When a copy is removed*) stays, and the queue adds two. They replace the rule that stood in for them, "the sweep removes no copy when this computer's queue folder exists". **A copy is kept when any of these holds:**
+
+1. **A live in-use file names it**, as today. That covers every coordinator, worker and scheduler `start_detached` started, and a launch still holding its copy.
+2. **This computer's queue names it:** an unfinished entry of `queue.json` has it as `launch.code_key`. Waiting, paused and cut-off entries are unfinished, so a run cut off by a restart keeps the code it resumes with. When the queue file exists but cannot be read, every copy is kept this time. The live scheduler's copy is kept by its in-use file (rule 1), not by `queue.json`'s `scheduler` block.
+3. **A request not yet applied names it:** an `add` request file in this computer's requests folder (the one request that carries a `launch`) whose `launch.code_key` is the copy's key. A launch lets go of its own hold once the scheduler answers; if no scheduler applied the request (none was running, or the launch was killed after writing it), the request still keeps its copy until a scheduler applies it, and then the queue keeps it (rule 2). A request file that cannot be read keeps every copy this time.
+
+Nothing else keeps a copy. The sweep reads `queue.json` and the waiting `add` requests for this and writes neither. When the computer's id cannot be read, the queue folder cannot be named, and no copy is removed, as today.
+
+#### Interactive tools, and running out of GPU memory
+
+- The prompt preview, the embedding image preview, the input image preview, Quick segment and the tools of §27 are **not queued**: they run at once, beside queued work. Neither are the other operations that start no run: installing a model, and the model archive export.
+- So that a model they have loaded does not make queued work wait, the app, and every command that runs one of them, sends `hello` (`kind`: `app` or `command`, with its `pid` and `create_time`) when it starts and `bye` when it stops, through `Queue.hello` and `Queue.bye`. These never start a scheduler and never wait for an answer. Their pids are in `own_pids` (*Reading the GPUs*). A process that ends without its `bye` does not stay listed: each tick drops a row whose process is gone, or whose pid now belongs to another process.
+- **Out of GPU memory in an interactive tool:** Detail names the run using that GPU and offers to pause the queue or to use another GPU. `Queue.gpu_holder(index)` returns the entry that has a GPU. The message: `GPU {n} ran out of memory. It is also being used by {module} {run_id} in {experiment}. Pause the queue, or choose another GPU.` The app's buttons are Pause queue, Choose another GPU and Close; the command line prints the text with `detail queue pause`. When no entry has the GPU (the memory is another program's), the second sentence is left out.
+- How often two models fit on one GPU is not measured.
+
+#### The checks and their messages
+
+The checks of a GPU choice are in *The compute choice*. The lock's and the code copy's texts are in their own sections (*The experiment lock*, *A run keeps its code*).
+
+| name | check | where | action and message |
+|---|---|---|---|
+| Full check | today's full check of a run | every launch (unchanged) | as today |
+| Updated | Detail's code changed since this process started | every launch, step 2; a request that must start a scheduler from the sender's own code | `CodeChangedError`: `Detail was updated. Restart Detail to start new runs.` Nothing is written |
+| Copy failed, Copy damaged | the copy cannot be made, or is damaged while runs still use it | every launch, step 5 | `CodeCopyError`, with its text. Nothing is written in the experiment |
+| Copy missing | the entry's copy is missing, or holds another fingerprint, when the scheduler starts a process from it; or a run's process is not running its run's copy | the scheduler (`CodeCopy.from_launch`); the copy guard of every process of a run | the piece, job or run is `failed` with the *Copy missing* text |
+| Not answering | the scheduler does not answer within `ANSWER_WAIT_S` | every request that waits | `QueueNotAnsweringError`: `The queue on this computer did not answer. See {log} for why.` `{log}` is the path of `scheduler.log` on this computer: the text goes to the person at this computer and never into an experiment |
+| Added, not answered | the scheduler does not answer an `add` within `ANSWER_WAIT_S` | every launch | `QueueNotAnsweringError`, with a text of its own, because the run was added and must not be added twice: `{label} was added, but the queue on this computer has not answered yet. It starts once the queue answers: do not add it again. See {log} for why.` The record stays `pending` and the request waits for the next scheduler |
+| Older queue | a request with a higher number, a request `kind` the scheduler does not know, or an `add` whose entry holds an acted-on value it does not know | the scheduler | answered `ok: false`; the sender raises `QueueRefusedError`: `The queue on this computer is run by an older Detail that is still finishing its work. Add this again when that work is done.` |
+| Newer entry | an entry of `queue.json` holds an acted-on value the scheduler does not know | the scheduler | kept unchanged, never acted on; the waiting text of `newer_queue` |
+| Started | Remove of an entry that started, a cut-off entry included | `Queue.remove`, the scheduler | `QueueRefusedError`: `{label} has started, so it cannot be removed. Cancel it instead.` |
+| Not waiting for a busy GPU | Start anyway on an entry that is not waiting for a GPU another program uses | `Queue.start_anyway`, the scheduler | `QueueRefusedError`: `{label} is not waiting for a GPU that another program is using.` |
+| Nothing started | Cancel of an entry with nothing started | the app only, which greys the button | the tooltip `Nothing has started yet; Remove from queue takes it out.` |
+| Not in the queue | an entry id the queue does not have | `Queue.entry`, `Queue.move`, and every other `Queue` method that takes an entry, but `cancel` | `QueueError`: `{entry} is not in the queue.` |
+| One of by and to | `Queue.move` given both `by` and `to`, or neither | `Queue.move` | `QueueError`: `Give a move either by or to, and only one of them.` |
+| Slots | `cpu_slots` outside 1 to 64 | `Queue.set_cpu_slots` | `ValueError` from the settings model |
+| Hold refused | a process's hold on its experiment is refused at its start | a worker, a coordinator | nothing is written; `finished` or `step_done` with status `cancelled` and the refusal's text |
+| Stopped | a process of a piece is gone and left no terminal status | the scheduler | the piece is `failed`: `the process stopped without reporting (it may have been killed)`; the waiting pieces of an entry whose coordinator stopped: `not run: the run's coordinator stopped` |
+| Cut off | a recording's worker was lost to a restart | the coordinator's settling, on resume; Cancel run | on resume, the `recording.yaml` entry is `failed`: `cut off: the computer restarted or Detail stopped while it ran`; a single job run again as a new run: the cut-off run is `failed`, `cut off by a restart; run again as {new_id}`. On Cancel run: what still says `running` is `cancelled`, `cut off by a restart, then cancelled` |
+| Not listed | a `pending` record last written more than `NOT_LISTED_AFTER_S` ago that no queue lists and whose process never ran | reconcile | the record is `failed`: `not in the queue` |
+| Queued reader | a delete of something queued work reads | the deletes (*What waits is protected from deletion*) | refused: `{target} is used by {what} waiting in the queue ({entry_label}). Remove that work from the queue, or let it finish, first.` |
+| Queue put back | `queue.json` could not be read and a scheduler started from `queue.prev.json` | shown while `rebuilt_at` is set | `The queue's file could not be read and was put back as it was at {time}. A run added after that is not in the queue: add it again.` `{time}` is `rebuilt_at`, worded as the lock's `{since}` is (*The messages*). When there was no earlier file to start from: `The queue's file could not be read, and no earlier copy of it was found. Runs that were waiting are not in the queue: add them again.` |
+| Queue unreadable | a reader cannot read `queue.json` | reconcile; Active processes | reconcile logs `The queue file could not be read ({error}); waiting runs were left as they are.` and changes nothing. Active processes shows `The queue file could not be read ({error}).` and greys the queue's buttons |
+| Lost queue | before a write, `queue.json` names another live scheduler | the scheduler | it writes nothing, logs `another scheduler took this queue ({pid}); this one is stopping` and exits |
+| No GPU reading | a cuda step while the reading is `NONE` or `UNREADABLE` | the scheduler | its GPU pieces wait with `gpus_unreadable` |
+| Out of GPU memory | an interactive tool runs out of memory on a GPU | the tool's surface | *Interactive tools*, its text |
+| The experiment is in use, closing, left open or unreadable; no machine id | `Experiment.open`, `Experiment.hold`, `require_experiment_lock`, `computer_id()` | as today | the lock's texts |
+
+Removed: the two second-run refusals (*Handing out GPUs*).
+
+`QueueError`, `QueueRefusedError` and `QueueNotAnsweringError` are in `core/errors.py` (§15).
+
+#### What the user sees while a run waits
+
+- **At the launch** (`run_processing`, `retry_run`): the existing `(stage, fraction, detail)` stages, `Resolving shared settings` and `Validating` naming each recording; then `Waiting for Detail's code folder` or `Copying Detail's code` when the copy has to wait or be made (*A run keeps its code*); then `Adding to the queue`.
+- **Waiting:** no `ProgressEvent`, since nothing runs. The queue's waiting text is the phase line on the command line (§15) and the status line on the run's page. A run's own page keeps its bar, its log and its detail per recording; the queue does not draw a second one.
+- **The waiting text is read from `queue.json` and never stored** in `job.json` or `progress.json`, so this feature adds no member to a stored progress event.
+- **Running:** as today, through `progress.json` and `job.json`.
+
+#### Stored formats
+
+The table of formats (§2 *Stored formats*) gains these lines. All are under the root `config_dir`; none is an experiment file.
+
+| Format | Where | Kind | Number |
+|---|---|---|---|
+| `queue_file` | `config_dir`: `queue/{computer}/queue.json`, `queue/{computer}/queue.prev.json` | json | 1 |
+| `queue_request` | `config_dir`: `queue/{computer}/requests/{name}.json` | json | 1 |
+| `queue_env` | `config_dir`: `queue/{computer}/env/{entry}.json` | json | 1 |
+| `queue_set_aside` | `config_dir`: `queue/{computer}/queue.unreadable-*.json` (a file a scheduler could not read; nothing reads it again) | external | no number |
+| `markers` | gains `config_dir`: `queue/{computer}/scheduler.lock`, `queue/{computer}/start.lock` | marker | no number |
+| `run_logs` | gains `config_dir`: `queue/{computer}/scheduler.log`, `queue/{computer}/scheduler.log.1` | text | no number |
+
+What changes in files that exist:
+
+| file | number | what is new | how an older form is read |
+|---|---|---|---|
+| `runs/<id>/run.yaml` | 1, unchanged | `status: pending` when the run is added (an existing `JobStatus` value) | as today |
+| `job.json` | 1, unchanged | the optional envelope key `gpus`; the worker writes its own `pid` | no `gpus`: made before this feature; its GPU was what `compute.device_indices` named, `null` meaning GPU 0 |
+| `analysis.yaml`, `model.yaml`, `dataset.yaml`, `export_run.yaml`, `distill.yaml` | unchanged | `status: pending` while the run waits | as today |
+| `recording.yaml`'s run entries | unchanged | written when a piece starts, as today | as today |
+| `libraries.yaml` | 1, unchanged | `entry` holds the queue entry's id | `entry: null`: written before the queue |
+| a stored `ComputeTarget`, in any record that stores one | of its file | `any_free_gpu`, written only when true; GPU numbers are `nvidia-smi`'s | absent: false. An explicit GPU number in an older record was PyTorch's and is read as `nvidia-smi`'s (*One GPU numbering*) |
+| a stored job of a class that had no `compute` | of its file | `compute`, written only when it is not the CPU | absent: `ComputeTarget.cpu()` |
+| `.detail_lock/holder_*.yaml` | 1, unchanged | the `kind` value `scheduler` | every part is open |
+
+What the table of formats requires of these lines:
+
+- **`queue_env` holds the environment of the process that launched an entry** (*The environment of a run's processes*): `entry_id`, `written_at` and `variables`, every part open, `variables` because its names are the user's. It can hold a token, so no sample set holds one: its line stays in `NO_SAMPLE_YET` with that reason, and its probe reads a file the test writes.
+- **Every part of `queue_file` and `queue_request` is open**, at every level, with the reason on the line: the two files are exchanged between processes that run different copies of Detail. Their number never goes up for an addition; a request that carries an acted-on value outside format 1 is what a later feature writes with a higher number (*`queue.json`*, the acted-on members).
+- **None of this makes a copy of Detail misread data.** An older copy treats `pending` as active and leaves it: a waiting run carries no pid of an earlier attempt, so today's reconcile does not read it as a dead coordinator. It reads past `gpus` and `entry` (§2 *Members this Detail does not know*). So the queue's own files and keys raise no number.
+- **`any_free_gpu` does raise the experiment's number**: `EXPERIMENT_FEATURES` gains its first row, `compute_field` (*The compute choice*), with its call to `require_number` in the launch (*Adding work*, step 5: after the copy, before the record) and its case in `job_features`. The saved shape `("experiment_config", 2, 1)` leaves `NO_SAMPLE_YET` with the sample set that first holds an experiment at 2.
+- **`column_types`** state the values that differ from one computer or one moment to the next: `scheduler.exited_at`, `paused_reason`, `paused_at`, `rebuilt_at`, `waiting_for`, `record_before` and `chain` as their type or null; a GPU's `memory_gb` and `memory_used_gb` as `float|null`.
+- **What the app may write into a run folder** (`MAY_WRITE_IN_RUN`, §2) gains what the table below lists.
+- **Samples and probes** (§28): one probe for each of the three new kinds in `tests/stored_samples/probes.py`. A sample holds no path of the computer that built it and no computer's name, so the set's `queue.json` is one with no entry, written under the stand-in computer name, and its request is one that names no folder (a `pause_queue`). The lines are in `NO_SAMPLE_YET` until this feature's last part builds the set. The logs are left out of a set.
+- **The experiment export never packs the queue folder**: it is not in an experiment.
+
+| file in a run folder | keys this feature writes | writer |
+|---|---|---|
+| `runs/<id>/run.yaml` | `status` (`pending` at the add; reconcile's `failed`, `not in the queue`); `per_recording.<rid>.status` and `.error` (reconcile, a cancel, the settling of a cut-off piece); `per_recording.<rid>.run_id` (reset to `null` with `status: pending` by the settling of a cut-off piece, and by `retry_run` as today); all of these put back by Remove from queue for a retry's entry | the API, the coordinator, reconcile |
+| `runs/<id>/coordinator.pid`, `distill/<id>/coordinator.pid` | the pid, written by the coordinator once it holds its experiment (today: by the launch); removed when the run is queued again | the coordinator, the launch |
+| `job.json` | `status` and `error` (reconcile, a cancel, a worker that runs nothing or is refused by the copy guard or the libraries check, a cut-off job run again as a new run); `pid` and `gpus` (the worker, at its start); `pid` removed by `resume_training` | the worker, reconcile, a cancel, the launch |
+| `recording.yaml`'s run entries | `status` (reconcile, the settling of a cut-off piece), as today | the coordinator, reconcile |
+| the single-job records (`analysis.yaml`, `model.yaml`, `dataset.yaml`, `export_run.yaml`, `distill.yaml`) | `status` (`pending` at the add; `running` when the worker starts, through `set_record_status`; `failed` by reconcile, or by a worker that runs a cut-off job again as a new run; put back by Remove from queue for a resume's entry) | the API, the worker, reconcile |
+| a run's log (`worker.log`, `coordinator.log`) | one header line per start | the scheduler (`rundir.open_log`), the coordinator |
+| `libraries.yaml` | the whole file, written at the click with the record; kept when a resume of the same entry after a restart continues it; copied unchanged into the new run of a cut-off single job; put back as it was, or deleted, when a retry's or a resume's entry is removed or its `add` refused | the launch; a worker that runs a cut-off job again; Remove from queue |
+
+#### The tests
+
+| rule | checked by |
+|---|---|
+| `queue.json` and a request file: every key and type of the tables, a round trip, unknown keys ignored and kept through the scheduler's rewrites; a request with a higher number refused with the *Older queue* text; a doorway temporary file in `requests/` is never read; the folder is made with mode `0o700` | `tests/storage/test_queue_store.py`, `tests/executor/test_scheduler.py` |
+| acted-on members: an `add` whose entry holds `place: "elsewhere"`, and one of kind `chain`, are refused with the *Older queue* text and nothing is added; a hand-written entry of `queue.json` with such a value is kept unchanged through the scheduler's rewrites, is never given anything, shows `newer_queue` and does not keep the scheduler from exiting; when it names the scheduler's own copy nothing is started at the exit, and when it names another (a second stand-in copy) the exiting scheduler starts one from it; a request of an unknown `kind` is answered `ok: false`; a `finished` with `unfit_gpus` and `run_again` is applied as a plain `finished` | `tests/executor/test_scheduler.py` |
+| only `executor/scheduler.py` calls `write_record(..., "queue_file", ...)` (a scan, with a negative case); the scheduler imports no pipeline module and never calls `import_runner_modules`: the test starts a fresh interpreter, imports `detail.executor.scheduler`, and reads `sys.modules` (no module under `detail.pipeline`), with a negative case | `tests/executor/test_scheduler_seam.py` (guard tier, with a `unit` override, as `tests/executor/test_spawn_seam.py` has) |
+| one scheduler per folder; started by a request; exits when idle (`DETAIL_SCHEDULER_IDLE_EXIT_S` set short) and writes `exited_at`; requests applied in name order; before a write, a `queue.json` that names another live scheduler makes this one stop without writing | `tests/executor/test_scheduler.py` (slow tier: real processes) |
+| after a restart: with the scheduler and every piece killed, the next scheduler pauses the cut-off entries (`paused_reason: "restart"`), does not pause the queue, and gives a waiting entry its GPU at once; a `finished` that a surviving coordinator left in the folder is applied before anything is marked cut off; an entry whose coordinator is gone and none of whose pieces had started is not failed and not paused, and gets a new coordinator when its next piece is given something; a `starting` piece is cut off when its coordinator is gone and kept when it lives; a resume request waiting in the folder releases the paused entries; `queue_store.wake()` starts a scheduler only when an unfinished entry is not paused | `tests/executor/test_scheduler.py` |
+| a tick that stops half way loses nothing: a request file is still there until the write that records its answer, and a request whose id already has an answer is skipped and deleted, never applied twice (a `move` sent once moves once), also when its answer is older than `ANSWER_KEEP_S` and its file is still there; an `add` whose entry id is already listed adds nothing; a piece is `starting` in `queue.json` before its process exists (a stand-in for `start_detached` that reads the file when called); a `starting` piece with no pid whose process is alive is taken as the scheduler's own and not started a second time; a scheduler that finds another named in `queue.json` deletes no request file; one that cannot read the file at its check writes what it has | `tests/executor/test_scheduler.py` |
+| a run's processes get their launcher's environment: a variable set in the launching process and not in the scheduler's reaches a single job's worker and a coordinator's worker, and one set only in the scheduler's does not; the file holds no variable of `RUN_ENV_VARIABLES`, has mode `0o600`, and is gone once the entry has left the queue, and after a refused `add`; with the file removed by hand the process starts with the scheduler's environment and the log says so | `tests/executor/test_scheduler.py`, `tests/storage/test_queue_store.py` |
+| `interactive[]`: a `hello` adds a row with its `create_time`; a row whose process ended without a `bye`, and one whose pid now has another start time, is dropped at the next tick | `tests/executor/test_scheduler.py` |
+| a sender's request names are strictly increasing, also when the clock repeats a value or goes back (a stand-in clock) | `tests/storage/test_queue_store.py` |
+| a queue file that cannot be read: the scheduler sets it aside, starts from `queue.prev.json` (and from nothing when that cannot be read either), sets `rebuilt_at`, and a clean exit clears it; `queue.prev.json` is at most `QUEUE_PREV_S` old; `scheduler.log` over 5 MB is renamed at the next start | `tests/executor/test_scheduler.py` |
+| Start anyway: refused for an entry not waiting with `gpu_other`; once accepted, the entry's next piece is given a GPU whose reading says `other`, a second entry still waits for it, and a retry of the run does not carry it | `tests/executor/test_scheduler.py` |
+| no request is left behind: two senders at once start one scheduler; a request written while the scheduler decides to exit is applied, by it or by the scheduler its sender starts; a sender's probe during a new scheduler's start does not make that scheduler exit; a request whose sender was killed before `ensure_scheduler` is picked up by the next reconcile on open after `REQUEST_PICKUP_S`, and the copy its `add` names is kept meanwhile; `scheduler_alive()` takes no lock | `tests/executor/test_scheduler.py` |
+| which copy `ensure_scheduler` starts from: an `add`'s own copy; for another request, the copy of the most recently added unfinished entry (a hand-written `queue.json` with two entries naming two copies); with no unfinished entry, the sender's copy, kept until the answer; a sender whose code changed, with no unfinished entry, gets `CodeChangedError` and no request is written; `hello` and `bye` start nothing and are applied by the next scheduler | `tests/storage/test_queue_store.py`, `tests/executor/test_scheduler.py` |
+| every process the scheduler starts goes through `start_detached` with `CodeCopy.from_launch(launch)`: its command, `PYTHONPATH` and `DETAIL_CODE_COPY` name the copy, its in-use file exists, `DETAIL_LIBRARIES_FILE` is absent from its environment, and `launch.runner_modules` reach a single job's worker and a coordinator, whose workers get the same list; a stand-in runner module named in `DETAIL_EXTRA_RUNNER_MODULES` at the launch is registered in the worker; an entry whose copy was deleted starts nothing and its piece ends `failed` with the *Copy missing* text | `tests/executor/test_scheduler.py` |
+| nothing stale is passed on: a scheduler started by a process that has a grant and the queue's variables passes none of them on; a piece that needs no GPU, started by a coordinator that had a grant, has no `CUDA_VISIBLE_DEVICES` from it and records `gpus: []`; a user's own `CUDA_VISIBLE_DEVICES` (no `DETAIL_GPUS`) is passed on; `kind="scheduler"` refuses an `experiment_dir`, runner modules and a run's variable in `env`; with `base_env` given, the started process has its variables and none of the starter's own; on Windows the creation flags of a process the scheduler starts hold `CREATE_NO_WINDOW` (a unit test of the flags) | `tests/executor/test_start_detached.py` |
+| its own root: on POSIX a scheduler started by a stand-in coordinator survives the kill of that coordinator's process group (`kill_coordinator`). On Windows, which CI does not run, the launcher's command and creation flags are checked by a unit test, and the survival of `taskkill /T` is checked by hand before this feature is merged | `tests/executor/test_scheduler.py`, `tests/executor/test_detach.py` |
+| one experiment, two spellings: a relative path, a path through a symbolic link and the resolved path are one experiment for `Queue.find`, the delete refusals and the scheduler's holds; `experiment_key` folds letter case on Windows (a unit test of the function) | `tests/storage/test_queue_store.py` |
+| handing out, with fake GPUs through `DETAIL_GPU_STATE_FILE`: queue order; a later entry on a GPU an earlier one may not use; greedy up to `gpus_wanted`; CPU slots; one piece per (experiment, recording, module), the second detection run on a recording waiting with `same_recording`, and so a second tracking run that reads another detection run; two single jobs of one kind, and a distill's stage beside another distill's, do not wait on each other; which free GPU is given (one with no interactive process's memory first, then the most free memory, then the lowest number); pausing the queue and an entry; move; an old job with `device_indices: null` given GPU 0 only; a `SKIPPED` reading with the `mps` GPU gives it to one piece at a time, the second waiting with `gpu`; every waiting reason's code and text, with the Windows form of `gpu_other` while an interactive process is listed | `tests/executor/test_scheduler.py` |
+| the memory rule: a GPU with a listed foreign process and 5% of its memory used is free; one with no listed process and 40% used is in use; a Detail interactive process's memory and the display's are subtracted where the reading gives a figure (a desktop using 30% for its display alone is free) and not where it gives none; own pieces, their descendants and `interactive[]` pids are Detail's; `UNREADABLE` is not "no GPU"; `memory_used_bytes` comes from the version-2 memory information, and from the plain call where that is missing; `nvmlShutdown` is called after a failure that follows a successful `nvmlInit` and not after a failed one (a stand-in `pynvml` module); a `GpuReader` opens NVML once over several reads and closes it; a read that does not return within `GPU_READ_TIMEOUT_S` makes the scheduler's reading `UNREADABLE` with `reading the GPUs is taking too long`, and the tick goes on meanwhile; macOS gives `SKIPPED`, with the one `mps` GPU on Apple silicon and none on an Intel Mac (the platform read through module-level constants the test sets) | `tests/core/test_gpu_state.py` |
+| the GPUs a worker uses: with `CUDA_VISIBLE_DEVICES=GPU-a,GPU-b` and `DETAIL_GPUS=2,0`, `given_devices()` is `[0, 1]` and `pin_child(1)` sets `GPU-b`; a `CUDA_VISIBLE_DEVICES` without `DETAIL_GPUS` is not a grant; nothing given and none set, `pin_child(3)` sets `3`; nothing given with a user's `CUDA_VISIBLE_DEVICES=3,5`, `pin_child(1)` sets `5`; `devices_for` returns positions when given, `cuda_ordinals` of the listed numbers when not (and of `[0]` for an old `null`); for any free GPU with nothing given it raises in a process the queue started (`DETAIL_QUEUE_ENTRY` set) and picks with `pick_free_gpu` in any other, falling back to device 0 when the reading is not `READ`, and `resolve_device` does the same; no `CUDA_VISIBLE_DEVICES` assignment or environment entry outside `core/gpus.py` (a scan, with a negative case) | `tests/core/test_gpus.py` |
+| `match_uuids` and `cuda_ordinals` (a stand-in reading and a stand-in device list whose CUDA order differs from `nvidia-smi`'s); `pick_free_gpu`; each check of *The compute choice* with its message; `default_compute` gives any free GPU for cuda; `ComputeTarget.from_dict` of every older dict shape gives today's meaning, and `resolve_device` of an old `null` is `"0"`; a retry of a stored run whose config has `device_indices: null` builds jobs that run on GPU 0 | `tests/core/test_utils.py`, `tests/core/test_dataclasses.py` |
+| every backend and device option of the command line takes its help and default from `ComputeChoice`; the app's compute row does too, on every surface that embeds one (found by a scan for `ComputeTargetRow()`) | `tests/test_cli_compute.py`, `tests/gui/test_compute_target.py` |
+| every registered job type has a `compute` field (a sweep of the registry, with a negative case) | `tests/core/test_job_fields.py` |
+| a worker's start: a job whose `job.json` is `cancelled`, or whose cancel marker is set, runs nothing, keeps or writes `cancelled` and sends `finished`; started with `--restarted`, a cancelled job and one whose libraries changed make no new run; `gpus` and `pid` are in `job.json` before the runner starts; a library that changed between the click and the start ends the job `failed` with the *Libraries changed* text, and its `finished` frees its GPUs; started with `--restarted`, a cut-off stand-in analysis job makes a new run with the same settings and a copy of the reference, marks the cut-off run `failed` naming it, sends `moved` and runs, while a stand-in training job runs on in its own run directory | `tests/executor/test_worker_start.py` |
+| one-recording runs: `Recording.run_detection` makes a `run_NNN` with `status: pending` and one `add`; `id` is `None` until the piece starts, then the per-recording id; `wait()` returns with it; the command prints the queued line, the waiting text and the bar; Ctrl-C (a `KeyboardInterrupt` raised in the driver) cancels a waiting run (the record `cancelled`, the recording `not run: the run was cancelled first`, the entry gone, no worker ever started) and a running one; `--no-wait` returns 0 with the run still queued; `process detection` still detaches on Ctrl-C; a cancel sent while the scheduler does not answer still leaves the run `cancelled`, and nothing starts later | `tests/api/test_recording_run_queued.py`, `tests/test_cli_one_recording.py` |
+| the launch order, data-driven over the lock's table of launch methods (`LAUNCHES` in `tests/api/test_experiment_open_lock.py`, less `run_comparison`), with seams that record each step: lock, update check, full check, copy, the experiment's number, record, `add`. The `add` carries an entry `entry_for_run` built, whose `launch` holds the copy's `code_key` and `code_fingerprint`; the launch's in-use file exists until the answer and is gone after it; a failing full check leaves no record and no copy; a launch refused at the copy leaves the experiment's number as it was; `retry_run` and `resume_distill` remove the old `coordinator.pid`, and `resume_training` the `pid` in `job.json`, before their `add`; a launch the scheduler does not answer leaves its record `pending`, listed by `Queue.find` through its waiting request; a refused `add` leaves no new record and puts a resumed one back | `tests/api/test_queue_launch.py` |
+| nothing starts a worker or a coordinator but the queue: no call to `local.start_detached` or `LocalExecutor.start` outside `executor/local.py`, `executor/scheduler.py`, `storage/queue_store.py::ensure_scheduler` and the coordinators; `code` has no default on `start_detached`, `submit`, `start` and `add_run`; no dict literal with a `launch` key outside `entry_for_run` and the scheduler; each with a negative case | `tests/executor/test_spawn_seam.py` |
+| a single job's record turns `running` when its worker starts (data-driven over the `RunnerSpec.set_record_status` registrations, so a new single-job kind comes with its test) | `tests/executor/test_worker_start.py` |
+| the experiment's number: a GPU launch with the default compute raises `compute_field` after its copy, before its record; the same launch on the CPU, or with GPU numbers, leaves the number at 1; a launch whose check fails raises nothing | `tests/api/test_experiment_number.py` |
+| reconcile, data-driven over the backstops: a listed `pending` or cut-off record is not failed; once dropped from the queue it is; `not in the queue` only for a record whose file was last written more than `NOT_LISTED_AFTER_S` ago and that has no `coordinator.pid` (an old record that a retry has just set back to `pending` is left); a run listed through its waiting `add` request is not failed; an unreadable queue file changes nothing; a process that does not hold the experiment writes nothing; both surfaces call `pick_up_requests()` and `wake()` before the run reconcilers | `tests/api/test_queue_reconcile.py` |
+| the delete refusals, one per row of their table, with the text | `tests/api/test_queue_deletes.py` |
+| the copy store with the queue: a copy an unfinished entry names is kept, also for a cut-off entry; a copy a waiting `add` request names is kept; an unreadable queue file or request keeps every copy; with neither, the copy is removed, although the queue folder exists | `tests/storage/test_code_copies.py` |
+| `Queue`: every method's request and its refusals with their types and texts (`move` of an entry not in the queue, `move` with both or neither of `by` and `to`, `set_cpu_slots(0)` and `(65)`, a request no scheduler answers, for which the test takes `scheduler.lock` itself and passes a short timeout, with the general text for a `pause` and the *Added, not answered* text for an `add`); `gpu_holder` and the out-of-memory text; both forms of the restart notice, singular and plural, from a hand-written `queue.json` with one and with two entries paused by a restart; the *Queue put back* notice; Remove of a new run's entry deletes its record, and of a retry's and a resume's entry puts the record and its libraries reference back as they were (and deletes a reference the run did not have before); Remove of a cut-off entry is refused; Cancel run on a cut-off entry ends its record, its cut-off recordings and a single job's `job.json` `cancelled` with `cut off by a restart, then cancelled`; `hello` and `bye` with no scheduler write their request, start none and return at once; `waiting_ids` lists a `pending` run and neither a `running` one nor a waiting import; `Queue.cancel` of another experiment's entry leaves the process holding only the experiment it had | `tests/api/test_queue.py` |
+| the command line: each `detail queue` command; the waiting text printed before the bar; a `QueueError` printed as one `Error:` line; the restart line on standard error | `tests/test_cli_queue.py` |
+| the app: Active processes' queue line, columns and buttons, each button's state and reason; the queue's requests sent off the UI thread; `SUMMARY_BUCKET` has `waiting`; the quit prompt's sentence for each mix; the status bar's queue notice; the GPUs control; the out-of-memory dialog | `tests/gui/test_active_processes.py`, `tests/gui/test_status_notices.py`, `tests/gui/test_compute_target.py`, `tests/gui/test_ui_thread_blocking.py` |
+
+**The GPUs in tests.** The suite sets `DETAIL_GPU_STATE_FILE` for every test, to a reading with no NVIDIA library, so no test reads the computer's real GPUs unless it sets a file of its own.
+
+**The scheduler in tests.** An autouse fixture in `tests/conftest.py`, beside the one that gives each test its own machine folder (`_isolate_machine_storage`, so each test has its own queue folder), sets `DETAIL_SCHEDULER_IDLE_EXIT_S=1` and, at teardown, stops a scheduler of that folder that is still alive and every process it started (found through `queue.json`'s `scheduler.pid` and `create_time`, killed as a tree) and waits for them. `tests/test_machine_state_isolation.py` fails when a test leaves a scheduler alive. The tests that launch real runs today need no other change: their handles' `wait()` waits through the queue, and their `run_processing` and `run_analysis` calls, and so `tests/test_real_run_budget.py`, are unchanged. **Each test that launches will start a scheduler**, which costs the suite time: the parts that build the scheduler and the switch (#284, #285) each give an estimate of that cost in their pull request, measured on the suite.
+
+**The combination test** (`tests/executor/queue_combinations/test_<action>.py`, one file per action): every step, in every state, under every action, each case checking what is left on disk.
+
+- **Steps:** detection, tracking, keypoints, embedding, training, analysis (keypoints is one stand-in that runs keypoint detect, then keypoint track). Each runs as a stand-in job type, registered through `DETAIL_EXTRA_RUNNER_MODULES`, whose properties that matter to the queue are **read from the real module or job registered for that step** (`resumes`, `upstream`, `lineage_ref`, `aux_refs`, a single job or one per recording, `gpus_wanted`, `RunnerSpec.run_again`), so changing a real module's declaration changes the test. A stand-in blocks at named points (files in its run directory) to keep each state. The test drives the queue through `queue_store` requests and `Queue`, with a real scheduler starting the stand-ins as real processes. It calls neither `run_processing` nor `run_analysis`, so it adds nothing to `tests/test_real_run_budget.py`.
+- **States:** waiting; starting (given its GPU, the worker not yet started); running; finishing (the runner returned, the terminal status not yet written); and cut off (running when every Detail process was killed, then paused by the next scheduler), which has its own three actions, below.
+- **Actions:** pause, cancel one piece, remove, reorder, resume, app closed (every surface process exits), restart (every Detail process killed outright, then the next command).
+- **Each case asserts:** `queue.json` (the entry's and the pieces' states, the GPUs freed); `run.yaml` (`status`, `per_recording`); the `recording.yaml` entries; each `job.json` (`status`, `gpus`, `pid`); outputs present only for completed pieces; no process left alive; the experiment lock's state; the entry's code copy kept while the entry is unfinished (cut off included) and removed by the next sweep once neither the queue nor a live in-use file names it.
+
+| action \ state | waiting | starting | running | finishing |
+|---|---|---|---|---|
+| pause | stays waiting; starts after the resume, in order | keeps what it was given; runs | runs to the end | finishes |
+| cancel one piece | `cancelled`, never starts | the worker is never started, or is cancelled at once | cancelled (`partial` only for a runner that resumes); the others go on | its terminal status stands |
+| remove | the entry gone; a record the launch created deleted | refused | refused | refused |
+| reorder | the next GPU follows the new order | no effect | no effect on running pieces | none |
+| resume | starts in order | not a case | not a case | not a case |
+| app closed | starts when a GPU is free | starts | runs | finishes; records written |
+| restart | not paused: starts in its order once a command has woken the queue | cut off and paused; on resume it runs again, by kind | cut off and paused; on resume it runs again, by kind | its terminal status was written: finished; else cut off |
+
+**The cut-off state** has a file of its own, `test_cut_off.py`, with three actions for each step:
+
+| action | a cut-off entry |
+|---|---|
+| cancel the run | the entry gone; what said `running` (the cut-off recordings' entries, the run's record, a single job's `job.json`) is `cancelled`, `cut off by a restart, then cancelled`; waiting recordings `cancelled`, `not run: the run was cancelled first`; no process started |
+| remove | refused with the *Started* text; nothing changes |
+| resume | goes to the front and runs again, by kind (*Restarts*) |
+
+**Size and time.** 6 steps, 4 states and 7 actions are 168 cells; the 18 that are not cases (resume while starting, running or finishing) leave 150 cases, in 7 files of at most 24. The cut-off state adds 18 (6 steps, 3 actions) in its file, so there are **168 cases in 8 files**, which `--dist loadfile` spreads over the workers. A stand-in imports no model library and keeps each state for less than a second, and the cases of one file share one scheduler wherever the action leaves it alive (all but "app closed" and "restart"). Each file runs in under 60 s on the CI runner, measured when the test is written and written in the file's docstring. A file that grows past that is split, or its cases share more; no timeout is raised.
+
+**Before this feature is merged**, three things are measured or checked by hand, and their results written into this section: the number of CPU slots; `GPU_BUSY_FRACTION`, with an idle Windows desktop whose display is on the GPU; and the size and write time of `queue.json` with 1,000 pieces, which every tick may write. The scheduler's survival of `taskkill /T` on Windows is checked by hand.
+
+#### What stays as today
+
+- The `Executor` protocol, `JobStatus` and its values, `job.json`'s envelope (one key added), the worker's isolation boundary, stop and keep, cancel (graceful, then force; the queue is told first), `activity.csv`, `machine.yaml`, `resources.yaml`.
+- **Ctrl-C on the command line keeps today's rule**, decided by `RunHandle.owns_worker`: it cancels a one-recording run and a launched single job (training, dataset, analysis, export), and detaches from `process <module>`, `distill run` and every `attach` (§15).
+- `ProcessingModule`'s contract less `recording_parallelism` and with `gpus_wanted`, registration, spec resolution, `run_record` and `roll_up_run_status` (§6.5, §15); `retry_run` filling the same record in place.
+- **How a run's coordinator is found:** `coordinator.pid` holds a bare pid, and the run directory on the command line is what `kill_coordinator`, `coordinator_alive` and reconcile match. Only who writes the pid file, and when, changes.
+- The coordinators' progress, `progress.json`, reattaching (`attach_run`, `attach_job_run`), the error column per recording (§15).
+- Each stage's resume behaviour (§7, §12, §13, §14, §26).
+- The import and preview queues (§3), and the interactive tools (§8, §14, §27).
+
 ### `activity.csv` — what happened, when
 
 Every surface renders progress into a label the next tick replaces, so after two hours the screen shows the same sentence whether the run is working or wedged. `runs/<id>/activity.csv` (`storage/activity.py`, via `AppendLog`) keeps the rows instead of overwriting them: the last one carries a clock and there is nothing after it, which is the whole property. A user watching a long detection had no way to tell and ran a second tool beside the app to get timestamped lines out of it (#341); `docs/bug_reports.md` asks for exactly this, and *a missing log is its own bug*.
@@ -3197,6 +4698,8 @@ The report's per-phase table (`activity.phase_timings`) charges each phase until
 ### `local.start_detached` — the one way a detached Detail process starts
 
 *Built (#272):* the required keyword `code`, `RUN_ENV_VARIABLES`, `copy_process_env`, the copy root on `PYTHONPATH`, `DETAIL_CODE_COPY` and the in-use file (*A run keeps its code*).
+
+*Being built (#281):* one keyword more, for a process that belongs to no run. `start_detached` and `copy_process_env` gain `kind: str | None = None`. `None` is a run's process, as today: the function is still not told whether that is a worker or a coordinator. `kind="scheduler"` is the job queue's scheduler (*The job queue*, *The scheduler process*). For it: `experiment_dir` must be `None` and `runner_modules` empty, and `env` may name no variable of `RUN_ENV_VARIABLES` and no `CUDA_VISIBLE_DEVICES` (each a `ValueError`: a bug, since it belongs to no run); `DETAIL_EXPERIMENT_DIR` and `DETAIL_RUNNER_MODULES` are not set; and it is started as its own root on every platform, through the launcher `detail.executor.detach` on Windows. `experiment_dir` becomes `Path | str | None`. `RUN_ENV_VARIABLES` gains `DETAIL_QUEUE_DIR`, `DETAIL_QUEUE_ENTRY`, `DETAIL_QUEUE_STEP`, `DETAIL_QUEUE_PIECE` and `DETAIL_GPUS`, and step 2 of the environment also removes `CUDA_VISIBLE_DEVICES` when the starting process has `DETAIL_GPUS` (*How a piece gets its GPUs*). A second keyword, `base_env: Mapping[str, str] | None = None`, on both functions: when given, step 1 of the environment starts from it in place of `os.environ`. The scheduler passes the environment the entry's launcher had (*The environment of a run's processes*). On Windows, a process started by the scheduler gets `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`. The callers change: the scheduler and `LocalExecutor.start` call it, `LocalExecutor.submit` no longer does, and `spawn_coordinator` goes.
 
 A detached process is one that outlives whatever launched it: a run's coordinator, and the worker of a single job. Both start through one function in `executor/local.py`, so every one of them is told which experiment it works in, and starts from its run's copy of Detail's code:
 
@@ -3412,6 +4915,8 @@ class ComputerIdError(RuntimeError)
   | command | prints `Error:` and the *Taken over* text, and exits with status 1 |
   | app | only logs. The app's notice comes from its status check, which reads `held_here` on the UI's schedule (`docs/gui_design.md`), because the keeper's thread must not touch a widget |
 
+  *Being built (#281):* the scheduler's handler gives that experiment's entries nothing more, with the waiting reason `other_computer` (*The job queue*, *Handing out GPUs*). A worker or a coordinator that the queue started and whose hold is refused at its start also sends `finished` or `step_done` with status `cancelled` and the refusal's text before it exits.
+
 #### Who keeps it fresh
 
 | process | kind | what it holds |
@@ -3421,6 +4926,8 @@ class ComputerIdError(RuntimeError)
 | a script | `script` | what it opens with `Experiment.open`, until `close()` or exit |
 | a run's coordinator | `coordinator` | the run's experiment, through `Experiment.open` |
 | a worker | `worker` | `DETAIL_EXPERIMENT_DIR`, before it runs its job |
+
+*Being built (#281):* a sixth kind, `scheduler`, joins `PROCESS_KINDS`, the holder file's `kind` and `set_process_kind`. The job queue's scheduler holds the experiment of every unfinished entry of its queue (`hold` for each), and lets go of one that has no entry left (*The job queue*, *The scheduler process*). So an experiment with work waiting in a computer's queue stays that computer's with Detail closed.
 
 **The keeper** (`LockKeeper`) is one daemon thread per process, started by the first `hold`. Every `LOCK_REFRESH_S`, for each experiment the process holds:
 
@@ -3460,6 +4967,7 @@ Listings (`Experiment.list_all`, `api/active.list_active`), `read_holder`, `Expe
 | name | text |
 |---|---|
 | In use | `This experiment is in use on {computer} since {since}. Close Detail there first.` |
+| In use, by that computer's queue only (*Being built, #281*: every holder file there is a `scheduler`'s) | `This experiment is in use on {computer} since {since}: its queue there has work for it. Remove or resume that work there, or wait for it to finish.` The scheduler holds a paused entry's experiment for as long as the pause lasts, which is why the text names resuming |
 | Closing | `This experiment was just closed on {computer}. Try again in a few minutes.` |
 | Left open (command line and Python) | `This experiment was left open on {computer}: opened at {since}, not heard from for {age}. If Detail is no longer running there, take it over with: detail experiment take-over --experiment {experiment_dir}` |
 | Left open (the app's question) | `Detail on {computer} opened this experiment at {since} and has not been heard from for {age}. If that computer has crashed or been turned off, you can open the experiment here. If Detail is still running there, close it there instead: two computers writing to one experiment can damage it.` |
@@ -3588,6 +5096,8 @@ class ProcessingModule(ABC):
 The `recording.yaml` run record stays a lightweight index — the upstream run id among the module's extras is its lineage pointer. The **full** input ids + parameters live in the run's `job.json` (the serialized `Job`), which is what satisfies Tenet 9; the record shape per stage is unchanged from today.
 
 The contract is an **ABC subclassed per stage** (consistent with the protocols in `core/protocols.py`): the base supplies the standard `run_record` skeleton, and each stage overrides `validate` / `build_job` / `runner` / `run_dir_for` / `output_path` / `extra_record_fields`. `runner` and `run_dir_for` delegate to the stage's existing module-level runner function and run-dir resolver, so the (often multi-GPU) compute bodies are untouched. `validate` carries the logic that lives in today's `_validate_X` methods, unchanged in substance.
+
+*Being built (#281):* the job queue adds one hook with a default, `gpus_wanted(self, recording_dir, recording_data, config) -> int` (the most GPUs one recording's job can use; by default 1 when `config["compute"]` is a cuda or mps target, else 0), and removes `recording_parallelism`: how many recordings run at once is what the queue gives (§6 *Handing out GPUs*; *Coordinators under the queue*). `AnalysisModule` gains `gpus_wanted(self, config) -> int`, default 0.
 
 ### Config models (pydantic)
 
@@ -3833,6 +5343,8 @@ If parts > GPUs, remaining parts queue on the same GPUs after their first part f
 
 A list of indices in `ComputeTarget.device_indices` names the GPUs to use; `null` runs on GPU 0 alone (§5 *Compute targeting* — using every available GPU when none are named is not built).
 
+*Being built (#281):* with the job queue, parts are dealt over the GPUs the queue gave the recording's job (`core/gpus.py::devices_for`), which are the GPUs named or, with any free GPU, up to one per part of those free when it starts; and each pool worker is pinned with `gpus.pin_child`, to one of its run's GPUs by UUID (§6 *How a piece gets its GPUs*).
+
 **Implementation notes:**
 - **Single-device short-circuit.** When `compute.backend != "cuda"` or `len(device_indices) <= 1`, detection runs inline (no `ProcessPoolExecutor`) — zero subprocess overhead for the common single-GPU / CPU / MPS case.
 - **GPU pinning via env.** Each pool worker sets `CUDA_VISIBLE_DEVICES` to its assigned index **before any torch import**, then uses `cuda:0`. Cleaner than passing `cuda:N` strings, and required to make `fork`-vs-`spawn` CUDA semantics safe.
@@ -3925,6 +5437,8 @@ Results are written to zarr incrementally using buffer-flush, so a worker that c
 | No active detection run already on this recording | Error — prevent duplicate concurrent runs |
 | Estimated VRAM fits on each assigned GPU | **Not built** |
 | Estimated output size vs available disk space | **Not built** |
+
+*Being built (#281):* the job queue removes the check "No active detection run already on this recording": a second run is accepted and waits while the first runs on that recording (§6 *Handing out GPUs*). "Requested CUDA indices exist" checks the numbers `nvidia-smi` shows, against `read_gpus()` (§6 *The compute choice*).
 
 **During a part** (`_detection_worker.run_part`):
 
@@ -4585,6 +6099,8 @@ All inference forward passes must be wrapped in `torch.inference_mode()` (not `t
 ### Compute targeting for training
 
 Identical ideology to inference (Section 5). `ComputeTarget` is set per training job, not globally. Multi-GPU maps `device_indices` to the trainer's own multi-device API (Ultralytics uses `device=[0,1]`, PyTorch uses `DataParallel` or `DistributedDataParallel` — each trainer handles its own translation after `resolve_device` validates the request).
+
+*Being built (#281):* the GPUs named are the numbers `nvidia-smi` shows, and a training job is given its GPUs by the job queue: every GPU it names, or one with any free GPU (§6 *The compute choice*).
 
 MPS and CPU are supported if the trainer declares them in `supported_backends`. `UltralyticsYOLOTrainer.supported_backends = ["cpu", "cuda", "mps"]` — Ultralytics supports MPS training on Apple Silicon. A trainer that only runs on CUDA declares `supported_backends = ["cuda"]` and the executor rejects MPS/CPU jobs before any work starts.
 
@@ -5569,6 +7085,8 @@ Tracking runs are the authoritative and exclusive source of identity. The detect
 | Arena IDs exist in recording arenas | Error |
 | No active tracking run already running on this detection run | Error |
 
+*Being built (#281):* the job queue removes the last check: a second tracking run is accepted and waits while the first runs on that recording (§6 *Handing out GPUs*). The new rule is per recording, so it is wider than this check was: two tracking runs on one recording wait on each other whatever detection run each reads.
+
 **Per-part:**
 
 | Check | Action on failure |
@@ -6394,6 +7912,8 @@ All core functionality is exposed through a Python API that has no Qt dependency
 
 The GUI and the CLI both launch detection as `Experiment.run_processing("detection", recording_ids, config)`. A research script can do the same, or call `recording.run_detection(...)`, a thin wrapper over the same backbone (`Recording.run`, §6.5). The implementation is in one place.
 
+*Being built (#281):* with the job queue every launch adds its run to the queue and returns, and `Recording.run` is itself a one-recording `run_processing`, so the two paths are one (*The job queue in the API, the CLI and the app*).
+
 **As built, the rule holds for writes but not for every read.** Several GUI modules read through storage modules directly — `storage/recording.py::read_recording` (e.g. `gui/keypoint_run_preview.py`), `storage/behavior_output.py` and `storage/behavior_audit.py` (the audit and label surfaces), `storage/metadata.py`. One GUI write bypasses the API: cancelling queued imports marks them through `storage/recording.py::set_import_status` (`gui/import_queue.py`).
 
 ---
@@ -6636,6 +8156,8 @@ class Recording:
 
 Every `run_X()` method returns a run handle immediately. The handle exposes progress streaming and blocking wait.
 
+*Being built (#281):* the handle of a one-recording run is a `RecordingRun`: its `id` is `None` until the queue has started the recording, which is a change for a script that reads `id` before it waits, and every handle gains `waiting`, the queue's waiting text (*The job queue in the API, the CLI and the app*). The script below waits first, so it runs unchanged.
+
 ```python
 class RunHandle(ABC):
     id: str
@@ -6705,6 +8227,7 @@ The GUI design (`docs/gui_design.md`) drove these additions; all are now **imple
 - **Record & discovery** — each run is `runs/<run_id>/run.yaml` (experiment-level `runs/` dir, in `storage/runs.py`), discovered by scanning `runs/`. The record holds module_id, config, recording_ids, the per-recording run-id map, aggregate status, created_at. Experiment-monotonic `run_001`… ids; the index (`Experiment.processing_runs`) groups by `module_id`. A single-recording run is a selection of one.
 - **Validation** — every selected recording is validated up front (`module.validate`) before anything runs (Tenet 10). It reads each recording's outputs, so over a large selection it is minutes, and it reports through the `(stage, fraction, detail)` `progress` callback (§6): `Resolving shared settings` while `resolve_shared_config` reads each recording (it calls its `on_recording(recording_id)` hook first), then `Validating`, each step naming the recording and its place (`Rat 12 (3/48)`). `retry_run(run_id, progress=)` reports its re-validation the same way. The CLI drives a bar (`_with_stage_progress`); the launch dialog and the run page's *Retry* replace their status line with each report. Recordings count equally — the bar does not move *within* one, and a module's `validate` has no progress channel of its own.
 - **Execution — durable, via a detached run coordinator.** `run_processing` reserves `run.yaml`, then spawns a **detached coordinator subprocess** (`executor/coordinator.py`, `python -P -m …` through `core/child_python.py`, own process group like a worker, §6) and returns an **`AttachedRun`** that polls the run's `progress.json`. The coordinator runs the orchestration loop (`api/experiment.py::RunOrchestrator`): **serial by default**, **concurrent when the module opts in** via `ProcessingModule.recording_parallelism()` (default `1`; GPU stages stay `1`). **No registered module opts in today**, so every processing run is serial; a CPU-bound module would return a core count (as video import does with `core.utils.transcode_parallelism`, env `DETAIL_MAX_TRANSCODE_PARALLELISM`, in its own queue). Each recording is still its own detached subprocess + run dir; a `> 1` degree runs them through a bounded `ThreadPoolExecutor`. Because orchestration lives in the coordinator, **the whole run keeps going and completes with the launching app (GUI or CLI) closed** — the app is a thin client. The coordinator publishes `ProcessingProgress` (`recordings_done / recordings_total`, current recording, inner per-recording event, run-level `elapsed_s` for a whole-run ETA) to `runs/<id>/progress.json` (atomic, unique-temp — several recording threads emit at once); `AttachedRun.progress()` polls it and yields until terminal. **Reattach** from any process — a GUI reopen (`Experiment.attach_active_run`) or `detail process attach <run_id>`. `cancel()` (`Experiment.cancel_run`) writes the cancel sentinel, kills the coordinator so it cannot launch the next recording before it sees the sentinel, then cancels every in-flight recording.
+- *Being built (#281):* with the job queue, `run_processing` writes `run.yaml` with `status: pending` and adds the run to the queue; the scheduler starts the coordinator, which starts a recording when the queue gives it a GPU or a slot. `recording_parallelism()` is removed. Every reconcile and attach backstop leaves a run the queue lists alone (§6 *The job queue*).
 - **Single-job runs reattach the same way** — `AttachedJobRun` + `Experiment.attach_job_run(kind, run_id)` / `attach_active_job_run(...)`, with typed wrappers per kind (`attach_active_analysis_run` / `_dataset_run` / `_model_run` / `_export_run`) and CLI `attach` on each group. Analysis (§16), dataset export, training (§12) and exports are **one job, not a fan-out**, so they have no coordinator — but they have the same problem: the launch-time handles (`AnalysisRun`, `DatasetRun`, …) wrap an `ExecutorRunHandle` over a `LocalExecutor` that keeps run dirs **in memory**, populated by `submit`, so **no process can stream a run it did not launch**. `AttachedJobRun` polls the run dir's `job.json` (status + progress + pid — what the worker writes) instead. The four kinds (analysis, dataset, model, export) differ only in where their record lives, so one table (`Experiment._JOB_RUN_KINDS`, `(run_dir, read_record, set_status, discover)`) drives every attach, and the caller passes a guarded write that adopts a terminal job status **only where the runner never finalized the record**. It is also these runs' **SIGKILL backstop**: a dead worker pid with an active record is failed rather than streamed forever — without which a killed analysis run reads `running` for good *and cannot be deleted*, since the delete methods refuse an active run. `Experiment.reconcile_job_runs()` runs the same check over every kind on experiment open (the GUI calls it beside `reconcile_runs()`); `reconcile_analysis_runs()` is its analysis slice, for a caller that holds the experiment (a read-only open, and so `detail analysis list`, settles nothing, §6). A fifth run kind inherits all of it by adding a table entry, and `tests/api/test_job_reattach.py` is data-driven over the table so the tests come with it.
 - **Reconcile on open** — `Experiment.reconcile_runs()` / `_reconcile_run(record)` (beside `reconcile_imports`) folds an orphaned run to its real status, keyed on the **coordinator pid** (the liveness authority): coordinator alive → leave `running` (a client reattaches); coordinator gone → adopt each recording's terminal `job.json` result (recovering work finished after close), keep a genuinely-live detached recording worker `running` (`worker_alive`, PID-reuse guarded), fail a provably-gone one, and **fail recordings the coordinator never launched**. This is the SIGKILL backstop that guarantees a terminal status even if the coordinator is force-killed; `AttachedRun.progress()` runs the same reconcile when it observes the coordinator gone, so it never hangs.
 - **Failure policy** — a per-recording failure is recorded and the batch **continues**; status is `complete` only if every recording completed, else `failed`, with the per-recording breakdown preserved.
@@ -7024,6 +8547,218 @@ def copies_summary() -> CopiesSummary:
 
 Nothing is left out of a surface, so `docs/cli.md`'s "Not in the CLI" gains nothing.
 
+### The job queue in the API, the CLI and the app
+
+*Being built (#281).* The mechanism, the files and the message texts are §6, *The job queue*. This section is what a caller sees. Chains of steps are a later feature: nothing here launches or lists one.
+
+**What changes for a caller:**
+
+| on | change |
+|---|---|
+| every launch method of the lock's table above, except `run_comparison`, which starts no process of a run | it adds the run to the queue and returns. The run's record says `pending` until the queue starts it. It may raise `QueueRefusedError` and `QueueNotAnsweringError`, beside `CodeChangedError` and `CodeCopyError`, documented under *Raises* |
+| `Recording.run`, `run_detection`, `run_tracking`, `run_embedding`, `run_keypoint_detect`, `run_keypoint_track` | each is a one-recording `Experiment.run_processing` and returns a `RecordingRun` (below). A run record `run_NNN` is made |
+| every run handle | `waiting -> str \| None`: the queue's waiting text, `None` once the run has started |
+| `Experiment.cancel_run` and every other cancel | tells the queue first, and also accepts a run that has not started |
+| `Experiment.delete`, `delete_recording`, `delete_run`, `delete_dataset`, `delete_model`, `delete_analysis`, `delete_export`, `delete_distill`, `Recording.delete_run` | refused while queued work reads the target (§6 *What waits is protected from deletion*) |
+| every reconcile and attach backstop | leaves a record the queue lists as unfinished alone (§6 *Reconcile on open and the attach backstops*) |
+| a compute left out (`compute=None`, no `--backend`) | on cuda, any free GPU, where it was GPU 0 (§6 *The compute choice*) |
+| `executor/local.py` | `LocalExecutor.submit(job, *, code, entry)` adds and starts nothing; `LocalExecutor.start(job, grant, *, code)` and `add_run(run_dir, entry, *, code)` are new; `spawn_coordinator` goes; `start_detached` gains the keywords `kind` and `base_env` |
+| a run's processes | they get the environment of the process that launched the run, as today, kept for them in the queue folder while the run waits (§6 *The environment of a run's processes*) |
+
+**The queue, from Python** (`api/queue.py`). Every method reads `queue.json`, and every change is a request that the scheduler answers (`queue_store.wait_answer`, up to `ANSWER_WAIT_S`):
+
+```python
+# api/queue.py
+
+@dataclass(frozen=True)
+class QueuePiece:
+    key: str
+    recording_id: str | None
+    state: str                      # waiting | starting | running | done | cut_off | cancelled
+    gpus: tuple[int, ...]
+    stage_run_id: str | None
+    status: str | None
+    reason: str | None
+
+@dataclass(frozen=True)
+class QueueStep:
+    index: int
+    module_id: str
+    run_id: str | None
+    state: str
+    done: int                       # pieces done
+    total: int
+    pieces: tuple[QueuePiece, ...]
+
+@dataclass(frozen=True)
+class QueueEntry:
+    id: str
+    position: int                   # 1-based
+    kind: str                       # run | job | distill
+    experiment_dir: Path
+    experiment_name: str
+    label: str                      # "detection"
+    run_id: str | None              # the step's run
+    state: str                      # waiting | running | paused | cut_off
+    status_text: str
+    waiting_for: tuple[str, str] | None   # why it waits: the code and the text; None when it does not wait
+    gpus: tuple[int, ...]
+    paused: bool
+    paused_reason: str | None       # "user" | "restart" | None
+    use_busy_gpus: bool             # Start anyway was said for this entry
+    added_at: str
+    started_at: str | None          # the earliest start among its pieces
+    steps: tuple[QueueStep, ...]
+
+@dataclass(frozen=True)
+class QueueState:
+    paused_reason: str | None       # "user" | None: a restart pauses no queue
+    cut_off: int                    # the entries a restart paused
+    scheduler_alive: bool
+    headline: str                   # "Queue: running. 1 running, 4 waiting."
+    entries: tuple[QueueEntry, ...]
+    gpus: tuple[dict, ...]          # queue.json's "gpus"
+    cpu_slots: int                  # the current setting
+    rebuilt_at: str | None          # queue.json's "rebuilt_at"
+
+class Queue:
+    @classmethod
+    def local(cls) -> "Queue": ...                      # this computer's, this user's
+    def state(self) -> QueueState: ...
+    def entry(self, entry_id: str) -> QueueEntry: ...   # QueueError if the queue does not have it
+    def find(self, experiment_dir: Path | str, kind: str, run_id: str) -> QueueEntry | None: ...
+    def pause(self) -> None: ...
+    def resume(self) -> None: ...
+    def pause_entry(self, entry_id: str) -> None: ...
+    def resume_entry(self, entry_id: str) -> None: ...
+    def start_anyway(self, entry_id: str) -> None: ...
+    def move(self, entry_id: str, *, by: int | None = None, to: int | None = None) -> None: ...
+    def remove(self, entry_id: str) -> None: ...
+    def cancel(self, entry_id: str, *, recording_id: str | None = None) -> None: ...
+    def set_cpu_slots(self, n: int) -> None: ...
+    def gpu_holder(self, gpu_index: int) -> QueueEntry | None: ...
+    def readers_of(self, experiment_dir: Path | str, *, recording_id: str | None = None,
+                   run: tuple[str, str] | None = None) -> list[QueueEntry]: ...
+    def restart_notice(self, *, for_command: bool = False) -> str | None: ...
+    def rebuilt_notice(self) -> str | None: ...
+    def hello(self, kind: str) -> None: ...             # "app" or "command"
+    def bye(self) -> None: ...
+```
+
+```python
+# core/errors.py
+
+class QueueError(ValueError):
+    """The queue cannot do what was asked; the message says why."""
+
+class QueueRefusedError(QueueError):
+    """The scheduler answered a request with ok: false."""
+
+class QueueNotAnsweringError(QueueError):
+    """No scheduler answered a request in time."""
+```
+
+- **`find`** is what "the queue lists this run" means everywhere (§6 *Reconcile on open*): it reads `queue.json` and the `add` requests still waiting, and compares experiments by `queue_store.experiment_key`. `kind` is a kind of `api/active.py::RUN_KINDS` (`run`, `analysis_run`, `dataset`, `model`, `export`, `distill`); §6 *`queue.json`* has the table that maps it to an entry's and a step's kind.
+- **`headline`** is `Queue: running. {r} running, {w} waiting.`, or `Queue is paused. {w} waiting.` while the user's pause holds. While a restart has paused entries it ends with `1 run was cut off by a restart.` or `{c} runs were cut off by a restart.`
+- **`move`** takes exactly one of `by` (a number of places, negative towards the front) and `to` (a position, 1-based); both, or neither, is a `QueueError`.
+- **`start_anyway`** raises `QueueRefusedError` unless a piece of the entry waits with `gpu_other`. The caller shows the confirmation first (§6 *Managing the queue*); the method does not ask.
+- **`cancel` and `remove`** open the entry's experiment (`Experiment.open`) to do the work on its record. When this process did not have that experiment before (the app acting on another experiment's entry), they let go of it when done (`close()`), so the app goes on holding only the experiment it has open. `cancel` then does today's cancel of the run, and also takes an entry a restart cut off, whose records it ends `cancelled`; `remove` undoes what the entry's launch wrote, the libraries reference included, and is refused for an entry that started or was cut off (§6 *Managing the queue*).
+- **`restart_notice`** returns the app's sentence about runs a restart cut off, or `None` when there is none; with `for_command=True`, the command line's sentence (§6 *Restarts*). **`rebuilt_notice`** returns the *Queue put back* text while `queue.json`'s `rebuilt_at` is set, else `None`.
+- **`hello` and `bye`** never start a scheduler and never wait for an answer (§6 *Interactive tools*).
+- **`gpu_holder`** returns the entry a starting or running piece of which has that GPU.
+- `QueueError` is a `ValueError`, so the app's launch windows already show it as a refusal (`gui/refusals.py::LAUNCH_REFUSALS` holds `ValueError`). The command line's `USER_ERRORS` gains it by name. `detail.api` re-exports the three errors, `Queue`, `QueueState`, `QueueEntry`, `QueueStep` and `QueuePiece`.
+
+**The handles:**
+
+```python
+class RecordingRun(RunHandle):
+    """Recording.run's handle: one recording's run, queued as a processing run."""
+    processing_run_id: str                    # run_NNN, from the start
+    id: str | None                            # the per-recording run id (det_04) once started
+    owns_worker = True                        # this process launched it: Ctrl-C cancels
+    status: str                               # the processing run's status (pending while it waits)
+    error: str | None                         # the recording's error in per_recording, else the run's
+    waiting: str | None                       # the queue's waiting text; None once started
+    def progress(self) -> Iterator[ProgressEvent]: ...  # the recording's own events (the inner
+                                              # events of the run's progress), as today's handle
+    def wait(self) -> "RecordingRun": ...     # until the run ends; sets id
+    def cancel(self) -> None: ...             # Experiment.cancel_run(processing_run_id)
+```
+
+- `RecordingRun` adopts nothing itself: the run's coordinator adopts the recording's status, as `RunOrchestrator` does today.
+- **`RunHandle` gains `waiting`**, a property that is `None` by default. `AttachedRun`, `RecordingRun`, `AttachedJobRun`, `AttachedDistillRun` and the handles a single job's launch returns answer it from `Queue.find`.
+- `AttachedRun.owns_worker` stays false: `process <module>` detaches on Ctrl-C, as today.
+- **`RecordingRun.id` is `None` until the queue has started the recording. That is a change**, and the release notes say so: today the id is there as soon as `run_detection` returns. A script that calls `.wait()` before it reads `.id`, as the example of *Run handles* does, runs unchanged: `recording.run_detection(...).wait()` waits through the queue, and `.id` is the per-recording id afterwards. A script that reads `.id` without waiting now gets `None`, and uses `processing_run_id` to name the run meanwhile.
+
+```python
+det = recording.run_detection(...)        # queued; returns at once
+print(det.processing_run_id, det.waiting) # run_014, "waiting for a GPU"
+det.wait()                                # until it has run
+track = recording.run_tracking(det.id, ...).wait()
+```
+
+**On the command line.** A new group, `detail queue`. `ENTRY` is a queue entry id (`q3f9a1c`), or a run id together with `--experiment DIR`:
+
+```bash
+detail queue list                        # the queue across experiments: order, experiment, what, run, status, GPU, started
+detail queue list --all                  # also the failed and cancelled runs that are not in the queue (Active processes' list)
+detail queue show ENTRY                  # one entry, with its recordings
+detail queue pause [ENTRY]               # the whole queue, or one run
+detail queue resume [ENTRY]              # no ENTRY: the user's pause ends, and every run a restart cut off runs again
+detail queue start-anyway ENTRY [--yes]  # let a run that waits for a GPU another program uses start on it
+detail queue move ENTRY (--up | --down | --top | --to N)
+detail queue remove ENTRY
+detail queue cancel ENTRY [--recording REC]   # also the way out of a run a restart cut off, beside resume
+detail queue set --cpu-slots N           # bounds and help from the queue's settings model
+```
+
+- **`detail queue list` and `detail queue show` only read.** They work while another computer holds an experiment, and `queue show` given a run id opens its experiment through `_read_experiment`. The paragraph of *The experiment lock in the API and the CLI* that lists the read-only commands, and `READ_ONLY_COMMANDS` in `cli.py`, gain them together, in the part of this feature that builds the commands (#286): a test pins the tuple to that paragraph, so neither changes alone.
+- Every `detail queue` command calls `queue_store.wake()` first (§6 *Reconcile on open*), so a look at the queue after a restart sets waiting runs going.
+- **`start-anyway`** prints the confirmation of §6 *Managing the queue* and asks with `click.confirm`; `--yes` skips the question.
+- **`--up`, `--down`, `--top` and `--to N`** are `Queue.move` with `by=-1`, `by=1`, `to=1` and `to=N`.
+- `--recording REC` is a recording's name or id, resolved with `Experiment.resolve_recording`, as every recording argument of the command line is.
+
+Changes to commands that exist:
+
+| command | with the queue |
+|---|---|
+| `process detection`, `process tracking`, `process embedding`, `process keypoint_detect`, `process keypoint_track` | prints `queued processing run: run_014`, then the waiting text as it changes, then the bar as today. Ctrl-C detaches, as today. New `--no-wait` prints the id and returns |
+| `detection run`, `tracking run`, `embedding run` (one recording) | queued as a one-recording processing run. Prints `queued detection for {recording}: run_014`, the waiting text as it changes, `started: det_04` once it starts, then the bar and the final status line as today. **Ctrl-C cancels the run, as today**: it prints today's line, `detection: interrupted — cancelling run 'run_014'…`, and sends the cancel (`RecordingRun.cancel()`), whether the run still waits or runs. New `--no-wait` prints the queued line and returns with status 0 while the run continues |
+| `process retry`, `train resume`, `distill resume` | queue the run again, where today they start it |
+| every single-job launch (`dataset create`, `dataset label`, `train run`, `analysis run`, `export run`, `distill run` and their siblings) | prints the waiting text as it changes, then streams as today |
+| `process cancel`, every `cancel` command | as today, and the queue is told first |
+| `process list`, `process status`, `process attach` | show a `pending` run with the queue's waiting text |
+| every command | prints the restart line and the *Queue put back* line on standard error while they apply (§6 *Restarts*; *The scheduler process*) |
+| `--backend`, `--device` (`cli_compute.py::backend_options`) | their help and defaults come from `ComputeChoice`. `--device N` (repeatable) is a GPU number as `nvidia-smi` shows it; left out with cuda, it now means any free GPU, where it meant GPU 0. A device number still needs `--backend cuda` |
+| `detail doctor` | its GPU row lists the reading, `GPU 0: NVIDIA RTX A6000 (48 GB), GPU 1: …`, then whether PyTorch can use CUDA. When the reading is not `READ`, no GPU is listed by number and the row says why |
+
+- **`--no-wait`** is a flag, off by default: `Return once the run is queued; it waits and runs without this command. Follow it with "detail process attach" or "detail queue show".`
+- **One rendering of a waiting run's text.** It is in `cli.py`'s progress drivers (`_stream_progress`, `_stream_processing_progress` and their siblings), as a phase line above the bar (§6 *Progress reporting*: one mapping per surface). Before streaming, a driver polls the handle's `waiting` every 0.5 s and prints it whenever it changes; once it is `None` it streams as today. Ctrl-C during the wait goes to the same `_interrupted` as during the bar. For a `RecordingRun` it names the run it cancels, `processing_run_id`.
+- `USER_ERRORS` gains `QueueError` by name, so a queue refusal, or a scheduler that does not answer, prints one `Error:` line, whichever command raised it.
+
+**In the app.** The layouts are `docs/gui_design.md`'s; what each surface shows:
+
+| surface | what the queue adds |
+|---|---|
+| Active processes, the Runs section | it becomes the queue's screen. A line above the table: the headline, **Pause queue** or **Resume queue**, **Queue settings…**, and, while a restart has paused entries, **Resume cut-off runs**. Columns: Order, Experiment, What, Run, Status, GPU, Started. Rows in queue order; then the failed and cancelled runs that are not in the queue, newest first, with no order. Under the table, acting on the selected row: **Move up**, **Move down**, **Pause** or **Resume**, **Start anyway**, **Cancel run**. Cancel run is offered for a row with something starting, running or cut off by a restart. A button that does not apply is greyed, with the reason as its tooltip |
+| a run's page while the run waits | the status line says the queue's waiting text and the run's position (`waiting for a GPU · number 3 in the queue`); **Remove from queue**, which asks first, with one of two texts: for a run whose record the launch created, `Remove {label} from the queue? Nothing has run; its settings are not kept.`; for a retry or a resume, `Remove {label} from the queue? Nothing of this retry has run; the run stays as it was.`; **Pause** or **Resume**; **Cancel run** greyed with `Nothing has started yet; Remove from queue takes it out.` |
+| every compute row (`gui/compute_target.py::ComputeTargetRow`) | "CUDA device" becomes **GPUs**: **Any free GPU** (the default), or a tick box for each GPU `read_gpus()` reads, labelled `GPU {index} · {name}`. With no reading (`NONE`, `UNREADABLE`) only Any free GPU is offered, with the reading's reason beside it. On a Mac the row is not shown; elsewhere it is greyed while the backend is not cuda. Labels and help come from `ComputeChoice` |
+| the status bar | the queue's notice, a `StatusNotice` with **Show Active processes →**: `Queue.restart_notice()` while a restart has paused entries, and `Queue.rebuilt_notice()` while the queue was put back |
+| the quit prompt | the line about waiting runs (§6 *Restarts*): "Leave running & quit" leaves them queued, and "Cancel runs & quit" cancels them |
+| an interactive tool that runs out of GPU memory | the dialog of §6 *Interactive tools*: its text, **Pause queue**, **Choose another GPU**, **Close** |
+| the GPU / CUDA page (`gui/cuda_doctor.py`) | its GPU list is the reading: `GPU 0: NVIDIA RTX A6000 (48 GB)`, one line per GPU, then whether PyTorch can use CUDA |
+
+- **Remove from queue is on the run's own page, not under the queue's table:** it deletes a waiting run's record, and a delete lives on the page of what it deletes (`docs/gui_design.md` §1.1).
+- **Resume cut-off runs** sends `resume_entry` for each entry a restart paused. It does not end a pause the user made.
+- **Start anyway** is offered only for a row whose `waiting_for` code is `gpu_other`, and shows the confirmation of §6 *Managing the queue* first.
+- **Every queue action runs off the UI thread.** Pause and Resume of the queue or an entry, Move, Start anyway, Remove from queue, Cancel run and Queue settings… are each a request that may wait up to `ANSWER_WAIT_S` for the scheduler, and may start one. Each runs through `gui/busy.py` (`run_busy`), its button greyed while it waits; then the answer or the refusal is shown. `tests/gui/test_ui_thread_blocking.py` lists the `Queue` methods among the slow calls it sweeps for.
+- **Queue settings…** is a small dialog with the one field of `QueueSettings` (`cpu_slots`), its label, help and bounds read from the model, seeded with `QueueState.cpu_slots`.
+- **Reading.** While Active processes is shown, it reads `Queue.local().state()` every 2 s, off the UI thread. The main window's status check (`gui/app.py::_status_facts`) gains the queue's fact, `StatusFacts.queue_notice: str | None`, read in its own `try` like the others.
+- **At its start** the app sends `hello` with the kind `app`, calls `queue_store.wake()` off the UI thread, and at quit sends `bye`.
+- **The buckets:** `pending` is counted as waiting (`1 running · 4 waiting · 1 failed`).
+
+Nothing is left out of a surface, so `docs/cli.md`'s "Not in the CLI" gains nothing.
+
 ### Unreadable items and the file check
 
 §3 *Old data* gives the rule: a file that cannot be read costs only its item, and the item is
@@ -7172,6 +8907,8 @@ detail hf-token hf_xxxxx
 detail model check sam3
 detail model install sam3
 ```
+
+*Being built (#281):* the three pipeline commands above queue a one-recording processing run, print the waiting text while it waits, then block and show the bar as today; `--no-wait` returns once the run is queued. The `detail queue` group manages the queue (*The job queue in the API, the CLI and the app*).
 
 **Not built (§26):** the keypoints audit (`keypoints audit`; parked, its API and CLI removed). Built: `keypoints examples|detect|track|distill|test|export`, `dataset keypoints`, `process keypoint_detect|keypoint_track`, and on the API `Recording.run_keypoint_detect` / `run_keypoint_track` / `keypoints`, `Experiment.distill_keypoints` / `keypoint_dataset`. The full command tree is `docs/cli.md` and `detail --help`; the block above is only the core path.
 
