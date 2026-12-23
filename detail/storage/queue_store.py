@@ -359,8 +359,9 @@ def write_launch_env(entry_id: str) -> Path:
     scheduler starts for that entry.
 
     A launch calls it before it sends its ``add``. ``variables`` holds every variable of
-    this process but those no process inherits (``local.RUN_ENV_VARIABLES``). The file
-    can hold a token, so it is written with mode ``0o600``.
+    this process but those no process inherits (``local.inheritable_env``: the run's own
+    variables, and a ``CUDA_VISIBLE_DEVICES`` that was this process's grant of GPUs, never
+    one the user set). The file can hold a token, so it is written with mode ``0o600``.
 
     Returns:
         The file's path.
@@ -369,11 +370,7 @@ def write_launch_env(entry_id: str) -> Path:
     from detail.executor import local
 
     path = _env_path(entry_id, create=True)
-    variables = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in local.RUN_ENV_VARIABLES
-    }
+    variables = local.inheritable_env(os.environ)
     records.write_record(
         path,
         _ENV_FORMAT,

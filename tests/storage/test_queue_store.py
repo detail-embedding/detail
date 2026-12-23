@@ -574,10 +574,17 @@ def test_asking_whether_a_scheduler_runs_takes_no_lock():
 # --------------------------------------------------------------------------- #
 # the environment of a run's processes
 # --------------------------------------------------------------------------- #
-def test_a_launch_keeps_its_environment_for_its_entry(monkeypatch):
+def test_a_launch_keeps_its_environment_for_its_entry(monkeypatch, tmp_path):
     monkeypatch.setenv("DETAIL_TEST_OF_THE_LAUNCHER", "set where the run was launched")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     for name in local.RUN_ENV_VARIABLES:
-        monkeypatch.setenv(name, "another run's")
+        # The queue folder's own variable has to name a folder: the file is written there.
+        another = (
+            str(tmp_path / "another queue")
+            if name == queue_store.QUEUE_DIR_ENV
+            else "another run's"
+        )
+        monkeypatch.setenv(name, another)
     path = queue_store.write_launch_env("q3f9a1c")
     assert path == queue_store.queue_dir(create=False) / "env" / "q3f9a1c.json"
     written = _read_json(path)
@@ -597,6 +604,21 @@ def test_a_launch_keeps_its_environment_for_its_entry(monkeypatch):
     assert variables == kept
     assert queue_store.read_launch_env("q3f9a1c") == kept
     assert queue_store.read_launch_env("q000000") is None
+
+
+def test_a_grant_of_gpus_is_not_kept_as_if_the_user_had_set_it(monkeypatch):
+    """A launch made by a process that was given GPUs (a coordinator) must not hand that
+    grant on to another run as the user's own choice. A ``CUDA_VISIBLE_DEVICES`` the user
+    set, with no grant, is theirs and is kept."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-aaaa")
+    monkeypatch.setenv("DETAIL_GPUS", "1")
+    queue_store.write_launch_env("q3f9a1c")
+    assert "CUDA_VISIBLE_DEVICES" not in queue_store.read_launch_env("q3f9a1c")
+
+    monkeypatch.delenv("DETAIL_GPUS")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    queue_store.write_launch_env("q3f9a1d")
+    assert queue_store.read_launch_env("q3f9a1d")["CUDA_VISIBLE_DEVICES"] == "1"
 
 
 @_POSIX_ONLY
