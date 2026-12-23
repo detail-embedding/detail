@@ -13,7 +13,10 @@ was given, and where it reports to. The same rule holds, and it covers
 ``CUDA_VISIBLE_DEVICES`` when it is a grant: a process passes on no GPUs it was given, and
 does pass on a ``CUDA_VISIBLE_DEVICES`` the user set. The queue also adds a process of no
 run, its scheduler, which is told no experiment and no runner modules, and a way to build
-a process's environment from the one its run was launched in (``base_env``).
+a process's environment from the one its run was launched in (``base_env``). That
+environment is kept in a file, so one more rule holds for it: a variable whose name
+says it holds a secret is left out (``without_secrets``), and no token is written to
+disk.
 
 A unit test of ``copy_process_env`` can show the dictionary is built right. It cannot
 show that the dictionary is what a started process finds, so each test here starts a
