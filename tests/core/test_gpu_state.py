@@ -60,12 +60,18 @@ class _NVMLError(Exception):
 
 @dataclasses.dataclass
 class _Card:
-    """One GPU as the stand-in driver describes it; a process is ``(pid, memory)``."""
+    """One GPU as the stand-in driver describes it; a process is ``(pid, memory)``.
+
+    ``used`` is what programs use, the figure ``nvidia-smi`` shows. ``reserved`` is what the
+    driver keeps for itself: version 2 of NVML's memory figures leaves it out of ``used``,
+    and the plain call counts it in.
+    """
 
     uuid: str
     name: str
     total: int
     used: int
+    reserved: int = 0
     compute: list[tuple[int, int | None]] = dataclasses.field(default_factory=list)
     graphics: list[tuple[int, int | None]] = dataclasses.field(default_factory=list)
 
@@ -76,18 +82,36 @@ def _processes(listed: list[tuple[int, int | None]]) -> list[types.SimpleNamespa
     ]
 
 
+#: What the stand-in notes for a call that asks for version 2 of the memory figures.
+_MEMORY_V2 = "nvmlDeviceGetMemoryInfo, version 2"
+_MEMORY_PLAIN = "nvmlDeviceGetMemoryInfo"
+
+_NOT_SUPPORTED = 3
+_FUNCTION_NOT_FOUND = 13
+_GPU_IS_LOST = 15
+
+
 def _fake_pynvml(
-    cards: list[_Card], errors: dict[str, tuple[int, str]] | None = None
+    cards: list[_Card],
+    errors: dict[str, tuple[int, str]] | None = None,
+    *,
+    memory_v2: str = "there",
 ) -> types.ModuleType:
     """A stand-in for ``pynvml`` that answers like NVML on a computer with ``cards``.
 
-    ``errors`` maps a call's name to the ``(code, message)`` it fails with. Every call is
-    noted in ``module.calls``, in order.
+    ``errors`` maps a call's name to the ``(code, message)`` it fails with; a call for
+    version 2 of the memory figures goes by ``_MEMORY_V2``. Every call is noted in
+    ``module.calls``, in order. ``memory_v2`` says what this ``nvidia-ml-py`` has of
+    version 2: ``"there"``, ``"no constant"`` (no ``nvmlMemory_v2``) or ``"no argument"``
+    (the call takes no ``version``).
     """
+    assert memory_v2 in ("there", "no constant", "no argument"), memory_v2
     errors = errors or {}
     module = types.ModuleType("pynvml")
     module.NVMLError = _NVMLError
+    module.NVML_ERROR_NOT_SUPPORTED = _NOT_SUPPORTED
     module.NVML_ERROR_LIBRARY_NOT_FOUND = 12
+    module.NVML_ERROR_FUNCTION_NOT_FOUND = _FUNCTION_NOT_FOUND
     module.calls = []
     answers = {
         "nvmlInit": lambda: None,
@@ -95,25 +119,52 @@ def _fake_pynvml(
         "nvmlDeviceGetHandleByIndex": lambda index: cards[index],
         "nvmlDeviceGetUUID": lambda card: card.uuid,
         "nvmlDeviceGetName": lambda card: card.name,
-        "nvmlDeviceGetMemoryInfo": lambda card: types.SimpleNamespace(
-            total=card.total, used=card.used, free=card.total - card.used
+        _MEMORY_PLAIN: lambda card: types.SimpleNamespace(
+            total=card.total,
+            used=card.used + card.reserved,
+            free=card.total - card.used - card.reserved,
+        ),
+        _MEMORY_V2: lambda card: types.SimpleNamespace(
+            version=module.nvmlMemory_v2,
+            total=card.total,
+            reserved=card.reserved,
+            used=card.used,
+            free=card.total - card.used - card.reserved,
         ),
         "nvmlDeviceGetComputeRunningProcesses": lambda card: _processes(card.compute),
         "nvmlDeviceGetGraphicsRunningProcesses": lambda card: _processes(card.graphics),
         "nvmlShutdown": lambda: None,
     }
 
-    def bind(name: str) -> None:
-        def call(*args):
-            module.calls.append(name)
-            if name in errors:
-                raise _NVMLError(*errors[name])
-            return answers[name](*args)
+    def answer(name: str, *args):
+        module.calls.append(name)
+        if name in errors:
+            raise _NVMLError(*errors[name])
+        return answers[name](*args)
 
-        setattr(module, name, call)
+    def bind(name: str) -> None:
+        setattr(module, name, lambda *args: answer(name, *args))
 
     for name in answers:
-        bind(name)
+        if name not in (_MEMORY_PLAIN, _MEMORY_V2):
+            bind(name)
+
+    def memory_info_with_a_version(card, version=None):
+        if version is None:
+            return answer(_MEMORY_PLAIN, card)
+        assert version == module.nvmlMemory_v2, version
+        return answer(_MEMORY_V2, card)
+
+    def memory_info_without_one(card):
+        return answer(_MEMORY_PLAIN, card)
+
+    if memory_v2 != "no constant":
+        module.nvmlMemory_v2 = 0x02000028
+    module.nvmlDeviceGetMemoryInfo = (
+        memory_info_without_one
+        if memory_v2 == "no argument"
+        else memory_info_with_a_version
+    )
     return module
 
 
@@ -197,7 +248,7 @@ def test_two_gpus_are_read_with_their_numbers_uuids_names_memory_and_processes(
         "nvmlDeviceGetHandleByIndex",
         "nvmlDeviceGetUUID",
         "nvmlDeviceGetName",
-        "nvmlDeviceGetMemoryInfo",
+        _MEMORY_V2,
         "nvmlDeviceGetComputeRunningProcesses",
         "nvmlDeviceGetGraphicsRunningProcesses",
     ]
@@ -278,7 +329,7 @@ def test_nvml_that_will_not_start_is_unreadable_with_the_drivers_message(monkeyp
         "nvmlDeviceGetHandleByIndex",
         "nvmlDeviceGetUUID",
         "nvmlDeviceGetName",
-        "nvmlDeviceGetMemoryInfo",
+        _MEMORY_V2,
         "nvmlDeviceGetComputeRunningProcesses",
         "nvmlDeviceGetGraphicsRunningProcesses",
     ],
@@ -286,12 +337,102 @@ def test_nvml_that_will_not_start_is_unreadable_with_the_drivers_message(monkeyp
 def test_a_failure_of_a_later_call_is_unreadable_and_nvml_is_still_shut_down(
     monkeypatch, failing
 ):
-    fake = _fake_pynvml(_one_card(used=0), {failing: (15, f"{failing}: GPU is lost")})
+    """For the version 2 memory call this is a failure that does not mean "no version 2":
+    the plain call is not tried in its place (the failing call is the last before the
+    shutdown)."""
+    fake = _fake_pynvml(
+        _one_card(used=0), {failing: (_GPU_IS_LOST, f"{failing}: GPU is lost")}
+    )
     _use(monkeypatch, fake)
     assert gpu_state.read_gpus() == GpuReading(
         GpuReadingState.UNREADABLE, error=f"{failing}: GPU is lost"
     )
     assert fake.calls[-2:] == [failing, "nvmlShutdown"]
+
+
+# The memory in use is the figure nvidia-smi shows: what programs use. NVML's plain call
+# also counts what the driver keeps for itself (measured: about 444 MiB on an idle 11 GB
+# card that nvidia-smi shows at 1 MiB), which would put an idle GPU a good part of the way
+# to "in use". Version 2 of the call leaves it out, so it is asked first.
+
+_RESERVED = 444 * 2**20
+
+
+def test_memory_used_leaves_out_what_the_driver_keeps_for_itself(monkeypatch):
+    fake = _fake_pynvml(_one_card(used=3 * _GIB, reserved=_RESERVED))
+    _use(monkeypatch, fake)
+    (gpu,) = gpu_state.read_gpus().gpus
+    assert gpu.memory_used_bytes == 3 * _GIB
+    assert gpu.memory_total_bytes == 48 * _GIB
+    assert _MEMORY_V2 in fake.calls and _MEMORY_PLAIN not in fake.calls
+
+
+@pytest.mark.parametrize(
+    ("memory_v2", "errors", "memory_calls"),
+    [
+        pytest.param(
+            "no constant", {}, [_MEMORY_PLAIN], id="nvidia-ml-py has no nvmlMemory_v2"
+        ),
+        pytest.param(
+            "no argument", {}, [_MEMORY_PLAIN], id="the call takes no version"
+        ),
+        pytest.param(
+            "there",
+            {_MEMORY_V2: (_FUNCTION_NOT_FOUND, "Function Not Found")},
+            [_MEMORY_V2, _MEMORY_PLAIN],
+            id="the driver has no such function",
+        ),
+        pytest.param(
+            "there",
+            {_MEMORY_V2: (_NOT_SUPPORTED, "Not Supported")},
+            [_MEMORY_V2, _MEMORY_PLAIN],
+            id="the driver does not support it",
+        ),
+    ],
+)
+def test_without_version_2_the_plain_memory_figure_is_read(
+    monkeypatch, memory_v2, errors, memory_calls
+):
+    fake = _fake_pynvml(
+        _one_card(used=3 * _GIB, reserved=_RESERVED), errors, memory_v2=memory_v2
+    )
+    _use(monkeypatch, fake)
+    reading = gpu_state.read_gpus()
+    assert reading.state is GpuReadingState.READ and reading.error is None
+    (gpu,) = reading.gpus
+    assert gpu.memory_used_bytes == 3 * _GIB + _RESERVED
+    assert gpu.memory_total_bytes == 48 * _GIB
+    assert [call for call in fake.calls if "MemoryInfo" in call] == memory_calls
+
+
+def test_another_failure_of_the_version_2_memory_call_is_unreadable(monkeypatch):
+    fake = _fake_pynvml(
+        _one_card(used=3 * _GIB, reserved=_RESERVED),
+        {_MEMORY_V2: (_GPU_IS_LOST, "GPU is lost")},
+    )
+    _use(monkeypatch, fake)
+    assert gpu_state.read_gpus() == GpuReading(
+        GpuReadingState.UNREADABLE, error="GPU is lost"
+    )
+    assert _MEMORY_PLAIN not in fake.calls
+    assert fake.calls[-1] == "nvmlShutdown"
+
+
+def test_a_failure_of_the_plain_memory_call_after_falling_back_is_unreadable(
+    monkeypatch,
+):
+    fake = _fake_pynvml(
+        _one_card(used=3 * _GIB, reserved=_RESERVED),
+        {
+            _MEMORY_V2: (_FUNCTION_NOT_FOUND, "Function Not Found"),
+            _MEMORY_PLAIN: (_GPU_IS_LOST, "GPU is lost"),
+        },
+    )
+    _use(monkeypatch, fake)
+    assert gpu_state.read_gpus() == GpuReading(
+        GpuReadingState.UNREADABLE, error="GPU is lost"
+    )
+    assert fake.calls[-2:] == [_MEMORY_PLAIN, "nvmlShutdown"]
 
 
 def test_a_shutdown_that_fails_does_not_lose_the_reading(monkeypatch):

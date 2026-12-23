@@ -43,6 +43,7 @@ not read as a computer with no GPU.
 from __future__ import annotations
 
 import enum
+import inspect
 import json
 import os
 import platform
@@ -87,8 +88,9 @@ class GpuState:
     uuid: str  # "GPU-…", as nvidia-smi -L prints it
     name: str
     memory_total_bytes: int
-    # NVML's own figure, which counts the memory the driver keeps for itself: an idle GPU
-    # reads a few hundred MiB here where nvidia-smi's memory.used shows about 1 MiB.
+    # The memory programs use, as nvidia-smi shows it. With a driver or an nvidia-ml-py
+    # that has no version 2 of NVML's memory figures, it also counts the memory the driver
+    # keeps for itself: a few hundred MiB on an idle GPU.
     memory_used_bytes: int
     # Memory of the processes the driver lists as graphics and not as compute (the
     # desktop); None where it gives no figure.
@@ -216,7 +218,7 @@ def _read_gpu(pynvml, index: int) -> GpuState:
     handle = pynvml.nvmlDeviceGetHandleByIndex(index)
     uuid = pynvml.nvmlDeviceGetUUID(handle)
     name = pynvml.nvmlDeviceGetName(handle)
-    memory = pynvml.nvmlDeviceGetMemoryInfo(handle)
+    memory = _read_memory(pynvml, handle)
     compute = pynvml.nvmlDeviceGetComputeRunningProcesses(handle)
     graphics = pynvml.nvmlDeviceGetGraphicsRunningProcesses(handle)
     compute_pids = {process.pid for process in compute}
@@ -234,6 +236,36 @@ def _read_gpu(pynvml, index: int) -> GpuState:
             for process in compute
         ),
     )
+
+
+def _read_memory(pynvml, handle):
+    """NVML's memory figures for a GPU: version 2 of them wherever there is one.
+
+    Version 2 gives ``used`` without the memory the driver keeps for itself, which is the
+    figure ``nvidia-smi`` shows and the one the "in use" rule is about. The plain call
+    counts that memory as used (about 444 MiB on an idle 11 GB card, where ``nvidia-smi``
+    shows 1 MiB). It is asked only when version 2 is not there: this ``nvidia-ml-py`` has
+    none, or the driver answers that it has no such function or does not support it. Any
+    other failure of the version 2 call is the caller's, as for every call.
+    """
+    if _has_memory_v2(pynvml):
+        try:
+            return pynvml.nvmlDeviceGetMemoryInfo(handle, version=pynvml.nvmlMemory_v2)
+        except pynvml.NVMLError as exc:
+            if exc.value not in (
+                pynvml.NVML_ERROR_FUNCTION_NOT_FOUND,
+                pynvml.NVML_ERROR_NOT_SUPPORTED,
+            ):
+                raise
+    return pynvml.nvmlDeviceGetMemoryInfo(handle)
+
+
+def _has_memory_v2(pynvml) -> bool:
+    """Whether this ``nvidia-ml-py`` can ask for version 2 of the memory figures: it has
+    the version's constant, and its call takes a ``version`` (both from 11.510 on)."""
+    if not hasattr(pynvml, "nvmlMemory_v2"):
+        return False
+    return "version" in inspect.signature(pynvml.nvmlDeviceGetMemoryInfo).parameters
 
 
 def _figure(used_gpu_memory) -> int | None:
