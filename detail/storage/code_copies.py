@@ -413,9 +413,6 @@ def for_launch(
         yield running
         return
     codefiles.require_unchanged()
-    # Read now if this is the process's first launch: the files still have the sizes
-    # and times of the start, so their content is what the process started with.
-    fingerprint = codefiles.started_fingerprint()
 
     def waiting() -> None:
         if progress is not None:
@@ -423,6 +420,9 @@ def for_launch(
 
     folder = copies_dir(create=False)
     try:
+        # Read now if this is the process's first launch: the files still have the sizes
+        # and times of the start, so their content is what the process started with.
+        fingerprint = codefiles.started_fingerprint()
         folder.mkdir(parents=True, exist_ok=True)
         with atomic.file_lock(folder / LOCK_FILENAME, waiting=waiting):
             code = _reuse_or_make(folder, fingerprint, progress)

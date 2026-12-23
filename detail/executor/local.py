@@ -33,6 +33,7 @@ from detail.executor.runners import (
 from detail.storage import code_copies
 from detail.storage import experiment_lock
 from detail.storage import run_facts
+from detail.storage import runs as runs_store
 from detail.storage.code_copies import CodeCopy
 
 _TERMINAL = {
@@ -383,6 +384,9 @@ def spawn_coordinator(
     Its experiment is the run's (``<experiment>/<runs|distill>/<run_id>``), and ``code`` is
     the launch's copy of Detail's code, which the coordinator and every worker it starts
     run from. No ``env`` is passed, so one run's libraries record never reaches another.
+    Its pid is recorded in the run folder before this returns. When that fails the
+    coordinator is stopped and the error raised, so a launch never says "failed" over a
+    coordinator nothing can find.
     Fire-and-forget by design — the handle is retained module-side only so a still
     running coordinator isn't GC-warned; exited ones are reaped/dropped."""
     run_dir = Path(run_dir)
@@ -400,6 +404,11 @@ def spawn_coordinator(
         runner_modules=runner_modules,
         log_path=rundir.log_path(run_dir, rundir.COORDINATOR_LOG_FILENAME),
     )
+    try:
+        runs_store.set_coordinator_pid(run_dir, proc.pid)
+    except BaseException:
+        _stop_unreturned(proc)  # no handle has left this call (#260)
+        raise
     with _SPAWNED_LOCK:
         _drop_exited_coordinators()
         _SPAWNED_COORDINATORS.append(proc)

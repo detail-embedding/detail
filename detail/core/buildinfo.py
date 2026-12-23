@@ -30,7 +30,9 @@ import tomllib
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
+from typing import BinaryIO
 
+from detail.core import atomic
 from detail.core import child_python
 from detail.core import records
 
@@ -250,9 +252,15 @@ def package_files(package: Path) -> list[str]:
     return sorted(listed)
 
 
-def _file_sha256(path: Path | str) -> str:
+def _open_code(path: str) -> BinaryIO:
+    """Open a code file to read it. An update may be replacing it at this moment, which
+    Windows answers with a refused open for an instant (``core/atomic.py``)."""
+    return atomic.retry_on_lock(lambda: open(path, "rb"), path=path)
+
+
+def _file_sha256(path: str) -> str:
     digest = hashlib.sha256()
-    with open(path, "rb") as handle:
+    with _open_code(path) as handle:
         while chunk := handle.read(_HASH_CHUNK):
             digest.update(chunk)
     return digest.hexdigest()
@@ -291,7 +299,7 @@ def copy_package(package: Path, target: Path) -> str:
         written = Path(target) / rel
         written.parent.mkdir(parents=True, exist_ok=True)
         content = hashlib.sha256()
-        with open(os.path.join(top, rel), "rb") as source, open(written, "wb") as out:
+        with _open_code(os.path.join(top, rel)) as source, open(written, "wb") as out:
             while chunk := source.read(_HASH_CHUNK):
                 content.update(chunk)
                 out.write(chunk)

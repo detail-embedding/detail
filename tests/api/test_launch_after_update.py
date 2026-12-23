@@ -310,7 +310,7 @@ def test_the_scan_would_catch_a_write_moved_above_the_copy():
                 codefiles.require_unchanged()
                 config = module.validate(self._dir, dict(config))
                 run_id = analysis_store.reserve_analysis_id(self._dir)
-                runs_store.set_coordinator_pid(self._dir, run_id, 1)
+                runs_store.set_coordinator_pid(runs_store.run_dir(self._dir, run_id), 1)
                 chosen = set(config)
                 with code_copies.for_launch() as code:
                     analysis_store.write_analysis_yaml(adir, {})

@@ -253,8 +253,11 @@ def _code_changed_under_the_run() -> str:
     if started is None:
         return ""
     package = child_python.package_root() / "detail"
-    if buildinfo.package_fingerprint(package) == started.fingerprint:
-        return ""
+    try:
+        if buildinfo.package_fingerprint(package) == started.fingerprint:
+            return ""
+    except OSError:
+        pass  # gone or held as it is read: it is being changed now
     return (
         f"A file under {package} was changed after this test run started, so every "
         "launch made since is refused with 'Detail was updated. Restart Detail to start "

@@ -12,6 +12,7 @@ import types
 
 import pytest
 
+from detail.core import buildinfo
 from tests import code_stand_in
 from tests import conftest
 
@@ -47,6 +48,20 @@ def test_a_failure_after_an_edit_says_the_code_changed(edited):
     assert title == "Detail's code changed during this test run"
     assert "Detail was updated. Restart Detail to start new runs." in note
     assert "Run the tests again" in note
+
+
+def test_a_file_that_goes_while_the_note_is_made_does_not_end_the_run(monkeypatch):
+    """The hook reads the code while somebody may be rewriting it, which is what it is
+    there to say. An error that left it ended the whole session with an
+    ``INTERNALERROR``, and the summary counted the passes and dropped the failure."""
+    real = buildinfo.package_files
+    # Undone before this test's own report is made, which goes through the same hook.
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            buildinfo, "package_files", lambda package: [*real(package), "went.py"]
+        )
+        ((title, _note),) = _report_of("call", failed=True).sections
+    assert title == "Detail's code changed during this test run"
 
 
 def test_a_passing_test_and_a_setup_failure_get_no_note(edited):

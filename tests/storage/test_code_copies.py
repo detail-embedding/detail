@@ -18,6 +18,7 @@ file still looks right.
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import shutil
@@ -224,6 +225,53 @@ def test_a_copy_that_cannot_be_made_says_why(folder):
     )
     assert "Permission denied" in message
     assert _entries(folder) == []
+
+
+@contextlib.contextmanager
+def _unreadable(path: Path):
+    """``path``, which nobody can open for the block. Its size and time stay as they are."""
+    if os.name == "nt":
+        import _winapi
+
+        # Opened as a program does that shares the file with no other.
+        share_with_nobody = 0
+        handle = _winapi.CreateFile(
+            str(path),
+            _winapi.GENERIC_READ,
+            share_with_nobody,
+            0,
+            _winapi.OPEN_EXISTING,
+            0,
+            0,
+        )
+        try:
+            yield
+        finally:
+            _winapi.CloseHandle(handle)
+    else:
+        path.chmod(0)
+        try:
+            yield
+        finally:
+            path.chmod(0o600)
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads any file"
+)
+def test_a_code_file_that_cannot_be_read_is_a_copy_that_could_not_be_made(
+    folder, package
+):
+    """The first launch reads the code before it takes the lock. That read's error left
+    the launch as it was, a bare ``PermissionError``, not as one line on every surface.
+    """
+    codefiles.note_started_code()
+    with _unreadable(package / "cli.py"):
+        with pytest.raises(CodeCopyError) as refused:
+            _take()
+    assert "Permission denied" in str(refused.value)
+    assert not folder.exists()
+    _take()  # and the next launch is an ordinary one
 
 
 def test_the_launch_holds_its_copy_for_the_block_and_no_longer(folder):
