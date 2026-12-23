@@ -85,7 +85,24 @@ def derive_set(root: Path) -> dict[str, dict[str, dict]]:
 #: holds one; the set that is (#287) removes the line. Each line goes when a
 #: set holds its file (``tests/storage/test_stored_samples.py`` fails on a line a set does
 #: hold).
+#:
+#: The job queue's ``queue.json`` and its request files are written from #284 on, and the
+#: set that first holds them is built by the queue's last part (#287): it writes their
+#: saved shapes from that set and removes their two lines. Until then those two changes
+#: have no saved shape either. An entry's environment file can hold a token, so no set
+#: ever holds one and its line stays: its probe reads a file a test writes
+#: (``tests/storage/test_queue_store.py``).
+_NO_QUEUE_SET = (
+    "no set has been built since the job queue was added (#281); the set that holds "
+    "one, and its saved shape, come with #287"
+)
 NO_SAMPLE_YET: dict[tuple[str, int, int], str] = {
+    ("queue_file", 1, 1): _NO_QUEUE_SET,
+    ("queue_request", 1, 1): _NO_QUEUE_SET,
+    ("queue_env", 1, 1): (
+        "the environment of the process that launched a queued run can hold a token, "
+        "so no sample set holds one"
+    ),
     ("experiment_config", 2, 1): (
         "no committed sample set holds an experiment with a feature of "
         "EXPERIMENT_FEATURES (the first, compute_field, is a run that asks for any free "

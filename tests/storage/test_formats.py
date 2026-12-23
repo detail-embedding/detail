@@ -439,14 +439,38 @@ def _saved(row: formats.Format) -> dict[str, dict]:
     return shapes.load(row.name, shapes.newest(row))
 
 
+def _no_saved_shape_yet(row: formats.Format) -> bool:
+    """A line whose newest shape no sample set holds yet, so that no saved shape of it
+    has been written: named, with its reason, in ``shapes.NO_SAMPLE_YET``. Until the set
+    is built, the tests of the line's writer hold its settings against a file that
+    writer wrote (the job queue's lines: ``tests/storage/test_queue_store.py``)."""
+    change = shapes.newest(row)
+    named = (row.name, change.number, change.revision) in shapes.NO_SAMPLE_YET
+    return named and not shapes.shape_path(row.name, change).is_file()
+
+
 def test_every_setting_on_a_line_shows_in_its_saved_shape():
     found = [
         problem
         for row in formats.FORMATS.values()
         if row.shapes and (row.open or row.dims or row.column_types)
+        if not _no_saved_shape_yet(row)
         for problem in unshown_settings(row, _saved(row))
     ]
     assert found == []
+
+
+def test_only_a_line_no_set_holds_yet_may_lack_its_saved_shape():
+    """The one way past the test above, and it closes by itself: the experiment's
+    number 2 is on the list and has its saved shape, so it is still held."""
+    waiting = sorted(
+        row.name
+        for row in formats.FORMATS.values()
+        if row.shapes and _no_saved_shape_yet(row)
+    )
+    assert waiting == ["queue_env", "queue_file", "queue_request"]
+    assert not _no_saved_shape_yet(formats.get("experiment_config"))
+    assert not _no_saved_shape_yet(formats.get("track_record"))
 
 
 @pytest.mark.parametrize(

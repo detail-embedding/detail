@@ -325,6 +325,34 @@ _CODE_FIRST = (
 )
 
 
+#: The job queue's files (§6 *The job queue*), all in this computer's config folder and
+#: none in an experiment. ``queue.json`` and a request file pass between processes that
+#: run different copies of Detail: each run starts from its own copy, and the scheduler
+#: from the copy of the run that started it. So they change only by adding, every part of
+#: them is open, and their number never goes up for an addition. The level under the top
+#: is named too (``.*`` is how a value of an open top level is spelled): its keys are
+#: request ids under ``answers``, and a request's ``body`` differs with its kind. With
+#: every part open a saved shape lists no member by name, so no member's type can be
+#: stated on these lines (``column_types``).
+_QUEUE_DIR = "queue/{computer}"
+_QUEUE_OPEN = (
+    "passed between processes that run different copies of Detail; the file changes "
+    "only by adding, and a key a reader does not know is ignored and kept, at every level"
+)
+#: The set the last part of the job queue builds (#287) is the first to hold a
+#: ``queue.json`` and a request; the label is that part's to change.
+_SET_V140 = "v1.4.0"
+_QUEUE_FIRST = (
+    ShapeChange(
+        1,
+        1,
+        "The shape when the job queue was added.",
+        raises=False,
+        sample_set=_SET_V140,
+    ),
+)
+
+
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
     """Places under an experiment."""
     return tuple(("experiment", pattern) for pattern in patterns)
@@ -449,7 +477,8 @@ _ROWS: tuple[Format, ...] = (
         + _at("workspace", "**/*.lock", "tools/{tool}/{run}/tool.pid")
         + _at("model_cache", "**/*.lock")
         + _at("preview_cache", "**/*.lock")
-        + _at("code_copies", "code.lock"),
+        + _at("code_copies", "code.lock")
+        + _at("config_dir", _QUEUE_DIR + "/scheduler.lock", _QUEUE_DIR + "/start.lock"),
         spec="6",
     ),
     Format(
@@ -542,9 +571,65 @@ _ROWS: tuple[Format, ...] = (
         "log",
         "text",
         _x("**/worker.log", "**/coordinator.log")
-        + _at("workspace", "**/worker.log", "**/coordinator.log"),
+        + _at("workspace", "**/worker.log", "**/coordinator.log")
+        # The job queue's scheduler: its log, and the one before it.
+        + _at(
+            "config_dir", _QUEUE_DIR + "/scheduler.log", _QUEUE_DIR + "/scheduler.log.1"
+        ),
         spec="6",
         in_run_folder=True,
+    ),
+    Format(
+        "queue_file",
+        "this computer's job queue",
+        "queue",
+        "json",
+        _at("config_dir", _QUEUE_DIR + "/queue.json", _QUEUE_DIR + "/queue.prev.json"),
+        # Its one writer is the scheduler's writing function, named here by the change
+        # that builds the scheduler (#284).
+        readers=("detail.storage.queue_store:read_queue",),
+        spec="6",
+        rewritten=True,
+        open={"": _QUEUE_OPEN, ".*": _QUEUE_OPEN},
+        shapes=_QUEUE_FIRST,
+    ),
+    Format(
+        "queue_request",
+        "a request to this computer's job queue",
+        "queue request",
+        "json",
+        _at("config_dir", _QUEUE_DIR + "/requests/{name}.json"),
+        writer="detail.storage.queue_store:send_request",
+        readers=("detail.storage.queue_store:read_request",),
+        spec="6",
+        open={"": _QUEUE_OPEN, ".*": _QUEUE_OPEN},
+        shapes=_QUEUE_FIRST,
+    ),
+    Format(
+        "queue_env",
+        "the environment a queued run was launched from",
+        "environment file",
+        "json",
+        _at("config_dir", _QUEUE_DIR + "/env/{entry}.json"),
+        writer="detail.storage.queue_store:write_launch_env",
+        readers=("detail.storage.queue_store:read_launch_env",),
+        spec="6",
+        open={
+            "": _QUEUE_OPEN,
+            ".*": "the names of the variables are the user's own",
+        },
+        # It can hold a token, so no sample set holds one: the change names no set.
+        shapes=(
+            ShapeChange(1, 1, "The shape when the job queue was added.", raises=False),
+        ),
+    ),
+    Format(
+        "queue_set_aside",
+        "a job queue file that could not be read, set aside",
+        "file",
+        "external",
+        _at("config_dir", _QUEUE_DIR + "/queue.unreadable-*.json"),
+        spec="6",
     ),
     Format(
         "example_set",

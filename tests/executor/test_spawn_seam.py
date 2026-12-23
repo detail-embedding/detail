@@ -614,3 +614,122 @@ def test_the_guard_scan_passes_a_main_that_asks_first():
 def test_the_guard_scan_would_catch_each_way_to_get_it_wrong(source, problem):
     problems = guard_problems(source)
     assert any(problem in found for found in problems), problems
+
+
+# --- an entry of the job queue has one builder -------------------------------------- #
+# The class: **an entry of the queue built by hand, somewhere other than its one builder,
+# lacks a key the scheduler or a reader relies on, and nothing fails where it is
+# written.** The queue's files pass between processes that run different copies of Detail
+# (``DESIGN_PLAN.md`` §6 *The job queue*), so an entry's shape has two writers and no
+# more: ``queue_store.entry_for_run``, which builds the entry an ``add`` request carries,
+# and the scheduler, which writes what it knows of the entry afterwards. A launch that
+# wrote its own dict would work today and go wrong the day a key is added to one of the
+# two. An entry is the one dict in ``detail/`` with a ``launch`` key, so the scan looks
+# for a ``launch`` key being written, in any of the three ways a dict gets one.
+_DETAIL = _REPO_ROOT / "detail"
+_ENTRY_BUILDER = ("detail/storage/queue_store.py", "entry_for_run")
+#: The scheduler rewrites the entries it holds; every function of it may.
+_SCHEDULER = "detail/executor/scheduler.py"
+
+
+def launch_keys(source: str) -> list[tuple[str, int]]:
+    """``(function, line)`` for each place ``source`` writes a ``launch`` key into a
+    dict: a dict literal that holds one, ``dict(launch=...)``, and ``x["launch"] = ...``.
+    Reading the key, and a keyword ``launch=`` of any other call, are not writes."""
+    found = []
+    for function, node in _functions(ast.parse(source)):
+        for child in _own_nodes(node):
+            if isinstance(child, ast.Dict):
+                written = any(
+                    isinstance(key, ast.Constant) and key.value == "launch"
+                    for key in child.keys
+                )
+            elif isinstance(child, ast.Call):
+                written = _dotted(child.func) == "dict" and any(
+                    keyword.arg == "launch" for keyword in child.keywords
+                )
+            elif isinstance(child, ast.Subscript):
+                written = (
+                    isinstance(child.ctx, ast.Store)
+                    and isinstance(child.slice, ast.Constant)
+                    and child.slice.value == "launch"
+                )
+            else:
+                written = False
+            if written:
+                found.append((function, child.lineno))
+    return sorted(found)
+
+
+def launch_keys_outside_the_builder(
+    written: dict[str, list[tuple[str, int]]],
+) -> list[str]:
+    """``file:line in function`` for each ``launch`` key written anywhere but in the
+    entry's builder and the scheduler."""
+    return sorted(
+        f"{path}:{line} in {function}"
+        for path, found in written.items()
+        if path != _SCHEDULER
+        for function, line in found
+        if (path, function) != _ENTRY_BUILDER
+    )
+
+
+def test_only_the_entry_builder_and_the_scheduler_write_a_queue_entry():
+    written = {
+        path.relative_to(_REPO_ROOT).as_posix(): launch_keys(
+            path.read_text(encoding="utf-8-sig")
+        )
+        for path in sorted(_DETAIL.rglob("*.py"))
+    }
+    assert len(written) > 100, "the scan did not read the package"
+    # The scan reads the package: it sees the one builder that is there.
+    builder_file, builder = _ENTRY_BUILDER
+    assert [function for function, _line in written[builder_file]] == [builder]
+    assert launch_keys_outside_the_builder(written) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'entry = {"id": new_id(), "launch": code.to_launch(runner_modules=())}\n',
+        "entry = {'launch': launch, **rest}\n",
+        'body = {"kind": "add", "body": {"launch": launch}}\n',
+        "entry = dict(id=new_id(), launch=launch)\n",
+        'entry = dict(base)\nentry["launch"] = launch\n',
+        'request["body"]["launch"] = code.to_launch(runner_modules=modules)\n',
+    ],
+)
+def test_the_scan_would_catch_each_way_to_write_a_launch_key(source):
+    assert [function for function, _line in launch_keys(source)] == ["<module>"]
+
+
+def test_the_scan_passes_what_only_reads_a_launch_or_passes_one_on():
+    source = (
+        'launch = entry["launch"]\n'
+        'key = entry.get("launch", {}).get("code_key")\n'
+        "entry = entry_for_run(folder, kind, steps, label=label, launch=launch)\n"
+        'names = {"launcher": 1, "relaunch": 2}\n'
+        'del entry["launch"]\n'
+        'if "launch" in entry:\n    pass\n'
+    )
+    assert launch_keys(source) == []
+
+
+def test_the_launch_key_scan_names_the_function_and_spares_only_the_two_writers():
+    source = (
+        "def add_run(run_dir, code):\n"
+        "    def build():\n"
+        '        return {"launch": code.to_launch(runner_modules=())}\n'
+        "    return build()\n"
+    )
+    assert launch_keys(source) == [("build", 3)]
+    written = {
+        "detail/api/experiment.py": [("run_processing", 10)],
+        _SCHEDULER: [("_apply_add", 5), ("tick", 9)],
+        _ENTRY_BUILDER[0]: [("entry_for_run", 3), ("send_request", 9)],
+    }
+    assert launch_keys_outside_the_builder(written) == [
+        "detail/api/experiment.py:10 in run_processing",
+        "detail/storage/queue_store.py:9 in send_request",
+    ]

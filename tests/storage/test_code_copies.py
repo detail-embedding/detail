@@ -9,15 +9,25 @@ cases that need a second process (one killed, a zombie, a real environment, two 
 at once) are in ``test_code_copies_processes.py``.
 
 **The class these hold.** Something that keeps a copy for ever, or removes one a run still
-needs. The rule is one sentence, a copy is kept while a live in-use file names it, and
-each way of getting it wrong has a case: liveness read from a file's contents instead of
-its name, a damaged file that never goes, a damaged copy handed out because its facts
+needs. The first rule is one sentence, a copy is kept while a live in-use file names it,
+and each way of getting it wrong has a case: liveness read from a file's contents instead
+of its name, a damaged file that never goes, a damaged copy handed out because its facts
 file still looks right.
+
+**With the job queue** (§6 *When a copy is removed, with the queue*) a copy is also kept
+while this computer's queue names it: an entry of ``queue.json``, or an ``add`` request
+no scheduler has applied yet. A run that waits for a GPU has no process, so no in-use
+file: without these two rules the next launch's sweep would remove the code it is to
+start from. Before the queue existed one rule stood in for both, "no copy is removed
+while the queue folder is there"; it kept every copy for ever once a queue had been used,
+and its two tests were replaced by the cases of the two rules. The queue's files are
+written here by hand, or by the store's own ``send_request``; no scheduler runs.
 """
 
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import os
 import shutil
@@ -34,9 +44,11 @@ from detail.core import codefiles
 from detail.core import processes
 from detail.core.errors import CodeChangedError
 from detail.core.errors import CodeCopyError
+from detail.core.errors import CodeCopyMissingError
 from detail.storage import code_copies
 from detail.storage import experiment_lock
 from detail.storage import locations
+from detail.storage import queue_store
 from detail.storage import records
 from tests import code_package
 from tests.stored_samples import probes
@@ -285,6 +297,123 @@ def test_a_copys_files_are_lines_of_the_table_each_with_its_probe_and_shape(
             "markers": 1,
         }
         assert shapes.differences(root) == {}
+
+
+# --------------------------------------------------------------------------- #
+# a copy written into a queue entry, and read back
+# --------------------------------------------------------------------------- #
+_LAUNCH_KEYS = [
+    "python",
+    "pythonpath",
+    "code",
+    "code_key",
+    "code_fingerprint",
+    "runner_modules",
+]
+
+
+def test_a_copy_goes_into_a_queue_entry_and_comes_back_the_same(folder):
+    code = _take()
+    launch = code.to_launch(runner_modules=("detail.pipeline.detection", "stand_in"))
+    assert list(launch) == _LAUNCH_KEYS
+    assert launch == {
+        "python": code.python,
+        "pythonpath": str(code.root),
+        "code": code.described,
+        "code_key": code.key,
+        "code_fingerprint": code.fingerprint,
+        "runner_modules": ["detail.pipeline.detection", "stand_in"],
+    }
+    assert json.loads(json.dumps(launch)) == launch
+    assert code_copies.CodeCopy.from_launch(launch) == code
+    assert code.to_launch(runner_modules=())["runner_modules"] == []
+
+
+def test_a_copy_read_from_an_entry_has_the_entrys_python(folder):
+    """Not the reading process's: the scheduler may run in another environment than the
+    launch did."""
+    code = _take()
+    launch = {**code.to_launch(runner_modules=()), "python": "/another/env/bin/python"}
+    assert code_copies.CodeCopy.from_launch(launch) == dataclasses.replace(
+        code, python="/another/env/bin/python"
+    )
+
+
+def test_a_launch_with_a_key_this_detail_does_not_know_reads(folder):
+    code = _take()
+    launch = code.to_launch(runner_modules=())
+    later = {**launch, "libraries": {"numpy": "9.9"}, "from_a_later_detail": [1]}
+    assert code_copies.CodeCopy.from_launch(later) == code
+
+
+def test_reading_a_copy_from_an_entry_does_not_fingerprint_the_package(folder):
+    """The facts file is asked, not the files: an edited copy still reads here, and the
+    copy guard and the launch's own check are what find the edit."""
+    code = _take()
+    launch = code.to_launch(runner_modules=())
+    _edit_a_file(code.root)
+    assert buildinfo.package_fingerprint(code.root / "detail") != code.fingerprint
+    assert code_copies.CodeCopy.from_launch(launch) == code
+
+
+def _remove_the_copy(copy: Path) -> None:
+    shutil.rmtree(copy)
+
+
+def _remove_the_facts(copy: Path) -> None:
+    (copy / "detail" / "_copy" / "build.yaml").unlink()
+
+
+def _another_fingerprint_in_the_facts(copy: Path) -> None:
+    path = copy / "detail" / "_copy" / "build.yaml"
+    facts = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    assert facts["fingerprint"].startswith("sha256:")
+    facts["fingerprint"] = "sha256:" + "0" * 64
+    path.write_text(yaml.safe_dump(facts, sort_keys=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _remove_the_copy,
+        _remove_the_facts,
+        lambda copy: _break_the_facts(copy),
+        _another_fingerprint_in_the_facts,
+    ],
+    ids=["copy-gone", "facts-gone", "facts-unreadable", "another-fingerprint"],
+)
+def test_a_launch_whose_copy_is_gone_or_is_another_is_refused(folder, damage):
+    code = _take()
+    launch = code.to_launch(runner_modules=())
+    damage(code.root)
+    with pytest.raises(CodeCopyMissingError) as refused:
+        code_copies.CodeCopy.from_launch(launch)
+    assert str(refused.value) == (
+        f"This run's copy of Detail's code is missing ({code.key}), so it was not "
+        "started. Start the run again."
+    )
+
+
+@pytest.mark.parametrize(
+    "name", ["python", "pythonpath", "code_key", "code_fingerprint"]
+)
+def test_a_launch_that_names_no_copy_is_refused(folder, name):
+    code = _take()
+    launch = code.to_launch(runner_modules=())
+    for value in (None, 7, ""):
+        with pytest.raises(CodeCopyMissingError, match="is missing"):
+            code_copies.CodeCopy.from_launch({**launch, name: value})
+    del launch[name]
+    with pytest.raises(CodeCopyMissingError, match="is missing"):
+        code_copies.CodeCopy.from_launch(launch)
+
+
+def test_a_launch_that_names_another_fingerprint_than_its_copy_holds_is_refused(folder):
+    code = _take()
+    launch = code.to_launch(runner_modules=())
+    launch["code_fingerprint"] = "sha256:" + "0" * 64
+    with pytest.raises(CodeCopyMissingError, match=f"is missing \\({code.key}\\)"):
+        code_copies.CodeCopy.from_launch(launch)
 
 
 # --------------------------------------------------------------------------- #
@@ -614,26 +743,160 @@ def test_the_sweep_keeps_exactly_what_in_use_keys_names(folder, package, monkeyp
     assert [info.key for info in code_copies.list_copies()] == [kept]
 
 
-def test_while_the_queue_folder_is_there_no_copy_is_removed(folder):
-    """The rule that stands in for the job queue: a later Detail's queue may need the
-    copy of work that waits."""
-    code = _take()
-    gone = _write_in_use(folder, code.key, pid=_free_pid(), started_ms=1)
-    staged = folder / f".{code.key}.staging-abcd" / code.key
-    staged.mkdir(parents=True)
-    queue = locations.CONFIG_DIR / "queue" / experiment_lock.computer_id()
-    queue.mkdir(parents=True)
-    assert code_copies.sweep() == []
-    assert code.root.is_dir()
-    assert not gone.exists() and not staged.parent.exists()
-    assert list(queue.iterdir()) == []  # asked whether it is there; nothing written
+# --------------------------------------------------------------------------- #
+# the copy store with the queue
+# --------------------------------------------------------------------------- #
+def _queue_json(entries: object, **top) -> Path:
+    """This computer's ``queue.json`` as a scheduler would have left it. Text is written
+    as it is."""
+    path = queue_store.queue_dir() / "queue.json"
+    body = {"schema_version": 1, "entries": entries, **top}
+    text = entries if isinstance(entries, str) else json.dumps(body)
+    path.write_text(text, encoding="utf-8")
+    return path
 
-    queue.rmdir()
+
+def _entry(key: str, **changes) -> dict:
+    return {
+        "id": "q3f9a1c",
+        "kind": "run",
+        "place": "local",
+        "launch": {"code_key": key},
+        **changes,
+    }
+
+
+#: Every entry ``queue.json`` lists is unfinished, and every one keeps its copy.
+_UNFINISHED = {
+    "waiting": {"state": "waiting"},
+    "running": {"state": "running"},
+    "paused": {"state": "paused", "paused": True, "paused_reason": "user"},
+    "cut-off": {"state": "cut_off", "paused": True, "paused_reason": "restart"},
+    # One the scheduler does not act on: the next scheduler starts from its copy.
+    "not-acted-on": {"kind": "chain", "place": "elsewhere"},
+}
+
+
+@pytest.mark.parametrize("entry", _UNFINISHED.values(), ids=list(_UNFINISHED))
+def test_a_copy_an_unfinished_entry_names_is_kept(folder, package, monkeypatch, entry):
+    kept, unused = _two_copies(folder, package, monkeypatch)
+    _queue_json([_entry(kept, **entry)])
+    assert code_copies.in_use_keys(folder) == set()  # no process, so no in-use file
+    assert code_copies.sweep() == [unused]
+    assert (folder / kept).is_dir()
+    assert code_copies.sweep() == []
+    # The entry has left the queue. The queue folder is still there, and the copy goes.
+    _queue_json([])
+    assert code_copies.sweep() == [kept]
+
+
+def test_a_copy_a_waiting_add_request_names_is_kept(folder, package, monkeypatch):
+    """A launch lets go of its own hold once the scheduler answers. A request no
+    scheduler has applied yet (none ran, or the launch was killed) still keeps its
+    copy."""
+    kept, unused = _two_copies(folder, package, monkeypatch)
+    queue_store.send_request("add", _entry(kept))
+    # Only an add carries a launch: another request that happens to name a copy keeps
+    # nothing.
+    queue_store.send_request("pause_entry", {"launch": {"code_key": unused}})
+    add, _other = queue_store.request_paths()
+    assert code_copies.in_use_keys(folder) == set()
+    assert code_copies.sweep() == [unused]
+    assert code_copies.sweep() == []
+    add.unlink()
+    assert code_copies.sweep() == [kept]
+
+
+def _an_unreadable_queue_file() -> Path:
+    return _queue_json("{not json")
+
+
+def _a_newer_queue_file() -> Path:
+    return _queue_json([], schema_version=2)
+
+
+def _an_unreadable_request() -> Path:
+    queue_store.send_request("pause_queue")
+    (path,) = queue_store.request_paths()
+    path.write_text("{not json", encoding="utf-8")
+    return path
+
+
+def _a_newer_request() -> Path:
+    queue_store.send_request("pause_queue")
+    (path,) = queue_store.request_paths()
+    body = json.loads(path.read_text(encoding="utf-8-sig"))
+    path.write_text(json.dumps({**body, "schema_version": 2}), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _an_unreadable_queue_file,
+        _a_newer_queue_file,
+        _an_unreadable_request,
+        _a_newer_request,
+    ],
+)
+def test_a_queue_file_or_a_request_that_cannot_be_read_keeps_every_copy(
+    folder, package, monkeypatch, damage
+):
+    """Which copies the queue needs cannot be told, so none is removed this time."""
+    keys = _two_copies(folder, package, monkeypatch)
+    unreadable = damage()
+    gone = _write_in_use(folder, keys[0], pid=_free_pid(), started_ms=1)
+    assert code_copies.sweep() == []
+    assert all((folder / key).is_dir() for key in keys)
+    assert not gone.exists()  # the rest of the sweep still ran
+    unreadable.unlink()
+    assert sorted(code_copies.sweep()) == sorted(keys)
+
+
+def test_with_neither_the_copy_is_removed_although_the_queue_folder_exists(folder):
+    """The rule that stood in for the queue kept every copy while the folder was there.
+    Now the folder alone keeps nothing, and neither does a queue that names another
+    copy."""
+    code = _take()
+    queue = queue_store.queue_dir()
+    _queue_json([_entry("0123456789abcdef")], scheduler={"code_key": code.key})
+    queue_store.send_request("hello", {"pid": os.getpid()})
+    assert queue.is_dir() and len(queue_store.request_paths()) == 1
     assert code_copies.sweep() == [code.key]
 
 
+def _snapshot(folder: Path) -> dict[str, tuple[bytes, int] | None]:
+    return {
+        path.relative_to(folder).as_posix(): (
+            (path.read_bytes(), path.stat().st_mtime_ns) if path.is_file() else None
+        )
+        for path in sorted(folder.rglob("*"))
+    }
+
+
+def test_the_sweep_reads_the_queues_files_and_writes_none(folder):
+    code = _take()
+    _queue_json([_entry(code.key)])
+    queue_store.send_request("add", _entry(code.key))
+    queue = queue_store.queue_dir()
+    before = _snapshot(queue)
+    assert code_copies.sweep() == []
+    assert _snapshot(queue) == before
+    assert sorted(path.name for path in queue.iterdir()) == [
+        "env",
+        "queue.json",
+        "requests",
+    ]
+
+
+def test_a_sweep_with_no_queue_makes_no_queue_folder(folder):
+    code = _take()
+    assert code_copies.sweep() == [code.key]
+    assert not (locations.CONFIG_DIR / "queue").exists()
+
+
 def test_with_no_computer_id_no_copy_is_removed(folder, monkeypatch):
-    """The queue folder cannot be named, so it cannot be ruled out."""
+    """The queue folder cannot be named, so what it keeps cannot be told."""
     code = _take()
 
     def no_id():
