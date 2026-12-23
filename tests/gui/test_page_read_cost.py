@@ -35,6 +35,7 @@ from detail.storage import read_cache  # noqa: E402
 from detail.storage import recording as recording_store  # noqa: E402
 from tests.gui.conftest import drain_busy_calls, drain_thread_pool  # noqa: E402
 from tests.round_trips import counting  # noqa: E402
+from tests.round_trips import patched_stats  # noqa: E402
 
 #: The two sizes the slope is taken between. Small enough to stay fast, far enough apart that
 #: a per-recording cost cannot hide in the constant.
@@ -190,14 +191,16 @@ def test_the_recordings_table_reads_nothing_on_the_ui_thread(qapp, tmp_path):
     recording_store.clear_recording_cache()
     main = threading.main_thread()
     on_ui = []
-    real = os.stat
 
-    def spy(*args, **kwargs):
-        if threading.current_thread() is main:
-            on_ui.append(args[0] if args else None)
-        return real(*args, **kwargs)
+    def spy(real):
+        def wrapped(*args, **kwargs):
+            if threading.current_thread() is main:
+                on_ui.append(args[0] if args else None)
+            return real(*args, **kwargs)
 
-    with patch("os.stat", side_effect=spy):
+        return wrapped
+
+    with patched_stats(spy):
         page = _recordings_page(experiment)
         assert (
             not on_ui

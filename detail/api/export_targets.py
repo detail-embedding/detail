@@ -16,6 +16,7 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+from detail.core import atomic
 from detail.api import clip_render
 from detail.api import export_estimates as est
 from detail.api.exporters import (
@@ -444,7 +445,7 @@ def _write_aligned_stream(source: Path, out: Path, manifest: dict) -> None:
 
     from detail.storage import streams as streams_store
 
-    with open(source, newline="", encoding="utf-8-sig") as f:
+    with atomic.open_text(source) as f:
         reader = csv.reader(f)
         header = next(reader, [])
         body = list(reader)

@@ -56,6 +56,16 @@ bare ``open`` / ``Path.read_text``.
     ``tests/storage/test_user_tables.py`` does. A ``csv.writer`` / ``csv.DictWriter`` is a write
     here now, so every CSV export below is an ``ALLOWED`` entry saying why it is not one.
 
+(5) **The same table, on the read side.** Part (4) taught the write scan about CSV and left the
+    read scan knowing only YAML and JSON. Ten readers of tables that ``atomic.replace`` moves
+    into place opened them bare: a behavior result's ``instances.csv`` and
+    ``instance_features.csv``, a comparison's ``stats.csv`` and ``nodes.csv``, a stream's
+    canonical file (two readers), a part's timestamps, and a location table, which is written
+    in place but read the same way. Seen on Windows as a
+    ``PermissionError`` on ``instances.csv`` while a new cut-off was being saved, in 2 of 6 full
+    runs. They open through ``atomic.open_text``, and ``csv.reader`` / ``csv.DictReader`` is a
+    parse here now.
+
 **How it hid.** The two halves hide differently. A truncating write tears on *every* OS — the
 file is empty from the ``open`` until the dump finishes — but the window is microseconds and a
 reader has to land in it, so it is rare on an idle box and routine on one running several
@@ -73,7 +83,8 @@ function it is in and ``ALLOWED`` can key on that identity rather than a whole f
   written path is never the *source* of an ``atomic.replace`` in the same scope. Matching the
   source, not merely the presence of a replace, is what keeps a function that commits one file
   atomically from excusing a second, truncating write beside it.
-- **raw read**: ``yaml.safe_load`` / ``json.load`` / ``json.loads`` fed from a bare
+- **raw read**: ``yaml.safe_load`` / ``json.load`` / ``json.loads`` / ``csv.reader`` /
+  ``csv.DictReader`` fed from a bare
   ``<p>.read_text(...)`` (never ``atomic.read_text(...)``, the seam itself), from a name that
   holds one, or from a handle — or its ``.read()`` — bound by a read-mode ``open(...)`` /
   ``<p>.open(...)``.
@@ -97,6 +108,7 @@ _WRITE_ONCE_ARTIFACT = (
     "writes a one-shot artifact into a fresh output folder for a person to open; nothing in "
     "detail/ reads it back or rewrites it, so there is no concurrent reader to tear"
 )
+_HANDED_IN = "reads a file the user hands in; nothing in detail/ rewrites it"
 _PACKAGED = "reads YAML shipped inside the package; nothing rewrites it at run time"
 ALLOWED = {
     "api/behavior_clips.py::_write_csv": _WRITE_ONCE_ARTIFACT,
@@ -126,6 +138,17 @@ ALLOWED = {
         "and reads the dataset's data.yaml, whose entry above says why that is not raced"
     ),
     "configs/baselines.py::load_baselines": _PACKAGED,
+    "cli.py::_read_stream_sources": _HANDED_IN,
+    "importers/_csv_common.py::sniff_header_and_first": _HANDED_IN,
+    "importers/behavior.py::can_import": _HANDED_IN,
+    "importers/boris.py::_parse_events": _HANDED_IN,
+    "storage/format_shapes.py::_csv": (
+        "reads a stored sample to describe its shape; nothing writes one while it is read"
+    ),
+    "trainers/ultralytics_yolo.py::_results_rows": (
+        "reads the results.csv ultralytics appends to, one row an epoch; it is never "
+        "replaced, and an append does not refuse a reader"
+    ),
 }
 
 #: A call that writes a record into an open handle: a YAML/JSON dump, or a CSV writer bound to it.
@@ -169,11 +192,14 @@ def _is_attr_call(node: ast.AST, attr: str, receiver: str | None = None) -> bool
 
 
 def _is_parse(node: ast.AST) -> bool:
-    """A parse of a record's text: ``yaml.safe_load``, ``json.load`` or ``json.loads``."""
+    """A parse of a record's text: ``yaml.safe_load``, ``json.load`` / ``json.loads``, or a
+    ``csv`` reader."""
     return (
         _is_attr_call(node, "safe_load", "yaml")
         or _is_attr_call(node, "load", "json")
         or _is_attr_call(node, "loads", "json")
+        or _is_attr_call(node, "reader", "csv")
+        or _is_attr_call(node, "DictReader", "csv")
     )
 
 
@@ -303,7 +329,8 @@ def test_every_concurrently_read_record_rides_the_atomic_seam():
     offenders = _offenders()
     assert not offenders, (
         "a concurrently-read experiment file must be written through tmp + "
-        "core.atomic.replace and read back through core.atomic.read_text — a plain "
+        "core.atomic.replace and read back through core.atomic.read_text (a CSV: "
+        "core.atomic.open_text) — a plain "
         "truncating write lets a reader observe a torn file, and a raw read of an "
         "atomically-replaced file can hit a transient PermissionError on Windows:\n"
         + "\n".join(offenders)
@@ -377,6 +404,26 @@ def test_the_read_scan_would_catch_a_json_load_from_a_handle():
 
 def test_the_read_scan_would_catch_a_json_loads_of_a_bare_read_text():
     assert _reads("json.loads(path.read_text(encoding='utf-8-sig'))") == [1]
+
+
+def test_the_read_scan_would_catch_a_csv_table_opened_bare():
+    # behavior_output._read_rows's shape: invisible while only YAML and JSON were parses.
+    for parse in ("csv.reader(f)", "csv.DictReader(f)"):
+        caught = _reads(
+            "def read_x(path):",
+            "    with open(path, newline='', encoding='utf-8-sig') as f:",
+            f"        return list({parse})",
+        )
+        assert caught == [3], parse
+
+
+def test_the_read_scan_skips_a_csv_table_opened_through_the_seam():
+    caught = _reads(
+        "def read_x(path):",
+        "    with atomic.open_text(path) as f:",
+        "        return list(csv.reader(f))",
+    )
+    assert caught == []
 
 
 def test_the_scan_covers_every_module_in_the_package():

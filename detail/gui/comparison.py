@@ -53,6 +53,7 @@ from PyQt6.QtWidgets import (
 )
 
 from detail.analysis import cohort, compare, comparison_report, node_measures
+from detail.core import atomic
 from detail.analysis import location_measures
 from detail.storage import location_export
 from detail.analysis.measures import MEASURES
@@ -1762,7 +1763,7 @@ def _read_comparison(comparison_dir: Path, *, record: dict) -> _Reading:
     stats = Path(comparison_dir) / comparison_report.STATS_FILENAME
     if not stats.is_file():
         return _Reading(groups=[], summaries=[], ranking=None)
-    with open(stats, encoding="utf-8-sig") as handle:
+    with atomic.open_text(stats) as handle:
         obs = comparison_report._observations(list(csv.DictReader(handle)))
     # Through `coverage_by_group`, or every group reports `coverage == n` -- the exact reading
     # the column exists to refuse.

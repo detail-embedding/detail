@@ -493,9 +493,8 @@ def clear_cache() -> int:
         build_lock()
     ):  # waits for a build in flight to stop: never delete under a writer
         before = cache_size()
-        index = root / INDEX_FILE
-        if index.is_file():
-            index.unlink()
+        # Retried: a page may be reading it, and Windows refuses to delete an open file.
+        atomic.unlink(root / INDEX_FILE)
         if (root / PROXIES_DIR).exists():
             try:
                 shutil.rmtree(root / PROXIES_DIR)

@@ -117,7 +117,7 @@ def _canonical_rows(recording_dir: Path | str, name: str) -> Iterator:
     path = stream_dir(recording_dir, name) / CANONICAL_DIRNAME / CANONICAL_FILENAME
     if not path.is_file():
         raise FileNotFoundError(f"no canonical stream file at {path}")
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    with atomic.open_text(path) as f:
         yield csv.reader(f)
 
 

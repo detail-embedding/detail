@@ -18,6 +18,7 @@ import pytest
 
 from detail.api import previews
 from detail.api.experiment import Experiment
+from detail.core import atomic
 from detail.core import progress as core_progress
 from detail.core.utils import decode_mask
 from detail.storage import previews as store
@@ -142,7 +143,9 @@ def test_concurrent_index_writes_do_not_collide(tmp_path, write_vfr_video):
         try:
             for _ in range(15):
                 store.key_for_video(path)
-                index.unlink(missing_ok=True)  # so the next call writes again
+                # So the next call writes again; retried, as another thread may be reading
+                # it, and Windows refuses to delete an open file.
+                atomic.unlink(index)
         except Exception as exc:  # noqa: BLE001 — collected for the assertion
             errors.append(exc)
 

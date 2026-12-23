@@ -558,7 +558,7 @@ class TimestampMap:
         """
         frame_idx: list[int] = []
         t_ns: list[int] = []
-        with open(path, newline="", encoding="utf-8-sig") as f:
+        with atomic.open_text(path) as f:
             reader = csv.reader(f)
             next(reader, None)  # header
             for row in reader:

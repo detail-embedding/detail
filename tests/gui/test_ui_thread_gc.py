@@ -44,10 +44,15 @@ def _collections_on_a_worker_thread() -> int:
             ran.append(info["generation"])
 
     def allocate():
+        # The collector counts containers made minus containers freed, so ``keep`` has to
+        # grow past the threshold before it is emptied. A fixed 1000 did until Python 3.14
+        # raised the threshold from 700 to 2000; then no thread ever collected, and the test
+        # that says none may passed without checking anything.
+        threshold = gc.get_threshold()[0]
         keep = []
-        for _ in range(50 * gc.get_threshold()[0]):
+        for _ in range(50 * threshold):
             keep.append([])  # a container, so it counts toward the threshold
-            if len(keep) > 1000:
+            if len(keep) > 2 * threshold:
                 keep.clear()
 
     gc.callbacks.append(on_gc)

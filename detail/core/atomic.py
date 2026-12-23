@@ -42,6 +42,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import TextIO
 
 RETRY_ATTEMPTS = 20
 RETRY_DELAY_S = 0.01
@@ -191,6 +192,19 @@ def read_text(path: Path | str) -> str:
     because there a reader can find no file for a moment while a writer replaces it (#257).
     """
     return retry_on_lock(lambda: Path(path).read_text(encoding="utf-8-sig"), path=path)
+
+
+def open_text(path: Path | str) -> TextIO:
+    """Open a concurrently-rewritten table for reading, with the Windows retry: the twin of
+    :func:`read_text` for a CSV, which ``csv`` reads row by row from a handle.
+
+    Only the open can meet the replace. Once it has succeeded the handle reads the file it
+    opened to the end, and the writer's :func:`replace` waits for it to close. Newlines are
+    left to ``csv`` (``newline=""``).
+    """
+    return retry_on_lock(
+        lambda: open(path, newline="", encoding="utf-8-sig"), path=path
+    )
 
 
 def name_can_vanish_during_replace(path: Path | str) -> bool:

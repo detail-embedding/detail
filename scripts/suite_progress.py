@@ -44,12 +44,16 @@ from pathlib import Path
 
 #: How long a finished run is kept, so its result can still be read on the status line.
 KEEP_FINISHED_S = 120
-#: An unfinished run older than this is dropped whatever its process says. The only way out for a
-#: killed run on Windows, where ``_pid_alive`` cannot ask (see there).
+#: An unfinished run older than this is dropped whatever its process says: another program may
+#: have been given a killed run's process number.
 MAX_RUN_S = 2 * 60 * 60
 #: The most runs the status line shows at once (other sessions' gates included).
 MAX_LINES = 3
 BAR_WIDTH = 20
+
+# Windows' own numbers, for ``_pid_alive``.
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
 
 
 def machine_dir(os_name: str = os.name, environ: Mapping[str, str] = os.environ) -> str:
@@ -81,15 +85,26 @@ def write_state(state: dict) -> None:
 
 
 def _pid_alive(pid: int) -> bool:
-    """Whether a run's process is still there, POSIX only.
+    """Whether a run's process is still there.
 
     Not ``executor.local.pid_alive``: the status line runs under whatever ``python3`` is first on
     the path, where ``detail`` may not be installed, so this module imports only the standard
-    library. On Windows ``os.kill(pid, 0)`` sends Ctrl-C rather than asking, so it is not used
-    there at all; a dead run is dropped by ``MAX_RUN_S`` instead.
+    library. On Windows ``os.kill(pid, 0)`` sends Ctrl-C rather than asking, so the process is
+    asked for its exit code there, as ``pid_alive`` does.
     """
     if os.name == "nt":
-        return True
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        except PermissionError:
+            return True  # there, but not ours to ask
+        except OSError:
+            return False  # no such process
+        try:
+            return _winapi.GetExitCodeProcess(handle) == _STILL_ACTIVE
+        finally:
+            _winapi.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

@@ -15,6 +15,14 @@ worker. Three copies of the counter existed (``test_page_read_cost``, ``test_rea
 root the measured code was given. A stray from another test reads its own ``tmp_path``, which
 is never under this one's. A call made on a file descriptor names no path and is not counted;
 none of the measured seams use one.
+
+**A second way to count nothing: a file check that never reaches ``os.stat``.** On Windows
+Python 3.12 and later answer ``os.path.isfile`` / ``isdir`` / ``exists`` (and so the
+``pathlib`` predicates) in C, without calling ``os.stat``. A counter that patches ``os.stat``
+alone saw none of them there, so every read-cost guard passed on Windows whatever the code
+did; only the tests that check the counter failed. :func:`patched_stats` patches those
+functions too, wherever they are built in. Count or watch file checks through it, never with
+a bare ``patch("os.stat")``.
 """
 
 from __future__ import annotations
@@ -23,11 +31,38 @@ import collections
 import contextlib
 import io
 import os
+import types
+from collections.abc import Callable
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
 KINDS = ("stat", "open", "scandir")
+
+_PATH_CHECKS = ("isfile", "isdir", "exists", "lexists", "islink", "isjunction")
+
+
+def _stat_functions() -> dict[str, Callable]:
+    """Every function that asks the filesystem about one path, by its patch target.
+
+    A check written in Python calls ``os.stat`` or ``os.lstat`` itself, so patching it as
+    well would count it twice; only a built-in one is added.
+    """
+    functions = {"os.stat": os.stat}
+    for name in _PATH_CHECKS:
+        check = getattr(os.path, name, None)
+        if isinstance(check, types.BuiltinFunctionType):
+            functions[f"os.path.{name}"] = check
+    return functions
+
+
+@contextlib.contextmanager
+def patched_stats(spy: Callable[[Callable], Callable]) -> Iterator[None]:
+    """Replace each function that stats a path by ``spy(function)`` while the block runs."""
+    with contextlib.ExitStack() as stack:
+        for target, function in _stat_functions().items():
+            stack.enter_context(patch(target, side_effect=spy(function)))
+        yield
 
 
 def _roots(root: Path) -> tuple[str, ...]:
@@ -45,10 +80,8 @@ def counting(
     """Count ``kinds`` of call on paths under ``root`` while the block runs, on any thread."""
     prefixes = _roots(root)
     seen: collections.Counter = collections.Counter()
-    real = {"stat": os.stat, "open": io.open, "scandir": os.scandir}
 
-    def spy(kind):
-        func = real[kind]
+    def spy(kind, func):
 
         def wrapped(*args, **kwargs):
             target = args[0] if args else kwargs.get("path", kwargs.get("file"))
@@ -60,19 +93,20 @@ def counting(
 
         return wrapped
 
-    targets = {"stat": "os.stat", "open": "io.open", "scandir": "os.scandir"}
+    targets = {"open": ("io.open", io.open), "scandir": ("os.scandir", os.scandir)}
     with contextlib.ExitStack() as stack:
         for kind in kinds:
-            stack.enter_context(patch(targets[kind], side_effect=spy(kind)))
+            if kind == "stat":
+                stack.enter_context(patched_stats(lambda func: spy("stat", func)))
+            else:
+                target, func = targets[kind]
+                stack.enter_context(patch(target, side_effect=spy(kind, func)))
         yield seen
 
 
 def count_stats(root: Path, call) -> tuple[object, int]:
-    """``(call(), number of os.stat calls under root)``.
-
-    ``os.path.isfile`` and every ``pathlib`` predicate resolve ``os.stat`` at call time, so one
-    patch sees both spellings; ``os.scandir`` does not go through it.
-    """
+    """``(call(), number of stats under root)``: ``os.stat``, ``os.path.isfile`` and every
+    ``pathlib`` predicate alike (:func:`patched_stats`); ``os.scandir`` is not one."""
     with counting(root, ("stat",)) as seen:
         result = call()
     return result, seen["stat"]
