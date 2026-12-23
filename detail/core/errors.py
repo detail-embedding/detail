@@ -93,3 +93,17 @@ class CodeCopyMissingError(RuntimeError):
 class LibrariesChangedError(RuntimeError):
     """The libraries under a run's worker are not those its run started with, or the
     record of what it started with cannot be read."""
+
+
+class QueueError(ValueError):
+    """Something asked of the job queue cannot be done (``DESIGN_PLAN.md`` §6 *The job
+    queue*). The message says what, and what to do."""
+
+
+class QueueRefusedError(QueueError):
+    """The queue's scheduler refused a request. The message is the scheduler's."""
+
+
+class QueueNotAnsweringError(QueueError):
+    """The queue's scheduler did not answer a request in time. The request stays in the
+    queue folder, and the next scheduler applies it."""

@@ -16,19 +16,26 @@ The folder, one per computer::
       in_use/<pid>-<started_ms>-<rand6>.json  one per process that runs from a copy, and one
                                               per launch holding a copy
 
-**What keeps a copy** is a live in-use file naming it, and nothing else. Which process a
-file is about is read from its **name**, never from its contents, so a file whose contents
-are damaged is still judged, and is deleted once its process is gone: it cannot keep a
-copy for ever. The contents are read for one thing, the copy's key.
+**What keeps a copy** is one of three things, and nothing else (§6 *When a copy is
+removed, with the queue*):
+
+1. a live in-use file names it;
+2. an entry of this computer's ``queue.json`` names it as ``launch.code_key``. The file
+   lists only unfinished entries, and every one counts: waiting, running, paused, cut off
+   by a restart, and one the scheduler does not act on;
+3. an ``add`` request still waiting in the queue's requests folder names it. A launch
+   lets go of its own hold once the scheduler answers; a request no scheduler has applied
+   yet keeps its copy until one does.
+
+Which process an in-use file is about is read from its **name**, never from its contents,
+so a file whose contents are damaged is still judged, and is deleted once its process is
+gone: it cannot keep a copy for ever. The contents are read for one thing, the copy's
+key. The queue's files are read by ``queue_store.code_keys_kept``; when one of them
+cannot be read, or the queue folder cannot be named, no copy is removed that time.
 
 **Who removes** a copy is :func:`sweep`: every launch runs one after it holds its own copy,
 and the app runs one at start. A process running from a copy never sweeps, so the rules
 below stay in the hands of the newest code on the computer.
-
-**Until the job queue exists**, one more rule stands in for it: a sweep removes no copy
-while this computer's queue folder (``<CONFIG_DIR>/queue/<computer_id>/``) is there. A
-later Detail's queue will need the copy of work that waits, and this keeps an older Detail
-from removing it.
 """
 
 from __future__ import annotations
@@ -41,6 +48,8 @@ import secrets
 import shutil
 from collections.abc import Callable
 from collections.abc import Iterator
+from collections.abc import Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,6 +60,7 @@ from detail.core import codefiles
 from detail.core import processes
 from detail.core.errors import CodeChangedError
 from detail.core.errors import CodeCopyError
+from detail.core.errors import CodeCopyMissingError
 from detail.core.errors import StoredFormatError
 from detail.storage import experiment_lock
 from detail.storage import locations
@@ -87,6 +97,70 @@ class CodeCopy:
     root: Path  # the folder holding the copy's detail/; first on PYTHONPATH
     python: str  # the interpreter the run's processes use
     described: str  # how the copy names itself: BuildInfo.described() of its facts
+
+    def to_launch(self, *, runner_modules: Sequence[str]) -> dict:
+        """A queue entry's ``launch``: how to start the entry's processes from this copy.
+
+        Exactly six keys: ``python``, ``pythonpath``, ``code``, ``code_key``,
+        ``code_fingerprint`` and ``runner_modules``. The two paths are absolute: the
+        queue's files are this computer's own and are never part of an experiment.
+
+        Args:
+            runner_modules: The runner modules the launch passes on to every process of
+                the run.
+        """
+        return {
+            "python": self.python,
+            "pythonpath": str(self.root),
+            "code": self.described,
+            "code_key": self.key,
+            "code_fingerprint": self.fingerprint,
+            "runner_modules": list(runner_modules),
+        }
+
+    @classmethod
+    def from_launch(cls, launch: Mapping) -> CodeCopy:
+        """The copy a queue entry's ``launch`` names, checked.
+
+        The copy's folder is there, its ``detail/_copy/build.yaml`` can be read, and
+        that file holds ``code_fingerprint``. The package is not fingerprinted again.
+        ``python`` is the entry's, not the reading process's. A key of ``launch`` this
+        Detail does not know is read past.
+
+        Raises:
+            CodeCopyMissingError: the copy is gone, its facts cannot be read, they hold
+                another fingerprint, or ``launch`` names no copy at all.
+        """
+        key = launch.get("code_key")
+        missing = CodeCopyMissingError(
+            f"This run's copy of Detail's code is missing ({key}), so it was not "
+            "started. Start the run again."
+        )
+        named = [launch.get(name) for name in _LAUNCH_NAMES]
+        if not all(isinstance(value, str) and value for value in named):
+            raise missing
+        python, pythonpath, key, fingerprint = named
+        root = Path(pythonpath)
+        try:
+            build = buildinfo.build_of_copy(root)
+        except (OSError, StoredFormatError):
+            raise missing from None
+        if build.fingerprint != fingerprint:
+            raise missing
+        described = launch.get("code")
+        if not isinstance(described, str):
+            described = build.described()
+        return cls(
+            key=key,
+            fingerprint=fingerprint,
+            root=root,
+            python=python,
+            described=described,
+        )
+
+
+#: What a ``launch`` must hold for :meth:`CodeCopy.from_launch` to name a copy.
+_LAUNCH_NAMES = ("python", "pythonpath", "code_key", "code_fingerprint")
 
 
 @dataclass(frozen=True)
@@ -444,14 +518,13 @@ def for_launch(
 # --------------------------------------------------------------------------- #
 # removing copies
 # --------------------------------------------------------------------------- #
-def _queue_folder_stands() -> bool:
-    """Whether the stand-in rule keeps every copy: this computer's queue folder is there,
-    or cannot be named because the computer has no id. Reads nothing inside it."""
-    try:
-        computer = experiment_lock.computer_id()
-    except experiment_lock.ComputerIdError:
-        return True
-    return (locations.CONFIG_DIR / "queue" / computer).is_dir()
+def _queue_keys() -> set[str] | None:
+    """The keys of the copies this computer's job queue keeps, or ``None`` when that
+    cannot be told and every copy is kept this time. Reads the queue's files and writes
+    none. Imported here because ``queue_store`` imports this module."""
+    from detail.storage import queue_store
+
+    return queue_store.code_keys_kept()
 
 
 def _delete_quietly(path: Path) -> None:
@@ -474,10 +547,13 @@ def _sweep_locked(folder: Path) -> list[str]:
             writer = records.temporary_writer(name)
             if writer is not None and processes.process_start(writer) is None:
                 _delete_quietly(in_use / name)
-        if not keep_every_copy and not _queue_folder_stands():
+        # Read after the in-use files: a launch lets go of its own hold only once the
+        # queue's file names its copy.
+        queued = None if keep_every_copy else _queue_keys()
+        if queued is not None:
             for copy in _copy_dirs(folder):
                 # A folder without readable facts is not Detail's to judge.
-                if copy.name in keys or not _facts_readable(copy):
+                if copy.name in keys | queued or not _facts_readable(copy):
                     continue
                 try:
                     _set_aside(copy)
@@ -503,10 +579,11 @@ def sweep() -> list[str]:
     """Remove the copies nothing uses, and what crashes left behind.
 
     Under ``code.lock``: deletes the in-use file of every process that is gone, and a
-    doorway temporary file whose writer is gone; removes each copy no live in-use file
-    names (none while the stand-in rule holds, or while a live file's key cannot be
-    read); and removes leftover staged and ``.removing-*`` folders. Never raises: a
-    failure is logged and left for the next sweep.
+    doorway temporary file whose writer is gone; removes each copy that neither a live
+    in-use file nor this computer's job queue names (none while a live file's key, the
+    queue's file or a waiting request cannot be read, or the computer has no id); and
+    removes leftover staged and ``.removing-*`` folders. Never raises: a failure is
+    logged and left for the next sweep.
 
     Returns:
         The keys of the copies removed.

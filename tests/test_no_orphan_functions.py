@@ -57,6 +57,22 @@ _ORPHANS_WITH_REASONS = {
     "calls it for the processes it starts; the functions that read what was given "
     "(given_gpus, devices_for, pin_child) are already called. Drop this entry when #284 "
     "lands",
+    # --- the job queue's store (storage/queue_store.py), built before its callers ------ #
+    # #284 builds the queue as a mechanism nothing launches through yet. Each entry goes
+    # when the part named in it lands.
+    "scheduler_alive": "whether the queue's scheduler still runs, read from queue.json "
+    "with no lock. Its callers are pick_up_requests and wake, which come with the "
+    "scheduler itself (#284)",
+    "read_launch_env": "gives back the environment a launch kept for its queue entry. "
+    "The scheduler (#284) calls it for every process it starts",
+    "write_launch_env": "keeps the launching process's environment for a queue entry. "
+    "Every launch calls it before its add request, once launches go through the queue "
+    "(#285)",
+    "entry_for_run": "the one builder of the entry an add request carries. Every launch "
+    "calls it once launches go through the queue (#285)",
+    "ask": "send a request to the queue, wait for the answer, raise on a refusal. The "
+    "launches (#285) and the Queue class (#286) send every request they wait for "
+    "through it",
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",
