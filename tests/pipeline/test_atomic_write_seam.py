@@ -61,10 +61,10 @@ bare ``open`` / ``Path.read_text``.
     into place opened them bare: a behavior result's ``instances.csv`` and
     ``instance_features.csv``, a comparison's ``stats.csv`` and ``nodes.csv``, a stream's
     canonical file (two readers), a part's timestamps, and a location table, which is written
-    in place but read the same way. Seen on Windows as a
-    ``PermissionError`` on ``instances.csv`` while a new cut-off was being saved, in 2 of 6 full
-    runs. They open through ``atomic.open_text``, and ``csv.reader`` / ``csv.DictReader`` is a
-    parse here now.
+    in place but read the same way. Seen on Windows as a ``PermissionError`` on
+    ``instances.csv`` while a new cut-off was being saved, in 2 of the 12 recorded runs that
+    reached it. They open through ``atomic.open_text``, and ``csv.reader`` /
+    ``csv.DictReader`` is a parse here now.
 
 **How it hid.** The two halves hide differently. A truncating write tears on *every* OS — the
 file is empty from the ``open`` until the dump finishes — but the window is microseconds and a
