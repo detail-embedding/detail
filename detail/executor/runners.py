@@ -10,7 +10,7 @@ registry by importing the modules named in ``DETAIL_RUNNER_MODULES``.
 import importlib
 import os
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 from detail.core.dataclasses import (
@@ -20,6 +20,7 @@ from detail.core.dataclasses import (
 )
 from detail.core import codefiles
 from detail.core.errors import CodeCopyMissingError
+from detail.core.utils import resolve_compute
 from detail.core.utils import utc_timestamp
 
 RUNNER_MODULES_ENV = "DETAIL_RUNNER_MODULES"
@@ -79,6 +80,29 @@ def start_run_process() -> str | None:
     modules = [m for m in os.environ.get(RUNNER_MODULES_ENV, "").split(",") if m]
     import_runner_modules(modules)
     return None
+
+
+def check_given_compute(
+    config: dict, supported_backends: Sequence[str], *, what: str
+) -> None:
+    """Check the ``compute`` a config names, for a module whose work needs no GPU.
+
+    A config with no ``compute`` is left without one: its job then carries this computer's
+    CPU (``ComputeTarget.cpu()``), as every such job did before it had the field. One that
+    names a compute is checked like any other (``utils.resolve_compute``), so a GPU asked
+    for work that cannot use one is refused in place of being ignored.
+
+    Args:
+        config: The run config, as its ``validate()`` holds it.
+        supported_backends: What the work runs on (``["cpu"]``, or a tracker's own list).
+        what: The component, for the message (``"location export"``).
+
+    Raises:
+        ValueError: The named compute is one this work cannot run on.
+    """
+    compute = config.get("compute")
+    if compute is not None:
+        resolve_compute(compute, supported_backends, what=what)
 
 
 # --------------------------------------------------------------------------- #
@@ -201,6 +225,19 @@ class ProcessingModule(ABC):
         GPU stages stay 1 because they already parallelize across devices within a
         single job, so concurrent recordings would only oversubscribe the GPU."""
         return 1
+
+    def gpus_wanted(self, recording_dir, recording_data: dict, config: dict) -> int:
+        """The most GPUs one recording's job can use; 0 when it needs none.
+
+        Called with the checked config (what ``validate()`` returned). Default: 1 when
+        ``config["compute"]`` is a cuda or mps target, else 0. A module whose job spreads
+        over several GPUs overrides it (detection, embedding). Nothing calls it yet: the
+        launch paths of #285 are its first callers, for the queue of #281.
+        """
+        compute = config.get("compute")
+        if compute is None:
+            return 0
+        return 1 if compute.backend in ("cuda", "mps") else 0
 
     def extra_record_fields(self, config: dict) -> dict:
         """Module-specific keys merged into the recording.yaml run record."""
@@ -448,6 +485,15 @@ class AnalysisModule(ABC):
     @abstractmethod
     def build_job(self, run_id: str, config: dict):
         """Construct the typed, serializable job from validated config."""
+
+    def gpus_wanted(self, config: dict) -> int:
+        """The most GPUs this run's job can use. Default: 0.
+
+        Called with the checked config (what ``validate()`` returned). Every analysis
+        module runs on the CPU today. Nothing calls it yet: the launch paths of #285 are
+        its first callers, for the queue of #281.
+        """
+        return 0
 
     @abstractmethod
     def runner(self, job, run_dir, progress_cb, stop_event) -> None:

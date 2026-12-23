@@ -118,6 +118,8 @@ detail/
 │   ├── stream_csv.py     # the CSV stream importer's config (§3)
 │   ├── stream_select.py  # MED-PC session / BORIS observation+subject selectors (§3)
 │   ├── windows.py        # §23 the window model: where a measure is evaluated
+│   ├── compute.py        # ComputeChoice: the one model of the compute choice (backend, GPUs),
+│   │                     # and the ComputeTarget it names (§5 *Compute targeting*)
 │   ├── display.py        # view parameters: what a finished result shows, not what a run computes
 │   ├── describe.py       # renders the generated parameter reference from the models (§7)
 │   ├── baselines.py      # loads named presets from configs/baselines/ (none ship today)

@@ -237,6 +237,9 @@ GUARD_FILES = frozenset(
         # No typed reader drops or stops on a setting it does not know; every module
         # names its stored settings.
         "tests/core/test_unknown_settings.py",
+        # Every registered job class has a `compute` field, so the queue can read a job's
+        # need for a GPU from one place (#283).
+        "tests/core/test_job_fields.py",
         # No module reads a recording's run lists or streams past the per-entry check.
         "tests/storage/test_run_list_readers.py",
         # The Release notes page opens with Detail's version number, and the number's three

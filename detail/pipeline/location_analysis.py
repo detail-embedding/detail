@@ -15,10 +15,14 @@ from pathlib import Path
 from detail.configs.location_export import LocationExportConfig
 from detail.configs.location_export import option_names
 from detail.configs.location_export import options_from
+from detail.core.dataclasses import ComputeTarget
+from detail.core.dataclasses import optional_compute
+from detail.core.dataclasses import optional_compute_entry
 from detail.core.progress import ThrottledProgress, remaining_seconds
 from detail.core.utils import utc_timestamp
 from detail.executor.runners import (
     AnalysisModule,
+    check_given_compute,
     job_params,
     register_analysis_module,
 )
@@ -50,6 +54,8 @@ class LocationAnalysisJob:
     #: Each recording's own keypoint track run (§16 *Keypoints in the export*), resolved at
     #: launch; empty when the export reads no keypoints.
     keypoint_run_ids: dict[str, str] = field(default_factory=dict)
+    #: Where it runs: this computer's CPU, and written only when it is anything else.
+    compute: ComputeTarget = field(default_factory=ComputeTarget.cpu)
 
     def to_dict(self) -> dict:
         return {
@@ -59,6 +65,7 @@ class LocationAnalysisJob:
             "keypoint_run_ids": dict(self.keypoint_run_ids),
             "created_at": self.created_at,
             **{name: getattr(self, name) for name in option_names()},
+            **optional_compute_entry(self.compute),
         }
 
     @classmethod
@@ -73,6 +80,7 @@ class LocationAnalysisJob:
             created_at=d["created_at"],
             # Compat: a job written before keypoints read none.
             keypoint_run_ids=dict(d.get("keypoint_run_ids") or {}),
+            compute=optional_compute(d),
             **{name: getattr(options, name) for name in option_names()},
         )
 
@@ -119,6 +127,8 @@ class LocationExportModule(AnalysisModule):
                 "mask. Leave remove_thin_parts out of the config."
             )
         model = LocationExportConfig.model_validate(config)  # bounds/shape only
+        # The export runs on the CPU, so a compute that names a GPU is refused.
+        check_given_compute(config, ["cpu"], what="location export")
         recording_ids = list(config.get("source_recording_ids") or [])
         if not recording_ids:
             raise ValueError("location export needs at least one source recording")
@@ -221,6 +231,7 @@ class LocationExportModule(AnalysisModule):
             tracking_run_ids=dict(mapping),
             keypoint_run_ids=dict(keypoints or {}),
             created_at=utc_timestamp(),
+            compute=config.get("compute") or ComputeTarget.cpu(),
             **{name: getattr(options, name) for name in option_names()},
         )
 

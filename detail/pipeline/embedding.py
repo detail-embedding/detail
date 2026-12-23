@@ -1698,6 +1698,15 @@ class EmbeddingModule(ProcessingModule):
         # concurrently on one recording (e.g. pinned to different GPUs) without colliding.
         return config
 
+    def gpus_wanted(self, recording_dir, recording_data: dict, config: dict) -> int:
+        """On cuda a GPU per (track, part) unit, as ``_build_units`` plans them: the run's
+        tracks times the recording's parts. Else the default (1 on mps, 0 on the CPU).
+        """
+        if config["compute"].backend != "cuda":
+            return super().gpus_wanted(recording_dir, recording_data, config)
+        parts = len(recording_store.video_files(recording_data))
+        return len(config["track_ids"]) * parts
+
     def build_job(self, recording_id: str, run_id: str, config: dict) -> EmbeddingJob:
         return EmbeddingJob(
             job_id=run_id,

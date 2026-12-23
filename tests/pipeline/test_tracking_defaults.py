@@ -23,6 +23,7 @@ The surface half of this lives elsewhere, because no one file can see all three:
 import pytest
 
 from detail.configs.tracking import DEFAULT_TRACKER, TrackingConfig
+from detail.core.dataclasses import ComputeTarget
 from detail.core.errors import UserInputError
 from detail.core.registries import TRACKERS
 from detail.pipeline.tracking import TrackingModule
@@ -149,3 +150,54 @@ def test_an_unknown_tracker_still_raises(recording_dir):
     """The default replaces "you must name one", not "it must be real"."""
     with pytest.raises(ValueError, match="unknown tracker_id"):
         _validate(recording_dir, {"detection_run_id": "det_01", "tracker_id": "nope"})
+
+
+# --- `compute` on a tracking job (#283) ------------------------------------------------- #
+def test_a_compute_that_names_a_gpu_is_refused_with_the_trackers_backends(
+    recording_dir,
+):
+    """Both trackers run on the CPU. Before #283 a tracking config had no compute at all,
+    so one that names a GPU is refused in place of being ignored."""
+    config = {
+        "detection_run_id": "det_01",
+        "compute": ComputeTarget("cuda", None, None, None),
+    }
+    with pytest.raises(ValueError) as refused:
+        _validate(recording_dir, config)
+    assert str(refused.value) == (
+        f"tracker {DEFAULT_TRACKER!r} does not support the 'cuda' backend; it runs on "
+        "['cpu']"
+    )
+
+
+def test_the_check_reads_the_chosen_trackers_own_backends(recording_dir, monkeypatch):
+    """Not a fixed ``["cpu"]``: a tracker that says it runs on cuda is given one."""
+    monkeypatch.setattr(
+        TRACKERS[DEFAULT_TRACKER], "supported_backends", ["cpu", "cuda"]
+    )
+    cuda = ComputeTarget("cuda", None, None, None)
+    resolved = _validate(recording_dir, {"detection_run_id": "det_01", "compute": cuda})
+    job = TrackingModule().build_job("recording_001", "track_01", resolved)
+    assert job.compute == cuda
+    assert job.to_dict()["compute"] == cuda.to_dict()
+
+
+def test_a_config_with_no_compute_is_left_without_one(recording_dir):
+    module = TrackingModule()
+    resolved = _validate(recording_dir, {"detection_run_id": "det_01"})
+    assert "compute" not in resolved
+    job = module.build_job("recording_001", "track_01", resolved)
+    assert job.compute == ComputeTarget.cpu()
+    assert "compute" not in job.to_dict()
+    assert module.gpus_wanted(recording_dir, dict(COMPLETE_DETECTION), resolved) == 0
+
+
+def test_this_computers_cpu_is_accepted_and_writes_nothing_new(recording_dir):
+    module = TrackingModule()
+    config = {"detection_run_id": "det_01", "compute": ComputeTarget.cpu()}
+    resolved = _validate(recording_dir, config)
+    assert resolved["compute"] == ComputeTarget.cpu()
+    job = module.build_job("recording_001", "track_01", resolved)
+    assert job.compute == ComputeTarget.cpu()
+    assert "compute" not in job.to_dict()
+    assert module.gpus_wanted(recording_dir, dict(COMPLETE_DETECTION), resolved) == 0

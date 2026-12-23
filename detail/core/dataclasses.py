@@ -324,21 +324,57 @@ class FrameResult:
 @dataclass
 class ComputeTarget:
     backend: str  # "cpu" | "cuda" | "mps" | "cloud"
-    device_indices: list[int] | None  # cuda: [0], [0,1], ...; None = GPU 0 alone (§5)
-    cloud_provider: str | None  # cloud: "modal" | "aws" | ...
-    cloud_instance: str | None  # cloud: "A100" | "g4dn.xlarge" | ...
+    # cuda: the GPUs this run may use, by the numbers nvidia-smi shows. None with
+    # any_free_gpu False is GPU 0 alone: the meaning of every record written before
+    # any_free_gpu existed (§5).
+    device_indices: list[int] | None
+    cloud_provider: str | None  # cloud: "modal" | "aws" | ...; never set
+    cloud_instance: str | None  # cloud: "A100" | "g4dn.xlarge" | ...; never set
+    # cuda: any GPU that is free, chosen when the work starts. Its own field, not a new
+    # meaning of ``device_indices: null``, because null already means GPU 0 on disk.
+    any_free_gpu: bool = False
+
+    @classmethod
+    def cpu(cls) -> "ComputeTarget":
+        """This computer, CPU: what a job that needs no GPU carries, and what a stored job
+        with no compute reads as."""
+        return cls("cpu", None, None, None)
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "backend": self.backend,
             "device_indices": self.device_indices,
             "cloud_provider": self.cloud_provider,
             "cloud_instance": self.cloud_instance,
         }
+        # Written only when set, so a target that does not ask for it has the dict it had
+        # before the field existed (DESIGN_PLAN.md §2 *Stored formats*).
+        if self.any_free_gpu:
+            d["any_free_gpu"] = True
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> "ComputeTarget":
         return cls(**records.known_keys(d, cls))
+
+
+def optional_compute_entry(compute: ComputeTarget) -> dict:
+    """The ``compute`` entry of a job whose class had no compute before #283.
+
+    Nothing for this computer's CPU, so such a job writes the dict it wrote before the
+    field existed and a run record's ``params`` does not change; ``{"compute": ...}`` for
+    any other target. The other half is :func:`optional_compute`.
+    """
+    if compute == ComputeTarget.cpu():
+        return {}
+    return {"compute": compute.to_dict()}
+
+
+def optional_compute(d: dict) -> ComputeTarget:
+    """The compute of a stored job whose class had none before #283: the one it holds,
+    or this computer's CPU when it holds none (every job stored before the field)."""
+    stored = d.get("compute")
+    return ComputeTarget.from_dict(stored) if stored else ComputeTarget.cpu()
 
 
 # --------------------------------------------------------------------------- #
@@ -605,6 +641,8 @@ class ExportJob:
     created_at: str
     scope: dict = dataclasses.field(default_factory=dict)
     options: dict = dataclasses.field(default_factory=dict)
+    # Where it runs: this computer's CPU, and written only when it is anything else.
+    compute: ComputeTarget = dataclasses.field(default_factory=ComputeTarget.cpu)
 
     def to_dict(self) -> dict:
         return {
@@ -624,6 +662,7 @@ class ExportJob:
             # work and *then* dies: envelope `failed`, files on disk, nothing to show for it.
             "scope": _json_native(self.scope),
             "options": _json_native(self.options),
+            **optional_compute_entry(self.compute),
         }
 
     @classmethod
@@ -638,6 +677,7 @@ class ExportJob:
             created_at=d["created_at"],
             scope=dict(d.get("scope") or {}),
             options=dict(d.get("options") or {}),
+            compute=optional_compute(d),
         )
 
 
@@ -653,6 +693,8 @@ class DatasetExportJob:
     val_split: float
     min_contour_area: int  # px; drop tiny contours
     created_at: str
+    # Where it runs: this computer's CPU, and written only when it is anything else.
+    compute: ComputeTarget = dataclasses.field(default_factory=ComputeTarget.cpu)
 
     def to_dict(self) -> dict:
         return {
@@ -664,6 +706,7 @@ class DatasetExportJob:
             "val_split": self.val_split,
             "min_contour_area": self.min_contour_area,
             "created_at": self.created_at,
+            **optional_compute_entry(self.compute),
         }
 
     @classmethod
@@ -677,6 +720,7 @@ class DatasetExportJob:
             val_split=d["val_split"],
             min_contour_area=d["min_contour_area"],
             created_at=d["created_at"],
+            compute=optional_compute(d),
         )
 
 
@@ -693,6 +737,8 @@ class TrackingJob:
     # Link every Nth *source* frame — a multiple of the stride detection ran at (§4).
     # The trackers age tracks by stepping this, so max_missed counts processed frames.
     every_n_frames: int = 1
+    # Where it runs: this computer's CPU, and written only when it is anything else.
+    compute: ComputeTarget = dataclasses.field(default_factory=ComputeTarget.cpu)
 
     def to_dict(self) -> dict:
         return {
@@ -705,6 +751,7 @@ class TrackingJob:
             "arena_ids": list(self.arena_ids),
             "created_at": self.created_at,
             "every_n_frames": self.every_n_frames,
+            **optional_compute_entry(self.compute),
         }
 
     @classmethod
@@ -719,6 +766,7 @@ class TrackingJob:
             arena_ids=list(d["arena_ids"]),
             created_at=d["created_at"],
             every_n_frames=int(d.get("every_n_frames") or 1),
+            compute=optional_compute(d),
         )
 
 

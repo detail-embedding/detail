@@ -1130,3 +1130,28 @@ def test_a_cancel_mid_part_reaches_the_inline_loop_and_records_cancelled(
     assert calls["n"] < n_frames, "the part ran to its end after the cancel"
     assert status == JobStatus.CANCELLED
     assert rundir.read_status(run_dir) == JobStatus.CANCELLED
+
+
+# --------------------------------------------------------------------------- #
+# gpus_wanted (#283): a GPU per video part on cuda
+# --------------------------------------------------------------------------- #
+def _recording_with_parts(n: int) -> dict:
+    return {"video": {"files": [{"id": f"part_{i + 1:03d}"} for i in range(n)]}}
+
+
+@pytest.mark.parametrize("n_parts", [1, 2, 5])
+def test_gpus_wanted_on_cuda_is_the_recordings_number_of_video_parts(n_parts):
+    module = detection.DetectionModule()
+    data = _recording_with_parts(n_parts)
+    for compute in (
+        ComputeTarget("cuda", None, None, None, any_free_gpu=True),
+        ComputeTarget("cuda", [0], None, None),  # the parts, not the GPUs named
+    ):
+        assert module.gpus_wanted("unused", data, {"compute": compute}) == n_parts
+
+
+@pytest.mark.parametrize("backend,wanted", [("mps", 1), ("cpu", 0)])
+def test_gpus_wanted_off_cuda_does_not_count_parts(backend, wanted):
+    module = detection.DetectionModule()
+    config = {"compute": ComputeTarget(backend, None, None, None)}
+    assert module.gpus_wanted("unused", _recording_with_parts(3), config) == wanted

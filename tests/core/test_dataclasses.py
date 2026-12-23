@@ -13,6 +13,7 @@ from detail.core.dataclasses import (
     DetectionProgressEvent,
     EmbeddingJob,
     EmbeddingProgressEvent,
+    ExportJob,
     FrameResult,
     ImageCue,
     Job,
@@ -36,6 +37,13 @@ from detail.core.dataclasses import (
     progress_event_from_dict,
     progress_event_to_dict,
 )
+from detail.core.keypoints import KeypointTrackJob
+from detail.core.utils import resolve_device
+from detail.executor.runners import job_params
+from detail.pipeline.location_analysis import LocationAnalysisJob
+from detail.pipeline.query import QueryJob
+from detail.pipeline.query import SearchUnit
+from detail.pipeline.temporal_clustering import TemporalClusteringJob
 
 
 def _cuda(indices=None):
@@ -319,6 +327,324 @@ def test_progress_event_union_members():
 def test_compute_target_round_trip():
     compute = _cuda([0, 1])
     assert ComputeTarget.from_dict(compute.to_dict()) == compute
+
+
+# --- "any free GPU" on the compute target (#283) ---------------------------------------- #
+# Every compute block on disk was written with these four keys. ``device_indices: null`` is
+# GPU 0 alone in all of them, so the new choice is its own key, written only when it is set.
+_STORED_COMPUTE_BLOCKS = [
+    {
+        "backend": "cpu",
+        "device_indices": None,
+        "cloud_provider": None,
+        "cloud_instance": None,
+    },
+    {
+        "backend": "cuda",
+        "device_indices": None,
+        "cloud_provider": None,
+        "cloud_instance": None,
+    },
+    {
+        "backend": "cuda",
+        "device_indices": [0, 1],
+        "cloud_provider": None,
+        "cloud_instance": None,
+    },
+    {
+        "backend": "mps",
+        "device_indices": None,
+        "cloud_provider": None,
+        "cloud_instance": None,
+    },
+]
+
+
+@pytest.mark.parametrize("stored", _STORED_COMPUTE_BLOCKS)
+def test_a_compute_block_stored_before_any_free_gpu_keeps_its_meaning(stored):
+    compute = ComputeTarget.from_dict(dict(stored))
+    assert compute.backend == stored["backend"]
+    assert compute.device_indices == stored["device_indices"]
+    assert compute.any_free_gpu is False  # null stays GPU 0 alone, never "any free GPU"
+    assert compute.to_dict() == stored
+    assert list(compute.to_dict()) == list(stored)  # the same keys, in the same order
+
+
+def test_any_free_gpu_is_a_fifth_key_written_only_when_set():
+    asked = ComputeTarget("cuda", None, None, None, any_free_gpu=True)
+    assert asked.to_dict() == {
+        "backend": "cuda",
+        "device_indices": None,
+        "cloud_provider": None,
+        "cloud_instance": None,
+        "any_free_gpu": True,
+    }
+    assert list(asked.to_dict())[-1] == "any_free_gpu"
+    restored = ComputeTarget.from_dict(json.loads(json.dumps(asked.to_dict())))
+    assert restored == asked and restored.any_free_gpu is True
+
+    not_asked = ComputeTarget("cuda", None, None, None, any_free_gpu=False)
+    assert list(not_asked.to_dict()) == [
+        "backend",
+        "device_indices",
+        "cloud_provider",
+        "cloud_instance",
+    ]
+
+
+def test_the_cpu_target_is_this_computers_cpu_and_nothing_else():
+    assert ComputeTarget.cpu() == ComputeTarget("cpu", None, None, None)
+    assert ComputeTarget.cpu().any_free_gpu is False
+    assert ComputeTarget.cpu() is not ComputeTarget.cpu()  # a job never shares one
+
+
+def test_a_job_on_mps_carries_no_gpu_numbers_and_resolves_to_mps():
+    job = _detection_job()
+    job.compute = ComputeTarget("mps", None, None, None)
+    restored = DetectionJob.from_dict(json.loads(json.dumps(job.to_dict())))
+    assert restored.compute.device_indices is None
+    assert restored.compute.any_free_gpu is False
+    assert "any_free_gpu" not in job.to_dict()["compute"]
+    assert resolve_device(restored.compute, ["cuda", "mps", "cpu"]) == "mps"
+
+
+# --- `compute` on the seven job classes that had none (#283) ---------------------------- #
+# Each pair is a job built without a compute, and the dict that class wrote before it had
+# the field, written out here: comparing with ``to_dict`` of another instance would pass
+# whatever both wrote.
+def _export_job():
+    return ExportJob(
+        job_id="export_01",
+        subject_kind="analysis_run",
+        subject_id="an_01",
+        target_ids=["instances_csv"],
+        destination={"root": "exports", "rel": "week_1"},
+        folder="an_01_instances",
+        created_at="2026-05-22T10:00:00Z",
+        scope={"recordings": ["recording_001"]},
+        options={"renders": ("clip", "montage")},
+    )
+
+
+def _keypoint_track_job():
+    return KeypointTrackJob(
+        job_id="kt_01",
+        recording_id="recording_001",
+        track_run_id="kt_01",
+        detect_run_id="kd_01",
+        tracking_run_id="track_01",
+        match={"min_inside": 0.5, "mask_grow": 0.05},
+        method="despike_smooth",
+        config={"window_s": 0.2},
+        skeleton={"points": ["nose", "tail"], "edges": [["nose", "tail"]]},
+        created_at="2026-05-22T10:00:00Z",
+    )
+
+
+def _query_job():
+    return QueryJob(
+        job_id="an_01",
+        search_recording_ids=["recording_001"],
+        embed_run_id="emb_01",
+        track_id=0,
+        method="soft_knn",
+        method_params={"k": 5},
+        behaviors=[{"id": "behavior_000", "name": "rearing", "examples": []}],
+        units=[SearchUnit("behavior_000", "recording_001", 0)],
+        trajectory_split_gap_ns=None,
+        created_at="2026-05-22T10:00:00Z",
+        background_seed=3,
+        min_match_ns=500_000_000,
+    )
+
+
+def _location_job():
+    return LocationAnalysisJob(
+        job_id="an_02",
+        source_recording_ids=["recording_001"],
+        tracking_run_ids={"recording_001": "track_01"},
+        created_at="2026-05-22T10:00:00Z",
+        sample_fps=5.0,
+    )
+
+
+def _temporal_clustering_job():
+    return TemporalClusteringJob(
+        job_id="an_03",
+        source_recording_ids=["recording_001"],
+        embed_run_id="emb_01",
+        track_id=0,
+        method="dtw_finch",
+        method_params={"band_s": 0.5},
+        trajectory_split_gap_ns=None,
+        created_at="2026-05-22T10:00:00Z",
+        embed_run_ids={"recording_001": "emb_01"},
+    )
+
+
+JOBS_THAT_HAD_NO_COMPUTE = [
+    (
+        TrackingJob,
+        _tracking_job,
+        {
+            "job_id": "track_01",
+            "recording_id": "recording_001",
+            "track_id": "track_01",
+            "detection_run_id": "det_01",
+            "tracker_id": "anchor_tracker",
+            "hyperparams": {"iou_threshold": 0.3, "max_gap": 5},
+            "arena_ids": ["arena_main"],
+            "created_at": "2026-05-22T10:00:00Z",
+            "every_n_frames": 1,
+        },
+    ),
+    (
+        DatasetExportJob,
+        _dataset_export_job,
+        {
+            "job_id": "export_01",
+            "dataset_id": "dataset_001",
+            "name": "mouse_set",
+            "source_run_id": "run_003",
+            "frame_selection": {"mode": "every_n", "n": 10},
+            "val_split": 0.15,
+            "min_contour_area": 100,
+            "created_at": "2026-05-22T10:00:00Z",
+        },
+    ),
+    (
+        ExportJob,
+        _export_job,
+        {
+            "job_id": "export_01",
+            "subject_kind": "analysis_run",
+            "subject_id": "an_01",
+            "target_ids": ["instances_csv"],
+            "destination": {"root": "exports", "rel": "week_1"},
+            "folder": "an_01_instances",
+            "created_at": "2026-05-22T10:00:00Z",
+            "scope": {"recordings": ["recording_001"]},
+            "options": {"renders": ["clip", "montage"]},
+        },
+    ),
+    (
+        KeypointTrackJob,
+        _keypoint_track_job,
+        {
+            "job_id": "kt_01",
+            "recording_id": "recording_001",
+            "track_run_id": "kt_01",
+            "detect_run_id": "kd_01",
+            "tracking_run_id": "track_01",
+            "match": {"min_inside": 0.5, "mask_grow": 0.05},
+            "method": "despike_smooth",
+            "config": {"window_s": 0.2},
+            "skeleton": {"points": ["nose", "tail"], "edges": [["nose", "tail"]]},
+            "created_at": "2026-05-22T10:00:00Z",
+            "skeleton_ref": None,
+        },
+    ),
+    (
+        QueryJob,
+        _query_job,
+        {
+            "job_id": "an_01",
+            "search_recording_ids": ["recording_001"],
+            "embed_run_id": "emb_01",
+            "track_id": 0,
+            "method": "soft_knn",
+            "method_params": {"k": 5},
+            "behaviors": [{"id": "behavior_000", "name": "rearing", "examples": []}],
+            "units": [
+                {
+                    "behavior_id": "behavior_000",
+                    "recording_id": "recording_001",
+                    "subject": 0,
+                }
+            ],
+            "trajectory_split_gap_ns": None,
+            "created_at": "2026-05-22T10:00:00Z",
+            "background_seed": 3,
+            "min_match_ns": 500_000_000,
+        },
+    ),
+    (
+        LocationAnalysisJob,
+        _location_job,
+        {
+            "job_id": "an_02",
+            "source_recording_ids": ["recording_001"],
+            "tracking_run_ids": {"recording_001": "track_01"},
+            "keypoint_run_ids": {},
+            "created_at": "2026-05-22T10:00:00Z",
+            "sample_fps": 5.0,
+        },
+    ),
+    (
+        TemporalClusteringJob,
+        _temporal_clustering_job,
+        {
+            "job_id": "an_03",
+            "source_recording_ids": ["recording_001"],
+            "embed_run_id": "emb_01",
+            "embed_run_ids": {"recording_001": "emb_01"},
+            "track_id": 0,
+            "method": "dtw_finch",
+            "method_params": {"band_s": 0.5},
+            "trajectory_split_gap_ns": None,
+            "created_at": "2026-05-22T10:00:00Z",
+        },
+    ),
+]
+_NO_COMPUTE_IDS = [cls.__name__ for cls, _build, _stored in JOBS_THAT_HAD_NO_COMPUTE]
+
+
+@pytest.mark.parametrize(
+    "cls,build,stored", JOBS_THAT_HAD_NO_COMPUTE, ids=_NO_COMPUTE_IDS
+)
+def test_a_job_on_this_computers_cpu_writes_the_dict_it_wrote_before(
+    cls, build, stored
+):
+    job = build()
+    assert job.compute == ComputeTarget.cpu()  # the default, when none is given
+    written = job.to_dict()
+    assert written == stored
+    assert list(written) == list(stored)  # and no key moved
+    assert "compute" not in written
+    # A run record's params are the job's dict less its identity, so they are unchanged.
+    assert job_params(job) == {
+        key: value
+        for key, value in stored.items()
+        if key not in ("job_id", "created_at")
+    }
+
+
+@pytest.mark.parametrize(
+    "cls,build,stored", JOBS_THAT_HAD_NO_COMPUTE, ids=_NO_COMPUTE_IDS
+)
+def test_a_stored_job_with_no_compute_reads_as_this_computers_cpu(cls, build, stored):
+    restored = cls.from_dict(json.loads(json.dumps(stored)))
+    assert restored.compute == ComputeTarget.cpu()
+    assert restored == cls.from_dict(json.loads(json.dumps(build().to_dict())))
+
+
+@pytest.mark.parametrize(
+    "cls,build,stored", JOBS_THAT_HAD_NO_COMPUTE, ids=_NO_COMPUTE_IDS
+)
+def test_a_job_with_another_compute_writes_it_last_and_reads_it_back(
+    cls, build, stored
+):
+    job = build()
+    job.compute = ComputeTarget("cuda", [1], None, None)
+    written = json.loads(json.dumps(job.to_dict()))
+    assert list(written) == [*stored, "compute"]
+    assert written["compute"] == {
+        "backend": "cuda",
+        "device_indices": [1],
+        "cloud_provider": None,
+        "cloud_instance": None,
+    }
+    assert cls.from_dict(written).compute == ComputeTarget("cuda", [1], None, None)
 
 
 # --- tagged (discriminated) serialization for the executor boundary --------- #

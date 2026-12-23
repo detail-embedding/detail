@@ -2264,3 +2264,65 @@ def test_a_stop_mid_unit_reaches_the_inline_loop(tmp_path, monkeypatch):
     assert calls["n"] < 8, "the unit ran to its end after the stop"
     # the stop landed inside a unit, not between two, and is still a cancel (#150)
     assert _embedding_status(run_dir) == "cancelled"
+
+
+# --------------------------------------------------------------------------- #
+# gpus_wanted (#283): a GPU per (track, part) unit on cuda
+# --------------------------------------------------------------------------- #
+def _recording_with_parts(n: int) -> dict:
+    return {"video": {"files": [{"id": f"part_{i + 1:03d}"} for i in range(n)]}}
+
+
+@pytest.mark.parametrize(
+    "track_ids,n_parts,wanted",
+    [([0], 1, 1), ([0], 3, 3), ([0, 1], 1, 2), ([0, 1, 4], 2, 6)],
+)
+def test_gpus_wanted_on_cuda_is_the_runs_tracks_times_the_recordings_parts(
+    track_ids, n_parts, wanted
+):
+    module = embedding.EmbeddingModule()
+    config = {
+        "track_ids": track_ids,
+        "compute": ComputeTarget("cuda", None, None, None, any_free_gpu=True),
+    }
+    data = _recording_with_parts(n_parts)
+    assert module.gpus_wanted("unused", data, config) == wanted
+
+
+@pytest.mark.parametrize("backend,wanted", [("mps", 1), ("cpu", 0)])
+def test_gpus_wanted_off_cuda_does_not_count_units(backend, wanted):
+    module = embedding.EmbeddingModule()
+    config = {"track_ids": [0, 1], "compute": ComputeTarget(backend, None, None, None)}
+    assert module.gpus_wanted("unused", _recording_with_parts(3), config) == wanted
+
+
+def test_gpus_wanted_counts_the_units_the_runner_plans(tmp_path):
+    """The number is ``_build_units``'s own count, on a real recording: one unit per
+    (track, part) of the job. The fixture has one part, so this holds the track axis
+    against the planner; the parametrized test above holds parts above one."""
+    recording_dir = _setup(tmp_path, [0, 1, 0, 1])
+    run_dir = recording_dir / "embeddings" / "emb_01"
+    job = _job()
+    job.track_ids = [0, 1]  # two tracks over the fixture's one part: two units
+    tracking_dir = recording_dir / "tracking" / job.tracking_run_id
+    detection_dir = recording_dir / "detections" / "det_01"
+    data = embedding.recording_store.read_recording(recording_dir)
+    units = embedding._build_units(
+        job=job,
+        det_parts=embedding.recording_store.parts_in_play_order(
+            recording_dir, detection_dir, data
+        ),
+        tracking_dir=tracking_dir,
+        recording_dir=recording_dir,
+        source_files=embedding.recording_store.video_files(data),
+        run_dir=run_dir,
+        progress_dir=run_dir / "progress",
+        stop_flag=run_dir / "stop",
+        mask_size=(H, W),
+    )
+    config = {
+        "track_ids": list(job.track_ids),
+        "compute": ComputeTarget("cuda", None, None, None, any_free_gpu=True),
+    }
+    wanted = embedding.EmbeddingModule().gpus_wanted(recording_dir, data, config)
+    assert wanted == len(units) == 2
