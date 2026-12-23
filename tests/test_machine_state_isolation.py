@@ -21,6 +21,12 @@ isolation (``conftest._machine_state_floor``), so what a stray thread sees after
 still inside the pytest basetemp. QSettings is isolated separately by the ``qapp`` fixture
 (``tests/gui/conftest.py``), which points the store at the basetemp for the whole session.
 
+**This computer's GPUs are machine state too** (#283). What a check, a device choice or
+``detail doctor``'s GPU row says depends on the GPUs ``gpu_state.read_gpus`` reads, so a test
+that read the real ones would pass on a GPU computer and fail on CI, or the other way round.
+The suite reads a file instead (``DETAIL_GPU_STATE_FILE``, set for the whole session by
+``conftest._no_real_gpus``), and the reading is asked for below like every folder.
+
 **The guard** reverts this test's own isolation, which is exactly what a stray thread sees,
 and asks every resolver where it points now.
 """
@@ -33,6 +39,7 @@ import pathlib
 import pytest
 
 from detail import docs_access
+from detail.core import gpu_state
 from detail.models import hf_access
 from detail.storage import code_copies
 from detail.storage import credentials
@@ -53,7 +60,20 @@ def _machine_state_paths() -> dict[str, pathlib.Path]:
         "experiments root": locations._experiments_root_path(),
         # Asked without making it, for the same reason.
         "code copies": code_copies.copies_dir(create=False),
+        "GPU reading": _gpu_reading_source(),
     }
+
+
+#: Where :func:`_gpu_reading_source` points when nothing names a file: NVML, which is not
+#: a path at all, so it can never be inside the basetemp.
+_THIS_COMPUTERS_GPUS = pathlib.Path(pathlib.Path.home().anchor) / "NVML"
+
+
+def _gpu_reading_source() -> pathlib.Path:
+    """The file ``read_gpus`` reads in place of this computer's GPUs, or the stand-in
+    path for "it asks NVML" when no file is named."""
+    named = os.environ.get(gpu_state.STATE_FILE_ENV)
+    return pathlib.Path(named) if named else _THIS_COMPUTERS_GPUS
 
 
 def _escapes(
@@ -125,11 +145,40 @@ def test_the_check_would_catch_the_real_code_copies(monkeypatch, tmp_path_factor
     assert "code copies" in escaped
 
 
+def test_the_check_would_catch_a_test_that_reads_the_real_gpus(
+    monkeypatch, tmp_path_factory
+):
+    """Negative case through the resolver: with the variable unset, ``read_gpus`` asks
+    this computer's driver, and the check names it."""
+    monkeypatch.delenv(gpu_state.STATE_FILE_ENV, raising=False)
+    escaped = _escapes(_machine_state_paths(), tmp_path_factory.getbasetemp())
+    assert "GPU reading" in escaped
+
+
+def test_with_no_file_of_its_own_a_test_reads_a_computer_with_no_nvidia_driver(
+    monkeypatch,
+):
+    """What the session's file holds, read the way every caller reads it: no GPU, and the
+    reason, on a computer with GPUs and on one with none."""
+    monkeypatch.undo()
+    assert gpu_state.read_gpus() == gpu_state.GpuReading(
+        gpu_state.GpuReadingState.NONE,
+        error="no NVIDIA driver library (NVML) was found",
+    )
+
+
 @pytest.mark.parametrize(
-    "name", ["DETAIL_MODEL_DIR", "DETAIL_PREVIEW_DIR", "DETAIL_CODE_COPIES_DIR"]
+    "name",
+    [
+        "DETAIL_MODEL_DIR",
+        "DETAIL_PREVIEW_DIR",
+        "DETAIL_CODE_COPIES_DIR",
+        "DETAIL_GPU_STATE_FILE",
+    ],
 )
 def test_every_per_test_isolation_has_a_floor(name, monkeypatch):
     """Each env var a per-test fixture sets is still set once that fixture reverts. The
-    copies of Detail's code have the floor alone: one folder per test process."""
+    copies of Detail's code have the floor alone: one folder per test process. So does the
+    reading of the computer's GPUs: one file per test process."""
     monkeypatch.undo()
     assert os.environ.get(name), f"{name} has no session floor in tests/conftest.py"

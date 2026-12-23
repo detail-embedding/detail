@@ -14,6 +14,7 @@ import re
 
 import numpy as np
 
+from detail.core import gpu_state
 from detail.core.dataclasses import ComputeTarget, PolygonKeyframes
 from detail.core.errors import UserInputError
 
@@ -166,15 +167,28 @@ def transcode_parallelism() -> int:
 
 
 def resolve_device(compute: ComputeTarget, supported_backends: list[str]) -> str:
-    """Map a ComputeTarget to a device string.
+    """Map a ComputeTarget to the device string this process loads a model on.
 
-    cuda + device_indices=[0, 1] -> "0,1"  (Ultralytics-compatible format)
-    cuda + device_indices=None   -> "0"
-    mps                          -> "mps"
-    cpu                          -> "cpu"
+    cuda -> this process's CUDA device numbers, "0" or "0,1" (Ultralytics-compatible format)
+    mps  -> "mps"
+    cpu  -> "cpu"
+
+    A target's GPU numbers are the ones ``nvidia-smi`` shows. The numbers returned for cuda
+    are this process's own (PyTorch's), which are used only inside the process and are never
+    shown or stored. They are found by ``core.gpus.devices_for``, in this order:
+
+    1. The process was given GPUs (``gpus.given_devices()``): those devices. They are read
+       here, so no caller passes them and none can forget to.
+    2. Nothing given, GPU numbers listed: ``cuda_ordinals`` of them.
+    3. Nothing given, no numbers, ``any_free_gpu`` false: ``cuda_ordinals([0])``, GPU 0, the
+       meaning of every target made before ``any_free_gpu`` existed.
+    4. Nothing given, ``any_free_gpu``, in a process the queue did not start (an interactive
+       tool, a script that calls a runner): the GPU ``pick_free_gpu`` names, or PyTorch's
+       device 0 when the computer's GPUs cannot be read.
+    5. Nothing given, ``any_free_gpu``, in a process the queue started: an error.
 
     The "0,1" multi-GPU string is Ultralytics-compatible. PyTorch-native trainers
-    that need a list of ints should parse this or read ``compute.device_indices``.
+    that need a list of ints should parse this.
 
     Args:
         compute: The requested compute target.
@@ -185,7 +199,9 @@ def resolve_device(compute: ComputeTarget, supported_backends: list[str]) -> str
 
     Raises:
         ValueError: If the backend is not supported, or cannot be mapped to a
-            local device string.
+            local device string; a listed GPU is not on this computer or not visible to
+            this process; or the job asks for any free GPU in a process the queue started
+            and was given none.
     """
     if compute.backend not in supported_backends:
         raise ValueError(
@@ -193,8 +209,11 @@ def resolve_device(compute: ComputeTarget, supported_backends: list[str]) -> str
             f"{supported_backends}"
         )
     if compute.backend == "cuda":
-        indices = compute.device_indices or [0]
-        return ",".join(str(i) for i in indices)
+        # Imported here: core/gpus.py imports this module for cuda_ordinals and
+        # pick_free_gpu, so a top-level import would be a cycle.
+        from detail.core import gpus
+
+        return ",".join(str(device) for device in gpus.devices_for(compute))
     if compute.backend == "mps":
         return "mps"
     if compute.backend == "cpu":
@@ -218,14 +237,116 @@ def torch_device(device: str) -> str:
 
 
 def check_cuda_indices(device_indices: list[int]) -> None:
-    """Validate that the requested cuda devices exist on this machine.
+    """Check that each listed GPU is one this computer has.
 
-    Lazy torch import (Tenet 13) — only fires when a caller actually asks for
-    specific cuda devices.
+    The numbers are the ones ``nvidia-smi`` shows, and they are checked against the one
+    reading of the computer's GPUs (``gpu_state.read_gpus``), never against PyTorch. So no
+    torch is imported, and because NVML does not follow ``CUDA_VISIBLE_DEVICES`` the check
+    gives the same answer in the launching process, a coordinator and a worker.
 
     Raises:
-        RuntimeError: If torch is not installed.
-        ValueError: If any requested index is out of range for this machine.
+        ValueError: A listed GPU is not on this computer, or the computer's GPUs cannot be
+            read (no NVIDIA driver, a driver that would not answer, or a Mac). The message
+            names the first listed number that fails.
+    """
+    reading = gpu_state.read_gpus()
+    if reading.state is gpu_state.GpuReadingState.READ:
+        known = {gpu.index for gpu in reading.gpus}
+        for number in device_indices:
+            if number not in known:
+                raise ValueError(_not_on_this_computer(number, reading))
+        return
+    if not device_indices:
+        return
+    number = device_indices[0]
+    if reading.state is gpu_state.GpuReadingState.UNREADABLE:
+        raise ValueError(
+            f"Detail cannot read this computer's GPUs ({reading.error}), so it cannot "
+            f"check GPU {number}. See `detail doctor`."
+        )
+    # No NVIDIA driver, or a Mac, where no driver is asked: either way no GPU has a number.
+    raise ValueError(
+        f"this run names GPU {number}, but this computer has no NVIDIA driver. Choose "
+        "another backend, or see `detail doctor`."
+    )
+
+
+def _not_on_this_computer(number: int, reading: gpu_state.GpuReading) -> str:
+    """What is said of a GPU number a reading does not have, with the GPUs it does have."""
+    listed = ", ".join(f"{gpu.index} ({gpu.name})" for gpu in reading.gpus) or "none"
+    return (
+        f"GPU {number} is not on this computer; its GPUs are {listed} (the numbers "
+        "`nvidia-smi` and `detail doctor` show)"
+    )
+
+
+def cuda_ordinals(nvml_indices: list[int]) -> list[int]:
+    """The CUDA device numbers this process uses for the GPUs ``nvidia-smi`` numbers
+    ``nvml_indices``.
+
+    **The one conversion** from ``nvidia-smi``'s numbers to a process's device numbers.
+    PyTorch numbers GPUs its own way (the fastest first, unless ``CUDA_DEVICE_ORDER`` says
+    otherwise) and only the GPUs ``CUDA_VISIBLE_DEVICES`` lets the process see, so the two
+    numberings are matched by UUID: for each number, the device whose UUID
+    (``torch.cuda.get_device_properties(i).uuid``) equals the reading's UUID for it
+    (:func:`match_uuids`). Lazy torch import (Tenet 13).
+
+    When the computer's GPUs cannot be read (the reading is not ``READ``), the numbers are
+    returned as they are, which is what every process did before the two numberings were
+    told apart.
+
+    Raises:
+        ValueError: A listed GPU is not on this computer, or is not visible to this process.
+        RuntimeError: torch is not installed.
+    """
+    reading = gpu_state.read_gpus()
+    if reading.state is not gpu_state.GpuReadingState.READ:
+        return list(nvml_indices)
+    uuids = {gpu.index: gpu.uuid for gpu in reading.gpus}
+    for number in nvml_indices:
+        if number not in uuids:
+            raise ValueError(_not_on_this_computer(number, reading))
+    visible = _visible_cuda_uuids()
+    seen = {_uuid_key(uuid) for uuid in visible}
+    for number in nvml_indices:
+        if _uuid_key(uuids[number]) not in seen:
+            raise ValueError(
+                f"GPU {number} is not visible to this process: PyTorch sees "
+                f"{len(visible)} of this computer's {len(reading.gpus)} GPUs. Check "
+                "CUDA_VISIBLE_DEVICES, or see `detail doctor`."
+            )
+    return match_uuids([uuids[number] for number in nvml_indices], visible)
+
+
+def match_uuids(wanted: list[str], visible: list[str]) -> list[int]:
+    """The positions in ``visible`` of each UUID in ``wanted``: the pure core of
+    :func:`cuda_ordinals`, tested without a GPU.
+
+    UUIDs are compared without NVML's ``GPU-`` prefix and ignoring case: NVML writes
+    ``GPU-8932f937-…`` and PyTorch ``8932f937-…``.
+
+    Raises:
+        ValueError: A wanted UUID is not in ``visible``.
+    """
+    positions = {_uuid_key(uuid): position for position, uuid in enumerate(visible)}
+    for uuid in wanted:
+        if _uuid_key(uuid) not in positions:
+            raise ValueError(f"GPU {uuid} is not visible to this process")
+    return [positions[_uuid_key(uuid)] for uuid in wanted]
+
+
+def _uuid_key(uuid: str) -> str:
+    """A GPU's UUID as it is compared: lower case, without NVML's ``GPU-`` prefix."""
+    return uuid.strip().lower().removeprefix("gpu-")
+
+
+def _visible_cuda_uuids() -> list[str]:
+    """The UUID of each CUDA device this process can use, in PyTorch's own order: position
+    ``i`` is device ``cuda:i``. Empty when PyTorch can use none. Lazy torch import
+    (Tenet 13).
+
+    Raises:
+        RuntimeError: torch is not installed.
     """
     try:
         import torch
@@ -233,13 +354,39 @@ def check_cuda_indices(device_indices: list[int]) -> None:
         raise RuntimeError(
             "torch is required for cuda backend; install with `pip install -e '.[torch]'`"
         ) from e
-    available = torch.cuda.device_count()
-    bad = [i for i in device_indices if not (0 <= i < available)]
-    if bad:
-        raise ValueError(
-            f"requested cuda device(s) {bad} not available; this machine has "
-            f"{available} cuda device(s) (indices 0..{max(0, available - 1)})"
-        )
+    return [
+        str(torch.cuda.get_device_properties(device).uuid)
+        for device in range(torch.cuda.device_count())
+    ]
+
+
+def pick_free_gpu(own_pids: frozenset[int]) -> int | None:
+    """The ``nvidia-smi`` number of the GPU a process picks when it is asked for any free
+    GPU and the queue did not start it (:func:`resolve_device`, rule 4).
+
+    The GPU with the most free memory (``memory_total_bytes - memory_used_bytes``) among the
+    GPUs ``read_gpus()`` reads that are not in use by another program
+    (``gpu_state.in_use_by_others``). When every GPU is in use by another program, the one
+    with the most free memory. The lowest number on a tie.
+
+    Args:
+        own_pids: The processes whose GPU memory is the caller's own: this process and its
+            children.
+
+    Returns:
+        The number, or ``None`` when the reading is not ``READ`` or has no GPU.
+    """
+    reading = gpu_state.read_gpus()
+    if reading.state is not gpu_state.GpuReadingState.READ or not reading.gpus:
+        return None
+    free = [
+        gpu for gpu in reading.gpus if not gpu_state.in_use_by_others(gpu, own_pids)
+    ]
+    best = max(
+        free or reading.gpus,
+        key=lambda gpu: (gpu.memory_total_bytes - gpu.memory_used_bytes, -gpu.index),
+    )
+    return best.index
 
 
 def cuda_available() -> bool:
@@ -276,18 +423,6 @@ def available_backends() -> list[str]:
         + (["mps"] if mps_available() else [])
         + ["cpu"]  # always present
     )
-
-
-def cuda_device_names() -> list[str]:
-    """Names of the CUDA devices on this machine (empty when none, or torch absent).
-    Lazy torch import (Tenet 13) — for the GPU / CUDA status surface."""
-    try:
-        import torch
-    except ImportError:
-        return []
-    if not torch.cuda.is_available():
-        return []
-    return [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
 
 
 def best_supported_backend(supported_backends: list[str]) -> str:
@@ -341,8 +476,11 @@ def resolve_compute(
     a processing config without one passed ``validate()`` and failed in ``build_job`` (#156).
 
     Then the checks every caller made by hand: the component supports the backend, this
-    *install* can run it (``check_backend``, a model's; a trainer has none), and requested
-    CUDA devices exist.
+    *install* can run it (``check_backend``, a model's; a trainer has none), and the choice
+    of GPUs holds together: "any free GPU" and GPU numbers are for cuda only and not both
+    at once, no number is listed twice, each number somebody asked for is a GPU this
+    computer has (``check_cuda_indices``), and a run asked for any free GPU is refused where
+    PyTorch sees none. An empty list of numbers reads as none listed.
 
     Args:
         compute: The requested target, or ``None`` for the default.
@@ -355,7 +493,7 @@ def resolve_compute(
 
     Raises:
         ValueError: The component cannot run on the requested backend, or on any backend
-            this machine has.
+            this machine has; or the choice of GPUs is one of the cases above.
     """
     supported = list(supported_backends)
     asked = compute is not None
@@ -374,9 +512,24 @@ def resolve_compute(
         )
     if check_backend is not None:
         check_backend(compute.backend)  # this *install* on this backend (§5)
-    # Only devices somebody asked for: the default's GPU 0 is there by construction.
-    if asked and compute.backend == "cuda" and compute.device_indices:
-        check_cuda_indices(compute.device_indices)
+    numbers = list(compute.device_indices or [])
+    if compute.any_free_gpu and compute.backend != "cuda":
+        raise ValueError("any free GPU applies only to the cuda backend")
+    if compute.any_free_gpu and numbers:
+        raise ValueError("choose any free GPU or GPU numbers, not both")
+    if numbers and compute.backend != "cuda":
+        raise ValueError("GPU numbers apply only to the cuda backend")
+    for position, number in enumerate(numbers):
+        if number in numbers[:position]:
+            raise ValueError(f"GPU {number} is listed twice")
+    # Only GPUs somebody asked for: the default's GPU 0 is there by construction.
+    if asked and numbers:
+        check_cuda_indices(numbers)
+    if compute.any_free_gpu and not cuda_available():
+        raise ValueError(
+            "this run asks for an NVIDIA GPU (cuda), but PyTorch on this computer sees "
+            "none. Choose another backend, or see `detail doctor`."
+        )
     return compute
 
 

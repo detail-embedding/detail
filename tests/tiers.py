@@ -240,6 +240,9 @@ GUARD_FILES = frozenset(
         # Every registered job class has a `compute` field, so the queue can read a job's
         # need for a GPU from one place (#283).
         "tests/core/test_job_fields.py",
+        # Every GPU list goes through the one reading of the computer's GPUs, and only
+        # core/gpus.py writes CUDA_VISIBLE_DEVICES (#283).
+        "tests/core/test_gpu_numbering.py",
         # No module reads a recording's run lists or streams past the per-entry check.
         "tests/storage/test_run_list_readers.py",
         # The Release notes page opens with Detail's version number, and the number's three
@@ -572,6 +575,9 @@ UNIT_EXEMPTIONS = {
     "tests/api/test_export_estimates.py": "cv2.VideoWriter writes one 30-frame 64x64 stub "
     "clip so the video estimate times real frames — 6.3 s for the 34-test file on the macOS "
     "box, the rest of which is no-video estimates",
+    "tests/core/test_utils.py": "one `python -c` stand-in that runs the check of a listed "
+    "GPU and proves it imports no torch, which only a fresh interpreter can (#283); no "
+    "workload, 0.3 s for that test and about 1 s for the file",
     "tests/core/test_processes.py": "a `python -c pass` stand-in that has exited: the only "
     "way to have a zombie, and a pid that is certainly gone; no workload, ~0.1 s",
     "tests/core/test_resource_peaks.py": "two `python -c` stand-ins: one holds a 200 MB block "

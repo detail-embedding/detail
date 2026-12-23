@@ -32,6 +32,7 @@ import numpy as np
 from detail.analysis import geometry
 from detail.core.visualize import bgr_to_rgb
 from detail.configs.embedding import EmbeddingConfig
+from detail.core import gpus
 from detail.core import subject
 from detail.core.dataclasses import (
     EmbeddingJob,
@@ -1118,12 +1119,9 @@ def _wait_for_completion(pending):
 # Decisions + helpers
 # --------------------------------------------------------------------------- #
 def _resolve_device_indices(job: EmbeddingJob) -> list[int]:
-    if job.compute.backend != "cuda":
-        return []
-    indices = job.compute.device_indices
-    if indices is None or len(indices) == 0:
-        return [0]
-    return list(indices)
+    """This process's CUDA device numbers for the job's GPUs (``gpus.devices_for``); none
+    for another backend."""
+    return gpus.devices_for(job.compute)
 
 
 def _is_multi_gpu(job: EmbeddingJob, device_indices: list[int]) -> bool:
