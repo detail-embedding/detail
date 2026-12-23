@@ -671,7 +671,8 @@ detail distill status distill_001 --experiment my_experiment
 
 - `keypoints test --experiment <dir> --teacher patch|detect` plus the teacher options below,
   `--every-n-frames` and `--exclude-audit-s` (draw as the distill will), `--n` (frames, default
-  12), `--seed` (default 0) and `--cutoff` (default the method's own, if it has one). With
+  12), `--seed` (default 0) and `--cutoff` (default the cutoff the distill would use: the
+  method's distill default, 0.6 for the patch method). With
   `--teacher patch`, `--decode`, `--side-rule` and `--crop-px` set the method the way
   `keypoints detect` takes them, so a test before a detect run places points as the run will
   (left out, the method decides, as on a run). Shows a progress bar through loading, labeling
@@ -683,16 +684,15 @@ detail distill status distill_001 --experiment my_experiment
   `dinov3_match`), `--model-variant`, `--label-backend` / `--label-device` (where it runs; a
   real number of frames wants CUDA), and `--decode` / `--side-rule` / `--crop-px` as
   `keypoints test` takes them, so the distill labels with the settings you tested the cutoff
-  on (left out, the method's own; what was used is recorded on the dataset). The patch method
-  has no default cutoff, so
-  `--score-cutoff` is required. For `detect`: `--recording <name>` (repeatable; the recording's
+  on (left out, the method's own; what was used is recorded on the dataset). Left out,
+  `--score-cutoff` is the patch method's distill default, 0.6. For `detect`: `--recording <name>` (repeatable; the recording's
   only complete keypoint detect run) or `--detect-run RECORDING:kd_NN` (a named run, for a
   recording with several), and optionally `--tracking-run RECORDING:track_NN` for the
   tracking run whose animals get the poses (left out, the one complete tracking run on the
   detect run's detection run; with several, the command refuses and names them). A mix of the two teachers' options is refused. Label options come from the
   dataset's parameter page (`detail docs`): `--val-split`, `--score-cutoff` (a point placed below it
-  is taught as not visible; omit for the teacher method's own default, which is recorded on the
-  dataset, and a method with no default asks for one), `--exclude-audit-s`, `--every-n-frames`.
+  is taught as not visible; omit for the teacher method's default for a distill, 0.6 for the
+  patch method, which is recorded on the dataset; a method with none asks for one), `--exclude-audit-s`, `--every-n-frames`.
   Training options mirror `train run`: `--base-model` (a `-pose` checkpoint, default
   `yolo11s-pose.pt`; any other is refused), `--trainer`, `--epochs` / `--batch-size` / `--imgsz` /
   `--patience`, `--train-backend` / `--train-device`. One bar folds `labeling → training →

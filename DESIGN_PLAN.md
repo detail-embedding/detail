@@ -4398,7 +4398,7 @@ resume / attach and the run page; only the stage bodies differ.
   other isn't"). The dialog asks which (the patch method first: it needs no keypoint runs); the
   record carries `teacher: {kind: "model" | "keypoint_detect", …}`. The model teacher differs from the
   detect-run teacher only in where the label stage reads its points. **The score cut-off is the
-  user's choice, made in Test cut-off…** before launch (below), and the label stage keeps the
+  user's choice, checked in Test cut-off…** before launch (below), with a default, and the label stage keeps the
   teacher's raw output (`teacher.npz` beside `dataset.yaml`: per used frame and track, the points,
   their scores, the candidates and their scores, aligned with `frames`) so a cut-off can later be
   re-applied without the GPU; **no re-cut surface yet**. **As built:** the model teacher
@@ -4415,8 +4415,14 @@ resume / attach and the run page; only the stage bodies differ.
   alone is the label. A subject no instance was assigned to is still taught with its box and no
   visible points. A frame
   that cannot be decoded exactly is counted (`excluded.undecodable`) and the dataset says
-  `n_requested` and `n_from_teacher`. `dinov3_match` sets no default cut-off, so the cut-off is
-  required. No teacher window (a proposed `teacher_window_s`, declined). Either teacher's placements
+  `n_requested` and `n_from_teacher`. `dinov3_match` sets no default cut-off for display, but a distill
+  teaches at its `score_spec.distill_cutoff`, **0.6** (added 2026-12-22 from the EMBER cut-off
+  study, detail-results `20261222-ember-kp-cutoff`): with 1-3 example frames the teacher's
+  scores are low even where its placements are right, and at 0.8 most placements were taught
+  as not visible although they were nearly as accurate as the kept ones; the student's error
+  against JABS doubled, and 0.6 or 0 brought it to the teacher's. `ScoreSpec.distill_default()`
+  is the one reader (`distill_cutoff`, else `default_cutoff`); a method with neither still
+  makes the cut-off required. No teacher window (a proposed `teacher_window_s`, declined). Either teacher's placements
   join the example set's own clicks, the hand labels the teacher was built from. Both are the
   user's input; neither is an audit label.
 - **Test cut-off…** (built 2026-10-09; the user chose a pre-launch sample "for continuity with how
@@ -4447,7 +4453,7 @@ resume / attach and the run page; only the stage bodies differ.
   that frame's point. A frame is used only when **every** detection in it is assigned to a track,
   so no animal in a training image goes unlabelled. One label line per tracked animal: the
   tracking box, then each skeleton point as `x y v` with `v = 2` only where the point was placed
-  with a score at or above the method's cut-off (`score_spec.default_cutoff`, resolved and
+  with a score at or above the method's cut-off (`score_spec.distill_default()`, resolved and
   recorded) and `v = 0` otherwise — the box is still taught. `flip_idx` in `data.yaml` comes from
   the skeleton's symmetry pairs, so Ultralytics' flip augmentation does not teach left/right
   swaps. **Audit frames, and every frame within `exclude_audit_s` of one, are never used**

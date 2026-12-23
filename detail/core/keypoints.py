@@ -50,6 +50,16 @@ class ScoreSpec:
     default_cutoff: (
         float | None
     )  # below this a point reads as not visible; None = none set
+    #: The cut-off a keypoint distill teaches at when none is given, where it differs from
+    #: ``default_cutoff`` (which is how a point is shown, exported and decoded). ``None`` =
+    #: the distill uses ``default_cutoff``. Read through :meth:`distill_default`.
+    distill_cutoff: float | None = None
+
+    def distill_default(self) -> float | None:
+        """The cut-off a distill teaches at when the caller sets none, or ``None``."""
+        if self.distill_cutoff is not None:
+            return self.distill_cutoff
+        return self.default_cutoff
 
 
 # -- keypoints (§26): PR 4 -- the detect stage's job, and both stages' progress event ---- #

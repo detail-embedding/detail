@@ -225,6 +225,57 @@ def test_keypoint_dataset_runs_the_label_stage(taught):
     assert record["n_train"] == 2
 
 
+def test_a_distill_teaches_at_the_methods_distill_default_when_none_is_given(
+    taught, patch_teacher, monkeypatch
+):
+    """**Class: a distill's default cut-off read from the method's display default.** The
+    patch method has no display cut-off (``default_cutoff`` None), so a distill refused to run
+    without one, and the guide said to raise it until the kept points looked right. With an
+    example set of 1-3 frames the teacher's scores are low even where it is right, and at 0.8
+    most placements were taught as not visible: the student's error against JABS doubled
+    (detail-results ``20261222-ember-kp-cutoff``). A method's ``distill_cutoff`` is now what a
+    distill teaches at when none is given, for **both** teacher kinds, and what
+    ``teacher_info`` (the distill form's rows) reports; the display default is untouched.
+    """
+    from detail.core.keypoints import ScoreSpec
+    from detail.core.registries import KEYPOINT_MODELS
+    from tests.pipeline.test_keypoint_detect import _FakeKeypointModel
+
+    it, _recording, set_id, _seen = patch_teacher
+    spec = ScoreSpec("heatmap peak", 0.0, 1.0, None, distill_cutoff=0.6)
+    monkeypatch.setattr(KEYPOINT_MODELS["fake_learner"], "score_spec", spec)
+    monkeypatch.setitem(
+        KEYPOINT_MODELS,
+        "fake_kp",
+        type("DistillDefaulted", (_FakeKeypointModel,), {"score_spec": spec}),
+    )
+    plan = keypoint_distill.plan_keypoint_dataset
+    patch = dict(
+        example_set=set_id, tracking=["recording_002"], model_id="fake_learner"
+    )
+    assert plan(it.experiment, "r", n_frames=4, **patch)[2] == 0.6
+    assert plan(it.experiment, "r", ["recording_002"], 4)[2] == 0.6
+    assert plan(it.experiment, "r", n_frames=4, score_cutoff=0.0, **patch)[2] == 0.0
+    info = keypoint_distill.teacher_info(it.experiment, "recording_002", "kd_01")
+    assert (info["distill_cutoff"], info["default_cutoff"]) == (0.6, None)
+
+
+def test_the_distill_default_falls_back_to_the_display_default():
+    """A method that sets only ``default_cutoff`` (a pose student's detector confidence)
+    distills at it; one that sets neither still makes the cut-off required."""
+    from detail.core.keypoints import ScoreSpec
+    from detail.models.patch_match.dinov3_match import DINOv3Match
+    from detail.models.yolo_pose import TrainedYoloPose
+
+    assert ScoreSpec("x", 0.0, 1.0, 0.5).distill_default() == 0.5
+    assert ScoreSpec("x", 0.0, 1.0, None).distill_default() is None
+    assert ScoreSpec("x", 0.0, 1.0, 0.5, distill_cutoff=0.6).distill_default() == 0.6
+    assert TrainedYoloPose.score_spec.distill_default() == 0.5
+    # The patch method distills at 0.6 and still shows every placed point.
+    assert DINOv3Match.score_spec.distill_default() == 0.6
+    assert DINOv3Match.score_spec.default_cutoff is None
+
+
 # --- launching the durable run ---------------------------------------------------- #
 def test_distill_keypoints_reserves_a_three_stage_record_then_spawns(
     taught, monkeypatch

@@ -998,7 +998,7 @@ def keypoints_test(
     finally:
         bar.close()
     if cutoff is None:
-        cutoff = result.default_cutoff
+        cutoff = result.distill_cutoff
     scale = (
         f"{result.score_meaning}, {result.score_low:g} to {result.score_high:g}"
         if result.score_meaning

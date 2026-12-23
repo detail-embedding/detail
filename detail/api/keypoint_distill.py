@@ -24,8 +24,9 @@ own: the one complete tracking run on the detect run's detection run, or the one
 names; several and none named is refused, naming them.
 
 Every defaulted input is resolved here and written into the job (Tenet 9): the score cut-off
-comes from the teacher's method when the caller leaves it unset, and a method with no default
-(the patch method) refuses rather than guesses.
+comes from the teacher's method when the caller leaves it unset (its ``score_spec``'s
+``distill_default()``: 0.6 for the patch method), and a method with none refuses rather than
+guesses.
 """
 
 from __future__ import annotations
@@ -316,8 +317,9 @@ def teacher_info(
     experiment: "Experiment", recording_id: str, detect_run_id: str
 ) -> dict:
     """What a form shows about a teacher detect run: its ``method``, its
-    score's ``meaning`` / ``low`` / ``high`` and ``default_cutoff`` (``None`` when the method
-    sets none), the ``example_set`` (``{id, name}``) the detect run learned from, or None,
+    score's ``meaning`` / ``low`` / ``high``, its ``default_cutoff`` (``None`` when the method
+    sets none) and ``distill_cutoff``, the cut-off a distill teaches at when none is given
+    (``score_spec.distill_default()``, ``None`` when the method sets none), the ``example_set`` (``{id, name}``) the detect run learned from, or None,
     its ``detection_run_id`` and the ``tracking_run_ids`` its poses can be assigned to (the
     complete tracking runs on that detection run; the teacher needs exactly one, or one
     named). Reads three small records; off the UI thread in a loop over runs."""
@@ -333,6 +335,7 @@ def teacher_info(
     return {
         "method": str(model_id),
         "default_cutoff": None if spec is None else spec.default_cutoff,
+        "distill_cutoff": None if spec is None else spec.distill_default(),
         "meaning": None if spec is None else spec.meaning,
         "low": None if spec is None else spec.low,
         "high": None if spec is None else spec.high,
@@ -349,10 +352,11 @@ def teacher_info(
 
 
 def teacher_cutoff(experiment: "Experiment", recording_id: str, detect_run_id: str):
-    """The default score cut-off of a detect run's method — a registered method's
-    ``score_spec.default_cutoff``, or a trained student's — ``None`` when it sets none.
+    """The cut-off a distill teaches a detect run's placements at when none is given — its
+    method's ``score_spec.distill_default()``, a registered method's or a trained student's —
+    ``None`` when it sets none.
     """
-    return teacher_info(experiment, recording_id, detect_run_id)["default_cutoff"]
+    return teacher_info(experiment, recording_id, detect_run_id)["distill_cutoff"]
 
 
 def resolve_teacher(
@@ -543,7 +547,7 @@ def plan_keypoint_dataset(
         cutoff = cfg.score_cutoff
         if cutoff is None:
             cls = KEYPOINT_MODELS.get(teacher["model_id"])
-            cutoff = None if cls is None else cls.score_spec.default_cutoff
+            cutoff = None if cls is None else cls.score_spec.distill_default()
         if cutoff is None:
             raise ValueError(
                 f"{teacher['model_id']} sets no default score cut-off; pass score_cutoff "

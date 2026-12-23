@@ -414,6 +414,7 @@ class KeypointDistillForm(QWidget):
             {
                 "method": self._method.currentData(),
                 "default_cutoff": spec.default_cutoff,
+                "distill_cutoff": spec.distill_default(),
                 "meaning": spec.meaning,
                 "low": spec.low,
                 "high": spec.high,
@@ -501,13 +502,13 @@ class KeypointDistillForm(QWidget):
             else "the teacher's score"
         )
         undefaulted = sorted(
-            {t["method"] for t in teachers if t.get("default_cutoff") is None}
+            {t["method"] for t in teachers if t.get("distill_cutoff") is None}
         )
         chosen = optional_value(self._score_cutoff)
         self._score_cutoff.setSpecialValueText(
             "required: set a value"
             if undefaulted
-            else f"the teacher's default ({first['default_cutoff']:g})"
+            else f"the teacher's default ({first['distill_cutoff']:g})"
         )
         note = f"{scale}. A point scored below the cut-off is taught as not visible."
         if undefaulted and chosen is None:
@@ -516,7 +517,7 @@ class KeypointDistillForm(QWidget):
             self._set_blocker(f"Set a score cut-off: {methods} has no default")
             return
         if chosen is None:
-            note += f" Left as the teacher's default: {first['default_cutoff']:g}."
+            note += f" Left as the teacher's default: {first['distill_cutoff']:g}."
         self._cutoff_note.setText(note)
         self._set_blocker(None)
 
@@ -636,7 +637,7 @@ class KeypointDistillForm(QWidget):
         _reason, teachers = self._teacher_state()
         cutoff = optional_value(self._score_cutoff)
         if cutoff is None and teachers:
-            cutoff = teachers[0].get("default_cutoff")
+            cutoff = teachers[0].get("distill_cutoff")
         dialog = KeypointTestDialog(
             self._experiment, teacher, cutoff=cutoff, parent=self
         )
