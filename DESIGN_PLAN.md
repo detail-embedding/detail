@@ -2102,14 +2102,14 @@ Users specify what hardware to run on. This is set per detection run, not global
 @dataclass
 class ComputeTarget:
     backend: str                        # "cpu" | "cuda" | "mps" | "cloud"
-    device_indices: list[int] | None    # for cuda: [0], [0,1], etc.; None = GPU 0 (see below)
+    device_indices: list[int] | None    # for cuda: [0], [0,1], etc.; None = no GPU named (see below)
     cloud_provider: str | None          # for cloud: "modal" | "aws" | etc.
     cloud_instance: str | None          # for cloud: "A100" | "g4dn.xlarge" | etc.
 ```
 
-The `ComputeTarget` rides on the job (no `config.yaml` default; §1). Left out (`None`, from a CLI command with no `--backend` or an API call with no `compute`), it is resolved by `core/utils.resolve_compute` to the fastest backend this machine has that the component runs on, in the stage's `validate()` (written back, Tenet 9) or in the API method that launches without a stage. No CLI command or API path picks one of its own; the app's compute row shows its pick before the run, where the user can change it (`tests/test_cli_compute.py`). The model receives only the resolved device string from `core/utils.resolve_device`: Ultralytics-style indices for CUDA (`"0"`, `"0,1"`), or `"mps"` / `"cpu"`. A torch-backed model's `load` turns that into a torch device with `core/utils.torch_device` (`"0,1"` → `"cuda:0"`). `device_indices: None` resolves to GPU 0 — spreading a run over every available GPU when none are named is not built; name the indices to use more than one. The `"cloud"` backend and the two `cloud_*` fields are design (§6): `resolve_device` refuses `"cloud"`.
+The `ComputeTarget` rides on the job (no `config.yaml` default; §1). Left out (`None`, from a CLI command with no `--backend` or an API call with no `compute`), it is resolved by `core/utils.resolve_compute` to the fastest backend this machine has that the component runs on, in the stage's `validate()` (written back, Tenet 9) or in the API method that launches without a stage. No CLI command or API path picks one of its own; the app's compute row shows its pick before the run, where the user can change it (`tests/test_cli_compute.py`). The model receives only the resolved device string from `core/utils.resolve_device`: Ultralytics-style indices for CUDA (`"0"`, `"0,1"`), or `"mps"` / `"cpu"`. A torch-backed model's `load` turns that into a torch device with `core/utils.torch_device` (`"0,1"` → `"cuda:0"`). `device_indices: None` names no GPU: the run uses its process's own CUDA device 0, the first GPU the process can see, which is GPU 0 unless the user hid it (`CUDA_VISIBLE_DEVICES`). That is also what `default_compute` gives for cuda. Spreading a run over every available GPU when none are named is not built; name the indices to use more than one. The `"cloud"` backend and the two `cloud_*` fields are design (§6): `resolve_device` refuses `"cloud"`.
 
-*Being built (#281):* with the job queue (§6 *The compute choice*) a run chooses the set of GPUs it may use, and the queue gives it one when it starts. `ComputeTarget` gains `any_free_gpu: bool = False`, written only when true; the default for cuda becomes any free GPU, where it is GPU 0 today; `device_indices: None` without it keeps meaning GPU 0, in every record written before. Every GPU number is the one `nvidia-smi` shows (§6 *One GPU numbering*): `check_cuda_indices` reads `core/gpu_state.read_gpus()`, and `cuda_device_names` is removed. `resolve_device` returns the GPUs a process was given when the queue gave it any. `resolve_compute` gains the checks of the new field, every job class carries a `compute`, and one config model, `configs/compute.py::ComputeChoice`, is the source of the choice's labels, help and defaults on every surface.
+*Being built (#281):* with the job queue (§6 *The compute choice*) a run chooses the set of GPUs it may use, and the queue gives it one when it starts. `ComputeTarget` gains `any_free_gpu: bool = False`, written only when true; the default for cuda becomes any free GPU, where today it names no GPU (`device_indices: None`); `device_indices: None` without it keeps its meaning, in every record written before: no GPU named, which the queue reads as GPU 0 (§6 *One GPU numbering*). Every GPU number is the one `nvidia-smi` shows (§6 *One GPU numbering*): `check_cuda_indices` reads `core/gpu_state.read_gpus()`, and `cuda_device_names` is removed. `resolve_device` returns the GPUs a process was given when the queue gave it any. `resolve_compute` gains the checks of the new field, every job class carries a `compute`, and one config model, `configs/compute.py::ComputeChoice`, is the source of the choice's labels, help and defaults on every surface.
 
 ### Model variants (size axis)
 
@@ -3791,8 +3791,8 @@ class AnalysisModule(ABC):
 
 | module or job | `gpus_wanted` |
 |---|---|
-| detection | on cuda, the recording's number of video parts (§7 *Multi-GPU parallel processing*); 1 on mps; 0 on cpu |
-| embedding | on cuda, the number of (track, part) units (§14 *Multi-GPU embedding*); 1 on mps; 0 on cpu |
+| detection | on cuda, the recording's number of video parts (§7 *Multi-GPU parallel processing*), and at least 1; 1 on mps; 0 on cpu |
+| embedding | on cuda, the number of (track, part) units (§14 *Multi-GPU embedding*), and at least 1; 1 on mps; 0 on cpu |
 | keypoint detect | 1 on cuda or mps; 0 on cpu |
 | tracking, keypoint tracking | the default rule: their work runs on the CPU, so 0 |
 | analysis modules | 0 |
@@ -3800,9 +3800,9 @@ class AnalysisModule(ABC):
 | a dataset from a run, export | 0 |
 | distill | its `label` piece by the labeling compute, its `train` piece by the training compute |
 
-The launch calls the hook on each recording's checked config and writes the answer into the entry (`gpus_wanted`); the scheduler only reads the number.
+The launch calls the hook on each recording's checked config and writes the answer into the entry (`gpus_wanted`); the scheduler only reads the number. **0 means "needs no GPU"**, so a cuda job never answers 0: a recording with no video part, or a config with no track, still wants 1 (`max(1, …)` in the two overrides).
 
-**Which GPUs a step may use** (`allowed_gpus`) comes from its compute choice (*The compute choice*): `"any"` for any free GPU, every GPU of the reading; a list, those GPU numbers; `[]`, none; `["mps"]`, the `mps` GPU. An old record keeps its old meaning: `device_indices: null` with no `any_free_gpu` means GPU 0, so a retry of an old run has `allowed_gpus: [0]` and still uses GPU 0.
+**Which GPUs a step may use** (`allowed_gpus`) comes from its compute choice (*The compute choice*): `"any"` for any free GPU, every GPU of the reading; a list, those GPU numbers; `[]`, none; `["mps"]`, the `mps` GPU. An old record keeps its old meaning: `device_indices: null` with no `any_free_gpu` names no GPU, which the queue reads as GPU 0, so a retry of an old run has `allowed_gpus: [0]` and still uses GPU 0 (*One GPU numbering*, a run that names no GPU).
 
 **On macOS** (Apple silicon) the `mps` device is one GPU, given to one piece at a time. A step whose compute is `mps` has `allowed_gpus: ["mps"]`, and the reading lists one GPU, `{index: 0, uuid: "mps", name: "Apple GPU"}`, free unless a Detail piece has it. No other program is detected on it. So a second `mps` piece waits (`gpu`) until the first ends.
 
@@ -3904,6 +3904,7 @@ class GpuReader:
 ```
 
 - **`read_gpus`** calls `nvmlInit`, `nvmlDeviceGetCount`, and for each device `nvmlDeviceGetHandleByIndex`, `nvmlDeviceGetUUID`, `nvmlDeviceGetName`, `nvmlDeviceGetMemoryInfo`, `nvmlDeviceGetComputeRunningProcesses` and `nvmlDeviceGetGraphicsRunningProcesses` (for the display's memory), then `nvmlShutdown`. Every call is guarded, and a failure gives `UNREADABLE` with NVML's message, never "no GPU". With no driver library it gives `NONE`, with the error `no NVIDIA driver library (NVML) was found`. `nvmlShutdown` runs after any failure that follows a successful `nvmlInit`, and not after a failed one, as in `hostinfo.nvidia_driver`.
+- **A process list the driver does not give does not make the reading unreadable.** Each of the two lists is read in its own guarded call. When the driver answers `NVML_ERROR_FUNCTION_NOT_FOUND` (its library lacks the function this `nvidia-ml-py` calls), `NVML_ERROR_NOT_SUPPORTED` (a Windows GPU in TCC mode, the parent of a partitioned GPU) or `NVML_ERROR_NO_PERMISSION` for one, the reading goes on with no figures from that list: a compute list that is not given reads as `compute_processes=()`, a graphics list that is not given as `display_memory_bytes=None`. Nothing is then subtracted for that list, as on Windows in WDDM mode. The lists feed only the subtraction; read as a failed reading, one missing list would refuse every `--device N` and leave `detail doctor` with no GPU to list. Any other failure of either call is `UNREADABLE`, as for every call.
 - **`memory_used_bytes` is the figure `nvidia-smi` shows:** NVML's version-2 memory information (`nvmlDeviceGetMemoryInfo(handle, version=nvmlMemory_v2)`), which leaves out the memory the driver keeps for itself. The plain call is the fallback where version 2 is not there, and may then count that memory. Measured on idle 11 GB cards: about 444 MiB used by the plain call (3.9%), about 1 MiB by version 2.
 - **`display_memory_bytes` is the memory of the graphics-only processes.** A 3D viewer counts with the desktop, and its memory is subtracted too. That is accepted: the driver does not tell the display from another graphics program.
 - **The scheduler keeps NVML open for its life**, through one `GpuReader`; `read_gpus()` stays the one-shot for everything else. A read runs off the tick, every `GPU_READ_S`, and the tick uses the last reading. A read that has not returned after `GPU_READ_TIMEOUT_S` makes the reading `UNREADABLE`, with the error `reading the GPUs is taking too long`, until one returns. How long one read takes is measured when the scheduler is built.
@@ -3935,7 +3936,7 @@ class GpuReader:
 | the app's GPUs control, `detail doctor`'s GPU row, the app's GPU / CUDA page (`gui/cuda_doctor.py`), and the other GPUs `hostinfo` lists (`core/hostinfo.py::_gpu_line`) | `read_gpus().gpus`. `core/utils.py::cuda_device_names()`, which lists PyTorch's order, is removed. When the reading is not `READ`, no GPU is listed by number |
 | what the scheduler gives, `queue.json`'s `gpus`, `DETAIL_GPUS`, `job.json`'s `gpus`, the waiting texts, messages | the same numbers |
 | a worker the queue gave GPUs to | it gets them as UUIDs and numbers them 0 to n-1 inside (*How a piece gets its GPUs*) |
-| a process the queue gave no GPUs (a tool run in the app's or a command's own process, a test, a script that calls a runner) | the numbers become this process's CUDA numbers by UUID, through `cuda_ordinals` (below) |
+| a process the queue gave no GPUs (a tool run in the app's or a command's own process, a test, a script that calls a runner) | the numbers a person named become this process's CUDA numbers by UUID, through `cuda_ordinals` (below). A run that names no GPU is not converted: it uses the process's own device 0 (below) |
 | a part's `gpu` in the results of a detection or an embedding run on several GPUs | the number `nvidia-smi` shows for the GPU the part's pool worker is pinned to, found by UUID (`core/utils.py::shown_gpu_number`, the inverse of `cuda_ordinals`); where the GPUs cannot be read, the number the run named |
 
 ```python
@@ -3965,6 +3966,7 @@ def pick_free_gpu(own_pids: frozenset[int]) -> int | None:
 ```
 
 - There is no second conversion from `nvidia-smi`'s numbers to CUDA's: `core/gpus.py::devices_for` and `pin_child` use `cuda_ordinals` in their branch for a process that was given nothing.
+- **A run that names no GPU is the one place a process's own numbering decides.** With `device_indices` `None` (or empty) and `any_free_gpu` false, a process the queue gave nothing uses its own CUDA device 0, with no conversion: the first GPU it can see, which is GPU 0 unless the user hid it. Neither the reading nor PyTorch is asked. The reason is a user's own `CUDA_VISIBLE_DEVICES`, or one a cluster's job scheduler sets: found by UUID as `nvidia-smi`'s GPU 0, every run that names no GPU would be refused wherever GPU 0 is hidden, at load time, where before it ran on the first GPU the process could see. Only a number a person named is converted, and a named GPU the process cannot see is refused with the message that says where to look. So a typed `--device 0` and a run that names no GPU are different choices, and are stored differently: `[0]` and `null`. `default_compute` therefore gives `device_indices=None` for cuda, never `[0]`. **Under the queue** such a run is given `nvidia-smi`'s GPU 0, the meaning of an old record (*Handing out GPUs*, `allowed_gpus`), and runs on it as its device 0; the queue's later parts build that.
 - **A process the queue did not start** (an interactive tool: the prompt preview, Quick segment, the image previews; a script that calls a runner) whose compute is any free GPU gets its GPU picked inside `resolve_device` and `devices_for` (*The compute choice*, rule 4), with `pick_free_gpu`. There is no separate function for the interactive tools, and no caller picks for itself.
 - **Older forms.** A GPU number in a record written before this feature was PyTorch's. It is read as `nvidia-smi`'s. On a computer with one GPU, or several of one model, the two agree. With mixed models they can differ, so a retried old run may use another card. The work and its results are the same.
 
@@ -3977,8 +3979,9 @@ What the user chooses is **the set of GPUs a run may use**: any free GPU, or GPU
 class ComputeTarget:
     backend: str                        # "cpu" | "cuda" | "mps" | "cloud"
     device_indices: list[int] | None    # cuda: the GPUs this run may use, by the numbers nvidia-smi
-                                        # shows. None with any_free_gpu False is GPU 0 alone: the
-                                        # meaning of every record written before the queue
+                                        # shows. None with any_free_gpu False names no GPU (GPU 0,
+                                        # unless it is hidden): the meaning of every record written
+                                        # before the queue
     cloud_provider: str | None          # unchanged; never set (§6 Data access and cloud compute)
     cloud_instance: str | None          # unchanged; never set
     any_free_gpu: bool = False          # cuda: any GPU that is free when the work starts
@@ -3989,10 +3992,10 @@ class ComputeTarget:
         with no compute reads as."""
 ```
 
-- **"Any free GPU" is its own field**, not a new meaning of `device_indices: null`, because null already means GPU 0 in every record on disk.
+- **"Any free GPU" is its own field**, not a new meaning of `device_indices: null`, because null already means "no GPU named" (GPU 0, unless it is hidden) in every record on disk.
 - **Serialization.** `to_dict` writes today's four keys in today's order, then `any_free_gpu` only when it is true. So a job that does not use it keeps today's shape. `from_dict` reads as today (`records.known_keys`).
-- **The default becomes any free GPU.** `core/utils.py::default_compute` returns, for cuda, `any_free_gpu=True, device_indices=None` (today `device_indices=[0]`). Only the scheduler can choose a free GPU, which is why the default changes with this feature and not before.
-- **Older forms.** A record from before has no `any_free_gpu`, so `device_indices: null` reads as GPU 0 alone and `[n, …]` as those GPUs. A retry, or a script built from an old record's stored config, keeps that meaning. Only a new choice made on a surface defaults to any free GPU. The app's **Start from** has never restored where a run runs, so it shows the form's own choice, Any free GPU.
+- **The default becomes any free GPU.** `core/utils.py::default_compute` returns, for cuda, `any_free_gpu=True, device_indices=None`. Until the queue starts every run it returns `device_indices=None` with `any_free_gpu` false: no GPU named, never `[0]`, which could not be told from a typed `--device 0` once stored (*One GPU numbering*, a run that names no GPU). The command line builds the same when `--device` is left out; the app's compute row names a number the user sees and can change, which is a named number. Only the scheduler can choose a free GPU, which is why the default changes with this feature and not before.
+- **Older forms.** A record from before has no `any_free_gpu`, so `device_indices: null` reads as no GPU named (GPU 0 under the queue; in a process the queue did not start, its own device 0) and `[n, …]` as those GPUs. A retry, or a script built from an old record's stored config, keeps that meaning. Only a new choice made on a surface defaults to any free GPU. The app's **Start from** has never restored where a run runs, so it shows the form's own choice, Any free GPU.
 - **`any_free_gpu` is an experiment feature**, the first row of `EXPERIMENT_FEATURES` (§2 *Stored formats*; §3 *The experiment's number*): id `compute_field`, a stored `ComputeTarget` that holds `any_free_gpu`, in any record that stores one. A copy older than `v1.1.0` builds the class with `cls(**d)` and stops with a `TypeError` on every read of the job. It is raised by the launch, inside its copy block and just before its record (*Adding work*, step 5). `core/stored_features.py::job_features` gains its case: `compute_field` for a compute block that holds `any_free_gpu`. So **the first GPU run started with the default choice raises the experiment's number**; an experiment used only on the CPU, or only with GPU numbers named, stays at 1. A copy from `v1.1.0` up to this feature reads past the key: a retry made there runs on GPU 0, at once, with no queue.
 - **On macOS** a job with backend `mps` carries `device_indices: None` and `any_free_gpu: False`. GPU numbers and any free GPU are for cuda only.
 
@@ -4000,7 +4003,7 @@ class ComputeTarget:
 
 | backend | rule |
 |---|---|
-| `cuda` | (1) The process was given GPUs (`core/gpus.given_devices()` is not `None`): those devices, `"0"` or `"0,1"`. `resolve_device` reads them itself, so no caller passes them and none can forget to. (2) Nothing given, `device_indices` listed: `cuda_ordinals(device_indices)`, joined the same way. (3) Nothing given, `device_indices` `None`, `any_free_gpu` false: `cuda_ordinals([0])`, GPU 0, the old meaning. (4) Nothing given, `any_free_gpu` true. In a process the queue started (`DETAIL_QUEUE_ENTRY` is set): `ValueError("this job asks for any free GPU but was given none; it must be started through the queue")`, which is a bug, never a user's path. In any other process (an interactive tool, a script that calls a runner): the GPU `pick_free_gpu(own_pids)` picks, `own_pids` being this process and its children, as `cuda_ordinals([n])`; and PyTorch's device 0 when it returns `None` (the reading is not `READ`). The picking is inside `resolve_device`, so no caller has to remember it |
+| `cuda` | (1) The process was given GPUs (`core/gpus.given_devices()` is not `None`): those devices, `"0"` or `"0,1"`. `resolve_device` reads them itself, so no caller passes them and none can forget to. (2) Nothing given, `device_indices` listed: `cuda_ordinals(device_indices)`, joined the same way. (3) Nothing given, `device_indices` `None` (or empty), `any_free_gpu` false: this process's CUDA device 0, with no conversion: the first GPU the process can see, which is GPU 0 unless the user hid it. Neither the reading nor PyTorch is asked (*One GPU numbering*, a run that names no GPU). (4) Nothing given, `any_free_gpu` true. In a process the queue started (`DETAIL_QUEUE_ENTRY` is set): `ValueError("this job asks for any free GPU but was given none; it must be started through the queue")`, which is a bug, never a user's path. In any other process (an interactive tool, a script that calls a runner): the GPU `pick_free_gpu(own_pids)` picks, `own_pids` being this process and its children, as `cuda_ordinals([n])`; and PyTorch's device 0 when it returns `None` (the reading is not `READ`). The picking is inside `resolve_device`, so no caller has to remember it |
 | `mps`, `cpu` | unchanged |
 
 A job that can use several GPUs (detection and embedding, one per part or unit; training with several GPU numbers named, in the `"0,1"` form Ultralytics takes) uses every GPU it was given. With any free GPU, training takes one.
@@ -4111,10 +4114,12 @@ def given_devices() -> list[int] | None:
 def devices_for(compute: ComputeTarget) -> list[int]:
     """The CUDA device numbers a multi-GPU job spreads over.
 
-    Given GPUs: given_devices(). Nothing given: utils.cuda_ordinals(compute.device_indices),
-    or utils.cuda_ordinals([0]) when device_indices is None and any_free_gpu is false (the
-    old meaning, GPU 0). Nothing given and any_free_gpu: resolve_device's rule 4, so one GPU
-    picked with pick_free_gpu in a process the queue did not start.
+    Given GPUs: given_devices(). Nothing given: utils.cuda_ordinals(compute.device_indices)
+    for the numbers a person named; [0], this process's own device 0 with no conversion,
+    when device_indices is None or empty and any_free_gpu is false (a run that names no
+    GPU). Nothing given and any_free_gpu: resolve_device's rule 4, so one GPU picked with
+    pick_free_gpu in a process the queue did not start, and device 0 when the GPUs cannot
+    be read. "Device 0" has that one meaning in both cases.
 
     Raises:
         ValueError: any_free_gpu with nothing given in a process the queue started, with
@@ -4142,7 +4147,7 @@ def pin_child(device: int) -> None:
 | `pipeline/embedding.py::_resolve_device_indices` | the same | the same change |
 | `pipeline/_detection_worker.py::pool_initializer` | `os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_idx)` | `gpus.pin_child(gpu_idx)` |
 | `pipeline/_embedding_worker.py::pool_initializer` | the same | `gpus.pin_child(gpu_idx)` |
-| `core/utils.py::resolve_device` (training, keypoint detect, detection and embedding on one device; every interactive tool) | `device_indices or [0]` as the device string | the four rules of *The compute choice* |
+| `core/utils.py::resolve_device` (training, keypoint detect, detection and embedding on one device; every interactive tool) | `device_indices or [0]` as the device string | the four rules of *The compute choice*; for a run that names no GPU and was given none, still device 0 |
 
 Guard: no assignment to `CUDA_VISIBLE_DEVICES`, and no environment entry of that name, outside `core/gpus.py` (a source scan, with a negative case).
 
@@ -4179,7 +4184,7 @@ Guard: no assignment to `CUDA_VISIBLE_DEVICES`, and no environment entry of that
 2. **The update check:** `codefiles.require_unchanged()`. It refuses when Detail's code changed since this process started (`CodeChangedError`, the *Updated* text). A quick look that writes nothing.
 3. **The full check, as today** (Tenet 10), run by the code this process loaded, which step 2 has just found unchanged. No copy is taken yet: a launch refused for a mistyped setting makes no copy and waits for none.
 4. **The copy.** `with code_copies.for_launch(progress) as code:` is taken here, around every later step. It refuses again if the code changed during the checks, and otherwise reuses or makes the copy of the code this process started with and holds it. **Nothing is written in the experiment before it**: no record, no run file, and not the experiment's number.
-5. **Inside the block: the experiment's number, then the record.** First `storage/experiment.py::require_features(experiment_dir, *bodies)`, the block's first statement: it calls `require_number` for every feature that `job_features` finds in the bodies the launch is about to write (a job dict, a stored config, or the checked settings and compute targets a job is built from when the job itself does not exist yet; a typed value is read through its `to_dict`). It is the one place every launch raises a feature: a later feature adds its row and its case, and the call is already there. A scan holds that every launch's copy block starts with it. It comes after the copy because it writes `config.yaml`: a launch refused at the copy must not leave a raised number for a run that was never added. The scan that holds "no launch writes in the experiment before it takes its copy" (`tests/api/test_launch_after_update.py`) counts `require_number` among the writes. Then the record is written with `status: pending`, with the run's libraries reference beside it. A run queued again (`retry_run`, `resume_training`, `resume_distill`) first removes its old `coordinator.pid` (for a single job, the `pid` in its `job.json`), so a waiting run never carries the pid of an attempt that is gone, and reconcile can tell "never ran".
+5. **Inside the block: the experiment's number, then the record.** First `storage/experiment.py::require_features(experiment_dir, *bodies)`, the block's first statement: it calls `require_number` for every feature that `job_features` finds in the bodies the launch is about to write (a job dict, a stored config, or the checked settings and compute targets a job is built from when the job itself does not exist yet; a typed value is read through its `to_dict`, a config model through its `model_dump()`). **What a launch passes is what it will store, after every default has been filled in.** A launch over recordings keeps each recording's checked config (what each `validate()` returned) and passes them all beside the record's config, a retry the same for its pending recordings, and a launch that resolves a compute target passes it as resolved, never the `None` the caller gave: a default a check fills in (any free GPU, once it is the default) is only in what the check returned. **A body it cannot read is refused, never skipped**: a body, and each value inside one, is `None`, a mapping, a list or tuple of bodies, a plain value (text, a number, true or false, a path), a typed value with `to_dict`, or a config model; anything else raises `TypeError`, `require_features cannot read a body of type {name}; pass what the launch will write`, and nothing is raised or written. It is the one place every launch raises a feature: a later feature adds its row and its case, and the call is already there. A scan holds that every launch's copy block starts with it. It comes after the copy because it writes `config.yaml`: a launch refused at the copy must not leave a raised number for a run that was never added. The scan that holds "no launch writes in the experiment before it takes its copy" (`tests/api/test_launch_after_update.py`) counts `require_number` among the writes. Then the record is written with `status: pending`, with the run's libraries reference beside it. A run queued again (`retry_run`, `resume_training`, `resume_distill`) first removes its old `coordinator.pid` (for a single job, the `pid` in its `job.json`), so a waiting run never carries the pid of an attempt that is gone, and reconcile can tell "never ran".
 6. **The `add`:** first the entry's environment file (`queue_store.write_launch_env`, *The environment of a run's processes*), then one request whose entry is built by `queue_store.entry_for_run` (below), with `code.to_launch(runner_modules=...)` as its `launch`, followed by `queue_store.ensure_scheduler(code)`. The launch waits for the answer (`queue_store.wait_answer`).
 7. **The `for_launch` block ends**, and the launch's own hold on the copy is let go. From the answer on, the queue names the copy, which keeps it (*When a copy is removed, with the queue*).
 
@@ -5342,7 +5347,7 @@ Recording: part_001.mp4, part_002.mp4, part_003.mp4 — 2 GPUs
 
 If parts > GPUs, remaining parts queue on the same GPUs after their first part finishes. If parts < GPUs, excess GPUs are idle — acceptable.
 
-A list of indices in `ComputeTarget.device_indices` names the GPUs to use; `null` runs on GPU 0 alone (§5 *Compute targeting* — using every available GPU when none are named is not built).
+A list of indices in `ComputeTarget.device_indices` names the GPUs to use; `null` runs on one GPU, the first the process can see (§5 *Compute targeting* — using every available GPU when none are named is not built).
 
 *Being built (#281):* with the job queue, parts are dealt over the GPUs the queue gave the recording's job (`core/gpus.py::devices_for`), which are the GPUs named or, with any free GPU, up to one per part of those free when it starts; and each pool worker is pinned with `gpus.pin_child`, to one of its run's GPUs by UUID (§6 *How a piece gets its GPUs*).
 
