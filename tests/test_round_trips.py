@@ -88,7 +88,8 @@ def test_no_test_counts_file_checks_by_patching_os_stat_alone():
     pattern = re.compile(
         r"""patch\(\s*["']os\.stat["']|patch\.object\(\s*os,\s*["']stat["']"""
     )
-    assert pattern.search("with patch('os.' 'stat')".replace("' '", ""))
+    assert pattern.search("with patch('os.stat', spy):")
+    assert pattern.search('mock.patch.object(os, "stat", spy)')
     offenders = [
         path.relative_to(TESTS).as_posix()
         for path in sorted(TESTS.rglob("*.py"))
