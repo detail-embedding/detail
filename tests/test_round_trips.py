@@ -88,10 +88,10 @@ def test_every_spelling_of_a_file_check_is_one_stat(tmp_path, check):
 @pytest.mark.parametrize(
     "read",
     [
-        lambda path: open(path, encoding="utf-8").close(),
-        lambda path: io.open(path, encoding="utf-8").close(),
-        lambda path: path.open(encoding="utf-8").close(),
-        lambda path: path.read_text(encoding="utf-8"),
+        lambda path: open(path, encoding="utf-8-sig").close(),
+        lambda path: io.open(path, encoding="utf-8-sig").close(),
+        lambda path: path.open(encoding="utf-8-sig").close(),
+        lambda path: path.read_text(encoding="utf-8-sig"),
         lambda path: path.read_bytes(),
         lambda path: atomic.read_text(path),
         lambda path: atomic.open_text(path).close(),

@@ -18,7 +18,6 @@ A wall clock measures nothing here: on a local disk a stat is so fast that the s
 page looks perfect. Count the syscalls.
 """
 
-import os
 import threading
 from unittest.mock import patch
 
