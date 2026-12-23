@@ -20,6 +20,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
 from detail.core import atomic
+from detail.core import codefiles
 from detail.core.dataclasses import (
     ComputeTarget,
     JobStatus,
@@ -48,6 +49,7 @@ from detail.models.session import ModelSession
 from detail.pipeline import prompt_test as _prompt_test_pipeline
 from detail.pipeline import render_preview as _render_preview_pipeline
 from detail.storage import clocks as clock_store
+from detail.storage import code_copies
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
@@ -2453,8 +2455,12 @@ class Recording:
                 validation.
             ModelNotReadyError: If a model-backed stage's weights/credentials
                 are not in place.
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self._experiment_dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
         module = PROCESSING_MODULES.get(module_id)
         if module is None:
@@ -2469,22 +2475,28 @@ class Recording:
         config = module.resolve_upstream_spec(self.dir, data, config)
         config = module.validate(self.dir, data, config)
 
-        # Reserve the id + record atomically (under the recording lock) so concurrent runs on
-        # this recording — e.g. several embeddings pinned to different GPUs — never collide on the
-        # id or lose-update the record. The record is committed as PENDING, then submitted, then
-        # advanced to its real status; a submit failure marks it failed rather than orphaning it.
-        run_id = self._reserve_run(
-            module.runs_key,
-            module.id_prefix,
-            lambda rid: module.run_record(rid, config, JobStatus.PENDING.value),
-        )
-        executor = LocalExecutor(self._experiment_dir, runner_modules=_PIPELINE_RUNNERS)
-        try:
-            job = module.build_job(self.id, run_id, config)
-            executor.submit(job)
-        except Exception:
-            self._set_run_status(module.runs_key, run_id, JobStatus.FAILED.value)
-            raise
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
+        with code_copies.for_launch() as code:
+            # Reserve the id + record atomically (under the recording lock) so concurrent runs on
+            # this recording — e.g. several embeddings pinned to different GPUs — never collide on the
+            # id or lose-update the record. The record is committed as PENDING, then submitted, then
+            # advanced to its real status; a submit failure marks it failed rather than orphaning it.
+            run_id = self._reserve_run(
+                module.runs_key,
+                module.id_prefix,
+                lambda rid: module.run_record(rid, config, JobStatus.PENDING.value),
+            )
+            executor = LocalExecutor(
+                self._experiment_dir, runner_modules=_PIPELINE_RUNNERS
+            )
+            try:
+                job = module.build_job(self.id, run_id, config)
+                executor.submit(job, code=code)
+            except Exception:
+                self._set_run_status(module.runs_key, run_id, JobStatus.FAILED.value)
+                raise
         handle = _RecordedRun(
             ExecutorRunHandle(executor, run_id), self, run_id, module.runs_key
         )

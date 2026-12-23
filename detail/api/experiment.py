@@ -33,6 +33,7 @@ from detail.configs.distill import DistillConfig
 from detail.configs.labeling import LabelingConfig
 from detail.configs.labeling import check_classes
 from detail.configs.labeling import with_negative_prompt
+from detail.core import codefiles
 from detail.core import progress as progress_mod
 from detail.core.dataclasses import (
     ACTIVE_STATUSES,
@@ -89,6 +90,7 @@ from detail.executor.runners import (
 )
 from detail.storage import activity
 from detail.storage import analysis_runs as analysis_store
+from detail.storage import code_copies
 from detail.storage import credentials
 from detail.storage import datasets as datasets_store
 from detail.storage import dirscan
@@ -1684,6 +1686,10 @@ PREVIEW_WIDTH = 320
 class Experiment:
     def __init__(self, experiment_dir: Path | str) -> None:
         self._dir = Path(experiment_dir)
+        # A script or a notebook has no entry point of Detail's to do this: the first
+        # experiment it makes records the code its process started with, so a launch
+        # after an update can be refused (§6 *A run keeps its code*). Once per process.
+        codefiles.note_started_code()
 
     @classmethod
     def create(cls, name: str, parent_dir: Path | str | None = None) -> "Experiment":
@@ -3236,8 +3242,12 @@ class Experiment:
         Raises:
             ValueError: For an unknown ``module_id``, an empty selection, or any
                 recording that fails the module's pre-run validation.
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
         module = PROCESSING_MODULES.get(module_id)
         if module is None:
@@ -3282,39 +3292,43 @@ class Experiment:
                 )
             checks.finish()
         config = _with_model_defaults(module, config)
-        # Allocate and reserve under one lock: `next_run_id` is max+1 over a directory scan,
-        # so two launches racing between the scan and the write both take the same id and the
-        # loser's atomic replace fails on a tmp file the winner already consumed.
-        # Reserve before spawning so the run is discoverable + a coordinator that starts and
-        # then dies reconciles to failed (not stuck running).
-        with runs_store.runs_lock(self._dir):
-            run_id = runs_store.next_run_id(self._dir)
-            runs_store.write_run(
-                self._dir,
-                run_id,
-                {
-                    "id": run_id,
-                    "module_id": module_id,
-                    "recording_ids": recording_ids,
-                    "config": _jsonable(config),
-                    "per_recording": {},
-                    "status": "running",
-                    "created_at": utc_timestamp(),
-                },
-            )
-        try:
-            pid = spawn_coordinator(
-                runs_store.run_dir(self._dir, run_id), tuple(_PIPELINE_RUNNERS)
-            )
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 — re-raised; must not leave a stuck record
-            # The coordinator never launched (e.g. Popen OSError). Without a recorded
-            # pid, reconcile can't tell this from a just-launched run, so mark the
-            # reserved record failed here rather than leave it stuck "running".
-            self._fail_run_record(run_id, f"coordinator failed to launch: {exc}")
-            raise
-        runs_store.set_coordinator_pid(self._dir, run_id, pid)
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
+        with code_copies.for_launch(progress) as code:
+            # Allocate and reserve under one lock: `next_run_id` is max+1 over a directory scan,
+            # so two launches racing between the scan and the write both take the same id and the
+            # loser's atomic replace fails on a tmp file the winner already consumed.
+            # Reserve before spawning so the run is discoverable + a coordinator that starts and
+            # then dies reconciles to failed (not stuck running).
+            with runs_store.runs_lock(self._dir):
+                run_id = runs_store.next_run_id(self._dir)
+                runs_store.write_run(
+                    self._dir,
+                    run_id,
+                    {
+                        "id": run_id,
+                        "module_id": module_id,
+                        "recording_ids": recording_ids,
+                        "config": _jsonable(config),
+                        "per_recording": {},
+                        "status": "running",
+                        "created_at": utc_timestamp(),
+                    },
+                )
+            try:
+                spawn_coordinator(
+                    runs_store.run_dir(self._dir, run_id),
+                    tuple(_PIPELINE_RUNNERS),
+                    code=code,
+                )
+            # Re-raised; must not leave a stuck record.
+            except Exception as exc:  # noqa: BLE001
+                # The coordinator never launched (e.g. Popen OSError). Without a recorded
+                # pid, reconcile can't tell this from a just-launched run, so mark the
+                # reserved record failed here rather than leave it stuck "running".
+                self._fail_run_record(run_id, f"coordinator failed to launch: {exc}")
+                raise
         return self.attach_run(run_id)
 
     def retry_run(
@@ -3344,8 +3358,12 @@ class Experiment:
             FileNotFoundError: If the run record does not exist.
             ValueError: If the run is still running, its module is unknown, every recording
                 is already complete, or any incomplete recording no longer validates.
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
         record = runs_store.read_run(self._dir, run_id)
         # A SIGKILLed coordinator leaves the record "running" forever and no CLI path
@@ -3385,36 +3403,40 @@ class Experiment:
         record["per_recording"] = per_recording
         record["status"] = "running"
         record.pop("error", None)
-        runs_store.write_run(self._dir, run_id, record)
-        # A cancelled run's sentinel outlives its coordinator; leave it and the fresh one
-        # stops on its first recording and re-records cancelled (cf. resume_training).
-        runs_store.clear_cancel(self._dir, run_id)
-        # Seed the aggregate bar so a client reattaching before the coordinator's first
-        # emit sees the real standing, not the finished run's stale recordings_done.
-        runs_store.write_progress(
-            self._dir,
-            run_id,
-            processing_progress_to_dict(
-                ProcessingProgress(
-                    len(record["recording_ids"]) - len(pending),
-                    len(record["recording_ids"]),
-                    pending[0],
-                    None,
-                    0.0,
-                    len(record["recording_ids"]) - len(pending),
-                )
-            ),
-        )
-        try:
-            pid = spawn_coordinator(
-                runs_store.run_dir(self._dir, run_id), tuple(_PIPELINE_RUNNERS)
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
+        with code_copies.for_launch(progress) as code:
+            runs_store.write_run(self._dir, run_id, record)
+            # A cancelled run's sentinel outlives its coordinator; leave it and the fresh one
+            # stops on its first recording and re-records cancelled (cf. resume_training).
+            runs_store.clear_cancel(self._dir, run_id)
+            # Seed the aggregate bar so a client reattaching before the coordinator's first
+            # emit sees the real standing, not the finished run's stale recordings_done.
+            runs_store.write_progress(
+                self._dir,
+                run_id,
+                processing_progress_to_dict(
+                    ProcessingProgress(
+                        len(record["recording_ids"]) - len(pending),
+                        len(record["recording_ids"]),
+                        pending[0],
+                        None,
+                        0.0,
+                        len(record["recording_ids"]) - len(pending),
+                    )
+                ),
             )
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 — re-raised; must not leave it "running"
-            self._fail_run_record(run_id, f"coordinator failed to launch: {exc}")
-            raise
-        runs_store.set_coordinator_pid(self._dir, run_id, pid)
+            try:
+                spawn_coordinator(
+                    runs_store.run_dir(self._dir, run_id),
+                    tuple(_PIPELINE_RUNNERS),
+                    code=code,
+                )
+            # Re-raised; must not leave it "running".
+            except Exception as exc:  # noqa: BLE001
+                self._fail_run_record(run_id, f"coordinator failed to launch: {exc}")
+                raise
         return self.attach_run(run_id)
 
     def _validate_retry_recordings(
@@ -3447,9 +3469,8 @@ class Experiment:
                 module.validate(
                     sdir, sdata, module.resolve_upstream_spec(sdir, sdata, dict(config))
                 )
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 — aggregation boundary; see docstring
+            # Aggregation boundary; see docstring.
+            except Exception as exc:  # noqa: BLE001
                 errors[sid] = f"{type(exc).__name__}: {exc}"
         checks.finish()
         return errors
@@ -3534,8 +3555,12 @@ class Experiment:
                 without video, ``n_frames`` above the frames available, the label model not
                 ready, an unknown/unready trainer, an unsupported train backend, or invalid
                 hyperparameters; or a ``negative_prompt`` that is also one of the classes.
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
         recording_ids = self._sampling_recordings(source_recording_ids)
         check_classes(classes)
@@ -3614,48 +3639,53 @@ class Experiment:
             api_models.supported_backends(lab_cfg.model_id),
             what=f"model {lab_cfg.model_id!r}",
         )
-        run_id = distill_store.next_distill_id(self._dir)
-        config = {
-            "name": name,
-            "base_model": base_model,
-            "trainer_id": trainer_id,
-            "classes": [c.to_dict() for c in classes],
-            "source_recording_ids": recording_ids,
-            "labeling": lab_cfg.model_dump(),
-            "training": hyperparams,
-            "label_compute": label_compute.to_dict(),
-            "train_compute": train_compute.to_dict(),
-        }
-        # Reserve before spawning so the run is discoverable and a coordinator that dies on
-        # launch reconciles to failed (not stuck running).
-        distill_store.write_run(
-            self._dir,
-            run_id,
-            {
-                "id": run_id,
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
+        with code_copies.for_launch() as code:
+            run_id = distill_store.next_distill_id(self._dir)
+            config = {
                 "name": name,
-                "status": "running",
-                "created_at": utc_timestamp(),
-                "config": config,
-                "stages": {
-                    "label": {"status": "pending", "dataset_id": None},
-                    "train": {"status": "pending", "model_id": None},
+                "base_model": base_model,
+                "trainer_id": trainer_id,
+                "classes": [c.to_dict() for c in classes],
+                "source_recording_ids": recording_ids,
+                "labeling": lab_cfg.model_dump(),
+                "training": hyperparams,
+                "label_compute": label_compute.to_dict(),
+                "train_compute": train_compute.to_dict(),
+            }
+            # Reserve before spawning so the run is discoverable and a coordinator that dies on
+            # launch reconciles to failed (not stuck running).
+            distill_store.write_run(
+                self._dir,
+                run_id,
+                {
+                    "id": run_id,
+                    "name": name,
+                    "status": "running",
+                    "created_at": utc_timestamp(),
+                    "config": config,
+                    "stages": {
+                        "label": {"status": "pending", "dataset_id": None},
+                        "train": {"status": "pending", "model_id": None},
+                    },
+                    "resume": False,
                 },
-                "resume": False,
-            },
-        )
-        try:
-            pid = spawn_coordinator(
-                distill_store.run_dir(self._dir, run_id),
-                tuple(_PIPELINE_RUNNERS),
-                entrypoint="detail.executor.distill_coordinator",
             )
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 — re-raised; must not leave it "running"
-            self._fail_distill_record(run_id, f"coordinator failed to launch: {exc}")
-            raise
-        distill_store.set_coordinator_pid(self._dir, run_id, pid)
+            try:
+                spawn_coordinator(
+                    distill_store.run_dir(self._dir, run_id),
+                    tuple(_PIPELINE_RUNNERS),
+                    entrypoint="detail.executor.distill_coordinator",
+                    code=code,
+                )
+            # Re-raised; must not leave it "running".
+            except Exception as exc:  # noqa: BLE001
+                self._fail_distill_record(
+                    run_id, f"coordinator failed to launch: {exc}"
+                )
+                raise
         return self.attach_distill_run(run_id)
 
     def resume_distill(self, run_id: str) -> "AttachedDistillRun":
@@ -3665,8 +3695,12 @@ class Experiment:
         Raises:
             FileNotFoundError: If the run record does not exist.
             ValueError: If the run is still running or already complete.
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
         record = distill_store.read_run(self._dir, run_id)
         # A SIGKILLed coordinator reads "running" forever; reconcile mutates + persists.
@@ -3684,22 +3718,27 @@ class Experiment:
         record["status"] = "running"
         record["resume"] = True
         record.pop("error", None)
-        distill_store.write_run(self._dir, run_id, record)
-        # A cancelled run's sentinel outlives its coordinator; clear it so the fresh one
-        # doesn't stop on its first stage (cf. retry_run / resume_training).
-        distill_store.clear_cancel(self._dir, run_id)
-        try:
-            pid = spawn_coordinator(
-                distill_store.run_dir(self._dir, run_id),
-                tuple(_PIPELINE_RUNNERS),
-                entrypoint="detail.executor.distill_coordinator",
-            )
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 — re-raised; must not leave it "running"
-            self._fail_distill_record(run_id, f"coordinator failed to launch: {exc}")
-            raise
-        distill_store.set_coordinator_pid(self._dir, run_id, pid)
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
+        with code_copies.for_launch() as code:
+            distill_store.write_run(self._dir, run_id, record)
+            # A cancelled run's sentinel outlives its coordinator; clear it so the fresh one
+            # doesn't stop on its first stage (cf. retry_run / resume_training).
+            distill_store.clear_cancel(self._dir, run_id)
+            try:
+                spawn_coordinator(
+                    distill_store.run_dir(self._dir, run_id),
+                    tuple(_PIPELINE_RUNNERS),
+                    entrypoint="detail.executor.distill_coordinator",
+                    code=code,
+                )
+            # Re-raised; must not leave it "running".
+            except Exception as exc:  # noqa: BLE001
+                self._fail_distill_record(
+                    run_id, f"coordinator failed to launch: {exc}"
+                )
+                raise
         return self.attach_distill_run(run_id)
 
     def cancel_distill(self, run_id: str) -> None:
@@ -3959,8 +3998,12 @@ class Experiment:
             ValueError: If the source run is not a complete detection/tracking run, or a
                 setting is outside its range or ``frame_selection`` is neither
                 ``{"mode": "all"}`` nor ``{"mode": "every_n", "n": N}``.
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         cfg = DatasetExportConfig.model_validate(
             {
                 "every_n": every_n_of(frame_selection),
@@ -3980,33 +4023,38 @@ class Experiment:
                 f"source run {source_run_id!r} is {record.get('status')!r}, "
                 "not complete"
             )
-        dataset_id = datasets_store.next_dataset_id(self._dir)
-        job = DatasetExportJob(
-            job_id=dataset_id,
-            dataset_id=dataset_id,
-            name=name,
-            source_run_id=source_run_id,
-            frame_selection=dataset_frame_selection(cfg.every_n),
-            val_split=cfg.val_split,
-            min_contour_area=cfg.min_contour_area,
-            created_at=utc_timestamp(),
-        )
-        # An initial record so the dataset is discoverable while it runs, written
-        # *before* submit so the runner's completion write (full record) is always
-        # last — never clobbered by this one (the worker can finish fast).
-        ddir = datasets_store.dataset_dir(self._dir, dataset_id)
-        ddir.mkdir(parents=True, exist_ok=True)
-        datasets_store.write_dataset_yaml(
-            ddir,
-            {
-                "id": dataset_id,
-                "name": name,
-                "source": {"kind": "run_export", "run_id": source_run_id},
-                "status": "running",
-            },
-        )
-        executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-        executor.submit(job)  # run_dir = datasets/<id>/; writes job.json there
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
+        with code_copies.for_launch() as code:
+            dataset_id = datasets_store.next_dataset_id(self._dir)
+            job = DatasetExportJob(
+                job_id=dataset_id,
+                dataset_id=dataset_id,
+                name=name,
+                source_run_id=source_run_id,
+                frame_selection=dataset_frame_selection(cfg.every_n),
+                val_split=cfg.val_split,
+                min_contour_area=cfg.min_contour_area,
+                created_at=utc_timestamp(),
+            )
+            # An initial record so the dataset is discoverable while it runs, written
+            # *before* submit so the runner's completion write (full record) is always
+            # last — never clobbered by this one (the worker can finish fast).
+            ddir = datasets_store.dataset_dir(self._dir, dataset_id)
+            ddir.mkdir(parents=True, exist_ok=True)
+            datasets_store.write_dataset_yaml(
+                ddir,
+                {
+                    "id": dataset_id,
+                    "name": name,
+                    "source": {"kind": "run_export", "run_id": source_run_id},
+                    "status": "running",
+                },
+            )
+            executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
+            # run_dir = datasets/<id>/; writes job.json there
+            executor.submit(job, code=code)
         return DatasetRun(ExecutorRunHandle(executor, dataset_id), self, dataset_id)
 
     def label_dataset(
@@ -4052,8 +4100,12 @@ class Experiment:
                 prompt-capable, a recording without video, ``n_frames`` above the frames available,
                 the chosen model not ready, or a ``negative_prompt`` that is also one of the
                 classes.
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
         recording_ids = self._sampling_recordings(source_recording_ids)
         check_classes(classes)
@@ -4109,38 +4161,42 @@ class Experiment:
             compute, api_models.supported_backends(model_id), what=f"model {model_id!r}"
         )
 
-        dataset_id = datasets_store.next_dataset_id(self._dir)
-        job = LabelingJob(
-            job_id=dataset_id,
-            dataset_id=dataset_id,
-            name=name,
-            source_recording_ids=recording_ids,
-            classes=labelled,
-            n_frames=cfg.n_frames,
-            logit_threshold=cfg.logit_threshold,
-            min_contour_area=cfg.min_contour_area,
-            val_split=cfg.val_split,
-            background_share=cfg.background_share,
-            compute=compute,
-            created_at=utc_timestamp(),
-            sampling=cfg.sampling,
-            model_id=cfg.model_id,
-            model_variant=cfg.model_variant,
-            negative_classes=negative_classes,
-        )
-        ddir = datasets_store.dataset_dir(self._dir, dataset_id)
-        ddir.mkdir(parents=True, exist_ok=True)
-        datasets_store.write_dataset_yaml(
-            ddir,
-            {
-                "id": dataset_id,
-                "name": name,
-                "source": {"kind": "labeling", "model": cfg.model_id},
-                "status": "running",
-            },
-        )
-        executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-        executor.submit(job)
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
+        with code_copies.for_launch() as code:
+            dataset_id = datasets_store.next_dataset_id(self._dir)
+            job = LabelingJob(
+                job_id=dataset_id,
+                dataset_id=dataset_id,
+                name=name,
+                source_recording_ids=recording_ids,
+                classes=labelled,
+                n_frames=cfg.n_frames,
+                logit_threshold=cfg.logit_threshold,
+                min_contour_area=cfg.min_contour_area,
+                val_split=cfg.val_split,
+                background_share=cfg.background_share,
+                compute=compute,
+                created_at=utc_timestamp(),
+                sampling=cfg.sampling,
+                model_id=cfg.model_id,
+                model_variant=cfg.model_variant,
+                negative_classes=negative_classes,
+            )
+            ddir = datasets_store.dataset_dir(self._dir, dataset_id)
+            ddir.mkdir(parents=True, exist_ok=True)
+            datasets_store.write_dataset_yaml(
+                ddir,
+                {
+                    "id": dataset_id,
+                    "name": name,
+                    "source": {"kind": "labeling", "model": cfg.model_id},
+                    "status": "running",
+                },
+            )
+            executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
+            executor.submit(job, code=code)
         return DatasetRun(ExecutorRunHandle(executor, dataset_id), self, dataset_id)
 
     # --- Keypoints (§26): one-line methods delegating to api/keypoints.py -------- #
@@ -4362,8 +4418,12 @@ class Experiment:
             FileNotFoundError: If the dataset does not exist.
             ValueError: If the dataset is not complete, the trainer is unknown or
                 not ready, the backend is unsupported, or hyperparams are invalid.
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
         ddir = datasets_store.dataset_dir(self._dir, dataset_id)
         if not (ddir / datasets_store.DATASET_FILENAME).is_file():
@@ -4389,37 +4449,42 @@ class Experiment:
         check_base = getattr(trainer, "check_base_model", None)
         if check_base is not None:
             check_base(base_model, ddir)
-        model_id = models_store.next_model_id(self._dir)
-        job = TrainingJob(
-            job_id=model_id,
-            model_id=model_id,
-            dataset_id=dataset_id,
-            trainer_id=trainer_id,
-            base_model=base_model,
-            hyperparams=hyperparams,
-            compute=compute,
-            created_at=utc_timestamp(),
-        )
-        # Initial record (before submit) carrying the name + lineage; the runner
-        # fills in classes/weights/metrics/status on completion.
-        mdir = models_store.model_dir(self._dir, model_id)
-        mdir.mkdir(parents=True, exist_ok=True)
-        models_store.write_model_yaml(
-            mdir,
-            {
-                "id": model_id,
-                "name": name,
-                "trainer_id": trainer_id,
-                "dataset_id": dataset_id,
-                "base_model": base_model,
-                # Resolved (defaults filled) before the run starts: the live training curve
-                # and `train status` read the epoch count from here.
-                "hyperparams": dict(hyperparams),
-                "status": "running",
-            },
-        )
-        executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-        executor.submit(job)  # run_dir = models/<id>/; writes job.json there
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
+        with code_copies.for_launch() as code:
+            model_id = models_store.next_model_id(self._dir)
+            job = TrainingJob(
+                job_id=model_id,
+                model_id=model_id,
+                dataset_id=dataset_id,
+                trainer_id=trainer_id,
+                base_model=base_model,
+                hyperparams=hyperparams,
+                compute=compute,
+                created_at=utc_timestamp(),
+            )
+            # Initial record (before submit) carrying the name + lineage; the runner
+            # fills in classes/weights/metrics/status on completion.
+            mdir = models_store.model_dir(self._dir, model_id)
+            mdir.mkdir(parents=True, exist_ok=True)
+            models_store.write_model_yaml(
+                mdir,
+                {
+                    "id": model_id,
+                    "name": name,
+                    "trainer_id": trainer_id,
+                    "dataset_id": dataset_id,
+                    "base_model": base_model,
+                    # Resolved (defaults filled) before the run starts: the live training curve
+                    # and `train status` read the epoch count from here.
+                    "hyperparams": dict(hyperparams),
+                    "status": "running",
+                },
+            )
+            executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
+            # run_dir = models/<id>/; writes job.json there
+            executor.submit(job, code=code)
         return ModelRun(ExecutorRunHandle(executor, model_id), self, model_id)
 
     def resume_training(self, model_id: str) -> ModelRun:
@@ -4435,8 +4500,12 @@ class Experiment:
             ValueError: If the model finished (complete / partial) or is running, its
                 recorded training job is missing/unreadable, its trainer is unknown, or it has
                 no checkpoint to resume from.
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
         mdir = models_store.model_dir(self._dir, model_id)
         record = models_store.read_model_yaml(mdir)  # FileNotFoundError if absent
@@ -4478,12 +4547,17 @@ class Experiment:
                 "cancel it in DETAIL before resuming. A force-kill of the trainer alone "
                 "leaves the worker above it alive and holding the GPU."
             )
-        models_store.set_model_status(mdir, "running")
-        # A cancelled/partial run left a `cancel` marker in the run dir; clear it or the resumed
-        # worker's cancel watcher sees it and immediately re-cancels (cf. api/annotation.py).
-        rundir.clear_cancel(mdir)
-        executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-        executor.submit(job)  # same run dir: last.pt is present, so the runner resumes
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
+        with code_copies.for_launch() as code:
+            models_store.set_model_status(mdir, "running")
+            # A cancelled/partial run left a `cancel` marker in the run dir; clear it or the resumed
+            # worker's cancel watcher sees it and immediately re-cancels (cf. api/annotation.py).
+            rundir.clear_cancel(mdir)
+            executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
+            # Same run dir: last.pt is present, so the runner resumes
+            executor.submit(job, code=code)
         return ModelRun(ExecutorRunHandle(executor, model_id), self, model_id)
 
     def delete_dataset(self, dataset_id: str) -> None:
@@ -5048,8 +5122,12 @@ class Experiment:
                 not take, a cluster or frame range the subject does not have, a clip ``size``
                 outside ``clip_render.CLIP_SIZE_RANGE``).
             ValueError: if ``options["theme"]`` is not a chart theme (``light`` / ``dark``).
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         from detail.api import exporters
         from detail.pipeline.export_run import EXPORT_ROOTS_KEY
         from detail.storage import roots
@@ -5079,37 +5157,41 @@ class Experiment:
             roots.root(EXPORT_ROOTS_KEY, alias).resolve()
         )
 
-        run_id = export_runs_store.reserve_export_id(self._dir)
-        job = ExportJob(
-            job_id=run_id,
-            subject_kind=subject_kind,
-            subject_id=subject_id,
-            target_ids=[t.id for t in targets],
-            destination={"root": alias, "rel": rel.as_posix()},
-            folder=exporters.folder_name(subject),
-            created_at=utc_timestamp(),
-            scope=_scope_dict(scope),
-            options=dict(options),
-        )
-        # Written before submit so the run is discoverable while it runs, and so the runner's
-        # completion write is always last — the worker can finish before this returns.
-        rdir = export_runs_store.export_dir(self._dir, run_id)
-        export_runs_store.write_export_yaml(
-            rdir,
-            {
-                "id": run_id,
-                "subject_kind": subject_kind,
-                "subject_id": subject_id,
-                "target_ids": [t.id for t in targets],
-                "folder": job.folder,
-                "destination": dict(job.destination),
-                "params": job_params(job),
-                "status": "running",
-                "created_at": job.created_at,
-            },
-        )
-        executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-        executor.submit(job)
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
+        with code_copies.for_launch() as code:
+            run_id = export_runs_store.reserve_export_id(self._dir)
+            job = ExportJob(
+                job_id=run_id,
+                subject_kind=subject_kind,
+                subject_id=subject_id,
+                target_ids=[t.id for t in targets],
+                destination={"root": alias, "rel": rel.as_posix()},
+                folder=exporters.folder_name(subject),
+                created_at=utc_timestamp(),
+                scope=_scope_dict(scope),
+                options=dict(options),
+            )
+            # Written before submit so the run is discoverable while it runs, and so the runner's
+            # completion write is always last — the worker can finish before this returns.
+            rdir = export_runs_store.export_dir(self._dir, run_id)
+            export_runs_store.write_export_yaml(
+                rdir,
+                {
+                    "id": run_id,
+                    "subject_kind": subject_kind,
+                    "subject_id": subject_id,
+                    "target_ids": [t.id for t in targets],
+                    "folder": job.folder,
+                    "destination": dict(job.destination),
+                    "params": job_params(job),
+                    "status": "running",
+                    "created_at": job.created_at,
+                },
+            )
+            executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
+            executor.submit(job, code=code)
         return ExportRun(ExecutorRunHandle(executor, run_id), self, run_id)
 
     def _check_export_recordings(self, subject, scope) -> None:
@@ -5235,32 +5317,41 @@ class Experiment:
 
         Raises:
             ValueError: If the module is unknown or config validation fails.
+            CodeChangedError: Detail's code changed since this process started;
+                restart Detail to start new runs.
+            CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
         module = ANALYSIS_MODULES.get(module_id)
         if module is None:
             raise ValueError(f"unknown analysis module: {module_id!r}")
         config = module.validate(self._dir, dict(config))
-        run_id = analysis_store.reserve_analysis_id(self._dir)
-        job = module.build_job(run_id, config)
-        # An initial record so the run is discoverable while it runs, written
-        # *before* submit so the runner's completion write (full record) is always
-        # last — never clobbered by this one (the worker can finish fast).
-        adir = analysis_store.analysis_dir(self._dir, run_id)
-        adir.mkdir(parents=True, exist_ok=True)
-        analysis_store.write_analysis_yaml(
-            adir,
-            {
-                "id": run_id,
-                "module_id": module_id,
-                "recording_ids": config.get("source_recording_ids", []),
-                "status": "running",
-                "created_at": utc_timestamp(),
-            },
-        )
-        executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-        executor.submit(job)  # run_dir = analysis/<run_id>/; writes job.json there
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
+        with code_copies.for_launch() as code:
+            run_id = analysis_store.reserve_analysis_id(self._dir)
+            job = module.build_job(run_id, config)
+            # An initial record so the run is discoverable while it runs, written
+            # *before* submit so the runner's completion write (full record) is always
+            # last — never clobbered by this one (the worker can finish fast).
+            adir = analysis_store.analysis_dir(self._dir, run_id)
+            adir.mkdir(parents=True, exist_ok=True)
+            analysis_store.write_analysis_yaml(
+                adir,
+                {
+                    "id": run_id,
+                    "module_id": module_id,
+                    "recording_ids": config.get("source_recording_ids", []),
+                    "status": "running",
+                    "created_at": utc_timestamp(),
+                },
+            )
+            executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
+            # run_dir = analysis/<run_id>/; writes job.json there
+            executor.submit(job, code=code)
         return AnalysisRun(ExecutorRunHandle(executor, run_id), self, run_id)
 
     def run_comparison(self, config, *, progress=None, stop_check=None):

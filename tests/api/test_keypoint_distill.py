@@ -234,7 +234,9 @@ def test_distill_keypoints_reserves_a_three_stage_record_then_spawns(
     monkeypatch.setitem(TRAINERS, "faketrainer", _FakeTrainer)
     captured = {}
 
-    def _fake_spawn(run_dir, runner_modules, entrypoint="detail.executor.coordinator"):
+    def _fake_spawn(
+        run_dir, runner_modules, entrypoint="detail.executor.coordinator", *, code
+    ):
         captured["entrypoint"] = entrypoint
         return 4321
 
@@ -251,7 +253,6 @@ def test_distill_keypoints_reserves_a_three_stage_record_then_spawns(
     assert rec["config"]["teacher"] == RESOLVED
     assert rec["config"]["keypoint_dataset"]["score_cutoff"] == 0.4
     assert rec["config"]["base_model"] == keypoint_distill.DEFAULT_POSE_BASE
-    assert distill_store.read_coordinator_pid(proj.dir, "distill_001") == 4321
 
 
 def test_distill_keypoints_refuses_a_base_that_is_not_pose(taught, monkeypatch):

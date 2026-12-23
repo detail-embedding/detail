@@ -4,6 +4,7 @@ import pytest
 
 from detail.storage import distill_runs as distill_store
 from detail.storage import experiment as experiment_store
+from detail.storage import runs as runs_store
 
 
 def test_next_distill_id_monotonic(tmp_path):
@@ -66,7 +67,7 @@ def test_progress_round_trip_and_absent_is_none(tmp_path):
 def test_coordinator_pid_round_trip(tmp_path):
     proj = experiment_store.create_experiment(tmp_path, "proj")
     assert distill_store.read_coordinator_pid(proj, "distill_001") is None
-    distill_store.set_coordinator_pid(proj, "distill_001", 4321)
+    runs_store.set_coordinator_pid(distill_store.run_dir(proj, "distill_001"), 4321)
     assert distill_store.read_coordinator_pid(proj, "distill_001") == 4321
 
 

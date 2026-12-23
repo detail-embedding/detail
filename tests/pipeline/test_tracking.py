@@ -15,6 +15,7 @@ from detail.storage.zarr_io import (
     DetectionPartWriter,
     PartZarrReader,
 )
+from tests import code_stand_in
 
 
 def _write_part(path, frames):
@@ -165,7 +166,7 @@ def test_tracking_end_to_end_via_local_executor(tmp_path):
         runner_modules=("detail.pipeline.tracking",),
         poll_interval=0.02,
     )
-    job_id = ex.submit(_tracking_job())
+    job_id = ex.submit(_tracking_job(), code=code_stand_in.session_copy())
     assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
 
     track_dir = tmp_path / "recordings" / "recording_001" / "tracking" / "track_01"

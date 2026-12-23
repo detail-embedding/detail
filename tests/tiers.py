@@ -108,6 +108,9 @@ FILE_TIER = {
     # Real second processes: one killed, a zombie, launches racing for one copy of
     # Detail's code (#274).
     "tests/storage/test_code_copies_processes.py": "slow",
+    # A fresh interpreter started from a real copy of the package, inside a git
+    # repository made for it (#275).
+    "tests/core/test_buildinfo_copy_process.py": "slow",
     # --- a real LocalExecutor run: worker subprocess, job.json, poll loop ----------- #
     "tests/api/test_experiment.py": "slow",
     "tests/pipeline/test_tracking.py": "slow",
@@ -198,6 +201,8 @@ FILE_TIER = {
     "tests/executor/test_analysis_modules.py": "unit",
     "tests/executor/test_processing_modules.py": "unit",
     "tests/executor/test_batch_module.py": "unit",
+    # A source scan of `detail/executor/` and four signatures: it starts no process.
+    "tests/executor/test_spawn_seam.py": "unit",
     # Lives under tests/gui because the package it scans is `detail/gui`, but it parses
     # source and builds no widget — so it belongs in the tier that runs on every PR, not
     # the one a GUI-only paths filter skips.
@@ -427,6 +432,9 @@ GUARD_FILES = frozenset(
         "tests/executor/test_liveness_guard.py",
         "tests/executor/test_coordinator_reap.py",
         "tests/executor/test_process_liveness.py",
+        # Every process of a run is started by `start_detached` from the run's copy of
+        # the code, and asks first whether the copy is what it runs.
+        "tests/executor/test_spawn_seam.py",
         "tests/gui/test_scroll.py",
         "tests/gui/test_dialog_close_scan.py",
         "tests/gui/test_menu_once_scan.py",

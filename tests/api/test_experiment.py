@@ -631,7 +631,7 @@ def test_runs_store_progress_round_trip(tmp_path):
         "recordings_total": 5,
     }
     assert runs_store.read_coordinator_pid(proj.dir, "run_001") is None
-    runs_store.set_coordinator_pid(proj.dir, "run_001", 4321)
+    runs_store.set_coordinator_pid(runs_store.run_dir(proj.dir, "run_001"), 4321)
     assert runs_store.read_coordinator_pid(proj.dir, "run_001") == 4321
 
 
@@ -1146,7 +1146,9 @@ def _write_run_record(
     # Reconcile keys liveness on the coordinator pid; without one it treats the run
     # as just-launched and leaves it running.
     if coordinator_pid is not None:
-        runs_store.set_coordinator_pid(experiment_dir, run_id, coordinator_pid)
+        runs_store.set_coordinator_pid(
+            runs_store.run_dir(experiment_dir, run_id), coordinator_pid
+        )
 
 
 def test_reconcile_runs_adopts_terminal_job_status(tmp_path, monkeypatch):
@@ -1242,7 +1244,7 @@ def test_reconcile_runs_fails_unlaunched_recordings(tmp_path, monkeypatch):
             "created_at": "2026-01-01T00:00:00Z",
         },
     )
-    runs_store.set_coordinator_pid(experiment.dir, "run_001", 12345)
+    runs_store.set_coordinator_pid(runs_store.run_dir(experiment.dir, "run_001"), 12345)
     experiment.reconcile_runs()
     rec = runs_store.read_run(experiment.dir, "run_001")
     assert rec["status"] == "failed"
@@ -1296,7 +1298,7 @@ def test_reconcile_runs_partial_batch_not_marked_complete(tmp_path, monkeypatch)
             "created_at": "2026-01-01T00:00:00Z",
         },
     )
-    runs_store.set_coordinator_pid(experiment.dir, "run_001", 12345)
+    runs_store.set_coordinator_pid(runs_store.run_dir(experiment.dir, "run_001"), 12345)
     experiment.reconcile_runs()
     rec = runs_store.read_run(experiment.dir, "run_001")
     assert rec["status"] == "failed"  # not "complete" — recording_002 never ran
@@ -2270,7 +2272,8 @@ def test_resume_training_proceeds_once_that_worker_is_gone(tmp_path, monkeypatch
     proc.wait()  # the same pid, now dead
     rundir.set_pid(mdir, proc.pid)
     monkeypatch.setattr(
-        "detail.api.experiment.LocalExecutor.submit", lambda self, job: job.model_id
+        "detail.api.experiment.LocalExecutor.submit",
+        lambda self, job, code: job.model_id,
     )
     proj.resume_training("model_001")  # must not raise
     assert models_store.read_model_yaml(mdir)["status"] == "running"

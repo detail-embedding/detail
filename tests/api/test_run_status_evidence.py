@@ -184,7 +184,7 @@ def test_a_run_whose_coordinator_is_gone_does_not_block_a_delete(tmp_path):
     proj = Experiment.create("p", tmp_path)
     a, b = (proj.create_recording(n).id for n in ("a", "b"))
     _run(proj, "run_001", [a, b], {a: {"run_id": None, "status": "running"}}, "running")
-    runs_store.set_coordinator_pid(proj.dir, "run_001", _dead_pid())
+    runs_store.set_coordinator_pid(runs_store.run_dir(proj.dir, "run_001"), _dead_pid())
 
     proj.delete_recording(a)  # reconciled to failed first, so it no longer blocks
 

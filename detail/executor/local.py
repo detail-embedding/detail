@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from detail.core import child_python
+from detail.core import codefiles
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
 from detail.core.errors import UnreadableFileError
 from detail.executor import rundir
@@ -29,7 +30,10 @@ from detail.executor.runners import (
     RUNNER_MODULES_ENV,
     import_runner_modules,
 )
+from detail.storage import code_copies
 from detail.storage import experiment_lock
+from detail.storage import runs as runs_store
+from detail.storage.code_copies import CodeCopy
 
 _TERMINAL = {
     JobStatus.COMPLETE,
@@ -246,10 +250,50 @@ def _drop_exited_coordinators() -> None:
     _SPAWNED_COORDINATORS[:] = [p for p in _SPAWNED_COORDINATORS if p.poll() is None]
 
 
+#: What a process of a run is told through its environment. None of them is ever
+#: inherited: :func:`start_detached` sets each again from its own arguments, or the caller
+#: names it in ``env``, so nothing stale reaches the process it starts (one run's copy or
+#: libraries record handed to another run).
+RUN_ENV_VARIABLES = (
+    codefiles.COPY_ENV,
+    EXPERIMENT_DIR_ENV,
+    rundir.LIBRARIES_FILE_ENV,
+    RUNNER_MODULES_ENV,
+)
+
+
+def copy_process_env(
+    code: CodeCopy,
+    *,
+    experiment_dir: Path | str,
+    runner_modules: Sequence[str],
+    env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """The environment of a Detail process started from ``code``.
+
+    Built in this order, a later step winning: a copy of ``os.environ``; every variable of
+    :data:`RUN_ENV_VARIABLES` removed; ``env``, the caller's own variables for this
+    process; then the copy first on ``PYTHONPATH`` (``child_python.module_env``),
+    ``DETAIL_CODE_COPY``, ``DETAIL_EXPERIMENT_DIR`` and ``DETAIL_RUNNER_MODULES``. The
+    last two are always set, an empty ``runner_modules`` to the empty string.
+    """
+    inherited = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in RUN_ENV_VARIABLES
+    }
+    child_env = child_python.module_env({**inherited, **(env or {})}, root=code.root)
+    child_env[codefiles.COPY_ENV] = str(code.root)
+    child_env[EXPERIMENT_DIR_ENV] = str(experiment_dir)
+    child_env[RUNNER_MODULES_ENV] = ",".join(runner_modules)
+    return child_env
+
+
 def start_detached(
     module: str,
     args: Sequence[str],
     *,
+    code: CodeCopy,
     experiment_dir: Path | str,
     runner_modules: Sequence[str],
     log_path: Path | str,
@@ -257,47 +301,77 @@ def start_detached(
 ) -> subprocess.Popen:
     """Start a detached Detail process, one that outlives its launcher, and return it.
 
-    The one way a coordinator or a worker starts (§6), so every one of them is told its
-    experiment and keeps the experiment lock fresh by itself. It is not told what kind of
-    process it is: a worker and a coordinator each name their own kind to the lock.
+    The one way a coordinator or a worker starts (§6), so every one of them starts from
+    its run's copy of the code, is told its experiment, and keeps the experiment lock
+    fresh by itself. It is not told what kind of process it is: a worker and a coordinator
+    each name their own kind to the lock.
 
     Args:
         module: The module to run, e.g. ``detail.executor.worker``.
         args: Its arguments.
+        code: The run's copy of Detail's code (``code_copies.for_launch``). The process
+            runs the copy's interpreter with the copy first on its import path. It has no
+            default: a launch path that takes no copy cannot start anything.
         experiment_dir: The experiment the process works in; passed as
             ``DETAIL_EXPERIMENT_DIR``.
         runner_modules: What it must import to find its runner; passed as
             ``DETAIL_RUNNER_MODULES``, empty for none, so a value the launcher inherited
             never reaches the child.
         log_path: Where its stdout and stderr are appended.
-        env: Additions to the child's environment.
+        env: The caller's own variables for this process.
 
-    The environment is built in this order, later winning: a copy of ``os.environ``, ``env``,
-    ``child_python.module_env`` (``PYTHONPATH``), then the two variables above. The ``Popen``
-    is registered with ``_own_child``; the caller keeps it, so a running child is never
-    garbage-collected with a warning.
+    The environment is :func:`copy_process_env`'s. Right after the process starts, the
+    in-use file that keeps the copy while it runs is written
+    (``code_copies.record_in_use``; nothing for a process that has already exited). If
+    that write fails, the process is stopped and reaped before the error leaves this
+    call: it raises only with nothing left running. The
+    ``Popen`` is registered with ``_own_child``; the caller keeps it, so a running child is
+    never garbage-collected with a warning. No working folder is set: no process of a run
+    is started inside a copy, which Windows could then not remove.
     """
     log_path = Path(log_path)
-    child_env = child_python.module_env({**os.environ, **(env or {})})
-    child_env[EXPERIMENT_DIR_ENV] = str(experiment_dir)
-    child_env[RUNNER_MODULES_ENV] = ",".join(runner_modules)
+    child_env = copy_process_env(
+        code, experiment_dir=experiment_dir, runner_modules=runner_modules, env=env
+    )
     # Own process group so cancel can reap the child and its multiprocessing children;
     # stdout+stderr to the log so the backend's own output survives the launching console.
     with rundir.open_log(log_path.parent, log_path.name) as log:
         proc = subprocess.Popen(
-            child_python.module_command(module, *args),
+            child_python.module_command(module, *args, python=code.python),
             env=child_env,
             stdout=log,
             stderr=subprocess.STDOUT,
             **new_process_group_kwargs(),
         )
-    return _own_child(proc)
+    _own_child(proc)
+    try:
+        code_copies.record_in_use(code, proc.pid)
+    except BaseException:
+        # The process is running and no handle to it has left this call, so nothing
+        # else could ever stop it: a launch would record "failed to launch" over a
+        # live coordinator, and a worker would run with no pid recorded (#260).
+        _stop_unreturned(proc)
+        raise
+    return proc
+
+
+def _stop_unreturned(proc: subprocess.Popen) -> None:
+    """Stop a process this module started and has not yet handed to its caller, with
+    everything it started, and reap it. For the step that fails after the start: the
+    caller's error is the one to report, and the process must not outlive it."""
+    _kill_tree(proc.pid, force=True)
+    try:
+        proc.wait(timeout=_REAP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        pass  # unreapable; the caller's error is the one to report
 
 
 def spawn_coordinator(
     run_dir: Path | str,
     runner_modules: tuple[str, ...],
     entrypoint: str = "detail.executor.coordinator",
+    *,
+    code: CodeCopy,
 ) -> int:
     """Spawn a detached **coordinator** for a durable run and return its pid. Started
     through :func:`start_detached`, in its own process group, so it survives the launching
@@ -306,17 +380,28 @@ def spawn_coordinator(
     the per-recording processing coordinator (default) or the stage-sequencing distill
     coordinator (``detail.executor.distill_coordinator``); both take the run dir as argv
     and carry it in their command line so the liveness helpers below can PID-reuse-guard.
-    Its experiment is the run's (``<experiment>/<runs|distill>/<run_id>``).
+    Its experiment is the run's (``<experiment>/<runs|distill>/<run_id>``), and ``code`` is
+    the launch's copy of Detail's code, which the coordinator and every worker it starts
+    run from. No ``env`` is passed, so one run's libraries record never reaches another.
+    Its pid is recorded in the run folder before this returns. When that fails the
+    coordinator is stopped and the error raised, so a launch never says "failed" over a
+    coordinator nothing can find.
     Fire-and-forget by design — the handle is retained module-side only so a still
     running coordinator isn't GC-warned; exited ones are reaped/dropped."""
     run_dir = Path(run_dir)
     proc = start_detached(
         entrypoint,
         [str(run_dir)],
+        code=code,
         experiment_dir=run_dir.parents[1],
         runner_modules=runner_modules,
         log_path=rundir.log_path(run_dir, rundir.COORDINATOR_LOG_FILENAME),
     )
+    try:
+        runs_store.set_coordinator_pid(run_dir, proc.pid)
+    except BaseException:
+        _stop_unreturned(proc)  # no handle has left this call (#260)
+        raise
     with _SPAWNED_LOCK:
         _drop_exited_coordinators()
         _SPAWNED_COORDINATORS.append(proc)
@@ -516,7 +601,7 @@ class LocalExecutor(Executor):
         self._procs: dict[str, subprocess.Popen] = {}
         import_runner_modules(self._runner_modules)
 
-    def submit(self, job: Job) -> str:
+    def submit(self, job: Job, *, code: CodeCopy) -> str:
         tag = job_type_tag(job)
         spec = JOB_RUNNERS.get(tag)
         if spec is None:
@@ -524,22 +609,23 @@ class LocalExecutor(Executor):
         run_dir = Path(spec.run_dir_for(self._experiment_root, job))
         run_dir.mkdir(parents=True, exist_ok=True)
         rundir.init_run_dir(run_dir, job)
+        # A worker a coordinator starts checks its libraries against its run's record,
+        # so the coordinator's own variable is the one thing passed on by name.
+        libraries = os.environ.get(rundir.LIBRARIES_FILE_ENV)
         proc = start_detached(
             "detail.executor.worker",
             [str(run_dir)],
+            code=code,
             experiment_dir=self._experiment_root,
             runner_modules=self._runner_modules,
             log_path=rundir.log_path(run_dir),
+            env={rundir.LIBRARIES_FILE_ENV: libraries} if libraries else None,
         )
         try:
             rundir.set_pid(run_dir, proc.pid)  # so a later/restarted cancel can find it
         except BaseException:
             # No handle leaves this call, so nothing else could ever stop this worker (#260).
-            _kill_tree(proc.pid, force=True)
-            try:
-                proc.wait(timeout=_REAP_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                pass  # unreapable; the caller's error is the one to report
+            _stop_unreturned(proc)
             raise
         self._runs[job.job_id] = run_dir
         self._procs[job.job_id] = proc

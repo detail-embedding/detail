@@ -58,6 +58,7 @@ import time
 import pytest
 
 from detail.executor import local
+from tests import code_stand_in
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ROOTS = ("detail", "tests", "scripts")
@@ -285,7 +286,9 @@ def test_an_exited_coordinator_this_process_spawned_reads_dead(tmp_path):
     through `spawn_coordinator` (so through `new_process_group_kwargs`), exiting at once, and
     **not** reaped by the test. Against a plain ``os.kill(pid, 0)`` probe this fails.
     """
-    pid = local.spawn_coordinator(tmp_path, (), entrypoint="this")
+    pid = local.spawn_coordinator(
+        tmp_path, (), entrypoint="this", code=code_stand_in.session_copy()
+    )
     try:
         _wait_for_exit_without_reaping(pid, timeout_s=10)
         assert local.pid_alive(pid) is False

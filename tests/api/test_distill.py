@@ -22,6 +22,7 @@ from detail.core.dataclasses import (
 from detail.core.registries import TRAINERS
 from detail.core.utils import default_compute
 from detail.storage import distill_runs as distill_store
+from detail.storage import runs as runs_store
 
 
 # --- fakes / helpers -------------------------------------------------------- #
@@ -164,7 +165,9 @@ def test_distill_reserves_record_then_spawns_the_distill_coordinator(
     _pass_validation(proj, monkeypatch)
     captured = {}
 
-    def _fake_spawn(run_dir, runner_modules, entrypoint="detail.executor.coordinator"):
+    def _fake_spawn(
+        run_dir, runner_modules, entrypoint="detail.executor.coordinator", *, code
+    ):
         captured["entrypoint"] = entrypoint
         return 4321
 
@@ -182,7 +185,6 @@ def test_distill_reserves_record_then_spawns_the_distill_coordinator(
     assert rec["stages"]["label"]["status"] == "pending"
     assert rec["stages"]["train"]["status"] == "pending"
     assert rec["config"]["classes"][0]["prompt"] == "a mouse"
-    assert distill_store.read_coordinator_pid(proj.dir, "distill_001") == 4321
 
 
 def test_distill_spawn_failure_marks_run_failed(tmp_path, monkeypatch):
@@ -308,7 +310,9 @@ def test_reconcile_distill_adopts_terminal_stage_status(tmp_path, monkeypatch):
             "train": {"status": "running", "model_id": "model_001"},
         },
     )
-    distill_store.set_coordinator_pid(proj.dir, "distill_001", 12345)
+    runs_store.set_coordinator_pid(
+        distill_store.run_dir(proj.dir, "distill_001"), 12345
+    )
     _write_job_json(proj.dir / "models" / "model_001", "complete")
     proj.reconcile_distill_runs()
     rec = distill_store.read_run(proj.dir, "distill_001")
@@ -329,7 +333,9 @@ def test_reconcile_distill_fails_dead_orphan(tmp_path, monkeypatch):
             "train": {"status": "running", "model_id": "model_001"},
         },
     )
-    distill_store.set_coordinator_pid(proj.dir, "distill_001", 12345)
+    runs_store.set_coordinator_pid(
+        distill_store.run_dir(proj.dir, "distill_001"), 12345
+    )
     _write_job_json(proj.dir / "models" / "model_001", "running", pid=999999)
     proj.reconcile_distill_runs()
     rec = distill_store.read_run(proj.dir, "distill_001")
@@ -348,7 +354,9 @@ def test_reconcile_distill_leaves_live_coordinator(tmp_path, monkeypatch):
             "train": {"status": "pending", "model_id": None},
         },
     )
-    distill_store.set_coordinator_pid(proj.dir, "distill_001", 12345)
+    runs_store.set_coordinator_pid(
+        distill_store.run_dir(proj.dir, "distill_001"), 12345
+    )
     proj.reconcile_distill_runs()
     rec = distill_store.read_run(proj.dir, "distill_001")
     assert rec["status"] == "running"
@@ -359,7 +367,9 @@ def test_resume_distill_refuses_a_running_run(tmp_path, monkeypatch):
     monkeypatch.setattr("detail.api.experiment.coordinator_alive", lambda _rd, _p: True)
     proj = Experiment.create("p", tmp_path)
     _reserve(proj)
-    distill_store.set_coordinator_pid(proj.dir, "distill_001", 12345)
+    runs_store.set_coordinator_pid(
+        distill_store.run_dir(proj.dir, "distill_001"), 12345
+    )
     with pytest.raises(ValueError, match="still running"):
         proj.resume_distill("distill_001")
 
@@ -649,7 +659,7 @@ def test_label_dataset_adds_the_negative_class_to_the_job(tmp_path, monkeypatch)
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job: submitted.append(job),
+        lambda self, job, code: submitted.append(job),
     )
     proj.label_dataset(
         "d",

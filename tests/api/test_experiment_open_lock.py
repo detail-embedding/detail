@@ -53,6 +53,7 @@ from detail.storage import export as export_store
 from detail.storage import locations
 from detail.storage import runs as runs_store
 from tests import lock_stand_in as other
+from tests import code_stand_in
 
 #: §15's table: the launch methods `require_experiment_lock` guards.
 EXPERIMENT_LAUNCHES = (
@@ -494,6 +495,7 @@ def test_a_worker_that_loses_its_hold_ends_its_run_cancelled(
     run_dir = experiment.dir / "runs" / "det_01"
     run_dir.mkdir(parents=True)
     rundir.init_run_dir(run_dir, _detection_job())
+    code_stand_in.prepare_run(monkeypatch)
     started = threading.Event()
 
     def runner(job, rd, progress_cb, stop_event):
@@ -527,6 +529,7 @@ def test_a_worker_refused_at_start_writes_nothing_and_exits_1(
     run_dir = experiment.dir / "runs" / "det_01"
     run_dir.mkdir(parents=True)
     rundir.init_run_dir(run_dir, _detection_job())
+    code_stand_in.prepare_run(monkeypatch)
     register_runner("detection", run_dir_for=_run_dir_for)(
         lambda *a: pytest.fail("a refused worker ran its job")
     )
@@ -546,6 +549,7 @@ def test_a_worker_started_without_its_experiment_holds_nothing(
     run_dir = experiment.dir / "runs" / "det_01"
     run_dir.mkdir(parents=True)
     rundir.init_run_dir(run_dir, _detection_job())
+    code_stand_in.prepare_run(monkeypatch)
     register_runner("detection", run_dir_for=_run_dir_for)(lambda *a: None)
     monkeypatch.delenv(EXPERIMENT_DIR_ENV, raising=False)
     lock_before = other.tree_bytes(el.lock_dir(experiment.dir))
@@ -593,9 +597,10 @@ COORDINATORS = [
 
 @pytest.mark.parametrize("module,make_run,store", COORDINATORS)
 def test_a_coordinator_refused_at_start_writes_nothing_and_exits_1(
-    experiment, module, make_run, store
+    experiment, monkeypatch, module, make_run, store
 ):
     run_dir = make_run(experiment)
+    code_stand_in.prepare_run(monkeypatch)
     experiment.close()
     other.forget_holds()
     other.other_takes_over(experiment.dir, age=5)
@@ -621,6 +626,7 @@ def test_a_coordinator_that_loses_its_hold_cancels_its_run_and_says_why(
     experiment, monkeypatch, module, make_run, store, ending
 ):
     run_dir = make_run(experiment)
+    code_stand_in.prepare_run(monkeypatch)
     run_id = run_dir.name
     experiment.close()
     other.forget_holds()
@@ -668,7 +674,9 @@ def test_a_coordinator_that_loses_its_hold_cancels_its_run_and_says_why(
 def _stale_distill(experiment):
     """An active distill run whose coordinator is gone: what reconcile would settle."""
     run_dir = _distill_run(experiment)
-    distill_store.set_coordinator_pid(experiment.dir, run_dir.name, 99999999)
+    runs_store.set_coordinator_pid(
+        distill_store.run_dir(experiment.dir, run_dir.name), 99999999
+    )
     return run_dir
 
 

@@ -60,10 +60,9 @@ _CODE_COPIES = (
 )
 
 _ORPHANS_WITH_REASONS = {
-    "require_copy": _CODE_COPIES + "the copy guard, which the `main` of the worker and "
-    "of both coordinators calls first once runs start from a copy (#275)",
-    "sweep": _CODE_COPIES + "the app calls it once at start (#275); a launch sweeps "
-    "through for_launch, under the lock it already holds",
+    "started_code": "reads back what a process recorded of its starting code (§6 *A run "
+    "keeps its code*); the tests of the start record and of each entry point read it. "
+    "Nothing in detail/ needs to: a launch asks started_fingerprint() and code_changed()",
     "list_copies": _CODE_COPIES + "for tests and diagnosis; `detail doctor`'s Code "
     "copies row reads the folder through it (#276)",
     "job_features": _NUMBER,

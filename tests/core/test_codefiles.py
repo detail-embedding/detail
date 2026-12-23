@@ -2,9 +2,11 @@
 its code*).
 
 The package is the stand-in of ``tests/code_package.py``: the tests change its files for
-real, and no function that reads a file is replaced.
+real. One thing is stood in for: an open that Windows refuses while an update replaces the
+file, which no other system does.
 """
 
+import io
 import os
 import shutil
 
@@ -56,14 +58,55 @@ def test_the_start_is_recorded_once(package):
     assert codefiles.code_changed() is False  # nothing recorded: nothing to compare
     codefiles.note_started_code()
     first = codefiles.started_code()
-    assert first.fingerprint == buildinfo.package_fingerprint(package)
+    assert sorted(first.stats) == sorted(code_package.FILES)
     (package / "cli.py").write_text("changed", encoding="utf-8")
     codefiles.note_started_code()
     assert codefiles.started_code() is first
 
 
+def test_the_start_reads_no_file_and_the_first_launch_takes_the_fingerprint(
+    package, monkeypatch
+):
+    """A command that starts no run pays for a scan, never for reading its code."""
+    read = []
+    real = buildinfo.package_fingerprint
+    monkeypatch.setattr(
+        buildinfo, "package_fingerprint", lambda p: read.append(p) or real(p)
+    )
+    codefiles.note_started_code()
+    assert codefiles.code_changed() is False
+    assert read == [] and codefiles.started_code().fingerprint is None
+
+    taken = codefiles.started_fingerprint()  # what a launch asks for
+    assert taken == real(package) and len(read) == 1
+    assert codefiles.started_code().fingerprint == taken
+    assert codefiles.started_fingerprint() == taken and len(read) == 1  # kept
+
+
+def test_before_the_first_launch_a_moved_file_time_cannot_be_told_from_a_change(
+    package,
+):
+    """The content the process started with was never read, so a touched file and a
+    rewritten one look the same: both refuse. Guessing "touched" would start a run on
+    code this process never loaded."""
+    codefiles.note_started_code()
+    original = (package / "cli.py").read_bytes()
+    (package / "cli.py").write_bytes(original)
+    os.utime(package / "cli.py", ns=(5_000_000_000, 5_000_000_000))
+    assert codefiles.code_changed() is True
+    with pytest.raises(CodeChangedError):
+        codefiles.started_fingerprint()
+    assert codefiles.started_code().fingerprint is None
+
+
+def test_a_process_with_no_start_has_no_fingerprint_to_give(package):
+    with pytest.raises(RuntimeError, match="recorded no starting code"):
+        codefiles.started_fingerprint()
+
+
 def test_code_changed_follows_content_not_times(package):
     codefiles.note_started_code()
+    codefiles.started_fingerprint()  # the first launch has been made
     start = codefiles.started_code()
     assert codefiles.code_changed() is False
 
@@ -166,3 +209,65 @@ def test_the_copy_guard_refuses_a_python_that_imported_another_detail(
     )
     assert str(tmp_path) not in str(refused.value)
     assert str(package.parent) in caplog.text
+
+
+def test_a_file_that_goes_while_the_code_is_read_is_an_update(package, monkeypatch):
+    """An update rewrites files while a process looks. A listed file that is gone by the
+    time it is read never crashes the look: it reads as a change."""
+    real = buildinfo.package_files
+    codefiles.note_started_code()
+
+    def with_one_that_went(folder):
+        return sorted([*real(folder), "core/went.py"])
+
+    monkeypatch.setattr(buildinfo, "package_files", with_one_that_went)
+    assert "core/went.py" not in codefiles._stats(package)
+    # Before the first launch: the fingerprint cannot be taken from files that are going.
+    with pytest.raises(CodeChangedError):
+        codefiles.started_fingerprint()
+
+    monkeypatch.setattr(buildinfo, "package_files", real)
+    codefiles.started_fingerprint()  # a first launch, on files that are all there
+    (package / "core" / "new.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(buildinfo, "package_files", with_one_that_went)
+    assert codefiles.code_changed() is True
+
+
+# --- a file an update is replacing as it is read (Windows) ----------------------------- #
+def _refuse_reads(monkeypatch, refusals: int) -> None:
+    """Refuse the next ``refusals`` opens of a code file."""
+    left = [refusals]
+
+    def refusing(path, mode):
+        if mode == "rb" and left[0] > 0:
+            left[0] -= 1
+            raise PermissionError(13, "Permission denied", str(path))
+        return io.open(path, mode)
+
+    monkeypatch.setattr(buildinfo, "open", refusing, raising=False)
+
+
+def test_a_code_file_refused_for_an_instant_is_read_again(
+    package, tmp_path, monkeypatch
+):
+    """On Windows a file being replaced refuses an open for an instant. A launch that
+    looks just then showed ``PermissionError`` in place of the update's own message."""
+    codefiles.note_started_code()
+    expected = buildinfo.package_fingerprint(package)
+    _refuse_reads(monkeypatch, 3)
+    assert codefiles.started_fingerprint() == expected
+    _refuse_reads(monkeypatch, 3)
+    assert buildinfo.copy_package(package, tmp_path / "copy") == expected
+
+    (package / "cli.py").write_text("# an update\n", encoding="utf-8")
+    _refuse_reads(monkeypatch, 3)
+    with pytest.raises(CodeChangedError):
+        codefiles.require_unchanged()
+
+
+def test_a_moved_file_that_stays_held_is_an_update(package, monkeypatch):
+    codefiles.note_started_code()
+    codefiles.started_fingerprint()
+    (package / "cli.py").write_text("# an update\n", encoding="utf-8")
+    _refuse_reads(monkeypatch, 10_000)
+    assert codefiles.code_changed() is True

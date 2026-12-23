@@ -1,6 +1,7 @@
 """``python -m detail.gui`` — launch the desktop GUI."""
 
 import sys
+import threading
 import traceback
 from importlib.resources import files
 
@@ -10,6 +11,8 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from detail.gui import ui_thread_gc
 from detail.gui.app import MainWindow
 from detail.gui.style import apply_style
+from detail.core import codefiles
+from detail.storage import code_copies
 from detail.storage import experiment_lock
 
 APP_NAME = "detail"
@@ -83,7 +86,21 @@ def install_excepthook() -> None:
     sys.excepthook = hook
 
 
+def _sweep_code_copies() -> None:
+    """Remove the copies of Detail's code that nothing uses any more, off the UI thread
+    (§6 *When a copy is removed*). The app does this once at its start; every launch does
+    it too. A daemon thread: a sweep touches no widget, reports nothing, and must never
+    keep the app from closing."""
+    threading.Thread(
+        target=code_copies.sweep, name="code-copies-sweep", daemon=True
+    ).start()
+
+
 def main() -> int:
+    # First: the code this process started with, so a launch made after an update is
+    # refused (§6 *A run keeps its code*). Then the sweep, which the start record precedes.
+    codefiles.note_started_code()
+    _sweep_code_copies()
     _set_macos_menu_name(APP_NAME)  # before QApplication — see the helper's docstring
     app = QApplication(sys.argv)
     install_excepthook()  # before any window exists, so early failures are reported too

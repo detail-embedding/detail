@@ -37,6 +37,10 @@ CANCEL_FILENAME = "cancel"
 STOP_FILENAME = "stop"
 LOG_FILENAME = "worker.log"
 COORDINATOR_LOG_FILENAME = "coordinator.log"
+#: The absolute path of a run's record of the libraries it started with (§6 *A run keeps
+#: its code*). A coordinator sets it for itself, and ``LocalExecutor.submit`` passes it on
+#: to each worker; ``local.start_detached`` never lets an inherited value through.
+LIBRARIES_FILE_ENV = "DETAIL_LIBRARIES_FILE"
 
 
 def _job_path(run_dir: Path | str) -> Path:

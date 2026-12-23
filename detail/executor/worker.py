@@ -20,8 +20,7 @@ from detail.storage import run_facts
 from detail.executor.runners import (
     EXPERIMENT_DIR_ENV,
     JOB_RUNNERS,
-    RUNNER_MODULES_ENV,
-    import_runner_modules,
+    start_run_process,
 )
 
 _CANCEL_POLL_S = 0.2
@@ -178,13 +177,17 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         raise SystemExit("usage: python -m detail.executor.worker <run_dir>")
-    modules = [m for m in os.environ.get(RUNNER_MODULES_ENV, "").split(",") if m]
-    import_runner_modules(modules)
+    # Before any runner module is imported: is this the run's copy of the code? The check
+    # writes nothing, and its answer is acted on only once the experiment is held.
+    not_the_copy = start_run_process()
     # A worker outlives the app that launched it, so it keeps its experiment held itself
     # (§6). One started by hand, without the variable, holds nothing.
     experiment_lock.set_process_kind("worker")
     experiment_dir = os.environ.get(EXPERIMENT_DIR_ENV) or None
     if experiment_dir and not _hold_experiment(argv[0], experiment_dir):
+        return 1
+    if not_the_copy is not None:
+        rundir.set_status(argv[0], JobStatus.FAILED, error=not_the_copy)
         return 1
     status = run_job(argv[0], experiment_dir)
     return 0 if status == JobStatus.COMPLETE else 1

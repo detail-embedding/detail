@@ -38,13 +38,19 @@ UPDATED_TEXT = "Detail was updated. Restart Detail to start new runs."
 _log = logging.getLogger(__name__)
 _lock = threading.Lock()
 _started: CodeState | None = None
+#: Whether this process has been asked for its start: also true in a process running from
+#: a copy, which records none, so a later call costs nothing there either.
+_noted = False
 
 
 @dataclass(frozen=True)
 class CodeState:
     """The package's files as they were at one moment."""
 
-    fingerprint: str  # "sha256:<64 hex>"
+    # "sha256:<64 hex>". None in a start record until a launch has asked for it
+    # (``started_fingerprint``): reading every file is the costly part of a start, and
+    # most processes never launch.
+    fingerprint: str | None
     stats: Mapping[str, tuple[int, int]]  # relative POSIX path -> (size, mtime_ns)
 
 
@@ -80,15 +86,20 @@ def read_state(package: Path) -> CodeState:
 def note_started_code() -> None:
     """Record the code this process started with, once.
 
-    Later calls do nothing, and so does every call in a process running from a copy: a
-    copy never changes.
+    What is recorded is each file's size and time: a scan, a few milliseconds. The
+    content fingerprint is computed when a launch first needs it
+    (:func:`started_fingerprint`), so a command that starts no run never reads the
+    files. Later calls do nothing, and so does every call in a process running from a
+    copy: a copy never changes.
     """
-    global _started
-    if _started is not None or running_copy() is not None:
+    global _started, _noted
+    if _noted:
         return
     with _lock:
-        if _started is None:
-            _started = read_state(package_dir())
+        if not _noted:
+            if running_copy() is None:
+                _started = CodeState(None, _stats(package_dir()))
+            _noted = True
 
 
 def started_code() -> CodeState | None:
@@ -96,12 +107,47 @@ def started_code() -> CodeState | None:
     return _started
 
 
+def started_fingerprint() -> str:
+    """The content fingerprint of the code this process started with.
+
+    Computed the first time it is asked for, which is this process's first launch, and
+    only while every file still has the size and time recorded at the start: then the
+    files read now are the files the process started with. Kept from then on.
+
+    Raises:
+        CodeChangedError: a file's size or time differs from the start's and no
+            fingerprint was taken yet, so what the process started with can no longer
+            be read. Also when a file changes while they are read.
+        RuntimeError: no start is recorded (a process running from a copy has none).
+    """
+    global _started
+    with _lock:
+        start = _started
+        if start is None:
+            raise RuntimeError("this process recorded no starting code")
+        if start.fingerprint is None:
+            package = package_dir()
+            try:
+                now = read_state(package)  # sizes and times, then the content
+            except FileNotFoundError:
+                raise CodeChangedError(UPDATED_TEXT) from None
+            # The same before the read and after it: what was read is what the
+            # process started with, and nothing was rewritten while it was read.
+            if now.stats != start.stats or _stats(package) != start.stats:
+                raise CodeChangedError(UPDATED_TEXT)
+            start = _started = CodeState(now.fingerprint, start.stats)
+        return start.fingerprint
+
+
 def code_changed() -> bool:
     """Whether the running package's files differ from those this process started with.
 
     A file added, removed or rewritten with other content is a change. A file touched
-    with the same content is not. Always false in a process that recorded no start,
-    which includes every process running from a copy. Safe to call from two threads.
+    with the same content is not, once a launch has taken the start's fingerprint;
+    before that, a moved size or time counts as a change, because the content the
+    process started with can no longer be read. Always false in a process that recorded
+    no start, which includes every process running from a copy. Safe to call from two
+    threads.
     """
     global _started
     with _lock:
@@ -112,10 +158,16 @@ def code_changed() -> bool:
         stats = _stats(package)
         if stats == start.stats:
             return False
+        if start.fingerprint is None:
+            # A size or a time moved before any launch took the fingerprint. A file
+            # touched and a file rewritten can no longer be told apart, and guessing
+            # "touched" would start a run on code this process never loaded.
+            return True
         try:
             fingerprint = buildinfo.package_fingerprint(package)
-        except FileNotFoundError:
-            return True  # a file went while it was read: the files are being rewritten
+        except (FileNotFoundError, PermissionError):
+            # A file went while it was read, or is still held by what rewrites it.
+            return True
         if fingerprint != start.fingerprint:
             return True
         # Touched, not changed (a branch switched and switched back): remember the new

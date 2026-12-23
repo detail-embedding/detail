@@ -70,6 +70,7 @@ from detail.executor.runners import PROCESSING_MODULES
 from detail.storage import distill_runs as distill_store
 from detail.storage import recording as recording_store
 from detail.storage import runs as runs_store
+from tests import code_stand_in
 
 #: What the coordinator's ``wait()`` raised in the incident.
 VANISHED = FileNotFoundError(2, "No such file or directory", "datasets/x/job.json")
@@ -160,6 +161,8 @@ def _distill_that_abandons(tmp_path, monkeypatch, kind, stage, exc):
     """A reserved distill whose ``stage`` job is still running when ``wait()`` raises ``exc``;
     every earlier stage's job completes. Returns (experiment, the abandoned job)."""
     experiment = Experiment.create("p", tmp_path)
+    # The tests call the coordinator's `main` in their own process.
+    code_stand_in.prepare_run(monkeypatch)
     stages = experiment_api.DISTILL_STAGES_BY_KIND[kind]
     distill_store.write_run(
         experiment.dir,
@@ -357,7 +360,7 @@ def test_a_started_job_is_handed_back_when_its_first_status_read_fails(
         lambda _rec, run_id, _config: types.SimpleNamespace(job_id=run_id),
     )
 
-    def submit_whose_envelope_is_gone(executor, job):
+    def submit_whose_envelope_is_gone(executor, job, *, code):
         executor._runs[job.job_id] = tmp_path / "gone" / job.job_id
         return job.job_id
 
