@@ -179,6 +179,9 @@ def _job(experiment_dir: Path) -> Path:
     run_dir = Path(experiment_dir) / "runs" / "det_01"
     run_dir.mkdir(parents=True)
     rundir.init_run_dir(run_dir, code_stand_in.detection_job())
+    # As the launch of a single job leaves it: with the record of the libraries the run
+    # starts with, which a worker checks before it works.
+    code_stand_in.give_libraries(run_dir)
     return run_dir
 
 

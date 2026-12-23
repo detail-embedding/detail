@@ -1,0 +1,166 @@
+"""What a run records about its code and its libraries (``DESIGN_PLAN.md`` §6 *What each
+run records*).
+
+Two files. ``build.yaml`` is each job's own: the build, the Python version and the exact
+library versions it ran with, for a person who opens the run folder. ``libraries.yaml`` is
+a run's: written by the launch that started the run, and compared by each of the run's
+workers with the libraries installed when that worker starts, because the libraries are
+one shared environment and are not copied with the code.
+
+**The class the check holds:** a run whose recordings were computed with different
+libraries and nothing says so. A check that cannot run (no record, or one that cannot be
+read) must refuse too: letting the work go ahead unchecked is the same fault.
+"""
+
+from __future__ import annotations
+
+import platform
+
+import pytest
+import yaml
+
+from detail.core import buildinfo
+from detail.core import hostinfo
+from detail.core.errors import LibrariesChangedError
+from detail.storage import run_facts
+from tests import code_stand_in
+
+CHANGED = "The libraries changed while this run was going. Start the rest again."
+MISSING = (
+    "The record of the libraries this run started with is missing, so they cannot be "
+    "checked. Start the rest again."
+)
+
+
+def _on_disk(path) -> dict:
+    return yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+
+
+# --- build.yaml -------------------------------------------------------------------- #
+def test_a_job_records_the_build_and_the_libraries_it_ran_with(tmp_path):
+    run_facts.record_build(tmp_path)
+    record = _on_disk(tmp_path / "build.yaml")
+    assert list(record) == [
+        "schema_version",
+        "label",
+        "changes_since_label",
+        "local_changes",
+        "fingerprint",
+        "commit",
+        "commit_sha",
+        "described",
+        "python",
+        "libraries",
+    ]
+    build = buildinfo.build_info()
+    assert record["schema_version"] == 1
+    assert record["commit_sha"] == build.commit_sha
+    assert record["fingerprint"] == build.fingerprint
+    assert record["described"] == build.described()
+    assert record["python"] == platform.python_version()
+    assert record["libraries"] == dict(hostinfo.package_versions())
+    assert not any("gpu" in key.lower() for key in record)  # machine.yaml's, not this
+
+
+def test_a_job_started_again_in_its_run_folder_replaces_its_build_record(
+    tmp_path, monkeypatch
+):
+    run_facts.record_build(tmp_path)
+    monkeypatch.setattr(hostinfo.platform, "python_version", lambda: "3.99.0")
+    monkeypatch.setattr(run_facts.platform, "python_version", lambda: "3.99.0")
+    run_facts.record_build(tmp_path)
+    assert _on_disk(tmp_path / "build.yaml")["python"] == "3.99.0"
+
+
+def test_a_build_record_that_cannot_be_written_never_fails_the_job(tmp_path):
+    """A record about the work is not the work."""
+    blocker = tmp_path / "a-file"
+    blocker.write_text("", encoding="utf-8")
+    run_facts.record_build(blocker / "run")  # no folder can be made there
+
+
+# --- libraries.yaml ----------------------------------------------------------------- #
+def test_the_reference_holds_the_launchers_python_and_libraries(tmp_path):
+    copy = code_stand_in.session_copy()
+    path = tmp_path / "run" / "libraries.yaml"
+    written = run_facts.record_libraries(path, entry=None, copy_root=copy.root)
+    record = _on_disk(path)
+    assert list(record) == ["schema_version", "entry", "python", "libraries"]
+    assert record["entry"] is None
+    assert record["python"] == platform.python_version()
+    assert record["libraries"] == dict(hostinfo.package_versions(names_from=copy.root))
+    assert written == {key: record[key] for key in ("entry", "python", "libraries")}
+    assert run_facts.read_libraries(path) == record
+
+
+def test_a_new_start_replaces_the_reference(tmp_path):
+    copy = code_stand_in.session_copy()
+    path = tmp_path / "libraries.yaml"
+    path.write_text(
+        "schema_version: 1\npython: '0.0'\nlibraries: {}\n", encoding="utf-8"
+    )
+    run_facts.record_libraries(path, entry=None, copy_root=copy.root)
+    assert _on_disk(path)["python"] == platform.python_version()
+
+
+def test_a_run_from_before_has_no_reference(tmp_path):
+    assert run_facts.read_libraries(tmp_path / "libraries.yaml") is None
+
+
+# --- the check ----------------------------------------------------------------------- #
+@pytest.fixture
+def reference(tmp_path):
+    """A run's reference, as its launch wrote it a moment ago."""
+    return code_stand_in.give_libraries(tmp_path)
+
+
+def _rewrite(path, **changes) -> None:
+    record = _on_disk(path)
+    record["libraries"].update(changes.pop("libraries", {}))
+    for name in changes.pop("without", ()):
+        del record["libraries"][name]
+    record.update(changes)
+    path.write_text(yaml.safe_dump(record, sort_keys=False), encoding="utf-8")
+
+
+def test_unchanged_libraries_pass(reference):
+    run_facts.check_libraries(reference)
+
+
+def test_each_difference_is_named_python_first(reference):
+    """A changed version, a package that is there now and was not, one that was and is
+    not: one line each, in the message a user reads in the failed recording."""
+    numpy = hostinfo.metadata.version("numpy")
+    _rewrite(
+        reference,
+        python="3.0.0",
+        libraries={"numpy": "0.1", "gonesince": "4.2"},
+        without=["psutil"],
+    )
+    with pytest.raises(LibrariesChangedError) as refused:
+        run_facts.check_libraries(reference)
+    assert str(refused.value) == (
+        f"{CHANGED} Changed: python 3.0.0 → {platform.python_version()}; "
+        f"gonesince 4.2 → not installed; numpy 0.1 → {numpy}; "
+        f"psutil not installed → {hostinfo.metadata.version('psutil')}."
+    )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda path: path.unlink(),
+        lambda path: path.write_text("{not yaml", encoding="utf-8"),
+        lambda path: path.write_text("", encoding="utf-8"),
+        lambda path: path.write_text(
+            "schema_version: 2\npython: x\n", encoding="utf-8"
+        ),
+    ],
+    ids=["missing", "not-yaml", "empty", "newer"],
+)
+def test_a_reference_that_is_missing_or_cannot_be_read_refuses_too(reference, damage):
+    """A check that cannot run does not let the work go ahead."""
+    damage(reference)
+    with pytest.raises(LibrariesChangedError) as refused:
+        run_facts.check_libraries(reference)
+    assert str(refused.value) == MISSING

@@ -25,6 +25,7 @@ from detail.api.imports import (
     create_shells,
     import_pending,
 )
+from detail.core.errors import CodeChangedError
 from detail.gui.workers import GuiWorker
 from detail.storage import recording as recording_store
 
@@ -45,19 +46,27 @@ class _ImportWorker(GuiWorker):
         self._cancel = cancel
 
     def run(self) -> None:
-        import_pending(
-            self._experiment,
-            self._specs,
-            part_kwargs=self._part_kwargs,
-            on_progress=lambda _i, _n, sid, frac, st: self.emit_to_ui(
-                self.item_progress, sid, float(frac), st
-            ),
-            on_item_started=lambda sid: self.emit_to_ui(self.item_started, sid),
-            on_item_done=lambda sid, ok, err: self.emit_to_ui(
-                self.item_done, sid, ok, err
-            ),
-            should_cancel=self._cancel.is_set,
-        )
+        try:
+            import_pending(
+                self._experiment,
+                self._specs,
+                part_kwargs=self._part_kwargs,
+                on_progress=lambda _i, _n, sid, frac, st: self.emit_to_ui(
+                    self.item_progress, sid, float(frac), st
+                ),
+                on_item_started=lambda sid: self.emit_to_ui(self.item_started, sid),
+                on_item_done=lambda sid, ok, err: self.emit_to_ui(
+                    self.item_done, sid, ok, err
+                ),
+                should_cancel=self._cancel.is_set,
+            )
+        except CodeChangedError as refusal:
+            # Detail was updated after this batch was queued (§15). `import_pending`
+            # refuses before it imports any recording and has marked each `cancelled`;
+            # here each is reported as not imported, with the refusal's text as the
+            # reason, so the notice that reports any failed import says why.
+            for spec in self._specs:
+                self.emit_to_ui(self.item_done, spec.id, False, str(refusal))
         self.emit_to_ui(self.batch_finished)
 
 
@@ -84,6 +93,13 @@ class ImportQueue(QObject):
     def submit(
         self, specs: list[RecordingImportSpec], part_kwargs: dict | None = None
     ) -> None:
+        """Create every recording of ``specs`` now and queue the slow part of each.
+
+        Raises:
+            CodeChangedError: a spec has video or streams to import and Detail's code
+                changed since the app started (§15). Nothing is created and nothing is
+                queued; the window that asked shows the refusal (``show_refusal``).
+        """
         create_shells(self._experiment, specs)  # the whole bout appears at once
         deferred = [s for s in specs if s.has_deferred_work]
         for spec in deferred:

@@ -245,6 +245,15 @@ def _read_copy_build(unit: Path, root: Path) -> None:
         raise ValueError(f"{unit} holds no fingerprint")
 
 
+def _read_run_libraries(unit: Path, root: Path) -> None:
+    from detail.storage import run_facts
+
+    # What a worker reads it for: the python and the libraries its run started with.
+    record = run_facts.read_libraries(unit)
+    if not record["python"] or not record["libraries"]:
+        raise ValueError(f"{unit} names no python or no library")
+
+
 def _read_example_set(unit: Path, root: Path) -> None:
     from detail.storage import example_sets
 
@@ -697,6 +706,10 @@ PROBES: tuple[Probe, ...] = (
         (CODE_COPIES + "/{key}/detail/_copy/dependencies.yaml",),
         _record("copy_dependencies"),
     ),
+    # Nothing in Detail reads a run's build.yaml yet: it is for a person who opens the
+    # run folder. So it is read through the doorway, as the first screen to show it will.
+    Probe("run_build", (EXPERIMENT + "/**/build.yaml",), _record("run_build")),
+    Probe("run_libraries", (EXPERIMENT + "/**/libraries.yaml",), _read_run_libraries),
     Probe(
         "example_set",
         (EXPERIMENT + "/examples/{set}/examples.yaml",),

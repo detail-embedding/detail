@@ -523,7 +523,7 @@ def test_a_copys_facts_are_written_through_the_doorway(code_checkout, tmp_path):
 def test_without_a_pyproject_the_requirements_come_from_the_installed_metadata(
     tmp_path,
 ):
-    needs = buildinfo._declared_dependencies(tmp_path)
+    needs = buildinfo.declared_dependencies(tmp_path)
     assert needs["requires_python"]
     assert any(line.startswith("numpy") for line in needs["dependencies"])
     assert "dev" not in needs["optional"] and "docs" not in needs["optional"]

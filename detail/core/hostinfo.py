@@ -332,10 +332,20 @@ def libraries_changed(recorded: Mapping) -> list[str]:
     before = {str(k): str(v) for k, v in (recorded.get("libraries") or {}).items()}
     now = dict(package_versions())
     for name in sorted(set(before) | set(now), key=str.lower):
-        was, is_now = before.get(name, NOT_INSTALLED), now.get(name, NOT_INSTALLED)
+        was = before.get(name, NOT_INSTALLED)
+        # A recorded library is looked up by its own name: whether it is installed now
+        # does not depend on which names this process happens to list.
+        is_now = now.get(name) or _installed_version(name)
         if was != is_now:
             lines.append(f"{name} {was} → {is_now}")
     return lines
+
+
+def _installed_version(name: str) -> str:
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return NOT_INSTALLED
 
 
 def _range_problem(requirement: str, *, needed: bool) -> str | None:

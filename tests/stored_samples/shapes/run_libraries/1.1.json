@@ -1,0 +1,23 @@
+{
+  "format": "run_libraries",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "libraries.yaml": {
+      "members": {
+        "entry": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
+        "libraries": {
+          "map": "str"
+        },
+        "python": "str",
+        "schema_version": "int"
+      },
+      "optional": []
+    }
+  }
+}
