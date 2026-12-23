@@ -7,10 +7,14 @@ discovered by scanning `recordings/`, never listed in config.
 """
 
 import contextlib
+import numbers
+import os
+from collections.abc import Iterator
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from pydantic import BaseModel
 
 from detail.core import atomic
 from detail.core import formats
@@ -172,16 +176,44 @@ def require_number(experiment_dir: Path | str, number: int, feature: str) -> Non
         )
 
 
+#: A value that holds nothing: text, a number (true and false, and numpy's numbers,
+#: among them), a path.
+_PLAIN_VALUES = (str, numbers.Number, os.PathLike)
+
+
 def _as_stored(value: object) -> object:
     """``value`` as it is stored: a typed value (a job, a ``ComputeTarget``, a
-    ``Prompt``) by its ``to_dict``, through mappings, lists and tuples."""
+    ``Prompt``) by its ``to_dict``, a config model by its ``model_dump()``, through
+    mappings, lists and tuples.
+
+    Raises:
+        TypeError: ``value``, or something it holds, is none of the kinds
+            :func:`require_features` reads.
+    """
+    if value is None or isinstance(value, _PLAIN_VALUES):
+        return value
     if hasattr(value, "to_dict"):
         return _as_stored(value.to_dict())
+    if isinstance(value, BaseModel):
+        return _as_stored(value.model_dump())
     if isinstance(value, Mapping):
         return {key: _as_stored(held) for key, held in value.items()}
     if isinstance(value, (list, tuple)):
         return [_as_stored(held) for held in value]
-    return value
+    raise TypeError(
+        f"require_features cannot read a body of type {type(value).__name__}; pass "
+        "what the launch will write"
+    )
+
+
+def _mappings_of(stored: object) -> Iterator[Mapping]:
+    """The mappings of a stored body: the body itself, or those in a list of bodies. A
+    plain value holds none."""
+    if isinstance(stored, Mapping):
+        yield stored
+    elif isinstance(stored, list):
+        for held in stored:
+            yield from _mappings_of(held)
 
 
 def require_features(experiment_dir: Path | str, *bodies: object) -> None:
@@ -204,23 +236,38 @@ def require_features(experiment_dir: Path | str, *bodies: object) -> None:
     takes no copy (a saved prompt preview), calls it after its check and before its
     file is written.
 
+    **What a launch passes is what it will store, after every default has been filled
+    in**: the checked config of each recording (what each ``validate()`` returned, never
+    the config from before the check), a compute target as resolved (never the ``None``
+    the caller gave). A default a check fills in is found only in what the check
+    returned.
+
+    **A body it cannot read is refused, never skipped.** A value passed through unread
+    is how a launch could store a feature without raising the number, with nothing wrong
+    at the line that did it.
+
     Args:
         experiment_dir: The experiment.
         bodies: What the launch is about to write, as it will be stored (a job dict, a
             stored config, a run record) or as the launch holds it before that: the
-            checked config, a job, a compute target. A typed value is read through its
-            ``to_dict``, so a config that still holds a ``ComputeTarget`` is not read as
-            holding no compute block. A launch that builds its job only once its id is
-            reserved passes the settings and compute targets the job is built from.
+            checked config, a job, a compute target. Each body, and each value inside
+            one, is ``None``, a mapping, a list or tuple of bodies, a plain value (text,
+            a number, true or false, a path), a typed value with ``to_dict`` (so a
+            config that still holds a ``ComputeTarget`` is not read as holding no
+            compute block), or a config model, read through its ``model_dump()``. A
+            launch that builds its job only once its id is reserved passes the settings
+            and compute targets the job is built from.
 
     Raises:
         NewerFormatError: ``config.yaml`` is already above what this Detail reads.
+        TypeError: A body, or a value inside one, is none of the kinds above (a code
+            bug). Nothing is raised or written.
     """
     found: set[str] = set()
-    for body in bodies:
-        stored = _as_stored(body)
-        if isinstance(stored, Mapping):
-            found |= stored_features.job_features(stored)
+    # Every body is read before anything is raised: a refused body writes nothing.
+    for stored in [_as_stored(body) for body in bodies]:
+        for mapping in _mappings_of(stored):
+            found |= stored_features.job_features(mapping)
     for feature in sorted(found):
         # 2: the number that says the experiment holds a feature of EXPERIMENT_FEATURES.
         require_number(experiment_dir, 2, feature)

@@ -19,7 +19,10 @@ them.** Nothing else in ``detail/`` assigns ``CUDA_VISIBLE_DEVICES``
 one ``nvidia-smi`` shows (``core/gpu_state.py``). The numbers here that are called *devices*
 are a process's own CUDA device numbers (PyTorch's): used only inside the process, never
 shown and never stored. :func:`devices_for` turns a job's compute target into them, and
-``utils.resolve_device`` joins them into the string a model loads on.
+``utils.resolve_device`` joins them into the string a model loads on. Only a number a
+person named is converted (by UUID, ``utils.cuda_ordinals``). A run that names no GPU uses
+the process's own device 0, the first GPU it can see, so a ``CUDA_VISIBLE_DEVICES`` the
+user set keeps working.
 
 Nothing gives a process GPUs yet: the scheduler (#284) calls :func:`grant_env` for the
 processes it starts, and sets ``DETAIL_QUEUE_ENTRY`` in them. Until then every process takes
@@ -45,6 +48,10 @@ _GIVEN_ENV = "DETAIL_GPUS"
 #: The UUID ``gpu_state`` gives a Mac's one GPU. It is not a CUDA device, so it is never
 #: put in either variable.
 _MPS_UUID = "mps"
+
+#: This process's own CUDA device 0: the first GPU it can see. What a run that names no GPU
+#: uses, with no conversion from ``nvidia-smi``'s numbers.
+_OWN_FIRST_DEVICE = 0
 
 _GIVEN_NONE = (
     "this job asks for any free GPU but was given none; it must be started through the "
@@ -100,12 +107,27 @@ def devices_for(compute: ComputeTarget) -> list[int]:
     """The CUDA device numbers a job on several GPUs spreads over; ``[]`` for a backend
     other than cuda.
 
-    The rules of ``utils.resolve_device``, which calls this for cuda. Given GPUs:
-    :func:`given_devices`. Nothing given: ``utils.cuda_ordinals(compute.device_indices)``,
-    or ``utils.cuda_ordinals([0])`` when ``device_indices`` is ``None`` and ``any_free_gpu``
-    is false (the old meaning, GPU 0). For ``any_free_gpu`` in a process the queue did not
-    start, the one GPU ``utils.pick_free_gpu`` names, taking this process and its children
-    as its own; PyTorch's device 0 when the computer's GPUs cannot be read.
+    The rules of ``utils.resolve_device``, which calls this for cuda:
+
+    - Given GPUs: :func:`given_devices`.
+    - Nothing given, GPU numbers listed: ``utils.cuda_ordinals(compute.device_indices)``.
+      A number a person named is found by UUID, and refused when this process cannot see
+      that GPU.
+    - Nothing given, no number listed (``device_indices`` ``None`` or empty) and
+      ``any_free_gpu`` false: ``[0]``, this process's own device 0, with no conversion.
+      It is the first GPU the process can see, which is GPU 0 unless the user hid it. The
+      computer's GPUs are not read and PyTorch is not asked. This is the one place a
+      process's own numbering decides: a run that names no GPU must keep working under
+      a ``CUDA_VISIBLE_DEVICES`` the user, or a cluster's scheduler, set to hide GPU 0.
+    - Nothing given, ``any_free_gpu``, in a process the queue did not start: the one GPU
+      ``utils.pick_free_gpu`` names, taking this process and its children as its own;
+      device 0 when the computer's GPUs cannot be read.
+
+    **"Device 0" has one meaning here.** A run that names no GPU, and a run asked for any
+    free GPU on a computer whose GPUs cannot be read, both get this process's own device
+    0. Before, the first was ``cuda_ordinals([0])`` (``nvidia-smi``'s GPU 0, found by
+    UUID) and the second the process's own device 0, and the two differed under a
+    ``CUDA_VISIBLE_DEVICES`` that hides GPU 0 and on a computer with two models of card.
 
     Raises:
         ValueError: ``any_free_gpu``, nothing given, in a process the queue started; and
@@ -119,12 +141,12 @@ def devices_for(compute: ComputeTarget) -> list[int]:
     if compute.device_indices:
         return utils.cuda_ordinals(list(compute.device_indices))
     if not compute.any_free_gpu:
-        return utils.cuda_ordinals([0])
+        return [_OWN_FIRST_DEVICE]
     if os.environ.get(QUEUE_ENTRY_ENV):
         raise ValueError(_GIVEN_NONE)
     picked = utils.pick_free_gpu(_own_pids())
     if picked is None:
-        return [0]
+        return [_OWN_FIRST_DEVICE]
     return utils.cuda_ordinals([picked])
 
 

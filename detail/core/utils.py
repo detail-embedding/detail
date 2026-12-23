@@ -180,8 +180,10 @@ def resolve_device(compute: ComputeTarget, supported_backends: list[str]) -> str
     1. The process was given GPUs (``gpus.given_devices()``): those devices. They are read
        here, so no caller passes them and none can forget to.
     2. Nothing given, GPU numbers listed: ``cuda_ordinals`` of them.
-    3. Nothing given, no numbers, ``any_free_gpu`` false: ``cuda_ordinals([0])``, GPU 0, the
-       meaning of every target made before ``any_free_gpu`` existed.
+    3. Nothing given, no numbers, ``any_free_gpu`` false: this process's own CUDA device
+       0, with no conversion. It is the first GPU the process can see, which is GPU 0
+       unless the user hid it (``CUDA_VISIBLE_DEVICES``), and what every target made
+       before ``any_free_gpu`` existed ran on. Only a number a person named is converted.
     4. Nothing given, ``any_free_gpu``, in a process the queue did not start (an interactive
        tool, a script that calls a runner): the GPU ``pick_free_gpu`` names, or PyTorch's
        device 0 when the computer's GPUs cannot be read.
@@ -472,10 +474,16 @@ def default_compute(supported_backends: list[str] | None = None) -> ComputeTarge
     present instead of the CPU (or a nonexistent NVIDIA GPU). Pass a component's
     ``supported_backends`` to keep the choice within what it can run; omit for the
     generic cuda > mps > cpu order.
+
+    **The default names no GPU**: ``device_indices`` is ``None`` on every backend. For
+    cuda that is the first GPU the process can see (:func:`resolve_device`, rule 3),
+    which is GPU 0 unless the user hid it. A default stored as ``[0]`` could not be told
+    from a typed ``--device 0``, and a typed number is found by UUID and refused when
+    ``CUDA_VISIBLE_DEVICES`` hides that GPU; ``null`` already means "no GPU named" in
+    every record on disk.
     """
     backend = best_supported_backend(supported_backends or ["cuda", "mps", "cpu"])
-    device_indices = [0] if backend == "cuda" else None
-    return ComputeTarget(backend, device_indices, None, None)
+    return ComputeTarget(backend, None, None, None)
 
 
 def resolve_compute(
@@ -541,7 +549,7 @@ def resolve_compute(
     for position, number in enumerate(numbers):
         if number in numbers[:position]:
             raise ValueError(f"GPU {number} is listed twice")
-    # Only GPUs somebody asked for: the default's GPU 0 is there by construction.
+    # Only GPUs somebody named: the default names none (`default_compute`).
     if asked and numbers:
         check_cuda_indices(numbers)
     if compute.any_free_gpu and not cuda_available():

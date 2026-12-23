@@ -34,6 +34,7 @@ from detail.core.dataclasses import (
     TrainingProgressEvent,
     job_from_dict,
     job_to_dict,
+    optional_compute_entry,
     progress_event_from_dict,
     progress_event_to_dict,
 )
@@ -330,8 +331,9 @@ def test_compute_target_round_trip():
 
 
 # --- "any free GPU" on the compute target (#283) ---------------------------------------- #
-# Every compute block on disk was written with these four keys. ``device_indices: null`` is
-# GPU 0 alone in all of them, so the new choice is its own key, written only when it is set.
+# Every compute block on disk was written with these four keys. ``device_indices: null``
+# names no GPU in all of them (the run used the first GPU its process could see, GPU 0
+# unless it was hidden), so the new choice is its own key, written only when it is set.
 _STORED_COMPUTE_BLOCKS = [
     {
         "backend": "cpu",
@@ -365,7 +367,9 @@ def test_a_compute_block_stored_before_any_free_gpu_keeps_its_meaning(stored):
     compute = ComputeTarget.from_dict(dict(stored))
     assert compute.backend == stored["backend"]
     assert compute.device_indices == stored["device_indices"]
-    assert compute.any_free_gpu is False  # null stays GPU 0 alone, never "any free GPU"
+    assert (
+        compute.any_free_gpu is False
+    )  # null stays "no GPU named", never "any free GPU"
     assert compute.to_dict() == stored
     assert list(compute.to_dict()) == list(stored)  # the same keys, in the same order
 
@@ -645,6 +649,45 @@ def test_a_job_with_another_compute_writes_it_last_and_reads_it_back(
         "cloud_instance": None,
     }
     assert cls.from_dict(written).compute == ComputeTarget("cuda", [1], None, None)
+
+
+@pytest.mark.parametrize(
+    "cls,build,stored", JOBS_THAT_HAD_NO_COMPUTE, ids=_NO_COMPUTE_IDS
+)
+def test_a_cpu_target_with_an_empty_list_of_gpu_numbers_is_still_left_out(
+    cls, build, stored
+):
+    """An empty list of GPU numbers reads as none listed everywhere, so a CPU target that
+    holds ``[]`` is this computer's CPU and writes no ``compute`` key. Compared with
+    ``==`` to ``ComputeTarget.cpu()`` it differed, and the job wrote a key it never wrote
+    before the field existed."""
+    job = build()
+    job.compute = ComputeTarget("cpu", [], None, None)
+    assert job.compute != ComputeTarget.cpu()  # why `==` was not the test
+    written = job.to_dict()
+    assert "compute" not in written
+    assert written == stored
+
+
+@pytest.mark.parametrize(
+    "compute",
+    [
+        ComputeTarget("cpu", [1], None, None),
+        ComputeTarget("cpu", None, None, None, any_free_gpu=True),
+        ComputeTarget("cpu", None, "modal", None),
+        ComputeTarget("cpu", None, None, "A100"),
+        ComputeTarget("mps", None, None, None),
+        ComputeTarget("cuda", None, None, None),
+    ],
+    ids=["a number", "any free", "a provider", "an instance", "mps", "cuda"],
+)
+def test_anything_but_this_computers_cpu_is_written(compute):
+    """Each field that makes a target something other than this computer's CPU keeps the
+    key. (A CPU target with GPU numbers or any free GPU is refused by ``resolve_compute``
+    before a job holds it; what the job writes is still what it holds.)"""
+    assert optional_compute_entry(compute) == {"compute": compute.to_dict()}
+    assert optional_compute_entry(ComputeTarget.cpu()) == {}
+    assert optional_compute_entry(ComputeTarget("cpu", [], None, None)) == {}
 
 
 # --- tagged (discriminated) serialization for the executor boundary --------- #

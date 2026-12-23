@@ -1698,12 +1698,14 @@ class EmbeddingModule(ProcessingModule):
 
     def gpus_wanted(self, recording_dir, recording_data: dict, config: dict) -> int:
         """On cuda a GPU per (track, part) unit, as ``_build_units`` plans them: the run's
-        tracks times the recording's parts. Else the default (1 on mps, 0 on the CPU).
+        tracks times the recording's parts, and at least 1: 0 means "needs no GPU", which
+        a cuda job never does, with no track or no part either. Else the default (1 on
+        mps, 0 on the CPU).
         """
         if config["compute"].backend != "cuda":
             return super().gpus_wanted(recording_dir, recording_data, config)
         parts = len(recording_store.video_files(recording_data))
-        return len(config["track_ids"]) * parts
+        return max(1, len(config["track_ids"]) * parts)
 
     def build_job(self, recording_id: str, run_id: str, config: dict) -> EmbeddingJob:
         return EmbeddingJob(

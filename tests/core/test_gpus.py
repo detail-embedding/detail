@@ -7,6 +7,13 @@ other was meant ran on the wrong card with nothing wrong at the line that did it
 a computer whose two numberings differ. So every test of the conversion here gives a reading
 whose ``nvidia-smi`` order is not the order PyTorch sees.
 
+**Only a number a person named is converted.** A run that names no GPU uses its process's own
+device 0, the first GPU the process can see. Converted too (found by UUID as ``nvidia-smi``'s
+GPU 0), every default cuda run was refused at load time wherever a user, or a cluster's job
+scheduler, had hidden GPU 0 with ``CUDA_VISIBLE_DEVICES``, where before the two numberings
+were told apart it ran. So the tests of a run that names no GPU hide GPU 0, or put it second
+in PyTorch's order, and a typed GPU 0 in the same setting is still refused.
+
 **No test here reaches this computer's GPUs or imports torch.** The reading comes through
 ``DETAIL_GPU_STATE_FILE`` and PyTorch's device list is a stand-in
 (``tests/gpu_readings.py``); the two variables a process is given its GPUs in are set and
@@ -21,6 +28,7 @@ import types
 import psutil
 import pytest
 
+from detail.core import gpu_state
 from detail.core import gpus
 from detail.core.dataclasses import ComputeTarget
 from detail.core.gpus import GrantedGpu
@@ -156,11 +164,62 @@ def test_devices_for_listed_gpus_are_their_cuda_ordinals(monkeypatch, tmp_path):
     assert gpus.devices_for(_cuda([0])) == [1]
 
 
-def test_devices_for_an_old_null_is_gpu_0_not_device_0(monkeypatch, tmp_path):
+_GPU_0_HIDDEN = (
+    "GPU 0 is not visible to this process: PyTorch sees 1 of this computer's 2 GPUs. "
+    "Check CUDA_VISIBLE_DEVICES, or see `detail doctor`."
+)
+
+
+def test_devices_for_no_gpu_named_is_the_process_own_device_0(monkeypatch, tmp_path):
+    """**The one place a process's own numbering decides.** A run that names no GPU (the
+    default, an old ``null``, an empty list) uses the first GPU its process can see. Here
+    PyTorch sees ``nvidia-smi``'s GPU 1 first: found by UUID, GPU 0 would be device 1.
+    """
     gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
     gpu_readings.visible_to_pytorch(monkeypatch, 1, 0)
-    assert gpus.devices_for(_cuda(None)) == [1]
-    assert gpus.devices_for(_cuda([])) == [1]
+    assert gpus.devices_for(_cuda(None)) == [0]
+    assert gpus.devices_for(_cuda([])) == [0]
+    assert gpus.devices_for(_cuda([0])) == [1]  # a number a person named: by UUID
+
+
+def test_devices_for_no_gpu_named_works_when_gpu_0_is_hidden(monkeypatch, tmp_path):
+    """``CUDA_VISIBLE_DEVICES`` set by the user, or by a cluster's scheduler, so that
+    programs see GPU 1 alone. A run that names no GPU runs on it. A typed GPU 0 is refused
+    with the message that says where to look, and a typed GPU 1 is the one device."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
+    gpu_readings.visible_to_pytorch(monkeypatch, 1)
+    assert gpus.devices_for(_cuda(None)) == [0]
+    assert gpus.devices_for(_cuda([])) == [0]
+    with pytest.raises(ValueError) as refused:
+        gpus.devices_for(_cuda([0]))
+    assert str(refused.value) == _GPU_0_HIDDEN
+    assert gpus.devices_for(_cuda([1])) == [0]
+
+
+def test_devices_for_no_gpu_named_asks_neither_pytorch_nor_the_reading(
+    monkeypatch, tmp_path
+):
+    """No conversion: the computer's GPUs are not read (the seam names a file that is not
+    there, which any read refuses) and PyTorch is not asked for its devices."""
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    monkeypatch.setenv(gpu_state.STATE_FILE_ENV, str(tmp_path / "not_there.json"))
+    with pytest.raises(ValueError, match="DETAIL_GPU_STATE_FILE"):
+        gpu_state.read_gpus()
+    assert gpus.devices_for(_cuda(None)) == [0]
+    assert gpus.devices_for(_cuda([])) == [0]
+
+
+def test_no_gpu_named_and_any_free_gpu_unread_are_the_same_device_0(
+    monkeypatch, tmp_path
+):
+    """ "Device 0" has one meaning: a run that names no GPU, and a run asked for any free
+    GPU on a computer whose GPUs cannot be read, both get the process's own device 0.
+    Before, the first was ``nvidia-smi``'s GPU 0 by UUID and the second the process's own,
+    and the two differed wherever the numberings do."""
+    gpu_readings.use(monkeypatch, tmp_path, state="unreadable", error="GPU is lost")
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    assert gpus.devices_for(_cuda(None)) == gpus.devices_for(_cuda(any_free_gpu=True))
+    assert gpus.devices_for(_cuda(None)) == [0]
 
 
 def test_devices_for_a_gpu_the_process_cannot_see_is_refused(monkeypatch, tmp_path):
@@ -238,12 +297,14 @@ def test_devices_for_any_free_gpu_in_a_process_the_queue_started_is_refused(
 def test_a_process_the_queue_started_still_uses_the_gpus_it_names(
     monkeypatch, tmp_path
 ):
-    """Rule 5 is about "any free GPU" alone: listed GPUs and the old GPU 0 need no grant."""
+    """Rule 5 is about "any free GPU" alone: listed GPUs, and a run that names none,
+    need no grant."""
     gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
     gpu_readings.visible_to_pytorch(monkeypatch, 1, 0)
     monkeypatch.setenv(gpus.QUEUE_ENTRY_ENV, "entry_0007")
     assert gpus.devices_for(_cuda([1])) == [0]
-    assert gpus.devices_for(_cuda()) == [1]
+    assert gpus.devices_for(_cuda([0])) == [1]
+    assert gpus.devices_for(_cuda()) == [0]
 
 
 def test_own_pids_are_this_process_and_every_process_it_started(monkeypatch):

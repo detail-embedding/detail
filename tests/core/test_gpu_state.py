@@ -87,6 +87,7 @@ _MEMORY_V2 = "nvmlDeviceGetMemoryInfo, version 2"
 _MEMORY_PLAIN = "nvmlDeviceGetMemoryInfo"
 
 _NOT_SUPPORTED = 3
+_NO_PERMISSION = 4
 _FUNCTION_NOT_FOUND = 13
 _GPU_IS_LOST = 15
 
@@ -110,6 +111,7 @@ def _fake_pynvml(
     module = types.ModuleType("pynvml")
     module.NVMLError = _NVMLError
     module.NVML_ERROR_NOT_SUPPORTED = _NOT_SUPPORTED
+    module.NVML_ERROR_NO_PERMISSION = _NO_PERMISSION
     module.NVML_ERROR_LIBRARY_NOT_FOUND = 12
     module.NVML_ERROR_FUNCTION_NOT_FOUND = _FUNCTION_NOT_FOUND
     module.calls = []
@@ -346,6 +348,99 @@ def test_a_failure_of_a_later_call_is_unreadable_and_nvml_is_still_shut_down(
     _use(monkeypatch, fake)
     assert gpu_state.read_gpus() == GpuReading(
         GpuReadingState.UNREADABLE, error=f"{failing}: GPU is lost"
+    )
+    assert fake.calls[-2:] == [failing, "nvmlShutdown"]
+
+
+# One process list the driver does not give must not make the whole reading unreadable:
+# every `--device N` would be refused and `detail doctor` would list no GPU, on a computer
+# whose GPUs were read. The lists feed only the subtraction of the "in use" rule.
+
+_COMPUTE_LIST = "nvmlDeviceGetComputeRunningProcesses"
+_GRAPHICS_LIST = "nvmlDeviceGetGraphicsRunningProcesses"
+_NO_LIST = [
+    pytest.param(_FUNCTION_NOT_FOUND, "Function Not Found", id="function not found"),
+    pytest.param(_NOT_SUPPORTED, "Not Supported", id="not supported"),
+    pytest.param(_NO_PERMISSION, "Insufficient Permissions", id="no permission"),
+]
+
+
+def _a_card_with_both_lists() -> list[_Card]:
+    return _one_card(
+        used=9 * _GIB,
+        compute=[(700, 8 * _GIB)],
+        graphics=[(100, 200_000_000), (700, 8 * _GIB)],
+    )
+
+
+@pytest.mark.parametrize(("code", "text"), _NO_LIST)
+def test_a_compute_list_the_driver_does_not_give_reads_as_no_compute_process(
+    monkeypatch, code, text
+):
+    """The reading goes on: the GPU with its memory, and no compute process listed. The
+    graphics list is still read, and with no compute list every process in it counts as
+    the display's."""
+    fake = _fake_pynvml(_a_card_with_both_lists(), {_COMPUTE_LIST: (code, text)})
+    _use(monkeypatch, fake)
+    reading = gpu_state.read_gpus()
+    assert reading.state is GpuReadingState.READ and reading.error is None
+    (gpu,) = reading.gpus
+    assert gpu.compute_processes == ()
+    assert gpu.display_memory_bytes == 200_000_000 + 8 * _GIB
+    assert (gpu.memory_total_bytes, gpu.memory_used_bytes) == (48 * _GIB, 9 * _GIB)
+    assert fake.calls[-3:] == [_COMPUTE_LIST, _GRAPHICS_LIST, "nvmlShutdown"]
+
+
+@pytest.mark.parametrize(("code", "text"), _NO_LIST)
+def test_a_graphics_list_the_driver_does_not_give_reads_as_no_display_figure(
+    monkeypatch, code, text
+):
+    """``display_memory_bytes`` is ``None``, "no figure", never 0, which would say the
+    desktop uses nothing. The compute processes are read as always."""
+    fake = _fake_pynvml(_a_card_with_both_lists(), {_GRAPHICS_LIST: (code, text)})
+    _use(monkeypatch, fake)
+    reading = gpu_state.read_gpus()
+    assert reading.state is GpuReadingState.READ and reading.error is None
+    (gpu,) = reading.gpus
+    assert gpu.display_memory_bytes is None
+    assert gpu.compute_processes == (GpuProcess(700, 8 * _GIB),)
+    assert fake.calls[-2:] == [_GRAPHICS_LIST, "nvmlShutdown"]
+
+
+def test_neither_list_given_still_reads_every_gpu_and_subtracts_nothing(monkeypatch):
+    """A computer whose driver gives neither list (a Windows GPU in TCC mode): both GPUs
+    are read, and the rule works from the memory in use alone, as in WDDM mode."""
+    cards = [
+        _Card(_UUID_0, _A6000, total=48 * _GIB, used=2 * _GIB, compute=[(700, _GIB)]),
+        _Card(_UUID_1, _A6000, total=48 * _GIB, used=20 * _GIB, compute=[(701, _GIB)]),
+    ]
+    errors = {
+        _COMPUTE_LIST: (_NOT_SUPPORTED, "Not Supported"),
+        _GRAPHICS_LIST: (_NOT_SUPPORTED, "Not Supported"),
+    }
+    _use(monkeypatch, _fake_pynvml(cards, errors))
+    reading = gpu_state.read_gpus()
+    assert reading.state is GpuReadingState.READ
+    assert [gpu.index for gpu in reading.gpus] == [0, 1]
+    assert [gpu.compute_processes for gpu in reading.gpus] == [(), ()]
+    assert [gpu.display_memory_bytes for gpu in reading.gpus] == [None, None]
+    own = frozenset({700, 701})
+    assert [gpu_state.in_use_by_others(gpu, own) for gpu in reading.gpus] == [
+        False,
+        True,
+    ]
+
+
+@pytest.mark.parametrize("failing", [_COMPUTE_LIST, _GRAPHICS_LIST])
+def test_another_failure_of_a_process_list_is_still_unreadable(monkeypatch, failing):
+    """Only the three answers that mean "this list is not given" are read past. A GPU
+    that fell off the bus while its list was read is a reading that failed."""
+    fake = _fake_pynvml(
+        _a_card_with_both_lists(), {failing: (_GPU_IS_LOST, "GPU is lost")}
+    )
+    _use(monkeypatch, fake)
+    assert gpu_state.read_gpus() == GpuReading(
+        GpuReadingState.UNREADABLE, error="GPU is lost"
     )
     assert fake.calls[-2:] == [failing, "nvmlShutdown"]
 

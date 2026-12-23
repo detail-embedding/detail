@@ -325,13 +325,15 @@ class FrameResult:
 class ComputeTarget:
     backend: str  # "cpu" | "cuda" | "mps" | "cloud"
     # cuda: the GPUs this run may use, by the numbers nvidia-smi shows. None with
-    # any_free_gpu False is GPU 0 alone: the meaning of every record written before
-    # any_free_gpu existed (§5).
+    # any_free_gpu False names no GPU: the run uses the first GPU its process can see,
+    # which is GPU 0 unless the user hid it. It is the meaning of every record written
+    # before any_free_gpu existed (§5).
     device_indices: list[int] | None
     cloud_provider: str | None  # cloud: "modal" | "aws" | ...; never set
     cloud_instance: str | None  # cloud: "A100" | "g4dn.xlarge" | ...; never set
     # cuda: any GPU that is free, chosen when the work starts. Its own field, not a new
-    # meaning of ``device_indices: null``, because null already means GPU 0 on disk.
+    # meaning of ``device_indices: null``, because null already means "no GPU named"
+    # (GPU 0, unless it is hidden) on disk.
     any_free_gpu: bool = False
 
     @classmethod
@@ -364,8 +366,20 @@ def optional_compute_entry(compute: ComputeTarget) -> dict:
     Nothing for this computer's CPU, so such a job writes the dict it wrote before the
     field existed and a run record's ``params`` does not change; ``{"compute": ...}`` for
     any other target. The other half is :func:`optional_compute`.
+
+    This computer's CPU is the backend ``cpu`` with nothing else chosen: no GPU number
+    (``None``, or an empty list, which reads as none listed), not any free GPU, and no
+    cloud provider or instance. It is told by those fields, not by ``==`` with
+    ``ComputeTarget.cpu()``, which an empty list of numbers would fail.
     """
-    if compute == ComputeTarget.cpu():
+    this_computers_cpu = (
+        compute.backend == "cpu"
+        and not compute.device_indices
+        and not compute.any_free_gpu
+        and compute.cloud_provider is None
+        and compute.cloud_instance is None
+    )
+    if this_computers_cpu:
         return {}
     return {"compute": compute.to_dict()}
 

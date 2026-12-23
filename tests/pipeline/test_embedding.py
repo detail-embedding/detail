@@ -2289,6 +2289,26 @@ def test_gpus_wanted_on_cuda_is_the_runs_tracks_times_the_recordings_parts(
     assert module.gpus_wanted("unused", data, config) == wanted
 
 
+@pytest.mark.parametrize(
+    "track_ids,n_parts",
+    [([], 2), ([0, 1], 0), ([], 0)],
+    ids=["no track", "no part", "neither"],
+)
+def test_gpus_wanted_on_cuda_is_at_least_one_with_no_track_or_no_part(
+    track_ids, n_parts
+):
+    """0 means "needs no GPU" to the queue. A cuda job never needs none, so a config with
+    no track, and a recording with no part, still ask for one."""
+    module = embedding.EmbeddingModule()
+    for compute in (
+        ComputeTarget("cuda", None, None, None, any_free_gpu=True),
+        ComputeTarget("cuda", None, None, None),
+    ):
+        config = {"track_ids": track_ids, "compute": compute}
+        data = _recording_with_parts(n_parts)
+        assert module.gpus_wanted("unused", data, config) == 1
+
+
 @pytest.mark.parametrize("backend,wanted", [("mps", 1), ("cpu", 0)])
 def test_gpus_wanted_off_cuda_does_not_count_units(backend, wanted):
     module = embedding.EmbeddingModule()

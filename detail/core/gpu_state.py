@@ -30,6 +30,10 @@ to close:
 - A program that has just started and has not filled its memory yet reads as free for a
   moment.
 
+A driver that does not give one of its two process lists (it has no such function, does not
+support it for that GPU, or does not allow it) still gives a reading: there are then no
+figures from that list, and nothing is subtracted for it.
+
 A partitioned GPU (MIG) is read as one GPU. Partitions are not handled.
 
 **The test seam.** When the variable ``DETAIL_GPU_STATE_FILE`` is set, :func:`read_gpus`
@@ -214,28 +218,62 @@ def _read_nvml() -> GpuReading:
 
 
 def _read_gpu(pynvml, index: int) -> GpuState:
-    """GPU ``index`` as NVML describes it; an ``NVMLError`` of any call is the caller's."""
+    """GPU ``index`` as NVML describes it; an ``NVMLError`` of any call is the caller's,
+    but for a process list the driver does not give (:func:`_process_list`)."""
     handle = pynvml.nvmlDeviceGetHandleByIndex(index)
     uuid = pynvml.nvmlDeviceGetUUID(handle)
     name = pynvml.nvmlDeviceGetName(handle)
     memory = _read_memory(pynvml, handle)
-    compute = pynvml.nvmlDeviceGetComputeRunningProcesses(handle)
-    graphics = pynvml.nvmlDeviceGetGraphicsRunningProcesses(handle)
-    compute_pids = {process.pid for process in compute}
+    compute = _process_list(pynvml, pynvml.nvmlDeviceGetComputeRunningProcesses, handle)
+    graphics = _process_list(
+        pynvml, pynvml.nvmlDeviceGetGraphicsRunningProcesses, handle
+    )
+    compute_pids = {process.pid for process in compute or ()}
     return GpuState(
         index=index,
         uuid=str(uuid),
         name=str(name),
         memory_total_bytes=int(memory.total),
         memory_used_bytes=int(memory.used),
-        display_memory_bytes=_display_memory(
-            [process for process in graphics if process.pid not in compute_pids]
+        # No graphics list: no figure for the display, so nothing is subtracted for it.
+        display_memory_bytes=(
+            None
+            if graphics is None
+            else _display_memory(
+                [process for process in graphics if process.pid not in compute_pids]
+            )
         ),
+        # No compute list: no process is listed, so nothing is subtracted for one.
         compute_processes=tuple(
             GpuProcess(int(process.pid), _figure(process.usedGpuMemory))
-            for process in compute
+            for process in compute or ()
         ),
     )
+
+
+def _process_list(pynvml, call, handle) -> list | None:
+    """One of NVML's two process lists for a GPU, each read in its own guarded call;
+    ``None`` when the driver does not give that list.
+
+    The lists feed only the subtraction of :func:`in_use_by_others`, so a list the driver
+    does not give must not make the whole reading unreadable: every ``--device N`` would
+    be refused and ``detail doctor`` would list no GPU, for a computer whose GPUs were
+    read. The reading goes on with no figures from that list, as on Windows in WDDM mode.
+    Any other failure is the caller's, as for every call.
+    """
+    try:
+        return list(call(handle))
+    except pynvml.NVMLError as exc:
+        # What a driver answers for a list it does not give: its library lacks the
+        # function this nvidia-ml-py calls, the GPU's mode does not support it (a Windows
+        # GPU in TCC mode, the parent of a partitioned GPU), or this user may not ask.
+        if exc.value not in (
+            pynvml.NVML_ERROR_FUNCTION_NOT_FOUND,
+            pynvml.NVML_ERROR_NOT_SUPPORTED,
+            pynvml.NVML_ERROR_NO_PERMISSION,
+        ):
+            raise
+        return None
 
 
 def _read_memory(pynvml, handle):

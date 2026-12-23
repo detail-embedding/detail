@@ -1150,6 +1150,19 @@ def test_gpus_wanted_on_cuda_is_the_recordings_number_of_video_parts(n_parts):
         assert module.gpus_wanted("unused", data, {"compute": compute}) == n_parts
 
 
+def test_gpus_wanted_on_cuda_is_at_least_one_for_a_recording_with_no_part():
+    """0 means "needs no GPU" to the queue. A cuda job never needs none, so a recording
+    with no video part (its files missing from the record) still asks for one."""
+    module = detection.DetectionModule()
+    for data in (_recording_with_parts(0), {"video": {}}, {}):
+        for compute in (
+            ComputeTarget("cuda", None, None, None, any_free_gpu=True),
+            ComputeTarget("cuda", None, None, None),
+            ComputeTarget("cuda", [0, 1], None, None),
+        ):
+            assert module.gpus_wanted("unused", data, {"compute": compute}) == 1
+
+
 @pytest.mark.parametrize("backend,wanted", [("mps", 1), ("cpu", 0)])
 def test_gpus_wanted_off_cuda_does_not_count_parts(backend, wanted):
     module = detection.DetectionModule()

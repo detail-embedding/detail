@@ -7,6 +7,7 @@ import textwrap
 import numpy as np
 import pytest
 
+from detail.core import gpu_state
 from detail.core import gpus
 from detail.core import utils
 
@@ -100,18 +101,22 @@ def test_best_supported_backend_picks_available_supported_accelerator(monkeypatc
     assert best_supported_backend(["cpu", "mps"]) == "mps"
 
 
-def test_default_compute_sets_device_index_only_for_cuda(monkeypatch):
-    """The default is still GPU 0 by number and never "any free GPU": only a scheduler can
-    choose a free GPU for a run and keep the next run off it. #285 moves the default, in
-    the change that makes the queue start every run."""
+def test_default_compute_names_no_gpu_on_any_backend(monkeypatch):
+    """The default names no GPU: ``device_indices`` is ``None`` for cuda too (it was
+    ``[0]``). A default stored as ``[0]`` could not be told from a typed ``--device 0``,
+    which is found by UUID and refused when ``CUDA_VISIBLE_DEVICES`` hides GPU 0; a run
+    that names no GPU has to keep working there. ``null`` already means "no GPU named" in
+    every record on disk. And it is never "any free GPU": only a scheduler can choose a
+    free GPU for a run and keep the next run off it. #285 moves the default, in the change
+    that makes the queue start every run."""
     monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
     cuda = default_compute()
     assert cuda.backend == "cuda"
-    assert cuda.device_indices == [0]
+    assert cuda.device_indices is None
     assert cuda.any_free_gpu is False
     assert cuda.to_dict() == {
         "backend": "cuda",
-        "device_indices": [0],
+        "device_indices": None,
         "cloud_provider": None,
         "cloud_instance": None,
     }
@@ -558,15 +563,71 @@ def test_resolve_device_rule_2_listed_gpus_are_their_cuda_ordinals(
     assert resolve_device(_cuda([0, 1]), ["cuda"]) == "1,0"
 
 
-def test_resolve_device_rule_3_an_old_null_is_gpu_0(
+_GPU_0_HIDDEN = (
+    "GPU 0 is not visible to this process: PyTorch sees 1 of this computer's 2 GPUs. "
+    "Check CUDA_VISIBLE_DEVICES, or see `detail doctor`."
+)
+
+
+def _no_gpu_named(monkeypatch) -> list[ComputeTarget]:
+    """The targets that name no GPU: the default, the old ``null``, an empty list."""
+    monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
+    default = default_compute(["cuda"])
+    assert default.backend == "cuda"
+    return [default, _cuda(None), _cuda([])]
+
+
+def test_resolve_device_rule_3_no_gpu_named_is_this_process_own_device_0(
     monkeypatch, tmp_path, no_gpus_given
 ):
-    """``device_indices: null`` without ``any_free_gpu`` is GPU 0 alone, the meaning of
-    every record made before: ``nvidia-smi``'s GPU 0, here PyTorch's device 1."""
+    """**A run that names no GPU keeps working when GPU 0 is hidden.** A user, or a
+    cluster's job scheduler, sets ``CUDA_VISIBLE_DEVICES`` so that programs see GPU 1
+    alone. A run that names no GPU then runs on the first GPU its process can see, its own
+    device 0, as it did before the two numberings were told apart. Found by UUID as
+    ``nvidia-smi``'s GPU 0, every default cuda run was refused at load time.
+
+    A number a person typed is still found by UUID: ``--device 0`` there is refused, with
+    the message that says where to look."""
+    _two_a6000s(monkeypatch, tmp_path)
+    gpu_readings.visible_to_pytorch(monkeypatch, 1)  # GPU 0 is hidden
+    for compute in _no_gpu_named(monkeypatch):
+        assert resolve_device(compute, ["cuda"]) == "0"
+        assert gpus.devices_for(compute) == [0]
+    with pytest.raises(ValueError) as refused:
+        resolve_device(_cuda([0]), ["cuda"])
+    assert str(refused.value) == _GPU_0_HIDDEN
+    with pytest.raises(ValueError) as refused:
+        gpus.devices_for(_cuda([0]))
+    assert str(refused.value) == _GPU_0_HIDDEN
+    assert resolve_device(_cuda([1]), ["cuda"]) == "0"  # the one GPU it sees
+
+
+def test_resolve_device_rule_3_is_not_nvidia_smis_gpu_0_where_the_orders_differ(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    """Two models of card: PyTorch puts the faster first, so its device 0 is
+    ``nvidia-smi``'s GPU 1. A run that names no GPU takes device 0, as before; a typed
+    ``--device 0`` takes ``nvidia-smi``'s GPU 0, this process's device 1."""
     _two_a6000s(monkeypatch, tmp_path)
     gpu_readings.visible_to_pytorch(monkeypatch, 1, 0)
-    assert resolve_device(_cuda(None), ["cuda"]) == "1"
-    assert resolve_device(_cuda([]), ["cuda"]) == "1"
+    for compute in _no_gpu_named(monkeypatch):
+        assert resolve_device(compute, ["cuda"]) == "0"
+    assert resolve_device(_cuda([0]), ["cuda"]) == "1"
+
+
+def test_resolve_device_rule_3_asks_neither_pytorch_nor_the_reading(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    """No conversion means nothing is looked up: PyTorch is not asked for its devices, and
+    the computer's GPUs are not read (the seam names a file that is not there, which any
+    read refuses)."""
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    monkeypatch.setenv(gpu_state.STATE_FILE_ENV, str(tmp_path / "not_there.json"))
+    with pytest.raises(ValueError, match="DETAIL_GPU_STATE_FILE"):
+        gpu_state.read_gpus()  # what any read of the GPUs would do here
+    for compute in _no_gpu_named(monkeypatch):
+        assert resolve_device(compute, ["cuda"]) == "0"
+        assert gpus.devices_for(compute) == [0]
 
 
 def test_resolve_device_rule_4_any_free_gpu_is_the_gpu_pick_free_gpu_names(
@@ -792,9 +853,9 @@ def test_the_backend_messages_come_before_the_checks_of_the_gpus():
 
 
 def test_targets_that_passed_before_still_pass(monkeypatch):
-    """A cuda target with no numbers and no "any free GPU" is the old GPU 0: nobody asked
-    for a number, so it is checked against neither the reading nor PyTorch. So is the
-    default, and an empty list reads as no numbers."""
+    """A cuda target with no numbers and no "any free GPU" names no GPU: nobody asked for
+    a number, so it is checked against neither the reading nor PyTorch. So is the default,
+    which names none either, and an empty list reads as no numbers."""
     monkeypatch.setattr("detail.core.utils.cuda_available", lambda: False)
 
     def _no_check(numbers):
@@ -809,4 +870,4 @@ def test_targets_that_passed_before_still_pass(monkeypatch):
     assert _checked(mps) == mps
     assert _checked(ComputeTarget("cpu", [], None, None)).backend == "cpu"
     monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
-    assert _checked(None) == _cuda([0])  # the default's GPU 0: there by construction
+    assert _checked(None) == _cuda(None)  # the default names no GPU

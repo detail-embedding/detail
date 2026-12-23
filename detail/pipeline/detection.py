@@ -403,9 +403,9 @@ def _read_live_parts_status(
 # --------------------------------------------------------------------------- #
 def _resolve_device_indices(job: DetectionJob) -> list[int]:
     """This process's CUDA device numbers for the job's GPUs (``gpus.devices_for``); none
-    for another backend. ``device_indices=None`` means GPU 0 alone (§5): spreading a run
-    over every GPU when none are named is not built, so the inline single-device path
-    takes it."""
+    for another backend. ``device_indices=None`` means one GPU, the first this process can
+    see (§5): spreading a run over every GPU when none are named is not built, so the
+    inline single-device path takes it."""
     return gpus.devices_for(job.compute)
 
 
@@ -599,11 +599,12 @@ class DetectionModule(ProcessingModule):
         return config
 
     def gpus_wanted(self, recording_dir, recording_data: dict, config: dict) -> int:
-        """On cuda a GPU per video part, the most its parts can spread over; else the
-        default (1 on mps, 0 on the CPU)."""
+        """On cuda a GPU per video part, the most its parts can spread over, and at least
+        1: 0 means "needs no GPU", which a cuda job never does, whatever its recording
+        holds. Else the default (1 on mps, 0 on the CPU)."""
         if config["compute"].backend != "cuda":
             return super().gpus_wanted(recording_dir, recording_data, config)
-        return len(recording_store.video_files(recording_data))
+        return max(1, len(recording_store.video_files(recording_data)))
 
     def build_job(self, recording_id: str, run_id: str, config: dict) -> DetectionJob:
         return DetectionJob(
