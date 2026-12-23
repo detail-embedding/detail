@@ -45,6 +45,7 @@ from detail.gui.comparison import (  # noqa: E402
 )
 from tests.api.test_comparison import CROSSOVER, _cohort  # noqa: E402
 from tests.gui.conftest import drain_busy_calls  # noqa: E402
+from tests.gui.conftest import drain_until  # noqa: E402
 from tests.api.test_comparison_locations import (
     EXPORTED,
     PAIRED,
@@ -164,6 +165,9 @@ def location_page(qapp, tmp_path):
     exp = cohort(tmp_path, paired_plan())
     comp = exp.run_comparison(PAIRED)
     page = ComparisonDetailPage(exp, comp.id)
+    # A checked wait: ``drain_busy_calls`` gives up without a word after 5 s, and on a loaded
+    # machine the tests then read a page that still said "(reading…)".
+    drain_until(qapp, lambda: "(reading…)" not in _texts(page), 60_000)
     drain_busy_calls(qapp)
     return page
 

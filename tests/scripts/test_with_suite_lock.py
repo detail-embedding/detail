@@ -70,23 +70,36 @@ def _run(lock: Path, who: str, code: str, *, capture: bool = True) -> subprocess
 
 def test_a_second_run_waits_and_names_who_it_is_waiting_on(tmp_path):
     lock = tmp_path / "suite.lock"
-    first = _run(lock, "first-session", "import time; time.sleep(2.5)")
+    release = tmp_path / "release"
+    # Held until released, not for a fixed time: on a loaded machine a second run that took
+    # longer than that to start found the lock free and never waited.
+    first = _run(
+        lock,
+        "first-session",
+        "import pathlib, time\n"
+        f"while not pathlib.Path({str(release)!r}).exists(): time.sleep(0.05)",
+    )
     try:
-        deadline = time.monotonic() + 10
+        # Bounded for a hang only: a start takes seconds on a loaded machine.
+        deadline = time.monotonic() + 60
         holder = lock.with_name(lock.name + ".holder")
         while not holder.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert holder.exists(), "the first run never took the lock"
 
-        started = time.monotonic()
         second = _run(lock, "second-session", "pass")
-        _, err = second.communicate(timeout=30)
-        waited = time.monotonic() - started
+        # Blocks until the second run says something, or ends having said nothing.
+        said = second.stderr.readline()
+        still_waiting = second.poll() is None
+        release.touch()
+        _, rest = second.communicate(timeout=30)
+        err = said + rest
     finally:
+        release.touch()
         first.communicate(timeout=30)
 
     assert second.returncode == 0
-    assert waited > 1.0, f"the second run finished in {waited:.1f}s, so it never waited"
+    assert still_waiting, f"the second run never waited for the first: {err!r}"
     assert (
         "waiting" in err and "first-session" in err
     ), f"a waiter must say who it is waiting on, so a wait is never silent: {err!r}"

@@ -2,6 +2,8 @@
 and a delete guard that reads the run records rather than a marker kept up to date."""
 
 import os
+import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -122,7 +124,9 @@ def test_load_image_round_trips_pixels_losslessly(tmp_path):
 
 def test_load_image_missing_names_the_file(tmp_path):
     created = store.create_set(tmp_path, "rats", SK)
-    with pytest.raises(FileNotFoundError, match="frames/nope.png"):
+    # The message shows the path as this platform writes it (``frames\\nope.png`` on Windows).
+    shown = re.escape(str(Path("frames/nope.png")))
+    with pytest.raises(FileNotFoundError, match=shown):
         store.load_image(tmp_path, created.id, "frames/nope.png")
 
 

@@ -165,7 +165,8 @@ def arena_keyframes_path(recording_dir: Path | str, arena_id: str) -> Path:
 
 
 def _read_csv_rows(path: Path) -> list[list[str]]:
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    # Through the retry: write_keyframes replaces the file by a move.
+    with atomic.open_text(path) as f:
         return list(csv.reader(f))
 
 
@@ -182,8 +183,7 @@ def read_keyframes(
     if not path.is_file():
         raise FileNotFoundError(f"no keyframes file at {path}")
     expected_cols = 1 + 2 * n_vertices
-    # Retried: write_keyframes replaces the file by a move, which a Windows open can hit.
-    table = atomic.retry_on_lock(lambda: _read_csv_rows(path), path=path)
+    table = _read_csv_rows(path)
     header = table[0] if table else None
     if header is None or len(header) != expected_cols:
         raise ValueError(

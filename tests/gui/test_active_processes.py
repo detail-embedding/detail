@@ -448,12 +448,8 @@ def test_listing_imports_costs_one_read_per_recording(tmp_path, monkeypatch):
     round trip. The threshold sits between them rather than on either: at 3.0 it would go red on
     an incidental stat, and at 5.0 it would not notice a field being re-read.
     """
-    import collections
-    import io
-    import os
-    from unittest.mock import patch
-
     from detail.storage import locations
+    from tests.round_trips import counting
 
     def round_trips(count):
         root = tmp_path / f"ws{count}"
@@ -464,21 +460,7 @@ def test_listing_imports_costs_one_read_per_recording(tmp_path, monkeypatch):
             recording = experiment.create_recording(f"rec_{index:03d}")
             recording_store.set_import_status(recording.dir, "queued")
 
-        seen = collections.Counter()
-        real_stat, real_open, real_scandir = os.stat, io.open, os.scandir
-
-        def spy(func, tag):
-            def wrapped(*args, **kwargs):
-                seen[tag] += 1
-                return func(*args, **kwargs)
-
-            return wrapped
-
-        with (
-            patch("os.stat", side_effect=spy(real_stat, "stat")),
-            patch("io.open", side_effect=spy(real_open, "open")),
-            patch("os.scandir", side_effect=spy(real_scandir, "scandir")),
-        ):
+        with counting(root) as seen:
             assert len(experiment.import_runs) == count
         return sum(seen.values())
 
