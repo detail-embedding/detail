@@ -4416,8 +4416,8 @@ resume / attach and the run page; only the stage bodies differ.
   visible points. A frame
   that cannot be decoded exactly is counted (`excluded.undecodable`) and the dataset says
   `n_requested` and `n_from_teacher`. `dinov3_match` sets no default cut-off for display, but a distill
-  teaches at its `score_spec.distill_cutoff`, **0.6** (added 2026-12-22 from the EMBER cut-off
-  study, detail-results `20261222-ember-kp-cutoff`): with 1-3 example frames the teacher's
+  teaches at its `score_spec.distill_cutoff`, **0.6** (added 2026-12-22, measured on overhead mouse video
+  against JABS, issue #291): with 1-3 example frames the teacher's
   scores are low even where its placements are right, and at 0.8 most placements were taught
   as not visible although they were nearly as accurate as the kept ones; the student's error
   against JABS doubled, and 0.6 or 0 brought it to the teacher's. `ScoreSpec.distill_default()`

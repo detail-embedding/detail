@@ -233,7 +233,7 @@ def test_a_distill_teaches_at_the_methods_distill_default_when_none_is_given(
     without one, and the guide said to raise it until the kept points looked right. With an
     example set of 1-3 frames the teacher's scores are low even where it is right, and at 0.8
     most placements were taught as not visible: the student's error against JABS doubled
-    (detail-results ``20261222-ember-kp-cutoff``). A method's ``distill_cutoff`` is now what a
+    (issue #291). A method's ``distill_cutoff`` is now what a
     distill teaches at when none is given, for **both** teacher kinds, and what
     ``teacher_info`` (the distill form's rows) reports; the display default is untouched.
     """
