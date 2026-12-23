@@ -63,8 +63,16 @@ class PatchMatch(KeypointModel):
     n_candidates = _decode.SKEL_TOPK
     # Whether a cosine separates "not visible" is §26 open question 1, unanswered: no default
     # cutoff until it is, so a consumer shows every placed point unless asked otherwise.
+    # A distill does teach at a default, 0.6, measured on overhead mice against JABS (#291, §12
+    # *Distill keypoints*): at 0.8 a teacher built from 1-3 example frames had most of its
+    # placements taught as not visible although they were nearly as accurate as the kept
+    # ones, and the student's error doubled; 0.6 and 0 both brought it to the teacher's.
     score_spec = ScoreSpec(
-        meaning="cosine similarity", low=-1.0, high=1.0, default_cutoff=None
+        meaning="cosine similarity",
+        low=-1.0,
+        high=1.0,
+        default_cutoff=None,
+        distill_cutoff=0.6,
     )
     default_track_method = "temporal_decode"
     #: The constants that moved a point, recorded on every run under ``matching:`` (§26).

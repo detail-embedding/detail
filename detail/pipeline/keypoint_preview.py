@@ -73,6 +73,8 @@ class TeacherTest:
     score_low: float | None
     score_high: float | None
     default_cutoff: float | None
+    #: The cut-off a distill teaches at when none is given (``ScoreSpec.distill_default``).
+    distill_cutoff: float | None
     device: str | None
     load_seconds: float
     label_seconds: float
@@ -295,6 +297,7 @@ def run_teacher_test(
         score_low=getattr(spec, "low", None),
         score_high=getattr(spec, "high", None),
         default_cutoff=getattr(spec, "default_cutoff", None),
+        distill_cutoff=None if spec is None else spec.distill_default(),
         device=device,
         load_seconds=load_s,
         label_seconds=label_s,
