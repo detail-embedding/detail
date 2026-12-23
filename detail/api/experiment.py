@@ -3247,53 +3247,54 @@ class Experiment:
             CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        import_runner_modules(_PIPELINE_RUNNERS)
+        module = PROCESSING_MODULES.get(module_id)
+        if module is None:
+            raise ValueError(
+                f"unknown module_id {module_id!r}; "
+                f"available: {sorted(PROCESSING_MODULES)}"
+            )
+        # The same recording named twice (a name and its id, say) would run twice: the second
+        # run's id replaces the first in `per_recording`, leaving an output no run indexes and
+        # a batch marked failed though both runs completed (issue #28, finding 7). Here, not in
+        # a surface, so the CLI, the GUI and a script all get it. Order is kept.
+        recording_ids = list(dict.fromkeys(recording_ids))
+        if not recording_ids:
+            raise ValueError("recording_ids must be non-empty")
+        if module.batch:
+            # A batch module validates the whole subset once and its cross-recording step
+            # needs the normalized config in the record (there is no per-recording
+            # re-validation by the coordinator).
+            config = module.validate_batch(self._dir, recording_ids, dict(config))
+        else:
+            # Values that must agree across the selection (embedding's shared canvas)
+            # are resolved once, here, and enrich the stored config — a per-recording
+            # validate cannot see the other recordings (§6.5).
+            shared = _RecordingSteps(
+                self._dir, progress, "Resolving shared settings", len(recording_ids)
+            )
+            config = module.resolve_shared_config(
+                self._dir, recording_ids, dict(config), on_recording=shared
+            )
+            shared.finish()
+            checks = _RecordingSteps(
+                self._dir, progress, "Validating", len(recording_ids)
+            )
+            for sid in recording_ids:
+                checks(sid)
+                sdir = experiment_store.recording_path(self._dir, sid)
+                sdata = recording_store.read_recording(sdir)
+                # Resolve the batch spec per recording before fail-fast validation (§6.5);
+                # the stored run-record config keeps the spec so the coordinator re-resolves.
+                module.validate(
+                    sdir, sdata, module.resolve_upstream_spec(sdir, sdata, dict(config))
+                )
+            checks.finish()
+        config = _with_model_defaults(module, config)
+        # The copy is taken once the launch has passed its checks, and before its
+        # first write: a refused launch makes none (§6 *A run keeps its code*).
         with code_copies.for_launch(progress) as code:
-            import_runner_modules(_PIPELINE_RUNNERS)
-            module = PROCESSING_MODULES.get(module_id)
-            if module is None:
-                raise ValueError(
-                    f"unknown module_id {module_id!r}; "
-                    f"available: {sorted(PROCESSING_MODULES)}"
-                )
-            # The same recording named twice (a name and its id, say) would run twice: the second
-            # run's id replaces the first in `per_recording`, leaving an output no run indexes and
-            # a batch marked failed though both runs completed (issue #28, finding 7). Here, not in
-            # a surface, so the CLI, the GUI and a script all get it. Order is kept.
-            recording_ids = list(dict.fromkeys(recording_ids))
-            if not recording_ids:
-                raise ValueError("recording_ids must be non-empty")
-            if module.batch:
-                # A batch module validates the whole subset once and its cross-recording step
-                # needs the normalized config in the record (there is no per-recording
-                # re-validation by the coordinator).
-                config = module.validate_batch(self._dir, recording_ids, dict(config))
-            else:
-                # Values that must agree across the selection (embedding's shared canvas)
-                # are resolved once, here, and enrich the stored config — a per-recording
-                # validate cannot see the other recordings (§6.5).
-                shared = _RecordingSteps(
-                    self._dir, progress, "Resolving shared settings", len(recording_ids)
-                )
-                config = module.resolve_shared_config(
-                    self._dir, recording_ids, dict(config), on_recording=shared
-                )
-                shared.finish()
-                checks = _RecordingSteps(
-                    self._dir, progress, "Validating", len(recording_ids)
-                )
-                for sid in recording_ids:
-                    checks(sid)
-                    sdir = experiment_store.recording_path(self._dir, sid)
-                    sdata = recording_store.read_recording(sdir)
-                    # Resolve the batch spec per recording before fail-fast validation (§6.5);
-                    # the stored run-record config keeps the spec so the coordinator re-resolves.
-                    module.validate(
-                        sdir,
-                        sdata,
-                        module.resolve_upstream_spec(sdir, sdata, dict(config)),
-                    )
-                checks.finish()
-            config = _with_model_defaults(module, config)
             # Allocate and reserve under one lock: `next_run_id` is max+1 over a directory scan,
             # so two launches racing between the scan and the write both take the same id and the
             # loser's atomic replace fails on a tmp file the winner already consumed.
@@ -3320,16 +3321,15 @@ class Experiment:
                     tuple(_PIPELINE_RUNNERS),
                     code=code,
                 )
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 — re-raised; must not leave a stuck record
+            # Re-raised; must not leave a stuck record.
+            except Exception as exc:  # noqa: BLE001
                 # The coordinator never launched (e.g. Popen OSError). Without a recorded
                 # pid, reconcile can't tell this from a just-launched run, so mark the
                 # reserved record failed here rather than leave it stuck "running".
                 self._fail_run_record(run_id, f"coordinator failed to launch: {exc}")
                 raise
-            runs_store.set_coordinator_pid(self._dir, run_id, pid)
-            return self.attach_run(run_id)
+        runs_store.set_coordinator_pid(self._dir, run_id, pid)
+        return self.attach_run(run_id)
 
     def retry_run(
         self,
@@ -3363,46 +3363,49 @@ class Experiment:
             CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        import_runner_modules(_PIPELINE_RUNNERS)
+        record = runs_store.read_run(self._dir, run_id)
+        # A SIGKILLed coordinator leaves the record "running" forever and no CLI path
+        # calls reconcile, so gating on a terminal status would reject a run that is
+        # genuinely retryable. Reconcile mutates + persists in place.
+        self._reconcile_run(record)
+        if record.get("status") in ACTIVE_STATUSES:
+            raise ValueError(
+                f"processing run {run_id!r} is still running — cancel it before retrying"
+            )
+        module_id = record.get("module_id")
+        module = PROCESSING_MODULES.get(module_id)
+        if module is None:
+            raise ValueError(
+                f"unknown module_id {module_id!r} for run {run_id!r}; "
+                f"available: {sorted(PROCESSING_MODULES)}"
+            )
+        per_recording = dict(record.get("per_recording") or {})
+        pending = [
+            sid
+            for sid in record.get("recording_ids") or []
+            if per_recording.get(sid, {}).get("status") != JobStatus.COMPLETE.value
+        ]
+        if not pending:
+            raise ValueError(
+                f"processing run {run_id!r}: every recording is complete — nothing to retry"
+            )
+        # The record stores _jsonable(config); restore the typed values before validating,
+        # whose checks read compute.backend / prompt.targets as objects (cf. __init__).
+        config = _typed_config(record.get("config") or {})
+        errors = self._validate_retry_recordings(module, pending, config, progress)
+        if errors:
+            detail = "; ".join(f"{sid}: {err}" for sid, err in errors.items())
+            raise ValueError(f"cannot retry run {run_id!r} — {detail}")
+        for sid in pending:
+            per_recording[sid] = {"run_id": None, "status": JobStatus.PENDING.value}
+        record["per_recording"] = per_recording
+        record["status"] = "running"
+        record.pop("error", None)
+        # The copy is taken once the launch has passed its checks, and before its
+        # first write: a refused launch makes none (§6 *A run keeps its code*).
         with code_copies.for_launch(progress) as code:
-            import_runner_modules(_PIPELINE_RUNNERS)
-            record = runs_store.read_run(self._dir, run_id)
-            # A SIGKILLed coordinator leaves the record "running" forever and no CLI path
-            # calls reconcile, so gating on a terminal status would reject a run that is
-            # genuinely retryable. Reconcile mutates + persists in place.
-            self._reconcile_run(record)
-            if record.get("status") in ACTIVE_STATUSES:
-                raise ValueError(
-                    f"processing run {run_id!r} is still running — cancel it before retrying"
-                )
-            module_id = record.get("module_id")
-            module = PROCESSING_MODULES.get(module_id)
-            if module is None:
-                raise ValueError(
-                    f"unknown module_id {module_id!r} for run {run_id!r}; "
-                    f"available: {sorted(PROCESSING_MODULES)}"
-                )
-            per_recording = dict(record.get("per_recording") or {})
-            pending = [
-                sid
-                for sid in record.get("recording_ids") or []
-                if per_recording.get(sid, {}).get("status") != JobStatus.COMPLETE.value
-            ]
-            if not pending:
-                raise ValueError(
-                    f"processing run {run_id!r}: every recording is complete — nothing to retry"
-                )
-            # The record stores _jsonable(config); restore the typed values before validating,
-            # whose checks read compute.backend / prompt.targets as objects (cf. __init__).
-            config = _typed_config(record.get("config") or {})
-            errors = self._validate_retry_recordings(module, pending, config, progress)
-            if errors:
-                detail = "; ".join(f"{sid}: {err}" for sid, err in errors.items())
-                raise ValueError(f"cannot retry run {run_id!r} — {detail}")
-            for sid in pending:
-                per_recording[sid] = {"run_id": None, "status": JobStatus.PENDING.value}
-            record["per_recording"] = per_recording
-            record["status"] = "running"
-            record.pop("error", None)
             runs_store.write_run(self._dir, run_id, record)
             # A cancelled run's sentinel outlives its coordinator; leave it and the fresh one
             # stops on its first recording and re-records cancelled (cf. resume_training).
@@ -3429,13 +3432,12 @@ class Experiment:
                     tuple(_PIPELINE_RUNNERS),
                     code=code,
                 )
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 — re-raised; must not leave it "running"
+            # Re-raised; must not leave it "running".
+            except Exception as exc:  # noqa: BLE001
                 self._fail_run_record(run_id, f"coordinator failed to launch: {exc}")
                 raise
-            runs_store.set_coordinator_pid(self._dir, run_id, pid)
-            return self.attach_run(run_id)
+        runs_store.set_coordinator_pid(self._dir, run_id, pid)
+        return self.attach_run(run_id)
 
     def _validate_retry_recordings(
         self,
@@ -3467,9 +3469,8 @@ class Experiment:
                 module.validate(
                     sdir, sdata, module.resolve_upstream_spec(sdir, sdata, dict(config))
                 )
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 — aggregation boundary; see docstring
+            # Aggregation boundary; see docstring.
+            except Exception as exc:  # noqa: BLE001
                 errors[sid] = f"{type(exc).__name__}: {exc}"
         checks.finish()
         return errors
@@ -3559,91 +3560,88 @@ class Experiment:
             CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        import_runner_modules(_PIPELINE_RUNNERS)
+        recording_ids = self._sampling_recordings(source_recording_ids)
+        check_classes(classes)
+        # The label stage adds the negative class itself (label_dataset); the clash is refused
+        # here too, so a bad combination fails before the run exists (Tenet 10).
+        with_negative_prompt(classes, negative_prompt)
+        capable = api_models.prompt_capable_models()
+        if label_model_id not in capable:
+            raise ValueError(
+                f"model {label_model_id!r} cannot label — labeling needs a prompt-capable "
+                f"model; choose one of {capable}"
+            )
+        lab_cfg = LabelingConfig.model_validate(
+            {
+                "model_id": label_model_id,
+                "model_variant": label_model_variant,
+                "n_frames": n_frames,
+                "sampling": sampling,
+                "logit_threshold": logit_threshold,
+                "min_contour_area": min_contour_area,
+                "val_split": val_split,
+                "background_share": background_share,
+                "negative_prompt": negative_prompt,
+            }
+        )
+        trainer_cls = TRAINERS.get(trainer_id)
+        if trainer_cls is None:
+            raise ValueError(
+                f"unknown trainer_id {trainer_id!r}; available: {sorted(TRAINERS)}"
+            )
+        trainer = trainer_cls()
+        if not trainer.is_ready():
+            raise ValueError(
+                f"trainer {trainer_id!r} is not ready (install its backend)"
+            )
+        train_compute = resolve_compute(
+            train_compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
+        )
+        hyperparams = trainer.validate_hyperparams(hyperparams or {})
+        # Enforce the run-level composition + a non-empty name before the recording sweep.
+        DistillConfig.model_validate(
+            {
+                "name": name,
+                "base_model": base_model,
+                "trainer_id": trainer_id,
+                "labeling": lab_cfg.model_dump(),
+                "training": hyperparams,
+            }
+        )
+        if not recording_ids:
+            raise ValueError("labeling needs at least one source recording with video")
+        available = 0
+        for sid in recording_ids:
+            recording = self.get_recording(sid)  # raises if the recording is unknown
+            data = recording_store.read_recording(recording.dir)
+            files = data.get("video", {}).get("files", [])
+            if not files:
+                raise ValueError(
+                    f"recording {recording.name!r} has no video to sample; choose "
+                    "recordings that have video, or leave the choice empty to use all of them"
+                )
+            available += sum(
+                len(recording_store.load_active_timestamps(recording.dir, data, i))
+                for i in range(len(files))
+            )
+        if lab_cfg.n_frames > available:
+            raise ValueError(
+                f"n_frames={lab_cfg.n_frames} exceeds the {available} frames available "
+                "across the selected recordings"
+            )
+        access = self.check_model_access(lab_cfg.model_id)
+        if not access.ready:
+            raise ValueError(f"{lab_cfg.model_id} is not ready — {access.message}")
+        label_compute = resolve_compute(
+            label_compute,
+            api_models.supported_backends(lab_cfg.model_id),
+            what=f"model {lab_cfg.model_id!r}",
+        )
+        # The copy is taken once the launch has passed its checks, and before its
+        # first write: a refused launch makes none (§6 *A run keeps its code*).
         with code_copies.for_launch() as code:
-            import_runner_modules(_PIPELINE_RUNNERS)
-            recording_ids = self._sampling_recordings(source_recording_ids)
-            check_classes(classes)
-            # The label stage adds the negative class itself (label_dataset); the clash is refused
-            # here too, so a bad combination fails before the run exists (Tenet 10).
-            with_negative_prompt(classes, negative_prompt)
-            capable = api_models.prompt_capable_models()
-            if label_model_id not in capable:
-                raise ValueError(
-                    f"model {label_model_id!r} cannot label — labeling needs a prompt-capable "
-                    f"model; choose one of {capable}"
-                )
-            lab_cfg = LabelingConfig.model_validate(
-                {
-                    "model_id": label_model_id,
-                    "model_variant": label_model_variant,
-                    "n_frames": n_frames,
-                    "sampling": sampling,
-                    "logit_threshold": logit_threshold,
-                    "min_contour_area": min_contour_area,
-                    "val_split": val_split,
-                    "background_share": background_share,
-                    "negative_prompt": negative_prompt,
-                }
-            )
-            trainer_cls = TRAINERS.get(trainer_id)
-            if trainer_cls is None:
-                raise ValueError(
-                    f"unknown trainer_id {trainer_id!r}; available: {sorted(TRAINERS)}"
-                )
-            trainer = trainer_cls()
-            if not trainer.is_ready():
-                raise ValueError(
-                    f"trainer {trainer_id!r} is not ready (install its backend)"
-                )
-            train_compute = resolve_compute(
-                train_compute,
-                trainer.supported_backends,
-                what=f"trainer {trainer_id!r}",
-            )
-            hyperparams = trainer.validate_hyperparams(hyperparams or {})
-            # Enforce the run-level composition + a non-empty name before the recording sweep.
-            DistillConfig.model_validate(
-                {
-                    "name": name,
-                    "base_model": base_model,
-                    "trainer_id": trainer_id,
-                    "labeling": lab_cfg.model_dump(),
-                    "training": hyperparams,
-                }
-            )
-            if not recording_ids:
-                raise ValueError(
-                    "labeling needs at least one source recording with video"
-                )
-            available = 0
-            for sid in recording_ids:
-                recording = self.get_recording(
-                    sid
-                )  # raises if the recording is unknown
-                data = recording_store.read_recording(recording.dir)
-                files = data.get("video", {}).get("files", [])
-                if not files:
-                    raise ValueError(
-                        f"recording {recording.name!r} has no video to sample; choose "
-                        "recordings that have video, or leave the choice empty to use all of them"
-                    )
-                available += sum(
-                    len(recording_store.load_active_timestamps(recording.dir, data, i))
-                    for i in range(len(files))
-                )
-            if lab_cfg.n_frames > available:
-                raise ValueError(
-                    f"n_frames={lab_cfg.n_frames} exceeds the {available} frames available "
-                    "across the selected recordings"
-                )
-            access = self.check_model_access(lab_cfg.model_id)
-            if not access.ready:
-                raise ValueError(f"{lab_cfg.model_id} is not ready — {access.message}")
-            label_compute = resolve_compute(
-                label_compute,
-                api_models.supported_backends(lab_cfg.model_id),
-                what=f"model {lab_cfg.model_id!r}",
-            )
             run_id = distill_store.next_distill_id(self._dir)
             config = {
                 "name": name,
@@ -3681,15 +3679,14 @@ class Experiment:
                     entrypoint="detail.executor.distill_coordinator",
                     code=code,
                 )
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 — re-raised; must not leave it "running"
+            # Re-raised; must not leave it "running".
+            except Exception as exc:  # noqa: BLE001
                 self._fail_distill_record(
                     run_id, f"coordinator failed to launch: {exc}"
                 )
                 raise
-            distill_store.set_coordinator_pid(self._dir, run_id, pid)
-            return self.attach_distill_run(run_id)
+        distill_store.set_coordinator_pid(self._dir, run_id, pid)
+        return self.attach_distill_run(run_id)
 
     def resume_distill(self, run_id: str) -> "AttachedDistillRun":
         """Resume a terminal (failed / cancelled) distill run into the same record: reuse a
@@ -3703,24 +3700,27 @@ class Experiment:
             CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        import_runner_modules(_PIPELINE_RUNNERS)
+        record = distill_store.read_run(self._dir, run_id)
+        # A SIGKILLed coordinator reads "running" forever; reconcile mutates + persists.
+        self._reconcile_distill_run(record)
+        if record.get("status") in ACTIVE_STATUSES:
+            raise ValueError(
+                f"distill run {run_id!r} is still running — cancel it before resuming"
+            )
+        stages = record.get("stages") or {}
+        final = stages.get(distill_final_stage(record)) or {}
+        if final.get("status") == JobStatus.COMPLETE.value:
+            raise ValueError(
+                f"distill run {run_id!r} is already complete — nothing to resume"
+            )
+        record["status"] = "running"
+        record["resume"] = True
+        record.pop("error", None)
+        # The copy is taken once the launch has passed its checks, and before its
+        # first write: a refused launch makes none (§6 *A run keeps its code*).
         with code_copies.for_launch() as code:
-            import_runner_modules(_PIPELINE_RUNNERS)
-            record = distill_store.read_run(self._dir, run_id)
-            # A SIGKILLed coordinator reads "running" forever; reconcile mutates + persists.
-            self._reconcile_distill_run(record)
-            if record.get("status") in ACTIVE_STATUSES:
-                raise ValueError(
-                    f"distill run {run_id!r} is still running — cancel it before resuming"
-                )
-            stages = record.get("stages") or {}
-            final = stages.get(distill_final_stage(record)) or {}
-            if final.get("status") == JobStatus.COMPLETE.value:
-                raise ValueError(
-                    f"distill run {run_id!r} is already complete — nothing to resume"
-                )
-            record["status"] = "running"
-            record["resume"] = True
-            record.pop("error", None)
             distill_store.write_run(self._dir, run_id, record)
             # A cancelled run's sentinel outlives its coordinator; clear it so the fresh one
             # doesn't stop on its first stage (cf. retry_run / resume_training).
@@ -3732,15 +3732,14 @@ class Experiment:
                     entrypoint="detail.executor.distill_coordinator",
                     code=code,
                 )
-            except (
-                Exception
-            ) as exc:  # noqa: BLE001 — re-raised; must not leave it "running"
+            # Re-raised; must not leave it "running".
+            except Exception as exc:  # noqa: BLE001
                 self._fail_distill_record(
                     run_id, f"coordinator failed to launch: {exc}"
                 )
                 raise
-            distill_store.set_coordinator_pid(self._dir, run_id, pid)
-            return self.attach_distill_run(run_id)
+        distill_store.set_coordinator_pid(self._dir, run_id, pid)
+        return self.attach_distill_run(run_id)
 
     def cancel_distill(self, run_id: str) -> None:
         """Stop an active distill run: kill the coordinator, cancel the live stage worker,
@@ -4004,26 +4003,29 @@ class Experiment:
             CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
-        with code_copies.for_launch() as code:
-            cfg = DatasetExportConfig.model_validate(
-                {
-                    "every_n": every_n_of(frame_selection),
-                    "val_split": val_split,
-                    "min_contour_area": min_contour_area,
-                }
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        cfg = DatasetExportConfig.model_validate(
+            {
+                "every_n": every_n_of(frame_selection),
+                "val_split": val_split,
+                "min_contour_area": min_contour_area,
+            }
+        )
+        import_runner_modules(_PIPELINE_RUNNERS)
+        record = runs_store.read_run(self._dir, source_run_id)  # raises if missing
+        if record.get("module_id") not in ("detection", "tracking"):
+            raise ValueError(
+                f"dataset source must be a detection or tracking run, got "
+                f"{record.get('module_id')!r}"
             )
-            import_runner_modules(_PIPELINE_RUNNERS)
-            record = runs_store.read_run(self._dir, source_run_id)  # raises if missing
-            if record.get("module_id") not in ("detection", "tracking"):
-                raise ValueError(
-                    f"dataset source must be a detection or tracking run, got "
-                    f"{record.get('module_id')!r}"
-                )
-            if record.get("status") != "complete":
-                raise ValueError(
-                    f"source run {source_run_id!r} is {record.get('status')!r}, "
-                    "not complete"
-                )
+        if record.get("status") != "complete":
+            raise ValueError(
+                f"source run {source_run_id!r} is {record.get('status')!r}, "
+                "not complete"
+            )
+        # The copy is taken once the launch has passed its checks, and before its
+        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        with code_copies.for_launch() as code:
             dataset_id = datasets_store.next_dataset_id(self._dir)
             job = DatasetExportJob(
                 job_id=dataset_id,
@@ -4050,10 +4052,9 @@ class Experiment:
                 },
             )
             executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-            executor.submit(
-                job, code=code
-            )  # run_dir = datasets/<id>/; writes job.json there
-            return DatasetRun(ExecutorRunHandle(executor, dataset_id), self, dataset_id)
+            # Run_dir = datasets/<id>/; writes job.json there
+            executor.submit(job, code=code)
+        return DatasetRun(ExecutorRunHandle(executor, dataset_id), self, dataset_id)
 
     def label_dataset(
         self,
@@ -4103,70 +4104,65 @@ class Experiment:
             CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
-        with code_copies.for_launch() as code:
-            import_runner_modules(_PIPELINE_RUNNERS)
-            recording_ids = self._sampling_recordings(source_recording_ids)
-            check_classes(classes)
-            capable = api_models.prompt_capable_models()
-            if model_id not in capable:
-                raise ValueError(
-                    f"model {model_id!r} cannot label — labeling needs a prompt-capable model; "
-                    f"choose one of {capable}"
-                )
-            cfg = LabelingConfig.model_validate(
-                {
-                    "model_id": model_id,
-                    "model_variant": model_variant,
-                    "n_frames": n_frames,
-                    "sampling": sampling,
-                    "logit_threshold": logit_threshold,
-                    "min_contour_area": min_contour_area,
-                    "val_split": val_split,
-                    "background_share": background_share,
-                    "negative_prompt": negative_prompt,
-                }
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        import_runner_modules(_PIPELINE_RUNNERS)
+        recording_ids = self._sampling_recordings(source_recording_ids)
+        check_classes(classes)
+        capable = api_models.prompt_capable_models()
+        if model_id not in capable:
+            raise ValueError(
+                f"model {model_id!r} cannot label — labeling needs a prompt-capable model; "
+                f"choose one of {capable}"
             )
-            # The negative prompt is labelled as one more class, recorded by name (Tenet 9).
-            labelled, negative_classes = with_negative_prompt(
-                classes, cfg.negative_prompt
-            )
-            if not recording_ids:
+        cfg = LabelingConfig.model_validate(
+            {
+                "model_id": model_id,
+                "model_variant": model_variant,
+                "n_frames": n_frames,
+                "sampling": sampling,
+                "logit_threshold": logit_threshold,
+                "min_contour_area": min_contour_area,
+                "val_split": val_split,
+                "background_share": background_share,
+                "negative_prompt": negative_prompt,
+            }
+        )
+        # The negative prompt is labelled as one more class, recorded by name (Tenet 9).
+        labelled, negative_classes = with_negative_prompt(classes, cfg.negative_prompt)
+        if not recording_ids:
+            raise ValueError("labeling needs at least one source recording with video")
+        available = 0
+        for sid in recording_ids:
+            recording = self.get_recording(sid)  # raises if the recording is unknown
+            data = recording_store.read_recording(recording.dir)
+            files = data.get("video", {}).get("files", [])
+            if not files:
                 raise ValueError(
-                    "labeling needs at least one source recording with video"
+                    f"recording {recording.name!r} has no video to sample; choose "
+                    "recordings that have video, or leave the choice empty to use all of them"
                 )
-            available = 0
-            for sid in recording_ids:
-                recording = self.get_recording(
-                    sid
-                )  # raises if the recording is unknown
-                data = recording_store.read_recording(recording.dir)
-                files = data.get("video", {}).get("files", [])
-                if not files:
-                    raise ValueError(
-                        f"recording {recording.name!r} has no video to sample; choose "
-                        "recordings that have video, or leave the choice empty to use all of them"
-                    )
-                # Frame count from the PTS timestamp map (Tenet 8 / CLAUDE.md frame-count rule), not
-                # cv2's CAP_PROP_FRAME_COUNT estimate — so the n_frames check matches what's sampleable.
-                available += sum(
-                    len(recording_store.load_active_timestamps(recording.dir, data, i))
-                    for i in range(len(files))
-                )
-            if cfg.n_frames > available:
-                raise ValueError(
-                    f"n_frames={cfg.n_frames} exceeds the {available} frames available across "
-                    "the selected recordings"
-                )
-            status = self.check_model_access(cfg.model_id)
-            if not status.ready:
-                raise ValueError(f"{cfg.model_id} is not ready — {status.message}")
-            # Last: what the user typed is checked before where it can run (#156).
-            compute = resolve_compute(
-                compute,
-                api_models.supported_backends(model_id),
-                what=f"model {model_id!r}",
+            # Frame count from the PTS timestamp map (Tenet 8 / CLAUDE.md frame-count rule), not
+            # cv2's CAP_PROP_FRAME_COUNT estimate — so the n_frames check matches what's sampleable.
+            available += sum(
+                len(recording_store.load_active_timestamps(recording.dir, data, i))
+                for i in range(len(files))
             )
+        if cfg.n_frames > available:
+            raise ValueError(
+                f"n_frames={cfg.n_frames} exceeds the {available} frames available across "
+                "the selected recordings"
+            )
+        status = self.check_model_access(cfg.model_id)
+        if not status.ready:
+            raise ValueError(f"{cfg.model_id} is not ready — {status.message}")
+        # Last: what the user typed is checked before where it can run (#156).
+        compute = resolve_compute(
+            compute, api_models.supported_backends(model_id), what=f"model {model_id!r}"
+        )
 
+        # The copy is taken once the launch has passed its checks, and before its
+        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        with code_copies.for_launch() as code:
             dataset_id = datasets_store.next_dataset_id(self._dir)
             job = LabelingJob(
                 job_id=dataset_id,
@@ -4199,7 +4195,7 @@ class Experiment:
             )
             executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
             executor.submit(job, code=code)
-            return DatasetRun(ExecutorRunHandle(executor, dataset_id), self, dataset_id)
+        return DatasetRun(ExecutorRunHandle(executor, dataset_id), self, dataset_id)
 
     # --- Keypoints (§26): one-line methods delegating to api/keypoints.py -------- #
     # Each keypoint PR (2 example sets, 4 detect) adds its
@@ -4425,32 +4421,35 @@ class Experiment:
             CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
-        with code_copies.for_launch() as code:
-            import_runner_modules(_PIPELINE_RUNNERS)
-            ddir = datasets_store.dataset_dir(self._dir, dataset_id)
-            if not (ddir / datasets_store.DATASET_FILENAME).is_file():
-                raise FileNotFoundError(f"dataset {dataset_id!r} not found")
-            if datasets_store.read_dataset_yaml(ddir).get("status") != "complete":
-                raise ValueError(f"dataset {dataset_id!r} is not complete")
-            trainer_cls = TRAINERS.get(trainer_id)
-            if trainer_cls is None:
-                raise ValueError(
-                    f"unknown trainer_id {trainer_id!r}; available: {sorted(TRAINERS)}"
-                )
-            trainer = trainer_cls()
-            if not trainer.is_ready():
-                raise ValueError(
-                    f"trainer {trainer_id!r} is not ready (install its backend)"
-                )
-            compute = resolve_compute(
-                compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        import_runner_modules(_PIPELINE_RUNNERS)
+        ddir = datasets_store.dataset_dir(self._dir, dataset_id)
+        if not (ddir / datasets_store.DATASET_FILENAME).is_file():
+            raise FileNotFoundError(f"dataset {dataset_id!r} not found")
+        if datasets_store.read_dataset_yaml(ddir).get("status") != "complete":
+            raise ValueError(f"dataset {dataset_id!r} is not complete")
+        trainer_cls = TRAINERS.get(trainer_id)
+        if trainer_cls is None:
+            raise ValueError(
+                f"unknown trainer_id {trainer_id!r}; available: {sorted(TRAINERS)}"
             )
-            hyperparams = trainer.validate_hyperparams(hyperparams or {})
-            # A base checkpoint that cannot learn the dataset's labels (a -seg base on a pose
-            # dataset, or the reverse) fails here, before anything is downloaded or written.
-            check_base = getattr(trainer, "check_base_model", None)
-            if check_base is not None:
-                check_base(base_model, ddir)
+        trainer = trainer_cls()
+        if not trainer.is_ready():
+            raise ValueError(
+                f"trainer {trainer_id!r} is not ready (install its backend)"
+            )
+        compute = resolve_compute(
+            compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
+        )
+        hyperparams = trainer.validate_hyperparams(hyperparams or {})
+        # A base checkpoint that cannot learn the dataset's labels (a -seg base on a pose
+        # dataset, or the reverse) fails here, before anything is downloaded or written.
+        check_base = getattr(trainer, "check_base_model", None)
+        if check_base is not None:
+            check_base(base_model, ddir)
+        # The copy is taken once the launch has passed its checks, and before its
+        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        with code_copies.for_launch() as code:
             model_id = models_store.next_model_id(self._dir)
             job = TrainingJob(
                 job_id=model_id,
@@ -4481,10 +4480,9 @@ class Experiment:
                 },
             )
             executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-            executor.submit(
-                job, code=code
-            )  # run_dir = models/<id>/; writes job.json there
-            return ModelRun(ExecutorRunHandle(executor, model_id), self, model_id)
+            # Run_dir = models/<id>/; writes job.json there
+            executor.submit(job, code=code)
+        return ModelRun(ExecutorRunHandle(executor, model_id), self, model_id)
 
     def resume_training(self, model_id: str) -> ModelRun:
         """Resume a training that was killed or crashed mid-run (cancelled / failed) from
@@ -4504,57 +4502,59 @@ class Experiment:
             CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        import_runner_modules(_PIPELINE_RUNNERS)
+        mdir = models_store.model_dir(self._dir, model_id)
+        record = models_store.read_model_yaml(mdir)  # FileNotFoundError if absent
+        status = record.get("status")
+        if status == "partial":
+            raise ValueError(
+                f"model {model_id!r} stopped cleanly, so its training is finished and its "
+                "checkpoint holds nothing to resume. Its best weights are usable as they are; "
+                "train a new model to train further."
+            )
+        if status not in RESUMABLE_TRAINING_STATUSES:
+            raise ValueError(
+                f"model {model_id!r} is {status!r}; only a cancelled or failed training "
+                "can be resumed"
+            )
+        try:
+            job = rundir.read_job(
+                mdir
+            )  # the original TrainingJob (run_dir = models/<id>/)
+        except StoredFormatError:
+            raise  # a newer Detail's job: say so, not "no recorded training job"
+        except (FileNotFoundError, KeyError, ValueError) as exc:
+            raise ValueError(
+                f"model {model_id!r} has no recorded training job to resume ({exc})"
+            ) from exc
+        trainer_cls = TRAINERS.get(job.trainer_id)
+        if trainer_cls is None:
+            raise ValueError(
+                f"unknown trainer_id {job.trainer_id!r} for model {model_id!r}"
+            )
+        if trainer_cls().checkpoint_path(mdir) is None:
+            raise ValueError(
+                f"model {model_id!r} has no checkpoint to resume from — train it first"
+            )
+        live = live_process_pid(mdir)
+        if live is not None:
+            raise ValueError(
+                f"model {model_id!r} still has a training process running (pid {live}) — "
+                "cancel it in DETAIL before resuming. A force-kill of the trainer alone "
+                "leaves the worker above it alive and holding the GPU."
+            )
+        # The copy is taken once the launch has passed its checks, and before its
+        # first write: a refused launch makes none (§6 *A run keeps its code*).
         with code_copies.for_launch() as code:
-            import_runner_modules(_PIPELINE_RUNNERS)
-            mdir = models_store.model_dir(self._dir, model_id)
-            record = models_store.read_model_yaml(mdir)  # FileNotFoundError if absent
-            status = record.get("status")
-            if status == "partial":
-                raise ValueError(
-                    f"model {model_id!r} stopped cleanly, so its training is finished and its "
-                    "checkpoint holds nothing to resume. Its best weights are usable as they are; "
-                    "train a new model to train further."
-                )
-            if status not in RESUMABLE_TRAINING_STATUSES:
-                raise ValueError(
-                    f"model {model_id!r} is {status!r}; only a cancelled or failed training "
-                    "can be resumed"
-                )
-            try:
-                job = rundir.read_job(
-                    mdir
-                )  # the original TrainingJob (run_dir = models/<id>/)
-            except StoredFormatError:
-                raise  # a newer Detail's job: say so, not "no recorded training job"
-            except (FileNotFoundError, KeyError, ValueError) as exc:
-                raise ValueError(
-                    f"model {model_id!r} has no recorded training job to resume ({exc})"
-                ) from exc
-            trainer_cls = TRAINERS.get(job.trainer_id)
-            if trainer_cls is None:
-                raise ValueError(
-                    f"unknown trainer_id {job.trainer_id!r} for model {model_id!r}"
-                )
-            if trainer_cls().checkpoint_path(mdir) is None:
-                raise ValueError(
-                    f"model {model_id!r} has no checkpoint to resume from — train it first"
-                )
-            live = live_process_pid(mdir)
-            if live is not None:
-                raise ValueError(
-                    f"model {model_id!r} still has a training process running (pid {live}) — "
-                    "cancel it in DETAIL before resuming. A force-kill of the trainer alone "
-                    "leaves the worker above it alive and holding the GPU."
-                )
             models_store.set_model_status(mdir, "running")
             # A cancelled/partial run left a `cancel` marker in the run dir; clear it or the resumed
             # worker's cancel watcher sees it and immediately re-cancels (cf. api/annotation.py).
             rundir.clear_cancel(mdir)
             executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-            executor.submit(
-                job, code=code
-            )  # same run dir: last.pt is present, so the runner resumes
-            return ModelRun(ExecutorRunHandle(executor, model_id), self, model_id)
+            # Same run dir: last.pt is present, so the runner resumes
+            executor.submit(job, code=code)
+        return ModelRun(ExecutorRunHandle(executor, model_id), self, model_id)
 
     def delete_dataset(self, dataset_id: str) -> None:
         """Delete a training dataset (images + labels + ``dataset.yaml``).
@@ -5123,36 +5123,39 @@ class Experiment:
             CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        from detail.api import exporters
+        from detail.pipeline.export_run import EXPORT_ROOTS_KEY
+        from detail.storage import roots
+
+        import_runner_modules(_PIPELINE_RUNNERS)
+        subject = exporters.ExportSubject(subject_kind, self._dir, subject_id)
+        targets = [exporters.target(subject_kind, t) for t in target_ids]
+        for target in targets:
+            reason = exporters.unavailable_reason(target, subject)
+            if reason is not None:
+                raise exporters.ExportError(
+                    f"cannot export {target.label.lower()}: {reason}"
+                )
+        self._check_export_recordings(subject, scope)
+        exporters.check_request(subject, targets, scope, options)
+        if options.get("theme") is not None:
+            from detail.core.chart_theme import theme as chart_theme
+
+            # Refused here, where the caller can see it, rather than in the worker minutes later
+            # as a failed run.
+            chart_theme(options["theme"])
+
+        parent = Path(parent).expanduser()
+        parent.mkdir(parents=True, exist_ok=True)
+        alias = roots.resolve_or_register(EXPORT_ROOTS_KEY, parent)
+        rel = parent.resolve().relative_to(
+            roots.root(EXPORT_ROOTS_KEY, alias).resolve()
+        )
+
+        # The copy is taken once the launch has passed its checks, and before its
+        # first write: a refused launch makes none (§6 *A run keeps its code*).
         with code_copies.for_launch() as code:
-            from detail.api import exporters
-            from detail.pipeline.export_run import EXPORT_ROOTS_KEY
-            from detail.storage import roots
-
-            import_runner_modules(_PIPELINE_RUNNERS)
-            subject = exporters.ExportSubject(subject_kind, self._dir, subject_id)
-            targets = [exporters.target(subject_kind, t) for t in target_ids]
-            for target in targets:
-                reason = exporters.unavailable_reason(target, subject)
-                if reason is not None:
-                    raise exporters.ExportError(
-                        f"cannot export {target.label.lower()}: {reason}"
-                    )
-            self._check_export_recordings(subject, scope)
-            exporters.check_request(subject, targets, scope, options)
-            if options.get("theme") is not None:
-                from detail.core.chart_theme import theme as chart_theme
-
-                # Refused here, where the caller can see it, rather than in the worker minutes later
-                # as a failed run.
-                chart_theme(options["theme"])
-
-            parent = Path(parent).expanduser()
-            parent.mkdir(parents=True, exist_ok=True)
-            alias = roots.resolve_or_register(EXPORT_ROOTS_KEY, parent)
-            rel = parent.resolve().relative_to(
-                roots.root(EXPORT_ROOTS_KEY, alias).resolve()
-            )
-
             run_id = export_runs_store.reserve_export_id(self._dir)
             job = ExportJob(
                 job_id=run_id,
@@ -5184,7 +5187,7 @@ class Experiment:
             )
             executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
             executor.submit(job, code=code)
-            return ExportRun(ExecutorRunHandle(executor, run_id), self, run_id)
+        return ExportRun(ExecutorRunHandle(executor, run_id), self, run_id)
 
     def _check_export_recordings(self, subject, scope) -> None:
         """Refuse a recordings scope that names something this export does not span.
@@ -5314,12 +5317,15 @@ class Experiment:
             CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self.dir)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        import_runner_modules(_PIPELINE_RUNNERS)
+        module = ANALYSIS_MODULES.get(module_id)
+        if module is None:
+            raise ValueError(f"unknown analysis module: {module_id!r}")
+        config = module.validate(self._dir, dict(config))
+        # The copy is taken once the launch has passed its checks, and before its
+        # first write: a refused launch makes none (§6 *A run keeps its code*).
         with code_copies.for_launch() as code:
-            import_runner_modules(_PIPELINE_RUNNERS)
-            module = ANALYSIS_MODULES.get(module_id)
-            if module is None:
-                raise ValueError(f"unknown analysis module: {module_id!r}")
-            config = module.validate(self._dir, dict(config))
             run_id = analysis_store.reserve_analysis_id(self._dir)
             job = module.build_job(run_id, config)
             # An initial record so the run is discoverable while it runs, written
@@ -5338,10 +5344,9 @@ class Experiment:
                 },
             )
             executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-            executor.submit(
-                job, code=code
-            )  # run_dir = analysis/<run_id>/; writes job.json there
-            return AnalysisRun(ExecutorRunHandle(executor, run_id), self, run_id)
+            # Run_dir = analysis/<run_id>/; writes job.json there
+            executor.submit(job, code=code)
+        return AnalysisRun(ExecutorRunHandle(executor, run_id), self, run_id)
 
     def run_comparison(self, config, *, progress=None, stop_check=None):
         """Run a §24 comparison — group statistics across recording metadata — and save it."""

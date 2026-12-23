@@ -321,7 +321,9 @@ def start_detached(
 
     The environment is :func:`copy_process_env`'s. Right after the process starts, the
     in-use file that keeps the copy while it runs is written
-    (``code_copies.record_in_use``; nothing for a process that has already exited). The
+    (``code_copies.record_in_use``; nothing for a process that has already exited). If
+    that write fails, the process is stopped and reaped before the error leaves this
+    call: it raises only with nothing left running. The
     ``Popen`` is registered with ``_own_child``; the caller keeps it, so a running child is
     never garbage-collected with a warning. No working folder is set: no process of a run
     is started inside a copy, which Windows could then not remove.
@@ -341,8 +343,26 @@ def start_detached(
             **new_process_group_kwargs(),
         )
     _own_child(proc)
-    code_copies.record_in_use(code, proc.pid)
+    try:
+        code_copies.record_in_use(code, proc.pid)
+    except BaseException:
+        # The process is running and no handle to it has left this call, so nothing
+        # else could ever stop it: a launch would record "failed to launch" over a
+        # live coordinator, and a worker would run with no pid recorded (#260).
+        _stop_unreturned(proc)
+        raise
     return proc
+
+
+def _stop_unreturned(proc: subprocess.Popen) -> None:
+    """Stop a process this module started and has not yet handed to its caller, with
+    everything it started, and reap it. For the step that fails after the start: the
+    caller's error is the one to report, and the process must not outlive it."""
+    _kill_tree(proc.pid, force=True)
+    try:
+        proc.wait(timeout=_REAP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        pass  # unreapable; the caller's error is the one to report
 
 
 def spawn_coordinator(
@@ -596,11 +616,7 @@ class LocalExecutor(Executor):
             rundir.set_pid(run_dir, proc.pid)  # so a later/restarted cancel can find it
         except BaseException:
             # No handle leaves this call, so nothing else could ever stop this worker (#260).
-            _kill_tree(proc.pid, force=True)
-            try:
-                proc.wait(timeout=_REAP_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                pass  # unreapable; the caller's error is the one to report
+            _stop_unreturned(proc)
             raise
         self._runs[job.job_id] = run_dir
         self._procs[job.job_id] = proc

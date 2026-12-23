@@ -29,7 +29,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -38,12 +37,7 @@ from detail.api.experiment import Experiment
 from detail.core import child_python
 from detail.core import codefiles
 from detail.core import processes
-from detail.core.dataclasses import ComputeTarget
-from detail.core.dataclasses import DetectionJob
 from detail.core.dataclasses import JobStatus
-from detail.core.dataclasses import Prompt
-from detail.core.dataclasses import PromptTarget
-from detail.core.dataclasses import TextCue
 from detail.executor import local
 from detail.executor import rundir
 from detail.executor import worker
@@ -181,22 +175,10 @@ def _missing_text(code: code_copies.CodeCopy) -> str:
     )
 
 
-def _detection_job() -> DetectionJob:
-    return DetectionJob(
-        job_id="det_01",
-        recording_id="recording_001",
-        model_id="sam3",
-        prompt=Prompt(targets=[PromptTarget("mouse", TextCue("mouse"))]),
-        conf_threshold=0.5,
-        compute=ComputeTarget("cpu", None, None, None),
-        created_at="2026-01-01T00:00:00Z",
-    )
-
-
 def _job(experiment_dir: Path) -> Path:
     run_dir = Path(experiment_dir) / "runs" / "det_01"
     run_dir.mkdir(parents=True)
-    rundir.init_run_dir(run_dir, _detection_job())
+    rundir.init_run_dir(run_dir, code_stand_in.detection_job())
     return run_dir
 
 
@@ -287,13 +269,6 @@ def _log_lines(log: Path) -> list[str]:
 def _left(markers: Path) -> list[str]:
     """What the stand-in runner left, without the pids: ``imported``, ``ran``."""
     return sorted(entry.name.split("-")[0] for entry in markers.iterdir())
-
-
-def _until(condition, what: str) -> None:
-    deadline = time.monotonic() + _TIMEOUT_S
-    while not condition():
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.02)
 
 
 # --------------------------------------------------------------------------- #
@@ -441,9 +416,13 @@ def test_a_killed_coordinator_and_worker_keep_nothing_after_the_next_sweep(
                     run_dir, (_RUNNER,), entrypoint="copy_guard_coordinator", code=code
                 )
             )
-        _until(lambda: "ran" in _left(markers), "the worker to start its job")
+        code_stand_in.until(
+            lambda: "ran" in _left(markers), "the worker to start its job"
+        )
         # Its pid is recorded after its in-use file is written, so both are there now.
-        _until(lambda: rundir.read_pid(job_dir) is not None, "the worker's pid")
+        code_stand_in.until(
+            lambda: rundir.read_pid(job_dir) is not None, "the worker's pid"
+        )
         pids.append(rundir.read_pid(job_dir))
 
         # The launch's own hold went with the launch; each process has a file of its own.
@@ -458,7 +437,9 @@ def test_a_killed_coordinator_and_worker_keep_nothing_after_the_next_sweep(
         if pids:
             local.reap_coordinator(pids[0])
     for pid in pids:
-        _until(lambda: processes.process_start(pid) is None, f"process {pid} to end")
+        code_stand_in.until(
+            lambda: processes.process_start(pid) is None, f"process {pid} to end"
+        )
 
     assert len(list(in_use.iterdir())) == 2  # nothing deleted its own file
     assert code_copies.sweep() == [code.key]

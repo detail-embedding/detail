@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from detail.configs.keypoint_dataset import KeypointDatasetConfig
+from detail.core import codefiles
 from detail.core.keypoints import KeypointDatasetJob
 from detail.core.registries import KEYPOINT_MODELS, TRAINERS
 from detail.core.utils import default_compute, resolve_compute, utc_timestamp
@@ -610,31 +611,34 @@ def keypoint_dataset(
         CodeCopyError: The run's copy of Detail's code could not be made.
     """
     experiment_lock.require_experiment_lock(experiment.dir)  # a launch (§15)
-    with code_copies.for_launch() as code:
-        from detail.api.experiment import DatasetRun, _PIPELINE_RUNNERS
-        from detail.executor.handles import ExecutorRunHandle
-        from detail.executor.local import LocalExecutor
-        from detail.executor.runners import import_runner_modules
+    codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+    from detail.api.experiment import DatasetRun, _PIPELINE_RUNNERS
+    from detail.executor.handles import ExecutorRunHandle
+    from detail.executor.local import LocalExecutor
+    from detail.executor.runners import import_runner_modules
 
-        import_runner_modules(_PIPELINE_RUNNERS)
-        cfg, teacher, cutoff, compute = plan_keypoint_dataset(
-            experiment,
-            name,
-            detect_runs,
-            n_frames,
-            val_split=val_split,
-            score_cutoff=score_cutoff,
-            exclude_audit_s=exclude_audit_s,
-            every_n_frames=every_n_frames,
-            example_set=example_set,
-            tracking=tracking,
-            model_id=model_id,
-            model_variant=model_variant,
-            label_compute=label_compute,
-            settings=settings,
-            teacher=teacher,
-        )
-        by_model = teacher["kind"] == "model"
+    import_runner_modules(_PIPELINE_RUNNERS)
+    cfg, teacher, cutoff, compute = plan_keypoint_dataset(
+        experiment,
+        name,
+        detect_runs,
+        n_frames,
+        val_split=val_split,
+        score_cutoff=score_cutoff,
+        exclude_audit_s=exclude_audit_s,
+        every_n_frames=every_n_frames,
+        example_set=example_set,
+        tracking=tracking,
+        model_id=model_id,
+        model_variant=model_variant,
+        label_compute=label_compute,
+        settings=settings,
+        teacher=teacher,
+    )
+    by_model = teacher["kind"] == "model"
+    # The copy is taken once the launch has passed its checks, and before its
+    # first write: a refused launch makes none (§6 *A run keeps its code*).
+    with code_copies.for_launch() as code:
         dataset_id = datasets_store.next_dataset_id(experiment.dir)
         job = KeypointDatasetJob(
             job_id=dataset_id,
@@ -678,9 +682,7 @@ def keypoint_dataset(
         )
         executor = LocalExecutor(experiment.dir, runner_modules=_PIPELINE_RUNNERS)
         executor.submit(job, code=code)
-        return DatasetRun(
-            ExecutorRunHandle(executor, dataset_id), experiment, dataset_id
-        )
+    return DatasetRun(ExecutorRunHandle(executor, dataset_id), experiment, dataset_id)
 
 
 def check_pose_base(base_model: str) -> None:
@@ -729,44 +731,45 @@ def distill_keypoints(
         CodeCopyError: The run's copy of Detail's code could not be made.
     """
     experiment_lock.require_experiment_lock(experiment.dir)  # a launch (§15)
-    with code_copies.for_launch() as code:
-        from detail.api.experiment import _PIPELINE_RUNNERS
-        from detail.executor.local import spawn_coordinator
-        from detail.executor.runners import import_runner_modules
+    codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+    from detail.api.experiment import _PIPELINE_RUNNERS
+    from detail.executor.local import spawn_coordinator
+    from detail.executor.runners import import_runner_modules
 
-        import_runner_modules(_PIPELINE_RUNNERS)
-        cfg, teacher, cutoff, compute = plan_keypoint_dataset(
-            experiment,
-            name,
-            detect_runs,
-            n_frames,
-            val_split=val_split,
-            score_cutoff=score_cutoff,
-            exclude_audit_s=exclude_audit_s,
-            every_n_frames=every_n_frames,
-            example_set=example_set,
-            tracking=tracking,
-            model_id=model_id,
-            model_variant=model_variant,
-            label_compute=label_compute,
-            settings=settings,
+    import_runner_modules(_PIPELINE_RUNNERS)
+    cfg, teacher, cutoff, compute = plan_keypoint_dataset(
+        experiment,
+        name,
+        detect_runs,
+        n_frames,
+        val_split=val_split,
+        score_cutoff=score_cutoff,
+        exclude_audit_s=exclude_audit_s,
+        every_n_frames=every_n_frames,
+        example_set=example_set,
+        tracking=tracking,
+        model_id=model_id,
+        model_variant=model_variant,
+        label_compute=label_compute,
+        settings=settings,
+    )
+    by_model = teacher["kind"] == "model"
+    check_pose_base(base_model)
+    trainer_cls = TRAINERS.get(trainer_id)
+    if trainer_cls is None:
+        raise ValueError(
+            f"unknown trainer_id {trainer_id!r}; available: {sorted(TRAINERS)}"
         )
-        by_model = teacher["kind"] == "model"
-        check_pose_base(base_model)
-        trainer_cls = TRAINERS.get(trainer_id)
-        if trainer_cls is None:
-            raise ValueError(
-                f"unknown trainer_id {trainer_id!r}; available: {sorted(TRAINERS)}"
-            )
-        trainer = trainer_cls()
-        if not trainer.is_ready():
-            raise ValueError(
-                f"trainer {trainer_id!r} is not ready (install its backend)"
-            )
-        train_compute = resolve_compute(
-            train_compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
-        )
-        hyperparams = trainer.validate_hyperparams(hyperparams or {})
+    trainer = trainer_cls()
+    if not trainer.is_ready():
+        raise ValueError(f"trainer {trainer_id!r} is not ready (install its backend)")
+    train_compute = resolve_compute(
+        train_compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
+    )
+    hyperparams = trainer.validate_hyperparams(hyperparams or {})
+    # The copy is taken once the launch has passed its checks, and before its
+    # first write: a refused launch makes none (§6 *A run keeps its code*).
+    with code_copies.for_launch() as code:
         run_id = distill_store.next_distill_id(experiment.dir)
         config = {
             "name": str(name).strip(),
@@ -807,15 +810,14 @@ def distill_keypoints(
                 entrypoint="detail.executor.distill_coordinator",
                 code=code,
             )
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 — re-raised; must not leave it "running"
+        # Re-raised; must not leave it "running".
+        except Exception as exc:  # noqa: BLE001
             experiment._fail_distill_record(
                 run_id, f"coordinator failed to launch: {exc}"
             )
             raise
-        distill_store.set_coordinator_pid(experiment.dir, run_id, pid)
-        return experiment.attach_distill_run(run_id)
+    distill_store.set_coordinator_pid(experiment.dir, run_id, pid)
+    return experiment.attach_distill_run(run_id)
 
 
 def register_student(experiment: "Experiment", run_id: str, record: dict) -> dict:

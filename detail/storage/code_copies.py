@@ -328,7 +328,7 @@ def _remove_quietly(path: Path) -> None:
         _log.warning("Could not remove %s; a later sweep will: %s", path, exc)
 
 
-def _make(folder: Path, key: str, start: codefiles.CodeState) -> None:
+def _make(folder: Path, key: str, fingerprint: str) -> None:
     """Copy the running package into ``folder/key``, whole or not at all.
 
     Raises:
@@ -341,19 +341,19 @@ def _make(folder: Path, key: str, start: codefiles.CodeState) -> None:
         # back. A file that changed while it was copied shows as another fingerprint.
         written = buildinfo.copy_package(package, stage / "detail")
         build = buildinfo.write_copy_facts(stage, package.parent, fingerprint=written)
-        if build.fingerprint != start.fingerprint:
+        if build.fingerprint != fingerprint:
             raise CodeChangedError(codefiles.UPDATED_TEXT)
 
 
 def _reuse_or_make(
     folder: Path,
-    start: codefiles.CodeState,
+    fingerprint: str,
     progress: Callable[[str, float, str], None] | None,
 ) -> CodeCopy:
-    key = _key(start.fingerprint)
+    key = _key(fingerprint)
     copy = folder / key
     if copy.exists():
-        if _is_whole(copy, start.fingerprint):
+        if _is_whole(copy, fingerprint):
             return _copy_of(copy)
         if key in in_use_keys(folder):
             raise CodeCopyError(
@@ -367,7 +367,7 @@ def _reuse_or_make(
             _delete_quietly(aside)
     if progress is not None:
         progress("Copying Detail's code", 0.0, "")
-    _make(folder, key, start)
+    _make(folder, key, fingerprint)
     return _copy_of(copy)
 
 
@@ -397,8 +397,9 @@ def for_launch(
         yield running
         return
     codefiles.require_unchanged()
-    start = codefiles.started_code()
-    assert start is not None  # require_unchanged recorded it
+    # Read now if this is the process's first launch: the files still have the sizes
+    # and times of the start, so their content is what the process started with.
+    fingerprint = codefiles.started_fingerprint()
 
     def waiting() -> None:
         if progress is not None:
@@ -408,7 +409,7 @@ def for_launch(
     try:
         folder.mkdir(parents=True, exist_ok=True)
         with atomic.file_lock(folder / LOCK_FILENAME, waiting=waiting):
-            code = _reuse_or_make(folder, start, progress)
+            code = _reuse_or_make(folder, fingerprint, progress)
             held = record_in_use(code, os.getpid())
             # After the hold, so the copy this launch uses is never the one it removes.
             _sweep_locked(folder)

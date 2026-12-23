@@ -33,7 +33,6 @@ import os
 import shutil
 import signal
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -45,6 +44,7 @@ from detail.executor import local
 from detail.storage import code_copies
 from detail.storage import experiment as experiment_store
 from detail.storage import runs as runs_store
+from tests import code_stand_in
 
 #: Hang detector for one step of the scenario: a launcher, a coordinator and a worker
 #: start one after another before a worker reaches the gate.
@@ -176,13 +176,6 @@ def _kill(proc: subprocess.Popen) -> None:
     proc.wait(timeout=30)
 
 
-def _until(condition, what: str) -> None:
-    deadline = time.monotonic() + _TIMEOUT_S
-    while not condition():
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.02)
-
-
 def _copies(folder: Path) -> dict[str, tuple[bool, str]]:
     """Each copy in the folder: whether a live process keeps it, and its probe's text."""
     return {
@@ -274,7 +267,7 @@ def update(tmp_path_factory) -> dict:
                 raise AssertionError(f"the {launch} launcher failed:\n{log}")
             return False
 
-        _until(written, name)
+        code_stand_in.until(written, name)
         text = path.read_text(encoding="utf-8-sig")
         return json.loads(text) if name.endswith(".json") else text
 
@@ -314,7 +307,9 @@ def update(tmp_path_factory) -> dict:
 
             # A coordinator outlives its run's last write by a moment, and a copy is kept
             # while it lives: wait for the processes, then sweep once.
-            _until(lambda: not code_copies.in_use_keys(copies), "the runs' processes")
+            code_stand_in.until(
+                lambda: not code_copies.in_use_keys(copies), "the runs' processes"
+            )
             seen["swept"] = code_copies.sweep()
             seen["left"] = sorted(entry.name for entry in copies.iterdir())
             seen["in_use_left"] = sorted(

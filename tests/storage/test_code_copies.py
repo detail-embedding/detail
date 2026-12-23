@@ -196,6 +196,7 @@ def test_a_file_changed_while_it_is_copied_refuses_the_launch(
 ):
     """The start says one thing and the staged copy another: nothing is moved into place."""
     codefiles.note_started_code()
+    codefiles.started_fingerprint()  # an earlier launch took it
     stale = codefiles.started_code()
     (package / "cli.py").write_text("# an update\n", encoding="utf-8")
     # The launch's own look found nothing changed; the file changed just after it.

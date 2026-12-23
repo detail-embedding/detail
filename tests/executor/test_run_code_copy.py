@@ -28,7 +28,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -36,12 +35,7 @@ import pytest
 from detail.api._runner_modules import EXTRA_RUNNER_MODULES_ENV
 from detail.core import child_python
 from detail.core import codefiles
-from detail.core.dataclasses import ComputeTarget
-from detail.core.dataclasses import DetectionJob
 from detail.core.dataclasses import JobStatus
-from detail.core.dataclasses import Prompt
-from detail.core.dataclasses import PromptTarget
-from detail.core.dataclasses import TextCue
 from detail.executor import local
 from detail.executor import rundir
 from detail.executor.runners import JOB_RUNNERS
@@ -339,18 +333,6 @@ def runner(stand_ins, monkeypatch):
         sys.modules.pop(name, None)
 
 
-def _detection_job() -> DetectionJob:
-    return DetectionJob(
-        job_id="det_01",
-        recording_id="recording_001",
-        model_id="sam3",
-        prompt=Prompt(targets=[PromptTarget("mouse", TextCue("mouse"))]),
-        conf_threshold=0.5,
-        compute=ComputeTarget("cpu", None, None, None),
-        created_at="2026-01-01T00:00:00Z",
-    )
-
-
 # --------------------------------------------------------------------------- #
 # a run launched through the API
 # --------------------------------------------------------------------------- #
@@ -426,7 +408,7 @@ def test_a_job_submitted_with_a_copy_runs_from_it(tmp_path, runner):
     executor = local.LocalExecutor(
         tmp_path, runner_modules=(runner,), poll_interval=0.02
     )
-    job_id = executor.submit(_detection_job(), code=code)
+    job_id = executor.submit(code_stand_in.detection_job(), code=code)
     assert executor._procs[job_id].wait(timeout=_TIMEOUT_S) == 0
     assert executor.status(job_id) == JobStatus.COMPLETE
 
@@ -451,7 +433,7 @@ def test_a_coordinator_and_the_worker_it_starts_run_from_the_copy(tmp_path, runn
     run_dir = tmp_path / "distill" / "run_001"
     for folder in (run_dir, tmp_path / "runs" / "det_01"):
         folder.mkdir(parents=True)
-    rundir.init_run_dir(tmp_path / "runs" / "det_01", _detection_job())
+    rundir.init_run_dir(tmp_path / "runs" / "det_01", code_stand_in.detection_job())
     pid = local.spawn_coordinator(
         run_dir, (runner,), entrypoint="code_copy_where_coordinator", code=code
     )

@@ -53,4 +53,5 @@ def test_every_command_records_the_code_it_started_with(tmp_path, monkeypatch):
     result = CliRunner().invoke(cli_module.main, ["--help"])
     assert result.exit_code == 0
     started = codefiles.started_code()
-    assert started.fingerprint == codefiles.read_state(package).fingerprint
+    assert started.stats == codefiles.read_state(package).stats
+    assert started.fingerprint is None  # no run was started: the files were not read

@@ -20,6 +20,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
 from detail.core import atomic
+from detail.core import codefiles
 from detail.core.dataclasses import (
     ComputeTarget,
     JobStatus,
@@ -2459,21 +2460,24 @@ class Recording:
             CodeCopyError: The run's copy of Detail's code could not be made.
         """
         experiment_lock.require_experiment_lock(self._experiment_dir)
-        with code_copies.for_launch() as code:
-            import_runner_modules(_PIPELINE_RUNNERS)
-            module = PROCESSING_MODULES.get(module_id)
-            if module is None:
-                raise ValueError(
-                    f"unknown module_id {module_id!r}; available: "
-                    f"{sorted(PROCESSING_MODULES)}"
-                )
-            data = recording_store.read_recording(self.dir)
-            # Resolve a batch <upstream>_spec to this recording's own run id before validate
-            # (§6.5). A no-op for the explicit-id path (CLI/typed wrappers) or a module
-            # with no lineage parent.
-            config = module.resolve_upstream_spec(self.dir, data, config)
-            config = module.validate(self.dir, data, config)
+        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        import_runner_modules(_PIPELINE_RUNNERS)
+        module = PROCESSING_MODULES.get(module_id)
+        if module is None:
+            raise ValueError(
+                f"unknown module_id {module_id!r}; available: "
+                f"{sorted(PROCESSING_MODULES)}"
+            )
+        data = recording_store.read_recording(self.dir)
+        # Resolve a batch <upstream>_spec to this recording's own run id before validate
+        # (§6.5). A no-op for the explicit-id path (CLI/typed wrappers) or a module
+        # with no lineage parent.
+        config = module.resolve_upstream_spec(self.dir, data, config)
+        config = module.validate(self.dir, data, config)
 
+        # The copy is taken once the launch has passed its checks, and before its
+        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        with code_copies.for_launch() as code:
             # Reserve the id + record atomically (under the recording lock) so concurrent runs on
             # this recording — e.g. several embeddings pinned to different GPUs — never collide on the
             # id or lose-update the record. The record is committed as PENDING, then submitted, then
@@ -2492,14 +2496,14 @@ class Recording:
             except Exception:
                 self._set_run_status(module.runs_key, run_id, JobStatus.FAILED.value)
                 raise
-            handle = _RecordedRun(
-                ExecutorRunHandle(executor, run_id), self, run_id, module.runs_key
-            )
-            # The worker is running from here on, and this handle is the only thing that can stop
-            # it: a raised read or write about the job would leave it running with no handle (#260).
-            # The record stays PENDING if this fails; `wait()` adopts the status again at the end.
-            handle._adopt_status()
-            return handle
+        handle = _RecordedRun(
+            ExecutorRunHandle(executor, run_id), self, run_id, module.runs_key
+        )
+        # The worker is running from here on, and this handle is the only thing that can stop
+        # it: a raised read or write about the job would leave it running with no handle (#260).
+        # The record stays PENDING if this fails; `wait()` adopts the status again at the end.
+        handle._adopt_status()
+        return handle
 
     def run_render_preview(
         self,

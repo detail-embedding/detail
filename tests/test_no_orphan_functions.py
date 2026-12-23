@@ -60,6 +60,9 @@ _CODE_COPIES = (
 )
 
 _ORPHANS_WITH_REASONS = {
+    "started_code": "reads back what a process recorded of its starting code (§6 *A run "
+    "keeps its code*); the tests of the start record and of each entry point read it. "
+    "Nothing in detail/ needs to: a launch asks started_fingerprint() and code_changed()",
     "list_copies": _CODE_COPIES + "for tests and diagnosis; `detail doctor`'s Code "
     "copies row reads the folder through it (#276)",
     "job_features": _NUMBER,

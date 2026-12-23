@@ -28,14 +28,10 @@ import psutil
 import pytest
 
 from detail.core import child_python
-from detail.core.dataclasses import ComputeTarget
-from detail.core.dataclasses import DetectionJob
-from detail.core.dataclasses import Prompt
-from detail.core.dataclasses import PromptTarget
-from detail.core.dataclasses import TextCue
 from detail.executor import local
 from detail.executor.runners import JOB_RUNNERS
 from detail.executor.runners import register_runner
+from detail.storage import code_copies
 from tests import code_stand_in
 
 #: Hang detector for a stand-in to write what it was told, which takes it a moment.
@@ -282,18 +278,6 @@ def test_the_callers_variables_come_after_the_inherited_and_before_the_arguments
 # --- the libraries record: to a coordinator's workers, and to nothing else ---------- #
 
 
-def _detection_job(job_id: str = "det_01") -> DetectionJob:
-    return DetectionJob(
-        job_id=job_id,
-        recording_id="recording_001",
-        model_id="sam3",
-        prompt=Prompt(targets=[PromptTarget("mouse", TextCue("mouse"))]),
-        conf_threshold=0.5,
-        compute=ComputeTarget("cpu", None, None, None),
-        created_at="2026-01-01T00:00:00Z",
-    )
-
-
 @contextlib.contextmanager
 def _worker_is_the_probe(monkeypatch):
     """``LocalExecutor.submit`` as it is, except that the module its worker runs is the
@@ -325,7 +309,9 @@ def _submit_a_worker(tmp_path, monkeypatch) -> Path:
     experiment = tmp_path / "experiment"
     with _worker_is_the_probe(monkeypatch):
         executor = local.LocalExecutor(experiment)
-        job_id = executor.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = executor.submit(
+            code_stand_in.detection_job(), code=code_stand_in.session_copy()
+        )
     return experiment / "runs" / job_id
 
 
@@ -504,3 +490,95 @@ def test_copy_process_env_is_exactly_what_a_started_process_finds(
     # And the comparison is of a whole environment, with the run's variables in it.
     assert found["DETAIL_CODE_COPY"] == str(start.kwargs["code"].root)
     assert len(found) > len(local.RUN_ENV_VARIABLES)
+
+
+# --- a start whose in-use file cannot be written -------------------------------------- #
+@pytest.fixture
+def started(monkeypatch):
+    """Every ``Popen`` the module registers during the test: what ``start_detached``
+    started, whether or not it went on to hand it back."""
+    found: list[subprocess.Popen] = []
+    real = local._own_child
+
+    def own_child(proc):
+        found.append(proc)
+        return real(proc)
+
+    monkeypatch.setattr(local, "_own_child", own_child)
+    yield found
+    for proc in found:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(_TIMEOUT_S)
+
+
+def _refuse_the_in_use_file(monkeypatch) -> None:
+    def refuse(code, pid):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(local.code_copies, "record_in_use", refuse)
+
+
+def test_a_start_that_cannot_record_its_process_leaves_none_running(
+    tmp_path, probe, started, monkeypatch
+):
+    """The in-use file is written after the process has started. If that write fails,
+    no handle has left the call, so nothing else could ever stop the process: the start
+    stops it itself before it raises (the class of #260)."""
+    _refuse_the_in_use_file(monkeypatch)
+    with pytest.raises(OSError, match="No space left"):
+        _start_probe(tmp_path, "one")
+    (proc,) = started
+    assert proc.poll() is not None, "the process outlived the start that failed"
+
+
+def test_a_submit_whose_start_fails_leaves_no_worker_and_no_pid(
+    tmp_path, probe, started, monkeypatch
+):
+    _refuse_the_in_use_file(monkeypatch)
+    with _worker_is_the_probe(monkeypatch):
+        executor = local.LocalExecutor(tmp_path / "experiment")
+        with pytest.raises(OSError, match="No space left"):
+            executor.submit(
+                code_stand_in.detection_job(), code=code_stand_in.session_copy()
+            )
+    (proc,) = started
+    assert proc.poll() is not None
+    assert executor._procs == {} and executor._runs == {}
+
+
+def test_a_coordinator_whose_start_fails_is_not_kept(
+    tmp_path, probe, started, monkeypatch
+):
+    _refuse_the_in_use_file(monkeypatch)
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    run_dir.mkdir(parents=True)
+    kept = list(local._SPAWNED_COORDINATORS)
+    with pytest.raises(OSError, match="No space left"):
+        local.spawn_coordinator(
+            run_dir, (), entrypoint="env_probe", code=code_stand_in.session_copy()
+        )
+    (proc,) = started
+    assert proc.poll() is not None
+    assert local._SPAWNED_COORDINATORS == kept
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a folder this user cannot write in",
+)
+def test_a_real_failure_to_write_the_in_use_file_stops_the_process(
+    tmp_path, probe, started, monkeypatch
+):
+    """Nothing replaced: the copies folder's ``in_use/`` cannot be written in."""
+    monkeypatch.setenv(code_copies.COPIES_DIR_ENV, str(tmp_path / "copies"))
+    with code_copies.for_launch() as code:
+        in_use = code.root.parent / "in_use"
+        in_use.chmod(0o500)
+        try:
+            with pytest.raises(PermissionError):
+                _start_probe(tmp_path, "one", code=code)
+        finally:
+            in_use.chmod(0o700)
+    (proc,) = started
+    assert proc.poll() is not None

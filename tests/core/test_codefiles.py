@@ -56,14 +56,55 @@ def test_the_start_is_recorded_once(package):
     assert codefiles.code_changed() is False  # nothing recorded: nothing to compare
     codefiles.note_started_code()
     first = codefiles.started_code()
-    assert first.fingerprint == buildinfo.package_fingerprint(package)
+    assert sorted(first.stats) == sorted(code_package.FILES)
     (package / "cli.py").write_text("changed", encoding="utf-8")
     codefiles.note_started_code()
     assert codefiles.started_code() is first
 
 
+def test_the_start_reads_no_file_and_the_first_launch_takes_the_fingerprint(
+    package, monkeypatch
+):
+    """A command that starts no run pays for a scan, never for reading its code."""
+    read = []
+    real = buildinfo.package_fingerprint
+    monkeypatch.setattr(
+        buildinfo, "package_fingerprint", lambda p: read.append(p) or real(p)
+    )
+    codefiles.note_started_code()
+    assert codefiles.code_changed() is False
+    assert read == [] and codefiles.started_code().fingerprint is None
+
+    taken = codefiles.started_fingerprint()  # what a launch asks for
+    assert taken == real(package) and len(read) == 1
+    assert codefiles.started_code().fingerprint == taken
+    assert codefiles.started_fingerprint() == taken and len(read) == 1  # kept
+
+
+def test_before_the_first_launch_a_moved_file_time_cannot_be_told_from_a_change(
+    package,
+):
+    """The content the process started with was never read, so a touched file and a
+    rewritten one look the same: both refuse. Guessing "touched" would start a run on
+    code this process never loaded."""
+    codefiles.note_started_code()
+    original = (package / "cli.py").read_bytes()
+    (package / "cli.py").write_bytes(original)
+    os.utime(package / "cli.py", ns=(5_000_000_000, 5_000_000_000))
+    assert codefiles.code_changed() is True
+    with pytest.raises(CodeChangedError):
+        codefiles.started_fingerprint()
+    assert codefiles.started_code().fingerprint is None
+
+
+def test_a_process_with_no_start_has_no_fingerprint_to_give(package):
+    with pytest.raises(RuntimeError, match="recorded no starting code"):
+        codefiles.started_fingerprint()
+
+
 def test_code_changed_follows_content_not_times(package):
     codefiles.note_started_code()
+    codefiles.started_fingerprint()  # the first launch has been made
     start = codefiles.started_code()
     assert codefiles.code_changed() is False
 

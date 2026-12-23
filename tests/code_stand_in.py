@@ -11,9 +11,14 @@ hand.
 
 from __future__ import annotations
 
-from pathlib import Path
+import time
 
 from detail.core import codefiles
+from detail.core.dataclasses import ComputeTarget
+from detail.core.dataclasses import DetectionJob
+from detail.core.dataclasses import Prompt
+from detail.core.dataclasses import PromptTarget
+from detail.core.dataclasses import TextCue
 from detail.storage.code_copies import CodeCopy
 
 #: The copy this test process holds for its whole session (``conftest._session_code_copy``).
@@ -30,7 +35,7 @@ def session_copy() -> CodeCopy:
     return _session_copy
 
 
-def prepare_run(run_dir: Path | str, monkeypatch) -> CodeCopy:
+def prepare_run(monkeypatch) -> CodeCopy:
     """Ready a hand-built run for a test that starts or enters its process itself.
 
     For a ``main`` called in the test's own process (``worker.main``, a coordinator's
@@ -39,9 +44,34 @@ def prepare_run(run_dir: Path | str, monkeypatch) -> CodeCopy:
     test starts.
 
     Args:
-        run_dir: The run's folder. Nothing is written into it yet; the part that gives a
-            run its record of libraries will write that here.
         monkeypatch: The test's, so the variable is gone when the test ends.
     """
     monkeypatch.setenv(codefiles.COPY_ENV, str(codefiles.package_dir().parent))
     return session_copy()
+
+
+#: Hang detector for a wait on another process: it reaches the awaited state in about a
+#: second, and a test that waits this long has found a process that never will.
+WAIT_S = 60.0
+
+
+def until(condition, what: str, timeout: float = WAIT_S) -> None:
+    """Wait for ``condition()`` to hold; fail saying ``what`` never happened."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.02)
+
+
+def detection_job(job_id: str = "det_01") -> DetectionJob:
+    """A job for a stand-in runner registered as ``detection``: its fields are valid and
+    mean nothing."""
+    return DetectionJob(
+        job_id=job_id,
+        recording_id="recording_001",
+        model_id="sam3",
+        prompt=Prompt(targets=[PromptTarget("mouse", TextCue("mouse"))]),
+        conf_threshold=0.5,
+        compute=ComputeTarget("cpu", None, None, None),
+        created_at="2026-01-01T00:00:00Z",
+    )

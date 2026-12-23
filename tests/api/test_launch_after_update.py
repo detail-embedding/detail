@@ -73,10 +73,7 @@ def test_making_an_experiment_records_the_code_the_process_started_with(package)
     """A script has no entry point of Detail's: its first experiment records the start."""
     assert codefiles.started_code() is None
     Experiment(package.parent / "anywhere")
-    assert (
-        codefiles.started_code().fingerprint
-        == codefiles.read_state(package).fingerprint
-    )
+    assert codefiles.started_code().stats == codefiles.read_state(package).stats
 
 
 @pytest.mark.parametrize(
@@ -105,18 +102,21 @@ def test_a_comparison_starts_no_process_and_takes_no_copy(experiment, package):
 @pytest.mark.parametrize(
     "owner,name", STARTS_A_PROCESS, ids=[f"{o}.{n}" for o, n in STARTS_A_PROCESS]
 )
-def test_every_launch_takes_its_copy_before_its_own_checks(
+def test_a_launch_refused_by_its_own_check_takes_no_copy(
     experiment, package, tmp_path, owner, name
 ):
     """With the code unchanged the launch goes on to its own check, which refuses the
-    ``None`` it was handed. By then the copy exists: it was taken first, so the code
-    that checks a run's settings is the code that runs it."""
+    ``None`` it was handed. No copy was made for it: the copy is taken once the checks
+    have passed, right before the launch's first write, so a mistyped setting never
+    waits for one. (A launch that passes its checks is followed through a real run in
+    ``tests/executor/test_run_code_copy.py``.)"""
+    before = _files(experiment)
     with pytest.raises(Exception) as stopped:
         _launch(experiment, owner, name)
     assert not isinstance(stopped.value, (CodeChangedError, CodeCopyError))
-    (copy,) = code_copies.list_copies()
-    assert copy.key == code_copies._key(codefiles.started_code().fingerprint)
-    assert not copy.in_use, "the launch's own hold outlived the launch"
+    assert not (tmp_path / "copies").exists(), "a refused launch made a copy"
+    assert _files(experiment) == before
+    assert codefiles.started_code().fingerprint is None  # nor read the code
 
 
 def test_the_command_line_says_it_in_one_line(experiment, package):
