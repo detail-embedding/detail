@@ -21,6 +21,7 @@ with the code, so a reinstall under a running run is caught there instead.
 from __future__ import annotations
 
 import platform
+from collections.abc import Mapping
 from pathlib import Path
 
 from detail.core import buildinfo
@@ -43,6 +44,10 @@ LIBRARIES_CHANGED = (
 LIBRARIES_RECORD_MISSING = (
     "The record of the libraries this run started with is missing, so they cannot be "
     "checked. Start the rest again."
+)
+LIBRARIES_UNREADABLE = (
+    "The libraries installed here could not be read, so they cannot be checked. Start "
+    "the rest again."
 )
 
 
@@ -156,16 +161,20 @@ def check_libraries(path: Path | str) -> None:
     or cannot be read refuses too.
 
     Raises:
-        LibrariesChangedError: with the lines that changed, or saying the record is
-            missing.
+        LibrariesChangedError: with the lines that changed; or saying the record is
+            missing; or saying this process's own libraries could not be read (the list
+            of names in the copy it runs from is damaged), with that error as its cause.
     """
     try:
         recorded = read_libraries(path)
     except (OSError, StoredFormatError):
         recorded = None
-    if recorded is None:
+    if recorded is None or not isinstance(recorded.get("libraries"), Mapping):
         raise LibrariesChangedError(LIBRARIES_RECORD_MISSING)
-    changed = hostinfo.libraries_changed(recorded)
+    try:
+        changed = hostinfo.libraries_changed(recorded)
+    except (OSError, StoredFormatError) as unreadable:
+        raise LibrariesChangedError(LIBRARIES_UNREADABLE) from unreadable
     if changed:
         raise LibrariesChangedError(
             f"{LIBRARIES_CHANGED} Changed: {'; '.join(changed)}."

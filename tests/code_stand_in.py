@@ -11,15 +11,21 @@ hand.
 
 from __future__ import annotations
 
+import json
+import os
 import time
 from pathlib import Path
 
+import yaml
+
+from detail.core import atomic
 from detail.core import codefiles
 from detail.core.dataclasses import ComputeTarget
 from detail.core.dataclasses import DetectionJob
 from detail.core.dataclasses import Prompt
 from detail.core.dataclasses import PromptTarget
 from detail.core.dataclasses import TextCue
+from detail.executor import local
 from detail.executor import rundir
 from detail.storage import run_facts
 from detail.storage.code_copies import CodeCopy
@@ -98,3 +104,39 @@ def detection_job(job_id: str = "det_01") -> DetectionJob:
         compute=ComputeTarget("cpu", None, None, None),
         created_at="2026-01-01T00:00:00Z",
     )
+
+
+# --- what a test of a run's real processes reads and waits on -------------------------- #
+def read_json(path: Path | str):
+    """A JSON file another process wrote. Through the retrying read: on Windows a read
+    made the instant a file is moved into place, or while a scanner holds it, is refused
+    for a moment."""
+    return json.loads(atomic.read_text(path))
+
+
+def read_yaml(path: Path | str):
+    """A YAML file another process wrote, read as ``read_json`` reads."""
+    return yaml.safe_load(atomic.read_text(path))
+
+
+def same(path: Path | str) -> str:
+    """``path`` in the one spelling two processes agree on (links followed, case folded
+    where the file system folds it), to compare folders that processes report."""
+    return os.path.normcase(os.path.realpath(path))
+
+
+def path_with(folder: Path | str, inherited: str | None) -> str:
+    """``PYTHONPATH`` with ``folder`` first, for a process that has to find a stand-in."""
+    return os.pathsep.join([str(folder), *([inherited] if inherited else [])])
+
+
+def wait_for_coordinator(pid: int, timeout: float = WAIT_S) -> None:
+    """Wait for the coordinator this process spawned as ``pid``, stop it if it outlives
+    ``timeout``, and reap it either way."""
+    [proc] = [p for p in local._SPAWNED_COORDINATORS if p.pid == pid]
+    try:
+        proc.wait(timeout=timeout)
+    finally:
+        if proc.poll() is None:
+            local._kill_tree(pid, force=True)
+        local.reap_coordinator(pid)

@@ -271,8 +271,7 @@ def _judge(folder: Path) -> tuple[set[str], bool, list[Path]]:
 
 
 def _list_folder(folder: Path) -> list[Path]:
-    """What ``folder`` holds. A name of this module's own, so a test can make the
-    listing fail as an unreadable folder does."""
+    """What ``folder`` holds, in name order."""
     return sorted(folder.iterdir())
 
 

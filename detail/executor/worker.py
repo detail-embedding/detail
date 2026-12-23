@@ -198,6 +198,9 @@ def main(argv: list[str] | None = None) -> int:
         run_facts.check_libraries(rundir.libraries_reference(argv[0]))
     except LibrariesChangedError as changed:
         print(changed, file=sys.stderr, flush=True)  # worker.log
+        if changed.__cause__ is not None:
+            # Why the check could not run, for whoever reads the log.
+            print(f"  {changed.__cause__}", file=sys.stderr, flush=True)
         rundir.set_status(argv[0], JobStatus.FAILED, error=str(changed))
         return 1
     status = run_job(argv[0], experiment_dir)

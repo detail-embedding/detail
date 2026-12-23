@@ -583,6 +583,27 @@ def _status_or_none(run_dir: Path) -> JobStatus | None:
         return None
 
 
+def _run_libraries_file() -> str | None:
+    """The libraries record of the run this process belongs to, or ``None`` when this
+    process is not a run's own (an app, a command, a script: it runs from a checkout or
+    an install, whatever its environment holds).
+
+    Raises:
+        RuntimeError: this process runs from a run's copy and names no record. A
+            coordinator names its run's record before it starts a worker; starting one
+            without it would leave the worker nothing to check against.
+    """
+    if codefiles.running_copy() is None:
+        return None
+    named = os.environ.get(rundir.LIBRARIES_FILE_ENV)
+    if not named:
+        raise RuntimeError(
+            "this process runs from a run's copy of Detail's code and names no record "
+            f"of the run's libraries ({rundir.LIBRARIES_FILE_ENV} is not set)"
+        )
+    return named
+
+
 class LocalExecutor(Executor):
     """Runs jobs as local subprocesses (zero Qt dependency)."""
 
@@ -605,14 +626,18 @@ class LocalExecutor(Executor):
         if spec is None:
             raise ValueError(f"no runner registered for job type {tag!r}")
         run_dir = Path(spec.run_dir_for(self._experiment_root, job))
+        # A job started by a run's own process (a coordinator starting a recording, a
+        # distill coordinator its labeling and training) is a piece of that run: its
+        # worker checks its libraries against the run's record, which that process
+        # names in its environment and which is the one thing passed on by name.
+        # Whether this is such a process is read from the code it runs, never from the
+        # variable: a run's process runs from a copy. A shell, a script or a notebook
+        # that happens to hold the variable starts a run of its own, with its own record.
+        libraries = _run_libraries_file()
         run_dir.mkdir(parents=True, exist_ok=True)
         rundir.init_run_dir(run_dir, job)
-        # A worker a coordinator starts checks its libraries against its run's record,
-        # so the coordinator's own variable is the one thing passed on by name. A job
-        # that is a run of its own (this process is no coordinator) gets its record
-        # here, in its own run folder, before its worker starts.
-        libraries = os.environ.get(rundir.LIBRARIES_FILE_ENV)
-        if not libraries:
+        if libraries is None:
+            # A run of its own: its record, in its own run folder, before its worker.
             run_facts.record_libraries(
                 run_dir / run_facts.LIBRARIES_FILENAME, entry=None, copy_root=code.root
             )

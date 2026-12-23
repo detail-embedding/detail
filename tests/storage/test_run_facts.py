@@ -22,7 +22,9 @@ import yaml
 from detail.core import buildinfo
 from detail.core import hostinfo
 from detail.core.errors import LibrariesChangedError
+from detail.core.errors import StoredFormatError
 from detail.storage import run_facts
+from tests import code_package
 from tests import code_stand_in
 
 CHANGED = "The libraries changed while this run was going. Start the rest again."
@@ -155,8 +157,12 @@ def test_each_difference_is_named_python_first(reference):
         lambda path: path.write_text(
             "schema_version: 2\npython: x\n", encoding="utf-8"
         ),
+        lambda path: path.write_text(
+            "schema_version: 1\nentry: null\npython: x\nlibraries: [numpy]\n",
+            encoding="utf-8",
+        ),
     ],
-    ids=["missing", "not-yaml", "empty", "newer"],
+    ids=["missing", "not-yaml", "empty", "newer", "libraries-not-a-map"],
 )
 def test_a_reference_that_is_missing_or_cannot_be_read_refuses_too(reference, damage):
     """A check that cannot run does not let the work go ahead."""
@@ -164,3 +170,28 @@ def test_a_reference_that_is_missing_or_cannot_be_read_refuses_too(reference, da
     with pytest.raises(LibrariesChangedError) as refused:
         run_facts.check_libraries(reference)
     assert str(refused.value) == MISSING
+
+
+def test_a_check_that_cannot_read_this_processs_libraries_refuses_with_a_sentence(
+    reference, tmp_path, monkeypatch
+):
+    """A worker lists its libraries by the names in the copy it runs from. When that list
+    is damaged the comparison cannot be made: the job is refused with a sentence, and
+    the reason travels with it for the log. It is never a bare crash, which would leave
+    the job saying only that its worker ended."""
+    source = tmp_path / "source"
+    package = code_package.make_package(source)
+    copy_root = tmp_path / "copies" / "abc"
+    written = buildinfo.copy_package(package, copy_root / "detail")
+    buildinfo.write_copy_facts(copy_root, source, fingerprint=written)
+    code_package.use_package(monkeypatch, copy_root / "detail")
+    (copy_root / "detail" / "_copy" / "dependencies.yaml").write_text(
+        "{not yaml", encoding="utf-8"
+    )
+    with pytest.raises(LibrariesChangedError) as refused:
+        run_facts.check_libraries(reference)
+    assert str(refused.value) == (
+        "The libraries installed here could not be read, so they cannot be checked. "
+        "Start the rest again."
+    )
+    assert isinstance(refused.value.__cause__, StoredFormatError)

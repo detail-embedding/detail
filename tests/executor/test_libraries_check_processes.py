@@ -281,22 +281,6 @@ experiment.close()
 """
 
 
-def _same(path: Path | str) -> str:
-    return os.path.normcase(os.path.realpath(path))
-
-
-def _read_json(path: Path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
-
-
-def _on_disk(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8-sig"))
-
-
-def _path_with(folder: Path, inherited: str | None) -> str:
-    return os.pathsep.join([str(folder), *([inherited] if inherited else [])])
-
-
 def _changed(recorded: str) -> str:
     """What a worker says when the reference holds ``recorded`` for the package."""
     return (
@@ -327,7 +311,11 @@ def _as_a_launch_writes_it() -> dict:
 
 def _logged(log: Path) -> list[str]:
     """The lines in a process's log. A log is written in the encoding of the process's
-    own output; where that has no arrow, Python writes the arrow as an escape."""
+    own output; where that has no arrow (a Windows computer whose output is not UTF-8),
+    Python writes the arrow as an escape. That is a known gap in the product, not only
+    in this reading: such a log shows ``\\u2192`` to a person too. ``job.json`` and the
+    app are right. This helper reads past it so the rest of each assertion still holds
+    there; it would not catch the gap."""
     text = log.read_text(encoding="utf-8-sig", errors="replace")
     return [line.replace("\\u2192", "→") for line in text.splitlines()]
 
@@ -358,7 +346,7 @@ def launched(tmp_path_factory, stand_ins) -> dict:
     env.pop(rundir.LIBRARIES_FILE_ENV, None)
     env.update(
         {
-            "PYTHONPATH": _path_with(stand_ins, env.get("PYTHONPATH")),
+            "PYTHONPATH": code_stand_in.path_with(stand_ins, env.get("PYTHONPATH")),
             EXTRA_RUNNER_MODULES_ENV: _MODULE_NAME,
             code_copies.COPIES_DIR_ENV: str(copies),
             "DETAIL_CONFIG_DIR": str(root / "config"),
@@ -388,7 +376,7 @@ def launched(tmp_path_factory, stand_ins) -> dict:
     code_stand_in.until(
         lambda: not code_copies.in_use_keys(copies), "the runs' processes to end"
     )
-    result = _read_json(out)
+    result = code_stand_in.read_json(out)
     experiment = root / "study"
     return {
         "experiment": experiment,
@@ -398,7 +386,7 @@ def launched(tmp_path_factory, stand_ins) -> dict:
         "held": result["held"],
         "first": result["first"],
         "retried": result["retried"],
-        "reports": [_read_json(path) for path in sorted(report.iterdir())],
+        "reports": [code_stand_in.read_json(path) for path in sorted(report.iterdir())],
     }
 
 
@@ -464,9 +452,11 @@ def test_the_finished_recordings_output_is_there_after_the_retry(launched):
 
     kept = _job_dir(launched, "recording_000", before["run_id"])
     assert rundir.read_status(kept) == JobStatus.COMPLETE
-    done = _read_json(kept / "done.json")
+    done = code_stand_in.read_json(kept / "done.json")
     assert done["recording"] == "recording_000"
-    assert _same(done["libraries_file"]) == _same(launched["reference"])
+    assert code_stand_in.same(done["libraries_file"]) == code_stand_in.same(
+        launched["reference"]
+    )
     # It was not run a second time: the recording lists one run.
     assert _recorded_runs(launched, "recording_000") == [(before["run_id"], "complete")]
 
@@ -479,17 +469,19 @@ def test_retry_writes_a_fresh_reference_and_completes_the_stopped_recording(laun
     assert record["status"] == "complete"
     assert again == {"run_id": again["run_id"], "status": "complete"}
     assert again["run_id"] != stopped["run_id"]
-    done = _read_json(
+    done = code_stand_in.read_json(
         _job_dir(launched, "recording_001", again["run_id"]) / "done.json"
     )
-    assert _same(done["libraries_file"]) == _same(launched["reference"])
+    assert code_stand_in.same(done["libraries_file"]) == code_stand_in.same(
+        launched["reference"]
+    )
     assert _recorded_runs(launched, "recording_001") == [
         (stopped["run_id"], "failed"),
         (again["run_id"], "complete"),
     ]
     # The retry is a new start: the reference is what is installed now, so the version
     # the reinstall left in it is gone.
-    assert _on_disk(launched["reference"]) == _as_a_launch_writes_it()
+    assert code_stand_in.read_yaml(launched["reference"]) == _as_a_launch_writes_it()
 
 
 def test_a_run_started_by_a_process_that_holds_another_runs_file_checks_its_own(
@@ -498,19 +490,20 @@ def test_a_run_started_by_a_process_that_holds_another_runs_file_checks_its_own(
     """A launcher that holds ``DETAIL_LIBRARIES_FILE`` starts its coordinator without
     it, and the coordinator names its own run's reference to its workers."""
     another_runs = launched["another_runs"]
-    assert _same(launched["held"]) == _same(another_runs)
+    assert code_stand_in.same(launched["held"]) == code_stand_in.same(another_runs)
     # Had it reached a worker, the worker would have been refused, and would have said
     # this version in place of the reinstall's.
     with pytest.raises(LibrariesChangedError) as refused:
         run_facts.check_libraries(another_runs)
     assert str(refused.value) == _changed(_ANOTHER_RUNS)
 
-    reference = _same(launched["reference"])
+    reference = code_stand_in.same(launched["reference"])
     # Two coordinators, the run's and its retry's: started with no file named, and each
     # named its run's once it was working.
     assert _told(launched, _COORDINATOR_ROLE, "start") == [None, None]
     assert [
-        _same(named) for named in _told(launched, _COORDINATOR_ROLE, "validate")
+        code_stand_in.same(named)
+        for named in _told(launched, _COORDINATOR_ROLE, "validate")
     ] == [
         reference,
         reference,
@@ -519,7 +512,9 @@ def test_a_run_started_by_a_process_that_holds_another_runs_file_checks_its_own(
     # the three recordings', each told its run's file by name.
     workers = _told(launched, _WORKER_ROLE, "start")
     assert workers.count(None) == 1
-    assert [_same(named) for named in workers if named is not None] == [reference] * 3
+    assert [code_stand_in.same(named) for named in workers if named is not None] == [
+        reference
+    ] * 3
 
 
 def test_a_launch_inside_a_coordinator_writes_no_reference_of_its_own(launched):
@@ -553,11 +548,11 @@ def test_a_single_job_launched_through_the_api_has_its_reference_in_its_own_fold
     assert (status, error) == ("complete", None)
     folder = _job_dir(launched, _SINGLE, run_id)
 
-    reference = _on_disk(folder / run_facts.LIBRARIES_FILENAME)
+    reference = code_stand_in.read_yaml(folder / run_facts.LIBRARIES_FILENAME)
     assert list(reference) == ["schema_version", "entry", "python", "libraries"]
     assert reference == _as_a_launch_writes_it()
     # Its worker was named no file, so this is the one it compared with.
-    assert _read_json(folder / "done.json") == {
+    assert code_stand_in.read_json(folder / "done.json") == {
         "recording": _SINGLE,
         "libraries_file": None,
     }
@@ -571,7 +566,7 @@ def runner(stand_ins, monkeypatch):
     """The plain job runner, where this process and the workers it starts find it."""
     monkeypatch.syspath_prepend(str(stand_ins))
     monkeypatch.setenv(
-        "PYTHONPATH", _path_with(stand_ins, os.environ.get("PYTHONPATH"))
+        "PYTHONPATH", code_stand_in.path_with(stand_ins, os.environ.get("PYTHONPATH"))
     )
     monkeypatch.delenv(rundir.LIBRARIES_FILE_ENV, raising=False)
     prior = JOB_RUNNERS.get("detection")
@@ -655,7 +650,9 @@ def test_a_submitted_job_has_its_reference_before_its_worker_starts(
     assert yaml.safe_load(at_start["bytes"]) == _as_a_launch_writes_it()
     # The worker was named no file, compared with this one, ran, and wrote nothing to it.
     assert at_start["env"] is None
-    assert _read_json(reference.parent / "ran.json") == {"libraries_file": None}
+    assert code_stand_in.read_json(reference.parent / "ran.json") == {
+        "libraries_file": None
+    }
     assert reference.read_bytes() == at_start["bytes"]
     assert reference.stat().st_mtime_ns == at_start["mtime_ns"]
     # The contrast for every refused job below: a job that runs writes `running`, and
@@ -666,13 +663,22 @@ def test_a_submitted_job_has_its_reference_before_its_worker_starts(
     ]
 
 
+def _as_a_runs_own_process(monkeypatch) -> None:
+    """Make this process read as one that runs from a run's copy, which is how ``submit``
+    knows a run's own process. The test process runs from the checkout; the processes of
+    the real run above are the ones that really run from a copy."""
+    root = code_stand_in.session_copy().root
+    monkeypatch.setattr(codefiles, "running_copy", lambda: root)
+
+
 def test_a_job_submitted_by_a_runs_own_process_gets_no_reference_of_its_own(
     tmp_path, runner, monkeypatch
 ):
-    """A process that holds ``DETAIL_LIBRARIES_FILE`` is a run's coordinator: the job it
+    """A run's own process (it runs from a copy) names its run's reference: the job it
     submits is a piece of that run and is compared with the run's reference."""
     its_runs = code_stand_in.give_libraries(tmp_path / "distill" / "run_001")
     written = its_runs.read_bytes(), its_runs.stat().st_mtime_ns
+    _as_a_runs_own_process(monkeypatch)
     monkeypatch.setenv(rundir.LIBRARIES_FILE_ENV, str(its_runs))
     executor = local.LocalExecutor(
         tmp_path, runner_modules=(runner,), poll_interval=0.02
@@ -686,9 +692,51 @@ def test_a_job_submitted_by_a_runs_own_process_gets_no_reference_of_its_own(
     run_dir = tmp_path / "runs" / job_id
     assert not (run_dir / run_facts.LIBRARIES_FILENAME).exists()
     assert (run_dir / run_facts.BUILD_FILENAME).is_file()
-    assert _read_json(run_dir / "ran.json") == {"libraries_file": str(its_runs)}
+    assert code_stand_in.read_json(run_dir / "ran.json") == {
+        "libraries_file": str(its_runs)
+    }
     # No worker writes its run's reference either.
     assert (its_runs.read_bytes(), its_runs.stat().st_mtime_ns) == written
+
+
+def test_a_process_that_only_holds_the_variable_starts_a_run_of_its_own(
+    tmp_path, runner, monkeypatch
+):
+    """A shell, a script or a notebook can hold ``DETAIL_LIBRARIES_FILE`` (copied from a
+    worker's environment, or inherited from one). It runs from a checkout, so it is not
+    a run's own process: its job gets a record of its own and its worker is named no
+    file. Read from the variable alone, the job would be compared with a file that is
+    another run's, or is not there, and fail."""
+    monkeypatch.setenv(rundir.LIBRARIES_FILE_ENV, str(tmp_path / "not" / "there.yaml"))
+    executor = local.LocalExecutor(
+        tmp_path, runner_modules=(runner,), poll_interval=0.02
+    )
+    job_id = executor.submit(
+        code_stand_in.detection_job(), code=code_stand_in.session_copy()
+    )
+    assert executor._procs[job_id].wait(timeout=_TIMEOUT_S) == 0
+    assert executor.status(job_id) == JobStatus.COMPLETE
+    run_dir = tmp_path / "runs" / job_id
+    assert (run_dir / run_facts.LIBRARIES_FILENAME).is_file()
+    assert code_stand_in.read_json(run_dir / "ran.json") == {"libraries_file": None}
+
+
+def test_a_runs_own_process_that_names_no_reference_starts_nothing(
+    tmp_path, runner, monkeypatch
+):
+    """A coordinator names its run's reference before it starts a worker. One that did
+    not would leave its worker nothing to check against, so ``submit`` raises first and
+    writes nothing."""
+    _as_a_runs_own_process(monkeypatch)
+    executor = local.LocalExecutor(
+        tmp_path, runner_modules=(runner,), poll_interval=0.02
+    )
+    with pytest.raises(RuntimeError, match="names no record of the run's libraries"):
+        executor.submit(
+            code_stand_in.detection_job(), code=code_stand_in.session_copy()
+        )
+    assert not (tmp_path / "runs").exists()
+    assert executor._procs == {}
 
 
 def _its_own_holds_another_version(own: Path, its_runs: Path):
@@ -765,17 +813,9 @@ def test_a_worker_named_its_runs_reference_does_not_read_its_own_folders(
     assert _exit_status(_start_worker(run_dir, its_runs)) == 0
 
     assert rundir.read_envelope(run_dir)["status"] == "complete"
-    assert _read_json(run_dir / "ran.json") == {"libraries_file": str(its_runs)}
-
-
-def _wait_for_coordinator(pid: int) -> None:
-    [proc] = [p for p in local._SPAWNED_COORDINATORS if p.pid == pid]
-    try:
-        proc.wait(timeout=_TIMEOUT_S)
-    finally:
-        if proc.poll() is None:
-            local._kill_tree(pid, force=True)
-        local.reap_coordinator(pid)
+    assert code_stand_in.read_json(run_dir / "ran.json") == {
+        "libraries_file": str(its_runs)
+    }
 
 
 def test_a_distill_coordinator_names_its_runs_reference_and_not_its_starters(
@@ -809,7 +849,7 @@ def test_a_distill_coordinator_names_its_runs_reference_and_not_its_starters(
             entrypoint="detail.executor.distill_coordinator",
             code=code_stand_in.session_copy(),
         )
-        _wait_for_coordinator(pid)
+        code_stand_in.wait_for_coordinator(pid)
         status = distill_store.read_run(experiment.dir, "distill_001")["status"]
     finally:
         experiment.close()
@@ -817,9 +857,13 @@ def test_a_distill_coordinator_names_its_runs_reference_and_not_its_starters(
     # It got as far as its run: past the copy guard, holding the experiment.
     assert status == "cancelled"
     reference = run_dir / run_facts.LIBRARIES_FILENAME
-    assert _on_disk(reference) == _as_a_launch_writes_it()  # its start wrote it
-    assert _read_json(run_dir / "held-at-start.json") is None
-    assert _same(_read_json(run_dir / "held-at-end.json")) == _same(reference)
+    assert (
+        code_stand_in.read_yaml(reference) == _as_a_launch_writes_it()
+    )  # its start wrote it
+    assert code_stand_in.read_json(run_dir / "held-at-start.json") is None
+    assert code_stand_in.same(
+        code_stand_in.read_json(run_dir / "held-at-end.json")
+    ) == code_stand_in.same(reference)
 
 
 # --------------------------------------------------------------------------- #

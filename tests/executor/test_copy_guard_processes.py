@@ -83,6 +83,7 @@ def run(job, run_dir, progress_cb, stop_event):
 #: A coordinator that starts one worker, as a run's coordinator starts each of its
 #: workers, and waits for it. argv: its run folder, ``<experiment>/distill/<run>``.
 _COORDINATOR_SOURCE = """
+import os
 import sys
 from pathlib import Path
 
@@ -97,6 +98,9 @@ def main():
     refusal = start_run_process()
     if refusal is not None:
         raise SystemExit(refusal)
+    # As a real coordinator does: it names its run's record of the libraries, which
+    # `spawn_coordinator` wrote, for the workers it starts.
+    os.environ[rundir.LIBRARIES_FILE_ENV] = str(Path(sys.argv[1]) / "libraries.yaml")
     job = rundir.read_job(experiment_dir / "runs" / "det_01")
     executor = LocalExecutor(experiment_dir, runner_modules=("copy_guard_runner",))
     with code_copies.for_launch() as code:

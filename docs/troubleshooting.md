@@ -58,6 +58,8 @@ A recording fails with `The libraries changed while this run was going. Start th
 
 `The record of the libraries this run started with is missing, so they cannot be checked. Start the rest again.` means the run's `libraries.yaml`, which sits in the run's folder, was deleted or cannot be read. Detail does not go on without the check. Retry or start again as above: every new start writes the file again.
 
+`The libraries installed here could not be read, so they cannot be checked. Start the rest again.` means Detail could not list the libraries on this computer for the run, because the list kept with the run's copy of Detail's code is damaged. The job's log (`worker.log` in its folder) has the reason on the next line. Retry as above. If the retry fails the same way, close Detail, let other runs finish, and delete the copies folder ([The folder of code copies](#code-copies)); the next run makes a new copy.
+
 ## This run's copy of Detail's code is missing {#copy-missing}
 
 A run or one of its recordings fails with `This run's copy of Detail's code is missing (9f2c41d07a6be315), so it was not started. Start the run again.` The 16 characters in parentheses name the copy. Every run works from its own copy of Detail's code, kept in the [folder of code copies](#code-copies). The copy was deleted while the run still needed it. Detail never falls back to other code, so the recording was not started.

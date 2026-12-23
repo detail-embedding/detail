@@ -29,6 +29,7 @@ import pytest
 
 from detail.core import atomic
 from detail.core import child_python
+from detail.core import codefiles
 from detail.executor import local
 from detail.executor.runners import JOB_RUNNERS
 from detail.executor.runners import register_runner
@@ -330,9 +331,12 @@ def _spawn_a_coordinator(tmp_path) -> Path:
 def test_a_worker_is_handed_the_libraries_record_of_the_process_that_submits_it(
     tmp_path, monkeypatch, probe, starts
 ):
-    # This process stands in for a coordinator, which holds its run's record by name.
+    # This process stands in for a coordinator: it runs from a run's copy (which is how
+    # `submit` knows a run's own process) and holds its run's record by name.
     libraries = str(tmp_path / "experiment" / "runs" / "run_001" / "libraries.yaml")
     monkeypatch.setenv("DETAIL_LIBRARIES_FILE", libraries)
+    copy_root = code_stand_in.session_copy().root
+    monkeypatch.setattr(codefiles, "running_copy", lambda: copy_root)
 
     run_dir = _submit_a_worker(tmp_path, monkeypatch)
 

@@ -10,6 +10,7 @@ pasted into public bug reports.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -121,16 +122,21 @@ def test_a_folder_named_by_the_variable_has_no_other_computers_to_count(
     assert not (tmp_path / "elsewhere").exists()
 
 
-def test_a_folder_that_cannot_be_read_says_the_systems_reason_and_no_path(
-    copies, monkeypatch
-):
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a folder this user cannot list",
+)
+def test_a_folder_that_cannot_be_read_says_the_systems_reason_and_no_path(copies):
+    """A real unreadable folder, not a stand-in for one: the copies folder with its
+    permission to list taken away."""
     _a_copy(copies, "0123456789abcdef", 1.0)
-
-    def unreadable(folder):
-        raise PermissionError(13, "Permission denied", str(folder))
-
-    monkeypatch.setattr(code_copies, "_list_folder", unreadable)
-    assert _row() == "could not be read (Permission denied)"
+    copies.chmod(0o300)
+    try:
+        row = _row()
+    finally:
+        copies.chmod(0o700)
+    assert row == "could not be read (Permission denied)"
+    assert str(copies) not in row and copies.name not in row
 
 
 def test_a_computer_with_no_id_says_so(copies, tmp_path, monkeypatch):

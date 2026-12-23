@@ -24,7 +24,6 @@ recordings and one single job, in a module-scoped fixture every test reads.
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -33,7 +32,6 @@ from pathlib import Path
 import pytest
 
 from detail.api._runner_modules import EXTRA_RUNNER_MODULES_ENV
-from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
 from detail.core.dataclasses import JobStatus
@@ -170,6 +168,7 @@ def run(job, run_dir, progress_cb, stop_event):
 #: ``<experiment>/runs/det_01``.
 _COORDINATOR = """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -187,6 +186,10 @@ def main():
         from detail.executor.local import LocalExecutor
         from detail.storage import code_copies
 
+        # As a real coordinator does once it holds its experiment: it names its run's
+        # record of the libraries (`spawn_coordinator` wrote it) for the workers it
+        # starts. A run's process that names none is refused the start.
+        os.environ[rundir.LIBRARIES_FILE_ENV] = str(run_dir / "libraries.yaml")
         job = rundir.read_job(experiment_dir / "runs" / "det_01")
         executor = LocalExecutor(
             experiment_dir, runner_modules=("code_copy_where_runner",)
@@ -238,12 +241,8 @@ _STAND_INS = {
 }
 
 
-def _same(path: Path | str) -> str:
-    return os.path.normcase(os.path.realpath(path))
-
-
 def _under(path: Path | str, folder: Path | str) -> bool:
-    return _same(path).startswith(_same(folder) + os.sep)
+    return code_stand_in.same(path).startswith(code_stand_in.same(folder) + os.sep)
 
 
 def _assert_from_copy(records: list[dict], copies: Path | str) -> None:
@@ -254,16 +253,6 @@ def _assert_from_copy(records: list[dict], copies: Path | str) -> None:
         assert _under(record["file"], copies), record
         assert not _under(record["file"], _CHECKOUT), record
         assert record["copy"] and _under(record["file"], record["copy"]), record
-
-
-def _read_json(path: Path):
-    # Through the retrying read: the file is another process's, just written, and on
-    # Windows a read can be refused for an instant (a scanner, or the writer closing it).
-    return json.loads(atomic.read_text(path))
-
-
-def _path_with(folder: Path, inherited: str | None) -> str:
-    return os.pathsep.join([str(folder), *([inherited] if inherited else [])])
 
 
 @pytest.fixture(scope="module")
@@ -285,7 +274,7 @@ def launched(tmp_path_factory, stand_ins) -> dict:
     env.pop(codefiles.COPY_ENV, None)
     env.update(
         {
-            "PYTHONPATH": _path_with(stand_ins, env.get("PYTHONPATH")),
+            "PYTHONPATH": code_stand_in.path_with(stand_ins, env.get("PYTHONPATH")),
             EXTRA_RUNNER_MODULES_ENV: "code_copy_where_module",
             code_copies.COPIES_DIR_ENV: str(copies),
             "DETAIL_CONFIG_DIR": str(root / "config"),
@@ -307,13 +296,13 @@ def launched(tmp_path_factory, stand_ins) -> dict:
     assert done.returncode == 0, done.stdout + done.stderr
     experiment = root / "study"
     jobs = {
-        path.relative_to(experiment).parts[1]: _read_json(path)
+        path.relative_to(experiment).parts[1]: code_stand_in.read_json(path)
         for path in sorted(experiment.glob("recordings/*/code_where/*/where.json"))
     }
     return {
         "copies": copies,
-        "result": _read_json(out),
-        "reports": [_read_json(path) for path in sorted(report.iterdir())],
+        "result": code_stand_in.read_json(out),
+        "reports": [code_stand_in.read_json(path) for path in sorted(report.iterdir())],
         "jobs": jobs,
     }
 
@@ -383,7 +372,7 @@ def test_a_launch_refused_its_copy_after_its_checks_leaves_nothing_behind(
     env.pop(codefiles.COPY_ENV, None)
     env.update(
         {
-            "PYTHONPATH": _path_with(stand_ins, env.get("PYTHONPATH")),
+            "PYTHONPATH": code_stand_in.path_with(stand_ins, env.get("PYTHONPATH")),
             EXTRA_RUNNER_MODULES_ENV: "code_copy_where_module",
             code_copies.COPIES_DIR_ENV: str(blocker / "copies"),  # cannot be made
             "DETAIL_CONFIG_DIR": str(tmp_path / "config"),
@@ -408,7 +397,7 @@ def test_a_launch_refused_its_copy_after_its_checks_leaves_nothing_behind(
         **local.new_process_group_kwargs(),
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    result = _read_json(out)
+    result = code_stand_in.read_json(out)
     for launch, raised in result["raised"].items():
         assert raised is not None, f"{launch} was not refused"
         kind, message = raised
@@ -423,7 +412,7 @@ def runner(stand_ins, monkeypatch):
     """The plain job runner, where this process and the processes it starts find it."""
     monkeypatch.syspath_prepend(str(stand_ins))
     monkeypatch.setenv(
-        "PYTHONPATH", _path_with(stand_ins, os.environ.get("PYTHONPATH"))
+        "PYTHONPATH", code_stand_in.path_with(stand_ins, os.environ.get("PYTHONPATH"))
     )
     prior = JOB_RUNNERS.get("detection")
     yield "code_copy_where_runner"
@@ -484,7 +473,7 @@ def test_one_copy_serves_both_launches_and_the_launches_inside_the_run(launched)
     ]
     told = {r["copy"] for job in launched["jobs"].values() for r in job}
     told |= {r["copy"] for r in launched["reports"] if r["role"] != "launcher"}
-    assert {_same(path) for path in told} == {_same(copy)}
+    assert {code_stand_in.same(path) for path in told} == {code_stand_in.same(copy)}
 
 
 def test_the_extra_runner_module_reaches_every_worker(launched):
@@ -515,20 +504,12 @@ def test_a_job_submitted_with_a_copy_runs_from_it(tmp_path, runner):
     assert executor._procs[job_id].wait(timeout=_TIMEOUT_S) == 0
     assert executor.status(job_id) == JobStatus.COMPLETE
 
-    found = _read_json(tmp_path / "runs" / job_id / "where.json")
+    found = code_stand_in.read_json(tmp_path / "runs" / job_id / "where.json")
     assert [record["role"] for record in found] == ["worker", "pool_child"]
     _assert_from_copy(found, code.root.parent)
-    assert {_same(record["copy"]) for record in found} == {_same(code.root)}
-
-
-def _wait_for_coordinator(pid: int) -> None:
-    [proc] = [p for p in local._SPAWNED_COORDINATORS if p.pid == pid]
-    try:
-        proc.wait(timeout=_TIMEOUT_S)
-    finally:
-        if proc.poll() is None:
-            local._kill_tree(pid, force=True)
-        local.reap_coordinator(pid)
+    assert {code_stand_in.same(record["copy"]) for record in found} == {
+        code_stand_in.same(code.root)
+    }
 
 
 def test_a_coordinator_and_the_worker_it_starts_run_from_the_copy(tmp_path, runner):
@@ -540,16 +521,16 @@ def test_a_coordinator_and_the_worker_it_starts_run_from_the_copy(tmp_path, runn
     pid = local.spawn_coordinator(
         run_dir, (runner,), entrypoint="code_copy_where_coordinator", code=code
     )
-    _wait_for_coordinator(pid)
+    code_stand_in.wait_for_coordinator(pid)
 
-    report = _read_json(run_dir / "coordinator.json")
+    report = code_stand_in.read_json(run_dir / "coordinator.json")
     assert report["refusal"] is None
     assert report["worker_status"] == "complete"
     # The coordinator's own launch was handed the copy it runs from, not a new one.
-    assert _same(report["launch_copy"]) == _same(code.root)
+    assert code_stand_in.same(report["launch_copy"]) == code_stand_in.same(code.root)
     found = [
         report["coordinator"],
-        *_read_json(tmp_path / "runs" / "det_01" / "where.json"),
+        *code_stand_in.read_json(tmp_path / "runs" / "det_01" / "where.json"),
     ]
     assert [record["role"] for record in found] == [
         "coordinator",
@@ -582,7 +563,7 @@ def test_the_check_would_catch_a_process_started_without_the_copy(tmp_path, runn
     )
     assert done.returncode == 0, done.stdout + done.stderr
 
-    report = _read_json(run_dir / "coordinator.json")
+    report = code_stand_in.read_json(run_dir / "coordinator.json")
     assert _under(report["coordinator"]["file"], _CHECKOUT)
     assert report["refusal"] == _UNSET_TEXT  # and it started no worker
     assert not (tmp_path / "runs").exists()

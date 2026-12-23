@@ -216,8 +216,10 @@ def _session_code_copy(_machine_state_floor):
 def _no_run_variable_outlives_its_test():
     """A coordinator names its run's libraries record in its own environment, for the
     workers it starts (§6). A test that calls a coordinator's ``main`` in its own process
-    sets it in the suite's process, where the next test's launch would take itself for a
-    coordinator: it is removed after every test."""
+    sets it in the suite's process, where a later test that enters ``worker.main`` itself
+    would check against that run's record: it is removed after every test. (A launch
+    does not read it in this process: it runs from a checkout, so it is no run's own.)
+    """
     yield
     os.environ.pop("DETAIL_LIBRARIES_FILE", None)
 
