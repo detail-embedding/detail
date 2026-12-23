@@ -14,16 +14,19 @@ coordinator pid reads dead).
 """
 
 import contextlib
+import os
 import sys
 import threading
 from pathlib import Path
 
 from detail.api.experiment import DistillOrchestrator, Experiment
 from detail.core.dataclasses import ACTIVE_STATUSES, distill_progress_to_dict
+from detail.executor import rundir
 from detail.executor.runners import start_run_process
 from detail.storage import experiment_lock
 from detail.storage import activity
 from detail.storage import distill_runs as distill_store
+from detail.storage import run_facts
 
 
 def _mark_terminal(experiment_root, run_id: str, status: str, error: str) -> None:
@@ -90,6 +93,11 @@ def main(argv: list[str] | None = None) -> int:
         if not_the_copy is not None:
             _mark_terminal(experiment_root, run_id, "failed", not_the_copy)
             return 1
+        # Every worker this run starts compares its libraries with the run's record,
+        # which the launch wrote. `LocalExecutor.submit` passes this on by name.
+        os.environ[rundir.LIBRARIES_FILE_ENV] = str(
+            run_dir.resolve() / run_facts.LIBRARIES_FILENAME
+        )
 
         # The third writer. A distill's units are its two stages, so `unit` carries the phase
         # name and `phase` its message — the same columns, read by the same reader, rather than

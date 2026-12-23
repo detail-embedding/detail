@@ -12,6 +12,7 @@ hand.
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from detail.core import codefiles
 from detail.core.dataclasses import ComputeTarget
@@ -19,6 +20,8 @@ from detail.core.dataclasses import DetectionJob
 from detail.core.dataclasses import Prompt
 from detail.core.dataclasses import PromptTarget
 from detail.core.dataclasses import TextCue
+from detail.executor import rundir
+from detail.storage import run_facts
 from detail.storage.code_copies import CodeCopy
 
 #: The copy this test process holds for its whole session (``conftest._session_code_copy``).
@@ -35,19 +38,39 @@ def session_copy() -> CodeCopy:
     return _session_copy
 
 
-def prepare_run(monkeypatch) -> CodeCopy:
+def prepare_run(run_dir: Path | str, monkeypatch) -> CodeCopy:
     """Ready a hand-built run for a test that starts or enters its process itself.
 
-    For a ``main`` called in the test's own process (``worker.main``, a coordinator's
-    ``main``), the copy guard is told that this process runs the copy its run named: the
-    package this process really runs. The session's copy is returned for a process the
-    test starts.
+    A launch does three things for a run that such a test has to have done for it:
+
+    - it hands the run a copy of the code: the session's copy is returned, for a process
+      the test starts;
+    - it writes the run's record of the libraries it starts with, which a worker checks
+      before any work: written into ``run_dir`` here, as the launch of a single job does;
+    - for a ``main`` called in the test's own process (``worker.main``, a coordinator's
+      ``main``), the copy guard is told that this process runs the copy its run named:
+      the package this process really runs. A coordinator's ``main`` names its run's
+      libraries record in the environment; that goes when the test ends.
 
     Args:
-        monkeypatch: The test's, so the variable is gone when the test ends.
+        run_dir: The run's folder.
+        monkeypatch: The test's, so the variables are gone when the test ends.
     """
     monkeypatch.setenv(codefiles.COPY_ENV, str(codefiles.package_dir().parent))
+    # Set and unset, so the test's end restores "unset" whatever a main set meanwhile.
+    monkeypatch.setenv(rundir.LIBRARIES_FILE_ENV, "")
+    monkeypatch.delenv(rundir.LIBRARIES_FILE_ENV)
+    give_libraries(run_dir)
     return session_copy()
+
+
+def give_libraries(run_dir: Path | str, code: CodeCopy | None = None) -> Path:
+    """Write a hand-built run's record of the libraries it starts with, as its launch
+    would have, and return the file. For a test that starts a real worker itself."""
+    path = Path(run_dir) / run_facts.LIBRARIES_FILENAME
+    copy = session_copy() if code is None else code
+    run_facts.record_libraries(path, entry=None, copy_root=copy.root)
+    return path
 
 
 #: Hang detector for a wait on another process: it reaches the awaited state in about a

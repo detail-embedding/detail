@@ -162,7 +162,9 @@ def _distill_that_abandons(tmp_path, monkeypatch, kind, stage, exc):
     every earlier stage's job completes. Returns (experiment, the abandoned job)."""
     experiment = Experiment.create("p", tmp_path)
     # The tests call the coordinator's `main` in their own process.
-    code_stand_in.prepare_run(monkeypatch)
+    code_stand_in.prepare_run(
+        distill_store.run_dir(experiment.dir, "distill_001"), monkeypatch
+    )
     stages = experiment_api.DISTILL_STAGES_BY_KIND[kind]
     distill_store.write_run(
         experiment.dir,

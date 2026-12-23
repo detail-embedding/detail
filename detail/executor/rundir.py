@@ -10,6 +10,7 @@ write during a run's startup, and each writes back the whole envelope it read.
 """
 
 import datetime
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from detail.core.dataclasses import (
     progress_event_to_dict,
 )
 from detail.storage import records
+from detail.storage.run_facts import LIBRARIES_FILENAME
 
 JOB_FILENAME = "job.json"
 JOB_LOCK_FILENAME = "job.json.lock"
@@ -41,6 +43,17 @@ COORDINATOR_LOG_FILENAME = "coordinator.log"
 #: its code*). A coordinator sets it for itself, and ``LocalExecutor.submit`` passes it on
 #: to each worker; ``local.start_detached`` never lets an inherited value through.
 LIBRARIES_FILE_ENV = "DETAIL_LIBRARIES_FILE"
+
+
+def libraries_reference(run_dir: Path | str) -> Path:
+    """The libraries reference a worker of ``run_dir`` checks against.
+
+    ``DETAIL_LIBRARIES_FILE`` when set: a piece of a processing run, or a distill's
+    labeling or training, whose coordinator names its run's reference. Else
+    ``run_dir / "libraries.yaml"``: a single job, whose launch wrote it there.
+    """
+    named = os.environ.get(LIBRARIES_FILE_ENV)
+    return Path(named) if named else Path(run_dir) / LIBRARIES_FILENAME
 
 
 def _job_path(run_dir: Path | str) -> Path:

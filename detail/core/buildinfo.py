@@ -77,7 +77,7 @@ class BuildInfo:
     def labels(self) -> list[str]:
         """The label, then shorter forms for less room: the commit goes first, then the
         version, and the date — the "is my copy current?" part — goes last."""
-        version = f"v{self.version}"
+        version = self.release_name()
         if not self.date:
             return [version]
         full = f"{version} · {self.date}"
@@ -87,11 +87,12 @@ class BuildInfo:
 
     def describe(self) -> str:
         """The full build in a sentence — what the GUI panel and ``detail version`` print."""
+        name = self.release_name()
         if self.commit is None:
-            return f"detail v{self.version} — not a git checkout, so the exact build is unknown."
+            return f"detail {name} — not a git checkout, so the exact build is unknown."
         where = f" on {self.branch}" if self.branch else ""
         count = f", commit #{self.commit_count}" if self.commit_count else ""
-        text = f"detail v{self.version} — {self.commit}{where}, {self.date}{count}"
+        text = f"detail {name} — {self.commit}{where}, {self.date}{count}"
         if self.local_changes:
             text += " (with local changes)"
         return text
@@ -428,7 +429,7 @@ def _without_extra(requirement: str) -> tuple[str, str | None]:
     return f"{name.strip()}; {rest}", ends["extra"]
 
 
-def _declared_dependencies(root: Path) -> dict:
+def declared_dependencies(root: Path) -> dict:
     """What Detail's code at ``root`` needs: ``pyproject.toml``'s ranges where it is
     there (a checkout), else the installed metadata's (a regular install)."""
     project: dict = {}
@@ -508,7 +509,7 @@ def write_copy_facts(
     records.write_record(
         folder / COPY_DEPENDENCIES_FILENAME,
         "copy_dependencies",
-        _declared_dependencies(Path(source_root)),
+        declared_dependencies(Path(source_root)),
     )
     return _from_facts(__version__, facts)
 

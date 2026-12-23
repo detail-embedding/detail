@@ -699,6 +699,41 @@ _ROWS: tuple[Format, ...] = (
         shapes=_FIRST,
     ),
     Format(
+        "run_build",
+        "the code and libraries a job ran with",
+        "run",
+        "yaml",
+        _x("**/build.yaml"),
+        writer="detail.storage.run_facts:record_build",
+        spec="6",
+        in_run_folder=True,
+        open={"libraries": "the names of installed packages"},
+        column_types={
+            # The checkout's, and so the merge's and the computer's: null with no git,
+            # and with no tag of the code's own version.
+            "label": "null|str",
+            "changes_since_label": "int|null",
+            "commit": "null|str",
+            "commit_sha": "null|str",
+        },
+        shapes=_CODE_FIRST,
+    ),
+    Format(
+        "run_libraries",
+        "the libraries a run started with",
+        "run",
+        "yaml",
+        _x("**/libraries.yaml"),
+        writer="detail.storage.run_facts:record_libraries",
+        readers=("detail.storage.run_facts:read_libraries",),
+        spec="6",
+        in_run_folder=True,
+        open={"libraries": "the names of installed packages"},
+        # The queue entry the reference belongs to; null in everything written today.
+        column_types={"entry": "null|str"},
+        shapes=_CODE_FIRST,
+    ),
+    Format(
         "run_machine",
         "what a run ran on",
         "run",
@@ -1702,6 +1737,16 @@ MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
         "a retry or a resume sets the status back and resets each rerun"
         " recording's entry",
         ("status", "per_recording.*"),
+    ),
+    MayWrite(
+        "libraries.yaml",
+        "at start: any",
+        "a retry or a resume is a new start, and records the libraries it starts with",
+    ),
+    MayWrite(
+        "build.yaml",
+        "at start: any",
+        "a job started again in its own run folder records the code it now runs",
     ),
     MayWrite("analysis.yaml", "keys", _STATUS, ("status", "error")),
     MayWrite("model.yaml", "keys", _STATUS, ("status", "error")),

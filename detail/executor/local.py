@@ -32,6 +32,7 @@ from detail.executor.runners import (
 )
 from detail.storage import code_copies
 from detail.storage import experiment_lock
+from detail.storage import run_facts
 from detail.storage.code_copies import CodeCopy
 
 _TERMINAL = {
@@ -385,6 +386,12 @@ def spawn_coordinator(
     Fire-and-forget by design — the handle is retained module-side only so a still
     running coordinator isn't GC-warned; exited ones are reaped/dropped."""
     run_dir = Path(run_dir)
+    # The run's record of the libraries it starts with, which each of its workers
+    # compares its own with before it works (§6 *What each run records*). Written by the
+    # launch, here, so no coordinator records the libraries of its own, later start.
+    run_facts.record_libraries(
+        run_dir / run_facts.LIBRARIES_FILENAME, entry=None, copy_root=code.root
+    )
     proc = start_detached(
         entrypoint,
         [str(run_dir)],
@@ -601,8 +608,14 @@ class LocalExecutor(Executor):
         run_dir.mkdir(parents=True, exist_ok=True)
         rundir.init_run_dir(run_dir, job)
         # A worker a coordinator starts checks its libraries against its run's record,
-        # so the coordinator's own variable is the one thing passed on by name.
+        # so the coordinator's own variable is the one thing passed on by name. A job
+        # that is a run of its own (this process is no coordinator) gets its record
+        # here, in its own run folder, before its worker starts.
         libraries = os.environ.get(rundir.LIBRARIES_FILE_ENV)
+        if not libraries:
+            run_facts.record_libraries(
+                run_dir / run_facts.LIBRARIES_FILENAME, entry=None, copy_root=code.root
+            )
         proc = start_detached(
             "detail.executor.worker",
             [str(run_dir)],

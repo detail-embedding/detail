@@ -212,6 +212,16 @@ def _session_code_copy(_machine_state_floor):
         code_stand_in._session_copy = None
 
 
+@pytest.fixture(autouse=True)
+def _no_run_variable_outlives_its_test():
+    """A coordinator names its run's libraries record in its own environment, for the
+    workers it starts (§6). A test that calls a coordinator's ``main`` in its own process
+    sets it in the suite's process, where the next test's launch would take itself for a
+    coordinator: it is removed after every test."""
+    yield
+    os.environ.pop("DETAIL_LIBRARIES_FILE", None)
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     """Say so on a failed test when Detail's code changed under the test run.

@@ -43,6 +43,7 @@ answer (with the error), and a driver that was read.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 import enum
@@ -52,6 +53,9 @@ from pathlib import Path
 import platform
 import re
 import sys
+
+from detail.core import buildinfo
+from detail.core import records
 
 #: What a field says when the machine would not tell us. Not `""` and not `0`: a blank reads as
 #: "nobody filled this in" and a zero reads as a measurement, and a reader comparing two reports
@@ -203,10 +207,10 @@ def collect(load_torch: bool = True) -> dict:
     shape would have to be flattened at each of those. ``load_torch=False`` never imports torch
     (see :func:`_torch_facts`).
     """
-    from detail import __version__
-
     facts = {
-        "detail": __version__,
+        # The build's name, not the bare version: two runs of one version can be two
+        # builds, and a report compares them (§6 *How a build names itself*).
+        "detail": buildinfo.build_info().described(),
         "os": platform.platform(),
         "machine": platform.machine(),
         "cpu": platform.processor() or UNKNOWN,
@@ -248,29 +252,61 @@ _REQUIREMENT_NAME = re.compile(r"[A-Za-z0-9._-]+")
 _MARKER_EXTRA = re.compile(r"""extra\s*==\s*["']([^"']+)["']""")
 
 
-def package_versions() -> list[tuple[str, str]]:
+def _copy_dependencies(copy_root: Path | None) -> dict | None:
+    """What the copy of Detail's code at ``copy_root`` says it needs, or, with no root
+    given, what the copy this process runs from says. ``None`` outside a copy."""
+    if copy_root is None:
+        if buildinfo.copy_facts() is None:
+            return None
+        copy_root = buildinfo.source_root()
+    path = (
+        Path(copy_root)
+        / "detail"
+        / buildinfo.COPY_FACTS_DIRNAME
+        / buildinfo.COPY_DEPENDENCIES_FILENAME
+    )
+    return records.read_record(path, "copy_dependencies")
+
+
+def _names(requirements: list[str], into: list[str]) -> None:
+    for requirement in requirements:
+        match = _REQUIREMENT_NAME.match(requirement)
+        if match is not None and match.group(0) not in into:
+            into.append(match.group(0))
+
+
+def package_versions(names_from: Path | None = None) -> list[tuple[str, str]]:
     """``(name, version)`` for each installed package detail runs with, in declaration order.
 
-    Read from detail's own package metadata, so a dependency added to ``pyproject.toml`` is
-    reported the day it is added; a list kept here would drift from it. The ``dev`` and
-    ``docs`` extras are left out, and so is anything not installed: an extra nobody installed
-    is not news, and its absence is what ``detail doctor``'s checks are for.
+    The names come from a copy of Detail's code when there is one: the copy at
+    ``names_from``, or the copy this process runs from. Every process of one run runs
+    from one copy, and the launch that records the run's libraries names that copy, so
+    all of them list the same packages (§6 *The libraries a copy names*). Elsewhere they
+    come from detail's own package metadata, so a dependency added to ``pyproject.toml``
+    is reported the day it is added; a list kept here would drift from it. The ``dev``
+    and ``docs`` extras are left out, and so is anything not installed: an extra nobody
+    installed is not news, and its absence is what ``detail doctor``'s checks are for.
+
+    Args:
+        names_from: The root of a copy of Detail's code to take the names from.
     """
-    try:
-        declared = metadata.requires("detail") or []
-    except metadata.PackageNotFoundError:
-        declared = []  # running from a source tree that was never installed
     names: list[str] = []
-    for requirement in declared:
-        match = _REQUIREMENT_NAME.match(requirement)
-        if match is None:
-            continue
-        _, _, marker = requirement.partition(";")
-        extras = set(_MARKER_EXTRA.findall(marker))
-        if extras and extras <= _TOOLING_EXTRAS:
-            continue
-        if match.group(0) not in names:
-            names.append(match.group(0))
+    copied = _copy_dependencies(names_from)
+    if copied is not None:
+        _names(list(copied.get("dependencies") or []), names)
+        for requirements in (copied.get("optional") or {}).values():
+            _names(list(requirements or []), names)
+    else:
+        try:
+            declared = metadata.requires("detail") or []
+        except metadata.PackageNotFoundError:
+            declared = []  # running from a source tree that was never installed
+        for requirement in declared:
+            _, _, marker = requirement.partition(";")
+            extras = set(_MARKER_EXTRA.findall(marker))
+            if extras and extras <= _TOOLING_EXTRAS:
+                continue
+            _names([requirement], names)
     names.extend(name for name in _UNDECLARED_PACKAGES if name not in names)
     versions = []
     for name in names:
@@ -279,6 +315,81 @@ def package_versions() -> list[tuple[str, str]]:
         except metadata.PackageNotFoundError:
             continue
     return versions
+
+
+NOT_INSTALLED = "not installed"
+
+
+def libraries_changed(recorded: Mapping) -> list[str]:
+    """One line per difference between the python and libraries a run recorded when it
+    started and this process's, python first, then by package name:
+    ``python 3.12.7 → 3.12.8``, ``torch 2.7.1 → 2.8.0``, ``numpy 2.1.3 → not installed``,
+    ``timm not installed → 1.0.3``. Empty when they are the same."""
+    lines = []
+    python = platform.python_version()
+    if str(recorded.get("python")) != python:
+        lines.append(f"python {recorded.get('python')} → {python}")
+    before = {str(k): str(v) for k, v in (recorded.get("libraries") or {}).items()}
+    now = dict(package_versions())
+    for name in sorted(set(before) | set(now), key=str.lower):
+        was, is_now = before.get(name, NOT_INSTALLED), now.get(name, NOT_INSTALLED)
+        if was != is_now:
+            lines.append(f"{name} {was} → {is_now}")
+    return lines
+
+
+def _range_problem(requirement: str, *, needed: bool) -> str | None:
+    """What is wrong with one declared requirement here, or ``None``.
+
+    A requirement whose environment marker does not hold on this computer says nothing
+    about it. ``needed`` is false for a requirement of an extra: not installed is then
+    not a problem, only an installed version outside its range is.
+    """
+    from packaging.requirements import Requirement
+
+    parsed = Requirement(requirement)
+    if parsed.marker is not None and not parsed.marker.evaluate({"extra": ""}):
+        return None
+    try:
+        installed = metadata.version(parsed.name)
+    except metadata.PackageNotFoundError:
+        return f"{parsed.name} is not installed" if needed else None
+    if not parsed.specifier.contains(installed, prereleases=True):
+        return f"{parsed.name} {installed} is outside {parsed.specifier}"
+    return None
+
+
+def dependency_problems() -> list[str]:
+    """One line per way this environment is outside the ranges Detail's code declares.
+
+    The ranges are the running copy's when the process runs from a copy, else
+    ``pyproject.toml``'s at the checkout, else the installed metadata's. A line each for:
+    the Python version outside ``requires_python``; a core dependency that is not
+    installed or is outside its range; an installed package of an extra outside its
+    range. An extra nobody installed is not a problem.
+    """
+    from packaging.specifiers import SpecifierSet
+
+    declared = _copy_dependencies(None)
+    if declared is None:
+        declared = buildinfo.declared_dependencies(buildinfo.source_root())
+    problems = []
+    requires_python = declared.get("requires_python")
+    python = platform.python_version()
+    if requires_python and not SpecifierSet(requires_python).contains(
+        python, prereleases=True
+    ):
+        problems.append(f"Python {python} is outside {requires_python}")
+    for requirement in declared.get("dependencies") or []:
+        problem = _range_problem(requirement, needed=True)
+        if problem:
+            problems.append(problem)
+    for requirements in (declared.get("optional") or {}).values():
+        for requirement in requirements or []:
+            problem = _range_problem(requirement, needed=False)
+            if problem and problem not in problems:
+                problems.append(problem)
+    return problems
 
 
 def _os_name() -> str:

@@ -88,3 +88,8 @@ class CodeCopyError(UserInputError):
 
 class CodeCopyMissingError(RuntimeError):
     """A process of a run is not running the run's copy of Detail's code."""
+
+
+class LibrariesChangedError(RuntimeError):
+    """The libraries under a run's worker are not those its run started with, or the
+    record of what it started with cannot be read."""
