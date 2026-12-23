@@ -289,6 +289,54 @@ def test_the_fingerprint_is_of_the_content_and_of_nothing_else(package, tmp_path
     assert buildinfo.package_fingerprint(twin) != first
 
 
+def test_a_copy_is_fingerprinted_as_it_is_written(package, tmp_path):
+    """One pass: what ``copy_package`` returns is the fingerprint of the source it read
+    and of the copy it wrote, and the copy holds the listed files and nothing else."""
+    for rel in _LEFT_OUT:
+        _add(package, rel)
+    target = tmp_path / "copies" / "abc" / "detail"
+    written = buildinfo.copy_package(package, target)
+    assert written == buildinfo.package_fingerprint(package)
+    assert written == buildinfo.package_fingerprint(target)
+    copied = sorted(
+        path.relative_to(target).as_posix()
+        for path in target.rglob("*")
+        if path.is_file()
+    )
+    assert copied == sorted(code_package.FILES)
+    assert (target / "gui" / "resources" / "app_icon.png").read_bytes() == (
+        package / "gui" / "resources" / "app_icon.png"
+    ).read_bytes()
+
+
+def test_a_file_larger_than_one_read_is_copied_and_fingerprinted_whole(
+    package, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(buildinfo, "_HASH_CHUNK", 4)
+    (package / "cli.py").write_bytes(b"0123456789abcdef!")
+    target = tmp_path / "copy" / "detail"
+    assert buildinfo.copy_package(package, target) == buildinfo.package_fingerprint(
+        package
+    )
+    assert (target / "cli.py").read_bytes() == b"0123456789abcdef!"
+
+
+def test_the_facts_take_the_fingerprint_the_copy_step_hands_them(package, tmp_path):
+    """The copy's files are not read a second time to compute it."""
+    target = tmp_path / "copy"
+    written = buildinfo.copy_package(package, target / "detail")
+    (target / "detail" / "cli.py").write_text(
+        "# changed after the copy\n", encoding="utf-8"
+    )
+    build = buildinfo.write_copy_facts(target, package.parent, fingerprint=written)
+    assert build.fingerprint == written
+    assert buildinfo.build_of_copy(target).fingerprint == written
+    # Without one handed in, the copy is read.
+    again = buildinfo.write_copy_facts(target, package.parent)
+    assert again.fingerprint == buildinfo.package_fingerprint(target / "detail")
+    assert again.fingerprint != written
+
+
 # --------------------------------------------------------------------------- #
 # how a build names itself, and the facts written into a copy
 # --------------------------------------------------------------------------- #

@@ -271,6 +271,33 @@ def package_fingerprint(package: Path) -> str:
     return f"sha256:{digest.hexdigest()}"
 
 
+def copy_package(package: Path, target: Path) -> str:
+    """Copy ``package_files(package)`` into the folder ``target`` and return the
+    fingerprint of what was written, as :func:`package_fingerprint` gives it.
+
+    One pass: each file is read once, and the bytes written are the bytes fingerprinted,
+    so a file that changes while it is copied shows in the fingerprint. The new files are
+    not opened a second time to be read back: that proves little (the read is answered
+    from memory, not from the disk), and on Windows a first open of a new file costs a
+    virus scanner's check of it. A launch that later reuses the copy reads it again then.
+
+    Content only, so file times and permission bits are the copy's own, and a link
+    arrives as a regular file holding its target's content.
+    """
+    top = os.fspath(package)
+    digest = hashlib.sha256()
+    for rel in package_files(top):
+        written = Path(target) / rel
+        written.parent.mkdir(parents=True, exist_ok=True)
+        content = hashlib.sha256()
+        with open(os.path.join(top, rel), "rb") as source, open(written, "wb") as out:
+            while chunk := source.read(_HASH_CHUNK):
+                content.update(chunk)
+                out.write(chunk)
+        digest.update(f"{rel}\t{content.hexdigest()}\n".encode("utf-8"))
+    return f"sha256:{digest.hexdigest()}"
+
+
 def copy_facts() -> dict | None:
     """The build facts of the copy this process runs from, or ``None`` when it does not
     run from a copy. The one test of "this process runs from a copy".
@@ -441,18 +468,22 @@ def _declared_dependencies(root: Path) -> dict:
     }
 
 
-def write_copy_facts(copy_root: Path, source_root: Path) -> BuildInfo:
+def write_copy_facts(
+    copy_root: Path, source_root: Path, *, fingerprint: str | None = None
+) -> BuildInfo:
     """Write the two facts files of a new copy of the code, and return its build.
 
-    Computes ``package_fingerprint(copy_root / "detail")``, then writes
-    ``detail/_copy/build.yaml`` and ``detail/_copy/dependencies.yaml`` into the copy from
-    the checkout ``source_root``, the folder holding the ``detail/`` it was copied from.
-    A copy has no ``.git`` and is not the installed package, so these two files are where
-    its processes read what git and the installed metadata say elsewhere.
+    Writes ``detail/_copy/build.yaml`` and ``detail/_copy/dependencies.yaml`` into the
+    copy from the checkout ``source_root``, the folder holding the ``detail/`` it was
+    copied from. A copy has no ``.git`` and is not the installed package, so these two
+    files are where its processes read what git and the installed metadata say elsewhere.
 
     Args:
         copy_root: The folder holding the copy's ``detail/``.
         source_root: The folder holding the ``detail/`` that was copied.
+        fingerprint: The copy's fingerprint, when the copy step has it already
+            (:func:`copy_package` returns it). Without it the copy's files are read to
+            compute it.
 
     Returns:
         The copy's :class:`BuildInfo`.
@@ -466,7 +497,7 @@ def write_copy_facts(copy_root: Path, source_root: Path) -> BuildInfo:
         "label": git["label"],
         "changes_since_label": git["changes_since_label"],
         "local_changes": git["local_changes"],
-        "fingerprint": package_fingerprint(copy_root / "detail"),
+        "fingerprint": fingerprint or package_fingerprint(copy_root / "detail"),
         "commit": git["commit"],
         "commit_sha": git["commit_sha"],
         "commit_date": git["commit_date"],

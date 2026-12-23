@@ -337,13 +337,10 @@ def _make(folder: Path, key: str, start: codefiles.CodeState) -> None:
     """
     package = codefiles.package_dir()
     with atomic.staged_dir(folder / key) as stage:
-        for rel in buildinfo.package_files(package):
-            target = stage / "detail" / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            # Content only: a link arrives as a regular file, so a copy never points
-            # back into the checkout.
-            shutil.copyfile(package / rel, target)
-        build = buildinfo.write_copy_facts(stage, package.parent)
+        # The bytes written are the bytes fingerprinted, in one pass: nothing is read
+        # back. A file that changed while it was copied shows as another fingerprint.
+        written = buildinfo.copy_package(package, stage / "detail")
+        build = buildinfo.write_copy_facts(stage, package.parent, fingerprint=written)
         if build.fingerprint != start.fingerprint:
             raise CodeChangedError(codefiles.UPDATED_TEXT)
 
