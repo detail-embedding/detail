@@ -27,6 +27,7 @@ from pathlib import Path
 import psutil
 import pytest
 
+from detail.core import atomic
 from detail.core import child_python
 from detail.executor import local
 from detail.executor.runners import JOB_RUNNERS
@@ -185,7 +186,9 @@ def _told(folder: Path, proc: subprocess.Popen) -> dict:
             raise AssertionError(f"the stand-in failed with status {proc.returncode}")
         assert time.monotonic() < deadline, "the stand-in never wrote what it was told"
         time.sleep(0.01)
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    # Through the retrying read: on Windows a file another process has just moved into
+    # place can refuse a read for an instant.
+    return json.loads(atomic.read_text(path))
 
 
 def _start_probe(tmp_path: Path, name: str, **kwargs) -> tuple[Path, subprocess.Popen]:

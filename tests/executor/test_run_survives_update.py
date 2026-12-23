@@ -38,6 +38,7 @@ from pathlib import Path
 import pytest
 
 from detail.api._runner_modules import EXTRA_RUNNER_MODULES_ENV
+from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
 from detail.executor import local
@@ -268,7 +269,9 @@ def update(tmp_path_factory) -> dict:
             return False
 
         code_stand_in.until(written, name)
-        text = path.read_text(encoding="utf-8-sig")
+        # Through the retrying read: on Windows a file another process has just moved
+        # into place can refuse a read for an instant.
+        text = atomic.read_text(path)
         return json.loads(text) if name.endswith(".json") else text
 
     seen: dict = {"checkout": checkout}
