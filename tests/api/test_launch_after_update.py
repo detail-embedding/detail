@@ -3,8 +3,9 @@ path (``DESIGN_PLAN.md`` §6 *A run keeps its code*).
 
 ``git pull`` rewrites the files a running Detail was started from. A run launched after
 that would start from files this process never loaded, so every launch refuses once the
-package's files differ from the start's: one check, ``codefiles.require_unchanged``, in the
-one place every launch passes, ``code_copies.for_launch``.
+package's files differ from the start's. The check is ``codefiles.require_unchanged``.
+Each launch makes it first, before its own checks, and ``code_copies.for_launch`` makes
+it again when the launch takes its copy, after those checks and before its first write.
 
 **The table is the lock's.** The launch methods are the ones ``require_experiment_lock``
 guards (``LAUNCHES`` in ``test_experiment_open_lock.py``), less ``run_comparison``, which
@@ -17,6 +18,10 @@ on disk. No function is replaced.
 """
 
 from __future__ import annotations
+
+import ast
+import textwrap
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -196,3 +201,118 @@ def test_recordings_waiting_to_import_are_marked_cancelled_when_refused(
     assert str(refused.value) == UPDATED
     for spec in specs:
         assert experiment.get_recording(spec.id).import_status == "cancelled"
+
+
+# --- the boundary each launch places by hand ------------------------------------------- #
+_SOURCES = (
+    "detail/api/experiment.py",
+    "detail/api/keypoint_distill.py",
+    "detail/api/recording.py",
+)
+#: A call whose name has one of these words between underscores writes something: a
+#: record, a reserved id, a folder, a status, a cleared flag.
+_WRITE_WORDS = frozenset(
+    "write reserve mkdir clear init create save register unlink remove rename touch "
+    "set next".split()
+)
+_BUILTINS = frozenset({"set", "next"})
+#: Writes a launch makes before it takes its copy, each with why that is right.
+_WRITES_BEFORE_THE_COPY = {
+    ("run_export", "mkdir"): "the user's own export folder, outside the experiment; a "
+    "refused export leaves an empty folder the user chose",
+    ("run_export", "resolve_or_register"): "this computer's list of export folders, in "
+    "its settings: not the experiment",
+}
+
+
+def _called(call: ast.Call) -> str:
+    target = call.func
+    return (
+        target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", "")
+    )
+
+
+def _is_for_launch(statement: ast.stmt) -> bool:
+    return isinstance(statement, ast.With) and any(
+        isinstance(item.context_expr, ast.Call)
+        and _called(item.context_expr) == "for_launch"
+        for item in statement.items
+    )
+
+
+def writes_before_the_copy(source: str) -> dict[tuple[str, str], int]:
+    """``{(launch, call): line}`` for every write-like call a launch makes after it has
+    asked for the experiment's lock and before it takes its copy. A launch is a function
+    that asks for the lock and has a ``with code_copies.for_launch(...)`` in its body.
+    """
+    found = {}
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        block = next((i for i, s in enumerate(node.body) if _is_for_launch(s)), None)
+        if block is None:
+            continue
+        for statement in node.body[:block]:
+            for call in ast.walk(statement):
+                if not isinstance(call, ast.Call):
+                    continue
+                name = _called(call)
+                if name in _BUILTINS or name == "require_experiment_lock":
+                    continue
+                if _WRITE_WORDS & set(name.strip("_").split("_")):
+                    found[(node.name, name)] = call.lineno
+    return found
+
+
+def test_no_launch_writes_in_the_experiment_before_it_takes_its_copy():
+    """A launch refused at the copy (an update during its checks, a full disk) must have
+    written nothing: a record written or an id reserved before the copy would be left
+    behind, a run stuck "running" with no process. The boundary is placed by hand in
+    each launch, so it is read from the source."""
+    repo = Path(__file__).resolve().parents[2]
+    found: dict[tuple[str, str], str] = {}
+    launches = set()
+    for relative in _SOURCES:
+        source = (repo / relative).read_text(encoding="utf-8-sig")
+        launches |= {
+            node.name
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.FunctionDef)
+            and any(_is_for_launch(s) for s in node.body)
+        }
+        for key, line in writes_before_the_copy(source).items():
+            found[key] = f"{relative}:{line}"
+    assert launches == {
+        name for _, name in STARTS_A_PROCESS
+    }, "the scan and the table of launches name different methods"
+    unexplained = {k: v for k, v in found.items() if k not in _WRITES_BEFORE_THE_COPY}
+    assert unexplained == {}, (
+        "these calls write before the launch takes its copy; move them inside the "
+        "`with code_copies.for_launch(...)` block, or say in _WRITES_BEFORE_THE_COPY "
+        f"why not: {unexplained}"
+    )
+    stale = sorted(set(_WRITES_BEFORE_THE_COPY) - set(found))
+    assert stale == [], f"listed as written before the copy, and no longer are: {stale}"
+
+
+def test_the_scan_would_catch_a_write_moved_above_the_copy():
+    planted = textwrap.dedent("""
+        class Experiment:
+            def run_new(self, config):
+                experiment_lock.require_experiment_lock(self.dir)
+                codefiles.require_unchanged()
+                config = module.validate(self._dir, dict(config))
+                run_id = analysis_store.reserve_analysis_id(self._dir)
+                runs_store.set_coordinator_pid(self._dir, run_id, 1)
+                chosen = set(config)
+                with code_copies.for_launch() as code:
+                    analysis_store.write_analysis_yaml(adir, {})
+                    executor.submit(job, code=code)
+
+            def not_a_launch(self):
+                runs_store.write_run(self._dir, "run_001", {})
+        """)
+    assert writes_before_the_copy(planted) == {
+        ("run_new", "reserve_analysis_id"): 7,
+        ("run_new", "set_coordinator_pid"): 8,
+    }

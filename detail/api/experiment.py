@@ -3292,8 +3292,9 @@ class Experiment:
                 )
             checks.finish()
         config = _with_model_defaults(module, config)
-        # The copy is taken once the launch has passed its checks, and before its
-        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
         with code_copies.for_launch(progress) as code:
             # Allocate and reserve under one lock: `next_run_id` is max+1 over a directory scan,
             # so two launches racing between the scan and the write both take the same id and the
@@ -3403,8 +3404,9 @@ class Experiment:
         record["per_recording"] = per_recording
         record["status"] = "running"
         record.pop("error", None)
-        # The copy is taken once the launch has passed its checks, and before its
-        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
         with code_copies.for_launch(progress) as code:
             runs_store.write_run(self._dir, run_id, record)
             # A cancelled run's sentinel outlives its coordinator; leave it and the fresh one
@@ -3639,8 +3641,9 @@ class Experiment:
             api_models.supported_backends(lab_cfg.model_id),
             what=f"model {lab_cfg.model_id!r}",
         )
-        # The copy is taken once the launch has passed its checks, and before its
-        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
         with code_copies.for_launch() as code:
             run_id = distill_store.next_distill_id(self._dir)
             config = {
@@ -3718,8 +3721,9 @@ class Experiment:
         record["status"] = "running"
         record["resume"] = True
         record.pop("error", None)
-        # The copy is taken once the launch has passed its checks, and before its
-        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
         with code_copies.for_launch() as code:
             distill_store.write_run(self._dir, run_id, record)
             # A cancelled run's sentinel outlives its coordinator; clear it so the fresh one
@@ -4023,8 +4027,9 @@ class Experiment:
                 f"source run {source_run_id!r} is {record.get('status')!r}, "
                 "not complete"
             )
-        # The copy is taken once the launch has passed its checks, and before its
-        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
         with code_copies.for_launch() as code:
             dataset_id = datasets_store.next_dataset_id(self._dir)
             job = DatasetExportJob(
@@ -4052,7 +4057,7 @@ class Experiment:
                 },
             )
             executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-            # Run_dir = datasets/<id>/; writes job.json there
+            # run_dir = datasets/<id>/; writes job.json there
             executor.submit(job, code=code)
         return DatasetRun(ExecutorRunHandle(executor, dataset_id), self, dataset_id)
 
@@ -4160,8 +4165,9 @@ class Experiment:
             compute, api_models.supported_backends(model_id), what=f"model {model_id!r}"
         )
 
-        # The copy is taken once the launch has passed its checks, and before its
-        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
         with code_copies.for_launch() as code:
             dataset_id = datasets_store.next_dataset_id(self._dir)
             job = LabelingJob(
@@ -4447,8 +4453,9 @@ class Experiment:
         check_base = getattr(trainer, "check_base_model", None)
         if check_base is not None:
             check_base(base_model, ddir)
-        # The copy is taken once the launch has passed its checks, and before its
-        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
         with code_copies.for_launch() as code:
             model_id = models_store.next_model_id(self._dir)
             job = TrainingJob(
@@ -4480,7 +4487,7 @@ class Experiment:
                 },
             )
             executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-            # Run_dir = models/<id>/; writes job.json there
+            # run_dir = models/<id>/; writes job.json there
             executor.submit(job, code=code)
         return ModelRun(ExecutorRunHandle(executor, model_id), self, model_id)
 
@@ -4544,8 +4551,9 @@ class Experiment:
                 "cancel it in DETAIL before resuming. A force-kill of the trainer alone "
                 "leaves the worker above it alive and holding the GPU."
             )
-        # The copy is taken once the launch has passed its checks, and before its
-        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
         with code_copies.for_launch() as code:
             models_store.set_model_status(mdir, "running")
             # A cancelled/partial run left a `cancel` marker in the run dir; clear it or the resumed
@@ -5153,8 +5161,9 @@ class Experiment:
             roots.root(EXPORT_ROOTS_KEY, alias).resolve()
         )
 
-        # The copy is taken once the launch has passed its checks, and before its
-        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
         with code_copies.for_launch() as code:
             run_id = export_runs_store.reserve_export_id(self._dir)
             job = ExportJob(
@@ -5323,8 +5332,9 @@ class Experiment:
         if module is None:
             raise ValueError(f"unknown analysis module: {module_id!r}")
         config = module.validate(self._dir, dict(config))
-        # The copy is taken once the launch has passed its checks, and before its
-        # first write: a refused launch makes none (§6 *A run keeps its code*).
+        # The copy is taken once the launch has passed its checks, and before its first
+        # write in the experiment: a refused launch makes none (§6 *A run keeps its
+        # code*).
         with code_copies.for_launch() as code:
             run_id = analysis_store.reserve_analysis_id(self._dir)
             job = module.build_job(run_id, config)
@@ -5344,7 +5354,7 @@ class Experiment:
                 },
             )
             executor = LocalExecutor(self._dir, runner_modules=_PIPELINE_RUNNERS)
-            # Run_dir = analysis/<run_id>/; writes job.json there
+            # run_dir = analysis/<run_id>/; writes job.json there
             executor.submit(job, code=code)
         return AnalysisRun(ExecutorRunHandle(executor, run_id), self, run_id)
 

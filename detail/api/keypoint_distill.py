@@ -636,8 +636,8 @@ def keypoint_dataset(
         teacher=teacher,
     )
     by_model = teacher["kind"] == "model"
-    # The copy is taken once the launch has passed its checks, and before its
-    # first write: a refused launch makes none (§6 *A run keeps its code*).
+    # The copy is taken once the launch has passed its checks, and before its first
+    # write in the experiment: a refused launch makes none (§6 *A run keeps its code*).
     with code_copies.for_launch() as code:
         dataset_id = datasets_store.next_dataset_id(experiment.dir)
         job = KeypointDatasetJob(
@@ -767,8 +767,8 @@ def distill_keypoints(
         train_compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
     )
     hyperparams = trainer.validate_hyperparams(hyperparams or {})
-    # The copy is taken once the launch has passed its checks, and before its
-    # first write: a refused launch makes none (§6 *A run keeps its code*).
+    # The copy is taken once the launch has passed its checks, and before its first
+    # write in the experiment: a refused launch makes none (§6 *A run keeps its code*).
     with code_copies.for_launch() as code:
         run_id = distill_store.next_distill_id(experiment.dir)
         config = {

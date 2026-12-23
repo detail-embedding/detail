@@ -24,6 +24,7 @@ import psutil
 import pytest
 
 import detail
+from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
 from detail.core import processes
@@ -138,8 +139,12 @@ def _kill(proc: subprocess.Popen) -> None:
 def _wait_for(path: Path, proc: subprocess.Popen | None = None) -> str:
     deadline = time.monotonic() + _TIMEOUT_S
     while time.monotonic() < deadline:
-        if path.exists() and path.read_text(encoding="utf-8-sig"):
-            return path.read_text(encoding="utf-8-sig")
+        # One read, through the retrying reader: the child may still have the file open
+        # for writing, which Windows answers with a refusal, not with what is there.
+        if path.exists():
+            text = atomic.read_text(path)
+            if text:
+                return text
         if proc is not None and proc.poll() not in (None, 0):
             raise AssertionError(f"child failed: {proc.stdout.read().decode()}")
         time.sleep(0.01)

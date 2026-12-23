@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from detail.api._runner_modules import EXTRA_RUNNER_MODULES_ENV
+from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
 from detail.core.dataclasses import JobStatus
@@ -256,7 +257,9 @@ def _assert_from_copy(records: list[dict], copies: Path | str) -> None:
 
 
 def _read_json(path: Path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    # Through the retrying read: the file is another process's, just written, and on
+    # Windows a read can be refused for an instant (a scanner, or the writer closing it).
+    return json.loads(atomic.read_text(path))
 
 
 def _path_with(folder: Path, inherited: str | None) -> str:
@@ -313,6 +316,106 @@ def launched(tmp_path_factory, stand_ins) -> dict:
         "reports": [_read_json(path) for path in sorted(report.iterdir())],
         "jobs": jobs,
     }
+
+
+#: argv: a folder to make the experiment in, an out file. Each launch passes its own
+#: checks and is then refused its copy (the copies folder cannot be made). Writes what
+#: each launch raised and the experiment's files before and after, lock folder apart.
+_REFUSED_LAUNCHER = """
+import json
+import sys
+from pathlib import Path
+
+from detail.api.experiment import Experiment
+
+root, out = Path(sys.argv[1]), Path(sys.argv[2])
+experiment = Experiment.create("study", root)
+for recording_id in ("recording_000", "recording_001"):
+    experiment.create_recording(recording_id)
+
+
+def files():
+    return sorted(
+        path.relative_to(experiment.dir).as_posix()
+        for path in experiment.dir.rglob("*")
+        if ".detail_lock" not in path.parts
+    )
+
+
+def texts():
+    return {
+        name: (experiment.dir / name).read_bytes().hex()
+        for name in files()
+        if (experiment.dir / name).is_file()
+    }
+
+
+before = [files(), texts()]
+raised = {}
+launches = {
+    "single": lambda: experiment.get_recording("recording_001").run("code_where", {}),
+    "run": lambda: experiment.run_processing("code_where", ["recording_000"], {}),
+}
+for name, launch in launches.items():
+    try:
+        launch()
+        raised[name] = None
+    except Exception as exc:
+        raised[name] = [type(exc).__name__, str(exc)]
+result = {"raised": raised, "unchanged": [files(), texts()] == before, "left": files()}
+out.write_text(json.dumps(result), encoding="utf-8")
+experiment.close()
+"""
+
+
+def test_a_launch_refused_its_copy_after_its_checks_leaves_nothing_behind(
+    tmp_path, stand_ins
+):
+    """The boundary each launch places by hand: its checks come first, and everything it
+    writes comes after the copy is taken. These two launches pass their checks (a real
+    module, real recordings) and are then refused the copy, as when the disk is full or
+    the copies folder cannot be written. No run record, no run folder and no reserved id
+    may be left: a write moved above the copy would leave a run stuck "running"."""
+    blocker = tmp_path / "a-file"
+    blocker.write_text("", encoding="utf-8")
+    out = tmp_path / "result.json"
+    env = child_python.module_env()
+    env.pop(codefiles.COPY_ENV, None)
+    env.update(
+        {
+            "PYTHONPATH": _path_with(stand_ins, env.get("PYTHONPATH")),
+            EXTRA_RUNNER_MODULES_ENV: "code_copy_where_module",
+            code_copies.COPIES_DIR_ENV: str(blocker / "copies"),  # cannot be made
+            "DETAIL_CONFIG_DIR": str(tmp_path / "config"),
+            "CODE_WHERE_REPORT": str(tmp_path),
+        }
+    )
+    done = subprocess.run(
+        [
+            child_python.interpreter(),
+            "-P",
+            "-c",
+            _REFUSED_LAUNCHER,
+            str(tmp_path / "root"),
+            str(out),
+        ],
+        cwd=_CHECKOUT,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=_LAUNCH_TIMEOUT_S,
+        **local.new_process_group_kwargs(),
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    result = _read_json(out)
+    for launch, raised in result["raised"].items():
+        assert raised is not None, f"{launch} was not refused"
+        kind, message = raised
+        assert kind == "CodeCopyError", (launch, raised)
+        assert message.startswith("Could not copy Detail's code for this run into ")
+    assert result["unchanged"], f"a refused launch left: {result['left']}"
+    assert not [name for name in result["left"] if name.startswith("runs/")]
 
 
 @pytest.fixture
