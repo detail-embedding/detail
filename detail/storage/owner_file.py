@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 
 from detail.core import atomic
+from detail.core import processes
 
 #: The reason a reader records when it settles a record whose owner is gone.
 GONE_REASON = "the process stopped without reporting (it may have been killed)"
@@ -34,29 +35,10 @@ GONE_REASON = "the process stopped without reporting (it may have been killed)"
 _START_TIME_SLACK_S = 0.01
 
 
-def _start_time(pid: int) -> float | None:
-    """When process ``pid`` started (seconds since the epoch), or ``None`` if it is not running.
-
-    A zombie (exited, not yet reaped by its parent) is not running. A process this user may not
-    inspect is reported as running with an unknown start: ``float("nan")``.
-    """
-    import psutil
-
-    try:
-        process = psutil.Process(pid)
-        if process.status() == psutil.STATUS_ZOMBIE:
-            return None
-        return process.create_time()
-    except psutil.NoSuchProcess:
-        return None
-    except psutil.AccessDenied:
-        return float("nan")
-
-
 def claim(path: Path | str) -> None:
     """Record this process as the owner of the work, in the owner file at ``path``."""
     path = Path(path)
-    started = _start_time(os.getpid())
+    started = processes.process_start(os.getpid())
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(
         json.dumps({"pid": os.getpid(), "create_time": started}), encoding="utf-8"
@@ -86,9 +68,9 @@ def owner_alive(path: Path | str) -> bool | None:
         recorded = float(owner["create_time"])
     except (FileNotFoundError, ValueError, KeyError, TypeError):
         return None
-    started = _start_time(pid)
+    started = processes.process_start(pid)
     if started is None:
         return False
-    if started != started or recorded != recorded:  # NaN: start time unknown
+    if processes.start_unknown(started) or processes.start_unknown(recorded):
         return True
     return abs(started - recorded) <= _START_TIME_SLACK_S

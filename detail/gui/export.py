@@ -950,8 +950,9 @@ class ExportDialog(Dialog):
         """Freeze the form in place while the run is submitted — no overlay.
 
         An overlay is for waiting on *work*; submitting is short, and the work has moved to a
-        run with its own page. `launch._set_form_busy` is the same gesture over a different form
-        and names that dialog's own fields, so it cannot be borrowed.
+        run with its own page. `launch.set_form_busy` is the same gesture for the windows that
+        launch through `launch.launch_in_background`. It is not borrowed here because this form
+        differs: its status line is hidden while idle, and it has its own button box.
 
         Each tick box gets back the state it had, not "enabled if it is enabled now": going busy
         greys them all, so reading their state on the way back read the greying itself, and a

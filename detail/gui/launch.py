@@ -6,6 +6,9 @@ must be satisfied), fill the module's own config form, and launch via
 ``run_handle`` for the shell to show live progress.
 """
 
+from collections.abc import Callable
+from functools import partial
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -33,6 +36,7 @@ from detail.executor.runners import (
 from detail.gui import modules as _gui_modules  # noqa: F401 — registers UIs
 from detail.gui.dialog import Dialog
 from detail.gui.forms import AdvancedSection
+from detail.gui.lifetime import alive
 from detail.gui.modules import registry
 from detail.gui.recording_items import add_unreadable_rows
 from detail.gui.refusals import show_refusal
@@ -51,6 +55,7 @@ from detail.gui.modules.registry import (
 )
 from detail.gui.selectable import make_text_selectable
 from detail.gui.sizing import fit_list_height
+from detail.gui.sizing import set_available
 from detail.gui.workers import BackgroundCall, StageProgressWorker
 from detail.storage import read_cache
 
@@ -120,34 +125,65 @@ STOPPING_LAUNCH = (
     "Stopping — if the run has already been started, it opens instead of this window."
 )
 
+#: Why a window's OK button is greyed while its run is being started (its tooltip).
+STARTING_REASON = "The run is being started."
 
-def _set_form_busy(dialog, busy: bool) -> None:
-    """Freeze a launch dialog's form while it validates + spawns off the UI thread,
-    showing a status line so a multi-second validation reads as work, not a hang.
-    Shared by both launch dialogs (identical field set).
+#: Why Cancel is greyed too, in a window whose launch cannot be stopped (its tooltip).
+CANNOT_STOP_REASON = "The run is being started. It cannot be stopped part-way."
 
-    Cancel stays live and reads **Stop**: disabling it left Esc as the only way out, and Esc
-    closed the dialog as cancelled while the worker went on to start the run (#35).
+#: What a close request says in a window whose launch cannot be stopped.
+STILL_STARTING = (
+    "Still starting the run. It cannot be stopped part-way; it opens on its own page in a "
+    "moment."
+)
+
+
+def _validating(recordings: list[str]) -> str:
+    """The launch dialogs' status line from the click until the launch's first report."""
+    return f"Validating {len(recordings)} recording(s)…"
+
+
+def set_form_busy(dialog, busy: bool, *, status: str, stoppable: bool) -> None:
+    """Grey a window's form while its run is started off the UI thread, and give it back
+    when the launch is refused.
+
+    The one way a window that closes on its run greys its form: the launch dialogs here and
+    the fit windows (``gui/fit.py``), through :func:`launch_in_background`. It names no
+    field. Every row above the status line is greyed (the direct children of the status
+    line's parent, which is the body of the window in all of them), and each gets back the
+    state it had: a row that was already off (N beside *All frames*, the size of a model
+    with one size) must not come back live (the export window's tick boxes did, #35). The
+    status line stays readable and says ``status``, so a launch that takes seconds reads as
+    work. OK is greyed with its reason.
+
+    ``stoppable`` says what Cancel may promise. A launch that can be stopped (it reports
+    progress, and a stop lands on a report) keeps Cancel live, reading **Stop**: greying it
+    left Esc as the only way out (#35). A launch that cannot be stopped greys Cancel with
+    the reason, as the export window does: a live **Stop** there would promise what cannot
+    happen.
     """
-    for widget in (
-        dialog._ok_button,
-        dialog._module_combo,
-        dialog._recordings,
-        dialog._select_all,
-        dialog._clear,
-    ):
-        widget.setEnabled(not busy)
-    dialog._cancel_button.setEnabled(True)
-    dialog._cancel_button.setText("Stop" if busy else "Cancel")
-    if dialog._config is not None:
-        dialog._config.setEnabled(not busy)
-    dialog._status.setText(
-        f"Validating {len(dialog._pending_recordings)} recording(s)…" if busy else ""
-    )
+    if busy:
+        rows = dialog._status.parentWidget().findChildren(
+            QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly
+        )
+        dialog._enabled_before_launch = {
+            row: row.isEnabled() for row in rows if row is not dialog._status
+        }
+    for row, was_enabled in dialog._enabled_before_launch.items():
+        if alive(row):
+            row.setEnabled(was_enabled and not busy)
+    set_available(dialog._ok_button, not busy, STARTING_REASON)
+    if stoppable:
+        set_available(dialog._cancel_button, True, "")
+        dialog._cancel_button.setText("Stop" if busy else "Cancel")
+    else:
+        set_available(dialog._cancel_button, not busy, CANNOT_STOP_REASON)
+    dialog._status.setText(status if busy else "")
 
 
 def _stop_launch(dialog, call: StageProgressWorker) -> None:
-    """A close request while the launch runs: stop it at its next progress report.
+    """A close request while a launch that can be stopped runs: stop it at its next
+    progress report.
 
     Every report ``run_processing`` makes comes before it reserves a run, so a stop that lands
     on one leaves no run behind; a launch that reports nothing more (``run_analysis`` reports
@@ -159,17 +195,58 @@ def _stop_launch(dialog, call: StageProgressWorker) -> None:
     dialog._status.setText(STOPPING_LAUNCH)
 
 
-def _launch_in_background(dialog, work, error_title: str) -> None:
+def _still_starting(dialog) -> None:
+    """A close request while a launch that cannot be stopped runs: say so, and wait.
+
+    Nothing is asked of the launch. The window stays open and closes on what the launch
+    answers, as the export window does while it submits.
+    """
+    dialog._status.setText(STILL_STARTING)
+
+
+def launch_in_background(
+    dialog,
+    work,
+    error_title: str,
+    *,
+    status: str,
+    stoppable: bool,
+    busy_changed: Callable[[bool], None] | None = None,
+) -> None:
     """Run ``work(progress)`` (validates every recording + spawns the run) off the UI
     thread so the dialog never freezes — per-recording validation is O(recordings) disk
     I/O (§4.13, CLAUDE.md). Each ``(stage, fraction, detail)`` report replaces the status
     line, so a validation that takes minutes names the recording it is on. On success
     store the returned handle on ``dialog.run_handle`` and ``accept()``; on failure
     surface it and re-enable. Keeps the QThread referenced on the dialog so it isn't
-    garbage-collected mid-run."""
+    garbage-collected mid-run.
+
+    The one way a window that closes on its run starts that run: the launch dialogs here
+    and the fit windows (``gui/fit.py``). Whatever its form, the dialog has a ``_status``
+    label as the last row of its body, an ``_ok_button``, a ``_cancel_button`` and a
+    ``run_handle``. The form is greyed by :func:`set_form_busy`, which shows ``status``
+    until the first report.
+
+    ``stoppable`` is whether a close request can stop the launch, and it decides two things
+    together so they cannot disagree. With ``True`` Cancel reads **Stop**, and a close
+    request (Cancel, Esc, the window's close button) stops the launch at its next report
+    (:func:`_stop_launch`). With ``False``, for a launch that reports nothing and so offers
+    a stop nowhere to land, Cancel is greyed with its reason and a close request is
+    answered on the status line (:func:`_still_starting`). Either way the window stays open
+    until the launch answers.
+
+    ``busy_changed`` is called after the form is greyed (``True``) and after it is given
+    back (``False``), for a window with a step of its own (Distill sets its button again
+    from what its form says).
+    """
     from detail.core.progress import OperationCancelled
 
-    _set_form_busy(dialog, True)
+    def set_busy(busy: bool) -> None:
+        set_form_busy(dialog, busy, status=status, stoppable=stoppable)
+        if busy_changed is not None:
+            busy_changed(busy)
+
+    set_busy(True)
     call = StageProgressWorker(work, receiver=dialog)
 
     def _tick(_permille: int, status: str) -> None:
@@ -180,7 +257,12 @@ def _launch_in_background(dialog, work, error_title: str) -> None:
 
     call.tick.connect(_tick)
     dialog._launch_call = call  # keep alive until it finishes
-    dialog.hold_open_while(call, lambda: _stop_launch(dialog, call))
+    on_close_request = (
+        partial(_stop_launch, dialog, call)
+        if stoppable
+        else partial(_still_starting, dialog)
+    )
+    dialog.hold_open_while(call, on_close_request)
 
     def _done(handle) -> None:
         dialog.let_go()
@@ -192,7 +274,7 @@ def _launch_in_background(dialog, work, error_title: str) -> None:
         if isinstance(exc, OperationCancelled):
             dialog.reject()  # stopped before any run was reserved: nothing started
             return
-        _set_form_busy(dialog, False)
+        set_busy(False)
         show_refusal(dialog, error_title, exc)
 
     call.done.connect(_done)
@@ -522,7 +604,6 @@ class LaunchRunDialog(Dialog):
         layout.addWidget(self._status)
         self.set_buttons(box)
 
-        self._pending_recordings: list[str] = []
         self._resolve_gen = 0
         self._resolve_calls: set = set()
         self._resolved_ids: set[str] = set()  # what the form's coverage is about
@@ -735,13 +816,16 @@ class LaunchRunDialog(Dialog):
             return
         module_id = self._module_id()
         config = self._config.config()  # read widget state on the UI thread
-        self._pending_recordings = recordings
-        _launch_in_background(
+        launch_in_background(
             self,
             lambda progress: self._experiment.run_processing(
                 module_id, recordings, config, progress=progress
             ),
             "Launch run",
+            status=_validating(recordings),
+            # A processing launch reports each recording it checks, before it reserves a
+            # run: a stop lands on the next report and leaves nothing behind.
+            stoppable=True,
         )
 
     def _narrow_to_covered(self, recordings: list[str]) -> list[str] | None:
@@ -817,7 +901,6 @@ class LaunchAnalysisDialog(Dialog):
         layout.addWidget(self._status)
         self.set_buttons(box)
 
-        self._pending_recordings: list[str] = []
         self._resolve_gen = 0
         self._resolve_calls: set = set()
         self._resolved_ids: set[str] = set()  # what the form's coverage is about
@@ -961,9 +1044,12 @@ class LaunchAnalysisDialog(Dialog):
             return
         module_id = self._module_id()
         config = {"source_recording_ids": recordings, **self._config.config()}
-        self._pending_recordings = recordings
-        _launch_in_background(
+        launch_in_background(
             self,
             lambda _progress: self._experiment.run_analysis(module_id, config),
             "Launch analysis",
+            status=_validating(recordings),
+            # `run_analysis` reports no progress, so a stop would have nowhere to land:
+            # this window promises none.
+            stoppable=False,
         )

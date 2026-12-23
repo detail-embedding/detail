@@ -34,6 +34,7 @@ import pytest
 
 from detail import docs_access
 from detail.models import hf_access
+from detail.storage import code_copies
 from detail.storage import credentials
 from detail.storage import locations
 
@@ -50,6 +51,8 @@ def _machine_state_paths() -> dict[str, pathlib.Path]:
         # Resolved without creating it: with the floor missing, asking must not make the
         # real folder.
         "experiments root": locations._experiments_root_path(),
+        # Asked without making it, for the same reason.
+        "code copies": code_copies.copies_dir(create=False),
     }
 
 
@@ -110,8 +113,23 @@ def test_the_check_would_catch_the_real_experiments_root(monkeypatch, tmp_path_f
     assert "experiments root" in escaped
 
 
-@pytest.mark.parametrize("name", ["DETAIL_MODEL_DIR", "DETAIL_PREVIEW_DIR"])
+def test_the_check_would_catch_the_real_code_copies(monkeypatch, tmp_path_factory):
+    """Negative case through the resolver: with no folder named and the real config
+    folder, the copies of Detail's code resolve to the developer's
+    ``~/.config/detail/code``, and the check names them."""
+    monkeypatch.delenv(code_copies.COPIES_DIR_ENV, raising=False)
+    monkeypatch.setattr(
+        locations, "CONFIG_DIR", pathlib.Path.home() / ".config" / "detail"
+    )
+    escaped = _escapes(_machine_state_paths(), tmp_path_factory.getbasetemp())
+    assert "code copies" in escaped
+
+
+@pytest.mark.parametrize(
+    "name", ["DETAIL_MODEL_DIR", "DETAIL_PREVIEW_DIR", "DETAIL_CODE_COPIES_DIR"]
+)
 def test_every_per_test_isolation_has_a_floor(name, monkeypatch):
-    """Each env var a per-test fixture sets is still set once that fixture reverts."""
+    """Each env var a per-test fixture sets is still set once that fixture reverts. The
+    copies of Detail's code have the floor alone: one folder per test process."""
     monkeypatch.undo()
     assert os.environ.get(name), f"{name} has no session floor in tests/conftest.py"

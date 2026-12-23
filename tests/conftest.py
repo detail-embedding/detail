@@ -144,6 +144,9 @@ _MACHINE_STATE_ENV = {
     "DETAIL_MODEL_DIR": "model_cache_floor",
     "DETAIL_PREVIEW_DIR": "preview_cache_floor",
     "DETAIL_DOCS_CACHE": "docs_cache_floor",
+    # The copies of Detail's code that launches take (§6 *A run keeps its code*): each
+    # test process has its own folder, so no test writes the real ~/.config/detail/code.
+    "DETAIL_CODE_COPIES_DIR": "code_copies_floor",
 }
 
 
@@ -187,6 +190,23 @@ def _machine_state_floor(tmp_path_factory):
             os.environ.pop(name, None)
         else:
             os.environ[name] = value
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _session_code_copy(_machine_state_floor):
+    """This test process's copy of Detail's code, held for the whole session (§6 *A run
+    keeps its code*).
+
+    Every launch takes the copy of the code its process started with. Held here, each
+    test process makes that copy once, not once per test, and no test's sweep removes it.
+    A test that counts copies or sweeps points ``DETAIL_CODE_COPIES_DIR`` at a folder of
+    its own. A file under ``detail/`` changed while the suite runs makes later launches
+    in that run refuse: the rule applies to tests too.
+    """
+    from detail.storage import code_copies
+
+    with code_copies.for_launch() as code:
+        yield code
 
 
 #: The suite is one stand-in computer (§6, *The computer id*): every test process and every

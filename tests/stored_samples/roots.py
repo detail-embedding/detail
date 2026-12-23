@@ -11,6 +11,9 @@ from __future__ import annotations
 from detail.core import formats
 
 EXPERIMENT = "workspace/samples/"
+#: The copies of Detail's code, in their default place: one folder per computer id under
+#: the config folder, each of which is a ``code_copies`` root (``storage/code_copies.py``).
+CODE_COPIES = "machine/config/code/"
 
 #: Where each root is in a placed set, most specific first.
 _PREFIXES: tuple[tuple[str, str], ...] = (
@@ -28,6 +31,10 @@ def root_of(rel_path: str) -> tuple[str, str]:
     Each folder under ``exports/`` is one export folder. ``videos/`` holds the videos a
     recording uses in place: files a person handed in.
     """
+    if rel_path.startswith(CODE_COPIES):
+        # More specific than the config folder it is in, so it is asked first.
+        _, _, inside = rel_path[len(CODE_COPIES) :].partition("/")
+        return "code_copies", inside
     for prefix, root in _PREFIXES:
         if rel_path.startswith(prefix):
             return root, rel_path[len(prefix) :]

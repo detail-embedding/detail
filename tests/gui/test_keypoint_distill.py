@@ -14,6 +14,7 @@ from detail.gui import run_units
 from detail.gui.run_units import DONE, QUEUED, RUNNING
 from detail.storage import distill_runs as distill_store
 from detail.storage import recording as recording_store
+from tests.gui.launches import answered
 from tests.pipeline.test_keypoint_dataset import (  # noqa: F401 — fixtures
     patch_teacher,
     taught,
@@ -83,8 +84,8 @@ def test_the_dialog_lists_the_finished_detect_runs_and_launches(
         form._runs.height() < 6 * form._runs.sizeHintForRow(0) + 20
     ), "sized to its rows"
     # The patch method sets no default cut-off: the form says so up front and holds Distill.
-    assert not dialog._ok.isEnabled()
-    assert "no default" in dialog._ok.toolTip()
+    assert not dialog._ok_button.isEnabled()
+    assert "no default" in dialog._ok_button.toolTip()
     assert "heatmap peak, 0 to 1" in form._cutoff_note.text()
     assert "fake_kp has no default" in form._cutoff_note.text()
     assert form._score_cutoff.isVisibleTo(dialog), "not tucked under Advanced"
@@ -100,9 +101,10 @@ def test_the_dialog_lists_the_finished_detect_runs_and_launches(
     dialog._name.setText("fast rats")
     form._fields["n_frames"].setValue(40)
     form._score_cutoff.setValue(0.4)
-    assert dialog._ok.isEnabled(), "a cut-off releases Distill"
+    assert dialog._ok_button.isEnabled(), "a cut-off releases Distill"
     form._hparams["epochs"].setValue(3)
     dialog._run()
+    answered(qapp, dialog)  # the launch runs off the UI thread
     assert captured["name"] == "fast rats"
     assert captured["detect_runs"] == {"recording_002": "kd_01"}
     assert captured["n_frames"] == 40
@@ -138,11 +140,13 @@ def test_the_dialog_says_when_there_is_nothing_to_teach_from(
     exp.create_recording("recording_001")
     dialog, form = _keypoint_dialog(exp)
     assert form._runs.count() == 0
-    assert not dialog._ok.isEnabled()
-    assert "finished keypoint detect run" in dialog._ok.toolTip()
+    assert not dialog._ok_button.isEnabled()
+    assert "finished keypoint detect run" in dialog._ok_button.toolTip()
     assert "Run keypoint detect" in form._runs_note.text()
     dialog._type.setCurrentIndex(dialog._type.findData("detector"))
-    assert dialog._ok.isEnabled(), "a detector does not need a keypoint detect run"
+    assert (
+        dialog._ok_button.isEnabled()
+    ), "a detector does not need a keypoint detect run"
     assert not form.isVisibleTo(dialog)
 
 
@@ -366,10 +370,11 @@ def test_the_patch_method_is_the_default_teacher_and_holds_distill_until_complet
     assert form.blocker() == "Set a score cut-off: fake_learner has no default"
     assert "heatmap peak, 0 to 1" in form._cutoff_note.text()
     form._score_cutoff.setValue(0.4)
-    assert form.blocker() is None and dialog._ok.isEnabled()
+    assert form.blocker() is None and dialog._ok_button.isEnabled()
 
     dialog._name.setText("fast rats")
     dialog._run()
+    answered(qapp, dialog)  # the launch runs off the UI thread
     assert captured["example_set"] == set_id
     assert captured["tracking"] == {"recording_002": "track_01"}
     assert captured["model_id"] == "fake_learner"
