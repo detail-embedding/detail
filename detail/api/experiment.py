@@ -3296,6 +3296,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch(progress) as code:
+            experiment_store.require_features(self._dir, config)
             # Allocate and reserve under one lock: `next_run_id` is max+1 over a directory scan,
             # so two launches racing between the scan and the write both take the same id and the
             # loser's atomic replace fails on a tmp file the winner already consumed.
@@ -3408,6 +3409,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch(progress) as code:
+            experiment_store.require_features(self._dir, record)
             runs_store.write_run(self._dir, run_id, record)
             # A cancelled run's sentinel outlives its coordinator; leave it and the fresh one
             # stops on its first recording and re-records cancelled (cf. resume_training).
@@ -3645,6 +3647,13 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(
+                self._dir,
+                lab_cfg.model_dump(),
+                hyperparams,
+                label_compute,
+                train_compute,
+            )
             run_id = distill_store.next_distill_id(self._dir)
             config = {
                 "name": name,
@@ -3725,6 +3734,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, record)
             distill_store.write_run(self._dir, run_id, record)
             # A cancelled run's sentinel outlives its coordinator; clear it so the fresh one
             # doesn't stop on its first stage (cf. retry_run / resume_training).
@@ -4031,6 +4041,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, cfg.model_dump())
             dataset_id = datasets_store.next_dataset_id(self._dir)
             job = DatasetExportJob(
                 job_id=dataset_id,
@@ -4169,6 +4180,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, cfg.model_dump(), compute)
             dataset_id = datasets_store.next_dataset_id(self._dir)
             job = LabelingJob(
                 job_id=dataset_id,
@@ -4457,6 +4469,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, hyperparams, compute)
             model_id = models_store.next_model_id(self._dir)
             job = TrainingJob(
                 job_id=model_id,
@@ -4555,6 +4568,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, job)
             models_store.set_model_status(mdir, "running")
             # A cancelled/partial run left a `cancel` marker in the run dir; clear it or the resumed
             # worker's cancel watcher sees it and immediately re-cancels (cf. api/annotation.py).
@@ -5165,6 +5179,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, _scope_dict(scope), options)
             run_id = export_runs_store.reserve_export_id(self._dir)
             job = ExportJob(
                 job_id=run_id,
@@ -5336,6 +5351,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, config)
             run_id = analysis_store.reserve_analysis_id(self._dir)
             job = module.build_job(run_id, config)
             # An initial record so the run is discoverable while it runs, written

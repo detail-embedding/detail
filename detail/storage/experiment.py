@@ -7,12 +7,14 @@ discovered by scanning `recordings/`, never listed in config.
 """
 
 import contextlib
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 from detail.core import atomic
 from detail.core import formats
+from detail.core import stored_features
 from detail.core.errors import UserInputError
 from detail.storage import dirscan
 from detail.storage import read_cache
@@ -134,12 +136,12 @@ def require_number(experiment_dir: Path | str, number: int, feature: str) -> Non
     it and do the wrong thing without an error. Raising the experiment's number first
     makes every such copy refuse the experiment whole, with the newer-Detail sentence.
 
-    **Where a launch calls this:** in the launch path every launch goes through, after
-    the launch's full check has passed (a refused launch raises nothing) and before the
-    first run record, job or ``recording.yaml`` entry is written, on every path that
-    writes a run record: a new run, a one-recording run, a retry, "Start from", a
-    labeling or distill launch, the keypoint launches. No launch calls it yet; the first
-    feature in ``formats.EXPERIMENT_FEATURES`` adds the call with its row.
+    **Where a launch calls this:** through :func:`require_features`, which every launch
+    calls with what it is about to write: after the launch's full check has passed (a
+    refused launch raises nothing) and before the first run record, job or
+    ``recording.yaml`` entry is written, on every path that writes a run record: a new
+    run, a one-recording run, a retry, "Start from", a labeling or distill launch, the
+    keypoint launches.
 
     This is the one write that changes ``config.yaml``'s number. It is a no-op when the
     number is already there, and the number never goes back, even if the run that needed
@@ -168,6 +170,60 @@ def require_number(experiment_dir: Path | str, number: int, feature: str) -> Non
         records.update_record(
             path, "experiment_config", lambda _held: None, number=number
         )
+
+
+def _as_stored(value: object) -> object:
+    """``value`` as it is stored: a typed value (a job, a ``ComputeTarget``, a
+    ``Prompt``) by its ``to_dict``, through mappings, lists and tuples."""
+    if hasattr(value, "to_dict"):
+        return _as_stored(value.to_dict())
+    if isinstance(value, Mapping):
+        return {key: _as_stored(held) for key, held in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_as_stored(held) for held in value]
+    return value
+
+
+def require_features(experiment_dir: Path | str, *bodies: object) -> None:
+    """Raise the experiment's number for every feature a launch is about to write
+    (``DESIGN_PLAN.md`` §3 *The experiment's number*).
+
+    Finds the features of ``formats.EXPERIMENT_FEATURES`` in ``bodies``
+    (``stored_features.job_features``) and calls :func:`require_number` for each, so a
+    copy of Detail that would misread the files this launch writes refuses the
+    experiment instead. With no feature in the bodies it reads and writes nothing; with
+    the number already there (a coordinator calling ``Recording.run`` for a run whose
+    launch raised it) it writes nothing.
+
+    **Where a launch calls this:** inside its ``with code_copies.for_launch(...)`` block,
+    as the block's first statement. That is after the launch's full check has passed and
+    the launch has its copy of the code, so a launch refused by either raises nothing,
+    and before the first file that holds a body is written. Never before the copy is
+    taken: raising the number writes ``config.yaml``, and no launch writes in the
+    experiment before it has its copy. A launch in the caller's own process, which
+    takes no copy (a saved prompt preview), calls it after its check and before its
+    file is written.
+
+    Args:
+        experiment_dir: The experiment.
+        bodies: What the launch is about to write, as it will be stored (a job dict, a
+            stored config, a run record) or as the launch holds it before that: the
+            checked config, a job, a compute target. A typed value is read through its
+            ``to_dict``, so a config that still holds a ``ComputeTarget`` is not read as
+            holding no compute block. A launch that builds its job only once its id is
+            reserved passes the settings and compute targets the job is built from.
+
+    Raises:
+        NewerFormatError: ``config.yaml`` is already above what this Detail reads.
+    """
+    found: set[str] = set()
+    for body in bodies:
+        stored = _as_stored(body)
+        if isinstance(stored, Mapping):
+            found |= stored_features.job_features(stored)
+    for feature in sorted(found):
+        # 2: the number that says the experiment holds a feature of EXPERIMENT_FEATURES.
+        require_number(experiment_dir, 2, feature)
 
 
 RECORDING_ID_PREFIX = "recording_"
