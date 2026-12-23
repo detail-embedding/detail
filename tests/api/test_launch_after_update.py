@@ -155,7 +155,7 @@ _SOURCES = (
 #: record, a reserved id, a folder, a status, a cleared flag.
 _WRITE_WORDS = frozenset(
     "write reserve mkdir clear init create save register unlink remove rename touch "
-    "set next".split()
+    "set next reconcile".split()
 )
 _BUILTINS = frozenset({"set", "next"})
 #: Writes a launch makes before it takes its copy, each with why that is right.
@@ -164,6 +164,9 @@ _WRITES_BEFORE_THE_COPY = {
     "refused export leaves an empty folder the user chose",
     ("run_export", "resolve_or_register"): "this computer's list of export folders, in "
     "its settings: not the experiment",
+    ("retry_run", "_reconcile_run"): "marks a run whose process died as failed, which "
+    "is true whether or not the retry goes on; the retry's own writes come after",
+    ("resume_distill", "_reconcile_distill_run"): "the same, for a distill run",
 }
 
 
@@ -210,7 +213,11 @@ def test_no_launch_writes_in_the_experiment_before_it_takes_its_copy():
     """A launch refused at the copy (an update during its checks, a full disk) must have
     written nothing: a record written or an id reserved before the copy would be left
     behind, a run stuck "running" with no process. The boundary is placed by hand in
-    each launch, so it is read from the source."""
+    each launch, so it is read from the source.
+
+    The scan goes by the name of what is called. A write through a helper whose name
+    has none of ``_WRITE_WORDS`` is not seen here; the two real launches in
+    ``tests/executor/test_run_code_copy.py`` are what would catch one."""
     repo = Path(__file__).resolve().parents[2]
     found: dict[tuple[str, str], str] = {}
     launches = set()
