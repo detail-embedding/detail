@@ -55,6 +55,7 @@ import re
 import sys
 
 from detail.core import buildinfo
+from detail.core import gpu_state
 from detail.core import records
 
 #: What a field says when the machine would not tell us. Not `""` and not `0`: a blank reads as
@@ -431,16 +432,30 @@ def _gb(value) -> str:
 
 
 def _gpu_line(facts: dict) -> str:
-    """Every GPU PyTorch can use; the first with its memory, from :func:`collect`."""
-    if facts["accelerator"] == "cuda":
-        from detail.core.utils import cuda_device_names
+    """This computer's GPUs by the numbers ``nvidia-smi`` shows, each with its memory, then
+    whether PyTorch can use CUDA.
 
-        line = f"{facts['gpu']} ({_gb(facts['gpu_memory_gb'])})"
-        others = cuda_device_names()[1:]
-        return f"{line}, plus {', '.join(others)}" if others else line
+    The list is the one reading of the computer's GPUs (``gpu_state.read_gpus``), so the
+    numbers are the ones a person types in ``--device``. A driver that is missing or would
+    not answer gives its reason in place of the list: no GPU is given a number Detail
+    could not read. A Mac's row comes from :func:`collect`, as before.
+    """
     if facts["accelerator"] == "mps":
         return f"{facts['gpu']}, through MPS"
-    return "none that PyTorch can use"
+    reading = gpu_state.read_gpus()
+    if reading.state is gpu_state.GpuReadingState.SKIPPED:
+        return "none that PyTorch can use"
+    if reading.state is gpu_state.GpuReadingState.READ:
+        listed = ", ".join(
+            f"GPU {gpu.index}: {gpu.name} "
+            f"({_gb(round(gpu.memory_total_bytes / 2**30))})"
+            for gpu in reading.gpus
+        )
+        found = listed or "none found by the NVIDIA driver"
+    else:
+        found = str(reading.error)
+    can_use = "can use" if facts["accelerator"] == "cuda" else "cannot use"
+    return f"{found}; PyTorch {can_use} CUDA"
 
 
 def _driver_line(driver: NvidiaDriver) -> str:

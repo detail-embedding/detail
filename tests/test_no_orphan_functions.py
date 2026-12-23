@@ -54,19 +54,15 @@ _NUMBER = (
     "file check (#182) calls the detector"
 )
 
-_GPU_READER = (
-    "the reader of the computer's GPUs and its in-use rule (core/gpu_state.py), the first "
-    "half of #283. Its callers are #283's other half (the GPU numbering: the check of a "
-    "listed GPU, `detail doctor`'s GPU row, and the GPU an interactive tool picks) and the "
-    "scheduler of #284; drop this entry when the first of them lands"
-)
-
 _ORPHANS_WITH_REASONS = {
     "started_code": "reads back what a process recorded of its starting code (§6 *A run "
     "keeps its code*); the tests of the start record and of each entry point read it. "
     "Nothing in detail/ needs to: a launch asks started_fingerprint() and code_changed()",
-    "read_gpus": _GPU_READER,
-    "in_use_by_others": _GPU_READER,
+    "grant_env": "builds the two variables a process is given its GPUs in "
+    "(core/gpus.py, #283). Nothing gives a process GPUs until the scheduler of #284, which "
+    "calls it for the processes it starts; the functions that read what was given "
+    "(given_gpus, devices_for, pin_child) are already called. Drop this entry when #284 "
+    "lands",
     "job_features": _NUMBER,
     "require_number": _NUMBER,
     "merge_shapes": _SHAPES,

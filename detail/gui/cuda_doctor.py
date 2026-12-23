@@ -9,9 +9,10 @@ doctor`` reads too, in one of three states. A driver that would not answer is ne
 
 from dataclasses import dataclass
 
+from detail.core import gpu_state
 from detail.core import hostinfo
 from detail.core.installed import torch_reinstall_command
-from detail.core.utils import cuda_available, cuda_device_names, mps_available
+from detail.core.utils import cuda_available, mps_available
 
 # PyTorch's CUDA wheel tags, newest first. The suggestion is the newest tag at or below the
 # CUDA version the driver reports, which is a maximum, not the version to match. Read off
@@ -34,6 +35,8 @@ class ProbeResult:
 
     cuda: bool  # torch.cuda.is_available()
     mps: bool
+    # "GPU 0: NVIDIA RTX A6000", by the numbers nvidia-smi shows; empty when the
+    # computer's GPUs could not be read.
     cuda_devices: list[str]
     torch_installed: bool
     torch_cuda_build: str | None  # torch.version.cuda; None = a build with no CUDA
@@ -58,8 +61,13 @@ class Diagnosis:
 
 def probe() -> ProbeResult:
     """Gather the machine's CUDA facts. Off the UI thread — imports torch lazily and
-    asks NVML for the driver."""
+    asks NVML for the driver and for the GPUs, which are listed from the one reading of
+    them (``gpu_state.read_gpus``) and never from PyTorch."""
     driver = hostinfo.nvidia_driver()
+    reading = gpu_state.read_gpus()
+    devices = []
+    if reading.state is gpu_state.GpuReadingState.READ:
+        devices = [f"GPU {gpu.index}: {gpu.name}" for gpu in reading.gpus]
     try:
         import torch
 
@@ -71,7 +79,7 @@ def probe() -> ProbeResult:
     return ProbeResult(
         cuda=cuda_available(),
         mps=mps_available(),
-        cuda_devices=cuda_device_names(),
+        cuda_devices=devices,
         torch_installed=torch_installed,
         torch_cuda_build=torch_cuda_build,
         driver=driver,

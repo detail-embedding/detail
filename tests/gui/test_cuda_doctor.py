@@ -17,6 +17,7 @@ from detail.core.hostinfo import DriverState, NvidiaDriver
 from detail.core.installed import torch_reinstall_command
 from detail.gui import cuda_doctor
 from detail.gui.cuda_doctor import Diagnosis, ProbeResult, diagnose, probe
+from tests import gpu_readings
 
 NO_DRIVER = NvidiaDriver(DriverState.NONE)
 UNREADABLE = NvidiaDriver(DriverState.UNREADABLE, error="Driver Not Loaded")
@@ -192,6 +193,41 @@ def test_no_reasoning_where_there_is_no_driver_to_reason_from():
     assert diagnose(_p(mps=True)).fix_reason is None
     assert diagnose(_p(torch_installed=False)).fix_reason is None
     assert diagnose(_p(driver=_read("560.0", None))).fix_reason is None
+
+
+def test_probe_lists_the_readings_gpus_by_the_numbers_nvidia_smi_shows(
+    monkeypatch, tmp_path
+):
+    """The page's list is the one reading of the computer's GPUs, never PyTorch's devices
+    in PyTorch's order (#283): the number beside a GPU is the one `--device` takes."""
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, name="NVIDIA RTX A6000"),
+        gpu_readings.gpu(1, name="NVIDIA GeForce RTX 2080 Ti"),
+    )
+    devices = probe().cuda_devices
+    assert devices == ["GPU 0: NVIDIA RTX A6000", "GPU 1: NVIDIA GeForce RTX 2080 Ti"]
+    working = diagnose(
+        _p(cuda=True, cuda_devices=devices, driver=_read("570.0", "12.8"))
+    )
+    assert working.headline == (
+        "✓ CUDA working: GPU 0: NVIDIA RTX A6000, GPU 1: NVIDIA GeForce RTX 2080 Ti. "
+        "Runs default to CUDA."
+    )
+
+
+def test_probe_lists_no_gpu_it_could_not_read(monkeypatch, tmp_path):
+    gpu_readings.use(monkeypatch, tmp_path, state="unreadable", error="GPU is lost")
+    assert probe().cuda_devices == []
+    apple = {**gpu_readings.gpu(0, name="Apple GPU", total=0), "uuid": "mps"}
+    gpu_readings.use(monkeypatch, tmp_path, apple, state="skipped")
+    assert probe().cuda_devices == []  # a Mac's GPU is not a CUDA device
+
+
+def test_with_no_reading_of_its_own_probe_lists_no_gpu():
+    """The suite's computer has no NVIDIA driver, on a computer with GPUs too."""
+    assert probe().cuda_devices == []
 
 
 def test_probe_returns_typed_result():

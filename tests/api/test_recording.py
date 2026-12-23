@@ -37,6 +37,7 @@ from detail.storage.zarr_io import (
     PartZarrReader,
     TracksSummaryWriter,
 )
+from tests import gpu_readings
 
 
 def _write_part(path, frames):
@@ -1192,6 +1193,67 @@ def test_run_prompt_test_keeps_the_model_in_a_session(tmp_path):
         MODELS.pop("fake_detector", None)
 
 
+@pytest.mark.parametrize(
+    "reading,loaded_on",
+    [
+        # GPU 0 is in use by another program and GPU 2 has the most free memory, so GPU 2
+        # is picked. PyTorch sees the GPUs as 1, 2, 0: GPU 2 is this process's device 1.
+        ("three GPUs", "1"),
+        # The computer's GPUs cannot be read, so nothing can be picked: PyTorch's device 0.
+        ("unreadable", "0"),
+    ],
+)
+def test_a_prompt_test_asked_for_any_free_gpu_loads_its_model_on_the_gpu_it_picks(
+    reading, loaded_on, tmp_path, monkeypatch
+):
+    """An interactive tool runs in the user's own process and is never queued, so asked
+    for any free GPU it picks one itself (``resolve_device``'s rule 4, #283). Through the
+    door a script holds, with a stand-in model that notes the device it is loaded on."""
+    loads = []
+
+    class _OnAGpu(_FakeClosedSet):
+        supported_cue_types = [TextCue]
+        supported_backends = ["cpu", "cuda"]
+
+        def load(self, device):
+            loads.append(device)
+
+    for name in ("CUDA_VISIBLE_DEVICES", "DETAIL_GPUS", "DETAIL_QUEUE_ENTRY"):
+        monkeypatch.delenv(name, raising=False)
+    computer = tmp_path / "computer"
+    computer.mkdir()
+    if reading == "three GPUs":
+        gib = gpu_readings.GIB
+        gpu_readings.use(
+            monkeypatch,
+            computer,
+            gpu_readings.gpu(0, used=40 * gib),
+            gpu_readings.gpu(1, used=2 * gib),
+            gpu_readings.gpu(2),
+        )
+        gpu_readings.visible_to_pytorch(monkeypatch, 1, 2, 0)
+    else:
+        gpu_readings.use(monkeypatch, computer, state="unreadable", error="GPU is lost")
+        gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    # PyTorch's answer to "is there a GPU", stood in at the point of use.
+    monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
+
+    recording = _make_recording(tmp_path)
+    _add_video(recording)
+    register_model("fake_detector")(_OnAGpu)
+    try:
+        results = recording.run_prompt_test(
+            "fake_detector",
+            [_text_prompt()],
+            n_sample_frames=2,
+            compute=ComputeTarget("cuda", None, None, None, any_free_gpu=True),
+        )
+    finally:
+        MODELS.pop("fake_detector", None)
+    assert len(results) == 2
+    assert loads == [loaded_on]
+
+
 def test_run_prompt_test_unsupported_backend(tmp_path):
     recording = _make_recording(tmp_path)
     _add_video(recording)
@@ -1459,22 +1521,19 @@ def test_run_embedding_unknown_transform(tmp_path):
 
 
 def test_run_embedding_invalid_cuda_indices(tmp_path, monkeypatch):
-    """compute.device_indices that exceed device_count raises before submit."""
+    """A GPU number this computer does not have is refused before submit. The numbers are
+    the ones ``nvidia-smi`` shows, checked against the reading of the computer's GPUs
+    (here one GPU, given through the seam) and never against PyTorch (#283)."""
     from detail.core.dataclasses import ComputeTarget
 
     recording = _setup_tracking(tmp_path)
-
-    class _FakeTorch:
-        class cuda:
-            @staticmethod
-            def device_count():
-                return 1
-
-    monkeypatch.setitem(__import__("sys").modules, "torch", _FakeTorch)
+    computer = tmp_path / "computer"
+    computer.mkdir()
+    gpu_readings.use(monkeypatch, computer, gpu_readings.gpu(0))
     # A model that runs on CUDA, so the device numbers are what is wrong.
     monkeypatch.setattr(_FakeEmbedder, "supported_backends", ["cpu", "cuda"])
     with _registered_embedder():
-        with pytest.raises(ValueError, match="not available"):
+        with pytest.raises(ValueError) as refused:
             recording.run_embedding(
                 "track_01",
                 [0],
@@ -1482,6 +1541,10 @@ def test_run_embedding_invalid_cuda_indices(tmp_path, monkeypatch):
                 EMB_RENDERER,
                 compute=ComputeTarget("cuda", [0, 5], None, None),
             )
+    assert str(refused.value) == (
+        "GPU 5 is not on this computer; its GPUs are 0 (NVIDIA RTX A6000) (the numbers "
+        "`nvidia-smi` and `detail doctor` show)"
+    )
 
 
 # --- run_render_preview (Section 14) ---------------------------------------- #

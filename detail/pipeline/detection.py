@@ -31,6 +31,7 @@ from detail.configs.detection import (
     BATCHABLE_DEFAULT_BATCH_SIZE,
     DetectionConfig,
 )
+from detail.core import gpus
 from detail.core.dataclasses import (
     ACTIVE_STATUSES,
     DetectionJob,
@@ -401,15 +402,11 @@ def _read_live_parts_status(
 # Decisions + helpers
 # --------------------------------------------------------------------------- #
 def _resolve_device_indices(job: DetectionJob) -> list[int]:
-    if job.compute.backend != "cuda":
-        return []
-    indices = job.compute.device_indices
-    if indices is None or len(indices) == 0:
-        # device_indices=None means GPU 0 alone (§5): spreading a run over every
-        # available GPU when none are named is not built, so the inline single-device
-        # path takes it, and CUDA device-count probing stays with the validator.
-        return [0]
-    return list(indices)
+    """This process's CUDA device numbers for the job's GPUs (``gpus.devices_for``); none
+    for another backend. ``device_indices=None`` means GPU 0 alone (§5): spreading a run
+    over every GPU when none are named is not built, so the inline single-device path
+    takes it."""
+    return gpus.devices_for(job.compute)
 
 
 def _is_multi_gpu(job: DetectionJob, device_indices: list[int]) -> bool:

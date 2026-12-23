@@ -1,6 +1,13 @@
+import os
+import pathlib
+import subprocess
+import sys
+import textwrap
+
 import numpy as np
 import pytest
 
+from detail.core import gpus
 from detail.core import utils
 
 from detail.core.dataclasses import ComputeTarget, PolygonKeyframes
@@ -8,7 +15,6 @@ from detail.core.utils import (
     NS_PER_SECOND,
     active_polygon_at_frame,
     best_supported_backend,
-    cuda_device_names,
     default_compute,
     polygon_at_frame,
     resolve_device,
@@ -17,6 +23,7 @@ from detail.core.utils import (
     t_ns_to_seconds,
     transcode_parallelism,
 )
+from tests import gpu_readings
 
 
 def _compute(backend, indices=None):
@@ -94,10 +101,20 @@ def test_best_supported_backend_picks_available_supported_accelerator(monkeypatc
 
 
 def test_default_compute_sets_device_index_only_for_cuda(monkeypatch):
+    """The default is still GPU 0 by number and never "any free GPU": only a scheduler can
+    choose a free GPU for a run and keep the next run off it. #285 moves the default, in
+    the change that makes the queue start every run."""
     monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
     cuda = default_compute()
     assert cuda.backend == "cuda"
     assert cuda.device_indices == [0]
+    assert cuda.any_free_gpu is False
+    assert cuda.to_dict() == {
+        "backend": "cuda",
+        "device_indices": [0],
+        "cloud_provider": None,
+        "cloud_instance": None,
+    }
     monkeypatch.setattr("detail.core.utils.cuda_available", lambda: False)
     monkeypatch.setattr("detail.core.utils.mps_available", lambda: True)
     mps = default_compute()
@@ -110,13 +127,6 @@ def test_default_compute_respects_supported_backends(monkeypatch):
     monkeypatch.setattr("detail.core.utils.mps_available", lambda: False)
     # a cpu-only component never gets cuda even when it is present
     assert default_compute(["cpu"]).backend == "cpu"
-
-
-def test_cuda_device_names_returns_a_list_of_strings():
-    # Real call — empty on a CPU/MPS host, device names on an NVIDIA host.
-    names = cuda_device_names()
-    assert isinstance(names, list)
-    assert all(isinstance(name, str) for name in names)
 
 
 def test_resolve_track_id_int_passthrough():
@@ -290,3 +300,488 @@ def test_torch_device_translation(resolved, expected):
     """The one translation every torch-backed model's ``load`` uses (was three private
     copies in sam3, dinov3 and pecore; §26 *Sequencing*, PR 0.5)."""
     assert utils.torch_device(resolved) == expected
+
+
+# --------------------------------------------------------------------------- #
+# one GPU numbering: the number nvidia-smi shows (#283)
+# --------------------------------------------------------------------------- #
+# **The class: two numberings read as one.** A GPU number a person types, and every number
+# in a record, is the one ``nvidia-smi`` shows. PyTorch numbers the same GPUs its own way
+# (the fastest first) and only the ones ``CUDA_VISIBLE_DEVICES`` lets a process see.
+# Passing one kind where the other was meant ran on the wrong card, with nothing wrong at
+# the line that did it and only on a computer whose two numberings differ. So each test of
+# the conversion gives a reading whose order is not the order PyTorch sees. The reading
+# comes through ``DETAIL_GPU_STATE_FILE`` and PyTorch's device list is a stand-in
+# (``tests/gpu_readings.py``): no test here asks a driver or imports torch.
+
+_REPO = str(pathlib.Path(__file__).resolve().parents[2])
+
+_NO_DRIVER = (
+    "this run names GPU {n}, but this computer has no NVIDIA driver. Choose another "
+    "backend, or see `detail doctor`."
+)
+_RULE_5 = (
+    "this job asks for any free GPU but was given none; it must be started through the "
+    "queue"
+)
+
+
+@pytest.fixture
+def no_gpus_given(monkeypatch):
+    """A process the queue did not start, with no GPUs given and none hidden."""
+    for name in ("CUDA_VISIBLE_DEVICES", "DETAIL_GPUS", gpus.QUEUE_ENTRY_ENV):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _two_a6000s(monkeypatch, tmp_path) -> None:
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
+
+
+def test_match_uuids_gives_each_wanted_uuid_its_position():
+    visible = ["cccc-03", "aaaa-01", "bbbb-02"]
+    assert utils.match_uuids(["aaaa-01", "bbbb-02", "cccc-03"], visible) == [1, 2, 0]
+    assert utils.match_uuids(["bbbb-02"], visible) == [2]
+    assert utils.match_uuids([], visible) == []
+
+
+def test_match_uuids_ignores_nvmls_prefix_and_case():
+    visible = ["8932F937-D72C-4106-C12F-20BD9FAED9F6", "gpu-0000aaaa-bbbb"]
+    wanted = ["GPU-0000AAAA-BBBB", "GPU-8932f937-d72c-4106-c12f-20bd9faed9f6"]
+    assert utils.match_uuids(wanted, visible) == [1, 0]
+    assert utils.match_uuids(["0000aaaa-bbbb"], visible) == [1]
+
+
+def test_match_uuids_refuses_a_uuid_that_is_not_visible():
+    with pytest.raises(ValueError) as refused:
+        utils.match_uuids(["GPU-aaaa", "GPU-zzzz"], ["aaaa", "bbbb"])
+    assert str(refused.value) == "GPU GPU-zzzz is not visible to this process"
+
+
+def test_cuda_ordinals_match_by_uuid_not_by_number(monkeypatch, tmp_path):
+    """``nvidia-smi`` numbers three GPUs 0, 1, 2; PyTorch sees them as 2, 0, 1."""
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0),
+        gpu_readings.gpu(1),
+        gpu_readings.gpu(2),
+    )
+    gpu_readings.visible_to_pytorch(monkeypatch, 2, 0, 1)
+    assert utils.cuda_ordinals([0, 1, 2]) == [1, 2, 0]
+    assert utils.cuda_ordinals([2]) == [0]
+
+
+def test_cuda_ordinals_count_only_the_gpus_the_process_sees(monkeypatch, tmp_path):
+    """With ``CUDA_VISIBLE_DEVICES`` naming GPU 2 alone, GPU 2 is device 0 and the others
+    are not this process's to use."""
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0),
+        gpu_readings.gpu(1),
+        gpu_readings.gpu(2),
+    )
+    gpu_readings.visible_to_pytorch(monkeypatch, 2)
+    assert utils.cuda_ordinals([2]) == [0]
+    with pytest.raises(ValueError) as refused:
+        utils.cuda_ordinals([2, 0])
+    assert str(refused.value) == (
+        "GPU 0 is not visible to this process: PyTorch sees 1 of this computer's 3 GPUs. "
+        "Check CUDA_VISIBLE_DEVICES, or see `detail doctor`."
+    )
+
+
+def test_cuda_ordinals_refuse_a_gpu_that_is_not_on_this_computer(monkeypatch, tmp_path):
+    _two_a6000s(monkeypatch, tmp_path)
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    with pytest.raises(ValueError) as refused:
+        utils.cuda_ordinals([0, 4])
+    assert str(refused.value) == (
+        "GPU 4 is not on this computer; its GPUs are 0 (NVIDIA RTX A6000), 1 (NVIDIA RTX "
+        "A6000) (the numbers `nvidia-smi` and `detail doctor` show)"
+    )
+
+
+@pytest.mark.parametrize(
+    "state,error",
+    [
+        ("none", "no NVIDIA driver library (NVML) was found"),
+        ("unreadable", "GPU is lost"),
+        ("skipped", None),
+    ],
+)
+def test_cuda_ordinals_are_the_numbers_as_they_are_when_the_reading_is_not_read(
+    state, error, monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path, state=state, error=error)
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    assert utils.cuda_ordinals([2, 0]) == [2, 0]
+
+
+def test_check_cuda_indices_passes_numbers_the_reading_has(monkeypatch, tmp_path):
+    _two_a6000s(monkeypatch, tmp_path)
+    assert utils.check_cuda_indices([0]) is None
+    assert utils.check_cuda_indices([1, 0]) is None
+
+
+def test_check_cuda_indices_refuses_a_number_the_reading_lacks(monkeypatch, tmp_path):
+    _two_a6000s(monkeypatch, tmp_path)
+    with pytest.raises(ValueError) as refused:
+        utils.check_cuda_indices([1, 2, 5])
+    assert str(refused.value) == (
+        "GPU 2 is not on this computer; its GPUs are 0 (NVIDIA RTX A6000), 1 (NVIDIA RTX "
+        "A6000) (the numbers `nvidia-smi` and `detail doctor` show)"
+    )
+
+
+def test_check_cuda_indices_refuses_a_computer_with_no_nvidia_driver(
+    monkeypatch, tmp_path
+):
+    gpu_readings.use(
+        monkeypatch, tmp_path, state="none", error="no NVIDIA driver library"
+    )
+    with pytest.raises(ValueError) as refused:
+        utils.check_cuda_indices([3, 0])
+    assert str(refused.value) == _NO_DRIVER.format(n=3)
+
+
+def test_check_cuda_indices_refuses_gpus_it_cannot_read_with_the_drivers_reason(
+    monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path, state="unreadable", error="GPU is lost")
+    with pytest.raises(ValueError) as refused:
+        utils.check_cuda_indices([1])
+    assert str(refused.value) == (
+        "Detail cannot read this computer's GPUs (GPU is lost), so it cannot check GPU "
+        "1. See `detail doctor`."
+    )
+
+
+def test_check_cuda_indices_refuses_a_mac_as_a_computer_with_no_nvidia_driver(
+    monkeypatch, tmp_path
+):
+    """A Mac's reading is ``SKIPPED``, with its one ``mps`` GPU numbered 0: that is not a
+    GPU a cuda run can name."""
+    apple = {**gpu_readings.gpu(0, name="Apple GPU", total=0), "uuid": "mps"}
+    gpu_readings.use(monkeypatch, tmp_path, apple, state="skipped")
+    with pytest.raises(ValueError) as refused:
+        utils.check_cuda_indices([0])
+    assert str(refused.value) == _NO_DRIVER.format(n=0)
+
+
+def test_check_cuda_indices_imports_no_torch(tmp_path):
+    """In a fresh interpreter, so a torch another test imported cannot hide an import here.
+    The check runs in every launching process, and one that only checks must stay light.
+    """
+    reading = gpu_readings.write(
+        tmp_path / "gpus.json", gpu_readings.gpu(0), gpu_readings.gpu(1)
+    )
+    code = textwrap.dedent("""
+        import sys
+        from detail.core import utils
+        utils.check_cuda_indices([0, 1])
+        try:
+            utils.check_cuda_indices([2])
+        except ValueError as refused:
+            assert "GPU 2 is not on this computer" in str(refused), refused
+        else:
+            raise AssertionError("GPU 2 passed")
+        assert "torch" not in sys.modules, "torch was imported"
+        print("ok")
+    """)
+    env = {
+        **os.environ,
+        "PYTHONPATH": _REPO + os.pathsep + os.environ.get("PYTHONPATH", ""),
+        "DETAIL_GPU_STATE_FILE": str(reading),
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr
+
+
+# --- resolve_device's five rules for cuda ------------------------------------------- #
+def _cuda(indices=None, *, any_free_gpu=False) -> ComputeTarget:
+    return ComputeTarget("cuda", indices, None, None, any_free_gpu=any_free_gpu)
+
+
+def test_resolve_device_rule_1_given_gpus_are_their_positions(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    _two_a6000s(monkeypatch, tmp_path)
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-a,GPU-b")
+    monkeypatch.setenv("DETAIL_GPUS", "1,0")
+    assert resolve_device(_cuda([1, 0]), ["cuda"]) == "0,1"
+    assert resolve_device(_cuda(any_free_gpu=True), ["cuda"]) == "0,1"
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-b")
+    monkeypatch.setenv("DETAIL_GPUS", "0")
+    assert resolve_device(_cuda([0]), ["cuda"]) == "0"
+
+
+def test_resolve_device_rule_2_listed_gpus_are_their_cuda_ordinals(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    _two_a6000s(monkeypatch, tmp_path)
+    gpu_readings.visible_to_pytorch(monkeypatch, 1, 0)
+    assert resolve_device(_cuda([1]), ["cuda"]) == "0"
+    assert resolve_device(_cuda([0]), ["cuda"]) == "1"
+    assert resolve_device(_cuda([0, 1]), ["cuda"]) == "1,0"
+
+
+def test_resolve_device_rule_3_an_old_null_is_gpu_0(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    """``device_indices: null`` without ``any_free_gpu`` is GPU 0 alone, the meaning of
+    every record made before: ``nvidia-smi``'s GPU 0, here PyTorch's device 1."""
+    _two_a6000s(monkeypatch, tmp_path)
+    gpu_readings.visible_to_pytorch(monkeypatch, 1, 0)
+    assert resolve_device(_cuda(None), ["cuda"]) == "1"
+    assert resolve_device(_cuda([]), ["cuda"]) == "1"
+
+
+def test_resolve_device_rule_4_any_free_gpu_is_the_gpu_pick_free_gpu_names(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, used=40 * gpu_readings.GIB),
+        gpu_readings.gpu(1),
+        gpu_readings.gpu(2, used=2 * gpu_readings.GIB),
+    )
+    gpu_readings.visible_to_pytorch(monkeypatch, 2, 1, 0)
+    assert utils.pick_free_gpu(frozenset()) == 1
+    assert resolve_device(_cuda(any_free_gpu=True), ["cuda"]) == "1"
+    gpu_readings.visible_to_pytorch(monkeypatch, 1, 2, 0)
+    assert resolve_device(_cuda(any_free_gpu=True), ["cuda"]) == "0"
+
+
+def test_resolve_device_rule_4_passes_this_process_and_its_children_as_its_own(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    _two_a6000s(monkeypatch, tmp_path)
+    gpu_readings.visible_to_pytorch(monkeypatch, 0, 1)
+    asked = []
+
+    def _pick(own_pids):
+        asked.append(own_pids)
+        return 1
+
+    monkeypatch.setattr("detail.core.utils.pick_free_gpu", _pick)
+    assert resolve_device(_cuda(any_free_gpu=True), ["cuda"]) == "1"
+    (own_pids,) = asked
+    assert isinstance(own_pids, frozenset) and os.getpid() in own_pids
+
+
+@pytest.mark.parametrize(
+    "state,error",
+    [("none", "no NVIDIA driver library (NVML) was found"), ("unreadable", "lost")],
+)
+def test_resolve_device_rule_4_is_device_0_when_the_reading_is_not_read(
+    state, error, monkeypatch, tmp_path, no_gpus_given
+):
+    gpu_readings.use(monkeypatch, tmp_path, state=state, error=error)
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    assert resolve_device(_cuda(any_free_gpu=True), ["cuda"]) == "0"
+
+
+def test_resolve_device_rule_5_a_process_the_queue_started_never_picks(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    _two_a6000s(monkeypatch, tmp_path)
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    monkeypatch.setenv("DETAIL_QUEUE_ENTRY", "entry_0007")
+    with pytest.raises(ValueError) as refused:
+        resolve_device(_cuda(any_free_gpu=True), ["cuda"])
+    assert str(refused.value) == _RULE_5
+
+
+def test_resolve_device_for_mps_and_cpu_asks_nothing_about_gpus(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    _two_a6000s(monkeypatch, tmp_path)
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    monkeypatch.setenv("DETAIL_QUEUE_ENTRY", "entry_0007")
+    assert resolve_device(ComputeTarget("mps", None, None, None), ["mps"]) == "mps"
+    assert resolve_device(ComputeTarget.cpu(), ["cpu"]) == "cpu"
+
+
+# --- pick_free_gpu ------------------------------------------------------------------ #
+def test_pick_free_gpu_takes_the_most_free_memory_among_the_gpus_nobody_else_uses(
+    monkeypatch, tmp_path
+):
+    """GPU 0 has the most free memory but another program uses 25% of it; of the two
+    nobody else uses, GPU 2 has more free memory than GPU 1."""
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, total=80 * gib, used=20 * gib),
+        gpu_readings.gpu(1, total=24 * gib, used=1 * gib),
+        gpu_readings.gpu(2, total=48 * gib, used=2 * gib),
+    )
+    assert utils.pick_free_gpu(frozenset()) == 2
+
+
+def test_pick_free_gpu_does_not_count_the_callers_own_memory_or_the_desktops(
+    monkeypatch, tmp_path
+):
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, used=30 * gib, processes=((4242, 30 * gib),)),
+        gpu_readings.gpu(1, used=40 * gib, display=40 * gib),
+        gpu_readings.gpu(2, used=10 * gib),
+    )
+    # Its own 30 GiB on GPU 0 and the desktop's 40 GiB on GPU 1 are not another
+    # program's, so both are free, and GPU 0 has more memory left.
+    assert utils.pick_free_gpu(frozenset({4242})) == 0
+    # Without that pid, GPU 0 is in use by another program: GPU 1 is the free one.
+    assert utils.pick_free_gpu(frozenset()) == 1
+
+
+def test_pick_free_gpu_takes_the_most_free_memory_when_every_gpu_is_in_use(
+    monkeypatch, tmp_path
+):
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, used=40 * gib),
+        gpu_readings.gpu(1, used=10 * gib),
+        gpu_readings.gpu(2, used=30 * gib),
+    )
+    assert utils.pick_free_gpu(frozenset()) == 1
+
+
+def test_pick_free_gpu_takes_the_lowest_number_on_a_tie(monkeypatch, tmp_path):
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(2),
+        gpu_readings.gpu(1),
+        gpu_readings.gpu(3),
+    )
+    assert utils.pick_free_gpu(frozenset()) == 1
+
+
+@pytest.mark.parametrize("state", ["none", "unreadable", "skipped"])
+def test_pick_free_gpu_is_none_when_the_reading_is_not_read(
+    state, monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path, state=state, error="why")
+    assert utils.pick_free_gpu(frozenset()) is None
+
+
+def test_pick_free_gpu_is_none_on_a_computer_whose_driver_lists_no_gpu(
+    monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path)
+    assert utils.pick_free_gpu(frozenset()) is None
+
+
+# --- the checks of a compute choice (resolve_compute) ------------------------------- #
+def _checked(compute, backends=("cpu", "cuda", "mps")):
+    return utils.resolve_compute(compute, list(backends), what="model 'm'")
+
+
+def test_any_free_gpu_with_another_backend_is_refused():
+    with pytest.raises(ValueError) as refused:
+        _checked(ComputeTarget("cpu", None, None, None, any_free_gpu=True))
+    assert str(refused.value) == "any free GPU applies only to the cuda backend"
+    with pytest.raises(ValueError) as refused:
+        _checked(ComputeTarget("mps", [0], None, None, any_free_gpu=True))
+    assert str(refused.value) == "any free GPU applies only to the cuda backend"
+
+
+def test_any_free_gpu_together_with_gpu_numbers_is_refused(monkeypatch, tmp_path):
+    _two_a6000s(monkeypatch, tmp_path)
+    monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
+    with pytest.raises(ValueError) as refused:
+        _checked(_cuda([0], any_free_gpu=True))
+    assert str(refused.value) == "choose any free GPU or GPU numbers, not both"
+
+
+@pytest.mark.parametrize("backend", ["cpu", "mps"])
+def test_gpu_numbers_with_another_backend_are_refused(backend):
+    with pytest.raises(ValueError) as refused:
+        _checked(ComputeTarget(backend, [0], None, None))
+    assert str(refused.value) == "GPU numbers apply only to the cuda backend"
+
+
+def test_a_gpu_number_listed_twice_is_refused(monkeypatch, tmp_path):
+    _two_a6000s(monkeypatch, tmp_path)
+    with pytest.raises(ValueError) as refused:
+        _checked(_cuda([1, 0, 1, 0]))
+    assert str(refused.value) == "GPU 1 is listed twice"
+
+
+def test_a_gpu_number_somebody_asked_for_is_checked_against_the_reading(
+    monkeypatch, tmp_path
+):
+    _two_a6000s(monkeypatch, tmp_path)
+    assert _checked(_cuda([1, 0])) == _cuda([1, 0])
+    with pytest.raises(ValueError) as refused:
+        _checked(_cuda([0, 2]))
+    assert str(refused.value) == (
+        "GPU 2 is not on this computer; its GPUs are 0 (NVIDIA RTX A6000), 1 (NVIDIA RTX "
+        "A6000) (the numbers `nvidia-smi` and `detail doctor` show)"
+    )
+
+
+def test_a_gpu_number_is_refused_where_the_suite_has_no_nvidia_driver():
+    """With no reading of its own a test is a computer with no NVIDIA driver, which is
+    what CI is: a run that names a GPU is refused, and says why."""
+    with pytest.raises(ValueError) as refused:
+        _checked(_cuda([0]))
+    assert str(refused.value) == _NO_DRIVER.format(n=0)
+
+
+def test_any_free_gpu_is_refused_where_pytorch_sees_no_gpu(monkeypatch, tmp_path):
+    _two_a6000s(monkeypatch, tmp_path)
+    monkeypatch.setattr("detail.core.utils.cuda_available", lambda: False)
+    with pytest.raises(ValueError) as refused:
+        _checked(_cuda(any_free_gpu=True))
+    assert str(refused.value) == (
+        "this run asks for an NVIDIA GPU (cuda), but PyTorch on this computer sees none. "
+        "Choose another backend, or see `detail doctor`."
+    )
+    monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
+    assert _checked(_cuda(any_free_gpu=True)) == _cuda(any_free_gpu=True)
+
+
+def test_the_backend_messages_come_before_the_checks_of_the_gpus():
+    """A GPU asked for work that runs only on the CPU is told that first, whatever else
+    is wrong with the choice."""
+    with pytest.raises(ValueError) as refused:
+        _checked(_cuda([0, 0], any_free_gpu=True), backends=("cpu",))
+    assert str(refused.value) == (
+        "model 'm' does not support the 'cuda' backend; it runs on ['cpu']"
+    )
+
+
+def test_targets_that_passed_before_still_pass(monkeypatch):
+    """A cuda target with no numbers and no "any free GPU" is the old GPU 0: nobody asked
+    for a number, so it is checked against neither the reading nor PyTorch. So is the
+    default, and an empty list reads as no numbers."""
+    monkeypatch.setattr("detail.core.utils.cuda_available", lambda: False)
+
+    def _no_check(numbers):
+        raise AssertionError(f"checked {numbers}")
+
+    monkeypatch.setattr("detail.core.utils.check_cuda_indices", _no_check)
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    assert _checked(_cuda(None)) == _cuda(None)
+    assert _checked(_cuda([])) == _cuda([])
+    assert _checked(ComputeTarget.cpu()) == ComputeTarget.cpu()
+    mps = ComputeTarget("mps", None, None, None)
+    assert _checked(mps) == mps
+    assert _checked(ComputeTarget("cpu", [], None, None)).backend == "cpu"
+    monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
+    assert _checked(None) == _cuda([0])  # the default's GPU 0: there by construction

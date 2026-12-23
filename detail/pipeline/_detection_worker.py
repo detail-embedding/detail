@@ -19,7 +19,6 @@ worker failing doesn't crash the pool.
 """
 
 import functools
-import os
 import time
 from pathlib import Path
 
@@ -27,6 +26,7 @@ import cv2
 import numpy as np
 from pycocotools import mask as mask_utils
 
+from detail.core import gpus
 from detail.core import lookahead
 from detail.core import progress as core_progress
 from detail.core.dataclasses import Prompt
@@ -390,11 +390,13 @@ def pool_initializer(
 ) -> None:
     """Pin this pool worker to ``gpu_idx`` and load its state once from the job.
 
-    Module-level state is safe in a spawn-mode pool: each worker process has its own, and
-    tasks sent to the same worker reuse it. Sets ``CUDA_VISIBLE_DEVICES`` **before any torch
-    import**, so the imports are inside.
+    ``gpu_idx`` is one of the coordinator's own CUDA device numbers
+    (``gpus.devices_for``). Module-level state is safe in a spawn-mode pool: each worker
+    process has its own, and tasks sent to the same worker reuse it. The worker is pinned
+    (``gpus.pin_child``, which sets ``CUDA_VISIBLE_DEVICES``) **before any torch import**,
+    so the imports are inside.
     """
-    os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_idx)
+    gpus.pin_child(int(gpu_idx))
     from detail.executor.runners import import_runner_modules
 
     import_runner_modules(pipeline_runner_modules)  # populates the model registries

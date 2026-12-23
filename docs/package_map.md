@@ -66,6 +66,9 @@ detail/
 │   ├── gpu_state.py      # the one reader of the computer's GPUs (NVML): read_gpus, whose GPU
 │   │                     # numbers are the ones nvidia-smi shows, and in_use_by_others, the one
 │   │                     # rule for a GPU that something other than Detail is using
+│   ├── gpus.py           # the one place that builds and reads a process's given GPUs
+│   │                     # (CUDA_VISIBLE_DEVICES and DETAIL_GPUS): grant_env, given_gpus,
+│   │                     # devices_for (a job's own CUDA device numbers), pin_child
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
 │   │                     # miss so an editable install made with the app open is seen;
 │   │                     # torch_reinstall_command: the one PyTorch reinstall, with the

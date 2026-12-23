@@ -20,7 +20,6 @@ dict — exception capture happens at the caller in the multi-GPU path so one
 worker failing doesn't crash the pool.
 """
 
-import os
 import time
 from pathlib import Path
 
@@ -28,6 +27,7 @@ import numpy as np
 
 from detail.analysis import geometry
 from detail.core import cpu
+from detail.core import gpus
 from detail.core import lookahead
 from detail.core import progress as core_progress
 from detail.core import subject
@@ -460,12 +460,14 @@ def pool_initializer(
 ) -> None:
     """Pin this pool worker to ``gpu_idx`` and load its state once from the job.
 
-    Module-level state is safe in a spawn-mode pool: each worker process has its own, and
-    tasks sent to the same worker reuse it. Sets ``CUDA_VISIBLE_DEVICES`` **before any torch
-    import**, so the imports are inside. ``share`` is how many GPU workers this machine is
-    running, which the render threads divide the cores among.
+    ``gpu_idx`` is one of the coordinator's own CUDA device numbers
+    (``gpus.devices_for``). Module-level state is safe in a spawn-mode pool: each worker
+    process has its own, and tasks sent to the same worker reuse it. The worker is pinned
+    (``gpus.pin_child``, which sets ``CUDA_VISIBLE_DEVICES``) **before any torch import**,
+    so the imports are inside. ``share`` is how many GPU workers this machine is running,
+    which the render threads divide the cores among.
     """
-    os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_idx)
+    gpus.pin_child(int(gpu_idx))
     from detail.executor.runners import import_runner_modules
 
     import_runner_modules(pipeline_runner_modules)
