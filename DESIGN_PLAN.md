@@ -3279,7 +3279,8 @@ A **piece** is the unit the scheduler hands a GPU or a slot to: one recording of
 
 QUEUE_DIR_ENV = "DETAIL_QUEUE_DIR"
 ANSWER_WAIT_S = 10              # how long a sender waits for its answer
-ANSWER_KEEP_S = 600             # how long the scheduler keeps an answer in queue.json
+ANSWER_KEEP_S = 600             # how long the scheduler keeps an answer in queue.json, once
+                                # the request's file is gone
 REQUEST_PICKUP_S = 5            # a request this old with no scheduler alive was left behind
 SCHEDULER_START_WAIT_S = 10     # how long ensure_scheduler waits for a new scheduler to name itself
 
@@ -3396,7 +3397,7 @@ Format 1.
 | `gpu_reading` | object | `state`: `read`, `none` (no NVIDIA driver library), `unreadable`, `skipped` (macOS: no busy check); and `error` (str or null) |
 | `interactive[]` | list | Detail processes that may hold a GPU without being queued (*Interactive tools*): `pid`, `create_time` (the process's start, as in `scheduler`), `kind` (`app` or `command`), `since`. Each tick drops a row whose process is gone, or whose pid now belongs to another process |
 | `entries[]` | list | the unfinished entries, in queue order |
-| `answers` | object | request id → `{ok, message, at}`; each kept `ANSWER_KEEP_S` |
+| `answers` | object | request id → `{ok, message, at}`. An answer is kept for as long as its request's file is in the folder, and `ANSWER_KEEP_S` after |
 
 **An entry:**
 
@@ -3552,7 +3553,7 @@ def from_launch(cls, launch: Mapping) -> "CodeCopy":
 
 - **Every request is answered** in `answers[id]`. A request the scheduler cannot apply (a `remove` of an entry that started, an entry it does not have) gets `ok: false` and a message, and the refusal is written to `scheduler.log`. A sender that needs the outcome calls `queue_store.wait_answer(id)`.
 - **A request file is deleted only after the write of `queue.json` that records its effect and its answer**, so a scheduler that dies, or finds it is no longer the writer, between applying a request and writing loses nothing: the file is still there for the next one.
-- **A request is applied at most once.** A request whose id already has an answer in `answers` was applied by a write whose delete did not happen: it is skipped, and its file deleted.
+- **A request is applied at most once.** A request whose id already has an answer in `answers` was applied by a write whose delete did not happen: it is skipped, and its file deleted. Two things make that hold however long the gap, a restart overnight included: an answer is never dropped for its age while its request's file is still in the folder, and an `add` whose entry id is already in `entries` adds nothing and is answered `ok: true`.
 - **A request with a higher number** is refused by the doorway's read. The scheduler then reads the file's `id` with `records.parse_record` and answers `ok: false` with the *Older queue* text.
 - **A request file that cannot be parsed at all** has no id to answer. It is deleted and logged, and its sender, if it waits, gets `QueueNotAnsweringError`.
 
@@ -4598,7 +4599,7 @@ What the table of formats requires of these lines:
 | only `executor/scheduler.py` calls `write_record(..., "queue_file", ...)` (a scan, with a negative case); the scheduler imports no pipeline module and never calls `import_runner_modules`: the test starts a fresh interpreter, imports `detail.executor.scheduler`, and reads `sys.modules` (no module under `detail.pipeline`), with a negative case | `tests/executor/test_scheduler_seam.py` (guard tier, with a `unit` override, as `tests/executor/test_spawn_seam.py` has) |
 | one scheduler per folder; started by a request; exits when idle (`DETAIL_SCHEDULER_IDLE_EXIT_S` set short) and writes `exited_at`; requests applied in name order; before a write, a `queue.json` that names another live scheduler makes this one stop without writing | `tests/executor/test_scheduler.py` (slow tier: real processes) |
 | after a restart: with the scheduler and every piece killed, the next scheduler pauses the cut-off entries (`paused_reason: "restart"`), does not pause the queue, and gives a waiting entry its GPU at once; a `finished` that a surviving coordinator left in the folder is applied before anything is marked cut off; an entry whose coordinator is gone and none of whose pieces had started is not failed and not paused, and gets a new coordinator when its next piece is given something; a `starting` piece is cut off when its coordinator is gone and kept when it lives; a resume request waiting in the folder releases the paused entries; `queue_store.wake()` starts a scheduler only when an unfinished entry is not paused | `tests/executor/test_scheduler.py` |
-| a tick that stops half way loses nothing: a request file is still there until the write that records its answer, and a request whose id already has an answer is skipped and deleted, never applied twice (a `move` sent once moves once); a piece is `starting` in `queue.json` before its process exists (a stand-in for `start_detached` that reads the file when called); a `starting` piece with no pid whose process is alive is taken as the scheduler's own and not started a second time; a scheduler that finds another named in `queue.json` deletes no request file; one that cannot read the file at its check writes what it has | `tests/executor/test_scheduler.py` |
+| a tick that stops half way loses nothing: a request file is still there until the write that records its answer, and a request whose id already has an answer is skipped and deleted, never applied twice (a `move` sent once moves once), also when its answer is older than `ANSWER_KEEP_S` and its file is still there; an `add` whose entry id is already listed adds nothing; a piece is `starting` in `queue.json` before its process exists (a stand-in for `start_detached` that reads the file when called); a `starting` piece with no pid whose process is alive is taken as the scheduler's own and not started a second time; a scheduler that finds another named in `queue.json` deletes no request file; one that cannot read the file at its check writes what it has | `tests/executor/test_scheduler.py` |
 | a run's processes get their launcher's environment: a variable set in the launching process and not in the scheduler's reaches a single job's worker and a coordinator's worker, and one set only in the scheduler's does not; the file holds no variable of `RUN_ENV_VARIABLES`, has mode `0o600`, and is gone once the entry has left the queue, and after a refused `add`; with the file removed by hand the process starts with the scheduler's environment and the log says so | `tests/executor/test_scheduler.py`, `tests/storage/test_queue_store.py` |
 | `interactive[]`: a `hello` adds a row with its `create_time`; a row whose process ended without a `bye`, and one whose pid now has another start time, is dropped at the next tick | `tests/executor/test_scheduler.py` |
 | a sender's request names are strictly increasing, also when the clock repeats a value or goes back (a stand-in clock) | `tests/storage/test_queue_store.py` |
