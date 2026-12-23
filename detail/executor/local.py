@@ -346,23 +346,29 @@ def inheritable_env(env: Mapping[str, str]) -> dict[str, str]:
 
 
 #: What says a variable holds a secret, wherever it stands in the upper-cased name:
-#: ``PGPASSWORD``, ``MYAPIKEY``, ``GOOGLE_APPLICATION_CREDENTIALS``.
+#: ``PGPASSWORD``, ``MYAPIKEY``, ``GPG_PASSPHRASE``, ``GOOGLE_APPLICATION_CREDENTIALS``.
 SECRET_NAME_SUBSTRINGS = (
     "PASSWORD",
     "PASSWD",
+    "PASSPHRASE",
     "SECRET",
     "CREDENTIAL",
     "APIKEY",
     "API_KEY",
 )
 #: What says so only as a whole part of the upper-cased name, split on ``_``:
-#: ``HF_TOKEN`` and ``SSH_PRIVATE_KEY``, and neither ``TOKENIZERS_PARALLELISM`` nor
-#: ``MONKEY_PATH`` nor ``KEYBOARD_LAYOUT``.
-SECRET_NAME_PARTS = frozenset({"TOKEN", "KEY"})
+#: ``HF_TOKEN``, ``SSH_PRIVATE_KEY`` and ``MYSQL_PWD``, and neither
+#: ``TOKENIZERS_PARALLELISM`` nor ``MONKEY_PATH`` nor ``KEYBOARD_LAYOUT``.
+SECRET_NAME_PARTS = frozenset({"TOKEN", "KEY", "PWD"})
+#: The names that hold no secret though the rule above would say so: the shell's
+#: working folder, and the one before it.
+SHELL_FOLDER_NAMES = frozenset({"PWD", "OLDPWD"})
 
 
 def _names_a_secret(name: str) -> bool:
     upper = name.upper()
+    if upper in SHELL_FOLDER_NAMES:
+        return False
     if any(word in upper for word in SECRET_NAME_SUBSTRINGS):
         return True
     return not SECRET_NAME_PARTS.isdisjoint(upper.split("_"))
@@ -371,15 +377,16 @@ def _names_a_secret(name: str) -> bool:
 def without_secrets(env: Mapping[str, str]) -> dict[str, str]:
     """``env`` less every variable whose name says it holds a secret: the upper-cased
     name contains one of :data:`SECRET_NAME_SUBSTRINGS`, or one of its parts, split on
-    ``_``, is one of :data:`SECRET_NAME_PARTS`.
+    ``_``, is one of :data:`SECRET_NAME_PARTS`. ``PWD`` and ``OLDPWD`` themselves are
+    kept (:data:`SHELL_FOLDER_NAMES`).
 
     What the job queue keeps of a launch's environment (§6 *The environment of a run's
     processes*), so that a token is never written to disk. A run needs none: only the
     install of a model and its readiness check read one, and a run never uses the
-    network. The rule goes by the name alone. A secret under an ordinary name is kept
-    (``MYSQL_PWD``: ``PWD`` is also the shell's working folder), a variable that only
-    names a file of secrets is dropped (``GOOGLE_APPLICATION_CREDENTIALS``), and a
-    custom runner that reads an API key from its environment does not get it.
+    network. The rule goes by the name alone. A secret under an ordinary name is kept,
+    a variable that only names a file of secrets is dropped
+    (``GOOGLE_APPLICATION_CREDENTIALS``), and a custom runner that reads an API key
+    from its environment does not get it.
     """
     return {name: value for name, value in env.items() if not _names_a_secret(name)}
 

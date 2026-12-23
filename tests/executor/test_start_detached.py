@@ -403,6 +403,9 @@ _SECRET_NAMES = [
     # A word that says so wherever it stands in the name, with no "_" before it.
     "PGPASSWORD",
     "MYAPIKEY",
+    "GPG_PASSPHRASE",
+    # PWD as a whole part of a longer name.
+    "MYSQL_PWD",
     "GOOGLE_APPLICATION_CREDENTIALS",
     # One for each word the names above do not have, and a name in lower case.
     "DB_PASSWD",
@@ -417,10 +420,9 @@ _PLAIN_NAMES = [
     "KEYBOARD_LAYOUT",
     "PATH",
     "HOME",
-    # The shell's working folder, so PWD is no word of the rule: MYSQL_PWD is kept.
+    # The shell's working folder and the one before it, by these two names only.
     "PWD",
     "OLDPWD",
-    "MYSQL_PWD",
     "CUDA_VISIBLE_DEVICES",
     "HF_HOME",
 ]
@@ -431,9 +433,9 @@ _PLAIN_NAMES = [
     [(name, False) for name in _SECRET_NAMES] + [(name, True) for name in _PLAIN_NAMES],
 )
 def test_a_variable_whose_name_says_it_holds_a_secret_is_left_out(name, kept):
-    """The rule goes by the name: a word that says so anywhere in it, or ``TOKEN`` or
-    ``KEY`` as a whole part of it, split on ``_``. ``MONKEY_PATH`` and
-    ``KEYBOARD_LAYOUT`` have no part ``KEY``."""
+    """The rule goes by the name: a word that says so anywhere in it, or ``TOKEN``,
+    ``KEY`` or ``PWD`` as a whole part of it, split on ``_``. ``MONKEY_PATH`` and
+    ``KEYBOARD_LAYOUT`` have no part ``KEY``, and ``PWD`` itself is the shell's."""
     env = {"LANG": "C", name: "its value"}
     before = dict(env)
     assert local.without_secrets(env) == (before if kept else {"LANG": "C"})

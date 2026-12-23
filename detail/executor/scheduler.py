@@ -411,11 +411,22 @@ class _GpuWatch:
                 self._reading_since = None
                 self._reads += 1
                 self._read.notify_all()
-            if failed is not None and failed not in self._logged:
-                self._logged.add(failed)
-                self._log(f"the GPUs could not be read: {failed}")
+            if failed is not None:
+                self._log_once(failed)
             self._wake.wait(GPU_READ_S)
             self._wake.clear()
+
+    def _log_once(self, error: str) -> None:
+        """Write an error of a read to the log, the first time it is met."""
+        if error in self._logged:
+            return
+        try:
+            self._log(f"the GPUs could not be read: {error}")
+        except Exception:
+            # The same boundary: a log that cannot be written (a full disk) must not
+            # end the thread either. The error is said at the next read that meets it.
+            return
+        self._logged.add(error)
 
     def _read_once(self) -> tuple[gpu_state.GpuReading, str | None]:
         """One read: ``(reading, None)``, or an ``UNREADABLE`` reading with the text of
@@ -1154,7 +1165,7 @@ class Scheduler:
         return True, None
 
     def _apply_started(self, body: dict) -> tuple[bool, str | None]:
-        _entry, _step, piece, refusal = self._named_piece(body)
+        entry, step, piece, refusal = self._named_piece(body)
         if piece is None:
             return refusal
         if not _whole(body.get("pid")):
@@ -1166,7 +1177,7 @@ class Scheduler:
         piece["started_at"] = utc_timestamp()
         piece["reason"] = None
         # Now, and not at the next tick: its ``finished`` may be the next request.
-        self._note_gpu_process(piece)
+        self._note_gpu_process(entry, step, piece)
         return True, None
 
     def _apply_finished(self, body: dict) -> tuple[bool, str | None]:
@@ -1608,20 +1619,35 @@ class Scheduler:
         know counts as not ended: the other side would start a second job on a GPU a
         newer Detail's piece is running on.
         """
-        taken = {
-            number
-            for _entry, _step, piece in self._holding_pieces(_ENDED)
-            for number in _gpu_numbers(piece)
-        }
+        taken = self._piece_gpus()
         for _started_at, numbers in self._gpu_processes.values():
             taken.update(numbers)
         return taken
 
-    def _note_gpu_processes(self) -> None:
-        for _entry, _step, piece in self._holding_pieces(_ENDED):
-            self._note_gpu_process(piece)
+    def _piece_gpus(self) -> set[int]:
+        """The GPUs a piece that has not ended lists, over every entry."""
+        return {
+            number
+            for _entry, _step, piece in self._holding_pieces(_ENDED)
+            for number in _gpu_numbers(piece)
+        }
 
-    def _note_gpu_process(self, piece: Mapping) -> None:
+    def _leaving_gpus(self) -> dict[int, list[int]]:
+        """GPU -> the pids, in order, of the processes still on it, for each GPU that
+        no piece has and that is kept only for a process whose piece ended or left
+        the queue."""
+        with_a_piece = self._piece_gpus()
+        leaving: dict[int, list[int]] = {}
+        for pid in sorted(self._gpu_processes):
+            for number in self._gpu_processes[pid][1] - with_a_piece:
+                leaving.setdefault(number, []).append(pid)
+        return leaving
+
+    def _note_gpu_processes(self) -> None:
+        for entry, step, piece in self._holding_pieces(_ENDED):
+            self._note_gpu_process(entry, step, piece)
+
+    def _note_gpu_process(self, entry: Mapping, step: Mapping, piece: Mapping) -> None:
         """Remember the process of a piece that has GPUs, with its start. Its GPUs
         then stay taken for as long as that process is there, whatever becomes of the
         piece: it reports ``finished``, its entry is cancelled, its step is done.
@@ -1631,38 +1657,56 @@ class Scheduler:
         program's (``_own_pids``).
         """
         pid, numbers = piece.get("pid"), _gpu_numbers(piece)
-        if not _whole(pid) or not numbers:
-            return
-        started = processes.process_start(pid)
-        if started is not None:
-            self._gpu_processes[pid] = (started, frozenset(numbers))
+        if _whole(pid) and numbers:
+            self._keep_gpus_for(pid, self._worker_mark(entry, step, piece), numbers)
 
     def _note_coordinators_pieces(self, entry: Mapping) -> None:
         """For an entry that leaves: a piece that was given GPUs and names no process
         of its own yet. Its coordinator may have started its worker without having
         said so, so its GPUs stay taken while that coordinator is there."""
+        steps = _steps(entry)
+        run_dir = self._run_dir(entry, steps[0].get("run_dir")) if steps else None
+        mark = None if run_dir is None else str(run_dir)
         for _step, piece in _all_pieces(entry):
             pid, numbers = piece.get("coordinator_pid"), _gpu_numbers(piece)
             if not _whole(pid) or not numbers or _whole(piece.get("pid")):
                 continue
-            if piece.get("state") in _ENDED:
-                continue
-            started = processes.process_start(pid)
-            if started is None:
-                continue
-            _noted, before = self._gpu_processes.get(pid, (started, frozenset()))
-            self._gpu_processes[pid] = (started, before | frozenset(numbers))
+            if piece.get("state") not in _ENDED:
+                self._keep_gpus_for(pid, mark, numbers)
+
+    def _keep_gpus_for(self, pid: int, mark: str | None, numbers: list[int]) -> None:
+        """Keep GPUs taken for as long as process ``pid`` is there.
+
+        Only for a process this scheduler believes is the one ``mark`` names
+        (:meth:`_alive`), under the start it was believed at. **A start that was noted
+        is never replaced by another.** The pid of a process that ended may be
+        another program's by the next tick; noted again under that program's start,
+        the GPU would stay taken for as long as that program runs. The pass that
+        forgets drops the old start, and that is all that happens to it.
+        """
+        if not self._alive(pid, mark):
+            return
+        started = self._believed.get(pid, float("nan"))  # nan: it cannot be read
+        noted = self._gpu_processes.get(pid)
+        if noted is None:
+            self._gpu_processes[pid] = (started, frozenset(numbers))
+        elif self._same_start(noted[0], started):
+            self._gpu_processes[pid] = (noted[0], noted[1] | frozenset(numbers))
+
+    @staticmethod
+    def _same_start(noted: float, now: float) -> bool:
+        """Whether two starts of one pid are one process's. A start that cannot be
+        read counts as the same: the process is there."""
+        if processes.start_unknown(noted) or processes.start_unknown(now):
+            return True
+        return abs(now - noted) <= _START_SLACK_S
 
     def _forget_gone_gpu_processes(self) -> None:
         """Let go of the GPUs of a remembered process that is gone, or whose pid now
         belongs to another process. One whose start cannot be read stays."""
         for pid, (started, _numbers) in list(self._gpu_processes.items()):
             now = processes.process_start(pid)
-            if now is None:
-                del self._gpu_processes[pid]
-            elif processes.start_unknown(now) or processes.start_unknown(started):
-                continue
-            elif abs(now - started) > _START_SLACK_S:
+            if now is None or not self._same_start(started, now):
                 del self._gpu_processes[pid]
 
     def _own_pids(self) -> frozenset[int]:
@@ -1766,6 +1810,7 @@ class Scheduler:
         acted = self._acted()
         use = {row["index"]: row["use"] for row in queue["gpus"]}
         taken = self._taken_gpus()
+        leaving = self._leaving_gpus()
         busy = self._busy_recordings()
         without_gpu = 0
         for entry in acted:
@@ -1847,7 +1892,7 @@ class Scheduler:
                 if not free:
                     # None free for it: nothing more for this entry's GPU pieces now.
                     no_gpu_this_tick = True
-                self._reasons[key] = self._gpu_reason(allowed, taken, use)
+                self._reasons[key] = self._gpu_reason(allowed, taken, use, leaving)
 
     @staticmethod
     def _same_work(entry: Mapping, step: Mapping, piece: Mapping) -> tuple | None:
@@ -1887,10 +1932,29 @@ class Scheduler:
             busy[same] = step
 
     def _gpu_reason(
-        self, allowed: list[gpu_state.GpuState], taken: set[int], use: Mapping
+        self,
+        allowed: list[gpu_state.GpuState],
+        taken: set[int],
+        use: Mapping,
+        leaving: Mapping[int, list[int]],
     ) -> dict:
         """Why a piece that wants a GPU got none: ``gpu_other`` when every GPU it may
-        use is free of Detail's work and in use by something else, else ``gpu``."""
+        use is free of Detail's work and in use by something else; ``gpu_leaving``
+        when no piece has any of them and one is kept for a process whose piece ended
+        or left the queue; else ``gpu``."""
+        kept = [gpu.index for gpu in allowed if gpu.index in leaving]
+        with_a_piece = [
+            gpu.index
+            for gpu in allowed
+            if gpu.index in taken and gpu.index not in leaving
+        ]
+        if kept and not with_a_piece:
+            number = min(kept)
+            return _reason(
+                "gpu_leaving",
+                f"waiting for GPU {number}: a process of a run that ended is still on "
+                f"it (pid {leaving[number][0]})",
+            )
         others = [
             gpu.index
             for gpu in allowed

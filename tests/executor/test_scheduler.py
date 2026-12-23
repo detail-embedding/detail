@@ -37,7 +37,14 @@ worker.
   processes as ones it had seen die.
 - *A thread that ends on an error and leaves its flag set.* The GPU reader caught
   one kind of error. Any other ended it with "a read is running" still set, and the
-  scheduler had no reading of its GPUs for the rest of its life.
+  scheduler had no reading of its GPUs for the rest of its life. The line it writes
+  to the log is inside the same boundary: a log that cannot be written ended it too.
+- *A pid's start taken from whatever process has the pid now.* What keeps a GPU for
+  a process is the pid with its start. Noted afresh at every tick, with no question
+  of whose the pid is, a worker that ended and whose pid the system gave to another
+  program was noted under that program's start, and its GPU stayed taken for as
+  long as that program ran. Only a process the scheduler believes is the piece's
+  own is noted, and a start that was noted is never replaced by another.
 
 Every wait on another process has a hang detector, and every process started here is
 stopped and reaped by the test that started it.
@@ -228,6 +235,13 @@ def _reread_gpus(sched) -> None:
 def _waiting_for(entry: dict) -> tuple[str, str] | None:
     held = _entry(entry)["waiting_for"]
     return None if held is None else (held["code"], held["text"])
+
+
+def _leaving(gpu: int, pid: int) -> tuple[str, str]:
+    """The waiting reason for a GPU that the process of a piece that ended or left
+    the queue is still on."""
+    text = f"waiting for GPU {gpu}: a process of a run that ended is still on it"
+    return "gpu_leaving", f"{text} (pid {pid})"
 
 
 def _process_ends(sched, pid: int) -> None:
@@ -703,7 +717,11 @@ def test_started_finished_and_step_done_as_a_coordinator_sends_them(
     sched = make()
     entry = queue_stand_in.run_entry(exp, ("recording_001", "recording_002"))
     _add(sched, entry)
-    worker = queue_stand_in.sleeper(tmp_path)
+    # As a real worker has it: its run directory on its command line.
+    its_run_dir = "recordings/recording_001/detections/det_04"
+    worker = queue_stand_in.sleeper(
+        tmp_path, str(Path(entry["experiment_dir"]) / its_run_dir)
+    )
     try:
         piece = {"entry_id": entry["id"], "step": 1, "key": "recording_001"}
         started = {
@@ -739,6 +757,7 @@ def test_started_finished_and_step_done_as_a_coordinator_sends_them(
         assert isinstance(first["ended_at"], str)
         # Its GPU is not given while its worker is still there.
         assert (second["state"], second["gpus"]) == ("waiting", [])
+        assert _waiting_for(entry) == _leaving(0, worker.pid)
         queue_stand_in.stop(worker)
         # The worker is gone: the next recording has its GPU, from the next hand-out.
         assert sched.tick()
@@ -1573,15 +1592,16 @@ def test_a_cancelled_runs_gpu_is_not_given_while_its_worker_still_uses_it(
     assert _send(sched, "cancel", {"entry_id": a["id"]})["ok"]
     assert _entry(a) is None
     assert _entry(b)["steps"][0]["pieces"][0]["state"] == "waiting"
-    # It waits as for any GPU that Detail's own work has, tick after tick.
+    # It waits tick after tick, and says for which process: no entry names it now.
     assert sched.tick() and _states_of(b) == ["waiting"]
-    assert _waiting_for(b) == ("gpu", "waiting for a GPU")
+    assert _waiting_for(b) == _leaving(0, piece_a["pid"])
     assert _read()["gpus"][0]["use"] == "detail"
     # The caller stopped the worker: the hand-out of the next tick gives its GPU.
     _process_ends(sched, piece_a["pid"])
     _one_gpu_in_use_by(path, None)
     _reread_gpus(sched)
     assert sched.tick() and _gpus_of(b) == [[0]]
+    assert _entry(b)["waiting_for"] is None
 
 
 def test_a_finished_pieces_gpu_is_not_given_until_its_process_is_gone(
@@ -1603,7 +1623,7 @@ def test_a_finished_pieces_gpu_is_not_given_until_its_process_is_gone(
     assert _send(sched, "finished", done)["ok"]
     assert _entry(a) is None  # a single job leaves at its finished
     assert _states_of(b) == ["waiting"]
-    assert _waiting_for(b) == ("gpu", "waiting for a GPU")
+    assert _waiting_for(b) == _leaving(0, worker)
     _process_ends(sched, worker)
     _one_gpu_in_use_by(path, None)
     _reread_gpus(sched)
@@ -1664,6 +1684,114 @@ def test_a_remembered_pid_that_now_belongs_to_another_process_keeps_no_gpu(
     job = queue_stand_in.job_entry(exp, gpus_wanted=1)
     _add(sched, job)
     assert _gpus_of(job) == [[0]] and os.getpid() not in sched._gpu_processes
+
+
+def _pid_is_another_programs_now(patched, pid: int) -> None:
+    """Make ``pid`` read as a pid the system gave to a later program: it started an
+    hour after the process the scheduler knew, and its command line holds no run
+    directory. Windows gives a pid out again quickly."""
+    real_start, real_ours = processes.process_start, local.process_is_ours
+    patched.setattr(
+        processes,
+        "process_start",
+        lambda each: real_start(each) + 3600 if each == pid else real_start(each),
+    )
+    patched.setattr(
+        local,
+        "process_is_ours",
+        lambda each, mark: each != pid and real_ours(each, mark),
+    )
+
+
+def test_a_running_pieces_pid_that_is_another_programs_by_the_next_tick_keeps_no_gpu(
+    make, exp, monkeypatch, tmp_path
+):
+    """Between two ticks a worker ends and its pid is another program's. The note at
+    the start of the tick must not take that program's start for the worker's: the
+    GPU would then stay taken for as long as that program runs."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    sched = make()
+    a = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    pid = _pieces(_add(sched, a))[0]["pid"]
+    assert sched.tick() and pid in sched._gpu_processes
+    with monkeypatch.context() as patched:
+        _pid_is_another_programs_now(patched, pid)
+        assert sched.tick()
+        assert _entry(a) is None and pid not in sched._gpu_processes
+        b = queue_stand_in.job_entry(exp, run_id="an_02", gpus_wanted=1)
+        _add(sched, b)
+        assert _gpus_of(b) == [[0]]
+
+
+def test_a_noted_start_is_never_replaced_by_the_start_of_another_process(
+    make, exp, monkeypatch, tmp_path
+):
+    """A worker whose piece gives no run directory to ask its command line for: a
+    live pid is all the scheduler has, so it believes the later program too. The
+    start that was noted for the worker stays the one its GPU is kept for."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    sched = make()
+    run = queue_stand_in.run_entry(exp, ("recording_001", "recording_002"))
+    _add(sched, run)
+    worker = queue_stand_in.sleeper(tmp_path)
+    try:
+        piece = {"entry_id": run["id"], "step": 1, "key": "recording_001"}
+        assert _send(sched, "started", {**piece, "pid": worker.pid})["ok"]
+        noted = sched._gpu_processes[worker.pid]
+        with monkeypatch.context() as patched:
+            _pid_is_another_programs_now(patched, worker.pid)
+            done = {**piece, "status": "complete"}
+            assert _send(sched, "finished", done)["ok"]
+            assert worker.pid not in sched._gpu_processes
+            assert _gpus_of(run) == [[0], [0]]
+        assert noted[1] == frozenset({0})
+    finally:
+        queue_stand_in.stop(worker)
+
+
+def test_a_coordinators_pid_that_is_another_programs_keeps_no_gpu_for_a_run_that_left(
+    make, exp, monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    sched = make()
+    run = queue_stand_in.run_entry(exp, ("recording_001",))
+    job = queue_stand_in.job_entry(exp, gpus_wanted=1)
+    (piece,) = _pieces(_add(sched, run))
+    _add(sched, job)
+    assert sched.tick() and _states_of(job) == ["waiting"]
+    with monkeypatch.context() as patched:
+        _pid_is_another_programs_now(patched, piece["coordinator_pid"])
+        assert _send(sched, "cancel", {"entry_id": run["id"]})["ok"]
+        assert _gpus_of(job) == [[0]] and sched._gpu_processes.keys() <= {
+            _pieces(_entry(job))[0]["pid"]
+        }
+
+
+def test_a_gpu_another_piece_has_explains_a_wait_before_one_a_leaving_process_is_on(
+    make, exp, monkeypatch, tmp_path
+):
+    """``gpu_leaving`` is said only when no piece has any GPU the waiting piece could
+    be given: while one does, the wait is the ordinary one."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
+    sched = make()
+    first, second, waits = (
+        queue_stand_in.job_entry(exp, run_id=f"an_0{n}", gpus_wanted=1)
+        for n in (1, 2, 3)
+    )
+    workers = [_pieces(_add(sched, entry))[0]["pid"] for entry in (first, second)]
+    _add(sched, waits)
+    assert _gpus_of(first) == [[0]] and _gpus_of(second) == [[1]]
+    assert _waiting_for(waits) == ("gpu", "waiting for a GPU")
+    done = {"step": 1, "key": "job", "status": "complete"}
+    assert _send(sched, "finished", {"entry_id": first["id"], **done})["ok"]
+    # GPU 0 is kept for the first job's worker, and the second job still has GPU 1.
+    assert _waiting_for(waits) == ("gpu", "waiting for a GPU")
+    assert _send(sched, "finished", {"entry_id": second["id"], **done})["ok"]
+    # No piece has either now: the lowest-numbered GPU, and the process on it.
+    assert _waiting_for(waits) == _leaving(0, workers[0])
+    _process_ends(sched, workers[0])
+    assert sched.tick() and _gpus_of(waits) == [[0]]
+    assert _entry(waits)["waiting_for"] is None
 
 
 # --------------------------------------------------------------------------- #
@@ -2701,6 +2829,44 @@ def test_a_read_of_the_gpus_that_raises_makes_them_unreadable_and_the_reader_goe
     # Said once, however many reads raised it.
     said = [line for line in sched.lines if "the driver fell over" in line]
     assert said == ["the GPUs could not be read: the driver fell over"]
+
+
+def test_a_log_that_cannot_be_written_does_not_end_the_reader_of_the_gpus():
+    """The line that says a read failed is written on the reader's thread. A full
+    disk there must not end the thread any more than the read's own error does."""
+
+    class Reader:
+        def read(self):
+            raise RuntimeError("the driver fell over")
+
+        def close(self):
+            pass
+
+    lines, refused = [], []
+
+    def log(line: str) -> None:
+        if not refused:
+            refused.append(line)
+            raise OSError(28, "No space left on device")
+        lines.append(line)
+
+    watch = scheduler._GpuWatch(Reader(), log)
+    watch.start()
+    try:
+        code_stand_in.until(lambda: refused, "the write that is refused")
+
+        def said_or_ended() -> bool:
+            watch.read_now(0.2)
+            return bool(lines) or not watch._thread.is_alive()
+
+        code_stand_in.until(said_or_ended, "the line, at a read after the refusal")
+        assert watch._thread.is_alive()
+        assert refused == lines == ["the GPUs could not be read: the driver fell over"]
+        reading = watch.latest()
+        assert reading.state is gpu_state.GpuReadingState.UNREADABLE
+        assert reading.error == "the driver fell over"
+    finally:
+        watch.stop()
 
 
 # --------------------------------------------------------------------------- #
