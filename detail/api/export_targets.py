@@ -16,7 +16,6 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
-from detail.core import atomic
 from detail.api import clip_render
 from detail.api import export_estimates as est
 from detail.api.exporters import (
@@ -27,6 +26,7 @@ from detail.api.exporters import (
     experiment_name,
     register,
 )
+from detail.core import atomic
 from detail.core.utils import unique_stems
 from detail.storage import behavior_output
 from detail.storage import experiment as experiment_store

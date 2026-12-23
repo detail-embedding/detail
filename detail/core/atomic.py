@@ -199,8 +199,9 @@ def open_text(path: Path | str) -> TextIO:
     :func:`read_text` for a CSV, which ``csv`` reads row by row from a handle.
 
     Only the open can meet the replace. Once it has succeeded the handle reads the file it
-    opened to the end, and the writer's :func:`replace` waits for it to close. Newlines are
-    left to ``csv`` (``newline=""``).
+    opened to the end, and the writer's :func:`replace` retries until it is closed, for its
+    own bounded wait: close the handle as soon as the rows are read. Newlines are left to
+    ``csv`` (``newline=""``).
     """
     return retry_on_lock(
         lambda: open(path, newline="", encoding="utf-8-sig"), path=path

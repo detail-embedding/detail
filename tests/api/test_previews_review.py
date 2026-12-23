@@ -24,6 +24,7 @@ from detail.core.utils import decode_mask
 from detail.storage import previews as store
 from detail.storage import recording as recording_store
 from detail.storage import video
+from tests.file_handles import delete_refused_for
 
 
 @pytest.fixture
@@ -155,6 +156,18 @@ def test_concurrent_index_writes_do_not_collide(tmp_path, write_vfr_video):
     for thread in threads:
         thread.join(30)
     assert errors == []
+
+
+def test_clearing_waits_out_a_page_that_is_reading_the_index():
+    """A page reading ``index.json`` has it open, and for that instant Windows refuses the
+    delete: a bare ``unlink`` failed the whole clear and left every proxy in place."""
+    index = previews.preview_cache_dir() / store.INDEX_FILE
+    # Under the lock, which makes the folder and its lock file before a write is refused.
+    with store.build_lock():
+        index.write_text("{}", encoding="utf-8")
+    with delete_refused_for(index):
+        previews.clear_preview_cache()
+    assert not index.exists()
 
 
 # --------------------------------------------------------------------------- #

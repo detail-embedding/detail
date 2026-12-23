@@ -28,8 +28,8 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from detail.analysis import compare, provenance
-from detail.core import atomic
 from detail.analysis import windows as windows_lib
+from detail.core import atomic
 from detail.core.utils import safe_stem
 from detail.report import exporter as exporter_lib
 from detail.report import tables as tablib
@@ -2179,9 +2179,7 @@ def export_comparison(
     # numbers live somewhere else.
     stats = out_dir / STATS_FILENAME
     if stats.resolve() != (source / STATS_FILENAME).resolve():
-        stats.write_text(
-            (source / STATS_FILENAME).read_text(encoding="utf-8-sig"), encoding="utf-8"
-        )
+        stats.write_text(atomic.read_text(source / STATS_FILENAME), encoding="utf-8")
 
     report = progress or _SILENT
     artifacts: list[Path] = [stats]

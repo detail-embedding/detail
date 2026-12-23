@@ -93,7 +93,8 @@ def write_notes(directory: Path | str, text: str) -> None:
     """
     path = Path(directory) / NOTES_FILENAME
     if not text.strip():
-        path.unlink(missing_ok=True)
+        # Retried: Windows refuses to delete a file another window has open to read.
+        atomic.unlink(path)
         return
     tmp = path.parent / (path.name + ".tmp")
     with open(tmp, "w", encoding="utf-8", newline="") as handle:
