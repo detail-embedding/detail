@@ -3962,7 +3962,13 @@ class ExperimentRecordingsPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        (self._on_import or self._import_synchronously)(specs, None)
+        try:
+            (self._on_import or self._import_synchronously)(specs, None)
+        except CodeChangedError as refusal:
+            # Detail was updated under the app (§15): as in the Add recordings window,
+            # the import is refused before any recording is created.
+            show_refusal(self, "Import bundle", refusal)
+            return
         self._rebuild_table()
 
 

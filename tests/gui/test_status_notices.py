@@ -43,6 +43,7 @@ pytest.importorskip("PyQt6")
 from PyQt6.QtCore import QPoint  # noqa: E402
 from PyQt6.QtGui import QPalette  # noqa: E402
 from PyQt6.QtWidgets import QDialog  # noqa: E402
+from PyQt6.QtWidgets import QFileDialog  # noqa: E402
 from PyQt6.QtWidgets import QLabel  # noqa: E402
 from PyQt6.QtWidgets import QMessageBox  # noqa: E402
 from PyQt6.QtWidgets import QPushButton  # noqa: E402
@@ -428,6 +429,38 @@ def test_add_recordings_shows_the_refusal_and_creates_nothing(
     assert shown == [("Add recordings", UPDATED)]
     assert dialog.result() != QDialog.DialogCode.Accepted, "the window closed as done"
     assert dialog._table.rowCount() == 1, "the user's rows were dropped"
+    assert experiment.recording_ids == []
+    assert not window._import_queue.active
+
+
+def test_import_bundle_shows_the_refusal_and_creates_nothing(
+    qapp, window, package, tmp_path, monkeypatch
+):
+    """The Recordings page's other way into the import queue. The user picks a bundle,
+    Detail is updated while the question is on screen, and they answer Yes: the same
+    box as Add recordings, never the app's "Something went wrong"."""
+    experiment = _open_experiment(window, tmp_path)
+    shown = _critical_boxes(monkeypatch)
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    _video(bundle / "mouse_b.mp4")  # a real one: the bundle check opens it
+    (bundle / "manifest.yaml").write_text(
+        "schema_version: 1\nrecordings:\n  - id: recording_201\n"
+        "    video: [mouse_b.mp4]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(bundle))
+    )
+
+    def update_then_yes(*args, **kwargs):
+        _update(package)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(update_then_yes))
+    window._recordings_page()._import_bundle()
+
+    assert shown == [("Import bundle", UPDATED)]
     assert experiment.recording_ids == []
     assert not window._import_queue.active
 

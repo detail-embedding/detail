@@ -101,7 +101,8 @@ Until you restart:
 
 - **Starting a run** is refused with the same sentence, in the window you start it from.
 - **Importing video** is refused with the same sentence. In **Add recordings**, **Create** shows
-  it, creates nothing and leaves the window open with your rows. Recordings that were waiting
+  it, creates nothing and leaves the window open with your rows. **Import bundle** shows it
+  and creates nothing. Recordings that were waiting
   to import when Detail was updated are not imported: they stay in the experiment without
   video, marked *cancelled* as **Cancel imports** leaves them, and the notice under
   **Export…** names each one with the sentence as its reason. A recording without video is
