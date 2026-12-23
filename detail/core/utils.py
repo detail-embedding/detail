@@ -360,6 +360,25 @@ def _visible_cuda_uuids() -> list[str]:
     ]
 
 
+def shown_gpu_number(device: int) -> int | None:
+    """The number ``nvidia-smi`` shows for this process's CUDA device ``device``: the
+    inverse of :func:`cuda_ordinals`, for a record of the GPU a piece of work ran on. A
+    record never holds PyTorch's own number.
+
+    Returns:
+        The number, or ``None`` when the computer's GPUs cannot be read or ``device`` is not
+        one of them (then PyTorch's numbers are the only ones there are).
+    """
+    reading = gpu_state.read_gpus()
+    if reading.state is not gpu_state.GpuReadingState.READ:
+        return None
+    visible = _visible_cuda_uuids()
+    if not 0 <= device < len(visible):
+        return None
+    shown = {_uuid_key(gpu.uuid): gpu.index for gpu in reading.gpus}
+    return shown.get(_uuid_key(visible[device]))
+
+
 def pick_free_gpu(own_pids: frozenset[int]) -> int | None:
     """The ``nvidia-smi`` number of the GPU a process picks when it is asked for any free
     GPU and the queue did not start it (:func:`resolve_device`, rule 4).

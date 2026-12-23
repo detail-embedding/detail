@@ -30,8 +30,6 @@ from __future__ import annotations
 import contextlib
 import json
 import multiprocessing
-import sys
-import types
 
 import pytest
 import yaml
@@ -349,8 +347,8 @@ def two_gpus(tmp_path, monkeypatch):
     see it: never this computer's own.
 
     The reading comes from a file through ``DETAIL_GPU_STATE_FILE``. PyTorch's answer is
-    stood in where ``resolve_compute`` reads it. The stand-in ``torch`` answers the count
-    of devices for the check of listed GPU numbers, where that check still asks PyTorch.
+    stood in where ``resolve_compute`` reads it. The check of listed GPU numbers reads the
+    reading, never PyTorch.
     """
     reading = {
         "state": "read",
@@ -372,14 +370,6 @@ def two_gpus(tmp_path, monkeypatch):
     path.write_text(json.dumps(reading), encoding="utf-8")
     monkeypatch.setenv(gpu_state.STATE_FILE_ENV, str(path))
     monkeypatch.setattr(core_utils, "cuda_available", lambda: True)
-    torch = types.ModuleType("torch")
-    torch.cuda = types.SimpleNamespace(
-        device_count=lambda: 2, is_available=lambda: True
-    )
-    torch.backends = types.SimpleNamespace(
-        mps=types.SimpleNamespace(is_available=lambda: False)
-    )
-    monkeypatch.setitem(sys.modules, "torch", torch)
 
 
 @pytest.fixture

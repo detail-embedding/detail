@@ -48,12 +48,6 @@ _SHAPES = (
     "the file check calls only derive_shape and has_shape, and no reader compares shapes"
 )
 
-_NUMBER = (
-    "the experiment's number (DESIGN_PLAN.md §3): no feature raises it yet, so nothing in "
-    "detail/ calls it; the first row of formats.EXPERIMENT_FEATURES adds the call, and the "
-    "file check (#182) calls the detector"
-)
-
 _ORPHANS_WITH_REASONS = {
     "started_code": "reads back what a process recorded of its starting code (§6 *A run "
     "keeps its code*); the tests of the start record and of each entry point read it. "
@@ -63,8 +57,6 @@ _ORPHANS_WITH_REASONS = {
     "calls it for the processes it starts; the functions that read what was given "
     "(given_gpus, devices_for, pin_child) are already called. Drop this entry when #284 "
     "lands",
-    "job_features": _NUMBER,
-    "require_number": _NUMBER,
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",

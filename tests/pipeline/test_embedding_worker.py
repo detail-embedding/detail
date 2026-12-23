@@ -416,6 +416,28 @@ def test_pool_initializer_sets_cuda_visible_devices(monkeypatch):
     assert os.environ.get("CUDA_VISIBLE_DEVICES") == "3"
 
 
+def test_a_pool_worker_records_the_gpu_number_nvidia_smi_shows(monkeypatch, tmp_path):
+    """The parent hands a pool worker one of its own device numbers. What the worker
+    writes into its results is the number ``nvidia-smi`` shows for the GPU it is pinned
+    to: here the parent's device 0 is the GPU ``nvidia-smi`` numbers 2."""
+    from detail.core import utils
+    from tests import gpu_readings
+
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0),
+        gpu_readings.gpu(1),
+        gpu_readings.gpu(2),
+    )
+    gpu_readings.visible_to_pytorch(monkeypatch, 2)  # what the pinned worker sees
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    assert _embedding_worker._recorded_gpu(0) == 2
+    # With no reading, the parent's number is all there is.
+    monkeypatch.setattr(utils, "shown_gpu_number", lambda device: None)
+    assert _embedding_worker._recorded_gpu(3) == 3
+
+
 def test_pool_run_one_catches_initializer_state_missing(tmp_path):
     """pool_run_one with empty WORKER_STATE → fails cleanly (KeyError caught)."""
     fixtures = _setup(tmp_path, object_ids=[0, 0])

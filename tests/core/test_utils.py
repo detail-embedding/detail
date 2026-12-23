@@ -371,6 +371,31 @@ def test_cuda_ordinals_match_by_uuid_not_by_number(monkeypatch, tmp_path):
     assert utils.cuda_ordinals([2]) == [0]
 
 
+def test_the_number_a_record_holds_is_the_one_nvidia_smi_shows(monkeypatch, tmp_path):
+    """A pool worker pinned to one GPU records which GPU it ran on. Its own device 0 is
+    whatever GPU it was pinned to, so the number is found by the GPU's id, as
+    ``cuda_ordinals`` finds a device the other way round."""
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0),
+        gpu_readings.gpu(1),
+        gpu_readings.gpu(2),
+    )
+    gpu_readings.visible_to_pytorch(monkeypatch, 2, 0, 1)
+    assert [utils.shown_gpu_number(device) for device in (0, 1, 2)] == [2, 0, 1]
+    assert utils.shown_gpu_number(3) is None  # not a device of this process
+    for device in (0, 1, 2):
+        assert utils.cuda_ordinals([utils.shown_gpu_number(device)]) == [device]
+
+
+def test_with_no_reading_there_is_no_number_to_show(monkeypatch):
+    """The suite's computer has no NVIDIA library: PyTorch is not asked, and the caller
+    keeps the number it has."""
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    assert utils.shown_gpu_number(0) is None
+
+
 def test_cuda_ordinals_count_only_the_gpus_the_process_sees(monkeypatch, tmp_path):
     """With ``CUDA_VISIBLE_DEVICES`` naming GPU 2 alone, GPU 2 is device 0 and the others
     are not this process's to use."""

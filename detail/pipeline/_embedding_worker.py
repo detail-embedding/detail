@@ -31,6 +31,7 @@ from detail.core import gpus
 from detail.core import lookahead
 from detail.core import progress as core_progress
 from detail.core import subject
+from detail.core import utils
 from detail.core.errors import UnreadableFileError
 from detail.storage import records
 from detail.storage.zarr_io import (
@@ -452,6 +453,15 @@ def run_unit(state: dict, unit: dict) -> dict:
     )
 
 
+def _recorded_gpu(parent_device: int) -> int:
+    """The GPU number this pool worker writes into its results: the number ``nvidia-smi``
+    shows for the one GPU it is pinned to (its own device 0). Where the computer's GPUs
+    cannot be read, the parent's device number, which is then the number the run named.
+    """
+    shown = utils.shown_gpu_number(0)
+    return int(parent_device) if shown is None else shown
+
+
 def pool_initializer(
     gpu_idx: int,
     job,
@@ -471,7 +481,7 @@ def pool_initializer(
     from detail.executor.runners import import_runner_modules
 
     import_runner_modules(pipeline_runner_modules)
-    _WORKER_STATE.update(load_worker(job, device="0", gpu_idx=int(gpu_idx)))
+    _WORKER_STATE.update(load_worker(job, device="0", gpu_idx=_recorded_gpu(gpu_idx)))
     _WORKER_STATE["share"] = max(1, int(share))
 
 
