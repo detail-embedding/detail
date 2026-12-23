@@ -468,18 +468,18 @@ class Scheduler:
             return 1
         self._fill_top()
         self._name_myself()
-        self._cut_order = {
-            str(entry.get("id")): place
-            for place, entry in enumerate(self._entries())
-            if isinstance(entry, Mapping) and entry.get("paused_reason") == "restart"
-        }
+        # At once: whoever started this scheduler waits for the file to name it, and
+        # from here on the file's last scheduler is one that did not exit yet.
+        path = self.dir / queue_store.QUEUE_FILENAME
+        write_queue_file(path, self.queue)
+        self._note_cut_order()
         experiment_lock.on_hold_lost(self._hold_lost)
         self._watch = _GpuWatch(gpu_state.GpuReader())
         self._watch.start()
         self._watch.read_now(GPU_READ_TIMEOUT_S)
         self._take_reading()
         self._delete_stale_env_files()
-        write_queue_file(self.dir / queue_store.QUEUE_FILENAME, self.queue)
+        write_queue_file(path, self.queue)
         self._written = json.dumps(self.queue, sort_keys=True)
         self._log(
             f"scheduler {self._me['pid']} started for {self.dir}"
@@ -580,6 +580,15 @@ class Scheduler:
             "code_key": self._code_key,
         }
         self.queue["scheduler"] = dict(self._me)
+
+    def _note_cut_order(self) -> None:
+        """The order the entries have now. It is the order the entries a restart paused
+        keep among themselves when they are resumed, one by one or all at once."""
+        self._cut_order = {
+            str(entry.get("id")): place
+            for place, entry in enumerate(self._entries())
+            if isinstance(entry, Mapping)
+        }
 
     def _delete_stale_env_files(self) -> None:
         """An environment file a killed launch left: older than the pickup time, and
@@ -1322,9 +1331,9 @@ class Scheduler:
             if any(piece.get("state") == "cut_off" for _s, piece in _all_pieces(entry)):
                 entry["paused"] = True
                 entry["paused_reason"] = "restart"
-                self._cut_order.setdefault(str(entry.get("id")), len(self._cut_order))
                 self._log(f"{entry.get('id')} ({entry.get('label')}) was cut off")
             self._leave_if_ended(entry)
+        self._note_cut_order()
 
     def _settle_or_cut(self, entry: Mapping, step: Mapping, piece: dict) -> None:
         wrote = self._terminal(self._job_dir(entry, step, piece))

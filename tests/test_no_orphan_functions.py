@@ -52,19 +52,9 @@ _ORPHANS_WITH_REASONS = {
     "started_code": "reads back what a process recorded of its starting code (§6 *A run "
     "keeps its code*); the tests of the start record and of each entry point read it. "
     "Nothing in detail/ needs to: a launch asks started_fingerprint() and code_changed()",
-    "grant_env": "builds the two variables a process is given its GPUs in "
-    "(core/gpus.py, #283). Nothing gives a process GPUs until the scheduler of #284, which "
-    "calls it for the processes it starts; the functions that read what was given "
-    "(given_gpus, devices_for, pin_child) are already called. Drop this entry when #284 "
-    "lands",
     # --- the job queue's store (storage/queue_store.py), built before its callers ------ #
     # #284 builds the queue as a mechanism nothing launches through yet. Each entry goes
     # when the part named in it lands.
-    "scheduler_alive": "whether the queue's scheduler still runs, read from queue.json "
-    "with no lock. Its callers are pick_up_requests and wake, which come with the "
-    "scheduler itself (#284)",
-    "read_launch_env": "gives back the environment a launch kept for its queue entry. "
-    "The scheduler (#284) calls it for every process it starts",
     "write_launch_env": "keeps the launching process's environment for a queue entry. "
     "Every launch calls it before its add request, once launches go through the queue "
     "(#285)",
@@ -73,10 +63,9 @@ _ORPHANS_WITH_REASONS = {
     "ask": "send a request to the queue, wait for the answer, raise on a refusal. The "
     "launches (#285) and the Queue class (#286) send every request they wait for "
     "through it",
-    "start_scheduler": "the one call that starts the job queue's scheduler and returns its "
-    "pid on every system (executor/local.py, #284). Its caller is "
-    "queue_store.ensure_scheduler, which the same issue builds; drop this entry when it "
-    "calls it",
+    "pick_up_requests": "starts a scheduler for a request whose sender was killed before "
+    "it could. Reconcile on open calls it, on both surfaces, once launches go through "
+    "the queue (#285)",
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",
