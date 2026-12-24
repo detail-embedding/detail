@@ -203,6 +203,9 @@ FILE_TIER = {
     "tests/executor/test_batch_module.py": "unit",
     # A source scan of `detail/executor/` and four signatures: it starts no process.
     "tests/executor/test_spawn_seam.py": "unit",
+    # Two source scans, and two fresh interpreters that only import: see its
+    # UNIT_EXEMPTIONS entry.
+    "tests/executor/test_scheduler_seam.py": "unit",
     # Lives under tests/gui because the package it scans is `detail/gui`, but it parses
     # source and builds no widget — so it belongs in the tier that runs on every PR, not
     # the one a GUI-only paths filter skips.
@@ -441,6 +444,9 @@ GUARD_FILES = frozenset(
         # Every process of a run is started by `start_detached` from the run's copy of
         # the code, and asks first whether the copy is what it runs.
         "tests/executor/test_spawn_seam.py",
+        # Only the scheduler writes queue.json, and the scheduler imports no pipeline
+        # module: neither has a behaviour that fails when it is broken.
+        "tests/executor/test_scheduler_seam.py",
         "tests/gui/test_scroll.py",
         "tests/gui/test_dialog_close_scan.py",
         "tests/gui/test_menu_once_scan.py",
@@ -587,6 +593,10 @@ UNIT_EXEMPTIONS = {
     "the liveness probe is only wrong against a real process, so nothing smaller tests it; "
     "no workload. 4.7 s for the file on Windows (three PowerShell CIM lookups ~0.6 s each, "
     "two repo-wide AST scans ~1 s each)",
+    "tests/executor/test_scheduler_seam.py": "two `python -c` stand-ins that import a "
+    "module and print what was loaded: only a fresh interpreter can show that importing "
+    "the scheduler loads no pipeline module (#284). No workload; about 1 s for the file "
+    "on Linux",
     "tests/api/test_experiment_number.py": "two spawned interpreters write config.yaml at "
     "once, no workload: a lost update needs two processes, and the guard of the "
     "experiment's number belongs where it runs at every stage. 0.7 s for that test, 1.4 s "

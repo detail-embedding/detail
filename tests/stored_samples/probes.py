@@ -51,6 +51,7 @@ ANALYSIS = EXPERIMENT + "/analysis/{run}"
 TOOL_RUN = "workspace/tools/{tool}/{run}"
 PREVIEWS = "machine/previews"
 CODE_COPIES = "machine/config/code/{computer}"
+QUEUE = "machine/config/queue/{computer}"
 EXPORT = "exports/{folder}"
 
 
@@ -243,6 +244,30 @@ def _read_copy_build(unit: Path, root: Path) -> None:
 
     if not buildinfo.build_of_copy(unit.parents[2]).fingerprint:
         raise ValueError(f"{unit} holds no fingerprint")
+
+
+def _read_queue_file(unit: Path, root: Path) -> None:
+    from detail.storage import queue_store
+
+    # What every reader of the queue takes from it first: the entries, in queue order.
+    if not isinstance(queue_store._read_queue_file(unit)["entries"], list):
+        raise ValueError(f"{unit} lists no entries")
+
+
+def _read_queue_request(unit: Path, root: Path) -> None:
+    from detail.storage import queue_store
+
+    # What the scheduler needs of any request: what is asked, and the id it answers.
+    request = queue_store.read_request(unit)
+    if not request["id"] or not request["kind"]:
+        raise ValueError(f"{unit} names no request")
+
+
+def _read_queue_env(unit: Path, root: Path) -> None:
+    from detail.storage import queue_store
+
+    if queue_store._read_env_file(unit) is None:
+        raise ValueError(f"{unit} holds no variables")
 
 
 def _read_run_libraries(unit: Path, root: Path) -> None:
@@ -706,6 +731,15 @@ PROBES: tuple[Probe, ...] = (
         (CODE_COPIES + "/{key}/detail/_copy/dependencies.yaml",),
         _record("copy_dependencies"),
     ),
+    # The job queue's files. No set holds an environment file, which is a user's own:
+    # its probe reads the one a test writes (tests/storage/test_queue_store.py).
+    Probe(
+        "queue_file",
+        (QUEUE + "/queue.json", QUEUE + "/queue.prev.json"),
+        _read_queue_file,
+    ),
+    Probe("queue_request", (QUEUE + "/requests/*.json",), _read_queue_request),
+    Probe("queue_env", (QUEUE + "/env/*.json",), _read_queue_env),
     # Nothing in Detail reads a run's build.yaml yet: it is for a person who opens the
     # run folder. So it is read through the doorway, as the first screen to show it will.
     Probe("run_build", (EXPERIMENT + "/**/build.yaml",), _record("run_build")),

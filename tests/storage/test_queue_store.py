@@ -1,0 +1,1308 @@
+"""The job queue's folder and its store: what every process but the scheduler does with
+the queue (``DESIGN_PLAN.md`` §6 *The job queue*).
+
+**Nothing is started here**, and nothing answers a request: the scheduler is another
+module, tested in ``tests/executor/test_scheduler.py``. Where a request would start a
+scheduler, the copy it would start from is written down instead (the ``asked``
+fixture), and the one call that starts a scheduler is stood in for where the test is of
+which copy that is. Where a test needs a
+``queue.json`` it writes one by hand, as a scheduler would have left it; where it needs a
+request it sends one with the store itself. The queue folder is the test's own: every
+test has its own config folder (``conftest._isolate_machine_storage``).
+
+**The classes these hold.**
+
+- *Two processes that disagree about the files.* The queue's two files pass between
+  processes that run different copies of Detail, so a request has exactly the keys the
+  design text gives it, an entry has one builder, and a reader ignores a key it does not
+  know instead of stopping on it.
+- *A request that is applied out of order, or twice.* One sender's requests sort in the
+  order it sent them, whatever the clock does.
+- *A reader that gets in a scheduler's way.* Reading creates nothing and takes no lock.
+- *A read the system refused, met as an error nobody expected.* A question about the
+  queue has an answer for a file that cannot be read. It was given for a damaged file
+  only, and an ``OSError`` (on Windows, a program that has the file open) went to
+  whoever asked: a sender whose request was already in the folder got an error in place
+  of its answer.
+- *A secret left readable.* An environment file holds no variable whose name says it
+  is a secret, so no token is written to disk. It is still a user's own environment,
+  so the folder is the user's alone and the file is written for its owner only. It
+  holds no variable that says which run a process belongs to.
+"""
+
+from __future__ import annotations
+
+import collections
+import json
+import os
+import re
+import shutil
+import stat
+import threading
+from pathlib import Path
+
+import psutil
+import pytest
+from pydantic import ValidationError
+
+from detail.configs.queue import QueueSettings
+from detail.core import atomic
+from detail.core import formats
+from detail.core import processes
+from detail.core.errors import CodeChangedError
+from detail.core.errors import NewerFormatError
+from detail.core.errors import QueueError
+from detail.core.errors import QueueNotAnsweringError
+from detail.core.errors import QueueRefusedError
+from detail.core.errors import UnreadableFileError
+from detail.executor import local
+from detail.storage import code_copies
+from detail.storage import experiment_lock
+from detail.storage import format_shapes
+from detail.storage import locations
+from detail.storage import queue_store
+from detail.storage import records
+from detail.storage.code_copies import CodeCopy
+from tests import code_stand_in
+from tests.file_handles import read_refused
+from tests.stored_samples import probes
+from tests.stored_samples import shapes
+
+_UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+_POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+
+_LAUNCH = {
+    "python": "/env/bin/python",
+    "pythonpath": "/config/code/7e577e577e57/9f2c41d07a6be315",
+    "code": "v1.3.0 plus 14 changes",
+    "code_key": "9f2c41d07a6be315",
+    "code_fingerprint": "sha256:" + "9f2c41d07a6be315" * 4,
+    "runner_modules": ["detail.pipeline.detection"],
+}
+
+
+def _free_pid() -> int:
+    """A pid no process has."""
+    pid = 4_000_000
+    while psutil.pid_exists(pid):
+        pid -= 7
+    return pid
+
+
+def _own_start() -> float:
+    return processes.process_start(os.getpid())
+
+
+def _queue_body(**changes) -> dict:
+    """A ``queue.json`` as a scheduler leaves it, with a key this Detail does not know
+    at every level."""
+    body = {
+        "schema_version": 1,
+        "computer": "test-computer",
+        "scheduler": {
+            "pid": os.getpid(),
+            "create_time": _own_start(),
+            "started_at": "2026-12-15T09:42:03Z",
+            "code": "v1.3.0 plus 14 changes",
+            "code_key": "9f2c41d07a6be315",
+            "from_a_later_detail": True,
+        },
+        "paused": False,
+        "paused_reason": None,
+        "paused_at": None,
+        "rebuilt_at": None,
+        "settings": {"cpu_slots": 2},
+        "gpus": [],
+        "gpu_reading": {"state": "none", "error": None},
+        "interactive": [],
+        "entries": [
+            {
+                "id": "q3f9a1c",
+                "kind": "run",
+                "experiment_dir": "/experiments/open_field",
+                "experiment_name": "Open field",
+                "label": "detection",
+                "added_at": "2026-12-15T09:43:10Z",
+                "added_from": "gui",
+                "place": "local",
+                "paused": False,
+                "paused_reason": None,
+                "record_before": None,
+                "launch": {**_LAUNCH, "from_a_later_detail": 1},
+                "state": "waiting",
+                "waiting_for": {"code": "gpu", "text": "waiting for a GPU"},
+                "status_text": "waiting for a GPU",
+                "steps": [
+                    {
+                        "index": 1,
+                        "kind": "processing",
+                        "module_id": "detection",
+                        "run_id": "run_014",
+                        "run_dir": "runs/run_014",
+                        "inputs": [],
+                        "allowed_gpus": "any",
+                        "state": "ready",
+                        "check_pid": None,
+                        "config": None,
+                        "reads": {},
+                        "unfit_gpus": [],
+                        "from_a_later_detail": [1],
+                        "pieces": [
+                            {
+                                "key": "recording_001",
+                                "recording_id": "recording_001",
+                                "gpus_wanted": 1,
+                                "state": "waiting",
+                                "gpus": [],
+                                "from_a_later_detail": {},
+                            }
+                        ],
+                    }
+                ],
+                "chain": None,
+                "from_a_later_detail": "kept",
+            }
+        ],
+        "answers": {
+            "r-5b2f0c9e1d": {
+                "ok": True,
+                "message": None,
+                "at": "2026-12-15T09:43:10Z",
+                "from_a_later_detail": 0,
+            }
+        },
+        "from_a_later_detail": {"anything": [1, 2]},
+    }
+    body.update(changes)
+    return body
+
+
+def _write_queue(body: object) -> Path:
+    """Put ``body`` where the scheduler writes the queue. Text is written as it is."""
+    path = queue_store.queue_dir() / "queue.json"
+    text = body if isinstance(body, str) else json.dumps(body)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+#: The store's own, before the fixture below stands in for it.
+_ENSURE_SCHEDULER = queue_store.ensure_scheduler
+
+
+@pytest.fixture(autouse=True)
+def asked(monkeypatch) -> list:
+    """Each time the store would have made sure a scheduler runs: the copy it would
+    have started one from. Nothing is started in this file."""
+    codes: list = []
+    monkeypatch.setattr(
+        queue_store, "ensure_scheduler", lambda code=None: codes.append(code)
+    )
+    return codes
+
+
+def _read_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _requests() -> list[Path]:
+    return sorted((queue_store.queue_dir(create=False) / "requests").iterdir())
+
+
+def _tree(folder: Path) -> list[str]:
+    return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*"))
+
+
+# --------------------------------------------------------------------------- #
+# the folder
+# --------------------------------------------------------------------------- #
+def test_the_queue_folder_is_per_computer_under_the_config_folder(monkeypatch):
+    monkeypatch.delenv(queue_store.QUEUE_DIR_ENV, raising=False)
+    expected = locations.CONFIG_DIR / "queue" / experiment_lock.computer_id()
+    assert queue_store.queue_dir(create=False) == expected
+    assert not expected.exists()
+    assert queue_store.queue_dir() == expected
+    assert _tree(expected) == ["env", "requests"]
+    assert queue_store.scheduler_log_path() == expected / "scheduler.log"
+
+
+@_POSIX_ONLY
+def test_the_queue_folder_is_the_users_alone():
+    folder = queue_store.queue_dir()
+    for each in (folder, folder / "requests", folder / "env"):
+        assert stat.S_IMODE(each.stat().st_mode) == 0o700, each
+
+
+def test_a_process_the_scheduler_started_uses_the_folder_it_was_given(
+    tmp_path, monkeypatch
+):
+    """``DETAIL_QUEUE_DIR`` names the folder, and the computer's id is not asked for."""
+
+    def no_id():
+        raise experiment_lock.ComputerIdError("no machine id")
+
+    monkeypatch.setattr(experiment_lock, "computer_id", no_id)
+    given = tmp_path / "the-scheduler's" / "queue"
+    monkeypatch.setenv(queue_store.QUEUE_DIR_ENV, str(given))
+    assert queue_store.queue_dir(create=False) == given and not given.exists()
+    assert queue_store.queue_dir() == given
+    assert _tree(given) == ["env", "requests"]
+    queue_store.send_request("hello")
+    assert len(list((given / "requests").iterdir())) == 1
+
+
+def test_with_no_computer_id_the_folder_cannot_be_named(monkeypatch):
+    def no_id():
+        raise experiment_lock.ComputerIdError("no machine id")
+
+    monkeypatch.delenv(queue_store.QUEUE_DIR_ENV, raising=False)
+    monkeypatch.setattr(experiment_lock, "computer_id", no_id)
+    with pytest.raises(experiment_lock.ComputerIdError, match="no machine id"):
+        queue_store.queue_dir()
+    with pytest.raises(experiment_lock.ComputerIdError):
+        queue_store.read_queue()
+    assert not (locations.CONFIG_DIR / "queue").exists()
+
+
+def test_reading_creates_nothing():
+    folder = queue_store.queue_dir(create=False)
+    assert queue_store.read_queue() is None
+    assert queue_store.scheduler_alive() is False
+    assert queue_store.request_paths() == []
+    assert queue_store.read_launch_env("q3f9a1c") is None
+    assert queue_store.code_keys_kept() == set()
+    assert not folder.exists() and not folder.parent.exists()
+
+
+def test_the_names_of_the_queues_variables():
+    assert queue_store.QUEUE_DIR_ENV == "DETAIL_QUEUE_DIR"
+    assert queue_store.QUEUE_ENTRY_ENV == "DETAIL_QUEUE_ENTRY"
+    assert queue_store.QUEUE_STEP_ENV == "DETAIL_QUEUE_STEP"
+    assert queue_store.QUEUE_PIECE_ENV == "DETAIL_QUEUE_PIECE"
+    assert (
+        queue_store.ANSWER_WAIT_S,
+        queue_store.ANSWER_KEEP_S,
+        queue_store.REQUEST_PICKUP_S,
+        queue_store.SCHEDULER_START_WAIT_S,
+    ) == (10, 600, 5, 10)
+
+
+# --------------------------------------------------------------------------- #
+# one experiment, two spellings
+# --------------------------------------------------------------------------- #
+def test_two_spellings_of_one_folder_are_one_experiment(tmp_path, monkeypatch):
+    real = tmp_path / "experiments" / "open_field"
+    real.mkdir(parents=True)
+    link = tmp_path / "shortcut"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("this user may not make a symbolic link")
+    monkeypatch.chdir(real.parent)
+    spellings = [real, str(real), link, "open_field", Path("open_field"), f"{real}/"]
+    keys = {queue_store.experiment_key(spelling) for spelling in spellings}
+    assert keys == {os.path.normcase(os.path.realpath(real))}
+    (key,) = keys
+    assert os.path.isabs(key) and isinstance(key, str)
+
+
+def test_an_experiments_key_folds_letter_case_where_the_system_does(monkeypatch):
+    """Windows' ``normcase`` lowers the letters and POSIX's changes nothing, so the fold
+    is shown with a stand-in for the one call."""
+    assert queue_store.experiment_key("/Some/Experiment") == os.path.normcase(
+        os.path.realpath("/Some/Experiment")
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(queue_store.os.path, "normcase", str.lower)
+        folded = queue_store.experiment_key("/Some/Experiment")
+    assert folded == os.path.realpath("/Some/Experiment").lower()
+
+
+# --------------------------------------------------------------------------- #
+# queue.json
+# --------------------------------------------------------------------------- #
+def test_the_queue_reads_back_whole_with_keys_this_detail_does_not_know():
+    body = _queue_body()
+    _write_queue(body)
+    assert queue_store.read_queue() == body
+    # Each reader takes what it knows by name and is not stopped by the rest.
+    assert queue_store.scheduler_alive() is True
+    assert queue_store.code_keys_kept() == {"9f2c41d07a6be315"}
+    answer = queue_store.wait_answer("r-5b2f0c9e1d", timeout_s=0)
+    assert answer == body["answers"]["r-5b2f0c9e1d"]
+
+
+@pytest.mark.parametrize(
+    "text, what",
+    [
+        ("{not json", "queue.json cannot be read: line 1, column 2"),
+        ("", "queue.json cannot be read: the file is empty."),
+        ("[1, 2]", "queue.json cannot be read: the top level is not a mapping."),
+        ('{"schema_version": 1, "entr', "queue.json cannot be read: line 1"),
+    ],
+    ids=["not-json", "empty", "a-list", "cut-short"],
+)
+def test_a_queue_file_that_cannot_be_read_is_refused_in_words(text, what):
+    _write_queue(text)
+    with pytest.raises(UnreadableFileError) as refused:
+        queue_store.read_queue()
+    assert str(refused.value).startswith(what)
+
+
+def test_a_queue_file_with_a_higher_number_is_a_newer_details():
+    _write_queue(_queue_body(schema_version=2))
+    with pytest.raises(NewerFormatError) as refused:
+        queue_store.read_queue()
+    assert str(refused.value) == (
+        "This queue was made by a newer Detail. Update Detail to open it."
+    )
+    assert (refused.value.found, refused.value.supported) == (2, 1)
+
+
+# --------------------------------------------------------------------------- #
+# request files
+# --------------------------------------------------------------------------- #
+def test_a_request_file_has_exactly_its_keys():
+    request_id = queue_store.send_request("pause_entry", {"entry_id": "q3f9a1c"})
+    assert re.fullmatch(r"r-[0-9a-f]{10}", request_id)
+    (path,) = _requests()
+    name = queue_store.REQUEST_NAME.fullmatch(path.name)
+    assert name is not None and int(name["pid"]) == os.getpid()
+    assert re.fullmatch(rf"\d{{20}}_{os.getpid()}_[0-9a-f]{{6}}\.json", path.name)
+    written = _read_json(path)
+    assert list(written) == ["schema_version", "id", "kind", "pid", "sent_at", "body"]
+    assert written["schema_version"] == 1
+    assert written["id"] == request_id
+    assert written["kind"] == "pause_entry"
+    assert written["pid"] == os.getpid()
+    assert _UTC.fullmatch(written["sent_at"])
+    assert written["body"] == {"entry_id": "q3f9a1c"}
+    assert queue_store.read_request(path) == written
+
+
+def test_a_request_that_takes_nothing_has_an_empty_body_and_its_own_id():
+    first = queue_store.send_request("pause_queue")
+    second = queue_store.send_request("pause_queue", {})
+    assert first != second
+    assert [_read_json(path)["body"] for path in _requests()] == [{}, {}]
+    assert [_read_json(path)["id"] for path in _requests()] == [first, second]
+
+
+def test_one_senders_requests_sort_in_the_order_it_sent_them(monkeypatch):
+    """Also when the clock repeats a value or goes back: a stand-in clock."""
+    readings = iter([5_000, 5_000, 4_000, 4_001, 9_000, 9_000])
+    monkeypatch.setattr(queue_store, "_clock_ns", lambda: next(readings))
+    monkeypatch.setattr(queue_store, "_last_sent_ns", 0)
+    sent = [queue_store.send_request("move", {"by": step}) for step in range(6)]
+    paths = queue_store.request_paths()
+    assert [_read_json(path)["id"] for path in paths] == sent
+    times = [int(queue_store.REQUEST_NAME.fullmatch(p.name)["sent_ns"]) for p in paths]
+    assert times == [5_000, 5_001, 5_002, 5_003, 9_000, 9_001]
+    assert all(path.name.startswith(f"{at:020d}_") for path, at in zip(paths, times))
+
+
+def test_only_a_request_files_own_name_is_read():
+    """A file the record doorway was still writing, and anything else in the folder, is
+    not a request. The temporary name is the doorway's own, so a change to it changes
+    this file's name with it."""
+    queue_store.send_request("pause_queue")
+    (request,) = _requests()
+    folder = request.parent
+    half_written = records.temporary_path(request)
+    half_written.write_text('{"schema_version": 1, "id": "r-', encoding="utf-8")
+    for name in ("notes.txt", "123_45_abcdef.json", f"{'1' * 20}_12_ABCDEF.json"):
+        (folder / name).write_text("{}", encoding="utf-8")
+    assert len(_requests()) == 5
+    assert queue_store.request_paths() == [request]
+
+
+def test_a_request_with_a_higher_number_is_refused_by_the_read_and_still_names_itself():
+    queue_store.send_request("pause_queue")
+    (path,) = _requests()
+    body = {**_read_json(path), "schema_version": 2, "kind": "a_later_kind"}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(NewerFormatError) as refused:
+        queue_store.read_request(path)
+    assert str(refused.value) == (
+        "This queue request was made by a newer Detail. Update Detail to open it."
+    )
+    assert records.parse_record(path, "queue_request")["id"] == body["id"]
+
+
+def test_every_request_but_hello_and_bye_makes_sure_a_scheduler_runs(asked):
+    """``hello`` and ``bye`` never start one: with no scheduler running they wait in
+    the folder for the next."""
+    assert queue_store.KINDS_THAT_START_NOTHING == {"hello", "bye"}
+    code = object()
+    queue_store.send_request("hello", {"pid": os.getpid(), "kind": "app"})
+    queue_store.send_request("bye", {"pid": os.getpid()})
+    assert asked == [] and len(_requests()) == 2
+    queue_store.send_request("pause_queue")
+    queue_store.send_request("add", {"id": "q3f9a1c"}, code=code)
+    assert asked == [None, code]
+    assert [_read_json(path)["kind"] for path in _requests()] == [
+        "hello",
+        "bye",
+        "pause_queue",
+        "add",
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# making sure a scheduler runs
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def started(monkeypatch) -> list:
+    """Stand in for the one call that starts a scheduler: each ``(folder, code)`` it
+    was asked to start is written down, and nothing is started."""
+    calls: list = []
+
+    def start_scheduler(folder, *, code):
+        calls.append((Path(folder), code))
+        return os.getpid()
+
+    monkeypatch.setattr(local, "start_scheduler", start_scheduler)
+    monkeypatch.setattr(queue_store, "SCHEDULER_START_WAIT_S", 0)
+    return calls
+
+
+def _copy_under_another_key(tmp_path: Path, key: str) -> dict:
+    """The ``launch`` of a second stand-in copy of Detail's code: a folder that holds
+    the facts file of the session's copy, under another key."""
+    session = code_stand_in.session_copy()
+    root = tmp_path / "copies" / key
+    facts = Path("detail") / "_copy" / "build.yaml"
+    (root / facts).parent.mkdir(parents=True)
+    (root / facts).write_bytes((session.root / facts).read_bytes())
+    launch = session.to_launch(runner_modules=())
+    return {**launch, "pythonpath": str(root), "code_key": key}
+
+
+def test_a_scheduler_for_an_add_starts_from_the_added_entrys_copy(started):
+    code = code_stand_in.session_copy()
+    _ENSURE_SCHEDULER(code)
+    assert started == [(queue_store.queue_dir(), code)]
+
+
+def test_no_scheduler_is_started_while_one_has_the_folder(started):
+    with atomic.file_lock(queue_store.queue_dir() / "scheduler.lock"):
+        _ENSURE_SCHEDULER(code_stand_in.session_copy())
+        _ENSURE_SCHEDULER()
+    assert started == []
+
+
+def test_for_another_request_it_starts_from_the_copy_of_the_entry_added_last(
+    started, tmp_path
+):
+    """The most recently added entry whose copy is still there: the queue keeps the
+    copies its entries name, and one deleted by hand is passed over."""
+    entries = [
+        _entry_naming("a" * 16, added_at="2026-12-15T09:00:00Z"),
+        _entry_naming("b" * 16, added_at="2026-12-17T09:00:00Z"),
+        _entry_naming("c" * 16, added_at="2026-12-16T09:00:00Z"),
+        _entry_naming("d" * 16, added_at="2026-12-18T09:00:00Z"),
+    ]
+    for entry in entries[:3]:
+        entry["launch"] = _copy_under_another_key(tmp_path, entry["launch"]["code_key"])
+    entries[3]["launch"] = dict(_LAUNCH)  # added last, and its copy is gone
+    _write_queue(_queue_body(entries=entries, scheduler=None))
+    _ENSURE_SCHEDULER()
+    ((folder, code),) = started
+    assert folder == queue_store.queue_dir()
+    assert code == CodeCopy.from_launch(entries[1]["launch"]) and code.key == "b" * 16
+
+
+def test_with_no_entry_to_start_from_it_starts_from_the_senders_own_code(started):
+    _ENSURE_SCHEDULER()
+    ((_folder, code),) = started
+    assert code == code_stand_in.session_copy()
+
+
+def test_a_sender_whose_code_changed_starts_nothing_and_leaves_no_request(
+    started, monkeypatch
+):
+    """No entry names a copy to start a scheduler from, and this process's own code
+    is no longer what it started with: the request is not sent."""
+
+    def changed():
+        raise CodeChangedError("Detail was updated. Restart Detail to start new runs.")
+
+    monkeypatch.setattr(queue_store, "ensure_scheduler", _ENSURE_SCHEDULER)
+    monkeypatch.setattr(code_copies.codefiles, "require_unchanged", changed)
+    monkeypatch.setattr(code_copies, "current_copy", lambda: None)
+    with pytest.raises(CodeChangedError) as refused:
+        queue_store.send_request("pause_queue")
+    assert str(refused.value) == "Detail was updated. Restart Detail to start new runs."
+    assert started == [] and _requests() == []
+    # hello and bye start nothing, so they are sent whatever the sender's code is.
+    queue_store.send_request("hello", {"pid": os.getpid()})
+    assert len(_requests()) == 1
+
+
+def _write_old_request(kind: str, body: dict, *, age_s: float) -> Path:
+    """A request file as a sender killed ``age_s`` seconds ago left it."""
+    sent_ns = queue_store._clock_ns() - int(age_s * 1_000_000_000)
+    path = queue_store.queue_dir() / "requests" / f"{sent_ns:020d}_1_abcdef.json"
+    records.write_record(
+        path,
+        "queue_request",
+        {"id": "r-00000000dd", "kind": kind, "pid": 1, "sent_at": "", "body": body},
+    )
+    return path
+
+
+def test_a_request_left_with_no_scheduler_is_picked_up_once_it_is_old_enough(
+    asked, tmp_path
+):
+    queue_store.pick_up_requests()
+    assert asked == []  # nothing waits
+    path = _write_old_request("pause_queue", {}, age_s=queue_store.REQUEST_PICKUP_S - 2)
+    queue_store.pick_up_requests()
+    assert asked == []  # its sender may still be about to start one
+    path.unlink()
+    _write_old_request("hello", {"pid": 1}, age_s=600)
+    queue_store.pick_up_requests()
+    assert asked == []  # hello and bye alone start nothing
+    _write_old_request("pause_queue", {}, age_s=queue_store.REQUEST_PICKUP_S + 1)
+    queue_store.pick_up_requests()
+    assert asked == [None]
+
+
+def test_an_add_left_with_no_scheduler_is_picked_up_with_its_own_copy(asked, tmp_path):
+    launch = _copy_under_another_key(tmp_path, "e" * 16)
+    _write_old_request("add", {"id": "q3f9a1c", "launch": launch}, age_s=60)
+    queue_store.pick_up_requests()
+    assert asked == [CodeCopy.from_launch(launch)]
+    # While a scheduler is alive, what waits is its to apply.
+    _write_queue(_queue_body())
+    queue_store.pick_up_requests()
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize(
+    "entries, scheduler_runs, wakes",
+    [
+        ([], False, False),
+        ([{"paused": True}, {"paused": True}], False, False),
+        ([{"paused": True}, {"paused": False}], False, True),
+        ([{}], False, True),
+        ([{"paused": False}], True, False),
+    ],
+)
+def test_wake_starts_a_scheduler_only_for_work_that_is_not_paused(
+    asked, entries, scheduler_runs, wakes
+):
+    """After a restart of the computer nothing else starts one. What a restart cut off
+    is paused, and waits for a person."""
+    gone = {"pid": _free_pid(), "create_time": 1.0}
+    listed = [_entry_naming("a" * 16, **entry) for entry in entries]
+    body = _queue_body(entries=listed)
+    if not scheduler_runs:
+        body["scheduler"] = gone
+    _write_queue(body)
+    queue_store.wake()
+    assert asked == ([None] if wakes else [])
+
+
+def test_wake_does_nothing_with_no_queue_file_or_one_that_cannot_be_read(asked):
+    queue_store.wake()
+    _write_queue("{not json")
+    queue_store.wake()
+    assert asked == []
+
+
+# --------------------------------------------------------------------------- #
+# the answer
+# --------------------------------------------------------------------------- #
+def _answering(monkeypatch, answer: dict | None, *, after: int = 1) -> list[float]:
+    """Stand in for the wait between two looks: on look number ``after`` a scheduler's
+    ``queue.json`` appears, holding ``answer`` for the one request in the folder. Returns
+    the waits that were asked for."""
+    waits: list[float] = []
+
+    def wait(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == after and answer is not None:
+            (request,) = queue_store.request_paths()
+            _write_queue(_queue_body(answers={_read_json(request)["id"]: answer}))
+
+    monkeypatch.setattr(queue_store, "_sleep", wait)
+    return waits
+
+
+def test_a_sender_waits_until_its_answer_is_in_the_queue(monkeypatch):
+    answer = {"ok": True, "message": None, "at": "2026-12-15T09:43:10Z"}
+    waits = _answering(monkeypatch, answer, after=3)
+    request_id = queue_store.send_request("pause_queue")
+    assert queue_store.wait_answer(request_id) == answer
+    assert waits == [queue_store._ANSWER_POLL_S] * 3
+
+
+def test_a_request_nothing_answers_raises_and_stays_in_the_folder(monkeypatch):
+    waits = _answering(monkeypatch, None)
+    request_id = queue_store.send_request("pause_queue")
+    log = queue_store.queue_dir(create=False) / "scheduler.log"
+    with pytest.raises(QueueNotAnsweringError) as refused:
+        queue_store.wait_answer(request_id, timeout_s=0.05)
+    assert str(refused.value) == (
+        f"The queue on this computer did not answer. See {log} for why."
+    )
+    assert isinstance(refused.value, QueueError)
+    assert isinstance(refused.value, ValueError)
+    assert waits  # it looked more than once before it gave up
+    assert [_read_json(path)["id"] for path in _requests()] == [request_id]
+
+
+def test_another_requests_answer_is_not_this_ones():
+    _write_queue(_queue_body())
+    with pytest.raises(QueueNotAnsweringError, match="did not answer"):
+        queue_store.wait_answer("r-0000000000", timeout_s=0)
+
+
+def test_a_sender_waits_past_a_queue_file_that_cannot_be_read(monkeypatch):
+    """A starting scheduler sets such a file aside and writes the queue again."""
+    answer = {"ok": True, "message": None, "at": "2026-12-15T09:43:10Z"}
+    waits = _answering(monkeypatch, answer, after=2)
+    request_id = queue_store.send_request("pause_queue")
+    _write_queue("{cut sho")
+    assert queue_store.wait_answer(request_id) == answer
+    assert len(waits) == 2
+
+
+def test_a_sender_waits_past_a_queue_file_whose_read_is_refused(monkeypatch):
+    answer = {"ok": True, "message": None, "at": "2026-12-15T09:43:10Z"}
+    request_id = queue_store.send_request("pause_queue")
+    path = _write_queue(_queue_body(answers={request_id: answer}))
+    looks = []
+    with read_refused(path) as allow:
+
+        def wait(seconds: float) -> None:
+            looks.append(seconds)
+            allow()
+
+        monkeypatch.setattr(queue_store, "_sleep", wait)
+        assert queue_store.wait_answer(request_id) == answer
+    assert len(looks) == 1
+
+
+def test_ask_returns_the_answer_of_a_request_that_was_applied(monkeypatch):
+    answer = {"ok": True, "message": None, "at": "2026-12-15T09:43:10Z"}
+    _answering(monkeypatch, answer)
+    assert queue_store.ask("pause_entry", {"entry_id": "q3f9a1c"}) == answer
+    (request,) = _requests()
+    assert _read_json(request)["body"] == {"entry_id": "q3f9a1c"}
+
+
+def test_ask_raises_the_schedulers_own_message_for_a_refusal(monkeypatch):
+    message = "detection has started, so it cannot be removed. Cancel it instead."
+    _answering(
+        monkeypatch, {"ok": False, "message": message, "at": "2026-12-15T09:43:10Z"}
+    )
+    with pytest.raises(QueueRefusedError) as refused:
+        queue_store.ask("remove", {"entry_id": "q3f9a1c"})
+    assert str(refused.value) == message
+    assert isinstance(refused.value, QueueError)
+
+
+def test_ask_gives_up_when_nothing_answers(monkeypatch):
+    _answering(monkeypatch, None)
+    with pytest.raises(QueueNotAnsweringError, match="did not answer"):
+        queue_store.ask("pause_queue", timeout_s=0.05)
+
+
+# --------------------------------------------------------------------------- #
+# is a scheduler running
+# --------------------------------------------------------------------------- #
+def test_the_scheduler_is_alive_while_its_process_runs_with_its_start():
+    _write_queue(
+        _queue_body(scheduler={"pid": os.getpid(), "create_time": _own_start()})
+    )
+    assert queue_store.scheduler_alive() is True
+
+
+@pytest.mark.parametrize(
+    "scheduler",
+    [
+        lambda: {"pid": _free_pid(), "create_time": _own_start()},
+        # The system gave the pid to a later process: another start.
+        lambda: {"pid": os.getpid(), "create_time": _own_start() + 3600},
+        lambda: {"pid": os.getpid(), "create_time": _own_start() - 3600},
+        lambda: None,
+        lambda: {},
+        lambda: {"pid": str(os.getpid()), "create_time": _own_start()},
+        lambda: {"pid": os.getpid(), "create_time": None},
+    ],
+    ids=[
+        "gone",
+        "started-later",
+        "started-earlier",
+        "none",
+        "empty",
+        "pid-as-text",
+        "no-start",
+    ],
+)
+def test_the_scheduler_is_not_alive(scheduler):
+    _write_queue(_queue_body(scheduler=scheduler()))
+    assert queue_store.scheduler_alive() is False
+
+
+def test_no_scheduler_is_alive_in_a_file_that_cannot_be_read():
+    _write_queue("{not json")
+    assert queue_store.scheduler_alive() is False
+
+
+def test_a_queue_file_whose_read_is_refused_answers_as_one_that_cannot_be_read(asked):
+    own = {"pid": os.getpid(), "create_time": _own_start()}
+    listed = [_entry_naming("a" * 16, paused=False)]
+    path = _write_queue(_queue_body(scheduler=own, entries=listed))
+    assert queue_store._named_itself(os.getpid(), 0.0) is True
+    with read_refused(path):
+        assert queue_store.scheduler_alive() is False
+        assert queue_store._named_itself(os.getpid(), 0.0) is False
+        assert queue_store._unfinished_entries() == []
+        assert queue_store.code_keys_kept() is None
+        queue_store.wake()
+    assert asked == []
+
+
+def test_an_old_request_whose_read_is_refused_is_picked_up_all_the_same(asked):
+    path = _write_old_request("pause_queue", {}, age_s=60)
+    with read_refused(path):
+        queue_store.pick_up_requests()
+    assert asked == [None]
+
+
+def test_asking_whether_a_scheduler_runs_takes_no_lock():
+    """Both lock files are held here, as a starting scheduler and its starter hold them.
+    A second holder would wait for ever, so the question is asked on a thread; and with
+    no lock file there, asking makes none."""
+    folder = queue_store.queue_dir()
+    _write_queue(_queue_body())
+    before = _tree(folder)
+    assert queue_store.scheduler_alive() is True
+    assert _tree(folder) == before  # no lock file was made
+    answers = []
+    with atomic.file_lock(folder / "start.lock"):
+        with atomic.file_lock(folder / "scheduler.lock"):
+            asked = threading.Thread(
+                target=lambda: answers.append(queue_store.scheduler_alive()),
+                daemon=True,
+            )
+            asked.start()
+            asked.join(timeout=20)
+            assert not asked.is_alive(), "scheduler_alive waited for a lock"
+    assert answers == [True]
+
+
+# --------------------------------------------------------------------------- #
+# the environment of a run's processes
+# --------------------------------------------------------------------------- #
+def test_a_launch_keeps_its_environment_for_its_entry(monkeypatch, tmp_path):
+    monkeypatch.setenv("DETAIL_TEST_OF_THE_LAUNCHER", "set where the run was launched")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    for name in local.RUN_ENV_VARIABLES:
+        # The queue folder's own variable has to name a folder: the file is written there.
+        another = (
+            str(tmp_path / "another queue")
+            if name == queue_store.QUEUE_DIR_ENV
+            else "another run's"
+        )
+        monkeypatch.setenv(name, another)
+    path = queue_store.write_launch_env("q3f9a1c")
+    assert path == queue_store.queue_dir(create=False) / "env" / "q3f9a1c.json"
+    written = _read_json(path)
+    assert list(written) == ["schema_version", "entry_id", "written_at", "variables"]
+    assert written["schema_version"] == 1
+    assert written["entry_id"] == "q3f9a1c"
+    assert _UTC.fullmatch(written["written_at"])
+    variables = written["variables"]
+    assert variables["DETAIL_TEST_OF_THE_LAUNCHER"] == "set where the run was launched"
+    assert local.RUN_ENV_VARIABLES
+    assert not set(local.RUN_ENV_VARIABLES) & set(variables)
+    kept = local.without_secrets(
+        {
+            name: value
+            for name, value in os.environ.items()
+            if name not in local.RUN_ENV_VARIABLES
+        }
+    )
+    assert variables == kept
+    assert queue_store.read_launch_env("q3f9a1c") == kept
+    assert queue_store.read_launch_env("q000000") is None
+
+
+def test_a_launch_keeps_no_variable_whose_name_says_it_holds_a_secret(monkeypatch):
+    """A token is never written to disk: its value is nowhere in the file's bytes,
+    whatever the file's shape. A variable whose name only looks like one is kept."""
+    monkeypatch.setenv("HF_TOKEN", "hf_a-value-that-must-not-reach-the-disk")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "another-value-kept-off-the-disk")
+    monkeypatch.setenv("MONKEY_PATH", "/a/value/that/is/kept")
+    path = queue_store.write_launch_env("q3f9a1c")
+    written = path.read_bytes().decode("utf-8-sig")
+    assert "hf_a-value-that-must-not-reach-the-disk" not in written
+    assert "another-value-kept-off-the-disk" not in written
+    assert "HF_TOKEN" not in written and "AWS_SECRET_ACCESS_KEY" not in written
+    assert "/a/value/that/is/kept" in written
+    assert queue_store.read_launch_env("q3f9a1c")["MONKEY_PATH"] == (
+        "/a/value/that/is/kept"
+    )
+    assert _tree(path.parent) == ["q3f9a1c.json"]  # and no temporary file holds it
+
+
+def test_a_grant_of_gpus_is_not_kept_as_if_the_user_had_set_it(monkeypatch):
+    """A launch made by a process that was given GPUs (a coordinator) must not hand that
+    grant on to another run as the user's own choice. A ``CUDA_VISIBLE_DEVICES`` the user
+    set, with no grant, is theirs and is kept."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-aaaa")
+    monkeypatch.setenv("DETAIL_GPUS", "1")
+    queue_store.write_launch_env("q3f9a1c")
+    assert "CUDA_VISIBLE_DEVICES" not in queue_store.read_launch_env("q3f9a1c")
+
+    monkeypatch.delenv("DETAIL_GPUS")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    queue_store.write_launch_env("q3f9a1d")
+    assert queue_store.read_launch_env("q3f9a1d")["CUDA_VISIBLE_DEVICES"] == "1"
+
+
+@_POSIX_ONLY
+def test_an_environment_file_is_its_owners_alone():
+    path = queue_store.write_launch_env("q3f9a1c")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert _tree(path.parent) == ["q3f9a1c.json"]  # no temporary file is left
+
+
+def test_an_environment_file_that_names_no_variables_gives_none_back():
+    path = queue_store.write_launch_env("q3f9a1c")
+    path.write_text(
+        json.dumps({"schema_version": 1, "entry_id": "q3f9a1c", "later": {}}),
+        encoding="utf-8",
+    )
+    assert queue_store.read_launch_env("q3f9a1c") is None
+
+
+def test_an_environment_file_that_cannot_be_read_is_refused_in_words():
+    path = queue_store.write_launch_env("q3f9a1c")
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(UnreadableFileError, match="q3f9a1c.json cannot be read"):
+        queue_store.read_launch_env("q3f9a1c")
+
+
+# --------------------------------------------------------------------------- #
+# the one builder of an entry
+# --------------------------------------------------------------------------- #
+_NONE = type(None)
+#: What the sender writes of an entry, a step and a piece, with each key's type as the
+#: design text's tables give it. The scheduler writes every other key.
+_ENTRY = {
+    "id": str,
+    "kind": str,
+    "experiment_dir": str,
+    "experiment_name": str,
+    "label": str,
+    "added_at": str,
+    "added_from": str,
+    "place": str,
+    "record_before": (dict, _NONE),
+    "launch": dict,
+    "steps": list,
+    "chain": _NONE,
+}
+_STEP = {
+    "index": int,
+    "kind": str,
+    "module_id": str,
+    "run_id": (str, _NONE),
+    "run_dir": (str, _NONE),
+    "inputs": list,
+    "allowed_gpus": (str, list),
+    "state": str,
+    "check_pid": _NONE,
+    "config": _NONE,
+    "reads": dict,
+    "unfit_gpus": list,
+    "pieces": list,
+}
+_PIECE = {
+    "key": str,
+    "recording_id": (str, _NONE),
+    "gpus_wanted": int,
+    "state": str,
+}
+
+_DETECTION = queue_store.StepSpec(
+    kind="processing",
+    module_id="detection",
+    run_id="run_014",
+    run_dir="runs/run_014",
+    allowed_gpus="any",
+    pieces=(
+        ("recording_001", "recording_001", 1),
+        ("recording_002", "recording_002", 1),
+    ),
+)
+_TRAINING = queue_store.StepSpec(
+    kind="model",
+    module_id="yolo_train",
+    run_id=None,
+    run_dir=None,
+    allowed_gpus=[1, 0],
+    pieces=(("job", None, 2),),
+    inputs=({"recording_id": None, "module_id": "dataset", "run_id": "dataset_004"},),
+)
+
+
+def _has_types(found: dict, expected: dict) -> None:
+    assert list(found) == list(expected)
+    for key, kinds in expected.items():
+        assert isinstance(found[key], kinds), (key, found[key])
+        assert not isinstance(found[key], bool) or kinds is bool, key
+
+
+def test_an_entry_has_every_key_the_sender_writes_with_its_type(experiment_dir):
+    entry = queue_store.entry_for_run(
+        experiment_dir,
+        "run",
+        [_DETECTION, _TRAINING],
+        label="detection",
+        launch=_LAUNCH,
+        added_from="cli",
+    )
+    _has_types(entry, _ENTRY)
+    assert re.fullmatch(r"q[0-9a-f]{6}", entry["id"])
+    assert entry["kind"] == "run"
+    assert entry["experiment_dir"] == queue_store.experiment_key(experiment_dir)
+    assert entry["experiment_name"] == "test_experiment"
+    assert entry["label"] == "detection"
+    assert _UTC.fullmatch(entry["added_at"])
+    assert entry["added_from"] == "cli"
+    assert entry["place"] == "local"
+    assert entry["record_before"] is None
+    assert entry["launch"] == _LAUNCH and entry["launch"] is not _LAUNCH
+    assert entry["chain"] is None
+
+    first, second = entry["steps"]
+    for step in (first, second):
+        _has_types(step, _STEP)
+        assert step["state"] == "ready"
+        assert (step["check_pid"], step["config"]) == (None, None)
+        assert (step["reads"], step["unfit_gpus"]) == ({}, [])
+        for piece in step["pieces"]:
+            _has_types(piece, _PIECE)
+            assert piece["state"] == "waiting"
+    assert [step["index"] for step in entry["steps"]] == [1, 2]
+    assert first == queue_store.step_entry(1, _DETECTION)
+    assert (first["kind"], first["module_id"]) == ("processing", "detection")
+    assert (first["run_id"], first["run_dir"]) == ("run_014", "runs/run_014")
+    assert (first["inputs"], first["allowed_gpus"]) == ([], "any")
+    assert [
+        (piece["key"], piece["recording_id"], piece["gpus_wanted"])
+        for piece in first["pieces"]
+    ] == list(_DETECTION.pieces)
+    assert (second["run_id"], second["run_dir"]) == (None, None)
+    assert second["inputs"] == list(_TRAINING.inputs)
+    assert second["allowed_gpus"] == [1, 0]
+    assert second["pieces"] == [
+        {"key": "job", "recording_id": None, "gpus_wanted": 2, "state": "waiting"}
+    ]
+
+
+def test_every_entry_has_a_new_id(experiment_dir):
+    ids = {
+        queue_store.entry_for_run(
+            experiment_dir,
+            "job",
+            [_TRAINING],
+            label="training",
+            launch=_LAUNCH,
+            added_from="api",
+        )["id"]
+        for _ in range(50)
+    }
+    assert len(ids) == 50
+
+
+def test_an_entry_names_its_experiment_in_the_one_spelling(experiment_dir, tmp_path):
+    link = tmp_path.parent / f"{tmp_path.name}-link"
+    try:
+        link.symlink_to(experiment_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("this user may not make a symbolic link")
+    entries = [
+        queue_store.entry_for_run(
+            spelling,
+            "run",
+            [_DETECTION],
+            label="detection",
+            launch=_LAUNCH,
+            added_from="gui",
+        )
+        for spelling in (experiment_dir, str(link), link)
+    ]
+    assert {entry["experiment_dir"] for entry in entries} == {
+        os.path.normcase(os.path.realpath(experiment_dir))
+    }
+
+
+def test_what_a_launch_replaced_is_stored_as_it_is_passed(experiment_dir):
+    before = {
+        "status": "partial",
+        "per_recording": {"recording_002": {"status": "failed", "run_id": "det_04"}},
+        "libraries": None,
+    }
+    entry = queue_store.entry_for_run(
+        experiment_dir,
+        "run",
+        [_DETECTION],
+        label="detection",
+        launch=_LAUNCH,
+        added_from="gui",
+        record_before=before,
+    )
+    assert entry["record_before"] == before
+
+
+@pytest.mark.parametrize("allowed", ["any", [0, 2], [], ["mps"]])
+def test_a_step_carries_the_gpus_it_may_use_as_they_were_given(allowed):
+    spec = queue_store.StepSpec("analysis", "locations", "an_03", None, allowed, ())
+    step = queue_store.step_entry(4, spec)
+    assert step["allowed_gpus"] == allowed
+    assert (step["index"], step["pieces"], step["inputs"]) == (4, [], [])
+
+
+def test_an_entry_goes_into_a_request_and_comes_back_the_same(experiment_dir):
+    entry = queue_store.entry_for_run(
+        experiment_dir,
+        "run",
+        [_DETECTION, _TRAINING],
+        label="detection",
+        launch=_LAUNCH,
+        added_from="gui",
+        record_before={"status": "failed", "libraries": {"python": "3.12"}},
+    )
+    queue_store.send_request("add", entry)
+    (path,) = queue_store.request_paths()
+    assert queue_store.read_request(path)["body"] == entry
+
+
+# --------------------------------------------------------------------------- #
+# what the copy store's sweep asks
+# --------------------------------------------------------------------------- #
+def _entry_naming(key: object, **changes) -> dict:
+    return {"id": "q3f9a1c", "kind": "run", "launch": {"code_key": key}, **changes}
+
+
+def test_the_queue_keeps_the_copy_of_every_entry_and_of_every_waiting_add():
+    _write_queue(
+        _queue_body(
+            entries=[
+                _entry_naming("a" * 16, state="waiting"),
+                _entry_naming("b" * 16, state="paused", paused=True),
+                _entry_naming("c" * 16, state="cut_off", paused_reason="restart"),
+                # One this scheduler does not act on: a kind and a place it does not know.
+                _entry_naming("d" * 16, kind="chain", place="elsewhere"),
+            ],
+            # The live scheduler's copy is kept by its own in-use file, not by this.
+            scheduler={"pid": os.getpid(), "code_key": "5" * 16},
+        )
+    )
+    queue_store.send_request("add", _entry_naming("e" * 16))
+    queue_store.send_request("pause_entry", {"entry_id": "q3f9a1c"})
+    queue_store.send_request("hello", {"launch": {"code_key": "6" * 16}})
+    assert queue_store.code_keys_kept() == {x * 16 for x in "abcde"}
+
+
+def test_an_empty_queue_keeps_no_copy():
+    _write_queue(_queue_body(entries=[]))
+    assert queue_store.code_keys_kept() == set()
+    queue_store.send_request("pause_queue")
+    assert queue_store.code_keys_kept() == set()
+
+
+def _unreadable_queue() -> None:
+    _write_queue("{not json")
+
+
+def _newer_queue() -> None:
+    _write_queue(_queue_body(schema_version=2))
+
+
+def _entries_not_a_list() -> None:
+    _write_queue(_queue_body(entries={"q3f9a1c": {}}))
+
+
+def _entry_that_names_no_copy() -> None:
+    _write_queue(_queue_body(entries=[{"id": "q3f9a1c", "launch": {"later": 1}}]))
+
+
+def _unreadable_request() -> None:
+    queue_store.send_request("add", _entry_naming("a" * 16))
+    queue_store.request_paths()[-1].write_text("{not json", encoding="utf-8")
+
+
+def _newer_request() -> None:
+    queue_store.send_request("add", _entry_naming("a" * 16))
+    path = queue_store.request_paths()[-1]
+    body = {**_read_json(path), "schema_version": 2}
+    path.write_text(json.dumps(body), encoding="utf-8")
+
+
+def _add_that_names_no_copy() -> None:
+    queue_store.send_request("add", {"id": "q3f9a1c", "launch": {"code_key": 7}})
+
+
+def _no_computer_id(monkeypatch) -> None:
+    def no_id():
+        raise experiment_lock.ComputerIdError("no machine id")
+
+    monkeypatch.delenv(queue_store.QUEUE_DIR_ENV, raising=False)
+    monkeypatch.setattr(experiment_lock, "computer_id", no_id)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _unreadable_queue,
+        _newer_queue,
+        _entries_not_a_list,
+        _entry_that_names_no_copy,
+        _unreadable_request,
+        _newer_request,
+        _add_that_names_no_copy,
+    ],
+)
+def test_when_the_queue_cannot_tell_every_copy_is_kept(damage):
+    _write_queue(_queue_body())
+    assert queue_store.code_keys_kept() == {"9f2c41d07a6be315"}
+    damage()
+    assert queue_store.code_keys_kept() is None
+
+
+def test_with_no_computer_id_the_queue_cannot_tell(monkeypatch):
+    _no_computer_id(monkeypatch)
+    assert queue_store.code_keys_kept() is None
+
+
+# --------------------------------------------------------------------------- #
+# the table of formats, the probes, and the queue's one setting
+# --------------------------------------------------------------------------- #
+def _a_queue_folder_in_a_set(root: Path, monkeypatch) -> Path:
+    """A queue folder placed as a sample set would hold one: under the config folder,
+    by computer id, each file written by its own writer where this part has one."""
+    monkeypatch.delenv(queue_store.QUEUE_DIR_ENV, raising=False)
+    monkeypatch.setattr(locations, "CONFIG_DIR", root / "machine" / "config")
+    folder = queue_store.queue_dir()
+    shutil.copyfile(_write_queue(_queue_body()), folder / "queue.prev.json")
+    queue_store.send_request("pause_queue")
+    queue_store.write_launch_env("q3f9a1c")
+    for name in (
+        "scheduler.lock",
+        "start.lock",
+        "scheduler.log",
+        "scheduler.log.1",
+        "queue.unreadable-20261215T094203Z.json",
+    ):
+        (folder / name).write_bytes(b"")
+    return folder
+
+
+def test_the_queues_files_are_lines_of_the_table_each_with_its_probe(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "set"
+    _a_queue_folder_in_a_set(root, monkeypatch)
+    found, unplaced = shapes.units(root)
+    assert unplaced == []
+    assert collections.Counter(match.format.name for match in found.values()) == {
+        "queue_file": 2,
+        "queue_request": 1,
+        "queue_env": 1,
+        "queue_set_aside": 1,
+        "markers": 2,
+        "run_logs": 2,
+    }
+    cover = probes.cover(root)
+    assert all(len(claims) <= 1 for claims in cover.values())
+    assert probes.read_all(root) == {
+        "markers": 2,
+        "queue_env": 1,
+        "queue_file": 2,
+        "queue_request": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    "broken, kind",
+    [
+        ("queue.json", "queue_file"),
+        ("queue.prev.json", "queue_file"),
+        ("requests", "queue_request"),
+        ("env", "queue_env"),
+    ],
+)
+def test_a_probe_fails_on_a_file_its_reader_refuses(
+    tmp_path, monkeypatch, broken, kind
+):
+    root = tmp_path / "set"
+    folder = _a_queue_folder_in_a_set(root, monkeypatch)
+    path = folder / broken
+    if path.is_dir():
+        (path,) = path.iterdir()
+    path.write_text('{"schema_version": 1}', encoding="utf-8")
+    with pytest.raises(ValueError, match=f"{kind}: .* could not be read"):
+        probes.read_all(root)
+
+
+def test_every_part_of_the_queues_files_is_open_in_a_file_its_writer_wrote(
+    tmp_path, monkeypatch
+):
+    """No sample set holds these files yet (``shapes.NO_SAMPLE_YET``), so no saved shape
+    shows that the ``open`` parts on their lines name something. This does, on files
+    this part's writers wrote: an open part is a map, and lists no member by name."""
+    root = tmp_path / "set"
+    _a_queue_folder_in_a_set(root, monkeypatch)
+    found, _ = shapes.units(root)
+    derived = {
+        shapes.unit_key(match): format_shapes.derive_shape(root / unit, match.format)
+        for unit, match in found.items()
+        if match.format.name.startswith("queue_") and match.format.shapes
+    }
+    assert sorted(derived) == [
+        "queue.json",
+        "queue.prev.json",
+        "{entry}.json",
+        "{name}.json",
+    ]
+    assert derived["{name}.json"] == {
+        "map": {"any_of": ["int", {"map": "empty"}, "str"]}
+    }
+    assert derived["{entry}.json"] == {
+        "map": {"any_of": ["int", {"map": "str"}, "str"]}
+    }
+    queue = derived["queue.json"]
+    assert derived["queue.prev.json"] == queue and list(queue) == ["map"]
+    under_the_top = [part for part in queue["map"]["any_of"] if isinstance(part, dict)]
+    assert sorted(next(iter(part)) for part in under_the_top) == ["list", "map"]
+    for name in ("queue_file", "queue_request", "queue_env"):
+        row = formats.get(name)
+        assert set(row.open) == {"", ".*"} and not row.column_types
+        assert (name, 1, 1) in shapes.NO_SAMPLE_YET
+
+
+def test_the_queues_one_setting_has_its_bounds_and_its_words():
+    assert QueueSettings().cpu_slots == 2
+    assert QueueSettings(cpu_slots=1).cpu_slots == 1
+    assert QueueSettings(cpu_slots=64).cpu_slots == 64
+    with pytest.raises(ValidationError, match="greater than or equal to 1"):
+        QueueSettings(cpu_slots=0)
+    with pytest.raises(ValidationError, match="less than or equal to 64"):
+        QueueSettings(cpu_slots=65)
+    field = QueueSettings.model_fields["cpu_slots"]
+    assert field.description == (
+        "How many runs that need no GPU may run at once, beside GPU work."
+    )
+    assert field.json_schema_extra == {
+        "label": "Runs without a GPU at once",
+        "advanced": True,
+    }
+    assert list(QueueSettings.model_fields) == ["cpu_slots"]

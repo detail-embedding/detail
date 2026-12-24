@@ -471,6 +471,33 @@ def _isolate_machine_storage(tmp_path_factory, monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_scheduler_outlives_its_test(_isolate_machine_storage, monkeypatch):
+    """No test leaves a job queue's scheduler running (``DESIGN_PLAN.md`` §6 *The job
+    queue*, *The scheduler in tests*).
+
+    A request sent to the queue starts a scheduler, a process that outlives whoever
+    started it and exits only once its queue has been empty for a while. Each test has
+    its own machine folder (the fixture above), so its own queue folder. Here the wait
+    before an idle scheduler exits is made one second, and at the test's end a scheduler
+    of the test's queue folder that is still alive is stopped, with every process its
+    ``queue.json`` says it started, each as a tree, and waited for. A test that starts a
+    scheduler still stops what it started; this is what is left when it could not.
+    ``tests/test_machine_state_isolation.py`` is the guard.
+    """
+    from detail.storage import locations
+
+    monkeypatch.setenv("DETAIL_SCHEDULER_IDLE_EXIT_S", "1")
+    yield
+    queues = locations.CONFIG_DIR / "queue"
+    if not queues.is_dir():
+        return
+    from tests import queue_stand_in
+
+    for folder in sorted(queues.iterdir()):
+        queue_stand_in.stop_left_running(folder)
+
+
 def _point_machine_storage_at(monkeypatch, config_dir: Path) -> None:
     """``_isolate_machine_storage``'s body, for a session-scoped builder that imports video: a
     wider-scoped fixture is set up *before* the function-scoped autouse ones, so it is not yet

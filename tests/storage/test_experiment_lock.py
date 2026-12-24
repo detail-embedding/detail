@@ -493,6 +493,45 @@ def test_the_keeper_lets_go_of_an_experiment_whose_folder_is_gone(exp):
         assert el._key(exp) not in el._holds
 
 
+@pytest.mark.parametrize("drive_answers", [True, False])
+def test_no_error_of_a_refresh_ends_the_keeper_or_drops_the_hold(
+    exp, tmp_path, monkeypatch, drive_answers
+):
+    """The keeper is one thread for the whole process. It caught two kinds of error, so any
+    other ended it, and so did a drive that did not answer when the handler asked whether the
+    experiment is still there. From then on nothing was refreshed, and once the hold was old
+    enough another computer could take an experiment that was still in use."""
+    other = tmp_path / "other"
+    other.mkdir()
+    el.hold(exp)
+    el.hold(other)
+    own = el._holder_path(other, HERE, os.getpid())
+    _age(own, 500)
+    real_refresh, real_dir = el.LockKeeper._refresh, el.lock_dir
+
+    class _NoAnswer:
+        def exists(self):
+            raise OSError(59, "An unexpected network error occurred")
+
+    def refresh(experiment_dir, hold_):
+        if experiment_dir == el._key(exp):
+            raise RuntimeError("something nobody expected")
+        real_refresh(experiment_dir, hold_)
+
+    def lock_dir(experiment_dir):
+        if experiment_dir == el._key(exp) and not drive_answers:
+            return _NoAnswer()
+        return real_dir(experiment_dir)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(el.LockKeeper, "_refresh", staticmethod(refresh))
+        patched.setattr(el, "lock_dir", lock_dir)
+        el.LockKeeper.refresh_all()  # must not raise
+
+    assert el.held_here(exp)
+    assert time.time() - own.stat().st_mtime < 60, "the other hold was not refreshed"
+
+
 # --- a hold that is lost ----------------------------------------------------- #
 def _other_takes_over(exp):
     el._lock_path(exp).unlink()

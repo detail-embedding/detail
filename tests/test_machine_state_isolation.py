@@ -29,10 +29,19 @@ The suite reads a file instead (``DETAIL_GPU_STATE_FILE``, set for the whole ses
 
 **The guard** reverts this test's own isolation, which is exactly what a stray thread sees,
 and asks every resolver where it points now.
+
+**A process a test leaves running is machine state too** (#284). A request sent to the job
+queue starts a scheduler, which outlives whoever started it and starts other processes. Each
+test has its own queue folder, under its own config folder, so nothing of one test's queue
+reaches another's; but a scheduler left alive would go on running beside every later test.
+``conftest._no_scheduler_outlives_its_test`` stops what a test left (the scheduler its
+``queue.json`` names, and every process that file says it started), and the last tests here
+hold that check to a queue folder with stand-in processes in it.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 
@@ -40,10 +49,13 @@ import pytest
 
 from detail import docs_access
 from detail.core import gpu_state
+from detail.core import processes
 from detail.models import hf_access
 from detail.storage import code_copies
 from detail.storage import credentials
 from detail.storage import locations
+from detail.storage import queue_store
+from tests import queue_stand_in
 
 
 def _machine_state_paths() -> dict[str, pathlib.Path]:
@@ -60,6 +72,7 @@ def _machine_state_paths() -> dict[str, pathlib.Path]:
         "experiments root": locations._experiments_root_path(),
         # Asked without making it, for the same reason.
         "code copies": code_copies.copies_dir(create=False),
+        "job queue": queue_store.queue_dir(create=False),
         "GPU reading": _gpu_reading_source(),
     }
 
@@ -182,3 +195,72 @@ def test_every_per_test_isolation_has_a_floor(name, monkeypatch):
     reading of the computer's GPUs: one file per test process."""
     monkeypatch.undo()
     assert os.environ.get(name), f"{name} has no session floor in tests/conftest.py"
+
+
+def test_the_check_would_catch_the_real_job_queue(monkeypatch, tmp_path_factory):
+    """Negative case through the resolver: with the real config folder, the job queue
+    resolves to the developer's ``~/.config/detail/queue``, and the check names it."""
+    monkeypatch.setattr(
+        locations, "CONFIG_DIR", pathlib.Path.home() / ".config" / "detail"
+    )
+    escaped = _escapes(_machine_state_paths(), tmp_path_factory.getbasetemp())
+    assert "job queue" in escaped
+
+
+def _queue_left_by_a_test(folder: pathlib.Path, tmp_path: pathlib.Path) -> dict:
+    """A queue folder as a test that started a scheduler and did not stop it leaves it:
+    a ``queue.json`` that names a live scheduler, a worker and a coordinator, each a
+    stand-in process here."""
+    experiment = tmp_path / "experiment"
+    left = {
+        name: queue_stand_in.sleeper(tmp_path, str(experiment / name))
+        for name in ("scheduler", "worker", "coordinator")
+    }
+    piece = {"pid": left["worker"].pid, "coordinator_pid": left["coordinator"].pid}
+    queue = {
+        "schema_version": 1,
+        "scheduler": {
+            "pid": left["scheduler"].pid,
+            "create_time": processes.process_start(left["scheduler"].pid),
+        },
+        "entries": [
+            {"experiment_dir": str(experiment), "steps": [{"pieces": [piece]}]}
+        ],
+    }
+    folder.mkdir(parents=True)
+    (folder / "queue.json").write_text(json.dumps(queue), encoding="utf-8")
+    return left
+
+
+def test_a_scheduler_a_test_left_running_is_found_and_stopped(tmp_path):
+    """What the fixture does at every test's end, on a folder with something left in
+    it: the check names the scheduler and what it started, and stopping leaves none."""
+    folder = tmp_path / "queue"
+    left = _queue_left_by_a_test(folder, tmp_path)
+    try:
+        pids = sorted(proc.pid for proc in left.values())
+        assert sorted(queue_stand_in.left_running(folder)) == pids
+        assert sorted(queue_stand_in.stop_left_running(folder)) == pids
+        assert queue_stand_in.left_running(folder) == []
+        assert all(processes.process_start(pid) is None for pid in pids)
+    finally:
+        queue_stand_in.stop(*left.values())
+
+
+def test_the_check_does_not_take_another_process_for_a_tests_scheduler(tmp_path):
+    """Negative cases: a pid alone names nothing. A scheduler is one only with the
+    start the file gives, and a worker only while its command line holds the entry's
+    experiment, so a pid the system gave to another process is never stopped."""
+    folder = tmp_path / "queue"
+    left = _queue_left_by_a_test(folder, tmp_path)
+    try:
+        path = folder / "queue.json"
+        queue = json.loads(path.read_text(encoding="utf-8-sig"))
+        queue["scheduler"]["create_time"] -= 3600
+        queue["entries"][0]["experiment_dir"] = str(tmp_path / "another experiment")
+        path.write_text(json.dumps(queue), encoding="utf-8")
+        assert queue_stand_in.left_running(folder) == []
+        assert queue_stand_in.stop_left_running(folder) == []
+        assert all(proc.poll() is None for proc in left.values())
+    finally:
+        queue_stand_in.stop(*left.values())

@@ -15,6 +15,11 @@ check pass, with nothing wrong at the line that did it.
 **The memory rule** is tested on readings given through the seam, at each case its design
 names and at its boundary: exactly ``GPU_BUSY_FRACTION`` of the memory is free, one byte more
 is in use.
+
+**The reader that keeps NVML open** (``GpuReader``, the job queue's scheduler's) is tested
+on the same stand-in: it opens NVML once over several reads and shuts it down once, and a
+read that does not return holds up neither ``close()`` nor the thread that asked for it.
+No test waits for a hang: the stand-in's call blocks on an event the test sets.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ import json
 import os
 import pathlib
 import sys
+import threading
 import types
 
 import pytest
@@ -547,6 +553,262 @@ def test_a_missing_package_is_unreadable_with_its_sentence(monkeypatch):
     assert gpu_state.read_gpus() == GpuReading(
         GpuReadingState.UNREADABLE,
         error=f"nvidia-ml-py is not installed ({missing.value}); reinstall Detail",
+    )
+
+
+# --- the reader that keeps NVML open --------------------------------------------------------- #
+
+#: Hang detector for a thread that should end at once.
+_THREAD_S = 60.0
+
+_PER_GPU = [
+    "nvmlDeviceGetHandleByIndex",
+    "nvmlDeviceGetUUID",
+    "nvmlDeviceGetName",
+    _MEMORY_V2,
+    "nvmlDeviceGetComputeRunningProcesses",
+    "nvmlDeviceGetGraphicsRunningProcesses",
+]
+_ONE_READ = ["nvmlDeviceGetCount", *_PER_GPU]
+
+
+@pytest.fixture
+def reader():
+    """A ``GpuReader``, closed when the test is over whatever the test did with it."""
+    made = gpu_state.GpuReader()
+    yield made
+    made.close()
+
+
+def test_a_reader_opens_nvml_once_over_several_reads_and_closes_it(monkeypatch, reader):
+    cards = _one_card(used=3 * _GIB)
+    fake = _fake_pynvml(cards)
+    _use(monkeypatch, fake)
+
+    first = reader.read()
+    cards[0].used = 7 * _GIB  # what the driver says changes between two reads
+    second = reader.read()
+    third = reader.read()
+
+    assert first.state is GpuReadingState.READ and first.error is None
+    assert [gpu.memory_used_bytes for gpu in first.gpus] == [3 * _GIB]
+    assert [gpu.memory_used_bytes for gpu in second.gpus] == [7 * _GIB]
+    assert third == second
+    # Opened by the first read, and still open: no shutdown yet.
+    assert fake.calls == ["nvmlInit", *_ONE_READ, *_ONE_READ, *_ONE_READ]
+
+    reader.close()
+    assert fake.calls == ["nvmlInit", *_ONE_READ * 3, "nvmlShutdown"]
+    reader.close()  # closing twice shuts nothing down twice
+    assert fake.calls.count("nvmlShutdown") == 1
+
+
+def test_a_reader_reads_what_read_gpus_reads(monkeypatch, reader):
+    cards = [
+        _Card(_UUID_0, _A6000, total=48 * _GIB, used=3 * _GIB),
+        _Card(
+            _UUID_1,
+            _A6000,
+            total=48 * _GIB,
+            used=9 * _GIB,
+            compute=[(700, 8 * _GIB)],
+            graphics=[(100, 200_000_000)],
+        ),
+    ]
+    _use(monkeypatch, _fake_pynvml(cards))
+    assert reader.read() == gpu_state.read_gpus()
+    assert reader.read().state is GpuReadingState.READ
+
+
+def test_a_reader_that_was_never_read_shuts_nothing_down(monkeypatch):
+    _use(monkeypatch, _pynvml_that_must_not_be_asked())
+    gpu_state.GpuReader().close()
+
+
+def test_a_reader_with_no_nvml_library_reads_none_and_owes_no_shutdown(
+    monkeypatch, reader
+):
+    fake = _fake_pynvml([], {"nvmlInit": (12, "NVML Shared Library Not Found")})
+    _use(monkeypatch, fake)
+    none = GpuReading(
+        GpuReadingState.NONE, error="no NVIDIA driver library (NVML) was found"
+    )
+    assert reader.read() == none
+    assert reader.read() == none
+    reader.close()
+    # Asked again at each read, since a driver can be installed while the reader lives,
+    # and never shut down: a shutdown is owed only for an open that worked.
+    assert fake.calls == ["nvmlInit", "nvmlInit"]
+
+
+def test_a_reader_finds_a_driver_that_starts_to_answer(monkeypatch, reader):
+    errors = {"nvmlInit": (9, "Driver Not Loaded")}
+    fake = _fake_pynvml(_one_card(used=0), errors)
+    _use(monkeypatch, fake)
+    assert reader.read() == GpuReading(
+        GpuReadingState.UNREADABLE, error="Driver Not Loaded"
+    )
+    assert fake.calls == ["nvmlInit"]
+
+    errors.clear()
+    assert reader.read().state is GpuReadingState.READ
+    assert reader.read().state is GpuReadingState.READ
+    assert fake.calls == ["nvmlInit", "nvmlInit", *_ONE_READ, *_ONE_READ]
+
+
+@pytest.mark.parametrize("failing", _ONE_READ)
+def test_a_read_that_fails_shuts_nvml_down_and_the_next_read_opens_it_again(
+    monkeypatch, reader, failing
+):
+    errors = {failing: (_GPU_IS_LOST, f"{failing}: GPU is lost")}
+    fake = _fake_pynvml(_one_card(used=0), errors)
+    _use(monkeypatch, fake)
+    assert reader.read() == GpuReading(
+        GpuReadingState.UNREADABLE, error=f"{failing}: GPU is lost"
+    )
+    assert fake.calls[0] == "nvmlInit"
+    assert fake.calls[-2:] == [failing, "nvmlShutdown"]
+
+    errors.clear()
+    fake.calls.clear()
+    assert reader.read().state is GpuReadingState.READ
+    assert fake.calls == ["nvmlInit", *_ONE_READ]
+    reader.close()
+    assert fake.calls == ["nvmlInit", *_ONE_READ, "nvmlShutdown"]
+
+
+def test_a_reader_without_the_package_is_unreadable_with_its_sentence(
+    monkeypatch, reader
+):
+    monkeypatch.setitem(sys.modules, "pynvml", None)  # makes `import pynvml` raise
+    with pytest.raises(ImportError) as missing:
+        import pynvml  # noqa: F401
+    assert reader.read() == GpuReading(
+        GpuReadingState.UNREADABLE,
+        error=f"nvidia-ml-py is not installed ({missing.value}); reinstall Detail",
+    )
+
+
+def test_a_reader_gives_the_state_files_reading_and_asks_nvml_nothing(
+    tmp_path, monkeypatch, reader
+):
+    _use(monkeypatch, _pynvml_that_must_not_be_asked())
+    path = tmp_path / "gpus.json"
+    path.write_text(json.dumps({"state": "none", "error": "said so"}), encoding="utf-8")
+    monkeypatch.setenv(gpu_state.STATE_FILE_ENV, str(path))
+    assert reader.read() == GpuReading(GpuReadingState.NONE, error="said so")
+    # Read again on each call, as `read_gpus` reads it.
+    path.write_text(json.dumps({"state": "unreadable"}), encoding="utf-8")
+    assert reader.read() == GpuReading(GpuReadingState.UNREADABLE)
+
+
+def test_a_reader_on_a_mac_is_skipped_and_asks_nvml_nothing(monkeypatch, reader):
+    monkeypatch.setattr(gpu_state, "_platform", lambda: "darwin")
+    monkeypatch.setattr(gpu_state, "_machine", lambda: "arm64")
+    _use(monkeypatch, _pynvml_that_must_not_be_asked())
+    reading = reader.read()
+    assert reading.state is GpuReadingState.SKIPPED
+    assert [gpu.uuid for gpu in reading.gpus] == ["mps"]
+
+
+def test_a_closed_reader_still_reads_and_keeps_nothing_open(monkeypatch, reader):
+    fake = _fake_pynvml(_one_card(used=0))
+    _use(monkeypatch, fake)
+    reader.read()
+    reader.close()
+    fake.calls.clear()
+    assert reader.read().state is GpuReadingState.READ
+    assert reader.read().state is GpuReadingState.READ
+    # Each as `read_gpus` reads: opened and shut down again.
+    assert fake.calls == ["nvmlInit", *_ONE_READ, "nvmlShutdown"] * 2
+
+
+class _HungRead:
+    """A stand-in driver whose device count does not answer until the test lets it, and
+    one read of ``reader`` started against it on a thread of its own."""
+
+    def __init__(self, monkeypatch, reader) -> None:
+        self.fake = _fake_pynvml(_one_card(used=3 * _GIB))
+        self.asked = threading.Event()
+        self.times_asked = 0  # reads that are inside the driver, or were
+        self._answer = threading.Event()
+        count = self.fake.nvmlDeviceGetCount
+
+        def count_when_let():
+            self.times_asked += 1
+            self.asked.set()
+            assert self._answer.wait(_THREAD_S), "the test never let the driver answer"
+            return count()
+
+        self.fake.nvmlDeviceGetCount = count_when_let
+        _use(monkeypatch, self.fake)
+        self.readings: list[GpuReading] = []
+        self.thread = threading.Thread(
+            target=lambda: self.readings.append(reader.read()), daemon=True
+        )
+        self.thread.start()
+        assert self.asked.wait(_THREAD_S), "the read never reached the driver"
+
+    def let_it_answer(self) -> GpuReading:
+        self._answer.set()
+        self.thread.join(_THREAD_S)
+        assert not self.thread.is_alive(), "the read never returned"
+        (reading,) = self.readings
+        return reading
+
+
+def _finishes(call) -> bool:
+    """Whether ``call`` returns, asked on a thread of its own so a test of something
+    that must not wait fails in place of hanging."""
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    thread.join(5.0)
+    return not thread.is_alive()
+
+
+def test_a_read_that_does_not_return_does_not_keep_close_waiting(monkeypatch, reader):
+    """The scheduler reads on a thread of its own and goes on with its loop. When a read
+    hangs in the driver the loop must still be able to end: ``close`` returns at once,
+    and NVML is shut down by the read itself, when it returns."""
+    hung = _HungRead(monkeypatch, reader)
+    try:
+        assert hung.thread.is_alive()  # the caller's own thread was never held
+        assert _finishes(reader.close), "close waited for the read that hangs"
+        # Not shut down under a call that is still inside the driver.
+        assert "nvmlShutdown" not in hung.fake.calls
+    finally:
+        reading = hung.let_it_answer()
+    assert reading.state is GpuReadingState.READ
+    assert [gpu.memory_used_bytes for gpu in reading.gpus] == [3 * _GIB]
+    assert hung.fake.calls == ["nvmlInit", *_ONE_READ, "nvmlShutdown"]
+
+
+def test_reads_are_one_at_a_time(monkeypatch, reader):
+    """NVML is asked by one read at a time: a second read waits its turn behind one that
+    has not returned, and reads once that one has."""
+    hung = _HungRead(monkeypatch, reader)
+    second: list[GpuReading] = []
+    waiting = threading.Thread(target=lambda: second.append(reader.read()), daemon=True)
+    try:
+        waiting.start()
+        waiting.join(0.2)
+        assert waiting.is_alive() and second == []
+        assert hung.times_asked == 1, "a second read asked the driver beside the first"
+    finally:
+        hung.let_it_answer()
+    waiting.join(_THREAD_S)
+    assert not waiting.is_alive()
+    assert second[0].state is GpuReadingState.READ
+    # One open for both, and the second read whole after the first.
+    assert hung.fake.calls == ["nvmlInit", *_ONE_READ, *_ONE_READ]
+
+
+def test_what_a_read_that_takes_too_long_reads_as():
+    """What the scheduler shows once a read has not returned for ``GPU_READ_TIMEOUT_S``:
+    the GPUs could not be read, which is never "no GPU"."""
+    assert gpu_state.GPU_READ_TIMEOUT_S == 10
+    assert gpu_state.READ_TOO_LONG == GpuReading(
+        GpuReadingState.UNREADABLE, error="reading the GPUs is taking too long"
     )
 
 

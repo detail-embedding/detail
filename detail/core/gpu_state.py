@@ -36,9 +36,16 @@ figures from that list, and nothing is subtracted for it.
 
 A partitioned GPU (MIG) is read as one GPU. Partitions are not handled.
 
+**Reading often.** :func:`read_gpus` opens NVML, reads and closes it, which is right for
+a process that asks now and then. The job queue's scheduler asks every few seconds for as
+long as it lives, so it keeps one :class:`GpuReader`, which keeps NVML open between reads.
+A read can hang (a driver that is being replaced, a GPU that fell off the bus), so the
+scheduler reads on a thread of its own and never inside its loop; the reader is built for
+that: its reads are one at a time, and :meth:`GpuReader.close` never waits for one.
+
 **The test seam.** When the variable ``DETAIL_GPU_STATE_FILE`` is set, :func:`read_gpus`
-returns the reading in the JSON file it names and asks NVML nothing, so a test gives the same
-result on a computer with GPUs and on one with none. The file has :class:`GpuReading`'s
+and :meth:`GpuReader.read` return the reading in the JSON file it names and ask NVML
+nothing, so a test gives the same result on a computer with GPUs and on one with none. The file has :class:`GpuReading`'s
 shape. It is a test's input, never a stored record and never written by Detail, so it has no
 format number. A file that is missing or of another shape raises: a broken test input must
 not read as a computer with no GPU.
@@ -52,6 +59,7 @@ import json
 import os
 import platform
 import sys
+import threading
 from contextlib import suppress
 from dataclasses import dataclass
 
@@ -63,6 +71,10 @@ GPU_BUSY_FRACTION = 0.10
 
 #: The variable that names a JSON file to read in place of asking NVML (the test seam).
 STATE_FILE_ENV = "DETAIL_GPU_STATE_FILE"
+
+#: How long a process that reads the GPUs off its main loop (the job queue's scheduler)
+#: waits for one read before it takes the GPUs as unreadable: :data:`READ_TOO_LONG`.
+GPU_READ_TIMEOUT_S = 10
 
 _NO_LIBRARY = "no NVIDIA driver library (NVML) was found"
 
@@ -111,6 +123,13 @@ class GpuReading:
     state: GpuReadingState
     gpus: tuple[GpuState, ...] = ()
     error: str | None = None
+
+
+#: The reading of a process whose read has not returned after :data:`GPU_READ_TIMEOUT_S`,
+#: until one returns. The GPUs are there and could not be read: never "no GPU".
+READ_TOO_LONG = GpuReading(
+    GpuReadingState.UNREADABLE, error="reading the GPUs is taking too long"
+)
 
 
 def _platform() -> str:
@@ -188,14 +207,117 @@ def _mac_reading() -> GpuReading:
     return GpuReading(GpuReadingState.SKIPPED, gpus=(apple_gpu,))
 
 
+class GpuReader:
+    """A reader that keeps NVML open between reads, for a process that reads often.
+
+    :meth:`read` gives what :func:`read_gpus` gives. The difference is NVML: opened by
+    the first read that needs it, kept open, and shut down by :meth:`close`. A read that
+    fails after NVML was opened shuts it down, and the next read opens it again, so a
+    driver that was replaced is found again.
+
+    **Made to be read from a thread of its own.** A read can hang inside the driver, and
+    the process that keeps a reader must go on meanwhile:
+
+    - reads are one at a time: a second caller waits for the first;
+    - :meth:`close` never waits for a read. When one is running, NVML is shut down by
+      that read as it returns, if it ever does;
+    - nothing here is held while NVML is asked but the reads' own turn.
+
+    What the process shows while a read has not returned is its own to decide: the
+    scheduler shows :data:`READ_TOO_LONG` after :data:`GPU_READ_TIMEOUT_S`.
+    """
+
+    def __init__(self) -> None:
+        self._turn = threading.Lock()  # one read at a time; held while NVML is asked
+        self._state = threading.Lock()  # the three members below; never held for long
+        self._pynvml = None  # the module, while NVML is open
+        self._reading = False
+        self._closed = False
+
+    def read(self) -> GpuReading:
+        """This computer's GPUs, as :func:`read_gpus` reads them, NVML staying open.
+
+        After :meth:`close` it still reads, each time as :func:`read_gpus` does: NVML is
+        opened and shut down again, and nothing is kept.
+
+        Raises:
+            ValueError: ``DETAIL_GPU_STATE_FILE`` names a file that is missing or does
+                not hold a reading.
+        """
+        state_file = os.environ.get(STATE_FILE_ENV)
+        if state_file:
+            return _read_state_file(state_file)
+        if _platform() == "darwin":
+            return _mac_reading()
+        with self._turn:
+            with self._state:
+                closed = self._closed
+                self._reading = not closed
+            if closed:
+                return _read_nvml()
+            try:
+                return self._read_open()
+            finally:
+                with self._state:
+                    self._reading = False
+                    closed = self._closed
+                if closed:
+                    self._shut()
+
+    def close(self) -> None:
+        """Shut NVML down, if this reader has it open. It returns at once: while a read
+        is running, that read shuts NVML down as it returns. Closing twice is fine."""
+        with self._state:
+            self._closed = True
+            if self._reading:
+                return
+        self._shut()
+
+    def _read_open(self) -> GpuReading:
+        """One read with NVML kept open; opens it first when it is not."""
+        with self._state:
+            pynvml = self._pynvml
+        if pynvml is None:
+            pynvml, refused = _open_nvml()
+            if pynvml is None:
+                return refused
+            with self._state:
+                self._pynvml = pynvml
+        reading = None
+        try:
+            reading = _read_devices(pynvml)
+        finally:
+            if reading is None or reading.state is not GpuReadingState.READ:
+                self._shut()  # open again at the next read
+        return reading
+
+    def _shut(self) -> None:
+        with self._state:
+            pynvml, self._pynvml = self._pynvml, None
+        if pynvml is not None:
+            _shut_nvml(pynvml)
+
+
 def _read_nvml() -> GpuReading:
-    """The reading NVML gives. ``pynvml`` is imported inside: it is a core dependency, but a
-    missing one says nothing about the computer, so it reads as unreadable, never as no
-    driver."""
+    """The reading NVML gives: opened, read and shut down."""
+    pynvml, refused = _open_nvml()
+    if pynvml is None:
+        return refused
+    try:
+        return _read_devices(pynvml)
+    finally:
+        _shut_nvml(pynvml)
+
+
+def _open_nvml() -> tuple:
+    """Open NVML: ``(pynvml, None)``, or ``(None, reading)`` with the reading that says
+    why it could not be opened. ``pynvml`` is imported inside: it is a core dependency,
+    but a missing one says nothing about the computer, so it reads as unreadable, never as
+    no driver. A shutdown is owed only for an open that worked."""
     try:
         import pynvml
     except ImportError as exc:
-        return GpuReading(
+        return None, GpuReading(
             GpuReadingState.UNREADABLE,
             error=f"nvidia-ml-py is not installed ({exc}); reinstall Detail",
         )
@@ -203,18 +325,27 @@ def _read_nvml() -> GpuReading:
         pynvml.nvmlInit()
     except pynvml.NVMLError as exc:
         if exc.value == pynvml.NVML_ERROR_LIBRARY_NOT_FOUND:
-            return GpuReading(GpuReadingState.NONE, error=_NO_LIBRARY)
-        return GpuReading(GpuReadingState.UNREADABLE, error=str(exc))
+            return None, GpuReading(GpuReadingState.NONE, error=_NO_LIBRARY)
+        return None, GpuReading(GpuReadingState.UNREADABLE, error=str(exc))
+    return pynvml, None
+
+
+def _read_devices(pynvml) -> GpuReading:
+    """Every GPU of an open NVML; a call that fails gives ``UNREADABLE`` with NVML's
+    message."""
     try:
         gpus = tuple(
             _read_gpu(pynvml, index) for index in range(pynvml.nvmlDeviceGetCount())
         )
     except pynvml.NVMLError as exc:
         return GpuReading(GpuReadingState.UNREADABLE, error=str(exc))
-    finally:
-        with suppress(pynvml.NVMLError):
-            pynvml.nvmlShutdown()
     return GpuReading(GpuReadingState.READ, gpus=gpus)
+
+
+def _shut_nvml(pynvml) -> None:
+    """Shut an open NVML down. A shutdown that fails loses nothing that was read."""
+    with suppress(pynvml.NVMLError):
+        pynvml.nvmlShutdown()
 
 
 def _read_gpu(pynvml, index: int) -> GpuState:

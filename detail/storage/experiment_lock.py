@@ -72,7 +72,7 @@ _PID_REUSE_SLACK_S = 5.0
 _RETRY_S = 0.1
 _MAX_ATTEMPTS = 200
 
-PROCESS_KINDS = ("app", "command", "script", "coordinator", "worker")
+PROCESS_KINDS = ("app", "command", "script", "coordinator", "worker", "scheduler")
 
 COMPUTER_ID_ENV = "DETAIL_COMPUTER_ID"
 COMPUTER_NAME_ENV = "DETAIL_COMPUTER_NAME"
@@ -579,6 +579,12 @@ def set_process_kind(kind: str) -> None:
     _kind = kind
 
 
+def process_kind() -> str:
+    """What this process said it is (:func:`set_process_kind`); ``script`` when it said
+    nothing."""
+    return _kind
+
+
 def on_hold_lost(handler: Callable[[Path], None] | None) -> None:
     """Register what this process does when a hold is lost; a later call replaces it.
 
@@ -979,7 +985,11 @@ def refuse_if_held_elsewhere(experiment_dir: Path | str) -> None:
 
 
 class LockKeeper(threading.Thread):
-    """One daemon thread per process that refreshes every hold the process has."""
+    """One daemon thread per process that refreshes every hold the process has.
+
+    No error of a refresh ends it. Ended, it would refresh nothing for the rest of the
+    process's life, and another computer could take an experiment that is still in use.
+    """
 
     def __init__(self) -> None:
         super().__init__(name="detail-lock-keeper", daemon=True)
@@ -1001,8 +1011,12 @@ class LockKeeper(threading.Thread):
                 continue
             try:
                 LockKeeper._refresh(experiment_dir, hold_)
-            except (OSError, ComputerIdError):
-                if not lock_dir(experiment_dir).exists():
+            except Exception:  # noqa: BLE001 — the boundary of this thread (above)
+                try:
+                    gone = not lock_dir(experiment_dir).exists()
+                except OSError:
+                    gone = False  # a drive that does not answer: the hold is kept
+                if gone:
                     with _state_lock:
                         if _holds.get(experiment_dir) is hold_:
                             del _holds[experiment_dir]

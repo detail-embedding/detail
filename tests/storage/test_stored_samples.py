@@ -313,10 +313,12 @@ def saved_shape_gaps(table: dict[str, formats.Format]) -> list[str]:
         for change in row.shapes:
             path = shapes.shape_path(name, change)
             expected.add(path)
+            if (name, change.number, change.revision) in shapes.NO_SAMPLE_YET:
+                # Named, with its reason; no set holds it yet, so nothing has been
+                # built that its saved shape could be written from.
+                continue
             if not path.is_file():
                 out.append(f"{name} {change.number}.{change.revision}: no saved shape")
-            if (name, change.number, change.revision) in shapes.NO_SAMPLE_YET:
-                continue  # named, with its reason; no set holds it yet
             if change.sample_set not in SETS:
                 out.append(
                     f"{name} {change.number}.{change.revision}: its sample set "
@@ -334,8 +336,16 @@ def test_every_shape_change_has_its_saved_shape_and_its_set():
 
 def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
     """The exceptions are named lines, and each goes when a set holds its file: the
-    experiment at 2. The experiment lock's two files were one until v1.2.0's set."""
-    assert sorted(shapes.NO_SAMPLE_YET) == [("experiment_config", 2, 1)]
+    experiment at 2, and the job queue's two files, which the set built by the queue's
+    last part (#287) will hold. An entry's environment file stays: it is a user's own
+    environment, so no set holds one. The experiment lock's two files were one until
+    v1.2.0's set."""
+    assert sorted(shapes.NO_SAMPLE_YET) == [
+        ("experiment_config", 2, 1),
+        ("queue_env", 1, 1),
+        ("queue_file", 1, 1),
+        ("queue_request", 1, 1),
+    ]
     found = shapes.units(placed)[0]
     for name, number, _revision in shapes.NO_SAMPLE_YET:
         row = formats.get(name)
