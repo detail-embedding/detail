@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
+import detail.api.experiment as api_experiment
 import detail.api.recording as api_recording
 from detail.api.experiment import Experiment
 from detail.core.dataclasses import (
@@ -1051,10 +1052,12 @@ def test_run_detection_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "PYTHONPATH", str(mod_dir) + os.pathsep + os.environ.get("PYTHONPATH", "")
     )
+    # One recording's run is launched as a processing run: the launch names the runner
+    # modules its run's processes import, the coordinator and the worker it starts.
     monkeypatch.setattr(
-        api_recording,
+        api_experiment,
         "_PIPELINE_RUNNERS",
-        api_recording._PIPELINE_RUNNERS + ("fake_model_mod",),
+        api_experiment._PIPELINE_RUNNERS + ("fake_model_mod",),
     )
 
     recording = _make_recording(tmp_path)
@@ -1837,10 +1840,11 @@ def test_full_pipeline_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "PYTHONPATH", str(mod_dir) + os.pathsep + os.environ.get("PYTHONPATH", "")
     )
+    # The launch names the runner modules every process of each run imports.
     monkeypatch.setattr(
-        api_recording,
+        api_experiment,
         "_PIPELINE_RUNNERS",
-        api_recording._PIPELINE_RUNNERS + ("fake_models",),
+        api_experiment._PIPELINE_RUNNERS + ("fake_models",),
     )
 
     recording = _make_recording(tmp_path)
