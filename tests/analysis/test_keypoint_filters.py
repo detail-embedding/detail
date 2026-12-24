@@ -8,6 +8,7 @@ import pytest
 from detail.analysis import keypoint_filters
 from detail.analysis.keypoint_filters import (
     hampel_despike,
+    moving_rows,
     rows_for_seconds,
     smooth_local_quadratic,
     two_state_path,
@@ -231,3 +232,103 @@ def test_a_swap_must_hold_over_frames_to_win():
     assert swapped[:12].sum() == 0 and swapped[12:].all()
     assert two_state_path(np.full(5, np.nan), 1.0).tolist() == [False] * 5
     assert two_state_path(np.zeros(0), 1.0).shape == (0,)
+
+
+# --------------------------------------------------------------------------- #
+# moving_rows: which rows the animal moves on
+# --------------------------------------------------------------------------- #
+SCALE_PX = 100.0
+
+
+def _row_times(n: int, fps: float = FPS) -> np.ndarray:
+    return np.round(np.arange(n) * 1e9 / fps).astype(np.int64)
+
+
+def _body(shift_px: np.ndarray, k: int = 5) -> np.ndarray:
+    """``k`` points apart from each other, all carried along x by ``shift_px`` per row."""
+    xy = np.zeros((len(shift_px), k, 2))
+    xy[..., 0] = 200 + 20 * np.arange(k) + np.asarray(shift_px)[:, None]
+    xy[..., 1] = 150
+    return xy
+
+
+def _moving(xy, t_ns, fps=FPS, *, min_speed=0.9, window_s=0.067):
+    return moving_rows(
+        xy,
+        np.full(len(t_ns), SCALE_PX),
+        t_ns,
+        fps,
+        min_speed=min_speed,
+        window_s=window_s,
+    )
+
+
+def test_moving_is_the_body_and_not_one_point():
+    shift = np.zeros(40)
+    shift[20:] = 10.0  # the whole body moves 0.1 of itself into row 20, then rests
+    moved = _moving(_body(shift), _row_times(40))
+    assert np.flatnonzero(moved).tolist() == [
+        18,
+        19,
+        20,
+        21,
+        22,
+    ]  # two rows either side
+    jump = _body(np.zeros(40))
+    jump[20, 1] += 80.0  # one point leaps most of a body away and back
+    assert not _moving(jump, _row_times(40)).any()
+    jump[20, 2:4] += 80.0  # three of five: more of the body than not
+    assert _moving(jump, _row_times(40)).any()
+
+
+def test_a_move_across_a_gap_in_time_is_not_a_speed():
+    shift = np.zeros(40)
+    shift[20:] = 10.0
+    t_ns = _row_times(40)
+    t_ns[20:] += 10**9  # the body is elsewhere when it is seen again, a second later
+    assert not _moving(_body(shift), t_ns).any()
+    # Nor over a few frames, where most of a body in that time would be a fast speed: what
+    # happened in between was not seen, and it may be another placement altogether.
+    short = np.zeros(40)
+    short[20:] = 80.0
+    t_ns = _row_times(40)
+    t_ns[20:] += 3 * 33_333_333
+    assert not _moving(_body(short), t_ns).any()
+    t_ns = _row_times(40)
+    t_ns[20:] += 10**9
+    # Movement right before the gap stays before it: the window is time, not a row count.
+    shift[19:] = 10.0
+    assert np.flatnonzero(_moving(_body(shift), t_ns)).tolist() == [17, 18, 19]
+
+
+def test_absent_points_are_left_out_and_too_few_say_nothing():
+    shift = np.zeros(40)
+    shift[20:] = 10.0
+    xy = _body(shift)
+    xy[20, :2] = np.nan  # three of five are seen in both rows: enough
+    assert _moving(xy, _row_times(40)).any()
+    xy[19, 4] = np.nan  # two are: one of them jumping could not be told from the body
+    assert not _moving(xy, _row_times(40)).any()
+    xy[20:23] = np.nan  # a gap whose rows are there but empty
+    assert not _moving(xy, _row_times(40)).any()
+    # A skeleton of two points can never say.
+    assert not _moving(_body(shift, k=2), _row_times(40)).any()
+
+
+@pytest.mark.parametrize("n", [0, 1, 2])
+def test_a_track_of_a_few_rows_has_no_speed_to_read(n):
+    assert _moving(_body(np.zeros(n)), _row_times(n)).tolist() == [False] * n
+
+
+@pytest.mark.parametrize("fps", [10.0, 25.0, 30.0, 60.0, 120.0])
+def test_the_same_motion_is_moving_at_every_frame_rate(fps):
+    """One body size a second and a third is movement, half a body size a second is not, and
+    detection jitter at rest is not, however little time one row takes: a speed measured from
+    row to row reads that jitter as fast at 120 fps."""
+    n = int(3 * fps)
+    t_ns = _row_times(n, fps)
+    seconds = t_ns / 1e9
+    assert _moving(_body(133 * seconds), t_ns, fps).all()
+    assert not _moving(_body(50 * seconds), t_ns, fps).any()
+    jitter = np.random.default_rng(0).normal(0, 0.5, (n, 5, 2))  # 0.5% of a body
+    assert not _moving(_body(np.zeros(n)) + jitter, t_ns, fps).any()

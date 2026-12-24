@@ -631,6 +631,15 @@ seconds:
   docs`). Without `--method`, the detect run's method chooses: `dinov3_match` settles its
   stored candidates along a path through time and its left/right pairs over frames
   (`temporal_decode`); a trained student despikes and smooths its points (`despike_smooth`).
+  `temporal_decode` lets a point move by about one fixed scale from one frame to the next
+  (`transition_sigma_body`, 0.15 of the body's size). `--method-param dynamic=true` turns on
+  **dynamic tracking** instead: a small scale while the animal rests
+  (`transition_sigma_rest_body`, 0.1), which rejects jumps, and a wider one while it moves
+  (`transition_sigma_moving_body`, 0.2), which keeps up. Moving is when the median point is faster
+  than `moving_speed_body` (0.9 body sizes a second) within `moving_window_s`, so one point
+  jumping alone does not count. It needs a skeleton of at least three points. Setting one of
+  those four turns it on by itself; setting them and `transition_sigma_body` together needs
+  `dynamic=true` or `dynamic=false` beside them, and the other kind is then not used.
   Every window is in seconds and every setting, the tracking run and both matching numbers
   included, is part of the run's identity. Writes `run_NNN` and a `kt_NN` run under
   `keypoint_track/` holding which animal each pose went to, and per track and part the final
