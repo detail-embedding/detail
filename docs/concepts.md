@@ -291,8 +291,9 @@ embeddings, so that analysis reflects changes in posture rather than orientation
 
 Keypoints are found in two runs:
 
-- **Keypoint detect** places the points on every detected animal, with **patch matching** or a
-  YOLO keypoint model, either distilled within Detail or imported. A YOLO model is given the
+- **Keypoint detect** places the points on every detected animal, with a method that learns from a
+  few frames you mark (the **convolutional head**, the default, or **patch matching**) or a YOLO
+  keypoint model, either distilled within Detail or imported. A YOLO model is given the
   entire video frame, and every pose with a confidence above 0.25 is saved.
 - **Keypoint track** assigns each pose to the tracked subject, removes outlier detections, and
   smooths the keypoint trajectories. A pose is assigned when at least half of its keypoints fall
@@ -300,20 +301,35 @@ Keypoints are found in two runs:
   trajectories are smoothed first with a Hampel filter and then with a Gaussian-weighted
   quadratic filter.
 
-**Patch matching** compares the similarity of DINOv3 patch embeddings to find keypoints across
-different videos and animals. Users first mark keypoints on a small number of video frames, the
-**example set** (one is often sufficient; 1 to 3 is recommended). For every tracked frame, Detail
-crops the animal, computes DINOv3 patch embeddings for the crop, and places each keypoint at the
-patch most similar to the marked one. The final locations are chosen jointly using the skeleton,
-so distances between connected keypoints stay close to those in the example frames.
+Two methods learn from an **example set**, a small number of video frames on which the user marks
+the keypoints (three or more is recommended). For every detected animal, both crop the frame around
+the animal and compute DINOv3 patch embeddings for the crop. DINOv3 itself is never changed.
+
+- The **convolutional head** (`dinov3_conv_head`) trains three small networks to say where each
+  keypoint is from the patch embeddings, and averages them. To learn more from a few frames, it
+  also trains on changed copies of each: turned, scaled, shifted, brighter or darker, and mirrored
+  with left and right swapped. It trains once per example set, and the trained networks are kept
+  with the set, so later runs reuse them: about a minute on a GPU, tens of minutes on a CPU. Each
+  point's score is a probability, from 0 to 1.
+- **Patch matching** (`dinov3_match`) trains nothing. It places each keypoint at the patch most
+  similar to the marked one, and chooses the final locations jointly using the skeleton, so
+  distances between connected keypoints stay close to those in the example frames. Each point's
+  score is a similarity.
+
+Patch matching uses only the closest example at each point, so frames beyond the first few add
+little. The convolutional head learns from all of them, and does better from about three frames up;
+with one or two, patch matching may do better, and Detail says so without changing the choice.
+A score cutoff chosen for one method does not suit the other. Each run records which trained
+networks it used, and changing a mark asks for new ones and leaves the old ones to the runs that
+used them.
 
 A **skeleton** is the list of keypoints, the edges that join them, and the left and right pairs
 among them. The default skeleton is three points along the midline (head, midpoint, and tail
 base); Detail also comes with a two-point midline. Users can edit, create, or import other
 skeletons in the **Keypoints manager**.
 
-A **distilled keypoint model** is trained the same way as a detector. The teacher is patch
-matching, run on 1,000 sampled frames by default, or a finished keypoint detect run. Its raw
+A **distilled keypoint model** is trained the same way as a detector. The teacher is a
+method that learns from an example set, run on 1,000 sampled frames by default, or a finished keypoint detect run. Its raw
 placements, not smoothed over time, are each assigned to the tracked subject the way keypoint
 track assigns them, and join the example set's own marks as the training labels; a point scored
 below the **score cut-off** is taught as not visible. A pretrained YOLO pose model (YOLO11s-pose)

@@ -2159,9 +2159,10 @@ def test_the_aligned_canvas_decodes_only_masks_that_could_be_the_largest(
 def test_a_student_track_run_takes_the_detect_methods_display_cut_off(
     aligned_recording, monkeypatch
 ):
-    """A `despike_smooth` config carries no `decode_cutoff`, so the heading falls back to
-    the detect method's `score_spec.default_cutoff`; a `temporal_decode` config's own value,
-    `None` included, is taken as written."""
+    """A `despike_smooth` config carries no `decode_cutoff`, and a `temporal_decode` one left
+    unset records None: the heading falls back to the detect method's
+    `score_spec.default_cutoff` for both, and takes a number as written. A method whose spec
+    sets no cut-off (`dinov3_match`) still reads None."""
     from detail.core.keypoints import ScoreSpec
     from detail.core.registries import KEYPOINT_MODELS
     from detail.storage import keypoint_runs
@@ -2184,9 +2185,20 @@ def test_a_student_track_run_takes_the_detect_methods_display_cut_off(
     )
     with _registered_embedder():
         _module, config = _validate(recording_dir, _aligned_config())
-    assert (
-        config["heading_cutoff"] is None
-    )  # the method's own reading, taken as written
+    assert config["heading_cutoff"] == 0.5
+    keypoint_runs.update_track_yaml(
+        track_dir, method="temporal_decode", config={"decode_cutoff": 0.0}
+    )
+    with _registered_embedder():
+        _module, config = _validate(recording_dir, _aligned_config())
+    assert config["heading_cutoff"] == 0.0  # a number, not "unset"
+    keypoint_runs.update_track_yaml(
+        track_dir, method="temporal_decode", config={"decode_cutoff": None}
+    )
+    monkeypatch.setattr(_Student, "score_spec", ScoreSpec("cosine", -1.0, 1.0, None))
+    with _registered_embedder():
+        _module, config = _validate(recording_dir, _aligned_config())
+    assert config["heading_cutoff"] is None
 
 
 # --------------------------------------------------------------------------- #

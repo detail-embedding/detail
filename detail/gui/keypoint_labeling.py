@@ -1,6 +1,6 @@
 """The labeling screen (§26 "Example sets"): marking an example set's frames.
 
-A patch-matching keypoint method places keypoints by matching every tracked frame against a
+A keypoint method that learns from examples places points on every tracked frame from a
 handful the user has marked. This screen is a **video player first** — the shared
 ``FrameScrubber``, so play, step, speed, the jump keys, zoom and pan behave exactly as in every
 other viewer — with the example set beside it, in the *Mark examples* dialog's shape

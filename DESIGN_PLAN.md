@@ -25,7 +25,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 
 **Skeleton** — The named body points a keypoints run places, with the edges that join them and the left/right symmetry pairs among them (§26). Names are labels; nothing is inferred from them. A skeleton is copied into every example set and every run that uses it.
 
-**Example set** — An experiment-level collection of decoded frames with the user's marks on them (today: one clicked point per skeleton point, or "not visible"), the input a patch-matching keypoint method learns from (§26). Its sibling with `purpose: audit` holds the frames that *score* a run and never build one.
+**Example set** — An experiment-level collection of decoded frames with the user's marks on them (today: one clicked point per skeleton point, or "not visible"), the input a keypoint method learns from (§26). Its sibling with `purpose: audit` holds the frames that *score* a run and never build one.
 
 **Heading definition** — Two sets of skeleton point names, front and back; the body heading on a frame is the direction from the mean of the back set to the mean of the front set. Chosen per embedding run for egocentric alignment (§14); never part of the skeleton.
 
@@ -59,7 +59,7 @@ This document is the approved design for the DETAIL infrastructure redesign. Com
 | Measures (§23) | **Built, on all three surfaces** — `analysis/measures.py` (eleven measures, each declaring how it meets a window boundary and what unit its value carries) and `analysis/windows.py` (whole / absolute / normalized / sliding, the model in `configs/windows.py`). Pure windowed queries over the §19 artifact; a windowed denominator needs the frame view's observed mask, which every producer now writes. `noise_time` is deliberately absent (see *The measures*). Reachable as `Experiment.measures(run_id)`, as `detail measures export` / `list`, and as the Measures panel on an analysis run's page. |
 | Comparison (§24) | **Built, on all three surfaces** — `analysis/compare.py`, `analysis/comparison_report.py`, `analysis/node_measures.py`, `configs/comparison.py`, `storage/comparisons.py`, `api/comparison.py`, CLI `comparison run` / `export` / `list` / `delete`. Descriptive only, saved with its outputs; the aggregation path is declared, never defaulted, the design (between / paired / trend / profile) is resolved from the chosen column and recorded, the node source screens a clustering run's unlabelled nodes, and every ranking ships with its permutation floor. The locations source compares distance, time moving, speed and body shape read from a location-export run, each measure by its own test. The GUI section is **static by design**: a saved comparison holds its outputs; the live screen over a clustering run's clusters is INTERPRET's Differences line (§22), which reads a saved node comparison back. |
 | Surface Visibility (§25) | **Built** (#203) — `detail/surfaces.py`, sections declared once in `gui/sections.py`, fifteen enumeration points, `DETAIL_SHOW_ALL` escape hatch. Nothing is hidden: the capabilities it hid were removed from the tree on 2026-11-10; the mechanism stays. Nothing is staged. This sentence is a copy of `surfaces.HIDDEN` and had already drifted once, so `tests/test_surfaces.py` now checks it against the table. Hiding a *module or method* still needs the docs generator and the static `mkdocs.yml` nav taught about it. |
-| Keypoints (§26) | **Built; audit not kept** — spec rewritten 2026-10-07 from the keypoints review, replacing the integration branch `keypoints` (#626) rather than merging it: `dinov3_match` on a shared patch-matching engine plus a distilled YOLO-pose student; two stages, `keypoint_detect → keypoint_track`; alignment is §14's, distill §12's, the shared model layer §5's. Every planned piece landed except the audit, which was parked by the user (2026-10-09) and its API and CLI later removed, so the verdict reads built without it; the detect form's *Test keypoints* (no cut-off field, by the user's decision) has landed too. **The 2026-10-21 revision is built:** detect stores unassigned instances per part on a detection run (`keypoint_detect`'s `upstream` is `"detection"`); keypoint track assigns them to a tracking run's subjects by mask (`pipeline/pose_match.py`; §26 *Assignment*). |
+| Keypoints (§26) | **Built; audit not kept** — spec rewritten 2026-10-07 from the keypoints review, replacing the integration branch `keypoints` (#626) rather than merging it: `dinov3_conv_head` (small heads trained on the example frames; the default for new work since 2026-12-24) and `dinov3_match` (patch matching, the default before it), both on DINOv3 ViT, plus a distilled YOLO-pose student; two stages, `keypoint_detect → keypoint_track`; alignment is §14's, distill §12's, the shared model layer §5's. Every planned piece landed except the audit, which was parked by the user (2026-10-09) and its API and CLI later removed, so the verdict reads built without it; the detect form's *Test keypoints* (no cut-off field, by the user's decision) has landed too. **The 2026-10-21 revision is built:** detect stores unassigned instances per part on a detection run (`keypoint_detect`'s `upstream` is `"detection"`); keypoint track assigns them to a tracking run's subjects by mask (`pipeline/pose_match.py`; §26 *Assignment*). |
 | Tools (§27) | **Built** — the `Tool` protocol, the `TOOLS` registry, `storage/tool_runs.py` (machine-global `tools/<tool_id>/run_NNN/tool.yaml`), `api/tools.py`, the GUI's Quick tools mode, and CLI `detail tools`. One tool is registered: Quick segment. Each tool's CLI command is hand-written. |
 | Stored formats (§2 *Stored formats*, §3 *Old data*) | Approved; built by #175 — the table of formats (`core/formats.py`), the saved shapes, the record and zarr doorways, members a copy does not know read past and kept, the experiment's number, unreadable items on every surface, and the file check (§15). |
 | Testing old data (§28) | Approved. Built by #170: the stored samples, the script that builds them and its stand-ins, placing a set, and the three tests that read the sets. Built by #175: the samples check and its CI job, the comparison with the table of formats, and the tests of the doorways. |
@@ -569,6 +569,9 @@ that test finds a file this table does not place, the line is added here in the 
 | `run_logs` | `**/worker.log`, `**/coordinator.log` | text | — |
 | `example_set` | `examples/{set}/examples.yaml` | yaml | 1 |
 | `example_frame` | `examples/{set}/frames/{image}` | media | — |
+| `keypoint_heads` | `examples/{set}/heads/{heads}.yaml` | yaml | 1 |
+| `keypoint_heads_weights` | `examples/{set}/heads/{heads}.npz` | npz | by `keypoint_heads` |
+| `keypoint_heads_check` | `examples/{set}/heads/{key}.held_out.json` | json | 1 |
 | `recording_record` | `recordings/{recording}/recording.yaml` | yaml | 1 |
 | `video_part` | `recordings/{recording}/video/{file}` | media | — |
 | `timestamp_map` | `recordings/{recording}/video/timestamps/generated/{part}.csv` | csv | by `recording_record` |
@@ -2103,7 +2106,7 @@ with no size options leaves `VARIANTS` empty and is constructed with
 and is surfaced as `--variant` (CLI) and a "Size / variant" combo (GUI).
 Registered families: `dinov3_convnext_base` (convnext tiny/small/base/large, default
 `convnext_base`), `dinov3_vit` (vit small/base/large, default `vit_large`) and the keypoint
-model `dinov3_match` (§26; `vit_large`, `vit_base`, default `vit_large`); `sam3` has none
+models `dinov3_conv_head` and `dinov3_match` (§26; `vit_large`, `vit_base`, default `vit_large`); `sam3` has none
 (its builder is fixed).
 
 ### Model protocol
@@ -2119,7 +2122,7 @@ class Model(VariantedModel, ABC):
     model_id: str
     supported_backends: list[str]   # e.g. ["cuda", "cpu"] — resolves the device (Section 12)
     license: ModelLicense | None = None      # shown before install when the weights' terms restrict use
-    shares_weights_with: str | None = None   # another model_id whose download this one reuses (§26 dinov3_match)
+    shares_weights_with: str | None = None   # another model_id whose download this one reuses (§26 dinov3_conv_head, dinov3_match)
     backend_check: str | None = None   # a CHECKS id that imports the backend for real; `model check`
                                        # and the Model manager's Check access run it in a fresh
                                        # interpreter after readiness() (#211)
@@ -4374,7 +4377,7 @@ the multi-class design, not here. A later design that wants the student's negati
 role, say) adds a detection option whose default is today's drop, so existing runs stay
 equivalent (§3 *Compatibility contract*).
 
-### Distill keypoints (label with the patch method or a keypoint detect run → train YOLO-pose → register)
+### Distill keypoints (label with a keypoint method or a keypoint detect run → train YOLO-pose → register)
 
 > Specified 2026-10-07 (PR 8 of the §26 build); built 2026-10-08. The mechanics are those of
 > #682 (distill a keypoints run into a YOLO-pose student, open against the `keypoints` branch),
@@ -4385,9 +4388,10 @@ The keypoint twin of the distill above: a durable run of `kind: keypoints` whose
 **`label → train → register`**. It reuses the orchestrator, the detached coordinator, cancel /
 resume / attach and the run page; only the stage bodies differ.
 
-- **Teacher, one of two** (decided 2026-10-08, the user's review; **built 2026-10-09**). **The patch method
-  itself**: `dinov3_match` with an **example set** (the picker of §26 *Example sets follow the
-  model that needs them*), run on the sampled frames to label them, the way the detector distill
+- **Teacher, one of two** (decided 2026-10-08, the user's review; **built 2026-10-09**). **A keypoint
+  method itself**: one that learns from an **example set** (`dinov3_conv_head`, the default since
+  2026-12-24, or `dinov3_match`; the picker of §26 *Example sets follow the model that needs
+  them*), run on the sampled frames to label them, the way the detector distill
   lets SAM 3 label; its labels carry no smoothing over time. **Or a finished `keypoint_detect`
   run** (revised 2026-10-09 from the user's review; it replaces the `keypoint_track` run, so the two
   teachers are symmetric): its stored instances, read back through `KeypointDetectRun.rows` and
@@ -4395,7 +4399,7 @@ resume / attach and the run page; only the stage bodies differ.
   (the teacher record carries that `tracking_run_id`; revised 2026-10-21), are the labels,
   unsmoothed, and nothing runs on the accelerator while labelling. **Both teachers are
   raw**; a track run's smoothing is not taught ("I don't like the asymmetry … one is smoothed and the
-  other isn't"). The dialog asks which (the patch method first: it needs no keypoint runs); the
+  other isn't"). The dialog asks which (the method first: it needs no keypoint runs); the
   record carries `teacher: {kind: "model" | "keypoint_detect", …}`. The model teacher differs from the
   detect-run teacher only in where the label stage reads its points. **The score cut-off is the
   user's choice, made in Test cut-off…** before launch (below), and the label stage keeps the
@@ -4415,16 +4419,22 @@ resume / attach and the run page; only the stage bodies differ.
   alone is the label. A subject no instance was assigned to is still taught with its box and no
   visible points. A frame
   that cannot be decoded exactly is counted (`excluded.undecodable`) and the dataset says
-  `n_requested` and `n_from_teacher`. `dinov3_match` sets no default cut-off, so the cut-off is
-  required. No teacher window (a proposed `teacher_window_s`, declined). Either teacher's placements
+  `n_requested` and `n_from_teacher`. The cut-off is the teaching method's own scale:
+  `dinov3_conv_head` defaults to 0.5, and `dinov3_match` sets no default, so there it is
+  required; a form drops a typed cut-off when the method changes. The label stage loads the
+  method through `pipeline/keypoint_heads.py::load_method` (§26 *Keypoint heads*), and
+  `dataset.yaml → source.resolved` is the method's `resolved()`: for the heads, the exact file.
+  No teacher window (a proposed `teacher_window_s`, declined). Either teacher's placements
   join the example set's own clicks, the hand labels the teacher was built from. Both are the
   user's input; neither is an audit label.
 - **Test cut-off…** (built 2026-10-09; the user chose a pre-launch sample "for continuity with how
   detection is run", detection's *Test prompts…*). `pipeline/keypoint_preview.py::run_teacher_test`
   draws about a dozen frames **through the label stage's own sampler** (`_gather` → `_share` +
   `_slices` → `_decode`, seeded), so the sample is what the distill would label, has the teacher
-  place them (the patch method runs; a detect run's rows are read), and writes nothing. For a method
-  with `score_held_out()` (`PatchMatch`) it adds the **held-out check**: each example frame placed by
+  place them (the method runs; a detect run's rows are read), and creates no run. (Heads trained for
+  it are stored with the example set, so the first test of a set is the slow one and the distill
+  reuses them; so is their held-out check.) For a method
+  with `score_held_out()` (`PatchMatch`, and the heads: §26) it adds the **held-out check**: each example frame placed by
   a bank rebuilt from the others (one `load()`, no backbone call per frame) and measured against
   the user's click. `cutoff_report(rows, cutoff)` splits those by the cut-off and gives, overall
   and per point, n, the median error **in pixels and as % of body size** (`sqrt(w·h)` of the
@@ -5241,7 +5251,7 @@ subject-frame picker) are unchanged: their `embed_batch` simply runs on the infe
 
 > Specified 2026-10-07 and built in PR 3 of the §26 build: `DINOv3ViT(_DINOv3Base, PatchFeatures)`.
 
-A patch-matching keypoint method (§26) needs the backbone's **per-patch** features, not the
+A keypoint method on a frozen backbone (§26) needs its **per-patch** features, not the
 pooled vector an embedding reads out. That is a capability of the same model and the same
 weights, so it is declared on the embedding model as an ABC mixin rather than registered as a
 second model:
@@ -5310,7 +5320,8 @@ class EmbeddingJob:
     align: str = "none"                   # Egocentric alignment; "none" leaves the fields below at defaults
     keypoint_run_id: str | None = None    # the keypoint track run (kt_NN) the heading reads
     heading_definition: dict | None = None  # {front: [...], back: [...]}, resolved
-    heading_cutoff: float | None = None   # the track run's decode cut-off, if it had one
+    heading_cutoff: float | None = None   # the track run's decode cut-off when it is a number, else the detect
+                                          # method's own (score_spec.default_cutoff; none for dinov3_match)
     max_gap_s: float = 0.5
     mirror_hold_s: float = 1.0
     facing_camera_ratio: float = 0.5
@@ -11555,7 +11566,8 @@ embeddings are not built (*Auditing a keypoint track run*, *Analysis and export*
 
 | Method (`model_id`) | Training | What the user supplies | Weights |
 |---|---|---|---|
-| `dinov3_match` (default) | none | a skeleton, and clicks on a few example frames | the DINOv3 ViT already in the catalog (§5, §14 `PatchFeatures`) |
+| `dinov3_conv_head` (default), "DINOv3 convolutional head" | three small heads on the example frames, once per example set (*Keypoint heads*) | a skeleton, and clicks on a few example frames, three or more | the DINOv3 ViT already in the catalog (§5, §14 `PatchFeatures`); the heads are kept with the example set |
+| `dinov3_match`, "DINOv3 patch matching" | none | the same; may do better than the heads with one or two frames | the same |
 | a distilled student (`TrainedYoloPose`) | §12 *Distill keypoints*, from a finished run | nothing at run time | `models/<id>/`, promoted into the catalog with `role: keypoints` and its skeleton; or a catalog pose model restored from a zip or imported as a `.pt` with a supplied skeleton (§12 *Keypoint models in the catalog*) |
 
 The pretrained SuperAnimal models and imported SLEAP/DeepLabCut exports that #626 built are
@@ -11676,7 +11688,7 @@ asks when there are unsaved edits.
 ### Example sets follow the model that needs them
 
 An **example set** is the frames on which a user clicked a skeleton's points: the input of a model
-that **`needs_examples`** (`dinov3_match`). It belongs to an experiment (its frames come from that
+that **`needs_examples`** (`dinov3_conv_head`, `dinov3_match`). It belongs to an experiment (its frames come from that
 experiment's videos) and holds a copy of its skeleton with `skeleton_ref`. There is **no example-set
 page** and no rail node: the example-set flow belongs to the model, and **wherever a model that
 `needs_examples` is chosen, the same picker appears**:
@@ -11696,8 +11708,12 @@ Example set:  [overhead rats ▾]  8 / 8 frames      (this experiment's sets on 
   A frame with no marks holds no points and does not fix it. `update_example_set(skeleton=)` is the
   one rule; the screen's greying is a courtesy.
 - The picker is one widget (`gui/example_set_picker.py`), shown by: the **keypoint detect** form
-  and **Test keypoints…** when the method is `dinov3_match`, and the keypoint form of the **Distill
-  new model** dialog when its teacher is the patch method (§12). It is hidden for a model that does not need examples.
+  and **Test keypoints…** when the method learns from examples, and the keypoint form of the **Distill
+  new model** dialog when its teacher is a method (§12). It is hidden for a model that does not need examples.
+- **Few examples are said, never acted on.** A method declares how many frames it does well with
+  (`advised_examples`; `dinov3_conv_head`: 3). Under the picker, and on stderr in the CLI, a set with
+  fewer gets one line naming the method that may do better (`resolve.few_examples_note`). Nothing
+  switches.
 - A set belongs to a skeleton by its `skeleton_ref.id` when that entry holds the set's skeleton
   (same digest); otherwise (no ref, made before the library or from a bare `Skeleton` or file, or a
   ref whose id names another skeleton here) it matches the first library entry with the same
@@ -11713,7 +11729,7 @@ Example set:  [overhead rats ▾]  8 / 8 frames      (this experiment's sets on 
   duplicate | export | import | delete`, which refuses `edit --skeleton` and `delete` with the
   dependents listed, as the screen does; `save-as-new` is the screen's *Save as new*.
 
-### Example sets (`dinov3_match`'s input)
+### Example sets (the input of `dinov3_conv_head` and `dinov3_match`)
 
 An **example set** is the user's clicks on a handful of decoded frames, at experiment level because
 one set serves every recording: the held-out-animal results are exactly this — clicks on one
@@ -11727,9 +11743,13 @@ my_experiment/
 └── examples/
     └── ex_01/
         ├── examples.yaml
-        └── frames/
-            ├── a1f3c9….png      ← the full decoded frame, lossless, named by its content hash
-            └── 9c2e71….png
+        ├── frames/
+        │   ├── a1f3c9….png      ← the full decoded frame, lossless, named by its content hash
+        │   └── 9c2e71….png
+        └── heads/               ← *Keypoint heads*: only once a method has trained on the set
+            ├── <key>.<sha12>.npz
+            ├── <key>.<sha12>.yaml
+            └── <key>.held_out.json
 ```
 
 ```yaml
@@ -11812,10 +11832,13 @@ class ScoreSpec:
     default_cutoff: float | None                 # below this a point reads as not visible; None = none set
 
 class KeypointModel(Model, ABC):                 # core/protocols.py
-    needs_examples: ClassVar[bool] = False       # dinov3_match: True — built with an example set
-    per_detection: ClassVar[bool]                # dinov3_match: True — one instance per detection; the student: False — whole frame
+    display_name: ClassVar[str | None] = None    # what a person reads beside the id: "DINOv3 convolutional head"
+    needs_examples: ClassVar[bool] = False       # dinov3_conv_head, dinov3_match: True — built with an example set
+    trains_on_examples: ClassVar[bool] = False   # dinov3_conv_head: True — loaded through keypoint_heads.load_method
+    advised_examples: ClassVar[int] = 1          # dinov3_conv_head: 3 — fewer example frames than this is said, never acted on
+    per_detection: ClassVar[bool]                # dinov3_conv_head, dinov3_match: True — one instance per detection; the student: False — whole frame
     needs_mask: ClassVar[bool] = False           # dinov3_match: True — matching is restricted to the detection's mask
-    n_candidates: ClassVar[int] = 1              # dinov3_match: 5 — candidates per point the detect stage stores
+    n_candidates: ClassVar[int] = 1              # dinov3_conv_head, dinov3_match: 5 — candidates per point the detect stage stores
     reports_confidence: ClassVar[bool] = False   # the student: True — each instance has a confidence min_pose_confidence applies to
     score_spec: ClassVar[ScoreSpec]
     default_track_method: ClassVar[str]          # the KeypointTrackMethod this method's output suits
@@ -11837,7 +11860,7 @@ def register_keypoint_track_method(method_id: str): ...
 ```
 
 - The model is handed the **whole frame plus every detection's box** (and mask, when it reads
-  them) in it. A per-detection method (`dinov3_match`) places one instance per detection; a
+  them) in it. A per-detection method (`dinov3_conv_head`, `dinov3_match`) places one instance per detection; a
   whole-frame method (the YOLO-pose student, later a bottom-up SLEAP export) runs once and returns
   every animal it finds. **Neither assigns a subject**: identity is tracking's, and the one step
   that gives an instance to a subject is the first step of `keypoint_track` (*Assignment*), the
@@ -11845,17 +11868,24 @@ def register_keypoint_track_method(method_id: str): ...
   inside the detect stage, and an earlier draft of this bullet specified a box-contains-centroid
   rule that was never built; both are gone.
 - **`n_candidates`** is what the detect stage stores per point (*Run directory structure*). A
-  closed-set model gives one; the patch-matching method gives its top candidates so the track
+  closed-set model gives one; the methods that learn from an example set give their top candidates so the track
   stage can choose among them over time. Method-only values (which example frame won, a mirrored
   match) ride in `FrameResult.extras` and are stored under `extras/`.
 - **`score_spec`** says what a score means, because scores are the method's own and never
-  comparable across methods: a cosine for `dinov3_match`, a detector confidence for the student. A
+  comparable across methods: a cosine for `dinov3_match`, a probability for `dinov3_conv_head`, a
+  detector confidence for the student. A
   single threshold field cannot serve both, so every consumer that thresholds reads the run's
   method's spec (*Visibility*).
 - **An example set is a config input** (`example_set_id`), not a `Prompt` cue: a cue is a
   self-contained prompt payload (§5), and an example set is experiment state the user keeps
   editing. The method is built with the set (`PatchMatch(variant, examples=…)`), `skeleton()` is
-  the set's, and `load()` builds the example descriptors from it.
+  the set's, and `load()` builds the example descriptors from it (or is handed the heads trained
+  on it). What both kinds share is `models/example_method.py::BackboneExampleMethod`.
+- **One default, named once** (`core.keypoints.DEFAULT_KEYPOINT_METHOD`, `dinov3_conv_head`):
+  every API function, command and form that starts new work reads it. It is never used to read an
+  old record: a run, setup or teacher that names `dinov3_match` is `dinov3_match`. No other code
+  compares a method's id; what a method is, is read from its class
+  (`tests/models/test_keypoint_method_ids.py`).
 - The install contract, `check_backend` and `resolved` are §5's, inherited. `KeypointModel`
   resolves through the same single lookup as every model (§5 *Model registry*).
 
@@ -11935,6 +11965,93 @@ frame (`per_detection = False`) and returns **every pose whose box confidence is
 its box, its confidence and `detection_row = −1` — no matching at detect time; loads local weights only through the
 `import_ultralytics` seam; `role: keypoints` on its catalog record keeps it out of every detection
 picker. `default_track_method = "despike_smooth"`.
+
+### Keypoint heads: `KeypointHeadMethod` and `dinov3_conv_head`
+
+> Added 2026-12-24. The default teacher for new work; `dinov3_match` stays selectable everywhere.
+
+**What it is.** The same crop per detection and the same frozen DINOv3 patch features as patch
+matching, read by a **small network trained on the example frames** instead of by similarity to
+them. Matching reads each point off the one example that looks most alike, so a set of twenty
+frames places points little better than a set of three; a trained head uses every frame. It does
+better than patch matching from about three example frames up, and may do worse with one or two.
+
+```
+example frames ─► changed copies ─► backbone (frozen) ─► train 3 heads ─► heads/<key>.<sha12>.npz
+                                                                              │
+detection crop ─► backbone (frozen) ─► the 3 heads, averaged ─► a map per point ─► place + score
+```
+
+**The machinery and the head are separate.** `models/keypoint_heads/` holds what any head needs:
+`copies.py` (the changed copies), `training.py` (`fit`, reading a map, weights to and from
+arrays), `engine.py` (`KeypointHeadMethod(BackboneExampleMethod)`: the key, training data, the
+`prepare / run / finish` split, the held-out check, `resolved()`). One head is a
+`HeadSpec(recipe, build)`: `conv_head.py` has the convolutional head's layers and recipe, and
+`dinov3_conv_head.py` registers it on `dinov3_vit`. Another head is another `HeadSpec` and
+another id.
+
+1. **Changed copies.** Each example is used as itself and as 7 changed copies: turned by any angle,
+   scaled 0.85–1.15, half of them mirrored, shifted, brightness and contrast moved. **In a mirrored
+   copy the points of each skeleton pair swap places**: what looked like the left ear now looks
+   like a right one, so keeping the names would teach "left" on right ears in half the copies,
+   with nothing failing. The same recipe always draws the same copies.
+2. **Features** of every copy are computed once and kept in memory at half precision for the
+   training (about 13 MB an example at 448 px, ViT-L); they are never written.
+3. **The convolutional head**: 1 × 1 and 3 × 3 convolutions, ×2 upsampling, one map per point at 56 ×
+   56 for a 448 px crop. **Three heads** that differ in their seed, 700 steps each, their
+   probabilities averaged. A point that is not marked, not visible, or outside a copy's crop
+   teaches nothing.
+4. **Reading a map.** The place is the mean position of the probability within 3 cells of the
+   peak; its **score is that probability**, 0 to 1 (`ScoreSpec("probability near the point", 0, 1,
+   0.5)`). Five candidates, each read after the ones before are taken out of the map. A point no
+   example taught is never placed (NaN).
+
+**Recipe version.** `RECIPE["version"]` (now 1) goes up when anything that decides what a training
+gives changes: a constant, the layers, or how copies are made. The id stays. The whole recipe is
+the method's `matching`, so it is in every `detect.yaml` and in run identity, and it is part of
+the key below, so heads of another version are never reused.
+
+**Trained once per example set, never per recording or worker.** `load()` never trains: without
+heads it raises. The one way in is `pipeline/keypoint_heads.py::load_method(experiment_dir,
+model, device, report)`, which keypoint detect, the label stage and the teacher test all call:
+
+- `key` = digest of what the heads learn from: the frames' pixels, boxes and visible points, the
+  points' names and pairs, `crop_px`, the backbone and its size, the recipe. An edited click asks
+  for other heads and leaves the old ones for the runs that used them.
+- `examples/<ex>/heads/` (`storage/keypoint_heads.py`) holds three kinds of file, each a line of
+  the table of formats (§2 *Stored formats*): the weights `<key>.<sha12>.npz`
+  (`keypoint_heads_weights`, numbered by its record), their record `<key>.<sha12>.yaml`
+  (`keypoint_heads`, written last, so weights with no record are read by nothing), and
+  `<key>.held_out.json` (`keypoint_heads_check`). `sha12` begins the hash of the weights, because
+  two trainings of one key can differ in their last digits (a GPU does not add in a fixed order).
+  A file is therefore **never overwritten**, and is checked against its hash when read.
+- Nothing stored for the key: train under `<key>.lock`, look again once the lock is held, write
+  to a temporary file and move it into place. A second process waits, says so, and reads the
+  first's file. Where a drive does not carry locks both may train; both files are kept, and every
+  reader takes the one trained first, then the lower hash.
+
+**What a run records**: `resolved.heads` = `{file, key, sha256, head, recipe_version, examples,
+device, seconds, trained_at}` (`file` relative to the experiment). The weights are reproducible
+bit for bit on one CPU, not across devices, which is why the file is kept and named rather than
+remade. A set a run lists cannot be deleted, so neither can its heads.
+
+**An older Detail** has no method named `dinov3_conv_head`: it shows and exports the points of
+such a run, whose stored layout is unchanged, and refuses to start a new one by name. It does not
+know the run's score scale, so it applies no cut-off to it: it draws points this Detail draws as
+hidden, and an embedding it aligns by such a run counts them in the heading.
+
+**Progress.** Training reports `(stage, fraction, detail)` with the step and the time left: in the
+run's message for keypoint detect (its bar counts frames), in the bar for the label stage and the
+test. Stop during training stores nothing. Without a GPU the three heads take roughly half an
+hour, which works and is slow.
+
+**Held-out check** (*Test cut-off…*, §12). The frames are split into up to four groups, and one
+head per group is trained on the others. A run averages three heads trained on every frame, so
+it should do a little better than the check says. The rows are kept beside the heads and read
+back.
+
+**No mask.** A head sees the whole crop and learns from the examples which animal it is centered
+on. Animals in close contact have not been measured.
 
 ### Job dataclasses and progress
 
@@ -12058,7 +12175,7 @@ id: "kd_01"
 created_at: "2026-10-07T10:00:00Z"
 detection_run_id: "det_01"
 min_pose_confidence: null                                    # 0.25 for a method that reports_confidence
-model_id: "dinov3_match"
+model_id: "dinov3_match"                                     # as run; new work starts on dinov3_conv_head
 model_variant: "vit_large"
 weights_source: null                                         # a student's: "trained" (models/) | "imported" (catalog), §12
 backbone: {id: "dinov3_vit", variant: "vit_large"}          # null for a closed-set model
@@ -12077,6 +12194,8 @@ decode: "skeleton"
 side_rule: "auto"                                            # as asked; what each pair got is under resolved
 matching: {refine_tau: 0.01, skel_tau: 0.05, topk: 5, topk_wide: 10, len_tol: 0.25, len_floor: 0.02, side_penalty: 4.0}
 resolved: {side_rules: {"left_ear/right_ear": "midline"}}   # Model.resolved(), after load()
+                                                             # dinov3_conv_head: {heads: {file, key, sha256, …}, matching: <the recipe>}
+                                                             #   (*Keypoint heads*); its `matching` above is the recipe too, decode and side_rule null
 batch_size: 32
 compute: {backend: "cuda", device_indices: [0], cloud_provider: null, cloud_instance: null}   # ComputeTarget.to_dict()
 # appended when the run ends:
@@ -12106,7 +12225,7 @@ config:                                                      # the method's conf
   transition_sigma_body: 0.15                                # temporal_decode only, from here down
   missing_penalty: 2.0
   mirror_weight: 1.0
-  decode_cutoff: null                                        # the score below which a candidate is "not visible" to the decode; null = the method's default
+  decode_cutoff: null                                        # the score below which a candidate is "not visible" to the decode; null = every candidate is offered
 skeleton: {names: [...], edges: [...], pairs: [...]}
 skeleton_digest: "4b7e…"
 skeleton_ref: {id: "sk_03", name: "rat overhead", digest: "4b7e…"}
@@ -12220,7 +12339,7 @@ A **track method** turns one subject's assigned placements into final points ove
 its filtering: no filter runs in the detect stage, and no filter applies to a method that did not
 declare it — #626 despiked and smoothed every method's output with one setting, and the window was
 measured on `dinov3_match` alone. **Each detect method defaults to its own track method in every
-surface** (`default_track_method`: `dinov3_match` → `temporal_decode`, the student →
+surface** (`default_track_method`: `dinov3_conv_head` and `dinov3_match` → `temporal_decode`, the student →
 `despike_smooth`), resolved through the one model lookup (§5 *Model registry*) — a surface that
 keeps its own table or a fallback id is the bug.
 
@@ -12238,7 +12357,7 @@ class KeypointTrackMethod(ABC):                 # core/protocols.py
         Pure arrays in, arrays out: the stage reads and writes (unlike Tracker.track, which does its own I/O)."""
 ```
 
-- **`temporal_decode`** (`needs_candidates = True`; `dinov3_match`'s default). Per point, a Viterbi
+- **`temporal_decode`** (`needs_candidates = True`; the default for `dinov3_conv_head` and `dinov3_match`). Per point, a Viterbi
   path through the stored candidates plus a *missing* state (the Anipose filter's shape): emission
   is the candidate's score, transition a Gaussian on the pixel distance between consecutive
   choices scaled by body size (`√(box w · h)`) and by the time between rows, so a gap in the track
@@ -12337,7 +12456,8 @@ walk, BGR→RGB, mask decode  model.prepare_batch  ─►  model.run_prepared  �
   forward, NMS and the host copies on the calling thread). `dinov3_match` opts in through
   `PatchMatch` (each detection's view, crop and allowed cells on the prep thread; the backbone and
   both banks' `bank @ grid` on the calling thread, copied to the host once per bank per batch;
-  candidates, the decode and the rows on the writer thread, from numpy only). A method that does
+  candidates, the decode and the rows on the writer thread, from numpy only); `dinov3_conv_head`
+  the same way, its heads and the reading of their maps on the calling thread. A method that does
   not split runs `predict_batch` whole on the calling thread, with only decode and the writes
   overlapped. Every copy off the device happens in `run_prepared`: on another thread it would
   queue behind the next batch's forward.
@@ -12429,7 +12549,7 @@ alignment*. This section owns only what it reads: the final points, their scores
 
 ### Distill (§12)
 
-Training a fast closed-set student from the patch method or a finished `keypoint_detect` run, plus
+Training a fast closed-set student from a keypoint method or a finished `keypoint_detect` run, plus
 the example set's clicks, is §12 *Distill keypoints*; the teacher's instances are given to the
 tracking run's subjects by *Assignment*'s function. The student itself (`TrainedYoloPose`) is a
 `KeypointModel` described above.
@@ -12783,11 +12903,11 @@ to the script's list):
 | `tracking` | every tracker; one inside an arena |
 | `archives` | the experiment bundle and the recordings table exported; an experiment archive with and without video |
 | `saved_setups` | a stream preset, a heading definition, an example set, an audit set, a library skeleton, and one exported file of each |
-| `keypoints` | dinov3_match with both decodes; every keypoint track method |
+| `keypoints` | dinov3_match with both decodes; dinov3_conv_head, its trained heads and their held-out check; every keypoint track method |
 | `embedding` | every input image; align rotate and mirror; a two-recording run; a saved render preview |
 | `analysis` | every analysis module and method, with a cutoff, a clip review, labels, a clip edit, a clip-review census, the node cache and frame views, a snapshot |
 | `comparison` | node-source, labels-source and locations-source comparisons; between and paired designs; one grouped by subject |
-| `fitting` | a dataset from a run, a labeling dataset, a training run, a detector distill with a negative prompt, a keypoint distill, the runs that read the trained models, a model imported into the catalog and one promoted |
+| `fitting` | a dataset from a run, a labeling dataset, a training run, a detector distill with a negative prompt, a keypoint distill, a keypoint dataset taught by an example set, the runs that read the trained models, a model imported into the catalog and one promoted |
 | `exports` | every other export target once |
 | `tools` | Quick segment once |
 | `previews` | the preview cache for every part, with masks for one tracking run |

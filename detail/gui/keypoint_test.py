@@ -17,7 +17,8 @@ a dozen frames drawn **the way the distill would draw them**, and shows:
 - **Another sample** (different frames, same kind of draw) and **Use this cut-off**, which
   hands the value back (:meth:`chosen_cutoff`).
 
-Nothing is written: trying again is free.
+No run is written: trying again is free. A method that trains on the example set does so the
+first time a set is tested, and the runs that follow reuse what it learned.
 """
 
 from __future__ import annotations
@@ -367,7 +368,7 @@ class KeypointDetectTestDialog(KeypointTestDialog):
     above the frames). A detect run stores raw points, so there is no *Use this cut-off*: the
     slider shows what a viewer or an export would hide at a cut-off.
 
-    ``teacher`` is the form's patch-method keywords (``example_set`` / ``tracking`` /
+    ``teacher`` is the form's method keywords (``example_set`` / ``tracking`` /
     ``model_id`` / ``model_variant`` / ``label_compute`` / ``settings`` /
     ``every_n_frames``); ``recording_names`` maps each of its tracking's recordings to the
     name the *Recordings* choice shows.
@@ -422,8 +423,7 @@ class KeypointDetectTestDialog(KeypointTestDialog):
         run_row = QHBoxLayout()
         self._run_btn = QPushButton("Run keypoint test")
         self._run_btn.setToolTip(
-            "Place this method's points on the sampled frames. Creates no run and writes "
-            "nothing."
+            "Place this method's points on the sampled frames. Creates no run."
         )
         self._run_btn.clicked.connect(self.run)
         run_row.addWidget(self._run_btn)

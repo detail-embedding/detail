@@ -127,11 +127,12 @@ SAMPLE_PLAN: tuple[Step, ...] = (
     Step(
         "keypoints",
         {
-            "KEYPOINT_MODELS": ("dinov3_match",),
+            "KEYPOINT_MODELS": ("dinov3_conv_head", "dinov3_match"),
             "KEYPOINT_TRACK_METHODS": ("temporal_decode", "despike_smooth"),
             "PROCESSING_MODULES": ("keypoint_detect", "keypoint_track"),
         },
-        "dinov3_match with both decodes; every keypoint track method",
+        "dinov3_match with both decodes; dinov3_conv_head, its trained heads and their "
+        "held-out check; every keypoint track method",
     ),
     Step(
         "embedding",
@@ -172,8 +173,9 @@ SAMPLE_PLAN: tuple[Step, ...] = (
             "JOB_TYPES": ("dataset_export", "keypoint_dataset", "labeling", "training"),
         },
         "a dataset from a run, a labeling dataset, a training run, a detector "
-        "distill with a negative prompt, a keypoint distill, the runs that read "
-        "the trained models, a model imported into the catalog and one promoted",
+        "distill with a negative prompt, a keypoint distill, a keypoint dataset "
+        "taught by an example set, the runs that read the trained models, a model "
+        "imported into the catalog and one promoted",
     ),
     Step(
         "exports",
@@ -746,6 +748,24 @@ def build_keypoints(build: Build) -> None:
         "keypoint track with despike_smooth",
     )
     build.made["kp_track_smooth"] = smoothed.id
+    by_heads = finished(
+        box_a.run_keypoint_detect(
+            build.made["detect_a"],
+            "dinov3_conv_head",
+            example_set_id=build.made["example_set"],
+            compute=compute(),
+        ),
+        "keypoint detect with dinov3_conv_head",
+    )
+    build.made["kp_detect_heads"] = by_heads.id
+    # The held-out check of the same heads, stored beside them the first time it is asked.
+    build.experiment.test_keypoints(
+        example_set=build.made["example_set"],
+        tracking={box_a.id: build.made["track_a"]},
+        model_id="dinov3_conv_head",
+        label_compute=compute(),
+        n_frames=2,
+    )
 
 
 @step("embedding")
@@ -1084,6 +1104,20 @@ def build_fitting(build: Build) -> None:
         "keypoint detect with the student",
     )
     build.made["kp_detect_student"] = by_student.id
+    # A label stage whose teacher is the method itself: its record names the heads.
+    taught = finished(
+        experiment.keypoint_dataset(
+            "taught_by_heads",
+            n_frames=4,
+            example_set=build.made["example_set"],
+            tracking={box_a.id: build.made["track_a"]},
+            model_id="dinov3_conv_head",
+            score_cutoff=0.0,
+            label_compute=compute(),
+        ),
+        "keypoint dataset taught by dinov3_conv_head",
+    )
+    build.made["dataset_keypoints"] = taught.id
 
     if build.models == "stand-in":
         # Imported here, never above: importing it registers the stand-ins, which a

@@ -10,11 +10,11 @@ label stage is ``pipeline/keypoint_dataset.py``, training is the §12 trainer un
 method picker can offer it.
 
 **One of two teachers, both raw** (§12; no smoothing over time, the user's decision
-2026-10-09): finished ``keypoint_detect`` runs (``detect_runs=``), or the patch
-method itself (``example_set=`` + ``tracking=``), run on the sampled frames. The patch teacher
-is resolved and **copied at launch** (the example-set snapshot keypoint detect records, the
-method's settings, the tracking runs), so the label stage teaches from what was checked even if
-the set is edited afterwards.
+2026-10-09): finished ``keypoint_detect`` runs (``detect_runs=``), or a keypoint
+method itself (``example_set=`` + ``tracking=``; ``model_id=``, ``DEFAULT_KEYPOINT_METHOD``
+unless named), run on the sampled frames. That teacher is resolved and **copied at launch** (the
+example-set snapshot keypoint detect records, the method's settings, the tracking runs), so the
+label stage teaches from what was checked even if the set is edited afterwards.
 
 Either teacher's instances are **unassigned** (§26, revised 2026-10-21) and are given to the
 subjects of a tracking run by §26 *Assignment*'s function, so both teacher records carry
@@ -25,7 +25,7 @@ names; several and none named is refused, naming them.
 
 Every defaulted input is resolved here and written into the job (Tenet 9): the score cut-off
 comes from the teacher's method when the caller leaves it unset, and a method with no default
-(the patch method) refuses rather than guesses.
+(``dinov3_match``) refuses rather than guesses.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from detail.configs.keypoint_dataset import KeypointDatasetConfig
-from detail.core.keypoints import KeypointDatasetJob
+from detail.core.keypoints import DEFAULT_KEYPOINT_METHOD, KeypointDatasetJob
 from detail.core.registries import KEYPOINT_MODELS, TRAINERS
 from detail.core.utils import default_compute, resolve_compute, utc_timestamp
 from detail.models.session import release_dropped_model
@@ -118,7 +118,7 @@ def resolve_detect_runs(experiment: "Experiment", detect_runs) -> dict[str, str]
 
 
 def resolve_tracking_runs(experiment: "Experiment", tracking) -> dict[str, str]:
-    """``{recording_id: tracking run id}`` for the patch-method teacher: the tracking runs
+    """``{recording_id: tracking run id}`` for the method teacher: the tracking runs
     whose boxes (and masks) it is given, from recording names or ids, each with a run id or
     ``None`` for the recording's only complete one.
 
@@ -217,7 +217,7 @@ def _resolve_detect_teacher(experiment: "Experiment", detect_runs, tracking) -> 
     library skeleton the runs' copy came from (``skeleton_ref``).
 
     The ref is what keeps the skeleton listed as used once the detect runs are deleted: the
-    dataset and the student record it, as they do for the patch-method teacher. Taken from the
+    dataset and the student record it, as they do for the method teacher. Taken from the
     first run whose ref holds the runs' own skeleton; absent when none does (a bare skeleton).
     """
     resolved = resolve_detect_runs(experiment, detect_runs)
@@ -249,7 +249,7 @@ def _resolve_detect_teacher(experiment: "Experiment", detect_runs, tracking) -> 
     return teacher
 
 
-def _resolve_patch_teacher(
+def _resolve_method_teacher(
     experiment: "Experiment",
     example_set: str,
     tracking,
@@ -258,22 +258,24 @@ def _resolve_patch_teacher(
     label_compute,
     settings: dict | None = None,
 ):
-    """The patch-method teacher, checked and copied the way keypoint detect's ``validate``
+    """The method teacher, checked and copied the way keypoint detect's ``validate``
     checks and records it (``keypoint_detect.resolve_method``): the set runnable, the method
     installed and able to run on ``label_compute``, the example-set snapshot, the settings.
     ``settings`` are keypoint detect's method settings (``decode`` / ``side_rule`` /
     ``crop_px``); one left out is the method's own default, as on a detect run.
     """
     from detail.core.protocols import ModelNotReadyError
+    from detail.models.resolve import ensure_keypoint_methods
     from detail.pipeline.keypoint_detect import METHOD_SETTINGS, resolve_method
 
+    ensure_keypoint_methods()  # `keypoint_test` reaches here with nothing imported
     cls = KEYPOINT_MODELS.get(model_id)
     if cls is None or not getattr(cls, "needs_examples", False):
         learners = sorted(
             m for m, c in KEYPOINT_MODELS.items() if getattr(c, "needs_examples", False)
         )
         raise ValueError(
-            f"the patch-method teacher is a method that learns from an example set; "
+            "this teacher is a keypoint method that learns from an example set; "
             f"{model_id!r} is not one (available: {learners})"
         )
     unknown = sorted(set(settings or {}) - set(METHOD_SETTINGS))
@@ -283,7 +285,7 @@ def _resolve_patch_teacher(
         )
     if not tracking:
         raise ValueError(
-            "the patch-method teacher needs the tracking runs whose boxes it labels "
+            "a keypoint-method teacher needs the tracking runs whose boxes it labels "
             "(tracking: recording names, or {recording: tracking run})"
         )
     tracking_runs = resolve_tracking_runs(experiment, tracking)
@@ -361,27 +363,27 @@ def resolve_teacher(
     *,
     example_set: str | None = None,
     tracking=None,
-    model_id: str = "dinov3_match",
+    model_id: str = DEFAULT_KEYPOINT_METHOD,
     model_variant: str | None = None,
     label_compute=None,
     settings: dict | None = None,
 ):
     """``(teacher, compute)`` from the same keywords :func:`distill_keypoints` takes, checked:
     ``{kind: keypoint_detect, detect_runs, tracking_runs, match}`` (one skeleton across them;
-    ``tracking`` optionally names each recording's tracking run; compute None) or the patch
+    ``tracking`` optionally names each recording's tracking run; compute None) or the keypoint
     method's resolved copy and the compute it runs on. What :func:`keypoint_test` runs.
 
     Raises:
-        ValueError: No teacher or two; a detect-run or patch-teacher refusal (see
+        ValueError: No teacher or two; a detect-run or method-teacher refusal (see
             :func:`plan_keypoint_dataset`).
     """
     if (detect_runs is None) == (example_set is None):
         raise ValueError(
             "give one teacher: detect_runs (finished keypoint detect runs), or example_set "
-            "with tracking (the patch method run on the sampled frames)"
+            "with tracking (a keypoint method run on the sampled frames)"
         )
     if example_set is not None:
-        return _resolve_patch_teacher(
+        return _resolve_method_teacher(
             experiment,
             example_set,
             tracking,
@@ -392,7 +394,7 @@ def resolve_teacher(
         )
     if settings:
         raise ValueError(
-            "method settings are for the patch-method teacher; a detect-run teacher's "
+            "method settings are for a keypoint-method teacher; a detect-run teacher's "
             "settings are the ones its run recorded"
         )
     return _resolve_detect_teacher(experiment, detect_runs, tracking), label_compute
@@ -404,7 +406,7 @@ def keypoint_test(
     *,
     example_set: str | None = None,
     tracking=None,
-    model_id: str = "dinov3_match",
+    model_id: str = DEFAULT_KEYPOINT_METHOD,
     model_variant: str | None = None,
     label_compute=None,
     settings: dict | None = None,
@@ -416,8 +418,8 @@ def keypoint_test(
 ):
     """Test a teacher before a distill (*Test cut-off…* / *Test keypoints…*): about
     ``n_frames`` frames drawn the way the distill would, the teacher's placements on them, and
-    the held-out check against the example clicks. Writes nothing; ``seed`` draws another
-    sample. ``settings`` are the patch method's ``decode`` / ``side_rule`` / ``crop_px``, so
+    the held-out check against the example clicks. Writes no run; ``seed`` draws another
+    sample. ``settings`` are the method's ``decode`` / ``side_rule`` / ``crop_px``, so
     the detect form's *Test keypoints…* places points the way its run will. Returns
     ``pipeline.keypoint_preview.TeacherTest``.
 
@@ -467,7 +469,7 @@ def plan_keypoint_dataset(
     every_n_frames: int = 1,
     example_set: str | None = None,
     tracking=None,
-    model_id: str = "dinov3_match",
+    model_id: str = DEFAULT_KEYPOINT_METHOD,
     model_variant: str | None = None,
     label_compute=None,
     settings: dict | None = None,
@@ -475,12 +477,12 @@ def plan_keypoint_dataset(
 ):
     """Everything a label stage needs, checked and resolved: ``(config, teacher, cutoff,
     compute)``. ``teacher`` is ``{kind: keypoint_detect, detect_runs, tracking_runs, match}``
-    (one skeleton across the runs) or the patch method's resolved copy (``kind: model``);
-    ``compute`` is where a patch teacher runs (None for detect runs, which need no compute).
+    (one skeleton across the runs) or the keypoint method's resolved copy (``kind: model``);
+    ``compute`` is where a method teacher runs (None for detect runs, which need no compute).
 
     Exactly one teacher: ``detect_runs`` (with ``tracking`` optionally naming the tracking run
     each recording's poses are assigned to), **or** ``example_set`` with ``tracking`` (the
-    patch method, ``model_id``), **or** an already-resolved ``teacher`` (a distill record
+    keypoint method, ``model_id``), **or** an already-resolved ``teacher`` (a distill record
     replaying what it checked at launch).
 
     Raises:
@@ -498,11 +500,11 @@ def plan_keypoint_dataset(
     if sum(given) != 1:
         raise ValueError(
             "give one teacher: detect_runs (finished keypoint detect runs), or example_set "
-            "with tracking (the patch method run on the sampled frames)"
+            "with tracking (a keypoint method run on the sampled frames)"
         )
     if settings and example_set is None:
         raise ValueError(
-            "method settings are for the patch-method teacher given by example_set; a "
+            "method settings are for a keypoint-method teacher given by example_set; a "
             "detect-run teacher's settings are the ones its run recorded, and a resolved "
             "teacher carries its own"
         )
@@ -517,7 +519,7 @@ def plan_keypoint_dataset(
     )
     if detect_runs is None:
         if teacher is None:
-            teacher, compute = _resolve_patch_teacher(
+            teacher, compute = _resolve_method_teacher(
                 experiment,
                 example_set,
                 tracking,
@@ -584,7 +586,7 @@ def keypoint_dataset(
     every_n_frames: int = 1,
     example_set: str | None = None,
     tracking=None,
-    model_id: str = "dinov3_match",
+    model_id: str = DEFAULT_KEYPOINT_METHOD,
     model_variant: str | None = None,
     label_compute=None,
     settings: dict | None = None,
@@ -596,7 +598,7 @@ def keypoint_dataset(
 
     The teacher is ``detect_runs`` (recording names or ids, each with a detect run id or
     ``None`` for the recording's only complete one; ``tracking`` may name the tracking run each
-    recording's poses are assigned to), or the patch method: ``example_set`` (an
+    recording's poses are assigned to), or a keypoint method: ``example_set`` (an
     example set id) with ``tracking`` (recording names or ids, each with a tracking run id or
     ``None``), ``model_id`` / ``model_variant``, ``label_compute`` and ``settings`` (the patch
     method's ``decode`` / ``side_rule`` / ``crop_px``, as ``keypoint_test`` takes them, recorded
@@ -697,7 +699,7 @@ def distill_keypoints(
     every_n_frames: int = 1,
     example_set: str | None = None,
     tracking=None,
-    model_id: str = "dinov3_match",
+    model_id: str = DEFAULT_KEYPOINT_METHOD,
     model_variant: str | None = None,
     label_compute=None,
     settings: dict | None = None,
@@ -707,7 +709,7 @@ def distill_keypoints(
     train_compute=None,
 ):
     """Distill a teacher into a fast YOLO-pose student in one durable run (§12): label →
-    train → register. The teacher is ``detect_runs`` or the patch method (``example_set`` +
+    train → register. The teacher is ``detect_runs`` or a keypoint method (``example_set`` +
     ``tracking``), exactly as :func:`keypoint_dataset` takes it. Validates both halves up front, reserves the record and spawns
     the detached distill coordinator; returns an ``AttachedDistillRun``.
 
@@ -757,7 +759,7 @@ def distill_keypoints(
         "name": str(name).strip(),
         "base_model": base_model,
         "trainer_id": trainer_id,
-        # The teacher as resolved at launch (the detect runs; or the patch method's
+        # The teacher as resolved at launch (the detect runs; or the keypoint method's
         # example-set snapshot, settings and tracking runs): the label stage replays it,
         # never the live set (§12).
         "teacher": ({**teacher, "compute": compute.to_dict()} if by_model else teacher),

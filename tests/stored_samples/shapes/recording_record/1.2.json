@@ -1,0 +1,848 @@
+{
+  "format": "recording_record",
+  "number": 1,
+  "revision": 2,
+  "shapes": {
+    "recording.yaml": {
+      "members": {
+        "arenas": {
+          "list": {
+            "members": {
+              "id": "str",
+              "n_vertices": "int",
+              "name": "str"
+            },
+            "optional": []
+          }
+        },
+        "calibration": {
+          "members": {
+            "distance_mm": {
+              "any_of": [
+                "float",
+                "null"
+              ]
+            },
+            "pixels_per_mm": "float",
+            "points": {
+              "any_of": [
+                {
+                  "list": {
+                    "list": "float"
+                  }
+                },
+                "null"
+              ]
+            },
+            "ref_resolution": {
+              "list": "int"
+            },
+            "schema_version": "int"
+          },
+          "optional": []
+        },
+        "created_at": "str",
+        "detection_runs": {
+          "list": {
+            "members": {
+              "batch_size": "int",
+              "conf_threshold": "float",
+              "created_at": "str",
+              "every_n_frames": "int",
+              "id": "str",
+              "model_id": "str",
+              "model_variant": "null",
+              "output": "str",
+              "processing_run_id": "str",
+              "prompt_classes": {
+                "list": "str"
+              },
+              "prompt_fingerprint": "str",
+              "status": "str",
+              "weights_source": "str"
+            },
+            "optional": [
+              "processing_run_id"
+            ]
+          }
+        },
+        "embedding_runs": {
+          "list": {
+            "members": {
+              "align": "str",
+              "bg_color_scope": "str",
+              "canvas_scope": "str",
+              "channel_order": "str",
+              "constructor": "str",
+              "created_at": "str",
+              "every_n_frames": "int",
+              "facing_camera_ratio": "float",
+              "heading": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              },
+              "heading_cutoff": "null",
+              "heading_definition": {
+                "any_of": [
+                  {
+                    "members": {
+                      "back": {
+                        "list": "str"
+                      },
+                      "front": {
+                        "list": "str"
+                      }
+                    },
+                    "optional": []
+                  },
+                  "null"
+                ]
+              },
+              "id": "str",
+              "input_size": "null",
+              "keypoint_run_id": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              },
+              "keypoint_track_identity": {
+                "any_of": [
+                  {
+                    "members": {
+                      "identity": {
+                        "members": {
+                          "config": {
+                            "members": {
+                              "decode_cutoff": "null",
+                              "despike": "bool",
+                              "despike_floor": "float",
+                              "despike_k": "float",
+                              "despike_window_s": "float",
+                              "mirror_weight": "float",
+                              "missing_penalty": "float",
+                              "smooth": "bool",
+                              "smooth_kernel": "str",
+                              "smooth_min_points": "int",
+                              "smooth_truncate": "float",
+                              "smooth_window_s": "float",
+                              "transition_sigma_body": "float"
+                            },
+                            "optional": []
+                          },
+                          "match": {
+                            "members": {
+                              "mask_grow": "float",
+                              "min_inside": "float"
+                            },
+                            "optional": []
+                          },
+                          "method": "str",
+                          "tracking_identity": {
+                            "members": {
+                              "identity": {
+                                "members": {
+                                  "arena_ids": {
+                                    "list": "empty"
+                                  },
+                                  "every_n_frames": "int",
+                                  "hyperparams": {
+                                    "members": {
+                                      "conf_threshold": "float",
+                                      "iou_threshold": "float",
+                                      "max_secondary": "int",
+                                      "num_subjects": "int",
+                                      "require_contiguous": "bool",
+                                      "secondary_conf": "float"
+                                    },
+                                    "optional": []
+                                  },
+                                  "tracker_id": "str"
+                                },
+                                "optional": []
+                              },
+                              "module": "str",
+                              "parent": {
+                                "members": {
+                                  "identity": {
+                                    "members": {
+                                      "conf_threshold": "float",
+                                      "every_n_frames": "int",
+                                      "model_id": "str",
+                                      "model_variant": "null",
+                                      "prompt_classes": {
+                                        "list": "str"
+                                      },
+                                      "prompt_fingerprint": "str",
+                                      "weights_source": "str"
+                                    },
+                                    "optional": []
+                                  },
+                                  "module": "str",
+                                  "parent": {
+                                    "members": {
+                                      "root": "bool"
+                                    },
+                                    "optional": []
+                                  }
+                                },
+                                "optional": []
+                              }
+                            },
+                            "optional": []
+                          }
+                        },
+                        "optional": []
+                      },
+                      "module": "str",
+                      "parent": {
+                        "members": {
+                          "identity": {
+                            "members": {
+                              "backbone_id": "str",
+                              "backbone_variant": "str",
+                              "crop_px": "int",
+                              "decode": "str",
+                              "every_n_frames": "int",
+                              "example_set_digest": "str",
+                              "matching": {
+                                "members": {
+                                  "len_floor": "float",
+                                  "len_tol": "float",
+                                  "refine_tau": "float",
+                                  "side_penalty": "float",
+                                  "skel_tau": "float",
+                                  "topk": "int",
+                                  "topk_wide": "int"
+                                },
+                                "optional": []
+                              },
+                              "min_pose_confidence": "null",
+                              "model_id": "str",
+                              "model_variant": "str",
+                              "n_candidates": "int",
+                              "side_rule": "str",
+                              "skeleton_digest": "str",
+                              "weights_source": "null"
+                            },
+                            "optional": []
+                          },
+                          "module": "str",
+                          "parent": {
+                            "members": {
+                              "identity": {
+                                "members": {
+                                  "conf_threshold": "float",
+                                  "every_n_frames": "int",
+                                  "model_id": "str",
+                                  "model_variant": "null",
+                                  "prompt_classes": {
+                                    "list": "str"
+                                  },
+                                  "prompt_fingerprint": "str",
+                                  "weights_source": "str"
+                                },
+                                "optional": []
+                              },
+                              "module": "str",
+                              "parent": {
+                                "members": {
+                                  "root": "bool"
+                                },
+                                "optional": []
+                              }
+                            },
+                            "optional": []
+                          }
+                        },
+                        "optional": []
+                      }
+                    },
+                    "optional": []
+                  },
+                  "null"
+                ]
+              },
+              "max_gap_s": "float",
+              "mirror_hold_s": "float",
+              "model_id": "str",
+              "model_variant": "str",
+              "output": "str",
+              "processing_run_id": "str",
+              "readout": "null",
+              "resize": "null",
+              "status": "str",
+              "track_ids": {
+                "list": "int"
+              },
+              "tracking_run_id": "str"
+            },
+            "optional": [
+              "processing_run_id"
+            ]
+          }
+        },
+        "id": "str",
+        "keypoint_detect_runs": {
+          "list": {
+            "members": {
+              "backbone_id": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              },
+              "backbone_variant": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              },
+              "created_at": "str",
+              "crop_px": {
+                "any_of": [
+                  "int",
+                  "null"
+                ]
+              },
+              "decode": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              },
+              "detection_run_id": "str",
+              "every_n_frames": "int",
+              "example_set_digest": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              },
+              "example_set_id": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              },
+              "id": "str",
+              "matching": {
+                "any_of": [
+                  {
+                    "members": {
+                      "batch": "int",
+                      "copies": {
+                        "members": {
+                          "angle": {
+                            "list": "int"
+                          },
+                          "brightness": "int",
+                          "contrast": {
+                            "list": "float"
+                          },
+                          "count": "int",
+                          "mirror": "bool",
+                          "scale": {
+                            "list": "float"
+                          },
+                          "seed": "int",
+                          "shift": "float"
+                        },
+                        "optional": []
+                      },
+                      "dropout": "float",
+                      "head": "str",
+                      "learning_rate": "float",
+                      "len_floor": "float",
+                      "len_tol": "float",
+                      "readout_radius": "int",
+                      "refine_tau": "float",
+                      "seeds": {
+                        "list": "int"
+                      },
+                      "side_penalty": "float",
+                      "skel_tau": "float",
+                      "steps": "int",
+                      "target_sigma": "float",
+                      "topk": "int",
+                      "topk_wide": "int",
+                      "version": "int",
+                      "warmup": "float",
+                      "weight_decay": "float",
+                      "width": "int"
+                    },
+                    "optional": [
+                      "batch",
+                      "copies",
+                      "dropout",
+                      "head",
+                      "learning_rate",
+                      "len_floor",
+                      "len_tol",
+                      "readout_radius",
+                      "refine_tau",
+                      "seeds",
+                      "side_penalty",
+                      "skel_tau",
+                      "steps",
+                      "target_sigma",
+                      "topk",
+                      "topk_wide",
+                      "version",
+                      "warmup",
+                      "weight_decay",
+                      "width"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "min_pose_confidence": {
+                "any_of": [
+                  "float",
+                  "null"
+                ]
+              },
+              "model_id": "str",
+              "model_variant": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              },
+              "n_candidates": "int",
+              "output": "str",
+              "processing_run_id": "str",
+              "side_rule": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              },
+              "skeleton_digest": "str",
+              "status": "str",
+              "weights_source": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              }
+            },
+            "optional": [
+              "processing_run_id"
+            ]
+          }
+        },
+        "keypoint_track_runs": {
+          "list": {
+            "members": {
+              "config": {
+                "members": {
+                  "decode_cutoff": "null",
+                  "despike": "bool",
+                  "despike_floor": "float",
+                  "despike_k": "float",
+                  "despike_window_s": "float",
+                  "mirror_weight": "float",
+                  "missing_penalty": "float",
+                  "smooth": "bool",
+                  "smooth_kernel": "str",
+                  "smooth_min_points": "int",
+                  "smooth_truncate": "float",
+                  "smooth_window_s": "float",
+                  "transition_sigma_body": "float"
+                },
+                "optional": [
+                  "decode_cutoff",
+                  "mirror_weight",
+                  "missing_penalty",
+                  "transition_sigma_body"
+                ]
+              },
+              "created_at": "str",
+              "detect_run_id": "str",
+              "id": "str",
+              "match": {
+                "members": {
+                  "mask_grow": "float",
+                  "min_inside": "float"
+                },
+                "optional": []
+              },
+              "method": "str",
+              "output": "str",
+              "processing_run_id": "str",
+              "skeleton_digest": "str",
+              "status": "str",
+              "tracking_identity": {
+                "members": {
+                  "identity": {
+                    "members": {
+                      "arena_ids": {
+                        "list": "empty"
+                      },
+                      "every_n_frames": "int",
+                      "hyperparams": {
+                        "members": {
+                          "conf_threshold": "float",
+                          "iou_threshold": "float",
+                          "max_secondary": "int",
+                          "num_subjects": "int",
+                          "require_contiguous": "bool",
+                          "secondary_conf": "float"
+                        },
+                        "optional": []
+                      },
+                      "tracker_id": "str"
+                    },
+                    "optional": []
+                  },
+                  "module": "str",
+                  "parent": {
+                    "members": {
+                      "identity": {
+                        "members": {
+                          "conf_threshold": "float",
+                          "every_n_frames": "int",
+                          "model_id": "str",
+                          "model_variant": "null",
+                          "prompt_classes": {
+                            "list": "str"
+                          },
+                          "prompt_fingerprint": "str",
+                          "weights_source": "str"
+                        },
+                        "optional": []
+                      },
+                      "module": "str",
+                      "parent": {
+                        "members": {
+                          "root": "bool"
+                        },
+                        "optional": []
+                      }
+                    },
+                    "optional": []
+                  }
+                },
+                "optional": []
+              },
+              "tracking_run_id": "str"
+            },
+            "optional": [
+              "processing_run_id"
+            ]
+          }
+        },
+        "name": "str",
+        "points": {
+          "list": {
+            "members": {
+              "active": "null",
+              "id": "str",
+              "n_vertices": "int",
+              "name": "str"
+            },
+            "optional": []
+          }
+        },
+        "rois": {
+          "list": {
+            "members": {
+              "active": "null",
+              "id": "str",
+              "n_vertices": "int",
+              "name": "str"
+            },
+            "optional": []
+          }
+        },
+        "schema_version": "int",
+        "streams": {
+          "list": {
+            "members": {
+              "alignment": {
+                "members": {
+                  "active": "str",
+                  "offset_ns": "int"
+                },
+                "optional": []
+              },
+              "clock": "str",
+              "columns": {
+                "list": "str"
+              },
+              "dtypes": {
+                "members": {
+                  "code": "str",
+                  "end_frame": "str",
+                  "end_t_ns": "str",
+                  "label": "str",
+                  "light": "str",
+                  "start_frame": "str",
+                  "subject": "str",
+                  "t_ns": "str",
+                  "temperature": "str"
+                },
+                "optional": [
+                  "code",
+                  "end_frame",
+                  "end_t_ns",
+                  "label",
+                  "light",
+                  "start_frame",
+                  "subject",
+                  "temperature"
+                ]
+              },
+              "files": {
+                "list": {
+                  "members": {
+                    "file": "str",
+                    "index": "int"
+                  },
+                  "optional": []
+                }
+              },
+              "importer": "str",
+              "metadata": {
+                "map": {
+                  "any_of": [
+                    {
+                      "list": "str"
+                    },
+                    {
+                      "members": {
+                        "1": "str",
+                        "10": "str",
+                        "100": "str",
+                        "11": "str",
+                        "12": "str",
+                        "13": "str",
+                        "14": "str",
+                        "15": "str",
+                        "16": "str",
+                        "17": "str",
+                        "18": "str",
+                        "19": "str",
+                        "2": "str",
+                        "20": "str",
+                        "21": "str",
+                        "22": "str",
+                        "23": "str",
+                        "24": "str",
+                        "25": "str",
+                        "26": "str",
+                        "27": "str",
+                        "28": "str",
+                        "29": "str",
+                        "3": "str",
+                        "30": "str",
+                        "4": "str",
+                        "5": "str",
+                        "6": "str",
+                        "7": "str",
+                        "8": "str",
+                        "9": "str",
+                        "bite": "str",
+                        "groom": "str",
+                        "rear": "str"
+                      },
+                      "optional": [
+                        "1",
+                        "10",
+                        "100",
+                        "11",
+                        "12",
+                        "13",
+                        "14",
+                        "15",
+                        "16",
+                        "17",
+                        "18",
+                        "19",
+                        "2",
+                        "20",
+                        "21",
+                        "22",
+                        "23",
+                        "24",
+                        "25",
+                        "26",
+                        "27",
+                        "28",
+                        "29",
+                        "3",
+                        "30",
+                        "4",
+                        "5",
+                        "6",
+                        "7",
+                        "8",
+                        "9",
+                        "bite",
+                        "groom",
+                        "rear"
+                      ]
+                    },
+                    "str"
+                  ]
+                }
+              },
+              "name": "str",
+              "origin": "str",
+              "raw": {
+                "list": {
+                  "members": {
+                    "file": "str",
+                    "index": "int",
+                    "role": "str"
+                  },
+                  "optional": []
+                }
+              },
+              "role": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              },
+              "sample_rate_hz": "float",
+              "shape": "str",
+              "type": "str"
+            },
+            "optional": [
+              "origin",
+              "sample_rate_hz"
+            ]
+          }
+        },
+        "tracking_runs": {
+          "list": {
+            "members": {
+              "arena_ids": {
+                "list": "str"
+              },
+              "arena_name": {
+                "any_of": [
+                  "null",
+                  "str"
+                ]
+              },
+              "created_at": "str",
+              "detection_run_id": "str",
+              "every_n_frames": "int",
+              "hyperparams": {
+                "members": {
+                  "conf_threshold": "float",
+                  "iou_threshold": "float",
+                  "iou_weight": "float",
+                  "max_merge": "int",
+                  "max_missed": "int",
+                  "max_secondary": "int",
+                  "merge_iou": "float",
+                  "merge_mask_iou": "float",
+                  "num_subjects": "int",
+                  "require_contiguous": "bool",
+                  "secondary_conf": "float"
+                },
+                "optional": [
+                  "iou_threshold",
+                  "iou_weight",
+                  "max_merge",
+                  "max_missed",
+                  "max_secondary",
+                  "merge_iou",
+                  "merge_mask_iou",
+                  "num_subjects"
+                ]
+              },
+              "id": "str",
+              "output": "str",
+              "processing_run_id": "str",
+              "status": "str",
+              "tracker_id": "str"
+            },
+            "optional": [
+              "processing_run_id"
+            ]
+          }
+        },
+        "video": {
+          "members": {
+            "files": {
+              "list": {
+                "members": {
+                  "file": "str",
+                  "fingerprint": {
+                    "members": {
+                      "mtime_ns": "int",
+                      "sha256_ends": "str",
+                      "size": "int"
+                    },
+                    "optional": []
+                  },
+                  "frame_count": "int",
+                  "id": "str",
+                  "index": "int",
+                  "origin": {
+                    "members": {
+                      "rel": "str",
+                      "root": "str"
+                    },
+                    "optional": []
+                  },
+                  "source": {
+                    "members": {
+                      "rel": "str",
+                      "root": "str"
+                    },
+                    "optional": []
+                  },
+                  "timestamps": {
+                    "members": {
+                      "active": "str",
+                      "generated": "str",
+                      "user": "null"
+                    },
+                    "optional": []
+                  }
+                },
+                "optional": [
+                  "file",
+                  "frame_count",
+                  "origin",
+                  "source"
+                ]
+              }
+            },
+            "fps_actual": "float",
+            "fps_container": "float",
+            "fps_source": "str",
+            "resolution": {
+              "list": "int"
+            },
+            "storage": "str",
+            "total_duration_s": "float"
+          },
+          "optional": []
+        }
+      },
+      "optional": [
+        "arenas",
+        "calibration",
+        "detection_runs",
+        "embedding_runs",
+        "keypoint_detect_runs",
+        "keypoint_track_runs",
+        "points",
+        "rois",
+        "streams",
+        "tracking_runs",
+        "video"
+      ]
+    }
+  }
+}

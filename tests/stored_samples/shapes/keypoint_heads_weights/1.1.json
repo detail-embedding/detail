@@ -1,0 +1,309 @@
+{
+  "format": "keypoint_heads_weights",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{heads}.npz": {
+      "arrays": {
+        "channels": {
+          "dtype": "int64",
+          "shape": []
+        },
+        "head_0/0.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_0/0.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "C",
+            1,
+            1
+          ]
+        },
+        "head_0/1.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_0/1.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_0/11.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_0/11.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "W/2",
+            1,
+            1
+          ]
+        },
+        "head_0/4.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_0/4.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "W",
+            3,
+            3
+          ]
+        },
+        "head_0/5.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_0/5.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_0/8.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_0/8.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "W",
+            3,
+            3
+          ]
+        },
+        "head_0/9.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_0/9.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_1/0.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_1/0.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "C",
+            1,
+            1
+          ]
+        },
+        "head_1/1.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_1/1.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_1/11.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_1/11.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "W/2",
+            1,
+            1
+          ]
+        },
+        "head_1/4.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_1/4.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "W",
+            3,
+            3
+          ]
+        },
+        "head_1/5.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_1/5.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_1/8.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_1/8.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "W",
+            3,
+            3
+          ]
+        },
+        "head_1/9.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_1/9.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_2/0.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_2/0.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "C",
+            1,
+            1
+          ]
+        },
+        "head_2/1.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_2/1.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_2/11.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_2/11.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "W/2",
+            1,
+            1
+          ]
+        },
+        "head_2/4.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_2/4.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "W",
+            3,
+            3
+          ]
+        },
+        "head_2/5.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_2/5.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_2/8.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_2/8.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N",
+            "W",
+            3,
+            3
+          ]
+        },
+        "head_2/9.bias": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "head_2/9.weight": {
+          "dtype": "float32",
+          "shape": [
+            "N"
+          ]
+        },
+        "taught": {
+          "dtype": "bool",
+          "shape": [
+            "N"
+          ]
+        }
+      }
+    }
+  }
+}

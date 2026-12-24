@@ -71,7 +71,7 @@ a right one, green for the middle of the body. The point's **Side** setting name
 - **Pairs matter.** Marking the ears as a pair is how Detail keeps the left ear and the right
   ear apart, rather than letting them swap.
 - **Choose points you can see.** A point hidden on most frames, such as a paw from above,
-  gives the teacher little to match.
+  gives the teacher little to learn from.
 - **Plan for the heading.** [Generate pose embeddings](embedding.md) turns
   every animal by a heading made from front and back points, so include points at the front
   and the back of the body. With the five-point skeleton above, use `nose` as the front and
@@ -138,7 +138,7 @@ fully marked beside it.
 With **Midline (3 points)**, click the tip of the nose for `head`, the middle of the back for
 `midpoint`, and the base of the tail, where it leaves the body, for `tail`. When the head is
 tucked under the body, mark `head` **Not visible**. Put each point on the same spot of the
-body on every frame: the teacher matches what the picture looks like there.
+body on every frame: the teacher learns what the picture looks like there.
 
 ### Left and right
 
@@ -149,12 +149,13 @@ with the nose pointing up the screen, the animal's left ear is on the left of th
 
 ### What makes a good example set
 
-- **One to three frames** is recommended, and one is often enough. More frames of the same
-  pose add little; frames of different poses add more. That is why **Varied frames** picks
+- **Three or more frames** is recommended. With one or two, choose **DINOv3 patch matching** as
+  the **Method** ([the two methods](#the-two-teaching-methods)). More frames of the same pose add
+  little; frames of different poses add more. That is why **Varied frames** picks
   them. Recordings with many occlusions may need upwards of 50, and side-view and isometric ones
   more than from above: see [Work with a side-view or isometric recording](#work-with-a-side-view-or-isometric-recording).
-- **Boxes that differ.** If your boxes differ in lighting or camera angle, make the one to
-  three frames from different boxes. **Varied frames** picks from every recording; check the
+- **Boxes that differ.** If your boxes differ in lighting or camera angle, make the
+  frames from different boxes. **Varied frames** picks from every recording; check the
   list names the boxes you want.
 - **Mark what you see.** If a point is hidden, mark it **Not visible** rather than guessing
   where it would be. The teacher learns from both.
@@ -213,24 +214,29 @@ The marking window opens on the first recording.
 
 ## Set the score cutoff
 
-**Use this when** you have marked an example set and the **Distill new model** dialog still
-has **Distill** grayed out, waiting for a **Score cut-off**.<br>
+**Use this when** you have marked an example set and want to check the teacher, or to choose
+the **Score cut-off** yourself, before you distill.<br>
 **Where:** Models › **＋ Distill new model** › **Test cut-off…**
 
-The teacher gives each point it places a **score**: how much the spot looks like your
-examples. Points under the **Score cut-off** are taught to the student as not visible.
-dinov3_match has no default cutoff, so **Distill** stays grayed out until you set one.
+The teacher gives each point it places a **score**: how sure it is of the spot. Points under
+the **Score cut-off** are taught to the student as not visible. **DINOv3 convolutional head**
+starts at 0.5, so you can leave the field as it is. **DINOv3 patch matching** has no default
+cutoff, so with it **Distill** stays grayed out until you set one.
 
 1. In the **Distill new model** dialog, with your example set chosen under **Example set**,
    click **Test cut-off…**, beside **Score cut-off**.
-2. Wait for the teacher to place points on 12 frames. That can take a few minutes, most of
-   it loading the teacher.
+2. Wait for the teacher to place points on 12 frames. That can take a few minutes. The first
+   time an example set is used, the convolutional head trains on it first: about a minute on a
+   GPU, tens of minutes without one. The distill reuses what it learned.
 3. Move the slider. The frames update as you slide.
 4. Stop where most points are filled and sit on the right part of the body.
 5. Click **Use this cut-off**.
 
 **Test cut-off…** is grayed out, with the reason, until an example set is chosen and a
 recording has tracking.
+
+The picture was taken with **DINOv3 patch matching**, whose scores mean something else; the
+controls are the same.
 
 ![The Test cutoff window: 12 frames with the teacher's points drawn, filled where they are taught and hollow where they are under the cutoff; the score cutoff slider at 0.75, with 34 of 36 points taught; and the check against your example clicks: a median of 20.7 pixels, 11.3% of body size, at or above the cutoff. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/test-cutoff.png)
 
@@ -278,19 +284,19 @@ doing its job: raising it keeps fewer, better points.
 every frame.<br>
 **Where:** Models › **＋ Distill new model** › **Keypoints**
 
-You need tracking ([Detect and track](detect-and-track.md)), an
-[example set](#mark-an-example-set), and a [score cutoff](#set-the-score-cutoff). The
-last two are made from this same dialog.
+You need tracking ([Detect and track](detect-and-track.md)) and an
+[example set](#mark-an-example-set), which is made from this same dialog. Checking the
+[score cutoff](#set-the-score-cutoff) first is recommended.
 
 1. Click **Models** in the list on the left, then **＋ Distill new model**. Set **Model
    type** to **Keypoints** and type a **Name**.
-2. Leave **Teacher** at **Patch method + example set**, with **Method** **dinov3_match** and
-   **Size** **vit_large**. These are already chosen.
+2. Leave **Teacher** at **Keypoint method + example set**, with **Method** **DINOv3
+   convolutional head** and **Size** **vit_large**. These are already chosen.
 3. Check **Tracking**. It is already chosen when there is one, and says on how many
    recordings it is.
 4. Set **Frames to label**. Fewer frames label faster: it starts at 1000, and 300 is plenty
    for a few short videos.
-5. Choose your **Example set**, and set the **Score cut-off** with **Test cut-off…**.
+5. Choose your **Example set**, and check the **Score cut-off** with **Test cut-off…**.
 6. Click **▶ Advanced Settings**, and set **Batch size** as for the detector ([Batch size and
    your GPU](detect-and-track.md#batch-size-and-your-gpu)).
 7. Click **Distill**.
@@ -313,7 +319,7 @@ distill.
 ### How a keypoint model is made
 
 Detail makes a keypoint model the same way it makes a fast detector: by distilling. You mark
-the points by hand on one to three frames, an **example set**. A slow, careful **teacher** uses
+the points by hand on a few frames, an **example set**. A slow, careful **teacher** uses
 those to place the points on a few hundred more frames. A small fast **student** model then
 trains on the teacher's frames, and the student places keypoints on every frame of every
 video. [Keypoints](../concepts.md#keypoints) in Core concepts says more.
@@ -323,18 +329,32 @@ video. [Keypoints](../concepts.md#keypoints) in Core concepts says more.
 In SLEAP or DeepLabCut, you mark the points by hand on hundreds of frames, and a network
 trains on your marks. A new camera or setup usually needs more frames marked.
 
-In Detail, from top-down or side-view recordings, you mark one to three, and one is often
-enough. Isometric recordings, or recordings with many
-occlusions, may need upwards of 50 examples. The teacher, **dinov3_match**, a large image
-model that has already learned what images look like, needs no training: on a new frame it
-puts each point where the picture looks most like the spot you marked. It does that on a few
-hundred frames, and the student trains on those, so the hundreds of frames are marked for
-you.
+In Detail, from top-down or side-view recordings, you mark a few: three or more is
+recommended. Isometric recordings, or recordings with many occlusions, may need upwards of 50
+examples. The teacher reads each frame with DINOv3, a large
+image model that has already learned what images look like, so a few marks are enough to teach
+it where your points are. It places them on a few hundred frames, and the student trains on
+those, so the hundreds of frames are marked for you.
+
+### The two teaching methods
+
+| | **DINOv3 convolutional head** | **DINOv3 patch matching** |
+|---|---|---|
+| How it places a point | Small networks, trained on your example frames, say where each point is | Puts each point where the picture looks most like the spot you marked |
+| Example frames | Three or more; more frames of different poses keep helping | One or two; more add little |
+| Before its first use | Trains once per example set: about a minute on a GPU, tens of minutes without one | Nothing to train |
+| **Score cut-off** | Starts at 0.5 | None to start with: you set one |
+
+The convolutional head is the default. When the example set has fewer than three marked frames,
+a line under it says patch matching may do better; the choice stays yours. A cutoff chosen for
+one method does not suit the other, so changing the method clears it.
+
+### How the work compares
 
 | | SLEAP or DeepLabCut | Detail |
 |---|---|---|
-| Frames you mark | Hundreds | One to three; 50 or more for isometric or heavily occluded views |
-| What trains on them | A network, on your marks | Nothing: the teacher matches them, and the student trains on the teacher's frames |
+| Frames you mark | Hundreds | Three or more; 50 or more for isometric or heavily occluded views |
+| What trains on them | A network, on your marks | The teacher's small networks, on your marks; then the student, on the teacher's frames |
 | Your time | Hours of marking | About 20 minutes |
 | Points | As precise as your marking and training | Close, not exact |
 
@@ -366,6 +386,9 @@ is, is what the cutoff test measures.
 
 ### The Distill new model dialog
 
+The picture was taken with **DINOv3 patch matching** as the method, when the teacher was called
+**Patch method + example set**; the controls are the same.
+
 ![The Distill new model dialog for keypoints: model type Keypoints, the name mouse keypoints, the teacher Patch method + example set with dinov3_match at vit_large, the skeleton Midline (3 points), the example set mouse overhead with 11 of 11 frames, the tracking, 300 frames to label, the score cutoff still to set, the student yolo11s-pose.pt, and Distill grayed out with its reason at the bottom. Numbered markers sit on every control.](../assets/user-guides/single-animal/keypoints/distill-keypoints.png)
 
 | # | Control | What it does |
@@ -373,8 +396,8 @@ is, is what the cutoff test measures.
 | 1 | **Model type** | **Keypoints** makes a keypoint model. |
 | 2 | **Name** | The new model's name. The student is named after it. |
 | 3 | **Experiment** | Which experiment's recordings to learn from. |
-| 4 | **Teacher** | What labels the frames. **Patch method + example set** places the points from your example set. **Finished keypoint detect run** uses a keypoint run you already have instead. |
-| 5 | **Method** | The patch method. **dinov3_match** is the one to use. |
+| 4 | **Teacher** | What labels the frames. **Keypoint method + example set** places the points from your example set. **Finished keypoint detect run** uses a keypoint run you already have instead. |
+| 5 | **Method** | How the teacher learns from your example set: **DINOv3 convolutional head**, the default, or **DINOv3 patch matching** ([the two methods](#the-two-teaching-methods)). |
 | 6 | **Size** | The method's size. **vit_large** is the most accurate, and the one downloaded in [Configure Detail](../user-guides/configure.md). |
 | 7 | **Skeleton** | The points to mark and the lines joining them. The presets come first: **Midline (3 points)** is `head`, `midpoint` and `tail`, joined in a line, and **Midline (2 points)** is the head and tail alone. Your own skeletons are listed after them ([Make your own skeleton](#make-your-own-skeleton)). |
 | 8 | **Example set** | Which example set the teacher learns from. The count beside it says how many of its frames are fully marked. |
@@ -383,7 +406,7 @@ is, is what the cutoff test measures.
 | 11 | **Delete set…** | Deletes the chosen example set, after asking. |
 | 12 | **Tracking** | Which tracking the teacher's frames are taken from, and on how many recordings it is. |
 | 13 | **Frames to label** | How many frames the teacher labels, spread across the recordings and over time. |
-| 14 | **Score cut-off** | How sure the teacher must be of a point to teach it to the student. dinov3_match has no default, so you set one ([Set the score cutoff](#set-the-score-cutoff)). |
+| 14 | **Score cut-off** | How sure the teacher must be of a point to teach it to the student. The convolutional head starts at 0.5; patch matching has no default, so you set one ([Set the score cutoff](#set-the-score-cutoff)). |
 | 15 | **Test cut-off…** | Shows the teacher's points on a few frames at a cutoff. |
 | 16 | **Student** | The fast model that learns from the teacher's frames. `yolo11s-pose.pt` is a small one. |
 | 17 | **Advanced Settings** | Opens more settings, below. |
@@ -442,12 +465,12 @@ placed on the video.
 | 4 | **Select all** | Ticks every recording. |
 | 5 | **Clear** | Unticks them. |
 | 6 | **Detection run** | Which detection to place keypoints on, and on how many of the ticked recordings it is. |
-| 7 | **Method** | What places the points. Your student is fast. The teacher, **dinov3_match**, is also listed, and is much slower. |
+| 7 | **Method** | What places the points. Your student is fast. The two teaching methods are also listed, and are much slower. |
 | 8 | **Size / variant** | A size of the method, for a method that comes in sizes. Empty for a student. |
 | 9 | **Minimum pose confidence** | Keep a pose only if the student is at least this sure of the whole animal. The method's default is right for one animal. |
 | 10 | **Use every** | Place keypoints on every frame (1), or fewer. |
 | 11 | **Batch size** | How many frames go through the GPU at once. It changes only the speed. Lower it if the run stops with out of memory. |
-| 12 | **Test keypoints** | Tries a teacher method, such as **dinov3_match**, on a few frames first. Grayed out for a student: run it, and look at its points on the video. |
+| 12 | **Test keypoints** | Tries a teaching method, such as **DINOv3 convolutional head**, on a few frames first. Grayed out for a student: run it, and look at its points on the video. |
 | 13 | **Advanced Settings** | Opens more settings, including where the run works. Leave them as they are. |
 | 14 | **Run** | Starts the run. |
 | 15 | **Cancel** | Closes the dialog without starting anything. |

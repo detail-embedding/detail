@@ -277,6 +277,8 @@ def test_keypoint_method_class_knows_a_student_as_well_as_a_registered_method(tm
     assert default_cutoff(detect) == student_cutoff, "the export's display cut-off"
     track = SimpleNamespace(meta={"config": {}})
     assert _heading_cutoff(track, detect) == student_cutoff, "the heading's cut-off"
+    empty = SimpleNamespace(meta={"config": {"decode_cutoff": None}})
+    assert _heading_cutoff(empty, detect) == student_cutoff, "None is the method's own"
 
 
 # --- pose models are kept out of detection (§12 *Keypoint models in the catalog*) ----- #

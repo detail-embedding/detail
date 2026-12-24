@@ -1224,7 +1224,7 @@ class DistillOrchestrator:
         # frozen on the prior phase (§6 progress rule).
         self._emit_fold("labeling", 0, 0.0, "starting labeling")
         if self._kind == "keypoints":
-            # The teacher is finished keypoint detect runs, or the patch method resolved
+            # The teacher is finished keypoint detect runs, or the keypoint method resolved
             # and copied at launch (§12 *Distill keypoints*); its config was resolved then.
             teacher = cfg["teacher"]
             if teacher["kind"] == "model":
@@ -4155,7 +4155,7 @@ class Experiment:
         The teacher is ``detect_runs`` (finished keypoint detect runs: recording names or ids,
         each with a run id or ``None`` for the only one; ``tracking=`` may name the tracking
         run each recording's poses are assigned to, else the one on the detect run's
-        detection run) or the patch method (``example_set=``, ``tracking=``, ``model_id=``,
+        detection run) or a keypoint method (``example_set=``, ``tracking=``, ``model_id=``,
         ``label_compute=``); the other options are ``KeypointDatasetConfig``'s. Returns a
         ``DatasetRun``."""
         from detail.api import keypoint_distill as _kd
@@ -4164,7 +4164,7 @@ class Experiment:
 
     def test_keypoints(self, detect_runs=None, **options):
         """Test a keypoint teacher on about a dozen frames drawn the way a distill would, with
-        the held-out check against the example clicks; writes nothing (§12, *Test
+        the held-out check against the example clicks; writes no run (§12, *Test
         cut-off…*). Takes ``distill_keypoints``'s teacher keywords plus ``n_frames`` and
         ``seed``. Returns a ``TeacherTest``."""
         from detail.api import keypoint_distill as _kd
@@ -4175,7 +4175,7 @@ class Experiment:
         self, name: str, detect_runs=None, n_frames: int | None = None, **options
     ) -> "AttachedDistillRun":
         """Distill a teacher into a fast YOLO-pose student in one durable run (label →
-        train → register). The teacher is ``detect_runs`` or the patch method
+        train → register). The teacher is ``detect_runs`` or a keypoint method
         (``example_set=`` + ``tracking=``), as :meth:`keypoint_dataset` takes it. Options:
         ``KeypointDatasetConfig``'s fields plus ``base_model`` (a ``-pose`` checkpoint),
         ``trainer_id``, ``hyperparams``, ``train_compute`` and ``label_compute``. Returns an

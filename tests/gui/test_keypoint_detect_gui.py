@@ -34,7 +34,7 @@ def test_the_form_opens_on_auto_and_asks_for_the_detection_run_first(form):
     assert config["decode"] is None and config["side_rule"] is None  # "auto" rows
     assert config["crop_px"] is None and config["batch_size"] == 16
     assert config["example_set_id"] is None and config["detection_spec"] is None
-    assert config["model_id"] == "dinov3_match"
+    assert config["model_id"] == "dinov3_conv_head"
     assert config["min_pose_confidence"] is None
     assert not {"tracking_spec", "track_ids", "all_tracks"} & set(config)
     assert form.validation_error() == (
@@ -245,9 +245,9 @@ def test_a_method_with_only_a_smaller_size_installed_is_offered_on_that_size(
 def test_with_no_supported_size_installed_the_form_names_what_to_install(
     qapp, monkeypatch
 ):
-    """Reported from the app: only DINOv3 `vit_small` installed, which `dinov3_match` does
-    not use (§26: large default, base), and the form said only "Install models via Model
-    manager" — where `dinov3_match` has no row. It names the row and the sizes."""
+    """Reported from the app: only DINOv3 `vit_small` installed, which the example-set
+    methods do not use (§26: large default, base), and the form said only "Install models
+    via Model manager" — where they have no row. It names the row and the sizes."""
     from detail.api import models as api_models
 
     monkeypatch.setattr(
@@ -256,8 +256,9 @@ def test_with_no_supported_size_installed_the_form_names_what_to_install(
     form = GUI_MODULES["keypoint_detect"].config_widget()
     message = form.validation_error()
     assert message == (
-        "No keypoint method can run here: dinov3_match needs dinov3_vit vit_large or "
-        "vit_base installed. Install it on the Model manager."
+        "No keypoint method can run here: dinov3_conv_head needs dinov3_vit vit_large or "
+        "vit_base installed; dinov3_match needs dinov3_vit vit_large or "
+        "vit_base installed. Install one on the Model manager."
     )
     assert form._no_methods.text() == message
 

@@ -42,6 +42,7 @@ _BASE_RUNNERS: tuple[str, ...] = (
     "detail.models.trained_yolo",
     "detail.models.dinov3",
     "detail.models.patch_match",  # dinov3_match (§26); its package import registers it
+    "detail.models.keypoint_heads",  # dinov3_conv_head (§26), the default for new work
     "detail.models.yolo_pose",  # the distilled keypoint student (§12), resolved by record
 )
 

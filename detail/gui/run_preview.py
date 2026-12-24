@@ -686,6 +686,7 @@ class InputImageScrubber(Dialog):
             from detail.pipeline.embedding import (
                 _alignment_settings,
                 largest_turned_mask_px,
+                _heading_cutoff,
             )
 
             keypoint_run_id = self._keypoint_run_ids.get(recording.id)
@@ -698,8 +699,10 @@ class InputImageScrubber(Dialog):
             alignment = {
                 **self._alignment,
                 "keypoint_run_id": keypoint_run_id,
-                "heading_cutoff": (track_run.meta.get("config") or {}).get(
-                    "decode_cutoff"
+                # The one rule the run itself resolves its cut-off by.
+                "heading_cutoff": _heading_cutoff(
+                    track_run,
+                    recording.keypoint_detect_run(track_run.meta["detect_run_id"]),
                 ),
             }
             canvas_px = largest_turned_mask_px(
