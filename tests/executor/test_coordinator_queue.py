@@ -28,8 +28,6 @@ two checks that need a model and a video and for the labeling and the training r
 so the real start forms start real workers. The others drive the orchestrator in the
 test's own process, with stand-ins for the start forms
 (``queue_stand_in.GivesInTurn``).
-
-Measured on the development computer: the file runs in about 40 s.
 """
 
 from __future__ import annotations
