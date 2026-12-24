@@ -3054,7 +3054,7 @@ A coordinator sets `os.environ["DETAIL_LIBRARIES_FILE"]` to its run's reference,
 A coordinator's `main` has the same first steps: the guard, kept; `Experiment.open`, which holds the experiment or returns 1 with nothing written; a kept failure recorded on the run; then `DETAIL_LIBRARIES_FILE`.
 
 - **On `LibrariesChangedError`** the worker records `failed` with the error's message as it is (without the type name a runner's exception gets), writes the message to `worker.log`, starts nothing, and exits with status 1.
-- **What follows.** The coordinator records the recording `failed` with the worker's error, as for any failed recording, and carries on with the next; each later recording fails the same way. Recordings already finished are kept. "Start the rest again" is **Retry N incomplete recordings** (`retry_run`), a new click with a fresh copy and a fresh reference.
+- **What follows.** The coordinator records the recording `failed` with the worker's error, as for any failed recording, and carries on with the next; each later recording fails the same way. Recordings already finished are kept. "Start the rest again" is **Retry N incomplete recordings** (`retry_run`), a new click with a fresh copy and a fresh reference; for a distill it is **Resume distill** (`resume_distill`).
 - **Two known limits, both stated in the docs.** A false alarm: a package of an extra installed while a run is going (a line such as `timm not installed → 1.0.3`) stops the run's next recording, though nothing the run uses changed. A miss: a library installed from a clone, whose code changes while its version string stays the same, is not seen.
 
 #### Windows
@@ -4997,7 +4997,7 @@ indistinguishable from a correct one, so it is pinned by
 `tests/api/test_distill.py::test_training_eta_tracks_the_real_remaining_time`.
 
 **Resume** (`resume_distill(run_id)`) reconciles first, then skips a **complete** label stage
-(reusing its `dataset_id`) and resumes a **cancelled or failed** model via the existing `resume_training` (a `partial` one is finished, so the train stage starts a new model).
+(reusing its `dataset_id`) and resumes a **cancelled or failed** model that left a checkpoint via the existing `resume_training`. Otherwise the train stage starts a new model: a `partial` one is finished, and one stopped before its first saved epoch has nothing to continue (`resume_training` refuses it). The libraries check always stops a training there, since it runs before the first epoch (§6).
 Labeling has no partial-resume seam (`label_dataset` mints a fresh `dataset_NNN`), so a non-complete
 label stage re-labels from scratch. `delete_distill(run_id)` prunes only the `distill/<id>/` index —
 never the produced dataset, trained model, or a promoted global model.

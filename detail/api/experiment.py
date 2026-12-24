@@ -1157,7 +1157,8 @@ class DistillOrchestrator:
     ``keypoint_dataset``) and ``Experiment.train_model`` verbatim (each its own worker +
     output dir), folding their dissimilar progress (frame-fraction, then per-epoch) into one
     ``DistillProgress`` it publishes to ``distill/<id>/progress.json``. On resume it reuses a
-    complete dataset, a complete model, and resumes a partial model."""
+    complete dataset and a complete model, and continues a killed or crashed training from
+    its checkpoint (or trains a new model when it left none)."""
 
     def __init__(
         self,
@@ -1339,12 +1340,22 @@ class DistillOrchestrator:
         self._emit_fold("registering", 2, 1.0, f"registered {model.get('name')}")
 
     def _model_resumable(self, model_id: str) -> bool:
-        with contextlib.suppress(FileNotFoundError):
-            record = models_store.read_model_yaml(
-                models_store.model_dir(self._experiment.dir, model_id)
-            )
-            return record.get("status") in RESUMABLE_TRAINING_STATUSES
-        return False
+        """Whether ``resume_training`` can continue this model: it ended early *and* left a
+        checkpoint. One stopped before its first saved epoch (the libraries check always
+        stops it there, §6) has nothing to continue, so the train stage starts a new one.
+        """
+        mdir = models_store.model_dir(self._experiment.dir, model_id)
+        try:
+            record = models_store.read_model_yaml(mdir)
+        except FileNotFoundError:
+            return False
+        if record.get("status") not in RESUMABLE_TRAINING_STATUSES:
+            return False
+        import_runner_modules(_PIPELINE_RUNNERS)  # registers the trainers
+        trainer_cls = TRAINERS.get(self._config["trainer_id"])
+        return (
+            trainer_cls is not None and trainer_cls().checkpoint_path(mdir) is not None
+        )
 
     def _emit_fold(
         self,
@@ -3690,7 +3701,8 @@ class Experiment:
 
     def resume_distill(self, run_id: str) -> "AttachedDistillRun":
         """Resume a terminal (failed / cancelled) distill run into the same record: reuse a
-        complete labeled dataset, resume a partial model, and re-spawn the coordinator.
+        complete labeled dataset, continue a killed or crashed training from its checkpoint
+        (or train a new model when it left none), and re-spawn the coordinator.
 
         Raises:
             FileNotFoundError: If the run record does not exist.

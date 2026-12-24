@@ -891,7 +891,8 @@ this experiment at once; `train promote` it for cross-experiment reuse.
   One bar shows the folded `labeling → training` progress with an ETA. Ctrl-C detaches (the run
   keeps going); `distill attach` to rejoin. Writes `distill_NNN` (+ its `dataset_NNN` / `model_NNN`).
 - `attach <distill_NNN>` / `resume <distill_NNN>` / `cancel <distill_NNN>`: rejoin a run, resume a
-  failed/canceled one (reuses a complete dataset, resumes a canceled or crashed training), or stop a running one.
+  failed/canceled one (reuses a complete dataset, resumes a canceled or crashed training from its
+  checkpoint, or trains a new model if it saved none), or stop a running one.
 - `list` / `status <distill_NNN>` / `delete <distill_NNN>`: inspect and remove distill runs.
   `delete` removes only the run record: its dataset and trained model stay (delete those with
   `dataset delete` / `train delete`). `status` prints the run's `kind` (`detection`, or
