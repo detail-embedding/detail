@@ -1824,7 +1824,8 @@ MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
     # The job queue (DESIGN_PLAN.md section 6, *The job queue*, *Stored formats*): a run
     # waits `pending` from its add; its worker writes its own `pid` and the `gpus` it was
     # given when it starts; reconcile fails a `pending` run no queue lists; and a run's
-    # coordinator settles a recording that a restart cut off.
+    # coordinator, started again after a restart, settles each recording that was cut
+    # off, which resets the recording's entry as a retry does.
     MayWrite(
         "job.json",
         "keys",
@@ -1835,20 +1836,15 @@ MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
     MayWrite(
         "run.yaml",
         "keys",
-        "status adopted by a reconcile or a cancel; a recording that a restart cut off"
-        " goes back to pending, with no run id, when its run's coordinator settles it",
-        (
-            "status",
-            "per_recording.*.status",
-            "per_recording.*.error",
-            "per_recording.*.run_id",
-        ),
+        "status adopted by a reconcile or a cancel",
+        ("status", "per_recording.*.status", "per_recording.*.error"),
     ),
     MayWrite(
         "run.yaml",
         "at start: keys",
         "a retry or a resume sets the status back and resets each rerun"
-        " recording's entry",
+        " recording's entry; so does a run's coordinator, started again after a"
+        " restart, for each recording the restart cut off",
         ("status", "per_recording.*"),
     ),
     MayWrite(

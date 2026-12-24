@@ -26,7 +26,8 @@ coordinator, which starts each recording's worker:
 1. it runs one recording through ``Recording.run``, a processing run with one
    recording, and waits for it;
 2. it then holds another run's ``DETAIL_LIBRARIES_FILE``, as a process started by a
-   run's own process would, and starts a processing run over two recordings. The first
+   run's own process would, and starts a processing run over two recordings, on the
+   computer's one stand-in GPU, so the queue runs them one after the other. The first
    recording's runner is the reinstall, so the second recording is refused;
 3. it writes down what the run's record and its reference say, and retries the run.
 
@@ -75,6 +76,7 @@ from detail.storage import recording as recording_store
 from detail.storage import records
 from detail.storage import run_facts
 from tests import code_stand_in
+from tests import gpu_readings
 
 #: Hang detector for one process to start and end. It takes a second or two.
 _TIMEOUT_S = 60.0
@@ -253,6 +255,7 @@ from pathlib import Path
 
 from detail.api.experiment import Experiment
 from detail.core import atomic
+from detail.core.dataclasses import ComputeTarget
 from detail.storage import runs as runs_store
 
 root, out, another_runs = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
@@ -272,7 +275,10 @@ result = {
 
 # From here on this process holds another run's libraries file.
 os.environ["DETAIL_LIBRARIES_FILE"] = another_runs
-run = experiment.run_processing("libraries_probe", recordings, {})
+# On the computer's one stand-in GPU, which the queue gives to one recording at a time:
+# the second recording's worker starts after the first one's has ended.
+on_the_gpu = {"compute": ComputeTarget("cuda", [0], None, None)}
+run = experiment.run_processing("libraries_probe", recordings, on_the_gpu)
 run.wait()
 reference = runs_store.run_dir(experiment.dir, run.id) / "libraries.yaml"
 result["run_id"] = run.id
@@ -367,8 +373,11 @@ def launched(tmp_path_factory, stand_ins) -> dict:
             code_copies.COPIES_DIR_ENV: str(copies),
             "DETAIL_CONFIG_DIR": str(root / "config"),
             "LIBRARIES_PROBE_REPORT": str(report),
-            # The launcher's own queue folder is under its config folder, and its
-            # scheduler exits a second after its last run has ended.
+            # The launcher's own queue folder is under its config folder. Its
+            # scheduler reads one stand-in GPU, and exits a second after its last run.
+            "DETAIL_GPU_STATE_FILE": str(
+                gpu_readings.write(root / "gpus.json", gpu_readings.gpu(0))
+            ),
             "DETAIL_SCHEDULER_IDLE_EXIT_S": "1",
             "DETAIL_CPU_CORES": "4",
         }
