@@ -52,20 +52,28 @@ _ORPHANS_WITH_REASONS = {
     "started_code": "reads back what a process recorded of its starting code (§6 *A run "
     "keeps its code*); the tests of the start record and of each entry point read it. "
     "Nothing in detail/ needs to: a launch asks started_fingerprint() and code_changed()",
-    # --- the job queue's store (storage/queue_store.py), built before its callers ------ #
-    # #284 builds the queue as a mechanism nothing launches through yet. Each entry goes
-    # when the part named in it lands.
-    "write_launch_env": "keeps the launching process's environment for a queue entry. "
-    "Every launch calls it before its add request, once launches go through the queue "
-    "(#285)",
-    "entry_for_run": "the one builder of the entry an add request carries. Every launch "
-    "calls it once launches go through the queue (#285)",
-    "ask": "send a request to the queue, wait for the answer, raise on a refusal. The "
-    "launches (#285) and the Queue class (#286) send every request they wait for "
-    "through it",
+    # --- the job queue (§6), built before its callers --------------------------------- #
+    # #284 built the queue as a mechanism nothing launched through. #285 sends every
+    # launch through it, in stages: its groundwork (the executor's submit, start and
+    # add_run, and the worker's start) is in, and each entry here is called by a later
+    # stage of #285, named in it. Each entry goes when that stage lands.
     "pick_up_requests": "starts a scheduler for a request whose sender was killed before "
     "it could. Reconcile on open calls it, on both surfaces, once launches go through "
     "the queue (#285)",
+    "find_entry": "the unfinished queue entry of a run: what 'the queue lists this run' "
+    "means. Queue.find, reconcile and Experiment.cancel_run call it (#285)",
+    "entry_of_run_dir": "the unfinished queue entry of a single job, by its run "
+    "directory. local.cancel_run_dir calls it, to tell the queue of a cancel first (#285)",
+    "tell_cancel": "tells the queue that an entry, or one recording of it, is cancelled. "
+    "Every cancel path calls it first (#285)",
+    "launch_runner_modules": "the runner modules a launch passes on to its run's "
+    "processes. Every launch site and both coordinators call it (#285)",
+    # (`gpus.allowed_gpus` has no caller yet either, and cannot be listed: the scan goes
+    # by name, and an entry's and a step's `allowed_gpus` member carries the same one.
+    # Every launch calls it with its full check, for the entry it adds: #285.)
+    "clear_coordinator_pid": "removes the pid file of a run's earlier attempt (one in "
+    "storage/runs.py, one in storage/distill_runs.py). retry_run and resume_distill call "
+    "it before they queue the run again (#285)",
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",

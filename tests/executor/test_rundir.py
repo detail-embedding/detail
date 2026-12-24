@@ -41,6 +41,25 @@ def test_set_status_and_error(tmp_path):
     assert env["error"] == "oops"
 
 
+def test_a_job_queued_again_drops_the_pid_of_its_earlier_worker(tmp_path):
+    """A job that waits in the queue has no process. Only the pid goes: the status, the
+    error and what the runner kept in the envelope stay (#285)."""
+    rundir.init_run_dir(tmp_path, _detection_job())
+    rundir.set_pid(tmp_path, 4321)
+    rundir.set_status(tmp_path, JobStatus.CANCELLED, error="cancelled by user")
+    rundir.update_payload(tmp_path, parts=[{"id": "part_001"}])
+    before = rundir.read_envelope(tmp_path)
+
+    rundir.clear_pid(tmp_path)
+
+    assert rundir.read_pid(tmp_path) is None
+    assert rundir.read_envelope(tmp_path) == {
+        key: value for key, value in before.items() if key != "pid"
+    }
+    rundir.clear_pid(tmp_path)  # idempotent
+    assert "pid" not in rundir.read_envelope(tmp_path)
+
+
 def test_set_and_read_progress(tmp_path):
     rundir.init_run_dir(tmp_path, _detection_job())
     rundir.set_progress(tmp_path, DetectionProgressEvent(1, 2, 3, 4, 5.0, None))

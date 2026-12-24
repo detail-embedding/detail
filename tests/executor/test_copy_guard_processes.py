@@ -19,7 +19,7 @@ A process holds its experiment first, and one refused its experiment (another co
 it) exits without writing, whatever the guard found. Those cases sit beside the experiment
 lock's own (``tests/api/test_experiment_open_lock.py``).
 
-The processes are started with ``local.start_detached``, as ``LocalExecutor.submit`` and
+The processes are started with ``local.start_detached``, as ``LocalExecutor.start`` and
 ``spawn_coordinator`` start them, with their log outside the experiment: the line a
 launcher writes at the top of a log is then not counted as something the process wrote.
 """
@@ -88,6 +88,7 @@ import sys
 from pathlib import Path
 
 from detail.executor import rundir
+from detail.executor.local import Grant
 from detail.executor.local import LocalExecutor
 from detail.executor.runners import start_run_process
 from detail.storage import code_copies
@@ -104,7 +105,7 @@ def main():
     job = rundir.read_job(experiment_dir / "runs" / "det_01")
     executor = LocalExecutor(experiment_dir, runner_modules=("copy_guard_runner",))
     with code_copies.for_launch() as code:
-        executor.submit(job, code=code)
+        executor.start(job, Grant(None, 1, "job", ()), code=code)
     for _ in executor.stream_progress(job.job_id):
         pass
 

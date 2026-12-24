@@ -40,7 +40,7 @@ STOP_FILENAME = "stop"
 LOG_FILENAME = "worker.log"
 COORDINATOR_LOG_FILENAME = "coordinator.log"
 #: The absolute path of a run's record of the libraries it started with (§6 *A run keeps
-#: its code*). A coordinator sets it for itself, and ``LocalExecutor.submit`` passes it on
+#: its code*). A coordinator sets it for itself, and ``LocalExecutor.start`` passes it on
 #: to each worker; ``local.start_detached`` never lets an inherited value through.
 LIBRARIES_FILE_ENV = "DETAIL_LIBRARIES_FILE"
 
@@ -181,8 +181,24 @@ def set_status(
 
 def set_pid(run_dir: Path | str, pid: int) -> None:
     """Record the worker's process id in the envelope so a later cancel — even
-    from a fresh process after the GUI restarted — can find and kill it."""
+    from a fresh process after the GUI restarted — can find and kill it. The worker
+    writes its own when it starts (``worker.main``): the queue's scheduler, which starts
+    a single job's worker, writes no file of an experiment."""
     _change_envelope(run_dir, lambda envelope: envelope.update(pid=int(pid)))
+
+
+def clear_pid(run_dir: Path | str) -> None:
+    """Remove the worker's process id from the envelope (idempotent).
+
+    For a job that is queued again in its own run folder (a resumed training): it waits
+    with no process, so it must not carry the pid of its earlier attempt
+    (``DESIGN_PLAN.md`` §6 *Adding work*). Its worker writes its own pid when it starts.
+    """
+
+    def change(envelope: dict) -> None:
+        envelope.pop("pid", None)
+
+    _change_envelope(run_dir, change)
 
 
 def read_pid(run_dir: Path | str) -> int | None:

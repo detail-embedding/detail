@@ -36,3 +36,21 @@ def test_read_run_missing_raises(tmp_path):
     proj = experiment_store.create_experiment(tmp_path, "proj")
     with pytest.raises(FileNotFoundError):
         runs_store.read_run(proj, "run_999")
+
+
+def test_a_run_queued_again_drops_the_pid_of_its_earlier_coordinator(tmp_path):
+    """A waiting run has no process: it must not carry the pid of an attempt that is
+    gone, or reconcile reads it as a coordinator that died (#285)."""
+    proj = experiment_store.create_experiment(tmp_path, "proj")
+    runs_store.write_run(proj, "run_001", {"id": "run_001", "status": "failed"})
+    assert runs_store.read_coordinator_pid(proj, "run_001") is None
+    runs_store.set_coordinator_pid(proj, "run_001", 4321)
+    assert runs_store.read_coordinator_pid(proj, "run_001") == 4321
+    runs_store.clear_coordinator_pid(proj, "run_001")
+    assert runs_store.read_coordinator_pid(proj, "run_001") is None
+    assert not (runs_store.run_dir(proj, "run_001") / "coordinator.pid").exists()
+    # Idempotent, and it makes no folder for a run that has none.
+    runs_store.clear_coordinator_pid(proj, "run_001")
+    runs_store.clear_coordinator_pid(proj, "run_009")
+    assert not runs_store.run_dir(proj, "run_009").exists()
+    assert runs_store.read_run(proj, "run_001")["status"] == "failed"

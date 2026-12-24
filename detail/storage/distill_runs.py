@@ -153,6 +153,18 @@ def set_coordinator_pid(experiment_dir: Path | str, run_id: str, pid: int) -> No
     atomic.replace(tmp, path)
 
 
+def clear_coordinator_pid(experiment_dir: Path | str, run_id: str) -> None:
+    """Remove the run's recorded coordinator pid (idempotent).
+
+    A run that is queued again waits with no process. The pid file of its earlier
+    attempt goes first, so a waiting run never carries the pid of a process that is gone,
+    and reconcile can tell a run that never ran from one whose coordinator died
+    (``DESIGN_PLAN.md`` §6 *Adding work*). The coordinator writes its own pid when the
+    queue starts it.
+    """
+    atomic.unlink(run_dir(experiment_dir, run_id) / COORDINATOR_PID_FILENAME)
+
+
 def read_coordinator_pid(experiment_dir: Path | str, run_id: str) -> int | None:
     """The recorded coordinator pid, or ``None`` if absent/unreadable."""
     path = run_dir(experiment_dir, run_id) / COORDINATOR_PID_FILENAME

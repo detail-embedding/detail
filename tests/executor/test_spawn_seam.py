@@ -11,7 +11,7 @@ without a failing behaviour test, since the run still works, on the installed co
   the copy's interpreter, nor its folder on the path, nor the in-use file that keeps
   the copy;
 - a ``code`` parameter given a default, so that a launch path which takes no copy can
-  start a process anyway;
+  start a process, or add a run to the job queue, anyway;
 - a ``main`` that imports its runner modules, or holds its experiment, before it has
   asked whether it runs the copy, or that never asks.
 
@@ -435,13 +435,23 @@ def required_keyword(function, name: str) -> bool:
     [
         local.start_detached,
         local.spawn_coordinator,
+        # The job queue (§6 *Adding work*): the two functions every launch adds its run
+        # through, and the one a coordinator starts a worker with.
+        local.add_run,
         local.LocalExecutor.submit,
+        local.LocalExecutor.start,
         base.Executor.submit,
     ],
     ids=lambda function: function.__qualname__,
 )
 def test_the_copy_is_a_keyword_with_no_default(function):
     assert required_keyword(function, "code")
+
+
+def test_what_the_queue_needs_of_a_single_job_has_no_default_either():
+    """``LocalExecutor.submit`` adds to the queue and starts nothing, so a call that
+    says nothing of the entry could only be one that meant to start a worker."""
+    assert required_keyword(local.LocalExecutor.submit, "entry")
 
 
 def test_the_signature_check_would_catch_a_default_and_a_missing_parameter():

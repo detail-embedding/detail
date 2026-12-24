@@ -142,7 +142,7 @@ class Where(ProcessingModule):
         return f"code_where/{run_id}/"
 """
 
-#: A plain job runner, for a job this test process submits itself.
+#: A plain job runner, for a job this test process starts itself.
 _RUNNER = """
 import json
 from pathlib import Path
@@ -183,6 +183,7 @@ def main():
     report["refusal"] = start_run_process()
     if report["refusal"] is None:
         from detail.executor import rundir
+        from detail.executor.local import Grant
         from detail.executor.local import LocalExecutor
         from detail.storage import code_copies
 
@@ -196,7 +197,7 @@ def main():
         )
         with code_copies.for_launch() as code:
             report["launch_copy"] = str(code.root)
-            executor.submit(job, code=code)
+            executor.start(job, Grant(None, 1, "job", ()), code=code)
         for _ in executor.stream_progress(job.job_id):
             pass
         report["worker_status"] = executor.status(job.job_id).value
@@ -493,14 +494,16 @@ def test_the_extra_runner_module_reaches_every_worker(launched):
 
 
 # --------------------------------------------------------------------------- #
-# below the launch: submit, and a coordinator that starts a worker
+# below the launch: a worker started with a copy, and a coordinator that starts one
 # --------------------------------------------------------------------------- #
-def test_a_job_submitted_with_a_copy_runs_from_it(tmp_path, runner):
+def test_a_job_started_with_a_copy_runs_from_it(tmp_path, runner, monkeypatch):
     code = code_stand_in.session_copy()
     executor = local.LocalExecutor(
         tmp_path, runner_modules=(runner,), poll_interval=0.02
     )
-    job_id = executor.submit(code_stand_in.detection_job(), code=code)
+    job_id = code_stand_in.start_job(
+        executor, code_stand_in.detection_job(), monkeypatch
+    )
     assert executor._procs[job_id].wait(timeout=_TIMEOUT_S) == 0
     assert executor.status(job_id) == JobStatus.COMPLETE
 

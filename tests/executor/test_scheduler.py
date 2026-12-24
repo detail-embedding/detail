@@ -3048,9 +3048,9 @@ def test_a_sender_is_told_when_the_queue_does_not_answer_and_its_request_stays(m
 def test_a_real_job_is_started_from_its_copy_with_its_gpu_and_its_launchers_environment(
     real, exp, monkeypatch, tmp_path
 ):
-    """Today's worker, started by a real scheduler for a stand-in job. It sends no
-    request yet, so the scheduler settles the piece from its ``job.json`` when the
-    process ends."""
+    """The worker, started by a real scheduler for a stand-in job. It reports its own
+    end (``finished``, ``tests/executor/test_worker_start.py``); a worker that died
+    first would be settled from its ``job.json`` once its process was gone."""
     gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(3))
     stand_ins = queue_stand_in.write_job_runner(tmp_path / "stand_ins")
     monkeypatch.setenv(

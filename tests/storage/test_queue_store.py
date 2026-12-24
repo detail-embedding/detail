@@ -19,6 +19,10 @@ test has its own config folder (``conftest._isolate_machine_storage``).
 - *A request that is applied out of order, or twice.* One sender's requests sort in the
   order it sent them, whatever the clock does.
 - *A reader that gets in a scheduler's way.* Reading creates nothing and takes no lock.
+- *A run nobody knows is waiting.* A run that waits has no process, so "the queue lists
+  it" is the only thing that tells it from a run whose process died. The lookups find a
+  run in ``queue.json`` and in an ``add`` no scheduler has applied yet, however its
+  experiment's folder is spelled, and a cancel that no scheduler answers is not stopped.
 - *A secret left readable.* An environment file holds no variable whose name says it
   is a secret, so no token is written to disk. It is still a user's own environment,
   so the folder is the user's alone and the file is written for its owner only. It
@@ -60,6 +64,7 @@ from detail.storage import queue_store
 from detail.storage import records
 from detail.storage.code_copies import CodeCopy
 from tests import code_stand_in
+from tests import queue_stand_in
 from tests.stored_samples import probes
 from tests.stored_samples import shapes
 
@@ -1041,6 +1046,182 @@ def test_an_entry_goes_into_a_request_and_comes_back_the_same(experiment_dir):
     queue_store.send_request("add", entry)
     (path,) = queue_store.request_paths()
     assert queue_store.read_request(path)["body"] == entry
+
+
+# --------------------------------------------------------------------------- #
+# which entry a run has, and telling the queue of a cancel
+# --------------------------------------------------------------------------- #
+def _an_experiment_and_two_other_spellings(tmp_path, monkeypatch) -> tuple:
+    """An experiment, with its folder spelled through a symbolic link and as a relative
+    path from the working folder."""
+    real = queue_stand_in.experiment(tmp_path / "experiments" / "open_field")
+    link = tmp_path / "shortcut"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("this user may not make a symbolic link")
+    monkeypatch.chdir(real.parent)
+    return real, link, Path("open_field")
+
+
+def test_a_run_is_found_in_the_queue_file_however_its_experiment_is_spelled(
+    tmp_path, monkeypatch
+):
+    real, link, relative = _an_experiment_and_two_other_spellings(tmp_path, monkeypatch)
+    run = queue_stand_in.run_entry(link, run_id="run_014")
+    job = queue_stand_in.job_entry(relative, run_id="an_03")
+    elsewhere = queue_stand_in.run_entry(
+        queue_stand_in.experiment(tmp_path / "another"), run_id="run_014"
+    )
+    # As the scheduler lists them: with what it writes of an entry beside the sender's.
+    _write_queue(_queue_body(entries=[elsewhere, {**run, "state": "waiting"}, job]))
+
+    for spelling in (real, str(real), link, relative, "open_field"):
+        found = queue_store.find_entry(spelling, "processing", "run_014")
+        assert found == {**run, "state": "waiting"}, spelling
+        assert queue_store.find_entry(spelling, "analysis", "an_03") == job
+    assert queue_store.find_entry(tmp_path / "another", "processing", "run_014") == (
+        elsewhere
+    )
+    # The step's kind and the run's id both have to be the entry's.
+    assert queue_store.find_entry(real, "analysis", "run_014") is None
+    assert queue_store.find_entry(real, "processing", "run_015") is None
+    assert queue_store.find_entry(tmp_path / "third", "processing", "run_014") is None
+
+
+def test_a_run_is_found_in_an_add_that_no_scheduler_has_applied_yet(
+    tmp_path, monkeypatch
+):
+    """A launch the scheduler has not answered: its record says ``pending`` and only
+    its request names it. Found, it is not failed as ``not in the queue``."""
+    real, link, relative = _an_experiment_and_two_other_spellings(tmp_path, monkeypatch)
+    entry = queue_stand_in.run_entry(real, run_id="run_014")
+    assert queue_store.find_entry(real, "processing", "run_014") is None  # no file yet
+    queue_store.send_request("pause_entry", {"entry_id": entry["id"]})
+    queue_store.send_request("add", {**entry, "position": 1})
+
+    for spelling in (real, link, relative):
+        assert queue_store.find_entry(spelling, "processing", "run_014") == entry
+    # With a queue file that does not list it yet, too; and once the scheduler has
+    # listed it, the file's entry is the one given, whatever the request still says.
+    _write_queue(_queue_body(entries=[]))
+    assert queue_store.find_entry(real, "processing", "run_014") == entry
+    _write_queue(_queue_body(entries=[{**entry, "state": "running"}]))
+    assert queue_store.find_entry(real, "processing", "run_014")["state"] == "running"
+
+
+def test_a_request_that_cannot_be_read_hides_no_other_run(experiment_dir):
+    entry = queue_stand_in.run_entry(experiment_dir, run_id="run_014")
+    queue_store.send_request("add", entry)
+    newer = queue_store.queue_dir() / "requests" / f"{1:020d}_{os.getpid()}_abcdef.json"
+    newer.write_text(json.dumps({"schema_version": 99, "id": "r-1"}), encoding="utf-8")
+    cut = queue_store.queue_dir() / "requests" / f"{2:020d}_{os.getpid()}_abcdef.json"
+    cut.write_text("{cut sho", encoding="utf-8")
+    assert queue_store.find_entry(experiment_dir, "processing", "run_014") == entry
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        lambda folder: queue_store.find_entry(folder, "processing", "run_014"),
+        lambda folder: queue_store.entry_of_run_dir(folder / "analysis" / "an_03"),
+    ],
+    ids=["find_entry", "entry_of_run_dir"],
+)
+def test_a_lookup_in_a_queue_file_that_cannot_be_read_raises(lookup, experiment_dir):
+    """Never "not listed": the caller cannot tell, and leaves the run alone."""
+    _write_queue("{cut sho")
+    with pytest.raises(UnreadableFileError, match="queue.json cannot be read"):
+        lookup(experiment_dir)
+    _write_queue(_queue_body(schema_version=99))
+    with pytest.raises(NewerFormatError):
+        lookup(experiment_dir)
+
+
+def test_a_single_jobs_entry_is_found_by_its_run_directory(tmp_path, monkeypatch):
+    real, link, relative = _an_experiment_and_two_other_spellings(tmp_path, monkeypatch)
+    job = queue_stand_in.job_entry(real, run_id="an_03")
+    waiting = queue_stand_in.job_entry(
+        real, run_id="model_002", run_dir="models/model_002", kind="model"
+    )
+    run = queue_stand_in.run_entry(real, run_id="run_014")
+    piece = {
+        **run["steps"][0]["pieces"][0],
+        "state": "running",
+        "run_dir": "recordings/recording_001/detections/det_04",
+    }
+    run["steps"][0]["pieces"] = [piece]
+    _write_queue(_queue_body(entries=[run, job]))
+    queue_store.send_request("add", waiting)
+
+    for folder in (real, link, relative):
+        assert queue_store.entry_of_run_dir(folder / "analysis" / "an_03") == job
+        assert queue_store.entry_of_run_dir(folder / "models" / "model_002") == waiting
+    assert queue_store.entry_of_run_dir(f"{real}/analysis/an_03/") == job
+    # A recording's folder in a processing run is no entry's run directory, and neither
+    # is the run's own: a run has a coordinator, and is cancelled as a run.
+    recording = real / "recordings" / "recording_001" / "detections" / "det_04"
+    assert queue_store.entry_of_run_dir(recording) is None
+    assert queue_store.entry_of_run_dir(real / "runs" / "run_014") is None
+    assert queue_store.entry_of_run_dir(real / "analysis" / "an_04") is None
+    assert queue_store.entry_of_run_dir(real) is None
+
+
+def test_a_job_that_moved_is_found_by_the_run_directory_its_step_names(experiment_dir):
+    """A cut-off job that runs again as a new run: the step names the new run, and the
+    piece still names the folder its worker was started with."""
+    job = queue_stand_in.job_entry(experiment_dir, run_id="an_04")
+    job["steps"][0]["pieces"][0]["run_dir"] = "analysis/an_03"
+    _write_queue(_queue_body(entries=[job]))
+    assert queue_store.entry_of_run_dir(experiment_dir / "analysis" / "an_04") == job
+    assert queue_store.entry_of_run_dir(experiment_dir / "analysis" / "an_03") is None
+
+
+def test_a_cancel_is_told_to_the_queue_and_its_answer_waited_for(monkeypatch, asked):
+    answer = {"ok": True, "message": None, "at": "2026-12-15T09:43:10Z"}
+    _answering(monkeypatch, answer)
+    assert queue_store.tell_cancel("q3f9a1c") is True
+    (request,) = _requests()
+    sent = _read_json(request)
+    assert (sent["kind"], sent["body"]) == ("cancel", {"entry_id": "q3f9a1c"})
+    assert asked == [None]  # a scheduler is made sure of, as for every such request
+
+
+def test_a_cancel_of_one_recording_names_it(monkeypatch):
+    _answering(monkeypatch, {"ok": True, "message": None, "at": "now"})
+    assert queue_store.tell_cancel("q3f9a1c", recording_id="recording_002") is True
+    (request,) = _requests()
+    assert _read_json(request)["body"] == {
+        "entry_id": "q3f9a1c",
+        "recording_id": "recording_002",
+    }
+
+
+def test_a_cancel_that_no_scheduler_answers_returns_false_and_raises_nothing(
+    monkeypatch,
+):
+    """A scheduler that does not answer does not stop a cancel: the caller goes on to
+    write the run's cancel marker. The request stays for the next scheduler."""
+    waits = _answering(monkeypatch, None)
+    monkeypatch.setattr(queue_store, "ANSWER_WAIT_S", 0.05)
+    assert queue_store.tell_cancel("q3f9a1c") is False
+    assert waits  # it waited for an answer before it gave up
+    assert [_read_json(path)["kind"] for path in _requests()] == ["cancel"]
+
+
+def test_a_cancel_the_scheduler_refuses_raises_its_words(monkeypatch):
+    message = (
+        "The queue on this computer is run by an older Detail that is still finishing "
+        "its work. Add this again when that work is done."
+    )
+    _answering(monkeypatch, {"ok": False, "message": message, "at": "now"})
+    with pytest.raises(QueueRefusedError) as refused:
+        queue_store.tell_cancel("q3f9a1c", recording_id="recording_002")
+    assert str(refused.value) == message
+
+
+def test_a_record_is_not_failed_as_unlisted_in_its_first_minute():
+    assert queue_store.NOT_LISTED_AFTER_S == 60
 
 
 # --------------------------------------------------------------------------- #

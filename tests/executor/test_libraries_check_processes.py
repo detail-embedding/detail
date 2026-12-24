@@ -29,7 +29,7 @@ run reads:
 3. it writes down what the run's record and its reference say, and retries the run.
 
 Below the launch, each case starts one process itself: a worker with
-``LocalExecutor.submit``, or with ``local.start_detached`` on a run folder built by hand,
+``LocalExecutor.start``, or with ``local.start_detached`` on a run folder built by hand,
 which is how a reference that does not match is arranged without a race; and one distill
 coordinator, on a run cancelled before it starts.
 
@@ -580,7 +580,7 @@ def runner(stand_ins, monkeypatch):
 
 
 def _job_folder(experiment_dir: Path) -> Path:
-    """A job's run folder as ``submit`` leaves it before it writes a reference."""
+    """A job's run folder with its ``job.json`` (pending) and no reference yet."""
     run_dir = experiment_dir / "runs" / "det_01"
     run_dir.mkdir(parents=True)
     rundir.init_run_dir(run_dir, code_stand_in.detection_job())
@@ -588,8 +588,9 @@ def _job_folder(experiment_dir: Path) -> Path:
 
 
 def _start_worker(run_dir: Path, named: Path | None = None) -> subprocess.Popen:
-    """Start the job's worker as ``LocalExecutor.submit`` starts it: with no libraries
-    file named, or with ``named``, as a coordinator's ``submit`` passes its run's on."""
+    """Start the job's worker as the queue's scheduler starts a single job's: with no
+    libraries file named; or with ``named``, as a coordinator's ``LocalExecutor.start``
+    passes its run's on."""
     return local.start_detached(
         "detail.executor.worker",
         [str(run_dir)],
@@ -616,10 +617,13 @@ def _statuses(run_dir: Path) -> list[dict]:
     return [json.loads(line) for line in notes.splitlines()]
 
 
-def test_a_submitted_job_has_its_reference_before_its_worker_starts(
+def test_a_started_job_has_its_reference_before_its_worker_starts(
     tmp_path, runner, monkeypatch
 ):
-    """The launch writes the reference; the worker compares with it and leaves it."""
+    """The reference is written before the worker is started (by the launch, in
+    ``LocalExecutor.submit`` and ``add_run``; here by ``code_stand_in.start_job``, which
+    stands in for it); ``LocalExecutor.start`` writes none. The worker compares with it
+    and leaves it."""
     reference = tmp_path / "runs" / "det_01" / run_facts.LIBRARIES_FILENAME
     at_start = {}
     start_detached = local.start_detached
@@ -635,8 +639,8 @@ def test_a_submitted_job_has_its_reference_before_its_worker_starts(
     executor = local.LocalExecutor(
         tmp_path, runner_modules=(runner,), poll_interval=0.02
     )
-    job_id = executor.submit(
-        code_stand_in.detection_job(), code=code_stand_in.session_copy()
+    job_id = code_stand_in.start_job(
+        executor, code_stand_in.detection_job(), monkeypatch
     )
     assert executor._procs[job_id].wait(timeout=_TIMEOUT_S) == 0
     assert executor.status(job_id) == JobStatus.COMPLETE
@@ -664,18 +668,18 @@ def test_a_submitted_job_has_its_reference_before_its_worker_starts(
 
 
 def _as_a_runs_own_process(monkeypatch) -> None:
-    """Make this process read as one that runs from a run's copy, which is how ``submit``
+    """Make this process read as one that runs from a run's copy, which is how ``start``
     knows a run's own process. The test process runs from the checkout; the processes of
     the real run above are the ones that really run from a copy."""
     root = code_stand_in.session_copy().root
     monkeypatch.setattr(codefiles, "running_copy", lambda: root)
 
 
-def test_a_job_submitted_by_a_runs_own_process_gets_no_reference_of_its_own(
+def test_a_job_started_by_a_runs_own_process_gets_no_reference_of_its_own(
     tmp_path, runner, monkeypatch
 ):
     """A run's own process (it runs from a copy) names its run's reference: the job it
-    submits is a piece of that run and is compared with the run's reference."""
+    starts is a piece of that run and is compared with the run's reference."""
     its_runs = code_stand_in.give_libraries(tmp_path / "distill" / "run_001")
     written = its_runs.read_bytes(), its_runs.stat().st_mtime_ns
     _as_a_runs_own_process(monkeypatch)
@@ -683,8 +687,8 @@ def test_a_job_submitted_by_a_runs_own_process_gets_no_reference_of_its_own(
     executor = local.LocalExecutor(
         tmp_path, runner_modules=(runner,), poll_interval=0.02
     )
-    job_id = executor.submit(
-        code_stand_in.detection_job(), code=code_stand_in.session_copy()
+    job_id = code_stand_in.start_job(
+        executor, code_stand_in.detection_job(), monkeypatch
     )
     assert executor._procs[job_id].wait(timeout=_TIMEOUT_S) == 0
     assert executor.status(job_id) == JobStatus.COMPLETE
@@ -699,20 +703,20 @@ def test_a_job_submitted_by_a_runs_own_process_gets_no_reference_of_its_own(
     assert (its_runs.read_bytes(), its_runs.stat().st_mtime_ns) == written
 
 
-def test_a_process_that_only_holds_the_variable_starts_a_run_of_its_own(
+def test_a_process_that_only_holds_the_variable_names_no_file_to_its_worker(
     tmp_path, runner, monkeypatch
 ):
     """A shell, a script or a notebook can hold ``DETAIL_LIBRARIES_FILE`` (copied from a
     worker's environment, or inherited from one). It runs from a checkout, so it is not
-    a run's own process: its job gets a record of its own and its worker is named no
-    file. Read from the variable alone, the job would be compared with a file that is
-    another run's, or is not there, and fail."""
+    a run's own process: the worker it starts is named no file, and compares with the
+    reference in its own run folder. Read from the variable alone, the job would be
+    compared with a file that is another run's, or is not there, and fail."""
     monkeypatch.setenv(rundir.LIBRARIES_FILE_ENV, str(tmp_path / "not" / "there.yaml"))
     executor = local.LocalExecutor(
         tmp_path, runner_modules=(runner,), poll_interval=0.02
     )
-    job_id = executor.submit(
-        code_stand_in.detection_job(), code=code_stand_in.session_copy()
+    job_id = code_stand_in.start_job(
+        executor, code_stand_in.detection_job(), monkeypatch
     )
     assert executor._procs[job_id].wait(timeout=_TIMEOUT_S) == 0
     assert executor.status(job_id) == JobStatus.COMPLETE
@@ -725,15 +729,17 @@ def test_a_runs_own_process_that_names_no_reference_starts_nothing(
     tmp_path, runner, monkeypatch
 ):
     """A coordinator names its run's reference before it starts a worker. One that did
-    not would leave its worker nothing to check against, so ``submit`` raises first and
+    not would leave its worker nothing to check against, so ``start`` raises first and
     writes nothing."""
     _as_a_runs_own_process(monkeypatch)
     executor = local.LocalExecutor(
         tmp_path, runner_modules=(runner,), poll_interval=0.02
     )
     with pytest.raises(RuntimeError, match="names no record of the run's libraries"):
-        executor.submit(
-            code_stand_in.detection_job(), code=code_stand_in.session_copy()
+        executor.start(
+            code_stand_in.detection_job(),
+            local.Grant(None, 1, "job", ()),
+            code=code_stand_in.session_copy(),
         )
     assert not (tmp_path / "runs").exists()
     assert executor._procs == {}

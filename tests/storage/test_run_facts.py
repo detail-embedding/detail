@@ -109,6 +109,37 @@ def test_a_run_from_before_has_no_reference(tmp_path):
     assert run_facts.read_libraries(tmp_path / "libraries.yaml") is None
 
 
+def test_a_copied_reference_is_the_clicks_own_not_what_is_installed_now(tmp_path):
+    """The new run of a cut-off single job is the same click as the cut-off run, and a
+    retry's entry that is removed leaves the run with the reference it had. Either way
+    the reference is written as it was recorded: reading what is installed now would
+    let a reinstall since the click pass the check (#285)."""
+    recorded = {
+        "schema_version": 1,
+        "entry": "q3f9a1c",
+        "python": "3.0.1",
+        "libraries": {"not-installed-here": "9.9", "numpy": "0.0.1"},
+        "from_a_later_detail": ["kept"],
+    }
+    path = tmp_path / "new_run" / "libraries.yaml"
+    path.parent.mkdir()
+    path.write_text("schema_version: 1\npython: '0.0'\n", encoding="utf-8")
+
+    run_facts.copy_libraries(path, recorded, entry="q3f9a1c")
+
+    written = _on_disk(path)
+    assert written == recorded
+    assert list(written)[:4] == ["schema_version", "entry", "python", "libraries"]
+    assert run_facts.read_libraries(path) == recorded
+    # A worker that compares with it is refused: these are not the libraries here.
+    with pytest.raises(LibrariesChangedError):
+        run_facts.check_libraries(path)
+    # The entry it belongs to is the caller's to say: none, for a run put back as it
+    # was before runs were queued.
+    run_facts.copy_libraries(path, recorded, entry=None)
+    assert _on_disk(path) == {**recorded, "entry": None}
+
+
 # --- the check ----------------------------------------------------------------------- #
 @pytest.fixture
 def reference(tmp_path):

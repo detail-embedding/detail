@@ -127,8 +127,8 @@ def record_libraries(
     are new starts.
 
     Args:
-        entry: The queue entry the reference belongs to. ``None`` in everything written
-            today.
+        entry: The id of the queue entry the reference belongs to: the one its launch
+            adds. ``None`` for a run no queue entry names (one a test builds by hand).
         copy_root: The root of the run's copy of Detail's code.
     """
     body = {
@@ -138,6 +138,27 @@ def record_libraries(
     }
     records.write_record(Path(path), "run_libraries", body)
     return body
+
+
+def copy_libraries(path: Path, recorded: Mapping, *, entry: str | None) -> None:
+    """Write ``recorded`` (a click's python and libraries, as a run's own reference holds
+    them) as the reference at ``path``, unchanged, never reading the libraries installed
+    now.
+
+    Its two uses: the new run of a single job that a restart cut off, which is the same
+    click as the cut-off run and so keeps its reference; and putting a run's earlier
+    reference back when a retry's or a resume's queue entry is removed, or its ``add`` is
+    refused (``DESIGN_PLAN.md`` §6 *Adding work*). :func:`record_libraries` is for a new
+    click: it reads what is installed.
+
+    Args:
+        path: Where the reference is written. A file already there is replaced.
+        recorded: The body of a reference, as :func:`read_libraries` gives it.
+        entry: The queue entry the written reference belongs to.
+    """
+    # The doorway writes the format's number itself, whatever the body holds.
+    kept = {key: value for key, value in recorded.items() if key != "entry"}
+    records.write_record(Path(path), "run_libraries", {"entry": entry, **kept})
 
 
 def read_libraries(path: Path | str) -> dict | None:

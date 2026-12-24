@@ -132,7 +132,7 @@ _BLOCKING = "import time; time.sleep(60)"
 
 #: A stand-in worker whose ``job.json`` cannot be read for half a second mid-run, as when a
 #: replace on a Windows drive opened from WSL outlasts the read's retry (#257), and which
-#: then finishes. It starts on the test's ``go``, once ``submit`` has recorded its pid. A
+#: then finishes. It starts on the test's ``go``, once the executor has started it. A
 #: delete or replace is retried: Windows refuses both while the follower has the file open.
 _ENVELOPE_GONE_THEN_COMPLETE = """
 import json, os, sys, time
@@ -161,7 +161,7 @@ retried(lambda: os.replace(run / "job.json.tmp", job))
 
 @contextlib.contextmanager
 def _stand_in_submits(tmp_path, monkeypatch, worker: str = _BLOCKING):
-    """`LocalExecutor.submit` with a registered job type whose worker runs ``worker``.
+    """`LocalExecutor.start` with a registered job type whose worker runs ``worker``.
 
     Yields the executor and the list of ``Popen``s it spawned, so a test can ask the process
     itself whether it is still alive.
@@ -214,7 +214,7 @@ def test_cancel_stops_its_own_worker_when_job_json_is_gone(tmp_path, monkeypatch
     executor that spawned the worker holds its ``Popen`` and needs no envelope to find it.
     """
     with _stand_in_submits(tmp_path, monkeypatch) as (executor, spawned):
-        job_id = executor.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(executor, _detection_job(), monkeypatch)
         (tmp_path / "runs" / job_id / "job.json").unlink()
 
         executor.cancel(job_id)
@@ -225,20 +225,26 @@ def test_cancel_stops_its_own_worker_when_job_json_is_gone(tmp_path, monkeypatch
         assert rundir.cancel_requested(tmp_path / "runs" / job_id)
 
 
-def test_a_submit_that_fails_after_spawning_stops_the_worker(tmp_path, monkeypatch):
-    """``submit`` records the pid after the worker started. If that write raises, no handle
-    is returned, so nothing could ever stop the worker: the submit stops it itself."""
+def test_a_start_writes_no_pid_for_its_worker(tmp_path, monkeypatch):
+    """A worker writes its own pid when it starts (``worker.main``): the queue's
+    scheduler, which starts a single job's worker, writes no file of an experiment.
+    The executor that starts a worker writes none either, so there is no write after
+    the start that could fail and leave a worker nothing could stop. This stand-in
+    worker writes nothing, so the envelope holds no pid, and the executor still stops
+    it through its ``Popen``."""
     monkeypatch.setattr(
         local_mod.rundir,
         "set_pid",
-        lambda *_a: (_ for _ in ()).throw(PermissionError(5, "Access is denied")),
+        lambda *_a: pytest.fail("the start wrote its worker's pid"),
     )
     with _stand_in_submits(tmp_path, monkeypatch) as (executor, spawned):
-        with pytest.raises(PermissionError):
-            executor.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(executor, _detection_job(), monkeypatch)
+        assert rundir.read_pid(tmp_path / "runs" / job_id) is None
+
+        executor.cancel(job_id)
 
         (worker,) = spawned
-        # TimeoutExpired: it is still running. Zero: it ended on its own, not by the submit.
+        # TimeoutExpired: it is still running. Zero: it ended on its own, not by the cancel.
         assert worker.wait(timeout=10) != 0
 
 
@@ -254,7 +260,7 @@ def test_a_wait_follows_its_own_worker_through_an_unreadable_envelope(
         executor,
         _spawned,
     ):
-        job_id = executor.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(executor, _detection_job(), monkeypatch)
         (tmp_path / "runs" / job_id / "go").touch()
 
         for _ in executor.stream_progress(job_id):

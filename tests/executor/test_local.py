@@ -1,6 +1,8 @@
 import contextlib
+import json
 import os
 import subprocess
+import sys
 import textwrap
 import threading
 import time
@@ -17,12 +19,19 @@ from detail.core.dataclasses import (
     PromptTarget,
     TextCue,
 )
+from detail.core.errors import QueueNotAnsweringError
+from detail.core.errors import QueueRefusedError
+from detail.executor import local as local_mod
 from detail.executor import rundir
 from detail.executor.local import LocalExecutor
+from detail.executor.local import QueueEntrySpec
 from detail.executor.runners import JOB_RUNNERS, register_runner
 from detail.executor.worker import run_job
 from detail.storage import experiment_lock as el
+from detail.storage import queue_store
+from detail.storage import run_facts
 from tests import lock_stand_in as other
+from tests import queue_stand_in
 from tests.concurrency import join_all
 from tests import code_stand_in
 
@@ -149,6 +158,22 @@ def test_run_job_no_runner_fails(tmp_path):
         assert "no runner" in rundir.read_envelope(run_dir)["error"]
 
 
+def _entry_spec(experiment_dir, **changes) -> QueueEntrySpec:
+    """What a launch says of a stand-in single job when it adds it to the queue."""
+    spec = {
+        "experiment_dir": Path(experiment_dir),
+        "record_kind": "analysis",
+        "run_id": "det_01",
+        "label": "stand-in analysis",
+        "gpus_wanted": 0,
+        "allowed_gpus": [],
+        "inputs": [
+            {"recording_id": "recording_001", "module_id": "tracking", "run_id": "t1"}
+        ],
+    }
+    return QueueEntrySpec(**{**spec, **changes})
+
+
 # --- LocalExecutor over a real subprocess ----------------------------------- #
 def _write_runner_module(mod_dir: Path, name: str, body: str) -> None:
     mod_dir.mkdir(parents=True, exist_ok=True)
@@ -192,7 +217,7 @@ def test_local_executor_runs_job_to_completion(tmp_path, monkeypatch):
     body = "progress_cb(DetectionProgressEvent(1, 1, 10, 10, 0.1, 0.0))"
     with _runner_module(tmp_path, monkeypatch, "dummy_ok", body):
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_ok",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(ex, _detection_job(), monkeypatch)
         events = list(ex.stream_progress(job_id))
         assert ex.status(job_id) == JobStatus.COMPLETE
         assert events[-1].parts_done == 1
@@ -202,17 +227,29 @@ def test_local_executor_cancel_marks_partial(tmp_path, monkeypatch):
     body = "stop_event.wait(30)"  # block until cancelled
     with _runner_module(tmp_path, monkeypatch, "dummy_wait", body):
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_wait",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(ex, _detection_job(), monkeypatch)
+        # A job cancelled before its worker started runs nothing and ends `cancelled`
+        # (tests/executor/test_worker_start.py); this is the cancel of a running job.
+        code_stand_in.until(
+            lambda: ex.status(job_id) == JobStatus.RUNNING, "the job to run"
+        )
         ex.cancel(job_id)
         assert _wait_terminal(ex, job_id) == JobStatus.PARTIAL
 
 
-def test_local_executor_submit_without_runner_raises(tmp_path):
+def test_local_executor_start_without_runner_raises(tmp_path, monkeypatch):
     with _detection_runner_override():
         JOB_RUNNERS.pop("detection", None)
         ex = LocalExecutor(tmp_path, poll_interval=0.02)
         with pytest.raises(ValueError, match="no runner registered"):
-            ex.submit(_detection_job(), code=code_stand_in.session_copy())
+            code_stand_in.start_job(ex, _detection_job(), monkeypatch)
+        with pytest.raises(ValueError, match="no runner registered"):
+            ex.submit(
+                _detection_job(),
+                code=code_stand_in.session_copy(),
+                entry=_entry_spec(tmp_path),
+            )
+        assert not (tmp_path / "runs").exists()
 
 
 def test_stream_progress_ends_when_a_reattached_worker_dies(tmp_path, monkeypatch):
@@ -238,15 +275,12 @@ def test_stream_progress_ends_when_a_reattached_worker_dies(tmp_path, monkeypatc
         stack.callback(el.release, tmp_path)
         stack.enter_context(_runner_module(tmp_path, monkeypatch, "dummy_wait", body))
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_wait",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(ex, _detection_job(), monkeypatch)
         run_dir = ex._runs[job_id]
-        for _ in range(
-            200
-        ):  # the pid is written by submit; wait for the worker to be up
-            if rundir.read_pid(run_dir) is not None:
-                break
-            time.sleep(0.02)
-        assert rundir.read_pid(run_dir) is not None
+        # The worker writes its own pid when it starts: wait for it to be up.
+        code_stand_in.until(
+            lambda: rundir.read_pid(run_dir) is not None, "the worker to start"
+        )
 
         # Reattach: drop the Popen the way a fresh process would never have had one, then
         # kill the worker so nothing will ever write the status the loop is waiting for.
@@ -278,7 +312,7 @@ def test_stream_progress_keeps_waiting_on_a_reattached_worker_that_is_alive(
     body = "progress_cb(DetectionProgressEvent(1, 1, 10, 10, 0.1, 0.0))"
     with _runner_module(tmp_path, monkeypatch, "dummy_ok", body):
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_ok",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(ex, _detection_job(), monkeypatch)
         # Reattach: no handle on a worker that is running fine. Hold the Popen so this
         # test reaps what it took away from the executor — dropping it unreaped raises a
         # ResourceWarning, which `filterwarnings = error` turns into a failure.
@@ -308,7 +342,7 @@ def test_worker_stdout_and_stderr_land_in_the_run_dir_log(tmp_path, monkeypatch)
     )
     with _runner_module(tmp_path, monkeypatch, "dummy_log", body):
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_log",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(ex, _detection_job(), monkeypatch)
         assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
 
     log = (tmp_path / "runs" / job_id / "worker.log").read_text(encoding="utf-8-sig")
@@ -323,7 +357,7 @@ def test_a_crashing_worker_leaves_its_traceback_in_the_log(tmp_path, monkeypatch
     body = "raise RuntimeError('boom-in-the-worker')"
     with _runner_module(tmp_path, monkeypatch, "dummy_boom", body):
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_boom",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(ex, _detection_job(), monkeypatch)
         assert _wait_terminal(ex, job_id) == JobStatus.FAILED
 
     log = (tmp_path / "runs" / job_id / "worker.log").read_text(encoding="utf-8-sig")
@@ -390,7 +424,7 @@ def test_a_job_reads_its_own_build_when_started_from_a_folder_holding_a_detail_f
         ex = LocalExecutor(
             tmp_path, runner_modules=("dummy_elsewhere",), poll_interval=0.02
         )
-        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(ex, _detection_job(), monkeypatch)
         assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
 
 
@@ -503,7 +537,7 @@ def test_a_coordinator_and_a_worker_both_start_through_start_detached(
         ex = LocalExecutor(
             tmp_path, runner_modules=("dummy_detached",), poll_interval=0.02
         )
-        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(ex, _detection_job(), monkeypatch)
         assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
     [(module, experiment_dir, proc)] = started
     assert (module, experiment_dir) == ("detail.executor.worker", tmp_path)
@@ -539,7 +573,7 @@ def test_a_detached_job_is_told_its_experiment_and_holds_it_until_it_ends(
             ex = LocalExecutor(
                 experiment.dir, runner_modules=("lock_wait",), poll_interval=0.02
             )
-            job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+            job_id = code_stand_in.start_job(ex, _detection_job(), monkeypatch)
             _until(seen.exists, "the job to start")
             assert seen.read_text(encoding="utf-8-sig") == str(experiment.dir)
 
@@ -572,7 +606,7 @@ def test_a_worker_refused_at_start_is_not_failed_by_its_launcher(tmp_path, monke
             tmp_path, runner_modules=("dummy_refused",), poll_interval=0.02
         )
         other.other_holds(tmp_path)  # another computer has the experiment
-        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(ex, _detection_job(), monkeypatch)
         assert ex._procs[job_id].wait(timeout=60) == 1
         before = other.tree_bytes(tmp_path / "runs")
 
@@ -602,7 +636,7 @@ def test_a_worker_whose_job_ignores_its_lost_hold_exits_without_writing_more(
         ex = LocalExecutor(
             tmp_path, runner_modules=("dummy_stubborn",), poll_interval=0.02
         )
-        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+        job_id = code_stand_in.start_job(ex, _detection_job(), monkeypatch)
         run_dir = ex._runs[job_id]
         proc = ex._procs[job_id]
         try:
@@ -617,3 +651,321 @@ def test_a_worker_whose_job_ignores_its_lost_hold_exits_without_writing_more(
 
     assert rundir.cancel_requested(run_dir)  # the one write a lost hold makes
     assert rundir.read_status(run_dir) == JobStatus.RUNNING, "it wrote after the loss"
+
+
+# --- submit adds to the queue and starts nothing (§6 *Adding work*, #285) ------------- #
+@pytest.fixture
+def queued(tmp_path, monkeypatch):
+    """An experiment, and a stand-in runner its jobs run. At the test's end a scheduler
+    the test's requests started is stopped, with whatever it started."""
+    experiment_dir = queue_stand_in.experiment(tmp_path / "study")
+    body = (
+        "import json, os\n"
+        "(Path(run_dir) / 'ran.json').write_text(json.dumps({\n"
+        "    'pid': os.getpid(),\n"
+        "    'env': {k: v for k, v in os.environ.items() if k.startswith('DETAIL_')},\n"
+        "}), encoding='utf-8')\n"
+    )
+    # Imported afresh by each test's executor, so that it registers itself each time.
+    sys.modules.pop("dummy_queued", None)
+    with _runner_module(tmp_path, monkeypatch, "dummy_queued", body):
+        yield experiment_dir
+    sys.modules.pop("dummy_queued", None)
+    queue_stand_in.stop_left_running(queue_store.queue_dir(create=False))
+    other.forget_holds()
+
+
+def _adds_seen(monkeypatch, run_dir: Path) -> list[dict]:
+    """Write down what is on disk at the moment each ``add`` request is sent."""
+    seen: list[dict] = []
+    send_request = queue_store.send_request
+
+    def send_and_note(kind, body=None, *, code=None):
+        if kind == "add":
+            env_file = queue_store.queue_dir() / "env" / f"{body['id']}.json"
+            seen.append(
+                {
+                    "entry": dict(body),
+                    "code": code,
+                    "envelope": rundir.read_envelope(run_dir),
+                    "env_file": env_file.is_file(),
+                    "libraries": run_facts.read_libraries(
+                        run_dir / run_facts.LIBRARIES_FILENAME
+                    ),
+                }
+            )
+        return send_request(kind, body, code=code)
+
+    monkeypatch.setattr(queue_store, "send_request", send_and_note)
+    return seen
+
+
+def test_submit_adds_the_job_to_the_queue_and_starts_nothing(queued, monkeypatch):
+    """A launch starts nothing. ``submit`` writes ``job.json`` (pending), the entry's
+    environment file and the libraries reference with the entry's id, and sends one
+    ``add``; a real scheduler then starts the job's worker, which runs the job and
+    reports ``finished`` itself."""
+    code = code_stand_in.session_copy()
+    run_dir = queued / "runs" / "det_01"
+    seen = _adds_seen(monkeypatch, run_dir)
+    started = []
+    start_detached = local_mod.start_detached
+
+    def start_and_note(module, args, **kwargs):
+        started.append(module)
+        return start_detached(module, args, **kwargs)
+
+    monkeypatch.setattr(local_mod, "start_detached", start_and_note)
+    ex = LocalExecutor(queued, runner_modules=("dummy_queued",), poll_interval=0.02)
+
+    job_id = ex.submit(_detection_job(), code=code, entry=_entry_spec(queued))
+
+    # This process started the queue's scheduler, and no process of the job.
+    assert started == ["detail.executor.scheduler"]
+    assert ex._procs == {} and ex._runs == {job_id: run_dir}
+    # What was on disk when the one `add` was sent.
+    (add,) = seen
+    entry = add["entry"]
+    assert add["code"] is code
+    assert (add["envelope"]["status"], add["envelope"].get("pid")) == ("pending", None)
+    assert add["env_file"]
+    assert add["libraries"]["entry"] == entry["id"]
+    assert sorted(add["libraries"]) == [
+        "entry",
+        "libraries",
+        "python",
+        "schema_version",
+    ]
+    # The entry: a single job, one step of the record's kind, one piece.
+    assert (entry["kind"], entry["label"], entry["added_from"]) == (
+        "job",
+        "stand-in analysis",
+        "api",
+    )
+    assert entry["experiment_dir"] == queue_store.experiment_key(queued)
+    assert entry["record_before"] is None
+    assert entry["launch"] == code.to_launch(runner_modules=("dummy_queued",))
+    (step,) = entry["steps"]
+    assert (step["kind"], step["module_id"], step["run_id"], step["run_dir"]) == (
+        "analysis",
+        "detection",
+        "det_01",
+        "runs/det_01",
+    )
+    assert step["allowed_gpus"] == [] and step["inputs"] == [
+        {"recording_id": "recording_001", "module_id": "tracking", "run_id": "t1"}
+    ]
+    assert [
+        (p["key"], p["recording_id"], p["gpus_wanted"]) for p in step["pieces"]
+    ] == [("job", None, 0)]
+
+    # The scheduler starts the worker, with the queue's variables, and the job runs.
+    assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
+    ran = code_stand_in.read_json(run_dir / "ran.json")
+    assert ran["env"]["DETAIL_QUEUE_ENTRY"] == entry["id"]
+    assert (ran["env"]["DETAIL_QUEUE_STEP"], ran["env"]["DETAIL_QUEUE_PIECE"]) == (
+        "1",
+        "job",
+    )
+    envelope = rundir.read_envelope(run_dir)
+    # The worker wrote its own pid and the GPUs it was given: none, for work on the CPU.
+    assert (envelope["pid"], envelope["gpus"]) == (ran["pid"], [])
+    assert ran["pid"] != os.getpid()
+    # It reported its own end: the entry left at its `finished`, which was answered
+    # `ok`. A scheduler that had found the process gone first would refuse it.
+    queue = queue_stand_in.wait_queue(
+        lambda q: queue_stand_in.entry_of(q, entry["id"]) is None
+        and len(q["answers"]) == 2,
+        "the job's finished to be applied",
+    )
+    assert [answer["ok"] for answer in queue["answers"].values()] == [True, True]
+    log = (queue_store.queue_dir() / "scheduler.log").read_text(encoding="utf-8-sig")
+    assert "refused request" not in log
+
+
+def test_a_resumed_job_keeps_its_job_json_and_waits_without_its_old_pid(
+    queued, monkeypatch
+):
+    """``entry.resume`` (a resumed training): the ``job.json`` already in the run
+    directory is kept, its status goes back to pending and the pid of its earlier
+    attempt is removed, so the waiting job never carries the pid of a process that is
+    gone. What the resume replaced travels in the entry."""
+    run_dir = queued / "runs" / "det_01"
+    run_dir.mkdir(parents=True)
+    rundir.init_run_dir(run_dir, _detection_job())
+    rundir.set_pid(run_dir, 4321)
+    rundir.update_payload(run_dir, kept_by_the_runner={"epochs_done": 3})
+    rundir.set_status(run_dir, JobStatus.CANCELLED, error="cancelled by user")
+    seen = _adds_seen(monkeypatch, run_dir)
+    before = {"status": "cancelled", "job_status": "cancelled", "libraries": None}
+    ex = LocalExecutor(queued, runner_modules=("dummy_queued",), poll_interval=0.02)
+
+    job_id = ex.submit(
+        _detection_job(),
+        code=code_stand_in.session_copy(),
+        entry=_entry_spec(queued, resume=True, record_before=before),
+    )
+
+    (add,) = seen
+    assert (add["envelope"]["status"], "pid" in add["envelope"]) == ("pending", False)
+    assert add["envelope"]["kept_by_the_runner"] == {"epochs_done": 3}
+    assert add["entry"]["record_before"] == before
+    assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
+
+
+def _no_scheduler_answers(monkeypatch):
+    """Stand in for the scheduler: none is started, and the wait for an answer is
+    short. The request stays in the folder, as it does when no scheduler answers."""
+    monkeypatch.setattr(queue_store, "ensure_scheduler", lambda code=None: None)
+    monkeypatch.setattr(queue_store, "ANSWER_WAIT_S", 0.05)
+
+
+def test_an_add_that_nothing_answers_says_the_run_was_added(queued, monkeypatch):
+    _no_scheduler_answers(monkeypatch)
+    ex = LocalExecutor(queued, runner_modules=("dummy_queued",), poll_interval=0.02)
+    log = queue_store.queue_dir(create=False) / "scheduler.log"
+
+    with pytest.raises(QueueNotAnsweringError) as refused:
+        ex.submit(
+            _detection_job(),
+            code=code_stand_in.session_copy(),
+            entry=_entry_spec(queued),
+        )
+
+    assert str(refused.value) == (
+        "stand-in analysis was added, but the queue on this computer has not answered "
+        "yet. It starts once the queue answers: do not add it again. See "
+        f"{log} for why."
+    )
+    # The run stays as it was added: pending, its request and its environment kept for
+    # the scheduler that will apply it, and found by its run through the request.
+    run_dir = queued / "runs" / "det_01"
+    assert rundir.read_status(run_dir) == JobStatus.PENDING
+    (request,) = queue_store.request_paths()
+    entry = queue_store.read_request(request)["body"]
+    assert (queue_store.queue_dir() / "env" / f"{entry['id']}.json").is_file()
+    assert queue_store.find_entry(queued, "analysis", "det_01") == entry
+    assert queue_store.entry_of_run_dir(run_dir) == entry
+
+
+def _answering(monkeypatch, ok: bool, message: str | None = None) -> list[str]:
+    """Stand in for the scheduler: none is started, and when the sender first looks for
+    its answer, a ``queue.json`` appears that holds it. Returns the kinds of the
+    requests that were answered."""
+    answered: list[str] = []
+
+    def answer(_seconds: float) -> None:
+        (request,) = queue_store.request_paths()
+        sent = queue_store.read_request(request)
+        answered.append(sent["kind"])
+        answers = {sent["id"]: {"ok": ok, "message": message, "at": "now"}}
+        (queue_store.queue_dir() / "queue.json").write_text(
+            json.dumps({"schema_version": 1, "entries": [], "answers": answers}),
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(queue_store, "ensure_scheduler", lambda code=None: None)
+    monkeypatch.setattr(queue_store, "_sleep", answer)
+    return answered
+
+
+def test_a_refused_add_raises_the_schedulers_words_and_leaves_no_environment_file(
+    queued, monkeypatch
+):
+    """An older Detail's scheduler, still finishing its work, refuses the ``add``."""
+    message = (
+        "The queue on this computer is run by an older Detail that is still finishing "
+        "its work. Add this again when that work is done."
+    )
+    _answering(monkeypatch, False, message)
+    ex = LocalExecutor(queued, runner_modules=("dummy_queued",), poll_interval=0.02)
+
+    with pytest.raises(QueueRefusedError) as refused:
+        ex.submit(
+            _detection_job(),
+            code=code_stand_in.session_copy(),
+            entry=_entry_spec(queued),
+        )
+
+    assert str(refused.value) == message
+    assert list((queue_store.queue_dir() / "env").iterdir()) == []
+
+
+def test_add_run_writes_the_environment_then_the_reference_and_returns_the_entrys_id(
+    queued, monkeypatch
+):
+    """A run that a coordinator runs is added by ``add_run``: the same steps as for a
+    single job, on the run's own folder, and nothing is started."""
+    code = code_stand_in.session_copy()
+    entry = queue_stand_in.run_entry(queued, ("recording_001", "recording_002"))
+    run_dir = queue_stand_in.make_run_dirs(entry)
+    order = _answering(monkeypatch, True)
+    write_launch_env = queue_store.write_launch_env
+    record_libraries = run_facts.record_libraries
+
+    def write_and_note(entry_id):
+        order.append("environment")
+        return write_launch_env(entry_id)
+
+    def record_and_note(path, **kwargs):
+        order.append("reference")
+        return record_libraries(path, **kwargs)
+
+    monkeypatch.setattr(queue_store, "write_launch_env", write_and_note)
+    monkeypatch.setattr(run_facts, "record_libraries", record_and_note)
+    monkeypatch.setattr(
+        local_mod,
+        "start_detached",
+        lambda *_a, **_k: pytest.fail("add_run started a process"),
+    )
+
+    assert local_mod.add_run(run_dir, entry, code=code) == entry["id"]
+
+    assert order == ["environment", "reference", "add"]
+    reference = run_facts.read_libraries(run_dir / run_facts.LIBRARIES_FILENAME)
+    assert reference["entry"] == entry["id"]
+    (request,) = queue_store.request_paths()
+    assert queue_store.read_request(request)["body"] == entry
+    assert (queue_store.queue_dir() / "env" / f"{entry['id']}.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "kind, surface", [("app", "gui"), ("command", "cli"), ("script", "api")]
+)
+def test_an_entry_says_which_surface_added_it(kind, surface, monkeypatch):
+    monkeypatch.setattr(el, "_kind", kind)
+    assert local_mod.added_from() == surface
+
+
+def test_a_stand_in_coordinator_starts_from_the_copy_with_its_runs_reference(tmp_path):
+    """``code_stand_in.start_coordinator``: what the scheduler does for a run it gives
+    something to, for a test of a coordinator alone."""
+    folder = _env_probe(tmp_path)
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    run_dir.mkdir(parents=True)
+    out = run_dir / "env.json"
+    (folder / "probe_coordinator.py").write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "keep = ('DETAIL_EXPERIMENT_DIR', 'DETAIL_RUNNER_MODULES', 'DETAIL_CODE_COPY')\n"
+        "(Path(sys.argv[1]) / 'env.json').write_text(\n"
+        "    json.dumps({k: os.environ.get(k) for k in keep}), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    code = code_stand_in.session_copy()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("PYTHONPATH", str(folder))
+        proc = code_stand_in.start_coordinator(
+            run_dir, ("mod_a",), entrypoint="probe_coordinator", code=code
+        )
+    code_stand_in.wait_for_coordinator(proc)
+
+    assert proc.returncode == 0 and proc not in code_stand_in._coordinators
+    assert _probe_result(out) == {
+        "DETAIL_EXPERIMENT_DIR": str(tmp_path / "experiment"),
+        "DETAIL_RUNNER_MODULES": "mod_a",
+        "DETAIL_CODE_COPY": str(code.root),
+    }
+    reference = run_facts.read_libraries(run_dir / run_facts.LIBRARIES_FILENAME)
+    assert reference["entry"] is None
+    assert (run_dir / rundir.COORDINATOR_LOG_FILENAME).is_file()

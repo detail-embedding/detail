@@ -1,8 +1,15 @@
 """Subprocess-based local executor (Section 6).
 
 One worker subprocess per job; multi-GPU part-parallelism lives inside the
-detection runner, not here. Communication is filesystem-only: ``submit`` writes
-the run directory's job.json and spawns the worker; ``stream_progress`` polls it.
+detection runner, not here. Communication is filesystem-only: ``stream_progress`` polls
+the run directory's job.json.
+
+**A launch starts nothing** (``DESIGN_PLAN.md`` §6 *Adding work*). ``LocalExecutor.submit``
+writes a single job's job.json (pending) and adds the job to this computer's job queue;
+:func:`add_run` adds a run that a coordinator runs. The queue's scheduler starts the
+job's worker, or the run's coordinator, when it gives the work its GPUs or its slot.
+``LocalExecutor.start`` starts a worker now: only a coordinator that was given a piece
+calls it.
 """
 
 import base64
@@ -16,13 +23,18 @@ import weakref
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
+from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
 from detail.core import gpus
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
+from detail.core.errors import QueueNotAnsweringError
+from detail.core.errors import QueueRefusedError
 from detail.core.errors import UnreadableFileError
+from detail.core.gpus import GrantedGpu
 from detail.executor import rundir
 from detail.executor.base import Executor
 from detail.executor.runners import (
@@ -937,6 +949,106 @@ def _run_libraries_file() -> str | None:
     return named
 
 
+@dataclass(frozen=True)
+class Grant:
+    """What the queue gave one piece: which piece it is, and its GPUs.
+
+    ``entry_id`` is ``None`` only for a worker started on a hand-built run folder with
+    no scheduler (a test): it then gets the GPUs and none of the queue's variables, so
+    it sends the queue nothing. Nothing in ``detail/`` passes ``None``.
+    """
+
+    entry_id: str | None
+    step: int
+    key: str  # the piece
+    gpus: tuple[GrantedGpu, ...]  # () for a piece that needs no GPU
+
+
+@dataclass(frozen=True)
+class QueueEntrySpec:
+    """What the queue needs of a single job beyond the job and its copy of the code."""
+
+    experiment_dir: Path
+    record_kind: str  # "analysis" | "dataset" | "model" | "export"
+    run_id: str
+    label: str  # what the queue's What column says
+    gpus_wanted: int
+    # "any", GPU numbers, [] or ["mps"], read off the job's compute (gpus.allowed_gpus)
+    allowed_gpus: str | list[int] | list[str]
+    inputs: list[dict]  # the existing runs it reads: {recording_id, module_id, run_id}
+    # resume_training: the job runs again in its own, existing run directory
+    resume: bool = False
+    # What a resume replaced in the run's record, so that it can be put back; None for a
+    # new run.
+    record_before: Mapping | None = None
+
+
+#: The process kinds (``experiment_lock.set_process_kind``) of the app and of a command,
+#: as an entry's ``added_from`` names them. A script, or anything else, is ``api``.
+_ADDED_FROM = {"app": "gui", "command": "cli"}
+
+
+def added_from() -> str:
+    """Which surface a launch in this process comes from, for an entry's
+    ``added_from``: ``gui`` in the app, ``cli`` in a command, ``api`` in anything else.
+    Read off the process kind every surface already sets."""
+    return _ADDED_FROM.get(experiment_lock.process_kind(), "api")
+
+
+def _added_not_answered(label: str) -> str:
+    """What a launch is told when the scheduler has not answered its ``add``: the run
+    was added, and must not be added a second time."""
+    return (
+        f"{label} was added, but the queue on this computer has not answered yet. It "
+        "starts once the queue answers: do not add it again. See "
+        f"{queue_store.scheduler_log_path()} for why."
+    )
+
+
+def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
+    """Add a run that a coordinator runs (a processing run, a distill) to the queue,
+    and return the entry's id. Starts nothing.
+
+    In this order: the entry's environment file (``queue_store.write_launch_env``, so
+    the run's processes get this process's environment); the run's libraries reference
+    in ``run_dir``, naming the entry; the ``add`` request, which also makes sure a
+    scheduler runs, started from ``code`` when none does; then the wait for the
+    scheduler's answer. Every launch adds its run here or through
+    ``LocalExecutor.submit``, so none can leave the reference out.
+
+    Args:
+        run_dir: The run's directory, where its record is.
+        entry: The entry, as ``queue_store.entry_for_run`` built it.
+        code: The run's copy of Detail's code (``code_copies.for_launch``). It has no
+            default: a launch path that takes no copy can add nothing.
+
+    Raises:
+        QueueRefusedError: the scheduler refused the ``add`` (an older Detail's
+            scheduler is still finishing its work); the message is the scheduler's. The
+            entry's environment file is deleted first. The caller undoes its record.
+        QueueNotAnsweringError: no answer in ``ANSWER_WAIT_S``, with the text of an
+            ``add``: the run was added, and starts once a scheduler answers. The record
+            stays ``pending`` and the request stays in the folder.
+    """
+    run_dir = Path(run_dir)
+    entry_id = entry["id"]
+    env_file = queue_store.write_launch_env(entry_id)
+    run_facts.record_libraries(
+        run_dir / run_facts.LIBRARIES_FILENAME, entry=entry_id, copy_root=code.root
+    )
+    try:
+        # The wait is read here, not bound as a default: a test shortens it.
+        queue_store.ask("add", entry, code=code, timeout_s=queue_store.ANSWER_WAIT_S)
+    except QueueRefusedError:
+        atomic.unlink(env_file)  # nothing was added, so nothing will ever read it
+        raise
+    except QueueNotAnsweringError:
+        raise QueueNotAnsweringError(
+            _added_not_answered(str(entry.get("label")))
+        ) from None
+    return entry_id
+
+
 class LocalExecutor(Executor):
     """Runs jobs as local subprocesses (zero Qt dependency)."""
 
@@ -953,27 +1065,107 @@ class LocalExecutor(Executor):
         self._procs: dict[str, subprocess.Popen] = {}
         import_runner_modules(self._runner_modules)
 
-    def submit(self, job: Job, *, code: CodeCopy) -> str:
+    def _run_dir(self, job: Job) -> Path:
         tag = job_type_tag(job)
         spec = JOB_RUNNERS.get(tag)
         if spec is None:
             raise ValueError(f"no runner registered for job type {tag!r}")
-        run_dir = Path(spec.run_dir_for(self._experiment_root, job))
+        return Path(spec.run_dir_for(self._experiment_root, job))
+
+    def submit(self, job: Job, *, code: CodeCopy, entry: QueueEntrySpec) -> str:
+        """Write the run directory's job.json (pending) and the job's libraries
+        reference, and add the job to the queue; wait for the scheduler's answer.
+        Starts nothing: the scheduler starts the job's worker.
+
+        The entry is of kind ``job``: one step of the record's kind, one piece
+        (``queue_store.JOB_PIECE``), its ``launch`` from
+        ``code.to_launch(runner_modules=...)`` with this executor's runner modules.
+        :func:`add_run` then writes the entry's environment file and the libraries
+        reference, sends the ``add`` and waits.
+
+        Args:
+            job: The job. Its run directory is its runner's.
+            code: The job's copy of Detail's code. It has no default.
+            entry: What the queue needs beyond the job and its copy. With
+                ``entry.resume`` the job.json already in the run directory is kept: its
+                status goes back to pending and its pid is removed.
+
+        Raises:
+            ValueError: no runner is registered for the job's type.
+            QueueRefusedError, QueueNotAnsweringError: as :func:`add_run`.
+        """
+        run_dir = self._run_dir(job)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        if entry.resume:
+            rundir.set_status(run_dir, JobStatus.PENDING)
+            # It waits with no process: not with the pid of its earlier attempt.
+            rundir.clear_pid(run_dir)
+        else:
+            rundir.init_run_dir(run_dir, job)
+        step = queue_store.StepSpec(
+            kind=entry.record_kind,
+            module_id=job_type_tag(job),
+            run_id=entry.run_id,
+            run_dir=run_dir.relative_to(self._experiment_root).as_posix(),
+            allowed_gpus=entry.allowed_gpus,
+            pieces=((queue_store.JOB_PIECE, None, entry.gpus_wanted),),
+            inputs=tuple(entry.inputs),
+        )
+        queued = queue_store.entry_for_run(
+            entry.experiment_dir,
+            "job",
+            [step],
+            label=entry.label,
+            launch=code.to_launch(runner_modules=self._runner_modules),
+            added_from=added_from(),
+            record_before=entry.record_before,
+        )
+        add_run(run_dir, queued, code=code)
+        self._runs[job.job_id] = run_dir
+        return job.job_id
+
+    def start(self, job: Job, grant: Grant, *, code: CodeCopy) -> str:
+        """Write job.json and start the worker now, through
+        ``start_detached(code=code, ...)``, with the grant's GPUs and the queue's
+        variables in its environment.
+
+        Only a coordinator that was given a piece calls this; ``code`` is the copy the
+        coordinator runs from. It writes no libraries reference: the worker checks
+        against the one its run's launch wrote, which the coordinator names in its
+        environment and which is passed on by name. It writes no pid either: the worker
+        writes its own when it starts.
+
+        Args:
+            job: The piece's job.
+            grant: What the queue gave the piece. Its GPUs reach the worker as
+                ``gpus.grant_env`` builds them, and its entry, step and piece as the
+                queue's variables, so that what the worker's process is found by, and
+                what it may use, are the queue's.
+            code: The copy the worker runs from. It has no default.
+
+        Raises:
+            ValueError: no runner is registered for the job's type.
+            RuntimeError: this process runs from a run's copy and names no libraries
+                reference for its workers. Nothing is written.
+        """
+        run_dir = self._run_dir(job)
         # A job started by a run's own process (a coordinator starting a recording, a
         # distill coordinator its labeling and training) is a piece of that run: its
         # worker checks its libraries against the run's record, which that process
         # names in its environment and which is the one thing passed on by name.
         # Whether this is such a process is read from the code it runs, never from the
-        # variable: a run's process runs from a copy. A shell, a script or a notebook
-        # that happens to hold the variable starts a run of its own, with its own record.
+        # variable: a run's process runs from a copy.
         libraries = _run_libraries_file()
         run_dir.mkdir(parents=True, exist_ok=True)
         rundir.init_run_dir(run_dir, job)
-        if libraries is None:
-            # A run of its own: its record, in its own run folder, before its worker.
-            run_facts.record_libraries(
-                run_dir / run_facts.LIBRARIES_FILENAME, entry=None, copy_root=code.root
-            )
+        env = dict(gpus.grant_env(grant.gpus))
+        if grant.entry_id is not None:
+            env[queue_store.QUEUE_DIR_ENV] = str(queue_store.queue_dir(create=False))
+            env[queue_store.QUEUE_ENTRY_ENV] = grant.entry_id
+            env[queue_store.QUEUE_STEP_ENV] = str(grant.step)
+            env[queue_store.QUEUE_PIECE_ENV] = grant.key
+        if libraries:
+            env[rundir.LIBRARIES_FILE_ENV] = libraries
         proc = start_detached(
             "detail.executor.worker",
             [str(run_dir)],
@@ -981,14 +1173,8 @@ class LocalExecutor(Executor):
             experiment_dir=self._experiment_root,
             runner_modules=self._runner_modules,
             log_path=rundir.log_path(run_dir),
-            env={rundir.LIBRARIES_FILE_ENV: libraries} if libraries else None,
+            env=env or None,
         )
-        try:
-            rundir.set_pid(run_dir, proc.pid)  # so a later/restarted cancel can find it
-        except BaseException:
-            # No handle leaves this call, so nothing else could ever stop this worker (#260).
-            _stop_unreturned(proc)
-            raise
         self._runs[job.job_id] = run_dir
         self._procs[job.job_id] = proc
         return job.job_id
@@ -1044,9 +1230,9 @@ class LocalExecutor(Executor):
             # identity guard asks for, and `worker_alive` pays for `ps` only once it looks
             # dead, so a recycled pid is never mistaken for our live worker.
             #
-            # Guarded on `pid is not None`: a coordinator-backed durable run records no
-            # worker pid at all (only `submit` calls `set_pid`), so an absent pid means
-            # "nothing to conclude from", not "dead".
+            # Guarded on `pid is not None`: a job that waits in the queue has no worker
+            # yet, and a worker writes its pid only once it has started, so an absent pid
+            # means "nothing to conclude from", not "dead".
             #
             # Read only without a Popen, the one case that uses it. Read on every poll, it
             # was the read outside the guard above, so one failed read of a healthy worker's

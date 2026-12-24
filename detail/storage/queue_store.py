@@ -78,11 +78,19 @@ QUEUE_DIR_ENV = "DETAIL_QUEUE_DIR"
 QUEUE_ENTRY_ENV = gpus.QUEUE_ENTRY_ENV
 QUEUE_STEP_ENV = "DETAIL_QUEUE_STEP"
 QUEUE_PIECE_ENV = "DETAIL_QUEUE_PIECE"
+#: The key of a single job's one piece, and so the ``DETAIL_QUEUE_PIECE`` of its worker.
+#: It is how a worker knows it reports its own end: a recording's worker has its
+#: recording's id there, and its coordinator reports for it.
+JOB_PIECE = "job"
 
 ANSWER_WAIT_S = 10  # how long a sender waits for its answer
 ANSWER_KEEP_S = 600  # how long the scheduler keeps an answer in queue.json
 REQUEST_PICKUP_S = 5  # a request this old with no scheduler alive was left behind
 SCHEDULER_START_WAIT_S = 10  # how long a new scheduler has to name itself
+#: A ``pending`` record that no queue lists is failed as ``not in the queue`` only when
+#: its file was last written more than this long ago: a launch writes its record first
+#: and sends its ``add`` a moment later.
+NOT_LISTED_AFTER_S = 60
 
 QUEUE_FILENAME = "queue.json"
 QUEUE_PREV_FILENAME = "queue.prev.json"
@@ -710,6 +718,138 @@ def entry_for_run(
         "steps": [step_entry(index, spec) for index, spec in enumerate(steps, 1)],
         "chain": None,
     }
+
+
+# --------------------------------------------------------------------------- #
+# which entry a run has, and telling the queue of a cancel
+# --------------------------------------------------------------------------- #
+def _waiting_adds() -> list[dict]:
+    """The entry of every ``add`` request still waiting in the requests folder: a
+    launch that no scheduler has applied yet. A request that is gone by the time it is
+    read was applied meanwhile, and one that cannot be read adds nothing."""
+    entries = []
+    for path in request_paths():
+        try:
+            request = read_request(path)
+        except (FileNotFoundError, StoredFormatError):
+            continue
+        body = request.get("body")
+        if request.get("kind") != "add" or not isinstance(body, Mapping):
+            continue
+        # ``position`` says where the entry goes; it is no member of the entry.
+        entries.append({k: v for k, v in body.items() if k != "position"})
+    return entries
+
+
+def _listed_entries() -> list[dict]:
+    """Every unfinished entry this computer's queue lists: those of ``queue.json``,
+    then those of the ``add`` requests still waiting.
+
+    The requests are read first. A scheduler deletes a request only after the write of
+    ``queue.json`` that holds its entry, so an entry read in this order is found in one
+    of the two, whenever the scheduler applies its request.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    waiting = _waiting_adds()
+    queue = read_queue()
+    entries = [] if queue is None else queue.get("entries")
+    listed = [dict(entry) for entry in entries or [] if isinstance(entry, Mapping)]
+    known = {entry.get("id") for entry in listed}
+    return listed + [entry for entry in waiting if entry.get("id") not in known]
+
+
+def _steps_of(entry: Mapping) -> list[Mapping]:
+    steps = entry.get("steps")
+    if not isinstance(steps, list):
+        return []
+    return [step for step in steps if isinstance(step, Mapping)]
+
+
+def find_entry(experiment_dir: Path | str, step_kind: str, run_id: str) -> dict | None:
+    """The unfinished entry whose step of that kind names ``run_id`` in this experiment.
+
+    It is looked for in ``queue.json``, and in the ``add`` requests still waiting in the
+    requests folder (a launch no scheduler has answered yet). The experiment is compared
+    by :func:`experiment_key`, so any spelling of its folder finds it. It is what "the
+    queue lists this run" means: reconcile and every cancel ask it.
+
+    Args:
+        experiment_dir: The experiment the run is in.
+        step_kind: The kind of the step, as ``queue.json`` names it: ``processing``,
+            ``analysis``, ``dataset``, ``model``, ``export`` or ``distill``.
+        run_id: The run record's id (``run_014``, ``an_03``, ``model_002``).
+
+    Returns:
+        The entry, or ``None`` when the queue lists none for that run.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    key = experiment_key(experiment_dir)
+    for entry in _listed_entries():
+        if entry.get("experiment_dir") != key:
+            continue
+        for step in _steps_of(entry):
+            if step.get("kind") == step_kind and step.get("run_id") == run_id:
+                return entry
+    return None
+
+
+def entry_of_run_dir(run_dir: Path | str) -> dict | None:
+    """The unfinished single-job entry whose run directory this is, or ``None``.
+
+    The same two places are searched as for :func:`find_entry`. Only an entry of kind
+    ``job`` has a run directory of its own to be found by: the folder of one recording's
+    job in a processing run is no entry's run directory, so it gives ``None``.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    wanted = experiment_key(run_dir)
+    for entry in _listed_entries():
+        experiment_dir = entry.get("experiment_dir")
+        if entry.get("kind") != "job" or not isinstance(experiment_dir, str):
+            continue
+        if not wanted.startswith(experiment_dir):
+            continue  # another experiment's: nothing of it is looked up on disk
+        for step in _steps_of(entry):
+            relative = step.get("run_dir")
+            if not isinstance(relative, str) or not relative:
+                continue
+            if experiment_key(Path(experiment_dir) / relative) == wanted:
+                return entry
+    return None
+
+
+def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
+    """Tell the queue that an entry, or one recording of it, is cancelled, and wait for
+    the scheduler's answer (:func:`ask` of a ``cancel`` request).
+
+    Every cancel calls it first, so that a run cancelled while it waits is never
+    started afterwards. With no ``recording_id`` the entry's waiting pieces become
+    ``cancelled`` and the entry leaves the queue; with one, that recording's waiting
+    piece does, and the entry stays for the others.
+
+    Returns:
+        ``False``, and nothing is raised, when no scheduler answered in
+        ``ANSWER_WAIT_S``: a scheduler that does not answer does not stop a cancel. The
+        request stays in the folder for the next scheduler, and the caller still writes
+        the run's cancel marker, which a process started later finds.
+
+    Raises:
+        QueueRefusedError: the scheduler refused the request; the message is its own.
+    """
+    body = {"entry_id": entry_id}
+    if recording_id is not None:
+        body["recording_id"] = recording_id
+    try:
+        # The wait is read here, not bound as a default: a test shortens it.
+        ask("cancel", body, timeout_s=ANSWER_WAIT_S)
+    except QueueNotAnsweringError:
+        return False
+    return True
 
 
 # --------------------------------------------------------------------------- #

@@ -774,9 +774,9 @@ def test_process_is_ours_matches_a_mark_on_a_live_command_line_and_no_other(
 
 @contextlib.contextmanager
 def _worker_is_the_probe(monkeypatch):
-    """``LocalExecutor.submit`` as it is, except that the module its worker runs is the
-    stand-in: the real worker would run a job, and a later part of this feature makes it
-    read the libraries record this test only names."""
+    """``LocalExecutor.start`` as it is, except that the module its worker runs is the
+    stand-in: the real worker would run a job, and would read the libraries record this
+    test only names."""
     real = child_python.module_command
 
     def module_command(module, *args, python=None):
@@ -798,13 +798,14 @@ def _worker_is_the_probe(monkeypatch):
             JOB_RUNNERS.pop("detection", None)
 
 
-def _submit_a_worker(tmp_path, monkeypatch) -> Path:
-    """Start a stand-in worker through ``LocalExecutor.submit``; its run folder."""
+def _start_a_worker(tmp_path, monkeypatch) -> Path:
+    """Start a stand-in worker through ``LocalExecutor.start``, as a coordinator that
+    was given the piece does; its run folder."""
     experiment = tmp_path / "experiment"
     with _worker_is_the_probe(monkeypatch):
         executor = local.LocalExecutor(experiment)
-        job_id = executor.submit(
-            code_stand_in.detection_job(), code=code_stand_in.session_copy()
+        job_id = code_stand_in.start_job(
+            executor, code_stand_in.detection_job(), monkeypatch
         )
     return experiment / "runs" / job_id
 
@@ -818,17 +819,17 @@ def _spawn_a_coordinator(tmp_path) -> Path:
     return run_dir
 
 
-def test_a_worker_is_handed_the_libraries_record_of_the_process_that_submits_it(
+def test_a_worker_is_handed_the_libraries_record_of_the_process_that_starts_it(
     tmp_path, monkeypatch, probe, starts
 ):
     # This process stands in for a coordinator: it runs from a run's copy (which is how
-    # `submit` knows a run's own process) and holds its run's record by name.
+    # `start` knows a run's own process) and holds its run's record by name.
     libraries = str(tmp_path / "experiment" / "runs" / "run_001" / "libraries.yaml")
     monkeypatch.setenv("DETAIL_LIBRARIES_FILE", libraries)
     copy_root = code_stand_in.session_copy().root
     monkeypatch.setattr(codefiles, "running_copy", lambda: copy_root)
 
-    run_dir = _submit_a_worker(tmp_path, monkeypatch)
+    run_dir = _start_a_worker(tmp_path, monkeypatch)
 
     (worker,) = starts
     env = _told(run_dir, worker.proc)["env"]
@@ -836,12 +837,12 @@ def test_a_worker_is_handed_the_libraries_record_of_the_process_that_submits_it(
     assert env["DETAIL_EXPERIMENT_DIR"] == str(tmp_path / "experiment")
 
 
-def test_a_worker_submitted_by_a_process_with_no_libraries_record_gets_none(
+def test_a_worker_started_by_a_process_with_no_libraries_record_gets_none(
     tmp_path, monkeypatch, probe, starts
 ):
-    # A single job, started by the app or a command: nothing to pass on.
+    # A process that is no run's own (it runs from a checkout): nothing to pass on.
     monkeypatch.delenv("DETAIL_LIBRARIES_FILE", raising=False)
-    run_dir = _submit_a_worker(tmp_path, monkeypatch)
+    run_dir = _start_a_worker(tmp_path, monkeypatch)
     (worker,) = starts
     assert "DETAIL_LIBRARIES_FILE" not in _told(run_dir, worker.proc)["env"]
 
@@ -964,7 +965,7 @@ def _without_what_a_child_adds(env: dict[str, str]) -> dict[str, str]:
         "start_detached with env",
         "start_detached with base_env",
         "a scheduler",
-        "submit",
+        "LocalExecutor.start",
         "spawn_coordinator",
     ],
 )
@@ -986,8 +987,8 @@ def test_copy_process_env_is_exactly_what_a_started_process_finds(
         folder, _proc = _start_probe(
             tmp_path, "one", experiment_dir=None, kind="scheduler"
         )
-    elif route == "submit":
-        folder = _submit_a_worker(tmp_path, monkeypatch)
+    elif route == "LocalExecutor.start":
+        folder = _start_a_worker(tmp_path, monkeypatch)
     else:
         folder = _spawn_a_coordinator(tmp_path)
 
@@ -1043,15 +1044,15 @@ def test_a_start_that_cannot_record_its_process_leaves_none_running(
     assert proc.poll() is not None, "the process outlived the start that failed"
 
 
-def test_a_submit_whose_start_fails_leaves_no_worker_and_no_pid(
+def test_a_worker_whose_start_fails_is_not_left_running_or_kept(
     tmp_path, probe, started, monkeypatch
 ):
     _refuse_the_in_use_file(monkeypatch)
     with _worker_is_the_probe(monkeypatch):
         executor = local.LocalExecutor(tmp_path / "experiment")
         with pytest.raises(OSError, match="No space left"):
-            executor.submit(
-                code_stand_in.detection_job(), code=code_stand_in.session_copy()
+            code_stand_in.start_job(
+                executor, code_stand_in.detection_job(), monkeypatch
             )
     (proc,) = started
     assert proc.poll() is not None
