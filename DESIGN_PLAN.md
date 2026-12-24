@@ -4317,7 +4317,7 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
 
 @dataclass(frozen=True)
 class Grant:
-    entry_id: str
+    entry_id: str | None            # None only in a test that starts a stand-in worker with no scheduler: no DETAIL_QUEUE_* is set, and the worker sends no request
     step: int
     key: str                        # the piece
     gpus: tuple[GrantedGpu, ...]    # () for a piece that needs no GPU
@@ -4387,7 +4387,7 @@ def step_entry(index: int, spec: StepSpec) -> dict:
 
 **A waiting single job's handle works as today.** `ExecutorRunHandle` over a job that waits polls `job.json`, whose `pid` is absent until the worker starts, and `stream_progress` already treats an absent pid as nothing to conclude.
 
-**A single job's record turns `running` when its worker starts.** `RunnerSpec` gains `set_record_status: Callable[[Path, str], None] | None = None`. The worker calls it with `running` right after it writes `status: running` into `job.json`. It is registered from the existing setters: the analysis modules (`analysis_store.set_analysis_status`), training (`models_store.set_model_status`), the dataset export, labeling and the keypoint dataset (`datasets_store.set_dataset_status`), and export (`export_runs_store.set_export_status`).
+**A single job's record turns `running` when its worker starts.** `RunnerSpec` gains `set_record_status: Callable[..., None] | None = None`, called as `(run_dir, status, error=None)`: the existing setters take the optional `error`, and the worker passes it only when it marks a cut-off run `failed` (below). The worker calls it with `running` right after it writes `status: running` into `job.json`. The registrations are one table by job type, `executor/job_records.py`, which `register_runner` and `register_analysis_module` read, so no pipeline module registers its own. It is registered from the existing setters: the analysis modules (`analysis_store.set_analysis_status`), training (`models_store.set_model_status`), the dataset export, labeling and the keypoint dataset (`datasets_store.set_dataset_status`), and export (`export_runs_store.set_export_status`).
 
 **A cut-off single job that cannot resume runs again as a new run.** `RunnerSpec` also gains `run_again: Callable[[Path, Path], Path] | None = None`, `(experiment_root, cut_off_run_dir) -> new run directory`. It claims a new run id from the kind's own allocator, writes the new run's record and `job.json` (`pending`) with the cut-off job's settings (a new `job_id` and `created_at`), and copies the cut-off run's libraries reference into the new run folder unchanged, since it is the same click (`run_facts.copy_libraries`, below). It is registered for the analysis modules, the dataset export, labeling, the keypoint dataset and export, beside `set_record_status`; `None` for training, whose runner resumes in its own folder. The worker calls it when the scheduler starts it with `--restarted`.
 
