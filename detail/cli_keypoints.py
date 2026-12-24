@@ -21,6 +21,7 @@ from detail.cli_compute import compute_target
 from detail.cli_numbers import FINITE_FLOAT
 from detail.cli_numbers import finite_float_range
 from detail.cli_paths import UserPath
+from detail.cli_queue import no_wait_option
 from detail.configs.keypoint_dataset import KeypointDatasetConfig
 from detail.configs.keypoint_detect import KeypointDetectConfig
 from detail.configs.keypoint_track import METHOD_CONFIGS, KeypointTrackConfig
@@ -446,6 +447,7 @@ _KD = KeypointDetectConfig.model_fields
     help=_KD["batch_size"].description,
 )
 @backend_options()
+@no_wait_option
 def keypoints_detect(
     experiment_dir: Path,
     recording_ids: tuple[str, ...],
@@ -462,6 +464,7 @@ def keypoints_detect(
     batch_size: int,
     backend: str,
     devices: tuple[int, ...],
+    no_wait: bool,
 ) -> None:
     """Place keypoints on the animals a detection run found in the selected recordings
     (keypoint detect); writes an experiment run (run_NNN). Every pose is stored per frame
@@ -508,7 +511,9 @@ def keypoints_detect(
         )
     except (*_RECOVERABLE, ModelNotReadyError) as e:
         raise _fail(e)
-    click.echo(f"submitted processing run: {run.id}")
+    click.echo(f"queued processing run: {run.id}")
+    if no_wait:
+        return
     _stream_processing_progress(run, "keypoint_detect")
     _check_status(run, "processing")
 
@@ -618,6 +623,7 @@ def _method_params(method_id: str, pairs: tuple[str, ...]) -> dict:
     "--method-param despike=false; names and types come from the method's parameter page "
     "(`detail docs`). Needs --method.",
 )
+@no_wait_option
 def keypoints_track(
     experiment_dir: Path,
     recording_ids: tuple[str, ...],
@@ -629,6 +635,7 @@ def keypoints_track(
     match_mask_grow: float,
     method: str | None,
     method_params: tuple[str, ...],
+    no_wait: bool,
 ) -> None:
     """Give a keypoint detect run's poses to a tracking run's subjects by mask, then settle
     each subject's points over time (keypoint track); writes an experiment run
@@ -679,7 +686,9 @@ def keypoints_track(
         )
     except _RECOVERABLE as e:
         raise _fail(e)
-    click.echo(f"submitted processing run: {run.id}")
+    click.echo(f"queued processing run: {run.id}")
+    if no_wait:
+        return
     _stream_processing_progress(run, "keypoint_track")
     _check_status(run, "processing")
 

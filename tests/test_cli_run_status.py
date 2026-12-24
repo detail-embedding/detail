@@ -121,6 +121,7 @@ class _FailedRun:
     status = "failed"
     error = "boom"
     owns_worker = True
+    waiting = None  # it started, and failed: a driver asks why a run waits first
 
     def progress(self):
         return iter(())

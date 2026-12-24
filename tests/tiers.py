@@ -106,6 +106,9 @@ FILE_TIER = {
     # jobs: the launch order of every launch method, and one recording's queued run.
     "tests/api/test_queue_launch.py": "slow",
     "tests/api/test_recording_run_queued.py": "slow",
+    # The one-recording commands, each run in a process of its own against a real
+    # scheduler, a real coordinator and a real worker of a stand-in stage.
+    "tests/test_cli_one_recording.py": "slow",
     # Real second processes: computers racing for one experiment, a killed holder, and a
     # holder taken by force (#189): ~40s.
     "tests/storage/test_experiment_lock_processes.py": "slow",
