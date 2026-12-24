@@ -18,6 +18,9 @@ runs: one per point over its stored candidates plus a *missing* state (the Anipo
 shape), and one per left/right pair over *normal* / *swapped*, so a swap must hold over frames to
 win. The transition scale and the penalties are **policy** (§26 *Open questions* 6).
 
+**Moving** (``moving_rows``) — which rows the animal moves on, from the median move of the
+detected points; dynamic tracking widens the path's transition there.
+
 Ported from the evaluation scripts via #626; the
 tests hold each filter equal to the per-row reference it was measured as.
 """
@@ -38,6 +41,13 @@ SMOOTH_TRUNCATE = 3.0
 SMOOTH_MIN_POINTS = 5
 SMOOTH_KERNEL = "local_quadratic"
 _NS_PER_S = 1_000_000_000
+
+# A speed is the move over this long (one frame at 30 fps), not over one row: at a high frame
+# rate one row's move is mostly detection jitter, which divided by a tiny time reads as speed.
+SPEED_SPAN_S = 1 / 30
+# The fewest points a row's speed is judged from: the median of three outvotes one that jumps
+# alone; of two or one it does not.
+MIN_MOVING_POINTS = 3
 
 
 def rows_for_seconds(window_s: float, rows_per_second: float) -> int:
@@ -232,6 +242,59 @@ def viterbi_path(
         path[i] = -1 if state == c else state
         state = int(back[i, state])
     return path
+
+
+def moving_rows(
+    xy: np.ndarray,
+    scale: np.ndarray,
+    t_ns: np.ndarray,
+    rows_per_second: float,
+    *,
+    min_speed: float,
+    window_s: float,
+) -> np.ndarray:
+    """``(N,)`` bool — the rows the animal moves on: those within ``window_s`` of a row whose
+    speed is above ``min_speed``.
+
+    A row's speed is the **median over the points** of the distance each moved in the last
+    ``SPEED_SPAN_S``, over body scale and time, so one point jumping alone is not movement.
+    A row says nothing (at rest, unless a neighbour moves) when fewer than
+    ``MIN_MOVING_POINTS`` points are present at both ends, or when a gap in the track lies
+    between them: how fast the animal went while it was not seen is unknown.
+
+    Args:
+        xy: ``(N, K, 2)`` detected positions in pixels, NaN where a point is absent.
+        scale: ``(N,)`` body scale per row in the same pixels.
+        t_ns: ``(N,)`` int64 times, ascending.
+        rows_per_second: the recording's cadence.
+        min_speed: body sizes a second.
+        window_s: how long before and after a fast row still counts, by time, so movement
+            never reaches across a gap.
+    """
+    t_ns = np.asarray(t_ns, dtype=np.int64)
+    n = len(t_ns)
+    fast = np.zeros(n, dtype=bool)
+    row_ns = _NS_PER_S / float(rows_per_second)
+    span = rows_for_seconds(SPEED_SPAN_S, rows_per_second)
+    if n > span:
+        xy = np.asarray(xy, dtype=np.float64)
+        scale = np.asarray(scale, dtype=np.float64)[span:]
+        move = np.linalg.norm(xy[span:] - xy[:-span], axis=2)  # NaN: absent at an end
+        rows = (t_ns[span:] - t_ns[:-span]) / row_ns
+        judged = (
+            (np.isfinite(move).sum(axis=1) >= MIN_MOVING_POINTS)
+            & (rows <= 1.5 * span)
+            & (scale > 0)
+        )
+        seconds = np.maximum(rows[judged], span) / rows_per_second
+        speed = np.nanmedian(move[judged], axis=1) / scale[judged] / seconds
+        fast[np.flatnonzero(judged) + span] = speed > min_speed
+    # half a row over the window, so a timestamp's rounding does not drop its last row
+    reach = (rows_for_seconds(window_s, rows_per_second) + 0.5) * row_ns
+    before = np.concatenate([[0], np.cumsum(fast)])
+    first = np.searchsorted(t_ns, t_ns - reach, side="left")
+    last = np.searchsorted(t_ns, t_ns + reach, side="right")
+    return before[last] > before[first]
 
 
 def two_state_path(evidence: np.ndarray, switch_cost: float) -> np.ndarray:

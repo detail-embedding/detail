@@ -12103,7 +12103,12 @@ config:                                                      # the method's conf
   smooth_kernel: "local_quadratic"
   smooth_truncate: 3.0
   smooth_min_points: 5
-  transition_sigma_body: 0.15                                # temporal_decode only, from here down
+  dynamic: false                                             # temporal_decode only, from here down; *Dynamic tracking*
+  transition_sigma_body: 0.15                                # the fixed scale, used with dynamic false
+  transition_sigma_rest_body: 0.1                            # these four with dynamic true
+  transition_sigma_moving_body: 0.2
+  moving_speed_body: 0.9                                     # body sizes a second
+  moving_window_s: 0.067
   missing_penalty: 2.0
   mirror_weight: 1.0
   decode_cutoff: null                                        # the score below which a candidate is "not visible" to the decode; null = the method's default
@@ -12246,7 +12251,8 @@ class KeypointTrackMethod(ABC):                 # core/protocols.py
   over the path: a pair's `mirrored` score in `extras` weighs against its unmirrored one
   (`mirror_weight`), so a swap must hold over frames to win, never flicker. Then the two filters
   below, each switchable. `changed = 1` where another candidate than the detect stage's best was
-  chosen. Transition and penalty defaults are **policy**, not measured.
+  chosen. The transition's scale is one fixed number, or **dynamic** (*Dynamic tracking* below).
+  Transition and penalty defaults are **policy**, not measured.
 - **`despike_smooth`** (`needs_candidates = False`; the student's default): the filters alone, on
   the best point. **Despike** — a Hampel filter per point across rows: threshold `k` = 3 scaled
   MADs with a floor of 3% of body scale, window `despike_window_s` = 0.1 s each side resolved to
@@ -12265,6 +12271,35 @@ class KeypointTrackMethod(ABC):                 # core/protocols.py
 
 Each method's config is a pydantic model (§6.5) and **every one of its fields is identity**, filter
 constants included: a run is "the same settings" only if every number that moved a point matches.
+
+**Dynamic tracking (`temporal_decode`'s `dynamic`, off by default).** One transition scale is a
+compromise: small enough to reject a jump while the animal rests, it loses the animal when it
+moves fast; large enough to follow, it lets a resting point jump. With `dynamic` the scale of
+each move into a row is `transition_sigma_rest_body` (0.1) or, on the rows the animal moves,
+`transition_sigma_moving_body` (0.2). Everything else (the path, the penalties, the filters) is
+unchanged.
+
+- **Moving** (`keypoint_filters.moving_rows`) is read from the detect run's own points, before any
+  tracking. A row's speed is the **median over the points** of how far each moved in the last
+  1/30 s, over body scale and time; the median is what keeps one point jumping alone from reading
+  as movement. The animal moves on the rows within `moving_window_s` (0.067 s, two rows at 30 fps)
+  of one whose speed is above `moving_speed_body` (0.9 body sizes a second, 0.03 a row at 30 fps).
+- **Units.** The speed is per second and measured over a fixed time (at least one row), so the
+  threshold means the same at every frame rate, and detection jitter over one very short row is not
+  read as speed. The two scales are per row, as the fixed one is.
+- **Gaps.** Two rows more than 1.5 times that span apart say nothing about speed, and the window is
+  time, so it never reaches across a gap: how the animal moved unseen is unknown, and unknown is at
+  rest.
+- **Points.** A row needs **three** points seen at both ends; with two or one, a jump and a movement
+  look the same, so `validate` refuses `dynamic: true` on a skeleton of fewer than three. A
+  left/right flip of most of the skeleton at once does read as movement.
+- **Which kind a config means (`state_dynamic`).** Settings that name `transition_sigma_body` and
+  not `dynamic` (every record, job and command from before it) mean the fixed transition; naming
+  only dynamic settings means on; naming both kinds without `dynamic` is refused. Once `dynamic` is
+  stated it decides, and the other kind's settings are recorded but not used, as the despike's are
+  with despike off.
+- **Validation**: with `dynamic` on, the moving scale is at least the resting one.
+- The defaults are *policy*, not measured.
 
 ### The processing modules
 

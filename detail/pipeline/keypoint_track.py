@@ -15,6 +15,8 @@ with one setting, measured on one method). Two methods:
 - ``temporal_decode`` (``needs_candidates``): per point, a path through the stored candidates
   plus a *missing* state — emission the candidate's score, transition a Gaussian on the pixel
   move scaled by body size and by the rows elapsed, so a gap costs what its duration earns.
+  The Gaussian's scale is one setting, or with ``dynamic`` on, wider on the rows the
+  animal moves than on the ones it rests (``transition_scale``).
   Left/right is settled over the path: a pair's ``mirrored`` score (the detect run's extras)
   weighs against its unmirrored one through one two-state path per pair, so a swap must hold
   over frames to win. Then the two filters below, each switchable.
@@ -75,6 +77,51 @@ def keypoint_track_run_dir(experiment_root, job: KeypointTrackJob) -> Path:
 # --------------------------------------------------------------------------- #
 # The filters both methods end with
 # --------------------------------------------------------------------------- #
+def transition_scale(
+    best_px: np.ndarray,
+    t_ns: np.ndarray,
+    scale_px: np.ndarray,
+    config: TemporalDecodeConfig,
+    rows_per_second: float,
+) -> float | np.ndarray:
+    """The path's transition scale in body sizes: ``transition_sigma_body``, or with
+    ``dynamic`` on, ``(M - 1,)``, one per move into a row — the moving scale into the rows
+    the animal moves on, the resting scale into the others.
+
+    Movement is read from the detect stage's own points, every point of the skeleton."""
+    if not config.dynamic:
+        return config.transition_sigma_body
+    moving = filters.moving_rows(
+        best_px,
+        scale_px,
+        t_ns,
+        rows_per_second,
+        min_speed=config.moving_speed_body,
+        window_s=config.moving_window_s,
+    )
+    return np.where(
+        moving[1:],
+        config.transition_sigma_moving_body,
+        config.transition_sigma_rest_body,
+    )
+
+
+def check_dynamic_points(skeleton: Skeleton, config) -> None:
+    """Refuse dynamic tracking on a skeleton too small to judge movement from.
+
+    Raises:
+        ValueError: ``dynamic`` is on and the skeleton has fewer than ``MIN_MOVING_POINTS``
+            points, so it would never see movement and silently do nothing.
+    """
+    n = len(skeleton.names)
+    if getattr(config, "dynamic", False) and n < filters.MIN_MOVING_POINTS:
+        raise ValueError(
+            f"dynamic tracking needs a skeleton of at least {filters.MIN_MOVING_POINTS} "
+            f"points to tell the animal moving from one point jumping; this one has {n}. "
+            "Set dynamic to false"
+        )
+
+
 def apply_filters(
     points_px: np.ndarray,
     t_ns: np.ndarray,
@@ -193,7 +240,7 @@ class TemporalDecode(KeypointTrackMethod):
             np.diff(t_ns) / _NS_PER_S * rows_per_second
         )  # rows elapsed between rows
         sigma = (
-            config.transition_sigma_body
+            transition_scale(best, t_ns, body_scale_px, config, rows_per_second)
             * np.asarray(body_scale_px, dtype=np.float64)[1:]
             * np.sqrt(np.maximum(dt_rows, 1.0))
         )  # (M-1,)
@@ -609,6 +656,7 @@ class KeypointTrackModule(ProcessingModule):
         method_config = method_cls.config_model.model_validate(
             config.get("config") or {}
         )
+        check_dynamic_points(skeleton, method_config)
         config["config"] = method_config.model_dump()
         if not recording_data.get("video", {}).get("fps_actual"):
             raise ValueError(

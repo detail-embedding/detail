@@ -14,12 +14,15 @@ detection on frame 4 no track holds. Two detect runs are written over it:
 import numpy as np
 import pytest
 
+from detail.analysis import keypoint_filters
 from detail.configs.keypoint_track import (
     DespikeSmoothConfig,
     KeypointTrackConfig,
     TemporalDecodeConfig,
+    state_dynamic,
 )
 from detail.core import progress as progress_mod
+from detail.core.dataclasses import job_from_dict, job_to_dict
 from detail.core.registries import KEYPOINT_TRACK_METHODS
 from detail.core.skeleton import Skeleton
 from detail.core.errors import PreReleaseFormatError
@@ -619,3 +622,251 @@ def test_a_keypoint_track_run_is_a_dependent_of_its_tracking_run():
         "keypoint_track_runs",
         "tracking_run_id",
     ) in recording_api._downstream_edges("tracking")
+
+
+# --------------------------------------------------------------------------- #
+# dynamic: the transition scale follows the animal
+# --------------------------------------------------------------------------- #
+FIVE = Skeleton(
+    names=("nose", "neck", "back", "hip", "tail"),
+    edges=(("nose", "neck"), ("neck", "back"), ("back", "hip"), ("hip", "tail")),
+)
+#: The transition settings no run had before dynamic tracking existed.
+DYNAMIC_FIELDS = {
+    "dynamic",
+    "transition_sigma_rest_body",
+    "transition_sigma_moving_body",
+    "moving_speed_body",
+    "moving_window_s",
+}
+MOVE = slice(30, 38)  # the rows of _dash's fast move
+JUMP = 70  # the row of _dash's one-point jump
+
+
+def _dash(n: int = 100) -> dict:
+    """Five points of a 100 px body: at rest, a real move of 0.3 of it a row over
+    ``MOVE``, and at rest again, where on row ``JUMP`` the detect stage's best nose is a
+    false spot 13 px away and the true one is its second candidate."""
+    step = np.zeros(n)
+    step[MOVE] = 30.0
+    px = np.zeros((n, 5, 2))
+    px[..., 0] = 10 + 20 * np.arange(5) + np.cumsum(step)[:, None]
+    px[..., 1] = 200
+    cands = np.stack([px, px + (0, 150)], axis=2)  # candidate 1 is far off
+    scores = np.tile([0.8, 0.1], (n, 5, 1))
+    cands[JUMP, 0] = [px[JUMP, 0] + (0, 13), px[JUMP, 0]]
+    scores[JUMP, 0] = [0.9, 0.3]
+    return {
+        "frame_idx": np.arange(n, dtype=np.int32),
+        "t_ns": np.round(np.arange(n) * 1e9 / FPS).astype(np.int64),
+        "instance_row": np.arange(n, dtype=np.int32),
+        "points": (cands[:, :, 0] / WH).astype(np.float32),
+        "point_scores": scores[:, :, 0].astype(np.float32),
+        "candidates": (cands / WH).astype(np.float32),
+        "candidate_scores": scores.astype(np.float32),
+    }
+
+
+def _decode(rows, *, skeleton=FIVE, **settings):
+    """The path alone (no filters), as ``(points in px, changed)``."""
+    out = KEYPOINT_TRACK_METHODS["temporal_decode"]().track(
+        rows,
+        skeleton,
+        TemporalDecodeConfig(despike=False, smooth=False, **settings),
+        rows_per_second=FPS,
+        frame_wh=WH,
+        body_scale_px=np.full(len(rows["frame_idx"]), 100.0),
+    )
+    return out.points * np.asarray(WH), out.changed
+
+
+def _follows_the_move(points) -> bool:
+    return bool(np.isfinite(points[MOVE]).all())
+
+
+def _rejects_the_jump(points) -> bool:
+    return bool(np.allclose(points[JUMP, 0, 1], 200, atol=0.01))
+
+
+def test_dynamic_follows_a_real_move_and_rejects_a_jump_at_rest():
+    """No fixed scale here does both: the resting one and the 0.15 a fixed transition opens
+    on lose the animal when it moves, the moving one takes the false spot."""
+    points, _changed = _decode(_dash(), dynamic=True)
+    assert _follows_the_move(points) and _rejects_the_jump(points)
+    for sigma in (0.1, 0.15):
+        tight, _changed = _decode(_dash(), transition_sigma_body=sigma)
+        assert _rejects_the_jump(tight) and not _follows_the_move(tight), sigma
+    loose, _changed = _decode(_dash(), transition_sigma_body=0.2)
+    assert _follows_the_move(loose) and not _rejects_the_jump(loose)
+
+
+def test_dynamic_uses_the_moving_scale_on_the_moving_rows_only():
+    rows = _dash()
+    config = TemporalDecodeConfig(dynamic=True)
+    px = rows["points"].astype(np.float64) * np.asarray(WH)
+    scale = keypoint_track.transition_scale(
+        px, rows["t_ns"], np.full(100, 100.0), config, FPS
+    )
+    # one per move into a row; the move's rows and two either side
+    assert scale.shape == (99,)
+    assert np.flatnonzero(scale == 0.2).tolist() == list(range(27, 39))
+    assert set(np.unique(scale)) == {0.1, 0.2}
+    fixed = TemporalDecodeConfig(transition_sigma_body=0.4)
+    assert (
+        keypoint_track.transition_scale(
+            px, rows["t_ns"], np.full(100, 100.0), fixed, FPS
+        )
+        == 0.4
+    )
+
+
+def test_a_gap_in_the_track_is_not_read_as_movement():
+    """The animal is somewhere else when it is seen again. Rows either side of the gap are at
+    rest, so a jump right after it is rejected, whether the gap is absent rows or empty ones.
+    """
+    rows = _dash()
+    away = {name: column.copy() for name, column in rows.items()}
+    away["t_ns"][JUMP:] += 5 * 10**9
+    for name in ("points", "candidates"):
+        away[name][JUMP:, ..., 0] += 0.2  # 80 px, most of a body, during the gap
+    scale = keypoint_track.transition_scale(
+        away["points"].astype(np.float64) * np.asarray(WH),
+        away["t_ns"],
+        np.full(100, 100.0),
+        TemporalDecodeConfig(dynamic=True),
+        FPS,
+    )
+    assert (scale[JUMP - 5 : JUMP + 5] == 0.1).all()
+    empty = {name: column.copy() for name, column in rows.items()}
+    for i in range(33, 37):  # not seen in the middle of the move
+        _unassign(empty, i)
+    points, _changed = _decode(empty, dynamic=True)
+    assert np.isnan(points[33:37]).all()  # never filled
+    assert np.isfinite(points[[30, 31, 32, 37, 38]]).all()
+    assert _rejects_the_jump(points)
+
+
+def test_a_fixed_scale_is_the_path_it_was_before_dynamic_tracking():
+    """Where the fixed path went on rows made to divide the scales, as the released method
+    placed it: ``-1`` missing, else how many points took another spot than detection's.
+    """
+
+    def missing_and_moved(**settings):
+        points, changed = _decode(_dash(), **settings)
+        gone = np.isnan(points[..., 0])
+        return np.flatnonzero(gone.any(axis=1)).tolist(), np.argwhere(changed).tolist()
+
+    assert missing_and_moved() == GOLDEN_FIXED[0.15]  # the default is off
+    for sigma in (0.1, 0.2, 3.0):
+        assert (
+            missing_and_moved(transition_sigma_body=sigma) == GOLDEN_FIXED[sigma]
+        ), sigma
+
+
+#: Read off the method as it was before ``dynamic``: {scale: (rows with a missing point,
+#: [row, point] of each point placed elsewhere than detection)}.
+GOLDEN_FIXED = {
+    0.1: ([30, 32, 34, 36], [[70, 0]]),
+    0.15: ([30, 32, 34, 36], [[70, 0]]),
+    0.2: ([], []),
+    3.0: ([], []),
+}
+
+
+# -- which kind of transition a config means ------------------------------------ #
+def _old_record(**settings) -> dict:
+    """A method config as a run recorded it before dynamic tracking: every setting there was."""
+    record = {
+        k: v
+        for k, v in TemporalDecodeConfig(dynamic=False).model_dump().items()
+        if k not in DYNAMIC_FIELDS
+    }
+    return {**record, **settings}
+
+
+def test_settings_from_before_dynamic_tracking_still_run_fixed():
+    """A record from before states the scale it ran with and nothing about ``dynamic``. The
+    stage reads a job through the same model, so a job made before is the run it was."""
+    old = TemporalDecodeConfig.model_validate(_old_record())
+    assert old.dynamic is False and old.transition_sigma_body == 0.15
+    filters_off = {"despike", "smooth"}
+    settings = {k: v for k, v in _old_record().items() if k not in filters_off}
+    points, _changed = _decode(_dash(), **settings)
+    np.testing.assert_array_equal(points, _decode(_dash(), dynamic=False)[0])
+    assert not np.array_equal(points, _decode(_dash(), dynamic=True)[0], equal_nan=True)
+
+
+def test_one_kind_of_setting_chooses_it_and_both_need_dynamic_stated():
+    assert TemporalDecodeConfig().dynamic is False  # the default
+    assert TemporalDecodeConfig(transition_sigma_body=3.0).dynamic is False
+    assert TemporalDecodeConfig(transition_sigma_moving_body=0.5).dynamic is True
+    assert TemporalDecodeConfig(missing_penalty=5.0).dynamic is False
+    both = {"transition_sigma_body": 3.0, "transition_sigma_moving_body": 0.5}
+    with pytest.raises(ValueError, match="set dynamic to true or false"):
+        TemporalDecodeConfig(**both)
+    assert TemporalDecodeConfig(**both, dynamic=False).dynamic is False
+    # Stated, dynamic decides, and the fixed scale is not used.
+    stated, _changed = _decode(_dash(), dynamic=True, transition_sigma_body=3.0)
+    np.testing.assert_array_equal(stated, _decode(_dash(), dynamic=True)[0])
+    # A config of the other method, or a partial one, is returned as it is.
+    assert state_dynamic({"despike": False}) == {"despike": False}
+
+
+def test_the_moving_scale_may_not_be_below_the_resting_one():
+    tighter = {"transition_sigma_rest_body": 0.3, "transition_sigma_moving_body": 0.2}
+    with pytest.raises(ValueError, match="at least transition_sigma_rest_body"):
+        TemporalDecodeConfig(**tighter)
+    TemporalDecodeConfig(**tighter, dynamic=False)  # neither is used
+
+
+def test_the_run_records_the_transition_it_used(detect_runs, monkeypatch):
+    """§26 / Tenet 9: whatever a launch left out, the record says which kind ran and with what
+    numbers, and a job sent to a cluster carries the same. The fixture's skeleton has two
+    points, so the least number that can be judged is lowered to let it run."""
+    it, recording = detect_runs
+    monkeypatch.setattr(keypoint_filters, "MIN_MOVING_POINTS", 2)
+
+    def recorded(run_id, settings):
+        module, config, run_dir, _events = _track_run(
+            it,
+            recording,
+            _config(method="temporal_decode", config=settings),
+            run_id=run_id,
+        )
+        record = read_track_yaml(run_dir)["config"]
+        assert record == config["config"]
+        assert module.extra_record_fields(config)["config"] == record
+        job = module.build_job(recording.id, run_id, config)
+        assert job_from_dict(job_to_dict(job)).config == record
+        assert set(record) == set(TemporalDecodeConfig.model_fields)
+        return record
+
+    default = recorded("kt_01", {})
+    assert default["dynamic"] is False and default["transition_sigma_body"] == 0.15
+    dynamic = recorded("kt_02", {"dynamic": True})
+    assert {k: dynamic[k] for k in DYNAMIC_FIELDS} == {
+        "dynamic": True,
+        "transition_sigma_rest_body": 0.1,
+        "transition_sigma_moving_body": 0.2,
+        "moving_speed_body": 0.9,
+        "moving_window_s": 0.067,
+    }
+    faster = recorded("kt_03", {"moving_speed_body": 2.0})
+    assert faster["dynamic"] is True and faster["moving_speed_body"] == 2.0
+    fixed = recorded("kt_04", {"transition_sigma_body": 0.4})
+    assert fixed["dynamic"] is False and fixed["transition_sigma_body"] == 0.4
+    # Re-running an old record is that run again, and re-running any record is a fixed point.
+    old = recorded("kt_05", _old_record(transition_sigma_body=0.4))
+    assert old == fixed
+    assert recorded("kt_06", dynamic) == dynamic
+
+
+def test_dynamic_tracking_is_refused_on_a_skeleton_too_small_for_it(detect_runs):
+    """Two points: one jumping and both moving read the same, so it would never see movement
+    and quietly do nothing. The default, a fixed transition, is unaffected."""
+    _it, recording = detect_runs
+    config = _validate(recording, _config(method="temporal_decode"))
+    assert config["config"]["dynamic"] is False
+    for asked in ({"dynamic": True}, {"transition_sigma_moving_body": 0.3}):
+        with pytest.raises(ValueError, match="at least 3 points.*this one has 2"):
+            _validate(recording, _config(method="temporal_decode", config=asked))
