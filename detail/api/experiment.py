@@ -3288,10 +3288,12 @@ class Experiment:
         sdir = experiment_store.recording_path(self._dir, recording_id)
         if not sdir.is_dir():
             raise FileNotFoundError(f"recording {recording_id!r} not found")
-        name = self.recording_names().get(recording_id, recording_id)
-        refuse_if_read(
-            f"recording {name}", queued_readers(self.dir, recording_id=recording_id)
-        )
+        readers = queued_readers(self.dir, recording_id=recording_id)
+        if readers:
+            # Its name, read only to refuse: a recording whose file cannot be read is
+            # named by its id, and is still deleted when nothing waits for it.
+            name = self.recording_names().get(recording_id, recording_id)
+            refuse_if_read(f"recording {name}", readers)
         blockers = self._active_runs_reading(recording_id)
         if blockers:
             raise ValueError(
