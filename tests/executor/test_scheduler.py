@@ -39,6 +39,14 @@ worker.
   one kind of error. Any other ended it with "a read is running" still set, and the
   scheduler had no reading of its GPUs for the rest of its life. The line it writes
   to the log is inside the same boundary: a log that cannot be written ended it too.
+- *A file judged by a read the system refused.* An ``OSError`` says that the file could
+  not be read this time, not that anything is wrong with it: on Windows a program that
+  has it open refuses a read for as long as it does. A request met that way was deleted,
+  so an ``add`` or a ``finished`` was lost; an environment file was deleted as one no
+  ``add`` names; and a starting scheduler set a whole queue aside for a copy up to a
+  minute old. Such a read is tried again, for a bounded time, and nothing that rests on
+  what the file says is decided meanwhile: a later request of the same sender waits
+  behind it, no answer is dropped, and no environment file is deleted.
 - *A pid's start taken from whatever process has the pid now.* What keeps a GPU for
   a process is the pid with its start. Noted afresh at every tick, with no question
   of whose the pid is, a worker that ended and whose pid the system gave to another
@@ -80,6 +88,8 @@ from tests import code_stand_in
 from tests import gpu_readings
 from tests import lock_stand_in
 from tests import queue_stand_in
+from tests.file_handles import link_folder
+from tests.file_handles import read_refused
 
 GIB = gpu_readings.GIB
 _OLDER = (
@@ -460,6 +470,88 @@ def test_only_request_files_are_read_and_one_that_cannot_be_parsed_is_deleted(ma
     assert temporary.exists() and not broken.exists() and not no_id.exists()
     assert _read()["answers"] == {} and _read()["paused"] is False
     assert sum("deleted a request" in line for line in sched.lines) == 2
+
+
+def test_a_request_whose_read_is_refused_waits_and_so_do_its_senders_later_ones(make):
+    sched = make()
+    queue_store.send_request("pause_queue")
+    queue_store.send_request("resume_queue")
+    first, second = _request_files()
+    anothers = _write_request(
+        f"{time.time_ns():020d}_1_abcdef.json",
+        {
+            "schema_version": 1,
+            "id": "r-00000000cc",
+            "kind": "set",
+            "pid": 1,
+            "body": {"cpu_slots": 9},
+        },
+    )
+    with read_refused(first):
+        assert sched.tick() and sched.tick()
+        assert first.exists() and second.exists() and not anothers.exists()
+        assert list(_read()["answers"]) == ["r-00000000cc"]
+        assert _read()["settings"] == {"cpu_slots": 9}
+    assert sum("could not read a request" in line for line in sched.lines) == 1
+    assert sched.tick()
+    # In the order they were sent: the queue was paused, then resumed.
+    assert _request_files() == [] and _read()["paused"] is False
+    assert len(_read()["answers"]) == 3
+    assert not any("deleted a request" in line for line in sched.lines)
+
+
+def test_a_newer_details_request_whose_read_is_refused_waits_as_well(make, monkeypatch):
+    """It is read a second time, for its id."""
+    sched = make()
+    path = _write_request(
+        f"{time.time_ns():020d}_1_abcdef.json",
+        {"schema_version": 2, "id": "r-00000000aa", "kind": "pause_queue", "body": {}},
+    )
+
+    def refused(*_args):
+        raise PermissionError(13, "in use by another process")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(scheduler.core_records, "parse_record", refused)
+        assert sched.tick()
+    assert path.exists() and _read()["answers"] == {}
+    assert sched.tick()
+    assert _read()["answers"]["r-00000000aa"]["message"] == _OLDER
+    assert not path.exists()
+
+
+def test_a_request_whose_read_is_refused_for_too_long_is_deleted(make, monkeypatch):
+    assert scheduler.REQUEST_READ_TRY_S == 30
+    sched = make()
+    queue_store.send_request("pause_queue")
+    (path,) = _request_files()
+    with read_refused(path):
+        assert sched.tick()
+        assert path.exists()
+        monkeypatch.setattr(scheduler, "REQUEST_READ_TRY_S", 0)
+        assert sched.tick()
+        assert not path.exists()
+    assert sum("deleted a request" in line for line in sched.lines) == 1
+    assert _read()["paused"] is False and _read()["answers"] == {}
+
+
+def test_a_request_that_can_be_neither_read_nor_deleted_is_not_said_to_be_deleted(
+    make, monkeypatch
+):
+    sched = make()
+    path = _write_request("00000000000000000002_1_abcdef.json", "{not json")
+
+    def refused(_path):
+        raise PermissionError(13, "in use by another process")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(atomic, "unlink", refused)
+        assert sched.tick() and sched.tick()
+    assert path.exists()
+    assert sum("could not delete a request" in line for line in sched.lines) == 1
+    assert not any("deleted a request" in line for line in sched.lines)
+    assert sched.tick()
+    assert not path.exists()
 
 
 # --------------------------------------------------------------------------- #
@@ -2341,6 +2433,24 @@ def test_a_request_whose_answer_is_there_is_skipped_and_never_applied_twice(
     assert request_id not in answers and len(answers) == 4
 
 
+def test_no_answer_is_dropped_while_a_requests_read_is_refused(make, monkeypatch):
+    """The file may be that of a request already applied, and its answer is what keeps it
+    from being applied again."""
+    sched = make()
+    with monkeypatch.context() as patched:
+        patched.setattr(atomic, "unlink", lambda path: None)  # never deleted
+        request_id = queue_store.send_request("pause_queue")
+        assert sched.tick()
+    (path,) = _request_files()
+    sched.queue["answers"][request_id]["at"] = "2020-01-01T00:00:00Z"
+    sched.queue["paused"] = False  # what a second application would change
+    with read_refused(path):
+        assert sched.tick()
+        assert request_id in sched.queue["answers"]
+    assert sched.tick()
+    assert _request_files() == [] and _read()["paused"] is False
+
+
 def test_an_add_whose_entry_is_already_listed_adds_nothing(make, exp):
     sched = make()
     assert _send(sched, "pause_queue")["ok"]
@@ -2623,6 +2733,49 @@ def test_a_queue_file_that_cannot_be_read_is_set_aside_and_the_queue_put_back(
     assert _read()["rebuilt_at"] is None and _read()["scheduler"]["exited_at"]
 
 
+def test_a_queue_file_whose_read_is_refused_for_a_moment_is_not_set_aside(make, exp):
+    kept = queue_stand_in.job_entry(exp, run_id="an_01")
+    kept.update(paused=True, paused_reason="user")
+    _write_queue([kept])
+    with read_refused(_queue_path()) as allow:
+        # Longer than the doorway's own retry on Windows (0.2 s).
+        timer = threading.Timer(0.6, allow)
+        timer.start()
+        sched = make()
+        timer.join()
+    assert _entry(kept) is not None and _read()["rebuilt_at"] is None
+    assert not list(queue_store.queue_dir().glob("queue.unreadable-*.json"))
+    assert not any("could not be read" in line for line in sched.lines)
+
+
+def test_a_queue_file_whose_read_stays_refused_is_set_aside(make, exp, monkeypatch):
+    assert scheduler.QUEUE_READ_TRY_S == 5
+    monkeypatch.setattr(scheduler, "QUEUE_READ_TRY_S", 0)
+    _write_queue([queue_stand_in.job_entry(exp, run_id="an_01")])
+    with read_refused(_queue_path()):
+        make()
+    assert _read()["entries"] == [] and _read()["rebuilt_at"]
+    assert len(list(queue_store.queue_dir().glob("queue.unreadable-*.json"))) == 1
+
+
+def test_a_queue_file_that_cannot_be_set_aside_is_not_written_over(monkeypatch):
+    _queue_path().write_text("{not json", encoding="utf-8")
+    before = _queue_path().read_bytes()
+
+    def refused(src, dst):
+        raise PermissionError(13, "in use by another process")
+
+    lines: list[str] = []
+    new = scheduler.Scheduler(queue_store.queue_dir(), log=lines.append)
+    with monkeypatch.context() as patched:
+        patched.setattr(scheduler.os, "rename", refused)
+        with pytest.raises(PermissionError):
+            new.start()
+    new.stop()
+    assert _queue_path().read_bytes() == before
+    assert len(lines) == 1 and "It was left as it is" in lines[0]
+
+
 def test_with_no_earlier_copy_either_it_starts_from_an_empty_queue(make):
     folder = queue_store.queue_dir()
     _queue_path().write_text("", encoding="utf-8")
@@ -2694,6 +2847,30 @@ def test_a_starting_scheduler_deletes_an_environment_file_a_killed_launch_left(
     )
 
 
+def test_no_environment_file_is_deleted_while_a_waiting_requests_read_is_refused(
+    make, exp
+):
+    """The request may be the ``add`` that names it."""
+    waiting_add = queue_stand_in.job_entry(exp, run_id="an_01")
+    request = _write_request(
+        f"{time.time_ns():020d}_1_abcdef.json",
+        {
+            "schema_version": 1,
+            "id": "r-00000000ff",
+            "kind": "add",
+            "pid": 1,
+            "body": waiting_add,
+        },
+    )
+    environment = queue_store.queue_dir() / "env" / f"{waiting_add['id']}.json"
+    environment.write_text("{}", encoding="utf-8")
+    old = time.time() - queue_store.REQUEST_PICKUP_S - 60
+    os.utime(environment, (old, old))
+    with read_refused(request):
+        make()
+        assert environment.exists()
+
+
 def test_main_asks_for_its_copy_first_and_takes_one_folder(monkeypatch, capsys):
     """Started by hand, from no copy, it does nothing: not even the folder is made."""
     monkeypatch.delenv("DETAIL_CODE_COPY", raising=False)
@@ -2717,17 +2894,6 @@ def _holder_kinds(experiment_dir: Path) -> list[str]:
     ]
 
 
-def _link_folder(link: Path, folder: Path) -> None:
-    """A second path to ``folder``: a junction on Windows, where a symbolic link takes a
-    right most accounts do not have."""
-    if os.name == "nt":
-        import _winapi
-
-        _winapi.CreateJunction(str(folder), str(link))
-    else:
-        link.symlink_to(folder, target_is_directory=True)
-
-
 def test_it_holds_the_experiment_of_every_unfinished_entry_a_paused_one_included(
     make, exp, tmp_path
 ):
@@ -2736,7 +2902,7 @@ def test_it_holds_the_experiment_of_every_unfinished_entry_a_paused_one_included
     sched = make()
     assert _send(sched, "pause_queue")["ok"]
     # Sent under another spelling of the folder: one experiment all the same.
-    _link_folder(tmp_path / "link", exp)
+    link_folder(tmp_path / "link", exp)
     entry = queue_stand_in.job_entry(tmp_path / "link")
     second = queue_stand_in.job_entry(other_exp)
     _add(sched, entry)

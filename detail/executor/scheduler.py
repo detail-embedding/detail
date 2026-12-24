@@ -81,6 +81,8 @@ SCHEDULER_IDLE_EXIT_S = 30  # idle this long, it exits
 QUEUE_PREV_S = 60  # queue.prev.json is at most this old
 SCHEDULER_LOG_MAX_BYTES = 5 * 1024 * 1024
 PROGRESS_EVERY_S = 2  # a progress request sets an entry's text at most this often
+QUEUE_READ_TRY_S = 5  # how long a starting scheduler tries a queue.json it is refused
+REQUEST_READ_TRY_S = 30  # how long a request whose read is refused is tried again
 
 #: Read at start: replaces :data:`SCHEDULER_IDLE_EXIT_S`. The seam that lets a test's
 #: scheduler exit soon.
@@ -508,6 +510,8 @@ class Scheduler:
         self._reasons: dict[tuple[str, object, str], dict] = {}
         self._just_given: set[tuple[str, object, str]] = set()
         self._seen_requests: set[str] = set()
+        # The name of a request file whose read the system refuses -> since when.
+        self._refused_reads: dict[str, float] = {}
         # Kept between ticks, and lost with the process: nothing depends on them after
         # a restart.
         self._believed: dict[int, float] = {}
@@ -601,16 +605,26 @@ class Scheduler:
             NewerFormatError: a newer Detail's scheduler wrote the file.
         """
         path = self.dir / queue_store.QUEUE_FILENAME
-        try:
-            self.queue = records.read_record(path, _QUEUE_FORMAT)
-        except FileNotFoundError:
-            self.queue = {}
-            return False
-        except NewerFormatError:
-            raise
-        except (StoredFormatError, OSError) as unreadable:
-            self._rebuild(path, unreadable)
-            return True
+        give_up_at = time.monotonic() + QUEUE_READ_TRY_S
+        while True:
+            try:
+                self.queue = records.read_record(path, _QUEUE_FORMAT)
+                break
+            except FileNotFoundError:
+                self.queue = {}
+                return False
+            except NewerFormatError:
+                raise
+            except StoredFormatError as damaged:
+                self._rebuild(path, damaged)
+                return True
+            except OSError as refused:
+                # The file may be whole, and what is put back in its place is up to a
+                # minute old: tried for a while before it is given up.
+                if time.monotonic() >= give_up_at:
+                    self._rebuild(path, refused)
+                    return True
+                time.sleep(atomic.WAIT_POLL_S)
         last = self.queue.get("scheduler")
         return not (isinstance(last, Mapping) and last.get("exited_at"))
 
@@ -619,8 +633,16 @@ class Scheduler:
         ``queue.prev.json``, or from an empty queue when that cannot be read either."""
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         aside = self.dir / f"{queue_store.QUEUE_UNREADABLE_PREFIX}{stamp}.json"
-        with contextlib.suppress(OSError):
-            atomic.replace(path, aside)
+        try:
+            # A plain rename: ``atomic.replace`` opens the file it moves, to flush it,
+            # and this one may be a file the system does not let anyone open.
+            atomic.retry_on_lock(lambda: os.rename(path, aside), path=path)
+        except OSError as failed:
+            self._log(
+                f"The queue's file could not be read ({unreadable}) or set aside "
+                f"({failed}). It was left as it is, and this scheduler is stopping."
+            )
+            raise
         prev = self.dir / queue_store.QUEUE_PREV_FILENAME
         try:
             self.queue = records.read_record(prev, _QUEUE_FORMAT)
@@ -682,7 +704,8 @@ class Scheduler:
 
     def _delete_stale_env_files(self) -> None:
         """An environment file a killed launch left: older than the pickup time, and
-        named by no entry and by no ``add`` still waiting."""
+        named by no entry and by no ``add`` still waiting. None is deleted while a
+        waiting request cannot be read: it may be the ``add`` that names one."""
         named = {
             str(entry.get("id"))
             for entry in self._entries()
@@ -691,8 +714,10 @@ class Scheduler:
         for path in queue_store.request_paths():
             try:
                 request = queue_store.read_request(path)
-            except (OSError, StoredFormatError):
+            except FileNotFoundError:
                 continue
+            except (OSError, StoredFormatError):
+                return
             body = request.get("body")
             if request.get("kind") == "add" and isinstance(body, Mapping):
                 named.add(str(body.get("id")))
@@ -815,6 +840,9 @@ class Scheduler:
     # ------------------------------------------------------------ 1: requests
     def _read_requests(self) -> list[Path]:
         """Apply the request files, in name order, in memory, each with its answer.
+        One whose read the system refuses is left for the next tick, and with it every
+        later one of its sender: one sender's requests are applied in the order it sent
+        them.
 
         Returns:
             The files to delete once ``queue.json`` holds their effects and answers.
@@ -822,9 +850,20 @@ class Scheduler:
         answers = self.queue["answers"]
         applied: list[Path] = []
         self._seen_requests = set()
-        for path in queue_store.request_paths():
+        paths = queue_store.request_paths()
+        there = {path.name for path in paths}
+        self._refused_reads = {
+            name: since for name, since in self._refused_reads.items() if name in there
+        }
+        held_back: set[str] = set()
+        for path in paths:
+            sender = queue_store.REQUEST_NAME.fullmatch(path.name)["pid"]
+            if sender in held_back:
+                continue
             request, request_id = self._read_request(path)
             if request_id is None:
+                if path.name in self._refused_reads:
+                    held_back.add(sender)
                 continue
             self._seen_requests.add(request_id)
             applied.append(path)
@@ -843,27 +882,42 @@ class Scheduler:
     def _read_request(self, path: Path) -> tuple[dict | None, str | None]:
         """One request file: ``(request, id)``. ``(None, id)`` for one with a higher
         number than this scheduler knows, which is answered under its id.
-        ``(None, None)`` for a file that is gone, or that has no id to answer: that one
-        is deleted and logged."""
+        ``(None, None)`` for a file that is gone; for one that has no id to answer,
+        which is deleted and logged; and for one whose read the system refuses, which
+        is not judged by that: it is in ``_refused_reads`` and read again at the next
+        tick, for :data:`REQUEST_READ_TRY_S`."""
         try:
-            request = queue_store.read_request(path)
+            try:
+                request = held = queue_store.read_request(path)
+            except NewerFormatError:
+                request = None
+                held = core_records.parse_record(path, _REQUEST_FORMAT)
         except FileNotFoundError:
             return None, None
-        except NewerFormatError:
-            request = None
         except (StoredFormatError, OSError) as unreadable:
-            self._log(
-                f"deleted a request that cannot be read ({path.name}): {unreadable}"
-            )
-            with contextlib.suppress(OSError):
-                atomic.unlink(path)
-            return None, None
-        held = request
-        if held is None:
+            if isinstance(unreadable, OSError):
+                now = time.monotonic()
+                since = self._refused_reads.setdefault(path.name, now)
+                if now - since < REQUEST_READ_TRY_S:
+                    self._once(
+                        f"could not read a request, trying again ({path.name}): "
+                        f"{unreadable}"
+                    )
+                    return None, None
+            self._refused_reads.pop(path.name, None)
             try:
-                held = core_records.parse_record(path, _REQUEST_FORMAT)
-            except (OSError, StoredFormatError):
-                held = {}
+                atomic.unlink(path)
+            except OSError as failed:
+                self._once(
+                    f"could not delete a request that cannot be read ({path.name}): "
+                    f"{failed}"
+                )
+            else:
+                self._log(
+                    f"deleted a request that cannot be read ({path.name}): {unreadable}"
+                )
+            return None, None
+        self._refused_reads.pop(path.name, None)
         request_id = held.get("id")
         if not isinstance(request_id, str) or not request_id:
             self._log(f"deleted a request with no id to answer ({path.name})")
@@ -2051,7 +2105,10 @@ class Scheduler:
     def _drop_old_answers(self) -> None:
         """An answer goes once it is older than ``ANSWER_KEEP_S`` and its request's
         file is gone. While the file is in the folder the answer stays, however old:
-        it is what keeps the request from being applied twice."""
+        it is what keeps the request from being applied twice. So none goes while a
+        request's read is refused: which answer is that one's cannot be told."""
+        if self._refused_reads:
+            return
         answers = self.queue["answers"]
         now = datetime.now(timezone.utc)
         for request_id in list(answers):

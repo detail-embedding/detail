@@ -20,7 +20,6 @@ from pathlib import Path
 
 from detail.core import child_python
 from detail.core import codefiles
-from detail.core import gpus
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
 from detail.core.errors import UnreadableFileError
 from detail.executor import rundir
@@ -154,18 +153,27 @@ _fold_path = os.path.normcase
 def on_command_line(mark: str, command_line: str) -> bool:
     """Whether ``mark``, a path or a name, is in ``command_line``.
 
-    On Windows letter case does not count: the job queue spells an experiment in lower
-    case (``queue_store.experiment_key``), and a process that resolved the same folder
-    has it as the disk spells it.
+    A path is looked for as it is given, and with its links, mapped drives and relative
+    parts resolved. The job queue starts a process with the resolved path
+    (``queue_store.experiment_key``), and whoever asks may have opened the experiment
+    through a link, a mapped drive or a relative path. On Windows letter case does not
+    count either: the queue spells an experiment in lower case, and a process that
+    resolved the same folder has it as the disk spells it.
+
+    Only ``mark`` is resolved. A process that was itself started with an unresolved path
+    is found by that spelling alone.
     """
-    return _fold_path(mark) in _fold_path(command_line)
+    line = _fold_path(command_line)
+    return _fold_path(mark) in line or _fold_path(os.path.realpath(mark)) in line
 
 
 def is_argument(mark: str, arguments: list[str]) -> bool:
     """Whether ``mark`` is one of ``arguments``, a process's command line in pieces.
 
-    Two spellings of a path are one by the rule of :func:`on_command_line`: there is
-    one rule, so a search for a process and the check that follows it agree.
+    Letter case is folded by the rule of :func:`on_command_line`, so a search for a
+    process and the check that follows it agree. ``mark`` is not resolved here: the one
+    caller, the scheduler, builds it from the queue's resolved path, and asks for every
+    process of the computer.
     """
     wanted = _fold_path(mark)
     return any(_fold_path(argument) == wanted for argument in arguments)
@@ -335,10 +343,10 @@ RUN_ENV_VARIABLES = (
     rundir.LIBRARIES_FILE_ENV,
     RUNNER_MODULES_ENV,
     _GIVEN_GPUS_ENV,
-    "DETAIL_QUEUE_DIR",
-    gpus.QUEUE_ENTRY_ENV,
-    "DETAIL_QUEUE_STEP",
-    "DETAIL_QUEUE_PIECE",
+    queue_store.QUEUE_DIR_ENV,
+    queue_store.QUEUE_ENTRY_ENV,
+    queue_store.QUEUE_STEP_ENV,
+    queue_store.QUEUE_PIECE_ENV,
 )
 
 #: The ``kind`` of the one process that belongs to no run: the job queue's scheduler.

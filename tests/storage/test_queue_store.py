@@ -19,6 +19,11 @@ test has its own config folder (``conftest._isolate_machine_storage``).
 - *A request that is applied out of order, or twice.* One sender's requests sort in the
   order it sent them, whatever the clock does.
 - *A reader that gets in a scheduler's way.* Reading creates nothing and takes no lock.
+- *A read the system refused, met as an error nobody expected.* A question about the
+  queue has an answer for a file that cannot be read. It was given for a damaged file
+  only, and an ``OSError`` (on Windows, a program that has the file open) went to
+  whoever asked: a sender whose request was already in the folder got an error in place
+  of its answer.
 - *A secret left readable.* An environment file holds no variable whose name says it
   is a secret, so no token is written to disk. It is still a user's own environment,
   so the folder is the user's alone and the file is written for its owner only. It
@@ -59,6 +64,7 @@ from detail.storage import queue_store
 from detail.storage import records
 from detail.storage.code_copies import CodeCopy
 from tests import code_stand_in
+from tests.file_handles import read_refused
 from tests.stored_samples import probes
 from tests.stored_samples import shapes
 
@@ -662,6 +668,22 @@ def test_a_sender_waits_past_a_queue_file_that_cannot_be_read(monkeypatch):
     assert len(waits) == 2
 
 
+def test_a_sender_waits_past_a_queue_file_whose_read_is_refused(monkeypatch):
+    answer = {"ok": True, "message": None, "at": "2026-12-15T09:43:10Z"}
+    request_id = queue_store.send_request("pause_queue")
+    path = _write_queue(_queue_body(answers={request_id: answer}))
+    looks = []
+    with read_refused(path) as allow:
+
+        def wait(seconds: float) -> None:
+            looks.append(seconds)
+            allow()
+
+        monkeypatch.setattr(queue_store, "_sleep", wait)
+        assert queue_store.wait_answer(request_id) == answer
+    assert len(looks) == 1
+
+
 def test_ask_returns_the_answer_of_a_request_that_was_applied(monkeypatch):
     answer = {"ok": True, "message": None, "at": "2026-12-15T09:43:10Z"}
     _answering(monkeypatch, answer)
@@ -727,6 +749,27 @@ def test_the_scheduler_is_not_alive(scheduler):
 def test_no_scheduler_is_alive_in_a_file_that_cannot_be_read():
     _write_queue("{not json")
     assert queue_store.scheduler_alive() is False
+
+
+def test_a_queue_file_whose_read_is_refused_answers_as_one_that_cannot_be_read(asked):
+    own = {"pid": os.getpid(), "create_time": _own_start()}
+    listed = [_entry_naming("a" * 16, paused=False)]
+    path = _write_queue(_queue_body(scheduler=own, entries=listed))
+    assert queue_store._named_itself(os.getpid(), 0.0) is True
+    with read_refused(path):
+        assert queue_store.scheduler_alive() is False
+        assert queue_store._named_itself(os.getpid(), 0.0) is False
+        assert queue_store._unfinished_entries() == []
+        assert queue_store.code_keys_kept() is None
+        queue_store.wake()
+    assert asked == []
+
+
+def test_an_old_request_whose_read_is_refused_is_picked_up_all_the_same(asked):
+    path = _write_old_request("pause_queue", {}, age_s=60)
+    with read_refused(path):
+        queue_store.pick_up_requests()
+    assert asked == [None]
 
 
 def test_asking_whether_a_scheduler_runs_takes_no_lock():

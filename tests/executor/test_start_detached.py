@@ -18,6 +18,15 @@ environment is kept in a file, so one more rule holds for it: a variable whose n
 says it holds a secret is left out (``without_secrets``), and no token is written to
 disk.
 
+**One path has many spellings, and a live process is found by one.** Whether a pid is
+still a run's process is told by the run's directory on its command line. The queue
+starts a process with the resolved path, in lower case on Windows; whoever asks may have
+opened the experiment through a link, a mapped drive or a relative path, or spell it as
+the disk does. Compared as plain text, a live worker read as gone: a cancel did not reach
+it, and its run could be taken for dead. The two are compared in one place
+(``local.on_command_line``), without letter case where the system folds it and with the
+asker's path resolved.
+
 A unit test of ``copy_process_env`` can show the dictionary is built right. It cannot
 show that the dictionary is what a started process finds, so each test here starts a
 stand-in process that writes down the environment it was really given.
@@ -49,6 +58,7 @@ from detail.executor.runners import register_runner
 from detail.storage import code_copies
 from detail.storage import experiment_lock
 from tests import code_stand_in
+from tests.file_handles import link_folder
 
 #: Hang detector for a stand-in to write what it was told, which takes it a moment.
 _TIMEOUT_S = 60.0
@@ -747,7 +757,7 @@ def test_a_process_says_what_kind_it_is(monkeypatch):
 
 
 def test_process_is_ours_matches_a_mark_on_a_live_command_line_and_no_other(
-    tmp_path, probe, starts
+    tmp_path, monkeypatch, probe, starts
 ):
     one, proc_one = _start_probe(tmp_path, "run_one", held=True)
     two, proc_two = _start_probe(tmp_path, "run_two", held=True)
@@ -764,6 +774,12 @@ def test_process_is_ours_matches_a_mark_on_a_live_command_line_and_no_other(
     assert local.process_is_ours(proc_one.pid, "env_probe")
     # The spelling the job queue gives a path: in lower case on Windows.
     assert local.process_is_ours(proc_one.pid, os.path.normcase(str(one)))
+    # The spellings of someone who opened the experiment by another path to it.
+    link_folder(tmp_path / "linked", tmp_path)
+    monkeypatch.chdir(two)
+    for spelled in (tmp_path / "linked" / one.name, Path("..") / one.name):
+        assert local._is_our_worker(proc_one.pid, spelled), spelled
+        assert not local._is_our_worker(proc_two.pid, spelled), spelled
     # The run directory of a worker or a coordinator is the mark `_is_our_worker` asks by.
     assert local._is_our_worker(proc_one.pid, one)
     assert not local._is_our_worker(proc_one.pid, two)
