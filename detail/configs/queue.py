@@ -17,6 +17,8 @@ import os
 from pydantic import BaseModel
 from pydantic import Field
 
+from detail.core import cpu
+
 #: The default never puts more runs than this side by side, however many cores there are.
 MAX_DEFAULT_CPU_SLOTS = 8
 
@@ -26,9 +28,10 @@ CORES_ENV = "DETAIL_CPU_CORES"
 
 
 def default_cpu_slots() -> int:
-    """Half this computer's cores, at least 1 and at most
-    :data:`MAX_DEFAULT_CPU_SLOTS`."""
-    cores = int(os.environ.get(CORES_ENV) or os.cpu_count() or 2)
+    """Half the cores this process may run on (``core.cpu.usable_cores``: on a cluster
+    node, the job's own and not the node's), at least 1 and at most
+    :data:`MAX_DEFAULT_CPU_SLOTS`. Cores that cannot be told count as two."""
+    cores = int(os.environ.get(CORES_ENV) or cpu.usable_cores() or 2)
     return min(MAX_DEFAULT_CPU_SLOTS, max(1, cores // 2))
 
 

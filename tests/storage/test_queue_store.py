@@ -1438,11 +1438,12 @@ def test_the_default_number_of_runs_without_a_gpu_goes_by_the_cores(
     """Half the cores, at least one and at most eight."""
     monkeypatch.setenv(queue_config.CORES_ENV, str(cores))
     assert queue_config.default_cpu_slots() == slots == QueueSettings().cpu_slots
-    # With nothing set it is the computer's own count; one that cannot be told is two.
+    # With nothing set it is the cores this process may run on, by the one rule that
+    # counts them; cores that cannot be told count as two.
     monkeypatch.delenv(queue_config.CORES_ENV)
-    monkeypatch.setattr(queue_config.os, "cpu_count", lambda: cores)
+    monkeypatch.setattr(queue_config.cpu, "usable_cores", lambda: cores)
     assert queue_config.default_cpu_slots() == slots
-    monkeypatch.setattr(queue_config.os, "cpu_count", lambda: None)
+    monkeypatch.setattr(queue_config.cpu, "usable_cores", lambda: None)
     assert queue_config.default_cpu_slots() == 1
 
 
