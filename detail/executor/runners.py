@@ -262,14 +262,6 @@ class ProcessingModule(ABC):
         """
         return config
 
-    def recording_parallelism(self) -> int:
-        """Max recordings of this module to run concurrently in one processing run.
-
-        Default 1 (serial). CPU transcode stages override to fan out across cores;
-        GPU stages stay 1 because they already parallelize across devices within a
-        single job, so concurrent recordings would only oversubscribe the GPU."""
-        return 1
-
     def gpus_wanted(self, recording_dir, recording_data: dict, config: dict) -> int:
         """The most GPUs one recording's job can use; 0 when it needs none.
 

@@ -224,6 +224,8 @@ detail/
 │   ├── base.py           # Executor protocol, JobStatus
 │   ├── runners.py        # JOB_RUNNERS + ProcessingModule/PROCESSING_MODULES (§6.5) + AnalysisModule/ANALYSIS_MODULES (§16) + job_params
 │   ├── rundir.py         # run-directory + job.json envelope helpers
+│   ├── queue_link.py     # §6 *The job queue*: a coordinator's side of the queue (QueueLink): the
+│   │                     # pieces the queue gave its step, and the requests it sends about them
 │   ├── job_records.py    # §6 *Adding work*: for each kind of single job, how its record's status
 │   │                     # is set when its worker starts (RunnerSpec.set_record_status), and how
 │   │                     # a job a restart cut off runs again as a new run (RunnerSpec.run_again)
