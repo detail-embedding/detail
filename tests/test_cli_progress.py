@@ -356,9 +356,13 @@ def test_the_walk_finds_a_no_wait_planted_on_another_command():
 
 
 class _Launched:
-    """What a stood-in launch returns: a run that waits in the queue for as long as the
-    test looks (``queued``), or one that ran in no time. ``followed`` says whether the
-    command went on to follow it."""
+    """What a stood-in launch returns: a run still ``pending`` in the queue (``queued``),
+    or one that ran in no time. ``followed`` says whether the command went on to follow
+    it.
+
+    A driver asks ``waiting`` first, and is told the run has started. So a command that
+    follows a queued run it was told not to wait for comes to its end and fails its test
+    on the ``pending`` status, where a run that went on waiting would hang the test."""
 
     id = "run_014"
     processing_run_id = "run_014"
@@ -366,14 +370,13 @@ class _Launched:
     owns_worker = True
 
     def __init__(self, queued: bool) -> None:
-        self.queued = queued
         self.followed = False
         self.status = "pending" if queued else "complete"
 
     @property
     def waiting(self):
         self.followed = True
-        return _GPU if self.queued else None
+        return None
 
     def progress(self):
         self.followed = True
@@ -461,16 +464,16 @@ def test_the_cases_are_the_eight_commands():
 def test_no_wait_returns_0_with_the_run_still_queued(
     command, experiment_dir, recording_dir, monkeypatch
 ):
-    """The run waits for a GPU for as long as the test looks. The command prints the
-    queued line and returns 0 without asking the handle anything more: no waiting text,
-    no bar, no last status line, and no cancel."""
+    """The run is still pending when the command returns. The command prints the queued
+    line and returns 0 without asking the handle anything more: no waiting text, no bar,
+    no last status line, and no cancel."""
     result, launched, line = _invoke_with_a_stood_in_launch(
         command, True, ["--no-wait"], experiment_dir, monkeypatch
     )
     assert result.exit_code == 0, result.output
     assert result.output.splitlines() == [line]
     assert not launched.followed
-    assert launched.status == "pending" and launched.waiting == _GPU
+    assert launched.status == "pending"
 
 
 @pytest.mark.parametrize("command", sorted(_NO_WAIT_CASES))
