@@ -309,24 +309,10 @@ def _group_kwargs(*, windows: bool, no_window: bool = False) -> dict:
     return {"creationflags": flags}
 
 
-_SPAWNED_COORDINATORS: list[subprocess.Popen] = []
-#: Every mutation of the list above happens under this lock. Its readers are the progress
-#: pollers of every surface that follows a run, and the GUI runs one per *opening* of a run
-#: page on its own thread — so two of them routinely finish the same run in the same poll.
+#: Every mutation of the lists of processes this module keeps (``_SPAWNED_SCHEDULERS``,
+#: ``_STARTED_WORKERS``) happens under this lock: more than one thread of a process starts
+#: them.
 _SPAWNED_LOCK = threading.Lock()
-
-
-def _drop_exited_coordinators() -> None:
-    """Forget every retained coordinator that has exited. Call with ``_SPAWNED_LOCK`` held.
-
-    This is a *state* ("keep only the live ones"), not an *action* ("remove this one"), so any
-    number of callers can apply it in any order and each leaves the list correct. The action
-    form — ``list.remove(proc)`` after a snapshot — asserts that the caller is the only one
-    cleaning up, and the second of two readers reaping the same finished run raised
-    ``ValueError: list.remove(x): x not in list`` out of ``AttachedRun.progress`` on the GUI's
-    worker thread, which PyQt turns into a process abort.
-    """
-    _SPAWNED_COORDINATORS[:] = [p for p in _SPAWNED_COORDINATORS if p.poll() is None]
 
 
 #: The two variables of a grant of GPUs, which ``core/gpus.py`` builds and reads
@@ -711,78 +697,6 @@ def _stop_unreturned(proc: subprocess.Popen) -> None:
         proc.stdout.close()  # a launcher's pipe, when its wait was cut short
 
 
-def spawn_coordinator(
-    run_dir: Path | str,
-    runner_modules: tuple[str, ...],
-    entrypoint: str = "detail.executor.coordinator",
-    *,
-    code: CodeCopy,
-) -> int:
-    """Spawn a detached **coordinator** for a durable run and return its pid. Started
-    through :func:`start_detached`, in its own process group, so it survives the launching
-    app exiting; it orchestrates the run's workers and publishes
-    ``<run_dir>/progress.json``. ``entrypoint`` picks which coordinator module runs —
-    the per-recording processing coordinator (default) or the stage-sequencing distill
-    coordinator (``detail.executor.distill_coordinator``); both take the run dir as argv
-    and carry it in their command line so the liveness helpers below can PID-reuse-guard.
-    Its experiment is the run's (``<experiment>/<runs|distill>/<run_id>``), and ``code`` is
-    the launch's copy of Detail's code, which the coordinator and every worker it starts
-    run from. No ``env`` is passed, so one run's libraries record never reaches another.
-    Fire-and-forget by design — the handle is retained module-side only so a still
-    running coordinator isn't GC-warned; exited ones are reaped/dropped."""
-    run_dir = Path(run_dir)
-    # The run's record of the libraries it starts with, which each of its workers
-    # compares its own with before it works (§6 *What each run records*). Written by the
-    # launch, here, so no coordinator records the libraries of its own, later start.
-    run_facts.record_libraries(
-        run_dir / run_facts.LIBRARIES_FILENAME, entry=None, copy_root=code.root
-    )
-    proc = start_detached(
-        entrypoint,
-        [str(run_dir)],
-        code=code,
-        experiment_dir=run_dir.parents[1],
-        runner_modules=runner_modules,
-        log_path=rundir.log_path(run_dir, rundir.COORDINATOR_LOG_FILENAME),
-    )
-    with _SPAWNED_LOCK:
-        _drop_exited_coordinators()
-        _SPAWNED_COORDINATORS.append(proc)
-    return proc.pid
-
-
-def reap_coordinator(pid: int | None) -> None:
-    """Wait on a coordinator this process spawned, once its run is terminal, and drop it.
-
-    A coordinator writes the run's terminal status and *then* exits, so the moment a reader
-    sees ``complete`` the process is usually still on its way out. Its handle was only pruned
-    at the *next* spawn, so the last run of a session left a running coordinator behind — a
-    ``ResourceWarning: subprocess … is still running`` at interpreter exit, five per parallel
-    slow-tier run (#543). This is :meth:`LocalExecutor._reap` for coordinators: bounded for
-    the same reason, since a coordinator wedged after its own last write must not hold the
-    reader open, and a no-op for a pid this process did not spawn (a reattached run).
-
-    **Idempotent under concurrency, like `_reap`.** Every reader of a run's progress reaches
-    this line when the run turns terminal, and a process can hold several readers of one run
-    at once — the GUI starts a poller thread each time a run page is opened and stops none
-    of them. The wait is taken outside the lock (two readers may wait on one process at the
-    same time; `Popen.wait` allows it) and the drop is a prune of everything exited rather
-    than a `remove` of this one handle, so the second reader to arrive finds nothing to do
-    instead of an element that is no longer there.
-    """
-    if pid is None:
-        return
-    with _SPAWNED_LOCK:
-        procs = [p for p in _SPAWNED_COORDINATORS if p.pid == pid]
-    for proc in procs:
-        try:
-            proc.wait(timeout=_REAP_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            pass  # still retained; a warning at exit beats hanging the caller
-    with _SPAWNED_LOCK:
-        _drop_exited_coordinators()
-
-
 def coordinator_alive(run_dir: Path | str, pid: int | None) -> bool:
     """True if the run's recorded coordinator pid is a live process still running
     our coordinator (PID-reuse guarded via the run-dir path in its command line) —
@@ -1049,6 +963,23 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
     return entry_id
 
 
+#: The pid of each worker this process started through ``LocalExecutor.start``, by its
+#: run directory. Written under ``_SPAWNED_LOCK``.
+_STARTED_WORKERS: dict[str, int] = {}
+
+
+def started_worker_pid(run_dir: Path | str) -> int | None:
+    """The pid of the worker this process started in ``run_dir`` through
+    ``LocalExecutor.start``, or ``None`` when it started none there.
+
+    A coordinator sends it in the ``started`` request of the piece it has just started
+    (``DESIGN_PLAN.md`` §6 *Request files*): the worker writes its own pid into its
+    ``job.json`` only once it runs, and the queue is told before that.
+    """
+    with _SPAWNED_LOCK:
+        return _STARTED_WORKERS.get(str(Path(run_dir)))
+
+
 class LocalExecutor(Executor):
     """Runs jobs as local subprocesses (zero Qt dependency)."""
 
@@ -1177,6 +1108,8 @@ class LocalExecutor(Executor):
         )
         self._runs[job.job_id] = run_dir
         self._procs[job.job_id] = proc
+        with _SPAWNED_LOCK:
+            _STARTED_WORKERS[str(run_dir)] = proc.pid
         return job.job_id
 
     def status(self, job_id: str) -> JobStatus:
