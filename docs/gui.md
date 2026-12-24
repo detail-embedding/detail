@@ -72,7 +72,8 @@ Inside a project (rail on the left):
 
 The right end of the mode banner shows the build you are running, such as `v1.0.0 · 2026-12-18 · 99a0378`:
 the date of the commit your copy is at, and that commit. The date is the quick answer to "is my copy
-current?". A trailing `+` means Detail's code has local edits on top of that commit: a file
+current?". When your copy is past the release its number names, the name says by how much:
+`v1.0.0 plus 14 changes · 2026-12-18 · 99a0378`. A trailing `+` means Detail's code has local edits on top of that commit: a file
 changed or added in the `detail` folder inside the Detail folder, or a changed `pyproject.toml`.
 Edits elsewhere in the Detail folder (the docs, the tests) are not marked, because no run uses them.
 
@@ -85,6 +86,29 @@ a git clone shows the version number alone.
 many changes you are behind. It is the only part that uses the network, and only when you click it.
 To update, follow *Update Detail* on [Launch and update](user-guides/launch-and-update.md#update-detail). The same
 facts are on the command line as [`detail version`](cli.md#version).
+
+### After Detail is updated {#after-an-update}
+
+If Detail's code changes while the app is open (you updated it, or switched to another branch),
+the status bar at the bottom of the window says so within about 10 seconds:
+
+*Detail was updated. Restart Detail to start new runs.*
+
+The line shows on every screen, with an experiment open or with none. It has no button: close
+Detail and open it again. Runs already going carry on, and keep going after the app is closed.
+The line goes away by itself only when the code is back exactly as it was when the app started.
+
+Until you restart:
+
+- **Starting a run** is refused with the same sentence, in the window you start it from.
+- **Importing video** is refused with the same sentence. In **Add recordings**, **Create** shows
+  it, creates nothing and leaves the window open with your rows. **Import bundle** shows it
+  and creates nothing. Recordings that were waiting
+  to import when Detail was updated are not imported: they stay in the experiment without
+  video, marked *cancelled* as **Cancel imports** leaves them, and the notice under
+  **Export…** says how many failed, names the first three, and gives the sentence as the
+  reason. A recording without video is still created.
+- Everything else works as before: results, previews, the interactive tools, installing models.
 
 ### Active processes {#active-processes}
 
@@ -352,7 +376,7 @@ Edit the experiment name and description, then **Save**.
 
 Lists the experiment's recordings and adds new ones.
 
-- **Add recordings**: one row per recording, a name and an optional video file (a metadata-only recording is valid). A **Reference the video in place (don't copy it into the experiment)** checkbox uses the videos where they live instead of importing copies, for large libraries you can't duplicate ([Concepts](concepts.md#video-part)); the tool remembers each file's location automatically (nothing to configure). Imports run in the background; recordings appear at once and fill in as video imports. While they run, the status bar at the bottom of the window shows a progress bar, the recording importing now and its step (reading timestamps, copying), how many are done, and the estimated time left.
+- **Add recordings**: one row per recording, a name and an optional video file (a metadata-only recording is valid). A **Reference the video in place (don't copy it into the experiment)** checkbox uses the videos where they live instead of importing copies, for large libraries you can't duplicate ([Concepts](concepts.md#video-part)); the tool remembers each file's location automatically (nothing to configure). Imports run in the background; recordings appear at once and fill in as video imports. While they run, the status bar at the bottom of the window shows a progress bar, the recording importing now and its step (reading timestamps, copying), how many are done, and the estimated time left. If Detail was updated while the app is open, a video import is refused: see [After Detail is updated](#after-an-update).
 - **Import bundle**: bulk-import recordings (video + streams + grouping variables) from a manifest folder, the GUI form of [`recording import --bundle`](cli.md#bulk-importing-recordings). See the [Manifest reference](reference/manifest.md).
 - **Import behavior labels**: batch-import ground-truth labels from a labels manifest, the GUI form of [`recording import-labels`](cli.md#importing-behavior-labels-ground-truth). Pick the manifest and importer (interval CSV or BORIS).
 

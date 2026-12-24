@@ -64,6 +64,28 @@ class PsutilInstalled(Check):
         )
 
 
+@register_check("library_versions")
+class LibraryVersions(Check):
+    """The installed Python and libraries are inside the ranges Detail's code declares
+    (§15). A run checks that its libraries did not change under it; this checks that they
+    are ones Detail was written for in the first place, which a reinstall from another
+    project, or an update that was not followed by a reinstall, can leave untrue."""
+
+    check_id = "library_versions"
+    label = "Library versions"
+    group = "Environment"
+    isolation = "subprocess"
+    fix = HelpTopic("user-guides/launch-and-update", "update-detail")
+
+    def run(self, target=None) -> CheckResult:
+        from detail.core import hostinfo
+
+        problems = hostinfo.dependency_problems()
+        if not problems:
+            return CheckResult(self.check_id, CheckStatus.OK, "within Detail's ranges")
+        return CheckResult(self.check_id, CheckStatus.FAIL, "; ".join(problems))
+
+
 @register_check("cuda")
 class CudaAvailable(Check):
     check_id = "cuda"

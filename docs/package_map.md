@@ -60,20 +60,25 @@ detail/
 │   │                     # membership test with no decode (utils.decode_mask is the dense read)
 │   ├── ids.py
 │   ├── hostinfo.py       # this machine: the performance report's machine block, machine.yaml,
-│   │                     # `detail doctor`'s System section; the one NVIDIA driver reader (NVML)
+│   │                     # `detail doctor`'s System section; the one NVIDIA driver reader (NVML);
+│   │                     # §6 the library facts: dependency_problems (doctor's Library versions
+│   │                     # check) and libraries_changed (a run's check before each recording)
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
 │   │                     # miss so an editable install made with the app open is seen;
 │   │                     # torch_reinstall_command: the one PyTorch reinstall, with the
 │   │                     # torch bounds the checkout's pyproject.toml declares
 │   ├── child_python.py   # module_command / module_env: the one way a child Python that imports
 │   │                     # detail is started, so it imports this install's package wherever
-│   │                     # Detail was started from
+│   │                     # Detail was started from, or a run's copy when one is named
+│   │                     # (python=, root=); interpreter(): the one name for the running Python
 │   ├── buildinfo.py      # the running build + history + update check, read from git;
 │   │                     # the one place detail shells out to `git`. Also §6's one list of
 │   │                     # the files a code copy holds (package_files), their fingerprint,
 │   │                     # and the facts written into a copy (write_copy_facts)
 │   ├── codefiles.py      # §6: the code this process started with (note_started_code,
-│   │                     # code_changed, require_unchanged) and the copy guard (require_copy)
+│   │                     # code_changed, started_fingerprint); require_unchanged: THE refusal
+│   │                     # of a launch after an update, on every surface; running_copy, and
+│   │                     # the copy guard every process of a run makes first (require_copy)
 │   ├── processes.py      # process_start: THE read of "is this pid still that process", for the
 │   │                     # owner file, the experiment lock and the code copies' in-use files
 │   ├── progress.py       # ThrottledProgress + PROGRESS_INTERVAL_S, remaining_seconds,
@@ -124,7 +129,9 @@ detail/
 │   ├── experiment_lock.py  # §6: THE module that reads or writes <experiment>/.detail_lock/: one
 │   │                     # computer per experiment (hold, release, require_experiment_lock, LockKeeper)
 │   ├── code_copies.py    # §6: THE module that makes, hands out and removes the copies of
-│   │                     # Detail's code runs start from (for_launch, record_in_use, sweep)
+│   │                     # Detail's code runs start from (for_launch, record_in_use, sweep);
+│   │                     # copies_dir (DETAIL_CODE_COPIES_DIR), and copies_summary, which
+│   │                     # `detail doctor`'s Code copies row reads
 │   ├── example_sets.py   # §26: examples/<id>/examples.yaml + content-hash PNGs; the delete guard
 │   │                     # reads detect.yaml, never a marker
 │   ├── skeleton_library.py  # §26: the machine-wide skeleton library, <model cache>/skeletons/sk_NN/
@@ -179,6 +186,9 @@ detail/
 │   ├── export.py         # experiment export/import bundles
 │   ├── export_runs.py    # §18 experiment-level export-run records (exports/<run_id>/export_run.yaml)
 │   ├── run_facts.py      # what a job ran on and how much memory it used, in its own run dir
+│   │                     # (machine.yaml, resources.yaml); §6 its code and libraries: build.yaml
+│   │                     # (record_build, by each job at its start) and the run's libraries.yaml
+│   │                     # (record_libraries at the launch; check_libraries before each recording)
 │   ├── tool_runs.py      # machine-global tool-run records (tools/<tool_id>/<id>/tool.yaml, atomic, §27)
 │   │
 │   │  # the per-artifact record stores:
@@ -201,7 +211,10 @@ detail/
 │   ├── worker.py         # subprocess worker entrypoint
 │   ├── coordinator.py    # detached multi-recording coordinator (§15 durable runs)
 │   ├── distill_coordinator.py
-│   ├── local.py          # LocalExecutor (subprocess-based, zero Qt dependency)
+│   ├── local.py          # LocalExecutor (subprocess-based, zero Qt dependency); §6
+│   │                     # start_detached: THE one start of a run's process, whose `code` (the
+│   │                     # run's copy of Detail's code) is required and has no default;
+│   │                     # copy_process_env: the environment of a process started from a copy
 │   └── handles.py        # RunHandle implementations
 ├── pipeline/             # one module per registered stage / analysis module; a module's
 │   │                     # `config_model` lives in configs/, its UI in gui/modules/
@@ -328,6 +341,8 @@ detail/
 │   ├── models.py         # experiment-free machine-global model catalog (§5; Experiment delegates here)
 │   ├── readiness.py      # machine-global setup-readiness signals (§1 onboarding panel)
 │   ├── checks.py         # machine-global check runner (§1) — the CHECKS framework's entry point
+│   │                     # system_report: hostinfo's System rows plus Code copies (§15), added
+│   │                     # here because core/ may not read storage/
 │   ├── imports.py        # recording import orchestration (§3)
 │   ├── spatial_categories.py  # the four spatial-setup categories, as one table (§10)
 │   ├── authored_run.py   # AuthoredRun(AnalysisRun) — the §21 mutable-run base; label resolution,
@@ -466,6 +481,8 @@ detail/
     ├── version_history.py   # Version History: which build is running, whether it is current, what changed
     ├── help_ui.py        # the in-app help popover + the ? button that opens it
     ├── import_queue.py   # the app-level, non-blocking recording-import queue
+    ├── status_notice.py  # StatusNotice: one line of news in the main window's status bar
+    │                     # (§15: Detail was updated under the open window)
     ├── run_activity.py   # LiveRunPanel: a bar, a status line, and a row per unit of the run
     ├── run_units.py, unit_rows.py  # what a run is made of, one row per unit; the rows themselves
     ├── fit.py            # §12 launch dialogs: generate a dataset, train a model

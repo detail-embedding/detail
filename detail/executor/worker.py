@@ -13,6 +13,7 @@ import traceback
 
 from detail.core import resource_peaks
 from detail.core.dataclasses import JobStatus
+from detail.core.errors import LibrariesChangedError
 from detail.executor import rundir
 from detail.storage import activity
 from detail.storage import experiment_lock
@@ -188,6 +189,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if not_the_copy is not None:
         rundir.set_status(argv[0], JobStatus.FAILED, error=not_the_copy)
+        return 1
+    # What this job ran with, written before its runner so a job that fails still says.
+    run_facts.record_build(argv[0])
+    # The libraries are one shared environment and are not copied with the code: before
+    # any work, they must still be those the run started with.
+    try:
+        run_facts.check_libraries(rundir.libraries_reference(argv[0]))
+    except LibrariesChangedError as changed:
+        print(changed, file=sys.stderr, flush=True)  # worker.log
+        if changed.__cause__ is not None:
+            # Why the check could not run, for whoever reads the log.
+            print(f"  {changed.__cause__}", file=sys.stderr, flush=True)
+        rundir.set_status(argv[0], JobStatus.FAILED, error=str(changed))
         return 1
     status = run_job(argv[0], experiment_dir)
     return 0 if status == JobStatus.COMPLETE else 1

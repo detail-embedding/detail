@@ -4957,8 +4957,9 @@ def distill_attach(run_id: str, experiment_dir: Path) -> None:
 @click.argument("run_id")
 @_EXPERIMENT_OPT
 def distill_resume(run_id: str, experiment_dir: Path) -> None:
-    """Resume a failed / cancelled distill run — reuse a complete dataset, resume a partial
-    model — into the same record."""
+    """Resume a failed / cancelled distill run into the same record. A complete dataset is
+    reused; a stopped training continues from its checkpoint, or starts again without one.
+    """
     proj = _open_experiment(experiment_dir)
     try:
         run = proj.resume_distill(run_id)

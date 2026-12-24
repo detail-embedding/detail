@@ -891,7 +891,8 @@ this experiment at once; `train promote` it for cross-experiment reuse.
   One bar shows the folded `labeling → training` progress with an ETA. Ctrl-C detaches (the run
   keeps going); `distill attach` to rejoin. Writes `distill_NNN` (+ its `dataset_NNN` / `model_NNN`).
 - `attach <distill_NNN>` / `resume <distill_NNN>` / `cancel <distill_NNN>`: rejoin a run, resume a
-  failed/canceled one (reuses a complete dataset, resumes a canceled or crashed training), or stop a running one.
+  failed/canceled one (reuses a complete dataset, resumes a canceled or crashed training from its
+  checkpoint, or trains a new model if it saved none), or stop a running one.
 - `list` / `status <distill_NNN>` / `delete <distill_NNN>`: inspect and remove distill runs.
   `delete` removes only the run record: its dataset and trained model stay (delete those with
   `dataset delete` / `train delete`). `status` prints the run's `kind` (`detection`, or
@@ -1597,6 +1598,20 @@ environment it runs in, CPU, RAM, GPU, the NVIDIA driver and the newest CUDA it 
 which CUDA your PyTorch was built for, and the version of every package Detail uses. No line
 in it names a folder or your user name, so you can paste the whole section into an issue.
 
+The section's last row, **Code copies**, counts the copies of Detail's code that runs on this
+computer work from ([Troubleshooting](troubleshooting.md#code-copies) says what they are and
+where). It has one of these values:
+
+| The row says | What it means |
+| --- | --- |
+| `none` | This computer keeps no copy: no run was started here yet, or Detail has removed every copy. |
+| `2 kept (31 MB), 1 in use` | This computer keeps 2 copies, 31 MB on disk in all. A run that is going, or one being started, uses 1 of them. Detail removes the rest the next time a run starts or the app opens. |
+| `...; 3 of other computers (41 MB), which this computer never removes` | Added after either value above. The home folder also holds 3 copies under other computers' ids, from a computer that shares it or from before this computer's operating system was installed again. Delete them by hand once that computer runs nothing. Not counted while `DETAIL_CODE_COPIES_DIR` is set. |
+| `could not be read (Permission denied)` | The folder of copies is there and cannot be listed. The words in parentheses are the operating system's reason. |
+| `not known: this computer's id could not be read` | Detail cannot tell which computer this is, so it cannot name the folder ([Troubleshooting](troubleshooting.md#which-computer)). |
+
+The row is a fact, not a check: it never makes `detail doctor` fail.
+
 It runs the checks in a fresh subprocess, so it reflects the
 *current* install state (handy for debugging a setup over SSH). Each failing check
 names the docs page that explains the fix; when a backend package is missing it also
@@ -1604,6 +1619,21 @@ prints the full copy-paste install sequence for this machine, with the real dete
 paths, from opening a terminal to verifying (the Windows Triton line only on Windows).
 Exits non-zero if any check failed. This is the headless twin of the GUI's
 **Configuration ▸ Check readiness** button and **SAM 3 backend** page.
+
+**Library versions**, in the Environment group, checks that the installed Python and libraries
+are inside the ranges this version of Detail declares. It passes with `within Detail's ranges`
+and fails with one item per problem, separated by `; `:
+
+```
+  ✗ Library versions: numpy 1.26.4 is outside >=2; zarr is not installed
+      fix: detail docs user-guides/launch-and-update
+```
+
+A library of an optional extra you did not install is not a problem; an installed one outside
+its range is. A failure most often means Detail was updated and not reinstalled: run the
+reinstall step of [Update Detail](user-guides/launch-and-update.md#update-detail). This is not
+the check a run makes of its own libraries, which stops a recording when they changed after
+the run started ([Troubleshooting](troubleshooting.md#libraries-changed)).
 
 **PyTorch can't use the GPU, on a machine with no app window** (over SSH, say): the GUI's
 **GPU / CUDA** screen works out the reinstall command for you; without it, do it by hand. Run
@@ -1632,7 +1662,17 @@ Which build of detail you are running, read from the git checkout you installed 
 the version, the commit, its branch and date, and whether Detail's code has local edits on top
 (a file changed or added in the `detail` folder inside the Detail folder, or a changed
 `pyproject.toml`).
-`detail --version` prints the same thing on one line (`v1.0.0 · 2026-12-18 · 99a0378`).
+
+The build is named from the version number in Detail's code: `v1.2.0`. When your checkout is
+past that release, and holds the release's tag, the name says by how many changes:
+`v1.2.0 plus 14 changes`. `detail version` prints that name, then the commit, its branch and
+date, and `(with local changes)` when there are any.
+`detail --version` prints the short form on one line, with a `+` after the commit for local
+changes: `v1.2.0 plus 14 changes · 2026-12-20 · 1a2b3c4`. The app's top bar shows the same
+line.
+
+Every run records the build it ran with, under a name made the same way, in `build.yaml` in
+its run directory ([Inspecting and troubleshooting runs](#inspecting-and-troubleshooting-runs)).
 
 - `--history N`: also list the newest N changes on your branch, one line each with its
   date and commit. On `main` that is one line per merged change.
@@ -2163,6 +2203,18 @@ For a script that must run the same way on every machine, pass `--backend`.
   interrupted attempt's log survives the resume that reuses the directory. This is the
   first file to attach to a bug report; it is not echoed to your terminal, where it
   would interleave with the progress bar and vanish when the window closes.
+- **`build.yaml` in the run directory says which Detail and which libraries the run used**:
+  the build's name and commit, the Python version, and the exact version of every library.
+  The job writes it when it starts, so a failed run has one too. A run from before Detail
+  wrote the file has none.
+- **A run keeps the code it started with.** Updating Detail does not change a run that is
+  going, and a command that was running during the update starts no new run: it stops with
+  `Error: Detail was updated. Restart Detail to start new runs.` and changes nothing. Run it
+  again. A recording can fail with
+  `The libraries changed while this run was going. Start the rest again.` Retry it with
+  `process retry` once the install is done.
+  [Troubleshooting](troubleshooting.md#updated) has these messages and the others about a
+  run's code.
 - **A run listed as `cannot be read`** has a record Detail can't read. If the machine lost
   power or crashed while writing it, the record can be left empty or full of zero bytes.
   Lists (in the app and here) show that run after the others, with the reason, so the rest

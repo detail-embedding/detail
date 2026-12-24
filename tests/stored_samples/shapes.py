@@ -81,19 +81,13 @@ def derive_set(root: Path) -> dict[str, dict[str, dict]]:
 #: A shape change no committed set holds a file of yet, and why. The experiment's number 2
 #: is written only when an experiment first stores a feature of
 #: ``formats.EXPERIMENT_FEATURES``, and that list has no row yet; the first feature that
-#: raises the number adds the sample and removes its line. The files of a copy of Detail's
-#: code are written from the change that makes runs start from one; the set built when that
-#: feature is complete holds them, and its label is on their ``ShapeChange``. Each line goes
-#: when a set holds its file (``tests/storage/test_stored_samples.py`` fails on a line a set
-#: does hold).
-_NO_CODE_COPY_SET = "no set has been built since runs began to keep their code (#272)"
+#: raises the number adds the sample and removes its line. Each line goes when a
+#: set holds its file (``tests/storage/test_stored_samples.py`` fails on a line a set does
+#: hold).
 NO_SAMPLE_YET: dict[tuple[str, int, int], str] = {
     ("experiment_config", 2, 1): (
         "no feature raises the experiment's number yet (EXPERIMENT_FEATURES is empty)"
     ),
-    ("code_in_use", 1, 1): _NO_CODE_COPY_SET,
-    ("copy_build", 1, 1): _NO_CODE_COPY_SET,
-    ("copy_dependencies", 1, 1): _NO_CODE_COPY_SET,
 }
 
 

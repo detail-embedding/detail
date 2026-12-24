@@ -39,6 +39,9 @@ from tests.gui.conftest import pump_for  # noqa: E402
 
 #: Where the rendered boxes go, when the author asks for them.
 _RENDER_DIR = os.environ.get("DETAIL_LOCK_RENDER_DIR")
+#: A status check's answer that this computer no longer holds the experiment. The code fact
+#: is not this file's subject (``test_status_notices.py``): ``None`` is "not read".
+_HOLD_LOST = gui_app.StatusFacts(held=False, code_changed=None)
 
 
 @pytest.fixture(autouse=True)
@@ -318,13 +321,13 @@ def test_a_lost_hold_stops_this_computers_writers_before_it_says_so(
     )
     other.other_takes_over(mine.dir)
 
-    window._on_status_facts(mine.dir, gui_app.StatusFacts(held=False))
+    window._on_status_facts(mine.dir, _HOLD_LOST)
 
     assert when_told == [(True, True)], "it said so before it stopped writing"
 
 
 def test_a_check_that_could_not_see_the_lock_is_not_a_take_over(window, mine, boxes):
-    window._on_status_facts(mine.dir, gui_app.StatusFacts(held=False))
+    window._on_status_facts(mine.dir, _HOLD_LOST)
     assert window._experiment is not None and boxes.static == []
 
 
@@ -334,18 +337,18 @@ def test_a_lock_that_could_not_be_read_is_not_a_take_over(window, mine, boxes):
     lock module itself waits `UNREADABLE_WAIT_S` before it calls such a hold lost."""
     el._lock_path(mine.dir).write_text("half: written\n", encoding="utf-8")
     assert Experiment.lock_holder(mine.dir).state == "unreadable"
-    window._on_status_facts(mine.dir, gui_app.StatusFacts(held=False))
+    window._on_status_facts(mine.dir, _HOLD_LOST)
     assert window._experiment is not None and boxes.static == []
 
 
 def test_an_answer_about_an_experiment_since_left_is_ignored(window, mine, boxes):
-    window._on_status_facts(Path("/somewhere/else"), gui_app.StatusFacts(held=False))
+    window._on_status_facts(Path("/somewhere/else"), _HOLD_LOST)
     assert window._experiment is not None and boxes.static == []
 
 
 def test_status_facts_reads_the_hold(tmp_path, monkeypatch, caplog):
     experiment = Experiment.create("study", tmp_path)
-    assert gui_app._status_facts(experiment.dir) == gui_app.StatusFacts(held=True)
+    assert gui_app._status_facts(experiment.dir).held is True
     other.other_takes_over(experiment.dir)
     assert gui_app._status_facts(experiment.dir).held is False
     assert gui_app._status_facts(None).held is None

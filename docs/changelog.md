@@ -2,6 +2,23 @@
 
 What changed in each labelled release of Detail, newest first. To get a newer release, see [Launch and update](user-guides/launch-and-update.md).
 
+## v1.3.0
+
+- **A run finishes on the code it started with.** Before this, updating Detail (`git pull`, a reinstall) while a run was going could leave that run on a mix of old and new code: the workers it started after the update used the new files, and nothing said so. Now Detail copies its own code when you start a run, and every part of that run uses the copy to the end. Running work is not touched by an update.
+- **After an update, restart Detail before you start new runs.** An app or a command that was open during the update refuses to start a run or import a video, with *Detail was updated. Restart Detail to start new runs.* The app also shows that line in its status bar until you restart it. Closing Detail before you update is still the simplest way.
+- **A run stops a recording whose libraries changed under it.** Each run records the Python version and the library versions it started with. If a reinstall changes them while the run is going, its next recording stops with *The libraries changed while this run was going. Start the rest again.* and names what changed; the recordings already finished are kept, and **Retry incomplete recordings** runs the rest.
+- **Every run records what it ran with.** Each job's folder gains `build.yaml`: the build of Detail, the Python version and the exact version of every library.
+- **The build's name says how far it is past its release.** The top bar and `detail version` read `v1.3.0 plus 14 changes` where they read `v1.3.0` before. The `+` after the commit now means Detail's own code was edited (the `detail` folder or `pyproject.toml`); an edit to the docs or the tests no longer shows it.
+- **`detail doctor` has a Code copies row and a Library versions check.** The row says how many copies of its code Detail is keeping for runs, their size, and how many are in use. The check says whether the installed libraries are inside the ranges this Detail was written for.
+- **Six buttons no longer freeze their window while a run starts.** Generate dataset, Label dataset, Train model, Distill, Resume training and Resume distill gray their form and say *Starting…*. A run that is being started cannot be stopped part-way, so **Cancel** is grayed for that moment, there and in the analysis launch window.
+- **On Windows, a run no longer fails over a character its log cannot hold.** `worker.log` and `coordinator.log` were written in the Windows encoding, and a run ended with a `UnicodeEncodeError` when a line held a character that encoding lacks, such as an arrow. They are now UTF-8 on every computer.
+- **A job that could not be started says so.** If starting an analysis, an export, a dataset or a training run failed part-way (a full disk, say), it was left reading *running* with nothing behind it. It now reads *failed*, with the reason, when the experiment is next opened.
+- **Resume distill works when training stopped before its first checkpoint.** It failed every time with *has no checkpoint to resume from*. It now keeps the labeled dataset and trains a new model.
+
+The copies are in Detail's own folder on each computer (`~/.config/detail/code/`), about 9 to 12 MB for each version with work still going; Detail removes each one when its work is done, and there is nothing to set up. The first run after an update takes a little longer to start while the copy is made, several seconds on Windows. [Troubleshooting](troubleshooting.md) has an entry for each new message.
+
+**Let running work finish, or stop it, before you update to this release.** A run started by an earlier Detail has no copy of its code. If Detail is updated to v1.3.0 while that run is going, each recording it has not started yet fails with *This process was not started from a run's copy of Detail's code.* The recordings already finished are kept, and **Retry incomplete recordings** after the update runs the rest. Runs started by v1.3.0 or later are not affected by later updates.
+
 ## v1.2.0
 
 - **An experiment is open on one computer at a time.** Several people can share one data folder, and before this, two computers could open the same experiment and write to it at once, so one computer's changes could silently replace the other's. Now the second computer is told who has it and since when, in the app, the CLI and Python: *This experiment is in use on lab-ws-3 since 14:02. Close Detail there first.* The experiment is free a few minutes after the last Detail window, command or run on that computer ends.

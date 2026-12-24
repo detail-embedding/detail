@@ -70,15 +70,7 @@ def test_the_saved_shapes_are_the_newest_sets(derived):
 
 
 def test_every_shaped_format_has_a_shape_in_the_set(derived):
-    # A format no set holds yet is named, with its reason, in NO_SAMPLE_YET.
-    shaped = {
-        name
-        for name, row in formats.FORMATS.items()
-        if any(
-            (name, change.number, change.revision) not in shapes.NO_SAMPLE_YET
-            for change in row.shapes
-        )
-    }
+    shaped = {name for name, row in formats.FORMATS.items() if row.shapes}
     assert shaped - set(derived) == set()
 
 

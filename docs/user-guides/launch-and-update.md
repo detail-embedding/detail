@@ -79,7 +79,8 @@ If you close Detail while something is running, it asks first, in a window calle
 
 ## Update Detail
 
-Close Detail first.
+Close Detail first. Runs that are going can stay: each run keeps the code it started with,
+so an update does not change it.
 
 === "Windows"
 
@@ -153,6 +154,50 @@ Then [launch Detail](#launch-detail) again.
 
 !!! success "Done"
     `git pull` says `Already up to date.`, or the reinstall finishes and the prompt comes back.
+
+### If Detail was open during the update
+
+A Detail that was open while you updated starts no new run and imports no video. It says:
+
+```
+Detail was updated. Restart Detail to start new runs.
+```
+
+The app shows this at the bottom of its main window for as long as the code on disk differs
+from the code the app started with, and each window that starts a run refuses with the same
+sentence. Close Detail and [launch it](#launch-detail) again. Results, previews and the tools
+that run inside the app still work in the meantime.
+
+- **A command** prints the sentence as an error only when the code changed while it ran. Run
+  it again.
+- **A Python script or notebook** notes Detail's code when it opens or creates its first
+  experiment, not at `import detail`. If you update in between, it takes the new code as its
+  start and does not refuse, though it has already loaded parts of the old code. Start the
+  script again after every update.
+- **A code file rewritten with the same content counts as an update** in an app or script
+  that has not started a run yet, because until then Detail goes by each file's size and
+  time. Switching to another git branch and back does this. Restart Detail. After its first
+  run, Detail compares the content, and such a file is no longer taken for an update.
+
+### Runs that are going during an update
+
+A run that is going carries on with the code it started with, to its end. Every later
+recording of the run uses that code too.
+
+The libraries are not kept this way: every run uses the ones that are installed. If the
+reinstall changes a library, a run that is going stops its next recording with
+`The libraries changed while this run was going. Start the rest again.` The recordings it
+had finished are kept. Retry the rest when the reinstall is done
+([Troubleshooting](../troubleshooting.md#libraries-changed)). To avoid this, reinstall when no
+run is going.
+
+A retry or a resume (of a training run or a distill) is a new start: it runs the code of the
+Detail you start it from, with the libraries installed at that moment.
+
+**Updating from a release in which runs did not keep their code yet?** Let its runs finish
+first. A run started by that older Detail has no copy, and the recordings it has not started
+fail after the update with `This process was not started from a run's copy of Detail's code.`
+Retry them from the updated Detail.
 
 ## Going back one version
 

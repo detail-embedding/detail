@@ -90,6 +90,17 @@ class CodeCopy:
 
 
 @dataclass(frozen=True)
+class CopiesSummary:
+    """What the copies folder holds, for ``detail doctor``'s Code copies row."""
+
+    copies: int  # this computer's copies
+    size_bytes: int  # their size on disk, bytecode included
+    in_use: int  # those a live in-use file names
+    other_computers: int  # copies under other computer ids
+    other_size_bytes: int
+
+
+@dataclass(frozen=True)
 class CopyInfo:
     """One copy on disk, for tests and diagnosis."""
 
@@ -259,11 +270,16 @@ def _judge(folder: Path) -> tuple[set[str], bool, list[Path]]:
     return keys, keep_every_copy, gone
 
 
+def _list_folder(folder: Path) -> list[Path]:
+    """What ``folder`` holds, in name order."""
+    return sorted(folder.iterdir())
+
+
 def _copy_dirs(folder: Path) -> list[Path]:
     """The copy folders under ``folder``: every folder but ``in_use/`` and the hidden
     ones (a copy being made, a copy being removed)."""
     try:
-        entries = sorted(folder.iterdir())
+        entries = _list_folder(folder)
     except (FileNotFoundError, NotADirectoryError):
         return []
     return [
@@ -534,3 +550,42 @@ def list_copies() -> list[CopyInfo]:
             )
         )
     return copies
+
+
+def copies_summary() -> CopiesSummary:
+    """Count this computer's copies and those kept under other computers' ids.
+
+    Only reads: it creates no folder, takes no lock, removes nothing and never sweeps. A
+    folder that goes away while it reads is left out. Copies of another computer (a
+    shared home folder, or this computer before its operating system was installed
+    again) are every folder there whose name is a copy's key; this computer never
+    removes them. With ``DETAIL_CODE_COPIES_DIR`` set there is no folder of other
+    computers to look in, and none is counted.
+
+    Raises:
+        ComputerIdError: this computer's id cannot be read and
+            ``DETAIL_CODE_COPIES_DIR`` is not set.
+        OSError: the copies folder cannot be read.
+    """
+    mine = list_copies()
+    others = other_size = 0
+    if not os.environ.get(COPIES_DIR_ENV):
+        own = copies_dir(create=False)
+        try:
+            siblings = _list_folder(own.parent)
+        except (FileNotFoundError, NotADirectoryError):
+            siblings = []
+        for sibling in siblings:
+            if sibling.name == own.name or not sibling.is_dir():
+                continue
+            for copy in _copy_dirs(sibling):
+                if _KEY.fullmatch(copy.name):
+                    others += 1
+                    other_size += _size(copy)
+    return CopiesSummary(
+        copies=len(mine),
+        size_bytes=sum(copy.size_bytes for copy in mine),
+        in_use=sum(copy.in_use for copy in mine),
+        other_computers=others,
+        other_size_bytes=other_size,
+    )

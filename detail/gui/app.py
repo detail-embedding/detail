@@ -74,6 +74,7 @@ from detail.api.experiment import Experiment
 from detail.api.exporters import ExportSubject
 from detail.api.readiness import ReadinessSignals
 from detail.core import buildinfo
+from detail.core import codefiles
 from detail.gui.active_processes import ActiveProcessesPage
 from detail.gui import busy
 from detail.gui import comparison as gui_comparison
@@ -94,6 +95,7 @@ from detail.gui.import_queue import ImportQueue
 from detail.gui.lifetime import alive
 from detail.gui.scroll import PageScroll
 from detail.gui.status_color import ERROR, MUTED, set_label_color
+from detail.gui.status_notice import StatusNotice
 from detail.gui.version_history import BuildLabel, VersionHistoryPopover
 from detail.gui.workers import BackgroundCall, import_progress_fraction
 from detail.storage import experiment_lock
@@ -196,8 +198,15 @@ def _import_notice_text(results: list[tuple[str, bool, str]]) -> str:
     elif done:
         parts.append(f"Imported {len(done)} recordings: {_named(done)}.")
     if failed:
+        # Each reason once, after the recordings it is about: a batch refused after an
+        # update has one reason for all of them. A reason that is a sentence brings its own
+        # full stop; the list supplies one, so it is not written twice.
+        by_reason: dict[str, list[str]] = {}
+        for name, error in failed:
+            by_reason.setdefault(error.removesuffix("."), []).append(name)
         listed = "; ".join(
-            f"{name} — {error}" if error else name for name, error in failed
+            f"{_named(names)} — {reason}" if reason else _named(names)
+            for reason, names in by_reason.items()
         )
         parts.append(f"{len(failed)} failed: {listed}.")
     parts.append(f"See {'it' if len(results) == 1 else 'them'} under Active processes.")
@@ -265,6 +274,9 @@ class StatusFacts:
 
     #: The active experiment's hold; ``None``: none is active, or it could not be read.
     held: bool | None
+    #: Whether Detail's code differs from what this app started with (§15); ``None``: it
+    #: could not be read. A fact about the app: it holds with no experiment open too.
+    code_changed: bool | None
 
 
 def _status_facts(experiment_dir: Path | None) -> StatusFacts:
@@ -276,7 +288,12 @@ def _status_facts(experiment_dir: Path | None) -> StatusFacts:
             held = experiment_lock.held_here(experiment_dir)
         except Exception:  # noqa: BLE001 — one unreadable fact must not hide the others
             _log.exception("could not read the hold of %s", experiment_dir)
-    return StatusFacts(held=held)
+    code_changed = None
+    try:
+        code_changed = codefiles.code_changed()
+    except Exception:  # noqa: BLE001 — one unreadable fact must not hide the others
+        _log.exception("could not check Detail's code for a change")
+    return StatusFacts(held=held, code_changed=code_changed)
 
 
 #: Rail node kinds whose payload is an experiment, and those whose payload starts with one.
@@ -550,13 +567,18 @@ class MainWindow(QMainWindow):
         self._preview_bar.setMaximumWidth(160)
         self._preview_bar.hide()
         self.statusBar().addPermanentWidget(self._preview_bar)
+        # News about the app itself (§15): Detail was updated under this window. Permanent
+        # for the bars' reason, and it stays for as long as it is true. No button: the
+        # user closes Detail and opens it again.
+        self._code_notice = StatusNotice()
+        self.statusBar().addPermanentWidget(self._code_notice)
         self._preview_queue: preview_jobs.PreviewQueue | None = None
         self._preview_failures: list[str] = []
 
         self._refresh_readiness()
         self._restore_layout()  # after the splitter exists, and before anything is shown
-        # One timer for every fact the app has to go and look at; today, whether another
-        # computer took the open experiment over.
+        # One timer for every fact the app has to go and look at: whether another computer
+        # took the open experiment over, and whether Detail's code changed under the app.
         self._status_call: BackgroundCall | None = None
         self._status_timer = QTimer(self)
         self._status_timer.setInterval(STATUS_CHECK_S * 1000)
@@ -1523,7 +1545,7 @@ class MainWindow(QMainWindow):
 
         queue.idle.connect(after_import)
 
-    # -- the status check: what another computer did to the open experiment -- #
+    # -- the status check: the facts the app has to go and look at ---------- #
     def _check_status(self) -> None:
         """Start one read of the status facts, unless the last one is still running."""
         if self._status_call is not None and self._status_call.isRunning():
@@ -1535,6 +1557,12 @@ class MainWindow(QMainWindow):
         call.start()
 
     def _on_status_facts(self, experiment_dir, facts: StatusFacts) -> None:
+        # The code fact first: it is about the app, not about an experiment, so it is
+        # acted on with none open too. A check that could not read it changes nothing.
+        if facts.code_changed is not None:
+            self._code_notice.set_text(
+                codefiles.UPDATED_TEXT if facts.code_changed else None
+            )
         # An answer about an experiment the user has since left is ignored.
         if self._experiment is None or self._experiment.dir != experiment_dir:
             return

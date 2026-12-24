@@ -30,6 +30,7 @@ import sys
 import tomllib
 import types
 
+from detail.core import buildinfo
 from detail.core import hostinfo
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -327,3 +328,140 @@ def test_the_system_report_survives_a_torch_that_will_not_import(monkeypatch):
     rows = dict(hostinfo.system_report())
     assert rows["PyTorch"] == "not installed, or fails to import"
     assert rows["GPU"] == "none that PyTorch can use"
+
+
+# --------------------------------------------------------------------------- #
+# the libraries a copy of Detail's code names, and the ranges it declares (§6)
+# --------------------------------------------------------------------------- #
+def _copy_with(tmp_path, dependencies: str) -> pathlib.Path:
+    """A copy of the stand-in package whose ``pyproject.toml`` declared ``dependencies``
+    (the text of ``[project]``'s ``dependencies`` and ``[project.optional-dependencies]``).
+    """
+    from tests import code_package
+
+    source = tmp_path / "source"
+    package = code_package.make_package(source)
+    (source / "pyproject.toml").write_text(
+        f'[project]\nname = "detail"\nrequires-python = ">=3.12"\n{dependencies}\n',
+        encoding="utf-8",
+    )
+    copy_root = tmp_path / "copies" / "abc"
+    written = buildinfo.copy_package(package, copy_root / "detail")
+    buildinfo.write_copy_facts(copy_root, source, fingerprint=written)
+    return copy_root
+
+
+_DECLARED = (
+    'dependencies = ["numpy>=2", "onlyinthecopy>=1"]\n'
+    "[project.optional-dependencies]\n"
+    'torch = ["torch<2.16"]\n'
+    'dev = ["pytest"]\n'
+)
+
+
+def test_a_copy_names_the_packages_whatever_the_install_lists(tmp_path, monkeypatch):
+    """Every process of a run lists the same names: the copy's, not those of whatever
+    the environment was installed from. This copy names one package the installed
+    metadata does not."""
+    copy_root = _copy_with(tmp_path, _DECLARED)
+    monkeypatch.setattr(hostinfo.metadata, "requires", lambda name: ["numpy>=2"])
+    monkeypatch.setattr(hostinfo.metadata, "version", lambda name: "1.0")
+    assert hostinfo.package_versions() == [("numpy", "1.0"), ("sam3", "1.0")]
+    assert hostinfo.package_versions(names_from=copy_root) == [
+        ("numpy", "1.0"),
+        ("onlyinthecopy", "1.0"),
+        ("torch", "1.0"),
+        ("sam3", "1.0"),
+    ]
+
+
+def test_a_process_running_from_a_copy_lists_its_copys_packages(tmp_path, monkeypatch):
+    from tests import code_package
+
+    copy_root = _copy_with(tmp_path, _DECLARED)
+    code_package.use_package(monkeypatch, copy_root / "detail")
+    monkeypatch.setattr(hostinfo.metadata, "requires", lambda name: ["numpy>=2"])
+    monkeypatch.setattr(hostinfo.metadata, "version", lambda name: "1.0")
+    names = [name for name, _ in hostinfo.package_versions()]
+    assert names == ["numpy", "onlyinthecopy", "torch", "sam3"]
+
+
+def test_the_libraries_that_changed_are_named_python_first(monkeypatch):
+    monkeypatch.setattr(hostinfo.platform, "python_version", lambda: "3.12.8")
+    monkeypatch.setattr(
+        hostinfo,
+        "package_versions",
+        lambda names_from=None: [
+            ("torch", "2.8.0"),
+            ("timm", "1.0.3"),
+            ("zarr", "3.2"),
+        ],
+    )
+    # Nothing but those three is installed in this stand-in environment.
+    monkeypatch.setattr(
+        hostinfo, "_installed_version", lambda name: hostinfo.NOT_INSTALLED
+    )
+    recorded = {
+        "python": "3.12.7",
+        "libraries": {"zarr": "3.2", "torch": "2.7.1", "numpy": "2.1.3"},
+    }
+    assert hostinfo.libraries_changed(recorded) == [
+        "python 3.12.7 → 3.12.8",
+        "numpy 2.1.3 → not installed",
+        "timm not installed → 1.0.3",
+        "torch 2.7.1 → 2.8.0",
+    ]
+    same = {"python": "3.12.8", "libraries": dict(hostinfo.package_versions())}
+    assert hostinfo.libraries_changed(same) == []
+
+
+def test_this_environment_is_inside_the_ranges_its_own_code_declares():
+    assert hostinfo.dependency_problems() == []
+
+
+def test_the_ranges_checked_are_the_running_copys_first(tmp_path, monkeypatch):
+    """The copy declares a range this environment does not meet, though what the
+    environment was installed from would pass: the copy's is the one checked."""
+    from tests import code_package
+
+    installed = hostinfo.metadata.version("numpy")
+    copy_root = _copy_with(
+        tmp_path,
+        'dependencies = ["numpy>=999", "notinstalledanywhere>=1",'
+        " \"skipped>=5; sys_platform == 'another-platform'\"]\n"
+        "[project.optional-dependencies]\n"
+        'torch = ["notinstalledextra>=3", "psutil<0.0.1"]\n',
+    )
+    assert hostinfo.dependency_problems() == []  # the checkout: not the copy yet
+    code_package.use_package(monkeypatch, copy_root / "detail")
+    assert hostinfo.dependency_problems() == [
+        f"numpy {installed} is outside >=999",
+        "notinstalledanywhere is not installed",
+        f"psutil {hostinfo.metadata.version('psutil')} is outside <0.0.1",
+    ]
+
+
+def test_a_python_outside_the_declared_range_is_a_problem(tmp_path, monkeypatch):
+    from tests import code_package
+
+    copy_root = _copy_with(tmp_path, "dependencies = []\n")
+    code_package.use_package(monkeypatch, copy_root / "detail")
+    assert hostinfo.dependency_problems() == []
+    monkeypatch.setattr(hostinfo.platform, "python_version", lambda: "3.11.9")
+    assert hostinfo.dependency_problems() == ["Python 3.11.9 is outside >=3.12"]
+
+
+def test_the_machine_block_names_the_build_not_the_bare_version():
+    assert hostinfo.collect(load_torch=False)["detail"] == (
+        buildinfo.build_info().described()
+    )
+
+
+def test_packaging_is_declared_a_core_dependency():
+    """``dependency_problems`` reads requirement lines with it."""
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8-sig"))[
+        "project"
+    ]
+    assert any(
+        re.match(r"packaging\b", line) for line in project["dependencies"]
+    ), "packaging must be a core dependency: Detail imports it at run time"

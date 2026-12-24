@@ -126,6 +126,7 @@ from detail.core.dataclasses import (
     OUTPUT_STATUSES,
     CheckStatus,
 )
+from detail.core.errors import CodeChangedError
 from detail.gui import cuda_doctor
 from detail.gui import modules as _gui_modules  # noqa: F401 — registers module UIs
 from detail.gui import preview_jobs
@@ -2645,7 +2646,13 @@ class AddRecordingsDialog(Dialog):
         ]
         # Non-blocking: hand the batch to the app import queue and return. The second arg
         # is the per-part add_video_part kwargs.
-        self._on_submit(specs, self._reference.reference_params())
+        try:
+            self._on_submit(specs, self._reference.reference_params())
+        except CodeChangedError as refusal:
+            # Detail was updated under the app (§15): the import is refused before any
+            # recording is created. The window stays open with its rows as they were.
+            show_refusal(self, "Add recordings", refusal)
+            return
         self.accept()
 
 
@@ -3955,7 +3962,13 @@ class ExperimentRecordingsPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        (self._on_import or self._import_synchronously)(specs, None)
+        try:
+            (self._on_import or self._import_synchronously)(specs, None)
+        except CodeChangedError as refusal:
+            # Detail was updated under the app (§15): as in the Add recordings window,
+            # the import is refused before any recording is created.
+            show_refusal(self, "Import bundle", refusal)
+            return
         self._rebuild_table()
 
 

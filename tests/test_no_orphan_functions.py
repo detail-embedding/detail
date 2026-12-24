@@ -54,17 +54,10 @@ _NUMBER = (
     "file check (#182) calls the detector"
 )
 
-_CODE_COPIES = (
-    "the copy store's groundwork (DESIGN_PLAN.md §6 *A run keeps its code*, #274), built "
-    "and tested before anything starts from a copy: "
-)
-
 _ORPHANS_WITH_REASONS = {
     "started_code": "reads back what a process recorded of its starting code (§6 *A run "
     "keeps its code*); the tests of the start record and of each entry point read it. "
     "Nothing in detail/ needs to: a launch asks started_fingerprint() and code_changed()",
-    "list_copies": _CODE_COPIES + "for tests and diagnosis; `detail doctor`'s Code "
-    "copies row reads the folder through it (#276)",
     "job_features": _NUMBER,
     "require_number": _NUMBER,
     "merge_shapes": _SHAPES,

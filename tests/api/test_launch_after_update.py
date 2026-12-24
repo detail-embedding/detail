@@ -145,6 +145,64 @@ def test_the_command_line_says_it_in_one_line(experiment, package):
     assert result.output.strip().splitlines()[-1] == f"Error: {UPDATED}"
 
 
+# --- a video import is a launch after an update (§15) -------------------------------- #
+def _video_spec(tmp_path, recording_id: str):
+    """A spec with a video to import. The file's content is never read here: both
+    refusals come before any import work."""
+    from detail.api.imports import RecordingImportSpec
+
+    video = tmp_path / f"{recording_id}.mp4"
+    video.write_bytes(b"not read")
+    return RecordingImportSpec(id=recording_id, video_parts=[video])
+
+
+def test_an_import_with_video_is_refused_after_an_update_and_creates_nothing(
+    experiment, package, tmp_path
+):
+    """An import's helper processes start from the checkout, so after an update they
+    would run new code under this process's old code, as a run would."""
+    from detail.api import imports
+
+    before = _files(experiment)
+    _update(package)
+    with pytest.raises(CodeChangedError) as refused:
+        imports.create_shells(experiment, [_video_spec(tmp_path, "recording_101")])
+    assert str(refused.value) == UPDATED
+    assert _files(experiment) == before
+    assert "recording_101" not in experiment.recording_ids
+
+
+def test_an_import_of_metadata_alone_starts_no_process_and_is_not_refused(
+    experiment, package
+):
+    from detail.api import imports
+
+    _update(package)
+    imports.create_shells(
+        experiment, [imports.RecordingImportSpec(id="recording_102", metadata={})]
+    )
+    assert experiment.get_recording("recording_102").import_status == "ready"
+
+
+def test_recordings_waiting_to_import_are_marked_cancelled_when_refused(
+    experiment, package, tmp_path
+):
+    """Created before the update, imported after it: the batch is refused once, and its
+    recordings read as a Cancel leaves them, so they can be imported again after the
+    restart."""
+    from detail.api import imports
+
+    specs = [_video_spec(tmp_path, name) for name in ("recording_103", "recording_104")]
+    imports.create_shells(experiment, specs)
+    assert experiment.get_recording("recording_103").import_status == "queued"
+    _update(package)
+    with pytest.raises(CodeChangedError) as refused:
+        imports.import_pending(experiment, specs)
+    assert str(refused.value) == UPDATED
+    for spec in specs:
+        assert experiment.get_recording(spec.id).import_status == "cancelled"
+
+
 # --- the boundary each launch places by hand ------------------------------------------- #
 _SOURCES = (
     "detail/api/experiment.py",

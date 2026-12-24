@@ -1689,9 +1689,34 @@ def set_files(out: Path) -> list[Path]:
             files.extend(
                 path
                 for path in root.rglob("*")
-                if path.is_file() and path.name not in LOG_NAMES
+                if path.is_file()
+                and path.name not in LOG_NAMES
+                and not copied_code(path.relative_to(out).as_posix())
             )
     return sorted(files)
+
+
+#: The copies of Detail's code the build's runs started from, in a build's ``machine/``.
+COPIES_FOLDER = "machine/config/code/"
+#: What a set keeps of a copy: its two facts files, which are stored data. The package
+#: itself is Detail's own code, megabytes of it, and is in the repository already.
+_COPY_FACTS = "/detail/_copy/"
+
+
+def copied_code(relative: str) -> bool:
+    """Whether a file of a build is a copy's package file: left out of a set.
+
+    ``<copies>/<computer>/<key>/detail/**`` but the two facts files under ``_copy/``, and
+    what a copy being made or removed leaves. The in-use files and ``code.lock`` beside
+    the copies stay.
+    """
+    if not relative.startswith(COPIES_FOLDER):
+        return False
+    _computer, _, inside = relative[len(COPIES_FOLDER) :].partition("/")
+    top, _, below = inside.partition("/")
+    if top.startswith("."):
+        return True  # a staged or a half-removed copy
+    return below.startswith("detail/") and _COPY_FACTS not in f"/{below}"
 
 
 def folder_spellings(folder: Path) -> list[str]:
@@ -1896,6 +1921,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     isolate_machine(out, args.models)
     register_models()
+    from detail.storage import code_copies
+
+    # One copy of Detail's code for the whole build, held until the set is zipped, as
+    # the test session holds one: every run of the build starts from it, and the set
+    # holds its facts files and the build's own in-use file (DESIGN_PLAN.md §28).
+    with code_copies.for_launch():
+        return _build(args, out)
+
+
+def _build(args: argparse.Namespace, out: Path) -> int:
+    """Run the plan in ``out`` and write what ``args`` asks for; the exit status."""
     build = Build(out=out, models=args.models)
     started = time.monotonic()
     plan = run_plan(build)
