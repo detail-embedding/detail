@@ -1814,22 +1814,35 @@ _ROWS: tuple[Format, ...] = (
 
 FORMATS: dict[str, Format] = {row.name: row for row in _ROWS}
 
+#: A single job's record, and a distill run's: `pending` at the add to the job queue,
+#: `running` when its worker (a distill's first stage) starts, the outcome after.
 _STATUS = "status adopted by a reconcile"
 
 #: Every file Detail writes into a run folder after the run's own outputs.
 MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
     MayWrite("notes.md", "any", "the user's note"),
+    # The job queue (DESIGN_PLAN.md section 6, *The job queue*, *Stored formats*): a run
+    # waits `pending` from its add; its worker writes its own `pid` and the `gpus` it was
+    # given when it starts; reconcile fails a `pending` run no queue lists; and a run's
+    # coordinator settles a recording that a restart cut off.
     MayWrite(
         "job.json",
         "keys",
-        "status adopted by a reconcile, a stop or a cancel",
-        ("status", "error", "progress", "pid"),
+        "status adopted by a reconcile, a stop or a cancel; a worker's own pid and the"
+        " GPUs it was given, written at its start",
+        ("status", "error", "progress", "pid", "gpus"),
     ),
     MayWrite(
         "run.yaml",
         "keys",
-        "status adopted by a reconcile or a cancel",
-        ("status", "per_recording.*.status", "per_recording.*.error"),
+        "status adopted by a reconcile or a cancel; a recording that a restart cut off"
+        " goes back to pending, with no run id, when its run's coordinator settles it",
+        (
+            "status",
+            "per_recording.*.status",
+            "per_recording.*.error",
+            "per_recording.*.run_id",
+        ),
     ),
     MayWrite(
         "run.yaml",
@@ -1872,6 +1885,8 @@ MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
     MayWrite(".ids.lock", "any", "a lock"),
     MayWrite("cancel", "any", "a request to cancel"),
     MayWrite("stop", "any", "a request to stop"),
+    # Written by the run's coordinator once it holds its experiment, and removed when
+    # the run is queued again.
     MayWrite("coordinator.pid", "any", "live process state"),
     MayWrite("tool.pid", "any", "live process state"),
     MayWrite("progress.json", "any", "live progress"),
