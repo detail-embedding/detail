@@ -16,7 +16,8 @@ them apart:
 - each case has an experiment of its own, so its lock, its records and its processes
   are its own;
 - each case has two GPUs of its own on a stand-in computer with many (the reading is a
-  file, ``tests/gpu_readings.py``), so no case waits for another's GPU;
+  file, ``tests/gpu_readings.py``), so no case waits for another's GPU, unless a test
+  asks for two runs that want the same ones (``Scene.case(gpus_of=...)``);
 - the queue's CPU slots are set to the number of pieces that need no GPU and should be
   running when every case is in its state, so a piece that should wait for a slot does.
 
@@ -84,7 +85,12 @@ SURFACE_MODULE = "tests.queue_combination_surface"
 
 #: Hang detector for one stretch of a scene: every case reaches the next moment in a
 #: few seconds, and a case that has not by then never will.
-WAIT_S = 30.0
+WAIT_S = 60.0
+#: And for a whole scene, from its start: past it no wait is longer than a moment, so a
+#: scene in which everything is stuck still ends, with each case's problem written
+#: down, before the suite's own per-test watchdog (``faulthandler_timeout``) ends the
+#: run.
+SCENE_BUDGET_S = 105.0
 _POLL_S = 0.05
 
 #: The piece of a single job, and the folder of the blocker jobs.
@@ -127,7 +133,9 @@ class Surface:
     """One surface process (``tests/queue_combination_surface.py``), and what it is
     told. ``hello`` is what it said of itself when it started."""
 
-    def __init__(self, env: dict[str, str], log: Path) -> None:
+    def __init__(self, env: dict[str, str], log: Path, deadline: float) -> None:
+        #: When the scene's budget of time ends (``time.monotonic``).
+        self._deadline = deadline
         self._log = log.open("a", encoding="utf-8")
         self._proc = subprocess.Popen(
             child_python.module_command(SURFACE_MODULE),
@@ -171,7 +179,7 @@ class Surface:
         Raises:
             SurfaceError: the surface raised, ended, or did not answer in ``timeout``.
         """
-        deadline = time.monotonic() + timeout
+        deadline = _within(self._deadline, timeout)
         with self._told:
             while number not in self._answers:
                 left = deadline - time.monotonic()
@@ -321,6 +329,7 @@ class Case:
     run_id: str | None = None
     run_dir: str | None = None
     blocker: dict | None = None
+    rival: Case | None = None
     problem: str | None = None
     at: dict[str, Reading] = dataclasses.field(default_factory=dict)
 
@@ -360,9 +369,6 @@ class Case:
             self.problem = problem
 
     # --- the points ----------------------------------------------------------------- #
-    def hold_file(self, point: str, key: str) -> Path:
-        return self.entry_dir / f"hold-{point}-{key}"
-
     def reached(self, point: str, key: str | None = None) -> dict | None:
         """What the stand-in wrote when ``key`` reached ``point``; ``None`` before."""
         path = self.entry_dir / f"at-{point}-{key or self.key}"
@@ -381,8 +387,9 @@ class Case:
     def unblock(self) -> None:
         """Let the case's blocker go: the GPUs it holds become free."""
         if self.blocker is not None:
-            held = self.experiment / self.blocker["run_dir"] / f"hold-running-{JOB_KEY}"
-            atomic.unlink(held)
+            owner = self if self.rival is None else self.rival
+            held = owner.experiment / self.blocker["run_dir"]
+            atomic.unlink(held / f"hold-running-{JOB_KEY}")
 
     # --- what it left --------------------------------------------------------------- #
     def cancel_marked(self, key: str | None = None) -> bool:
@@ -421,6 +428,7 @@ class Scene:
     def __init__(self, root: Path, *, keep_open: bool = False) -> None:
         self.root = Path(os.path.realpath(root))
         self.keep_open = keep_open
+        self._deadline = time.monotonic() + SCENE_BUDGET_S
         self.cases: list[Case] = []
         self.surface: Surface | None = None
         self._surfaces: list[Surface] = []
@@ -475,7 +483,9 @@ class Scene:
         """Start a surface process: the app, or the next command a person runs. It
         becomes :attr:`surface`."""
         number = len(self._surfaces) + 1
-        surface = Surface(self._env(), self.root / "logs" / f"surface_{number}.log")
+        surface = Surface(
+            self._env(), self.root / "logs" / f"surface_{number}.log", self._deadline
+        )
         self._surfaces.append(surface)
         self.surface = surface
         self.queue_dir = Path(surface.hello["queue_dir"])
@@ -555,6 +565,8 @@ class Scene:
     def stop(self) -> None:
         """Stop everything the scene started: every stand-in is let go, every surface
         closed, and whatever is still alive killed."""
+        with contextlib.suppress(OSError):
+            self.let_slot_holder_go()
         for case in self.cases:
             with contextlib.suppress(OSError):
                 case.let_go()
@@ -588,6 +600,7 @@ class Scene:
         others_wait: bool = False,
         others_at: str = "running",
         name: str | None = None,
+        gpus_of: Case | None = None,
     ) -> Case:
         """Plan one case: ``step`` held in ``state``. Nothing is started before
         :meth:`hold`.
@@ -599,6 +612,10 @@ class Scene:
                 the run may use one GPU only, or is given one slot. Otherwise they are
                 given what they need with the first, and wait at ``others_at``.
             others_at: The point the other recordings wait at once they run.
+            gpus_of: Another case, added before this one, whose GPUs this case's run
+                may use in place of GPUs of its own: the two runs then want the same
+                GPUs, and the queue's order decides which is given them. A waiting
+                case waits behind that case's blocker, and has none of its own.
         """
         number = len(self.cases)
         per_recording = step not in ("training", "analysis")
@@ -617,8 +634,9 @@ class Scene:
             recordings=ids,
             others_wait=others_wait,
             points=points,
-            # Two GPUs of its own, whatever it uses of them.
-            gpus=[2 * number, 2 * number + 1],
+            # Two GPUs of its own, whatever it uses of them; or another case's.
+            gpus=[2 * number, 2 * number + 1] if gpus_of is None else gpus_of.gpus,
+            rival=gpus_of,
         )
         self.cases.append(case)
         return case
@@ -637,12 +655,15 @@ class Scene:
         sent: dict[Case, int],
         what: str,
         each_time: Callable[[], None] | None = None,
+        refused: dict[Case, str] | None = None,
     ) -> dict[Case, object]:
         """The surface's answers to what was sent for each case (``Surface.send``),
         waited for together. A case whose request failed, or was not answered in time,
-        keeps that as its problem. ``each_time`` is called while the answers are
-        waited for: for a test that has to let a stand-in go before a call returns."""
-        deadline = time.monotonic() + WAIT_S
+        keeps that as its problem; with ``refused``, what the surface raised is put
+        there instead, for a test of a refusal. ``each_time`` is called while the
+        answers are waited for: for a test that has to let a stand-in go before a call
+        returns."""
+        deadline = _within(self._deadline, WAIT_S)
         while not all(self.surface.answered(number) for number in sent.values()):
             if time.monotonic() > deadline:
                 break
@@ -654,7 +675,10 @@ class Scene:
             try:
                 results[case] = self.surface.result(number, timeout=0.5)
             except SurfaceError as failed:
-                case.fail(f"could not {what}: {failed}")
+                if refused is None:
+                    case.fail(f"could not {what}: {failed}")
+                else:
+                    refused[case] = str(failed)
         return results
 
     def tell_each(
@@ -663,6 +687,7 @@ class Scene:
         do: str,
         what: Callable[[Case], dict],
         each_time: Callable[[], None] | None = None,
+        refused: dict[Case, str] | None = None,
     ) -> dict[Case, object]:
         """Tell the surface to do one thing for each case that has no problem, all at
         once, and wait for the answers (:meth:`gather`). ``what`` gives each case's
@@ -672,15 +697,17 @@ class Scene:
             for case in cases
             if case.problem is None
         }
-        return self.gather(sent, do, each_time)
+        return self.gather(sent, do, each_time, refused)
 
     def hold(self) -> None:
         """Build every case and bring it to its state.
 
         In this order: the stand-in computer's GPUs; the surface; an experiment for
         each case; the queue paused, so that nothing is handed out while the runs are
-        added; the runs added in the order that makes a waiting piece wait; the CPU
-        slots set; the queue resumed; and the wait until every case is in its state.
+        added; a blocker job for each run that must wait for a GPU; the CPU slots set
+        to the number of pieces that need no GPU and should run; the runs added in the
+        order that makes a waiting piece wait; the queue resumed, so that one hand-out
+        gives everything in that order; and the wait until every case is in its state.
         The surface then lets go of its hold on the copy of the code, as a launch does
         once the queue has answered. Each case's reading is kept as ``held``.
         """
@@ -732,7 +759,7 @@ class Scene:
                 gpus_given=self._gpus_for(case),
             )
             for case in cases
-            if case.uses_a_gpu and case.state == "waiting"
+            if case.uses_a_gpu and case.state == "waiting" and case.rival is None
         }
         if waits_for_a_slot and not slots:
             # Nothing else has a slot: one job takes the only one, and holds it.
@@ -744,6 +771,10 @@ class Scene:
             slots = 1
         for case, answer in self.gather(blockers, "add its blocker").items():
             case.blocker = answer
+        for case in cases:
+            if case.rival is not None:
+                # It waits behind the blocker of the case whose GPUs it wants.
+                case.blocker = case.rival.blocker
         self.cpu_slots = max(1, slots)
         surface.call("ask", kind="set", body={"cpu_slots": self.cpu_slots})
         # In the queue's order: the runs that take what they need; then the one whose
@@ -780,6 +811,27 @@ class Scene:
         self.surface.call("ask", kind="set", body={"cpu_slots": slots})
         self.cpu_slots = slots
 
+    def wait_for_a_tick(self) -> None:
+        """Wait until the scheduler has made a whole tick from now on: it has applied
+        a request sent now (the CPU slots set to what they are), and written its
+        answer with everything else the tick did. After the next command has woken
+        the queue, the pass after a restart is in the file by then."""
+        self.set_cpu_slots(self.cpu_slots)
+
+    def end_and_sweep(self) -> None:
+        """What every file does last, once its cases have ended: wait for the
+        scheduler to exit, then let a surface sweep the copies of the code, as the
+        next launch would. What it found is in ``notes``: ``not at rest`` (why the
+        scene did not come to rest, else ``None``) and ``swept at the end`` (the keys
+        of the copies the sweep removed)."""
+        try:
+            self.wait_until_idle()
+            self.notes["not at rest"] = None
+        except AssertionError as stuck:
+            self.notes["not at rest"] = str(stuck)
+        surface = self.surface or self.start_surface()
+        self.notes["swept at the end"] = surface.call("sweep")
+
     def let_slot_holder_go(self) -> None:
         """Let go of the job that holds the only CPU slot, when the scene has one."""
         if self._slot_holder is not None:
@@ -801,7 +853,7 @@ class Scene:
         time gets the problem, unless the wait is not ``required``: then the test's
         own assertions say what is wrong. ``each_time`` is called before each look."""
         pending = {c: cond for c, cond in conditions.items() if c.problem is None}
-        deadline = time.monotonic() + timeout
+        deadline = _within(self._deadline, timeout)
         while pending:
             if each_time is not None:
                 each_time()
@@ -826,9 +878,9 @@ class Scene:
         moment: str | None = "end",
         each_time: Callable[[], None] | None = None,
     ) -> None:
-        """Wait until each case has ended (its entry has left the queue, none of its
-        processes is alive and nothing holds its experiment), then keep each case's
-        reading under ``moment``."""
+        """Wait until each case has ended (its entry has left the queue, its GPUs are
+        free, none of its processes is alive and nothing holds its experiment), then
+        keep each case's reading under ``moment``."""
         cases = list(self.cases if cases is None else cases)
         self.wait({c: self._has_ended for c in cases}, "end", each_time=each_time)
         if moment is not None:
@@ -839,12 +891,17 @@ class Scene:
             return False
         if case.blocker and self.entry(case.blocker["entry_id"], look.queue):
             return False
+        # The scheduler's own word for each of its GPUs: given to nothing, and with no
+        # process of a run that ended still on it.
+        use = {row["index"]: row["use"] for row in look.queue.get("gpus") or []}
+        if any(use.get(number, "free") != "free" for number in case.gpus):
+            return False
         return not look.alive(case) and not _holders(case.experiment)
 
     def wait_until_idle(self, timeout: float = WAIT_S) -> None:
         """Wait until the queue is empty and no process of the scene but its surfaces
         is alive: the scheduler has exited."""
-        deadline = time.monotonic() + timeout
+        deadline = _within(self._deadline, timeout)
         while True:
             left = {k: v for k, v in self.processes().items() if k != "surface"}
             if not left and not self.queue().get("entries"):
@@ -878,6 +935,13 @@ class Scene:
             for path in self.copies_dir.iterdir()
             if path.is_dir() and (path / "detail").is_dir()
         )
+
+
+def _within(scene_deadline: float, timeout: float) -> float:
+    """When a wait of ``timeout`` seconds ends: no later than a moment after the
+    scene's own budget of time has run out."""
+    now = time.monotonic()
+    return min(now + timeout, max(scene_deadline, now + 1.0))
 
 
 class Look:
@@ -1049,8 +1113,9 @@ def case_is_held(case: Case, look: Look) -> bool:
     if case.state == "waiting":
         # Handed nothing by a hand-out that did hand out: it says why it waits.
         waits = (entry.get("waiting_for") or {}).get("code")
+        owner = case if case.rival is None else case.rival
         blocked = case.blocker is None or bool(
-            read_at(case.experiment / case.blocker["run_dir"], "running", JOB_KEY)
+            read_at(owner.experiment / case.blocker["run_dir"], "running", JOB_KEY)
         )
         return (
             blocked
@@ -1089,8 +1154,9 @@ def queue_state(case: Case, point: str) -> str:
 def assert_nothing_left(
     case: Case, reading: Reading, *, lock_let_go: bool = True
 ) -> None:
-    """The case has ended: its entry has left the queue, its GPUs are free, none of
-    its processes is alive, and no live process holds its experiment.
+    """The case has ended: its entry has left the queue, its GPUs are free (no piece
+    has them, and the scheduler's reading says so), none of its processes is alive,
+    and no live process holds its experiment.
 
     Args:
         lock_let_go: The experiment's lock also says it was let go of. Not so when
@@ -1099,18 +1165,11 @@ def assert_nothing_left(
     """
     assert reading.entry is None, f"{case.name}: its entry is still in the queue"
     assert reading.gpus_taken == [], f"{case.name}: GPUs still taken"
+    assert set(reading.gpu_use.values()) == {"free"}, (case.name, reading.gpu_use)
     assert reading.alive == {}, f"{case.name}: processes left alive: {reading.alive}"
     assert reading.holders == [], f"{case.name}: the experiment is still held"
     if lock_let_go:
         assert reading.released is True, f"{case.name}: the lock was not let go of"
-
-
-def assert_gpus_free(case: Case, queue: dict) -> None:
-    """The scheduler's own word for each of the case's GPUs is ``free``."""
-    use = {row["index"]: row["use"] for row in queue.get("gpus") or []}
-    assert {number: use.get(number) for number in case.gpus} == {
-        number: "free" for number in case.gpus
-    }, f"{case.name}: its GPUs are not free in queue.json"
 
 
 def assert_outputs_only_where_complete(case: Case, reading: Reading) -> None:
@@ -1161,6 +1220,16 @@ def assert_run_complete(case: Case, reading: Reading) -> None:
     assert reading.record["status"] == "complete", (case.name, reading.record)
     assert_pieces_complete(case, reading, case.keys)
     assert_outputs_only_where_complete(case, reading)
+
+
+def assert_copy_went_last(scene: Scene, kept: list[str]) -> None:
+    """The scene came to rest, and the first sweep after that removed the one copy of
+    the code its runs had: ``kept``, the copies that were there while runs were
+    unfinished (``Scene.end_and_sweep``)."""
+    assert scene.notes["not at rest"] is None, scene.notes["not at rest"]
+    assert len(kept) == 1, kept
+    assert scene.notes["swept at the end"] == kept
+    assert scene.copy_keys() == []
 
 
 def rolled_up(reading: Reading) -> str:

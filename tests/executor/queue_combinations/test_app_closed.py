@@ -22,6 +22,12 @@ close, and ends by itself. From then on no process of the test calls Detail: the
 only removes the files the stand-ins wait on and reads what is written. A waiting run
 gets its GPU when its blocker is let go, or its slot when another run ends.
 
+**What a change selects this file through** (``tests/impact.py`` reads a test file for the
+modules it names, and this one reaches them only through the harness):
+``detail.executor.scheduler``, ``detail.executor.coordinator``,
+``detail.executor.worker``, ``detail.executor.queue_link``, ``detail.executor.local``,
+``detail.storage.queue_store`` and ``detail.api.queue``.
+
 The harness is ``tests/queue_combinations.py``. Runs alone in about 22 s on the
 computer it was written on (32 cores), measured with ``--durations``.
 """
@@ -47,6 +53,7 @@ def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
         for state in qc.STATES
     }
     scene.hold()
+    scene.notes["copies while held"] = scene.copy_keys()
     scene.notes["scheduler while held"] = scene.queue()["scheduler"]["pid"]
     scene.close_surface()
     scene.notes["processes while closed"] = sorted(scene.processes())
@@ -63,9 +70,8 @@ def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
 def scene(tmp_path_factory):
     with qc.Scene(tmp_path_factory.mktemp("app_closed"), **SCENE) as made:
         made.notes["cases"] = play(made)
-        made.wait_until_idle()
         # Detail is opened again: its sweep finds nothing that names the copy.
-        made.notes["swept at the end"] = made.start_surface().call("sweep")
+        made.end_and_sweep()
         yield made
 
 
@@ -89,8 +95,7 @@ def test_one_scheduler_outlives_the_app_and_the_copy_goes_last(scene):
     # again.
     assert scene.notes["scheduler at the end"] == scene.notes["scheduler while held"]
     # The copy of the code went with the first sweep after the last run had ended.
-    assert len(scene.notes["swept at the end"]) == 1
-    assert scene.copy_keys() == []
+    qc.assert_copy_went_last(scene, scene.notes["copies while held"])
 
 
 def _states(reading: qc.Reading) -> dict[str, str]:

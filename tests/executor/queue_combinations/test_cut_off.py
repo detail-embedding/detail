@@ -31,7 +31,13 @@ every process is killed, and a new surface process wakes the queue, as the next 
 does (``tests/executor/queue_combinations/test_restart.py`` asserts on that pass for
 every state).
 
-The harness is ``tests/queue_combinations.py``. Runs alone in about 20 s on the
+**What a change selects this file through** (``tests/impact.py`` reads a test file for the
+modules it names, and this one reaches them only through the harness):
+``detail.executor.scheduler``, ``detail.executor.coordinator``,
+``detail.executor.worker``, ``detail.executor.queue_link``, ``detail.executor.local``,
+``detail.storage.queue_store`` and ``detail.api.queue``.
+
+The harness is ``tests/queue_combinations.py``. Runs alone in about 13 s on the
 computer it was written on (32 cores), measured with ``--durations``.
 """
 
@@ -64,18 +70,10 @@ def cut_off(scene: qc.Scene) -> dict[str, qc.Case]:
     scene.notes["swept while cut off"] = surface.call("sweep")
     scene.notes["copies while cut off"] = scene.copy_keys()
     surface.call("wake")
-
-    def was_paused(case: qc.Case, look: qc.Look) -> bool:
-        scheduler = look.queue.get("scheduler") or {}
-        entry = look.entry(case)
-        return (
-            scheduler.get("pid") != old_scheduler
-            and entry is not None
-            and entry.get("paused_reason") == "restart"
-        )
-
-    scene.wait({case: was_paused for case in cases.values()}, "be cut off")
+    # The next scheduler makes its pass in its first tick.
+    scene.wait_for_a_tick()
     scene.read_all("cut off")
+    scene.notes["schedulers"] = (old_scheduler, scene.queue()["scheduler"]["pid"])
     return cases
 
 
@@ -95,8 +93,7 @@ def play(scene: qc.Scene) -> dict[str, qc.Case]:
 def scene(tmp_path_factory):
     with qc.Scene(tmp_path_factory.mktemp("cut_off")) as made:
         made.notes["cases"] = play(made)
-        made.wait_until_idle()
-        made.notes["swept at the end"] = made.surface.call("sweep")
+        made.end_and_sweep()
         yield made
 
 
@@ -113,9 +110,9 @@ def test_cancel_the_run(scene, step):
 
 def test_the_queue_alone_keeps_the_copy_of_a_cut_off_run(scene):
     assert scene.notes["swept while cut off"] == []
-    assert len(scene.notes["copies while cut off"]) == 1
-    assert scene.notes["swept at the end"] == scene.notes["copies while cut off"]
-    assert scene.copy_keys() == []
+    before, after = scene.notes["schedulers"]
+    assert before != after
+    qc.assert_copy_went_last(scene, scene.notes["copies while cut off"])
 
 
 def _the_run_is_cut_off(case: qc.Case) -> None:
@@ -123,6 +120,7 @@ def _the_run_is_cut_off(case: qc.Case) -> None:
     what they said when it was killed, and nothing is alive."""
     held, cut = case.at["held"], case.at["cut off"]
     entry = cut.entry
+    assert entry is not None, "a cut-off entry left the queue"
     assert (entry["paused"], entry["paused_reason"]) == (True, "restart"), entry
     assert entry["state"] == "cut_off", entry
     assert entry["waiting_for"] == {"code": "cut_off", "text": _CUT_OFF_TEXT}, entry

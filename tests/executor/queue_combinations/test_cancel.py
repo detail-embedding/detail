@@ -27,6 +27,12 @@ returns, and the worker writes its own terminal status. "Its terminal status sta
 is read as: that status, the worker's own, is what every record says afterwards, and
 the cancel does not replace it with its own ``cancelled by user``.
 
+**What a change selects this file through** (``tests/impact.py`` reads a test file for the
+modules it names, and this one reaches them only through the harness):
+``detail.executor.scheduler``, ``detail.executor.coordinator``,
+``detail.executor.worker``, ``detail.executor.queue_link``, ``detail.executor.local``,
+``detail.storage.queue_store`` and ``detail.api.queue``.
+
 The harness is ``tests/queue_combinations.py``. Runs alone in about 25 s on the
 computer it was written on (32 cores), measured with ``--durations``.
 """
@@ -102,8 +108,7 @@ def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
 def scene(tmp_path_factory):
     with qc.Scene(tmp_path_factory.mktemp("cancel_one_piece")) as made:
         made.notes["cases"] = play(made)
-        made.wait_until_idle()
-        made.notes["swept at the end"] = made.surface.call("sweep")
+        made.end_and_sweep()
         yield made
 
 
@@ -126,9 +131,7 @@ def test_the_copy_of_the_code_is_kept_until_nothing_names_it(scene):
     # sweep made with every case held removed nothing. Removed by the sweep after the
     # last entry had left and the last process had ended.
     assert scene.notes["swept while held"] == []
-    assert len(scene.notes["copies while held"]) == 1
-    assert scene.notes["swept at the end"] == scene.notes["copies while held"]
-    assert scene.copy_keys() == []
+    qc.assert_copy_went_last(scene, scene.notes["copies while held"])
 
 
 def _cancelled_as(case: qc.Case) -> str:

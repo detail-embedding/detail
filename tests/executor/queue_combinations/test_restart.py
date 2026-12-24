@@ -38,7 +38,13 @@ by a worker started with ``--restarted``; an analysis, as a new run with the sam
 settings, the cut-off run ``failed`` and naming it. Which of the last two a single job
 does is read from the real job's ``RunnerSpec.run_again``.
 
-The harness is ``tests/queue_combinations.py``. Runs alone in about 35 s on the
+**What a change selects this file through** (``tests/impact.py`` reads a test file for the
+modules it names, and this one reaches them only through the harness):
+``detail.executor.scheduler``, ``detail.executor.coordinator``,
+``detail.executor.worker``, ``detail.executor.queue_link``, ``detail.executor.local``,
+``detail.storage.queue_store`` and ``detail.api.queue``.
+
+The harness is ``tests/queue_combinations.py``. Runs alone in about 25 s on the
 computer it was written on (32 cores), measured with ``--durations``.
 """
 
@@ -120,17 +126,8 @@ def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
     scene.notes["swept while cut off"] = surface.call("sweep")
     scene.notes["copies while cut off"] = scene.copy_keys()
     surface.call("wake")
-
-    def the_pass_was_made(case: qc.Case, look: qc.Look) -> bool:
-        scheduler = look.queue.get("scheduler") or {}
-        if scheduler.get("pid") == old_scheduler or "exited_at" in scheduler:
-            return False
-        entry = look.entry(case)
-        if _cut_off(case):
-            return entry is not None and entry.get("paused_reason") == "restart"
-        return True
-
-    scene.wait({case: the_pass_was_made for case in cases.values()}, "be looked at")
+    # The next scheduler makes its pass in its first tick.
+    scene.wait_for_a_tick()
     scene.read_all("restarted")
     scene.notes["schedulers"] = (old_scheduler, scene.queue()["scheduler"]["pid"])
 
@@ -155,8 +152,7 @@ def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
 def scene(tmp_path_factory):
     with qc.Scene(tmp_path_factory.mktemp("restart")) as made:
         made.notes["cases"] = play(made)
-        made.wait_until_idle()
-        made.notes["swept at the end"] = made.surface.call("sweep")
+        made.end_and_sweep()
         yield made
 
 
@@ -186,13 +182,11 @@ def test_the_queue_alone_keeps_the_copy_while_runs_are_cut_off(scene):
     # With every process killed, no live process ran from the copy: the sweep of the
     # next command removed nothing, because the queue's file still named it.
     assert scene.notes["swept while cut off"] == []
-    assert len(scene.notes["copies while cut off"]) == 1
     # One scheduler before the restart, another after it.
     before, after = scene.notes["schedulers"]
     assert before != after
     # Removed by the sweep after the last entry had left and the last process ended.
-    assert scene.notes["swept at the end"] == scene.notes["copies while cut off"]
-    assert scene.copy_keys() == []
+    qc.assert_copy_went_last(scene, scene.notes["copies while cut off"])
 
 
 def _statuses(reading: qc.Reading) -> dict[str, str]:
