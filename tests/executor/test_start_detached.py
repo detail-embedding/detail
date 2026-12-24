@@ -166,8 +166,6 @@ def starts(monkeypatch):
     yield found
     for start in found:
         _end(start.proc)
-        # Drops the handle `spawn_coordinator` kept; nothing to do for any other.
-        local.reap_coordinator(start.proc.pid)
 
 
 @pytest.fixture
@@ -810,10 +808,11 @@ def _start_a_worker(tmp_path, monkeypatch) -> Path:
     return experiment / "runs" / job_id
 
 
-def _spawn_a_coordinator(tmp_path) -> Path:
-    """Start a stand-in coordinator through ``spawn_coordinator``; its run folder."""
+def _start_a_coordinator(tmp_path) -> Path:
+    """Start a stand-in coordinator on a run folder, as the queue's scheduler starts a
+    run's (``code_stand_in.start_coordinator``); its run folder."""
     run_dir = _folder(tmp_path, "experiment/runs/run_001")
-    local.spawn_coordinator(
+    code_stand_in.start_coordinator(
         run_dir, ("mod_a",), entrypoint="env_probe", code=code_stand_in.session_copy()
     )
     return run_dir
@@ -855,7 +854,7 @@ def test_a_coordinator_never_gets_the_libraries_record_of_the_process_that_start
     libraries = str(tmp_path / "another_run" / "libraries.yaml")
     monkeypatch.setenv("DETAIL_LIBRARIES_FILE", libraries)
 
-    run_dir = _spawn_a_coordinator(tmp_path)
+    run_dir = _start_a_coordinator(tmp_path)
 
     (coordinator,) = starts
     env = _told(run_dir, coordinator.proc)["env"]
@@ -966,7 +965,7 @@ def _without_what_a_child_adds(env: dict[str, str]) -> dict[str, str]:
         "start_detached with base_env",
         "a scheduler",
         "LocalExecutor.start",
-        "spawn_coordinator",
+        "a coordinator",
     ],
 )
 def test_copy_process_env_is_exactly_what_a_started_process_finds(
@@ -990,7 +989,7 @@ def test_copy_process_env_is_exactly_what_a_started_process_finds(
     elif route == "LocalExecutor.start":
         folder = _start_a_worker(tmp_path, monkeypatch)
     else:
-        folder = _spawn_a_coordinator(tmp_path)
+        folder = _start_a_coordinator(tmp_path)
 
     (start,) = starts
     found = _told(folder, start.proc)["env"]
@@ -1057,22 +1056,6 @@ def test_a_worker_whose_start_fails_is_not_left_running_or_kept(
     (proc,) = started
     assert proc.poll() is not None
     assert executor._procs == {} and executor._runs == {}
-
-
-def test_a_coordinator_whose_start_fails_is_not_kept(
-    tmp_path, probe, started, monkeypatch
-):
-    _refuse_the_in_use_file(monkeypatch)
-    run_dir = tmp_path / "experiment" / "runs" / "run_001"
-    run_dir.mkdir(parents=True)
-    kept = list(local._SPAWNED_COORDINATORS)
-    with pytest.raises(OSError, match="No space left"):
-        local.spawn_coordinator(
-            run_dir, (), entrypoint="env_probe", code=code_stand_in.session_copy()
-        )
-    (proc,) = started
-    assert proc.poll() is not None
-    assert local._SPAWNED_COORDINATORS == kept
 
 
 @pytest.mark.skipif(

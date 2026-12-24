@@ -152,7 +152,7 @@ def test_train_model_records_the_resolved_hyperparams_at_submit(tmp_path, monkey
         def __init__(self, *args, **kwargs):
             pass
 
-        def submit(self, job, *, code):
+        def submit(self, job, *, code, entry):
             pass
 
     monkeypatch.setattr(api_experiment, "LocalExecutor", _NoSubmit)
@@ -163,7 +163,7 @@ def test_train_model_records_the_resolved_hyperparams_at_submit(tmp_path, monkey
         )
     rec = models_store.read_model_yaml(models_store.model_dir(proj, run.id))
     assert rec["hyperparams"] == {"epochs": 10}  # the trainer's default, filled in
-    assert rec["status"] == "running"
+    assert rec["status"] == "pending"  # it waits in the job queue
 
 
 def _stub_trained_yolo(monkeypatch, detections=()):
@@ -546,13 +546,14 @@ def test_resume_training_resets_status_and_resubmits(tmp_path, monkeypatch):
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job, code: submitted.append(job) or job.model_id,
+        lambda self, job, code, entry: submitted.append(job) or job.model_id,
     )
     with _registered_stub():
         run = Experiment(proj).resume_training("model_001")
     assert run is not None
     assert submitted and submitted[0].model_id == "model_001"  # re-submitted
-    assert models_store.read_model_yaml(mdir)["status"] == "running"  # status reset
+    # status reset: queued again, it waits until the queue starts its worker
+    assert models_store.read_model_yaml(mdir)["status"] == "pending"
 
 
 def test_resume_training_rejects_complete_model(tmp_path):
@@ -596,7 +597,7 @@ def test_train_model_defaults_to_cuda_when_available(tmp_path, monkeypatch):
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job, code: submitted.append(job) or job.model_id,
+        lambda self, job, code, entry: submitted.append(job) or job.model_id,
     )
     with _registered("cuda_stub", CudaStubTrainer):
         Experiment(proj).train_model("m", "dataset_001", "cuda_stub", "yolo11s-seg.pt")
@@ -614,7 +615,7 @@ def test_train_model_defaults_to_mps_when_only_mps(tmp_path, monkeypatch):
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job, code: submitted.append(job) or job.model_id,
+        lambda self, job, code, entry: submitted.append(job) or job.model_id,
     )
     with _registered("mps_stub", MpsStubTrainer):
         Experiment(proj).train_model("m", "dataset_001", "mps_stub", "yolo11s-seg.pt")
@@ -629,7 +630,7 @@ def test_train_model_defaults_to_cpu_without_accelerator(tmp_path, monkeypatch):
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job, code: submitted.append(job) or job.model_id,
+        lambda self, job, code, entry: submitted.append(job) or job.model_id,
     )
     # a cuda-capable trainer with no accelerator present must still fall back to cpu
     with _registered("cuda_stub", CudaStubTrainer):
@@ -688,7 +689,7 @@ def test_resume_training_clears_stale_cancel_marker(tmp_path, monkeypatch):
     assert rundir.cancel_requested(mdir)  # precondition
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job, code: job.model_id,
+        lambda self, job, code, entry: job.model_id,
     )
     with _registered_stub():
         Experiment(proj).resume_training("model_001")

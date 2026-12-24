@@ -36,6 +36,8 @@ from typing import TYPE_CHECKING
 
 from detail.configs.keypoint_dataset import KeypointDatasetConfig
 from detail.core import codefiles
+from detail.core import gpus
+from detail.core.dataclasses import JobStatus
 from detail.core.keypoints import KeypointDatasetJob
 from detail.core.registries import KEYPOINT_MODELS, TRAINERS
 from detail.core.utils import default_compute, resolve_compute, utc_timestamp
@@ -574,6 +576,73 @@ def plan_keypoint_dataset(
     return cfg, teacher, float(cutoff), None
 
 
+def teacher_inputs(teacher: dict) -> list[dict]:
+    """The existing runs a keypoint dataset reads, as a queue step's ``inputs`` name
+    them (``DESIGN_PLAN.md`` §6 *What waits is protected from deletion*): each
+    recording's keypoint detect run, when the teacher is detect runs, and the tracking
+    run its poses are assigned to."""
+    reads = [
+        {"recording_id": recording_id, "module_id": "keypoint_detect", "run_id": run_id}
+        for recording_id, run_id in (teacher.get("detect_runs") or {}).items()
+        if run_id
+    ]
+    reads += [
+        {"recording_id": recording_id, "module_id": "tracking", "run_id": run_id}
+        for recording_id, run_id in (teacher.get("tracking_runs") or {}).items()
+        if run_id
+    ]
+    return reads
+
+
+def _reserve_keypoint_dataset(
+    experiment: "Experiment", name: str, cfg, teacher: dict, cutoff: float, compute
+) -> KeypointDatasetJob:
+    """Claim a keypoint dataset's id and write its record, ``pending``, so the dataset
+    is discoverable before its worker runs; the runner's completion write is the full
+    record and always lands last. Returns the job."""
+    by_model = teacher["kind"] == "model"
+    dataset_id = datasets_store.next_dataset_id(experiment.dir)
+    job = KeypointDatasetJob(
+        job_id=dataset_id,
+        dataset_id=dataset_id,
+        name=str(name).strip(),
+        teacher=dict(teacher),
+        compute=compute,
+        n_frames=cfg.n_frames,
+        val_split=cfg.val_split,
+        score_cutoff=cutoff,
+        exclude_audit_s=cfg.exclude_audit_s,
+        every_n_frames=cfg.every_n_frames,
+        created_at=utc_timestamp(),
+    )
+    ddir = datasets_store.dataset_dir(experiment.dir, dataset_id)
+    ddir.mkdir(parents=True, exist_ok=True)
+    datasets_store.write_dataset_yaml(
+        ddir,
+        {
+            "id": dataset_id,
+            "name": job.name,
+            "task": "pose",
+            "source": (
+                {
+                    "kind": "model",
+                    "model_id": teacher["model_id"],
+                    "tracking_runs": dict(teacher["tracking_runs"]),
+                }
+                if by_model
+                else {
+                    "kind": "keypoint_detect",
+                    "detect_runs": dict(teacher["detect_runs"]),
+                    "tracking_runs": dict(teacher["tracking_runs"]),
+                }
+            ),
+            "skeleton_ref": teacher.get("skeleton_ref"),
+            "status": JobStatus.PENDING.value,
+        },
+    )
+    return job
+
+
 def keypoint_dataset(
     experiment: "Experiment",
     name: str,
@@ -593,8 +662,9 @@ def keypoint_dataset(
     teacher: dict | None = None,
 ):
     """Build a YOLO-pose dataset (the label stage of a keypoint distill, usable on its own).
-    Returns a ``DatasetRun`` handle; the dataset lands in ``datasets/<id>/`` with
-    ``task: pose``.
+    The job is added to this computer's job queue (§6 *Adding work*) and starts when the
+    queue gives it its GPU or its slot. Returns a ``DatasetRun`` handle; the dataset lands
+    in ``datasets/<id>/`` with ``task: pose``.
 
     The teacher is ``detect_runs`` (recording names or ids, each with a detect run id or
     ``None`` for the recording's only complete one; ``tracking`` may name the tracking run each
@@ -609,12 +679,18 @@ def keypoint_dataset(
         CodeChangedError: Detail's code changed since this process started;
             restart Detail to start new runs.
         CodeCopyError: The run's copy of Detail's code could not be made.
+        QueueRefusedError: The queue on this computer refused the run (an older
+            Detail's scheduler is still finishing its work). Nothing is left of this
+            launch.
+        QueueNotAnsweringError: The run was added and the queue has not answered yet.
+            It starts once the queue answers: do not add it again.
     """
     experiment_lock.require_experiment_lock(experiment.dir)  # a launch (§15)
     codefiles.require_unchanged()  # before any check: cheap, and nothing is written
     from detail.api.experiment import DatasetRun, _PIPELINE_RUNNERS
+    from detail.api.experiment import _gpus_wanted_by
     from detail.executor.handles import ExecutorRunHandle
-    from detail.executor.local import LocalExecutor
+    from detail.executor.local import QueueEntrySpec
     from detail.executor.runners import import_runner_modules
 
     import_runner_modules(_PIPELINE_RUNNERS)
@@ -635,57 +711,101 @@ def keypoint_dataset(
         settings=settings,
         teacher=teacher,
     )
-    by_model = teacher["kind"] == "model"
+    allowed = gpus.allowed_gpus(compute)
     # The copy is taken once the launch has passed its checks, and before its first
     # write in the experiment: a refused launch makes none (§6 *A run keeps its code*).
     with code_copies.for_launch() as code:
         experiment_store.require_features(
             experiment.dir, cfg.model_dump(), teacher, compute
         )
-        dataset_id = datasets_store.next_dataset_id(experiment.dir)
-        job = KeypointDatasetJob(
-            job_id=dataset_id,
-            dataset_id=dataset_id,
-            name=str(name).strip(),
-            teacher=dict(teacher),
-            compute=compute,
-            n_frames=cfg.n_frames,
-            val_split=cfg.val_split,
-            score_cutoff=cutoff,
-            exclude_audit_s=cfg.exclude_audit_s,
-            every_n_frames=cfg.every_n_frames,
-            created_at=utc_timestamp(),
+        job = _reserve_keypoint_dataset(experiment, name, cfg, teacher, cutoff, compute)
+        dataset_id = job.dataset_id
+        executor = experiment._queue_job(
+            job,
+            QueueEntrySpec(
+                experiment_dir=experiment.dir,
+                record_kind="dataset",
+                run_id=dataset_id,
+                label="keypoint dataset",
+                gpus_wanted=_gpus_wanted_by(compute),
+                allowed_gpus=allowed,
+                inputs=teacher_inputs(teacher),
+            ),
+            code=code,
+            undo=lambda: datasets_store.delete_dataset(experiment.dir, dataset_id),
         )
-        ddir = datasets_store.dataset_dir(experiment.dir, dataset_id)
-        ddir.mkdir(parents=True, exist_ok=True)
-        # An initial record so the dataset is discoverable while it runs; the runner's completion
-        # write is the full record and always lands last.
-        datasets_store.write_dataset_yaml(
-            ddir,
-            {
-                "id": dataset_id,
-                "name": job.name,
-                "task": "pose",
-                "source": (
-                    {
-                        "kind": "model",
-                        "model_id": teacher["model_id"],
-                        "tracking_runs": dict(teacher["tracking_runs"]),
-                    }
-                    if by_model
-                    else {
-                        "kind": "keypoint_detect",
-                        "detect_runs": dict(teacher["detect_runs"]),
-                        "tracking_runs": dict(teacher["tracking_runs"]),
-                    }
-                ),
-                "skeleton_ref": teacher.get("skeleton_ref"),
-                "status": "running",
-            },
-        )
-        executor = LocalExecutor(experiment.dir, runner_modules=_PIPELINE_RUNNERS)
-        executor.submit(job, code=code)
     return DatasetRun(ExecutorRunHandle(executor, dataset_id), experiment, dataset_id)
+
+
+def _start_keypoint_dataset(
+    experiment: "Experiment",
+    name: str,
+    detect_runs,
+    n_frames: int | None,
+    grant,
+    *,
+    code,
+    val_split: float = 0.15,
+    score_cutoff: float | None = None,
+    exclude_audit_s: float = 1.0,
+    every_n_frames: int = 1,
+    example_set: str | None = None,
+    tracking=None,
+    model_id: str = "dinov3_match",
+    model_variant: str | None = None,
+    label_compute=None,
+    settings: dict | None = None,
+    teacher: dict | None = None,
+):
+    """Start a keypoint dataset's job now, on what the queue gave it: the start form of
+    :func:`keypoint_dataset`, for a keypoint distill's coordinator that was given its
+    ``label`` piece (§6 *Coordinators under the queue*).
+
+    The public function's body, its checks included, with ``LocalExecutor.start`` in
+    place of the add to the queue: the dataset's record is written ``pending``, and its
+    worker is started from ``code``, the copy the coordinator runs from, with
+    ``grant``'s GPUs. Returns a ``DatasetRun``.
+
+    Raises:
+        ValueError: what :func:`plan_keypoint_dataset` refuses.
+    """
+    experiment_lock.require_experiment_lock(experiment.dir)
+    from detail.api.experiment import DatasetRun, _PIPELINE_RUNNERS
+    from detail.executor.handles import ExecutorRunHandle
+    from detail.executor.local import LocalExecutor
+    from detail.executor.runners import import_runner_modules
+    from detail.executor.runners import launch_runner_modules
+
+    import_runner_modules(_PIPELINE_RUNNERS)
+    cfg, teacher, cutoff, compute = plan_keypoint_dataset(
+        experiment,
+        name,
+        detect_runs,
+        n_frames,
+        val_split=val_split,
+        score_cutoff=score_cutoff,
+        exclude_audit_s=exclude_audit_s,
+        every_n_frames=every_n_frames,
+        example_set=example_set,
+        tracking=tracking,
+        model_id=model_id,
+        model_variant=model_variant,
+        label_compute=label_compute,
+        settings=settings,
+        teacher=teacher,
+    )
+    # Nothing to do: the run's launch raised the experiment's number.
+    experiment_store.require_features(
+        experiment.dir, cfg.model_dump(), teacher, compute
+    )
+    job = _reserve_keypoint_dataset(experiment, name, cfg, teacher, cutoff, compute)
+    executor = LocalExecutor(
+        experiment.dir, runner_modules=launch_runner_modules(_PIPELINE_RUNNERS)
+    )
+    executor.start(job, grant, code=code)
+    return DatasetRun(
+        ExecutorRunHandle(executor, job.dataset_id), experiment, job.dataset_id
+    )
 
 
 def check_pose_base(base_model: str) -> None:
@@ -722,21 +842,32 @@ def distill_keypoints(
 ):
     """Distill a teacher into a fast YOLO-pose student in one durable run (§12): label →
     train → register. The teacher is ``detect_runs`` or the patch method (``example_set`` +
-    ``tracking``), exactly as :func:`keypoint_dataset` takes it. Validates both halves up front, reserves the record and spawns
-    the detached distill coordinator; returns an ``AttachedDistillRun``.
+    ``tracking``), exactly as :func:`keypoint_dataset` takes it. Validates both halves up
+    front, writes the run record ``pending`` and adds the run to this computer's job queue
+    (§6 *Adding work*), its stages as the pieces ``label`` and ``train``; the ``register``
+    stage runs inside the run's coordinator and needs no piece. It starts nothing: the
+    queue's scheduler starts the detached distill coordinator. Returns an
+    ``AttachedDistillRun``.
 
     Raises:
         ValueError: Anything :func:`plan_keypoint_dataset` refuses, a base model that is not a
-            pose checkpoint, an unknown or unready trainer, an unsupported train backend, or
-            invalid hyperparameters.
+            pose checkpoint, an unknown or unready trainer, an unsupported train backend,
+            invalid hyperparameters, or a labeling and a training compute that name
+            different GPUs.
         CodeChangedError: Detail's code changed since this process started;
             restart Detail to start new runs.
         CodeCopyError: The run's copy of Detail's code could not be made.
+        QueueRefusedError: The queue on this computer refused the run (an older
+            Detail's scheduler is still finishing its work). Nothing is left of this
+            launch.
+        QueueNotAnsweringError: The run was added and the queue has not answered yet.
+            It starts once the queue answers: do not add it again.
     """
     experiment_lock.require_experiment_lock(experiment.dir)  # a launch (§15)
     codefiles.require_unchanged()  # before any check: cheap, and nothing is written
     from detail.api.experiment import _PIPELINE_RUNNERS
-    from detail.executor.local import spawn_coordinator
+    from detail.api.experiment import distill_allowed_gpus
+    from detail.api.experiment import distill_pieces
     from detail.executor.runners import import_runner_modules
 
     import_runner_modules(_PIPELINE_RUNNERS)
@@ -770,6 +901,7 @@ def distill_keypoints(
         train_compute, trainer.supported_backends, what=f"trainer {trainer_id!r}"
     )
     hyperparams = trainer.validate_hyperparams(hyperparams or {})
+    allowed = distill_allowed_gpus(compute, train_compute)
     # The copy is taken once the launch has passed its checks, and before its first
     # write in the experiment: a refused launch makes none (§6 *A run keeps its code*).
     with code_copies.for_launch() as code:
@@ -796,38 +928,30 @@ def distill_keypoints(
             "training": hyperparams,
             "train_compute": train_compute.to_dict(),
         }
-        distill_store.write_run(
-            experiment.dir,
-            run_id,
-            {
-                "id": run_id,
-                "name": config["name"],
-                "kind": KIND,
-                "status": "running",
-                "created_at": utc_timestamp(),
-                "config": config,
-                "stages": {
-                    "label": {"status": "pending", "dataset_id": None},
-                    "train": {"status": "pending", "model_id": None},
-                    "register": {"status": "pending"},
-                },
-                "resume": False,
+        # `pending`: the run waits in the queue, and nothing of it has started.
+        record = {
+            "id": run_id,
+            "name": config["name"],
+            "kind": KIND,
+            "status": JobStatus.PENDING.value,
+            "created_at": utc_timestamp(),
+            "config": config,
+            "stages": {
+                "label": {"status": "pending", "dataset_id": None},
+                "train": {"status": "pending", "model_id": None},
+                "register": {"status": "pending"},
             },
+            "resume": False,
+        }
+        distill_store.write_run(experiment.dir, run_id, record)
+        experiment._add_distill(
+            run_id,
+            distill_pieces(record, compute, train_compute),
+            allowed,
+            code=code,
+            undo=lambda: distill_store.delete_run(experiment.dir, run_id),
+            inputs=teacher_inputs(teacher),
         )
-        try:
-            pid = spawn_coordinator(
-                distill_store.run_dir(experiment.dir, run_id),
-                tuple(_PIPELINE_RUNNERS),
-                entrypoint="detail.executor.distill_coordinator",
-                code=code,
-            )
-        # Re-raised; must not leave it "running".
-        except Exception as exc:  # noqa: BLE001
-            experiment._fail_distill_record(
-                run_id, f"coordinator failed to launch: {exc}"
-            )
-            raise
-    distill_store.set_coordinator_pid(experiment.dir, run_id, pid)
     return experiment.attach_distill_run(run_id)
 
 

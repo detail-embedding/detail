@@ -33,7 +33,6 @@ from detail.configs.detection import (
 )
 from detail.core import gpus
 from detail.core.dataclasses import (
-    ACTIVE_STATUSES,
     DetectionJob,
     DetectionProgressEvent,
 )
@@ -591,11 +590,8 @@ class DetectionModule(ProcessingModule):
         if not status.ready:
             raise ModelNotReadyError(status)
         _validate_source_files(recording_dir, recording_data)
-        for run_entry in recording_store.run_entries(recording_data, "detection_runs"):
-            if run_entry.get("status") in ACTIVE_STATUSES:
-                raise ValueError(
-                    f"detection run {run_entry['id']!r} is already active on this recording"
-                )
+        # A second detection run on a recording is not refused: it waits in the job
+        # queue while one runs there (§6 *Handing out GPUs*, one piece per recording).
         return config
 
     def gpus_wanted(self, recording_dir, recording_data: dict, config: dict) -> int:

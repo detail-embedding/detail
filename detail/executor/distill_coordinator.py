@@ -1,11 +1,16 @@
 """Detached coordinator for a durable distill run (§12).
 
 Invoked as ``python -m detail.executor.distill_coordinator <run_dir>`` where ``run_dir``
-is ``<experiment>/distill/<run_id>/``. Spawned in its own process group (like the per-job
+is ``<experiment>/distill/<run_id>/``. **Started by the job queue's scheduler**, from the
+run's copy of the code, when the scheduler gives the run's first stage its GPU or its
+slot (§6 *Coordinators under the queue*). In its own process group (like the per-job
 worker and the processing-run coordinator), so it survives the launching app closing: it
-reads the reserved ``distill.yaml``, sequences the two stages via ``DistillOrchestrator``
-(``label_dataset`` then ``train_model``), and publishes the folded ``DistillProgress`` to
-``distill/<run_id>/progress.json`` that any process reattaches to.
+reads the run's ``distill.yaml``, runs the stages via ``DistillOrchestrator`` (labeling,
+then training, each when the queue gives it its piece), and publishes the folded
+``DistillProgress`` to ``distill/<run_id>/progress.json`` that any process reattaches to.
+
+``main`` works in the order of the processing-run coordinator's
+(``executor/coordinator.py``), and tells the queue ``step_done`` however the run ended.
 
 Isolation boundary: it always drives a terminal ``distill.yaml`` — ``DistillOrchestrator``
 finalizes on any stage failure, and this wrapper is the backstop for a failure before the
@@ -21,7 +26,9 @@ from pathlib import Path
 
 from detail.api.experiment import DistillOrchestrator, Experiment
 from detail.core.dataclasses import ACTIVE_STATUSES, distill_progress_to_dict
+from detail.core.errors import StoredFormatError
 from detail.executor import rundir
+from detail.executor.queue_link import QueueLink
 from detail.executor.runners import start_run_process
 from detail.storage import experiment_lock
 from detail.storage import activity
@@ -54,6 +61,17 @@ def _end_taken_over(experiment_root, run_id: str) -> None:
         distill_store.write_run(experiment_root, run_id, record)
 
 
+def _tell_step_done(queue: QueueLink, experiment_root, run_id: str) -> None:
+    """Tell the queue that the run has ended, with the status its record holds, so the
+    run's entry leaves the queue. Sent, never waited on."""
+    try:
+        status = distill_store.read_run(experiment_root, run_id).get("status")
+    except (OSError, StoredFormatError, ValueError):
+        status = "failed"
+    queue.tell("step_done", status=status)
+    queue.drain()
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
@@ -79,25 +97,31 @@ def main(argv: list[str] | None = None) -> int:
         distill_store.request_cancel(experiment_root, run_id)
 
     experiment_lock.on_hold_lost(on_lost)
+    # The run's entry and step in the job queue, as the scheduler named them.
+    queue = QueueLink.from_environment()
+    code = 0
     try:
-        record = distill_store.read_run(experiment_root, run_id)
         try:
             experiment = Experiment.open(experiment_root)
         except (
             experiment_lock.ExperimentInUseError,
             experiment_lock.ComputerIdError,
-        ):
-            # Refused at start: the experiment is another computer's. Write nothing; that
-            # computer's reconcile settles this run's record.
+        ) as refused:
+            # Refused at start: the experiment is another computer's. Write nothing in
+            # it; that computer's reconcile settles this run's record. The queue is told
+            # the step is over, so the entry does not wait for a coordinator.
+            queue.tell("step_done", status="cancelled", error=str(refused))
+            queue.drain()
             return 1
         if not_the_copy is not None:
             _mark_terminal(experiment_root, run_id, "failed", not_the_copy)
+            _tell_step_done(queue, experiment_root, run_id)
             return 1
-        # Every worker this run starts compares its libraries with the run's record,
-        # which the launch wrote. `LocalExecutor.submit` passes this on by name.
-        os.environ[rundir.LIBRARIES_FILE_ENV] = str(
-            run_dir.resolve() / run_facts.LIBRARIES_FILENAME
-        )
+        # Its pid file, once it holds its experiment and before it looks at the cancel
+        # marker: a cancel writes its marker before it looks for this file, so one of
+        # the two always sees the other.
+        distill_store.set_coordinator_pid(experiment_root, run_id, os.getpid())
+        record = distill_store.read_run(experiment_root, run_id)
 
         # The third writer. A distill's units are its two stages, so `unit` carries the phase
         # name and `phase` its message — the same columns, read by the same reader, rather than
@@ -122,14 +146,31 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
 
+        orchestrator = DistillOrchestrator(
+            experiment, run_id, record, emit, queue=queue
+        )
         try:
-            DistillOrchestrator(experiment, run_id, record, emit).run()
+            if record.get("status") not in ACTIVE_STATUSES:
+                # Ended while it waited (failed by reconcile while its `add` waited
+                # for a scheduler): nothing is started.
+                pass
+            elif distill_store.cancel_requested(experiment_root, run_id):
+                # Cancelled while it waited: nothing is started.
+                orchestrator.end_cancelled()
+            else:
+                # Every worker this run starts compares its libraries with the run's
+                # record, which the launch wrote. `LocalExecutor.start` passes this on
+                # by name.
+                os.environ[rundir.LIBRARIES_FILE_ENV] = str(
+                    run_dir.resolve() / run_facts.LIBRARIES_FILENAME
+                )
+                orchestrator.run()
         finally:
             # The log ends when the run did, not at the last row its throttle kept (#32).
             log.finish()
     except KeyboardInterrupt:
         _mark_terminal(experiment_root, run_id, "cancelled", "interrupted (SIGINT)")
-        return 1
+        code = 1
     except Exception as exc:  # noqa: BLE001 — backstop; never leave the run "running"
         if not lost.is_set():
             _mark_terminal(
@@ -138,11 +179,12 @@ def main(argv: list[str] | None = None) -> int:
                 "failed",
                 f"coordinator error: {type(exc).__name__}: {exc}",
             )
-            return 1
+        code = 1
     if lost.is_set():
         _end_taken_over(experiment_root, run_id)
-        return 1
-    return 0
+        code = 1
+    _tell_step_done(queue, experiment_root, run_id)
+    return code
 
 
 if __name__ == "__main__":

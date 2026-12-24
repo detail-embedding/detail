@@ -224,17 +224,21 @@ def test_a_deleted_recording_leaves_every_run_plan(tmp_path):
 
 
 def test_the_same_recording_named_twice_runs_once(tmp_path, monkeypatch):
-    import detail.api.experiment as exp_mod
+    from tests import queue_stand_in
 
     proj = Experiment.create("p", tmp_path)
     a, b = (proj.create_recording(n).id for n in ("a", "b"))
     module = PROCESSING_MODULES["tracking"]
     monkeypatch.setattr(module, "validate", lambda sdir, data, config: config)
-    monkeypatch.setattr(exp_mod, "spawn_coordinator", lambda *a, **k: _dead_pid())
+    # The add to the queue is stood in: no scheduler starts a coordinator.
+    added = queue_stand_in.adds_nothing(monkeypatch)
 
     run = proj.run_processing("tracking", [a, b, a], {})
 
     assert runs_store.read_run(proj.dir, run.id)["recording_ids"] == [a, b]
+    # One piece for each recording, so the queue runs it once too.
+    [entry] = added
+    assert [piece["key"] for piece in entry["steps"][0]["pieces"]] == [a, b]
 
 
 # --------------------------------------------------------------------------- #

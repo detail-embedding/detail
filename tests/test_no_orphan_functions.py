@@ -55,24 +55,12 @@ _ORPHANS_WITH_REASONS = {
     # --- the job queue (§6), built before its callers --------------------------------- #
     # #284 built the queue as a mechanism nothing launched through. #285 sends every
     # launch through it, in stages: its groundwork (the executor's submit, start and
-    # add_run, and the worker's start) is in, and so are the queue's read side, the
-    # cancels, reconcile and the delete refusals. Each entry here is called by a later
-    # stage of #285, named in it. Each entry goes when that stage lands.
-    # (`queue_store.not_started` has no caller yet either, and cannot be listed: the scan
-    # goes by name, and other code reads the member of that name. Reconcile calls it for
-    # a record the queue does not list: #285.)
-    "reap_coordinator": "no coordinator is this process's child once the scheduler "
-    "starts them, so the two handles that called it no longer do. The function goes "
-    "with spawn_coordinator, in the stage that sends every launch through the queue "
-    "(#285), and this entry with it",
-    "launch_runner_modules": "the runner modules a launch passes on to its run's "
-    "processes. Every launch site and both coordinators call it (#285)",
-    # (`gpus.allowed_gpus` has no caller yet either, and cannot be listed: the scan goes
-    # by name, and an entry's and a step's `allowed_gpus` member carries the same one.
-    # Every launch calls it with its full check, for the entry it adds: #285.)
-    "clear_coordinator_pid": "removes the pid file of a run's earlier attempt (one in "
-    "storage/runs.py, one in storage/distill_runs.py). retry_run and resume_distill call "
-    "it before they queue the run again (#285)",
+    # add_run, and the worker's start), the launches and coordinators, the queue's read
+    # side, the cancels, reconcile and the delete refusals are in, and each has its
+    # callers.
+    # (`queue_store.not_started` has no caller yet, and cannot be listed: the scan goes
+    # by name, and other code reads the member of that name. Reconcile calls it for a
+    # record the queue does not list: #285.)
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",

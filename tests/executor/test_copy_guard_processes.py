@@ -20,7 +20,7 @@ it) exits without writing, whatever the guard found. Those cases sit beside the 
 lock's own (``tests/api/test_experiment_open_lock.py``).
 
 The processes are started with ``local.start_detached``, as ``LocalExecutor.start`` and
-``spawn_coordinator`` start them, with their log outside the experiment: the line a
+``code_stand_in.start_coordinator`` start them, with their log outside the experiment: the line a
 launcher writes at the top of a log is then not counted as something the process wrote.
 """
 
@@ -100,7 +100,7 @@ def main():
     if refusal is not None:
         raise SystemExit(refusal)
     # As a real coordinator does: it names its run's record of the libraries, which
-    # `spawn_coordinator` wrote, for the workers it starts.
+    # `start_coordinator` wrote, as the run's launch does, for the workers it starts.
     os.environ[rundir.LIBRARIES_FILE_ENV] = str(Path(sys.argv[1]) / "libraries.yaml")
     job = rundir.read_job(experiment_dir / "runs" / "det_01")
     executor = LocalExecutor(experiment_dir, runner_modules=("copy_guard_runner",))
@@ -417,13 +417,13 @@ def test_a_killed_coordinator_and_worker_keep_nothing_after_the_next_sweep(
     run_dir.mkdir(parents=True)
     in_use = copies / code_copies.IN_USE_DIRNAME
     pids: list[int] = []
+    coordinator = None
     try:
         with code_copies.for_launch() as code:
-            pids.append(
-                local.spawn_coordinator(
-                    run_dir, (_RUNNER,), entrypoint="copy_guard_coordinator", code=code
-                )
+            coordinator = code_stand_in.start_coordinator(
+                run_dir, (_RUNNER,), entrypoint="copy_guard_coordinator", code=code
             )
+            pids.append(coordinator.pid)
         code_stand_in.until(
             lambda: "ran" in _left(markers), "the worker to start its job"
         )
@@ -442,8 +442,8 @@ def test_a_killed_coordinator_and_worker_keep_nothing_after_the_next_sweep(
     finally:
         for pid in pids:
             local._kill_tree(pid, force=True)  # outright: neither can tidy up
-        if pids:
-            local.reap_coordinator(pids[0])
+        if coordinator is not None:
+            code_stand_in.wait_for_coordinator(coordinator)
     for pid in pids:
         code_stand_in.until(
             lambda: processes.process_start(pid) is None, f"process {pid} to end"

@@ -300,8 +300,10 @@ def test_no_launch_writes_in_the_experiment_before_it_takes_its_copy():
         }
         for key, line in writes_before_the_copy(source).items():
             found[key] = f"{relative}:{line}"
-    assert launches == {
-        name for _, name in STARTS_A_PROCESS
+    # `Recording.run` takes no copy of its own: it is `Experiment.run_processing` over
+    # one recording (§6 *One-recording runs*), which takes the copy.
+    assert launches == {name for _, name in STARTS_A_PROCESS} - {
+        "run"
     }, "the scan and the table of launches name different methods"
     unexplained = {k: v for k, v in found.items() if k not in _WRITES_BEFORE_THE_COPY}
     assert unexplained == {}, (
@@ -324,6 +326,7 @@ def test_the_scan_would_catch_a_write_moved_above_the_copy():
                 runs_store.set_coordinator_pid(self._dir, run_id, 1)
                 chosen = set(config)
                 experiment_store.require_features(self._dir, config)
+                experiment_store.require_number(self._dir, 2)
                 with code_copies.for_launch() as code:
                     analysis_store.write_analysis_yaml(adir, {})
                     executor.submit(job, code=code)
@@ -334,8 +337,10 @@ def test_the_scan_would_catch_a_write_moved_above_the_copy():
     assert writes_before_the_copy(planted) == {
         ("run_new", "reserve_analysis_id"): 7,
         ("run_new", "set_coordinator_pid"): 8,
-        # Raising the experiment's number writes config.yaml (#283).
+        # Raising the experiment's number writes config.yaml (#283): through the call
+        # every launch makes, and through the one that call makes for each feature.
         ("run_new", "require_features"): 10,
+        ("run_new", "require_number"): 11,
     }
 
 

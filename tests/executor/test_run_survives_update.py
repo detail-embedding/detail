@@ -8,11 +8,15 @@ checkout, and starts a processing run over two recordings. The update is the tes
 rewriting the probe to ``VALUE = "new"`` while the run goes. The real package is never
 changed: that would change the code the suite is running.
 
-**What the run does.** Its recordings run one after the other. Each worker waits at a
-gate, then imports ``detail._update_probe`` for the first time and writes ``VALUE`` into
-its run folder. The first worker is waiting when the update lands, so its import is a
-late one, read from disk after the update. The second worker does not exist yet: it is
-started after the update. Without a copy both would read ``"new"``.
+**What the run does.** Each launch adds its run to the job queue, and the queue starts
+it. A run names one of the computer's two stand-in GPUs, and the queue gives a GPU to one
+recording at a time, so a run's recordings run one after the other, while two runs on two
+GPUs run side by side. Each worker waits at a gate, then imports
+``detail._update_probe`` for the first time and writes ``VALUE`` into its run folder. The
+first worker is waiting when the update lands, so its import is a late one, read from
+disk after the update. The second worker does not exist yet: it is started after the
+update. Without a copy both would read ``"new"``. The second launcher's run is over two
+other recordings: a second run of one stage on a recording would wait for the first.
 
 **One scenario, read by every test.** The steps depend on each other (the run must be
 going when the update lands, and both runs must be going when the copies are counted), so
@@ -23,7 +27,7 @@ they run once, in a module-scoped fixture that writes down what it saw:
 3. the first launcher, still running, tries a second launch;
 4. a second launcher is started and its first worker reaches the gate;
 5. the gate opens and both runs finish;
-6. once their processes are gone, one sweep.
+6. once their processes are gone, the queue's scheduler among them, one sweep.
 """
 
 from __future__ import annotations
@@ -46,12 +50,15 @@ from detail.storage import code_copies
 from detail.storage import experiment as experiment_store
 from detail.storage import runs as runs_store
 from tests import code_stand_in
+from tests import gpu_readings
 
 #: Hang detector for one step of the scenario: a launcher, a coordinator and a worker
 #: start one after another before a worker reaches the gate.
 _TIMEOUT_S = 60.0
 
 _RECORDINGS = ["recording_000", "recording_001"]
+#: The second launcher's recordings, and the first of them.
+_SECOND_RECORDINGS = ["recording_002", "recording_003"]
 
 #: A processing module whose runner waits at a gate, then makes a late import. Only
 #: ``DETAIL_EXTRA_RUNNER_MODULES`` names it.
@@ -130,8 +137,16 @@ from pathlib import Path
 
 from detail.api.experiment import Experiment
 
+from detail.core.dataclasses import ComputeTarget
+
 root, signals, launch = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-recordings = ["recording_000", "recording_001"]
+recordings = {
+    "first": ["recording_000", "recording_001"],
+    "second": ["recording_002", "recording_003"],
+}[launch]
+# One GPU for each launch's run: the queue gives it to one recording at a time.
+gpu = {"first": 0, "second": 1}[launch]
+config = {"compute": ComputeTarget("cuda", [gpu], None, None)}
 
 
 def say(name, value):
@@ -143,11 +158,11 @@ def say(name, value):
 os.environ["UPDATE_PROBE_LAUNCH"] = launch  # every process of this launch's run gets it
 if launch == "first":
     experiment = Experiment.create("study", root)
-    for recording_id in recordings:
-        experiment.create_recording(recording_id)
+    for number in range(4):
+        experiment.create_recording(f"recording_{number:03d}")
 else:
     experiment = Experiment.open(root / "study")
-run = experiment.run_processing("update_probe", recordings, {})
+run = experiment.run_processing("update_probe", recordings, dict(config))
 say(f"{launch}-launched.json", {"run_id": run.id})
 if launch == "first":
     deadline = time.monotonic() + 120
@@ -156,7 +171,7 @@ if launch == "first":
             raise SystemExit("never told to launch again")
         time.sleep(0.02)
     try:
-        experiment.run_processing("update_probe", recordings, {})
+        experiment.run_processing("update_probe", recordings, dict(config))
     except Exception as exc:  # written down; the test names the one it expects
         raised = {"type": type(exc).__name__, "text": str(exc)}
     else:
@@ -231,6 +246,15 @@ def update(tmp_path_factory) -> dict:
             code_copies.COPIES_DIR_ENV: str(copies),
             "DETAIL_CONFIG_DIR": str(root / "config"),
             "UPDATE_PROBE_SIGNALS": str(signals),
+            # The launchers' own queue folder is under their config folder. Its
+            # scheduler reads two stand-in GPUs, and exits a second after its last run.
+            "DETAIL_GPU_STATE_FILE": str(
+                gpu_readings.write(
+                    root / "gpus.json", gpu_readings.gpu(0), gpu_readings.gpu(1)
+                )
+            ),
+            "DETAIL_SCHEDULER_IDLE_EXIT_S": "1",
+            "DETAIL_CPU_CORES": "4",
         }
     )
     launchers: dict[str, subprocess.Popen] = {}
@@ -297,7 +321,7 @@ def update(tmp_path_factory) -> dict:
 
             start("second")
             second_run = said("second-launched.json", "second")["run_id"]
-            said("second-recording_000.waiting", "second")
+            said(f"second-{_SECOND_RECORDINGS[0]}.waiting", "second")
             seen["copies_while_both_run"] = _copies(copies)
 
             (signals / "gate").write_text("", encoding="utf-8")
@@ -354,7 +378,7 @@ def test_the_launcher_that_was_running_is_refused_its_next_launch(update):
 
 def test_a_fresh_launcher_runs_the_new_code(update):
     assert update["second"]["result"] == {"status": "complete", "error": None}
-    assert update["second"]["values"] == {name: "new" for name in _RECORDINGS}
+    assert update["second"]["values"] == {name: "new" for name in _SECOND_RECORDINGS}
 
 
 def test_each_run_keeps_its_copy_and_one_sweep_after_both_leaves_none(update):
