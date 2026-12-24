@@ -106,8 +106,8 @@ Until you restart:
   and creates nothing. Recordings that were waiting
   to import when Detail was updated are not imported: they stay in the experiment without
   video, marked *cancelled* as **Cancel imports** leaves them, and the notice under
-  **Export…** names each one with the sentence as its reason. A recording without video is
-  still created.
+  **Export…** says how many failed, names the first three, and gives the sentence as the
+  reason. A recording without video is still created.
 - Everything else works as before: results, previews, the interactive tools, installing models.
 
 ### Active processes {#active-processes}

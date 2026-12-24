@@ -501,8 +501,8 @@ def test_a_batch_queued_before_an_update_is_reported_as_not_imported(
     ]
     assert not window._export_notice.isHidden()
     assert window._export_notice._label.text() == (
-        "2 failed: mouse_a — Detail was updated. Restart Detail to start new runs; "
-        "mouse_b — Detail was updated. Restart Detail to start new runs. "
+        "2 failed: mouse_a, mouse_b — Detail was updated. Restart Detail to start new "
+        "runs. "
         "See them under Active processes."
     )
     assert window._import_bar.isHidden()

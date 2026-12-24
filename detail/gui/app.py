@@ -198,11 +198,15 @@ def _import_notice_text(results: list[tuple[str, bool, str]]) -> str:
     elif done:
         parts.append(f"Imported {len(done)} recordings: {_named(done)}.")
     if failed:
-        # A reason that is a sentence brings its own full stop (an import refused after an
-        # update); the list supplies one, so it is not written twice.
+        # Each reason once, after the recordings it is about: a batch refused after an
+        # update has one reason for all of them. A reason that is a sentence brings its own
+        # full stop; the list supplies one, so it is not written twice.
+        by_reason: dict[str, list[str]] = {}
+        for name, error in failed:
+            by_reason.setdefault(error.removesuffix("."), []).append(name)
         listed = "; ".join(
-            f"{name} — {error.removesuffix('.')}" if error else name
-            for name, error in failed
+            f"{_named(names)} — {reason}" if reason else _named(names)
+            for reason, names in by_reason.items()
         )
         parts.append(f"{len(failed)} failed: {listed}.")
     parts.append(f"See {'it' if len(results) == 1 else 'them'} under Active processes.")

@@ -54,7 +54,7 @@ A recording fails with `The libraries changed while this run was going. Start th
 
 - Wait for the install to finish. Then click **Retry N incomplete recordings** on the run's page, or run `detail process retry <run_NNN> --experiment <experiment folder>`. A run of one job (an analysis, an export, a dataset, a training run) is started again the way you started it. The new start records the libraries as they are now.
 - **A change the run does not use stops it too.** Installing one of Detail's optional extras while a run is going adds libraries, and the run's next recording stops with a line such as `timm not installed → 1.0.3`. Retry in the same way.
-- **A library installed from a clone is not checked for changes.** The check compares version numbers. A library installed from a folder of source code can change while its version number stays the same, and that is not seen.
+- **A library installed from a clone is not checked for changes.** The check compares version numbers. A library installed from a folder of source code can change while its version number stays the same, and that is not seen. SAM 3 is installed this way: update it only when no run is going.
 
 `The record of the libraries this run started with is missing, so they cannot be checked. Start the rest again.` means the run's `libraries.yaml`, which sits in the run's folder, was deleted or cannot be read. Detail does not go on without the check. Retry or start again as above: every new start writes the file again.
 

@@ -7,6 +7,7 @@ the run directory's job.json and spawns the worker; ``stream_progress`` polls it
 
 import base64
 import binascii
+import contextlib
 import os
 import signal
 import subprocess
@@ -262,6 +263,13 @@ RUN_ENV_VARIABLES = (
     RUNNER_MODULES_ENV,
 )
 
+#: How every process of a run writes its stdout and stderr, which are its log. Without it
+#: Python takes the encoding from the locale: cp1252 on Windows, where one character it
+#: lacks, printed by a backend or by Detail, ended the job with a ``UnicodeEncodeError``
+#: (the class of ``detail/console.py``). In the environment, not in each ``main``, so the
+#: processes a worker starts itself write the same log the same way.
+_LOG_ENCODING = "utf-8:backslashreplace"
+
 
 def copy_process_env(
     code: CodeCopy,
@@ -275,8 +283,9 @@ def copy_process_env(
     Built in this order, a later step winning: a copy of ``os.environ``; every variable of
     :data:`RUN_ENV_VARIABLES` removed; ``env``, the caller's own variables for this
     process; then the copy first on ``PYTHONPATH`` (``child_python.module_env``),
-    ``DETAIL_CODE_COPY``, ``DETAIL_EXPERIMENT_DIR`` and ``DETAIL_RUNNER_MODULES``. The
-    last two are always set, an empty ``runner_modules`` to the empty string.
+    ``DETAIL_CODE_COPY``, ``DETAIL_EXPERIMENT_DIR``, ``DETAIL_RUNNER_MODULES`` and
+    ``PYTHONIOENCODING``. The experiment and the modules are always set, an empty
+    ``runner_modules`` to the empty string; the last makes every log UTF-8.
     """
     inherited = {
         name: value
@@ -287,6 +296,7 @@ def copy_process_env(
     child_env[codefiles.COPY_ENV] = str(code.root)
     child_env[EXPERIMENT_DIR_ENV] = str(experiment_dir)
     child_env[RUNNER_MODULES_ENV] = ",".join(runner_modules)
+    child_env["PYTHONIOENCODING"] = _LOG_ENCODING
     return child_env
 
 
@@ -645,8 +655,32 @@ class LocalExecutor(Executor):
         libraries = _run_libraries_file()
         run_dir.mkdir(parents=True, exist_ok=True)
         rundir.init_run_dir(run_dir, job)
+        try:
+            proc = self._start_worker(run_dir, code, libraries)
+        except BaseException as exc:
+            # No worker will ever write how this job ended, and one with no pid reads as
+            # just launched, so its run would stay "running" for good. The envelope says
+            # it failed, and the reconcile every kind of job has carries that to the run.
+            # Suppressed: the error on its way out is the one to report.
+            with contextlib.suppress(OSError, ValueError):
+                rundir.set_status(
+                    run_dir,
+                    JobStatus.FAILED,
+                    error=f"worker failed to launch: {exc or type(exc).__name__}",
+                )
+            raise
+        self._runs[job.job_id] = run_dir
+        self._procs[job.job_id] = proc
+        return job.job_id
+
+    def _start_worker(
+        self, run_dir: Path, code: CodeCopy, libraries: str | None
+    ) -> subprocess.Popen:
+        """Start the worker of the job in ``run_dir`` and record its pid there.
+        ``libraries`` is the record of the run this job is a piece of; ``None``: the job is
+        a run of its own, and its record is written first. Raises only with no worker left
+        running."""
         if libraries is None:
-            # A run of its own: its record, in its own run folder, before its worker.
             run_facts.record_libraries(
                 run_dir / run_facts.LIBRARIES_FILENAME, entry=None, copy_root=code.root
             )
@@ -665,9 +699,7 @@ class LocalExecutor(Executor):
             # No handle leaves this call, so nothing else could ever stop this worker (#260).
             _stop_unreturned(proc)
             raise
-        self._runs[job.job_id] = run_dir
-        self._procs[job.job_id] = proc
-        return job.job_id
+        return proc
 
     def status(self, job_id: str) -> JobStatus:
         status = rundir.read_status(self._runs[job_id])

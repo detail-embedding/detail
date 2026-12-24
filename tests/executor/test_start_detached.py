@@ -11,6 +11,12 @@ fourth reaches a process only when its caller names it.
 A unit test of ``copy_process_env`` can show the dictionary is built right. It cannot
 show that the dictionary is what a started process finds, so each test here starts a
 stand-in process that writes down the environment it was really given.
+
+**How it writes its log** is told the same way. A run's process has no console: its output
+goes to a file, and Python then takes the encoding from the locale. On Windows that is
+cp1252, where printing one character it lacks raises, so a backend's progress line ended
+the job. It is the class ``tests/test_console.py`` guards for a command, in the processes
+no command's ``main`` reaches.
 """
 
 import contextlib
@@ -31,6 +37,7 @@ from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
 from detail.executor import local
+from detail.executor import rundir
 from detail.executor.runners import JOB_RUNNERS
 from detail.executor.runners import register_runner
 from detail.storage import code_copies
@@ -279,6 +286,31 @@ def test_the_callers_variables_come_after_the_inherited_and_before_the_arguments
     assert env["DETAIL_RUNNER_MODULES"] == "mod_a"
     assert env["PYTHONPATH"] == str(code.root) + os.pathsep + "the_callers_path"
     assert dict(os.environ) == before  # a copy is built; this process's is not changed
+
+
+# --- the log --------------------------------------------------------------------------- #
+
+
+def test_a_process_writes_its_log_in_utf8_whatever_its_starters_encoding(
+    tmp_path, monkeypatch, probe, starts
+):
+    """The starter's encoding is a narrow one, as a Windows computer's is for a file, so
+    this fails on every platform when the process is left to inherit it. The last
+    character is one no encoding holds (half of a pair, as a badly named file has): it is
+    spelled out, because a log line must not end the work it reports."""
+    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
+    (probe / "env_probe.py").write_text(
+        "import sys\n"
+        "print('out \\u2192 Jos\\u00e9 \\udc81', flush=True)\n"
+        "print('err \\u2192 Jos\\u00e9 \\udc81', file=sys.stderr, flush=True)\n",
+        encoding="utf-8",
+    )
+
+    folder, proc = _start_probe(tmp_path, "one")
+
+    assert proc.wait(timeout=_TIMEOUT_S) == 0
+    lines = (folder / "probe.log").read_text(encoding="utf-8-sig").splitlines()
+    assert lines[-2:] == ["out → José \\udc81", "err → José \\udc81"]
 
 
 # --- the libraries record: to a coordinator's workers, and to nothing else ---------- #
@@ -554,6 +586,41 @@ def test_a_submit_whose_start_fails_leaves_no_worker_and_no_pid(
     (proc,) = started
     assert proc.poll() is not None
     assert executor._procs == {} and executor._runs == {}
+
+
+def _the_libraries_record_cannot_be_written(experiment: Path, monkeypatch) -> None:
+    """Nothing replaced: the record's name is taken by a folder."""
+    (experiment / "runs" / "det_01" / "libraries.yaml").mkdir(parents=True)
+
+
+def _the_in_use_file_cannot_be_written(experiment: Path, monkeypatch) -> None:
+    _refuse_the_in_use_file(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "arrange",
+    [_the_libraries_record_cannot_be_written, _the_in_use_file_cannot_be_written],
+    ids=["before the process starts", "after it started"],
+)
+def test_a_job_that_could_not_be_started_says_it_failed(
+    tmp_path, probe, started, monkeypatch, arrange
+):
+    """A launch writes its run's record as ``running`` before it submits the job. Left
+    ``pending`` with no pid, the envelope of a job that never started reads as just
+    launched, so nothing ever settled that record: the run stayed "running" for good and
+    could not be deleted. The envelope is what the reconcile of every kind of job goes by.
+    """
+    arrange(tmp_path / "experiment", monkeypatch)
+    with _worker_is_the_probe(monkeypatch):
+        executor = local.LocalExecutor(tmp_path / "experiment")
+        with pytest.raises(OSError) as raised:
+            executor.submit(
+                code_stand_in.detection_job(), code=code_stand_in.session_copy()
+            )
+    envelope = rundir.read_envelope(tmp_path / "experiment" / "runs" / "det_01")
+    assert envelope["status"] == "failed"
+    assert envelope["error"] == f"worker failed to launch: {raised.value}"
+    assert all(proc.poll() is not None for proc in started)
 
 
 def test_a_coordinator_whose_start_fails_is_not_kept(

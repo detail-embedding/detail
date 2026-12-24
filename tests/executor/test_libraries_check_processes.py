@@ -310,14 +310,8 @@ def _as_a_launch_writes_it() -> dict:
 
 
 def _logged(log: Path) -> list[str]:
-    """The lines in a process's log. A log is written in the encoding of the process's
-    own output; where that has no arrow (a Windows computer whose output is not UTF-8),
-    Python writes the arrow as an escape. That is a known gap in the product, not only
-    in this reading: such a log shows ``\\u2192`` to a person too. ``job.json`` and the
-    app are right. This helper reads past it so the rest of each assertion still holds
-    there; it would not catch the gap."""
-    text = log.read_text(encoding="utf-8-sig", errors="replace")
-    return [line.replace("\\u2192", "→") for line in text.splitlines()]
+    """The lines in a process's log, which is UTF-8 on every computer."""
+    return log.read_text(encoding="utf-8-sig").splitlines()
 
 
 @pytest.fixture(scope="module")
