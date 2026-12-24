@@ -2,6 +2,12 @@
 
 What changed in each labelled release of Detail, newest first. To get a newer release, see [Launch and update](user-guides/launch-and-update.md).
 
+## v1.3.0
+
+- **Keypoint tracking can follow how the animal moves.** With the method **temporal_decode**, tick **Dynamic tracking** in the keypoint track dialog's **Advanced Settings**, or add `--method-param dynamic=true` to `detail keypoints track`. A point may then move only a little from one frame to the next while the animal rests, and more while it moves. It is off by default, and a run without it gives the same points as before.
+
+**If several computers open experiments in one data folder, update Detail on all of them before you use Dynamic tracking.** An older copy reads a finished run correctly. If you start a new run there from a dynamic run's settings, it uses the fixed scale and does not say so.
+
 ## v1.2.0
 
 - **An experiment is open on one computer at a time.** Several people can share one data folder, and before this, two computers could open the same experiment and write to it at once, so one computer's changes could silently replace the other's. Now the second computer is told who has it and since when, in the app, the CLI and Python: *This experiment is in use on lab-ws-3 since 14:02. Close Detail there first.* The experiment is free a few minutes after the last Detail window, command or run on that computer ends.

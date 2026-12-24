@@ -202,6 +202,18 @@ _NO_GRANULARITY = (
         sample_set=_SET_V111,
     ),
 )
+#: The set of the change that added dynamic tracking (#296).
+_SET_V130 = "v1.3.0"
+#: The settings of a keypoint track run gained dynamic tracking. The points are stored, so
+#: an older copy reads such a run right. It does not know the setting: a new run started
+#: there from these settings uses the fixed scale. Raising the number would make it refuse
+#: every new keypoint track run, those with the setting off too, so the number stays and the
+#: release note asks for every copy to be updated.
+_DYNAMIC_TRACKING_CHANGE = (
+    "A keypoint track run's settings hold dynamic tracking: `dynamic`, its two transition "
+    "scales, the moving speed and the moving window."
+)
+_DYNAMIC_TRACKING_OLD = "a run without `dynamic` used one fixed transition scale"
 _PARTIAL_STATUS = (
     "`partial`, written on a stopped run before the fix, reads as not complete"
 )
@@ -487,7 +499,17 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         open={"streams[].metadata": "an importer's own"},
         entry_lists=_RECORDING_ENTRY_LISTS,
-        shapes=_FIRST,
+        shapes=(
+            *_FIRST,
+            ShapeChange(
+                1,
+                2,
+                _DYNAMIC_TRACKING_CHANGE,
+                raises=False,
+                old_meaning=_DYNAMIC_TRACKING_OLD,
+                sample_set=_SET_V130,
+            ),
+        ),
         pre_release=(
             _old(
                 _DOWNSAMPLED,
@@ -590,6 +612,14 @@ _ROWS: tuple[Format, ...] = (
                 old_meaning="a job.json without `pid` reads as a run whose worker was never "
                 "recorded",
                 sample_set=_SET_V111,
+            ),
+            ShapeChange(
+                1,
+                3,
+                _DYNAMIC_TRACKING_CHANGE,
+                raises=False,
+                old_meaning=_DYNAMIC_TRACKING_OLD,
+                sample_set=_SET_V130,
             ),
         ),
         pre_release=(
@@ -883,7 +913,17 @@ _ROWS: tuple[Format, ...] = (
             "coverage": "keyed by track id",
             "coverage.*": "keyed by video part",
         },
-        shapes=_FIRST,
+        shapes=(
+            *_FIRST,
+            ShapeChange(
+                1,
+                2,
+                _DYNAMIC_TRACKING_CHANGE,
+                raises=False,
+                old_meaning=_DYNAMIC_TRACKING_OLD,
+                sample_set=_SET_V130,
+            ),
+        ),
         pre_release=(_old(_PER_TRACK_TRACK, _C("", "lacks", "tracking_run_id")),),
     ),
     Format(
