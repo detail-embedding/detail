@@ -58,9 +58,9 @@ _ORPHANS_WITH_REASONS = {
     # add_run, and the worker's start) is in, and so are the queue's read side, the
     # cancels, reconcile and the delete refusals. Each entry here is called by a later
     # stage of #285, named in it. Each entry goes when that stage lands.
-    "not_started": "why the process of a run could not be started, as the scheduler "
-    "kept it in queue.json. Reconcile calls it for a record the queue does not list, and "
-    "fails the record with that reason (#285)",
+    # (`queue_store.not_started` has no caller yet either, and cannot be listed: the scan
+    # goes by name, and other code reads the member of that name. Reconcile calls it for
+    # a record the queue does not list: #285.)
     "reap_coordinator": "no coordinator is this process's child once the scheduler "
     "starts them, so the two handles that called it no longer do. The function goes "
     "with spawn_coordinator, in the stage that sends every launch through the queue "
