@@ -22,9 +22,12 @@ The GPUs are a reading the test writes (``tests/gpu_readings.py``). Each launch 
 by a small launcher process, as an app or a script makes it, so no stand-in is
 registered in the test's own process.
 
-A distill run's two stages are the last tests: the orchestrator is driven in the test's
-own process, with stand-ins for the start forms of labeling and training
-(``queue_stand_in.GivesInTurn``), since the real ones need a model and a video.
+A distill run's two stages are the last tests. One is through real processes: a second
+stand-in module, imported by the run's coordinator and its workers, stands in for the
+two checks that need a model and a video and for the labeling and the training runners,
+so the real start forms start real workers. The others drive the orchestrator in the
+test's own process, with stand-ins for the start forms
+(``queue_stand_in.GivesInTurn``).
 
 Measured on the development computer: the file runs in about 40 s.
 """
@@ -650,6 +653,211 @@ def test_with_no_scheduler_a_coordinator_keeps_running_and_keeps_the_lock_fresh(
 # --------------------------------------------------------------------------- #
 # a distill run's stages are pieces too
 # --------------------------------------------------------------------------- #
+_DISTILL_MODULE_NAME = "queue_probe_distill_module"
+
+#: Imported last by the distill's coordinator and by each worker it starts. The checks of
+#: labeling and of training need a model, a video and a trainer: each is stood in by an
+#: answer. The two runners are stood in too: each writes down what its worker was given,
+#: and labeling waits while a file ``hold-label`` is in the signals folder.
+_DISTILL_MODULE = """
+import json
+import os
+import time
+from pathlib import Path
+
+from detail.api.experiment import Experiment
+from detail.configs.labeling import LabelingConfig
+from detail.core.dataclasses import ComputeTarget
+from detail.core.dataclasses import LabelingClass
+from detail.executor.runners import JOB_RUNNERS
+from detail.executor.runners import register_runner
+
+_SIGNALS = Path(os.environ["QUEUE_PROBE_SIGNALS"])
+
+
+def _labeling(self, **settings):
+    return {
+        "name": settings["name"],
+        "cfg": LabelingConfig.model_validate(
+            {
+                "model_id": "sam3",
+                "model_variant": None,
+                "n_frames": 2,
+                "sampling": "stratified",
+                "logit_threshold": 0.5,
+                "min_contour_area": 100,
+                "val_split": 0.15,
+                "background_share": 0.1,
+                "negative_prompt": None,
+            }
+        ),
+        "classes": [LabelingClass(0, "mouse", "a mouse")],
+        "negative_classes": [],
+        "recording_ids": ["recording_000"],
+        "compute": ComputeTarget.cpu(),
+    }
+
+
+def _training(self, dataset_id, trainer_id, base_model, hyperparams, compute):
+    return {}, ComputeTarget.cpu()
+
+
+Experiment._check_label_dataset = _labeling
+Experiment._check_train_model = _training
+
+
+def _told(run_dir):
+    told = {
+        "pid": os.getpid(),
+        "entry": os.environ.get("DETAIL_QUEUE_ENTRY"),
+        "piece": os.environ.get("DETAIL_QUEUE_PIECE"),
+        "libraries": os.environ.get("DETAIL_LIBRARIES_FILE"),
+    }
+    part = Path(run_dir, "told.json.part")
+    part.write_text(json.dumps(told), encoding="utf-8")
+    os.replace(part, Path(run_dir, "told.json"))
+
+
+@register_runner("labeling", run_dir_for=JOB_RUNNERS["labeling"].run_dir_for)
+def label(job, run_dir, progress_cb, stop_event):
+    _told(run_dir)
+    deadline = time.monotonic() + 120
+    while (_SIGNALS / "hold-label").exists() and not stop_event.is_set():
+        if time.monotonic() > deadline:
+            raise RuntimeError("labeling was never let go")
+        time.sleep(0.02)
+
+
+@register_runner("training", run_dir_for=JOB_RUNNERS["training"].run_dir_for)
+def train(job, run_dir, progress_cb, stop_event):
+    _told(run_dir)
+"""
+
+#: argv: the experiment's folder. Writes a distill run's record, pending, and adds the
+#: run to the queue, as ``Experiment.distill`` does once its checks have passed.
+_DISTILL_LAUNCHER = """
+import sys
+from pathlib import Path
+
+from detail.api.experiment import Experiment
+from detail.api.experiment import distill_pieces
+from detail.core.dataclasses import ComputeTarget
+from detail.storage import code_copies
+from detail.storage import distill_runs as distill_store
+
+experiment = Experiment.open(Path(sys.argv[1]))
+cpu = ComputeTarget.cpu().to_dict()
+record = {
+    "id": "distill_001",
+    "name": "student",
+    "status": "pending",
+    "created_at": "2026-01-01T00:00:00Z",
+    "config": {
+        "name": "student",
+        "base_model": "base.pt",
+        "trainer_id": "trainer",
+        "classes": [{"class_id": 0, "name": "mouse", "prompt": "a mouse"}],
+        "source_recording_ids": ["recording_000"],
+        "labeling": {
+            "model_id": "sam3",
+            "model_variant": None,
+            "n_frames": 2,
+            "sampling": "stratified",
+            "logit_threshold": 0.5,
+            "min_contour_area": 100,
+            "val_split": 0.15,
+            "background_share": 0.1,
+        },
+        "training": {},
+        "label_compute": cpu,
+        "train_compute": cpu,
+    },
+    "stages": {
+        "label": {"status": "pending", "dataset_id": None},
+        "train": {"status": "pending", "model_id": None},
+    },
+    "resume": False,
+}
+with code_copies.for_launch() as code:
+    distill_store.write_run(experiment.dir, "distill_001", record)
+    experiment._add_distill(
+        "distill_001", distill_pieces(record, None, None), [], code=code, undo=print
+    )
+experiment.close()
+"""
+
+
+def test_a_distill_run_labels_then_trains_through_real_processes(scene):
+    module = scene._stand_ins / f"{_DISTILL_MODULE_NAME}.py"
+    module.write_text(_DISTILL_MODULE, encoding="utf-8")
+    env = scene._env()
+    env[EXTRA_RUNNER_MODULES_ENV] += f",{_DISTILL_MODULE_NAME}"
+    (scene.signals / "hold-label").write_text("", encoding="utf-8")
+    done = subprocess.run(
+        [child_python.interpreter(), "-P", "-c", _DISTILL_LAUNCHER, str(scene.dir)],
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=_LAUNCH_TIMEOUT_S,
+        **local.new_process_group_kwargs(),
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    entry_id = queue_store.find_entry(scene.dir, "distill", "distill_001")["id"]
+    run_dir = distill_store.run_dir(scene.dir, "distill_001")
+    labeling = scene.dir / "datasets" / "dataset_001"
+
+    # The scheduler started the distill's coordinator, which started the labeling
+    # worker for its `label` piece and told the queue.
+    code_stand_in.until((labeling / "told.json").exists, "the labeling worker")
+    label = code_stand_in.read_json(labeling / "told.json")
+    queue = queue_stand_in.wait_queue(
+        lambda q: queue_stand_in.piece_of(q, entry_id, "label")["state"] == "running",
+        "the label piece's `started` to be applied",
+    )
+    piece = queue_stand_in.piece_of(queue, entry_id, "label")
+    assert (piece["pid"], piece["stage_run_id"], piece["run_dir"]) == (
+        label["pid"],
+        "dataset_001",
+        "datasets/dataset_001",
+    )
+    # The worker reports nothing itself: it has its coordinator's entry, its own
+    # piece's name, and the run's libraries reference by name.
+    assert (label["entry"], label["piece"]) == (entry_id, "label")
+    assert code_stand_in.same(label["libraries"]) == code_stand_in.same(
+        run_dir / "libraries.yaml"
+    )
+    record = distill_store.read_run(scene.dir, "distill_001")
+    assert record["status"] == "running"
+    assert record["stages"]["label"] == {
+        "status": "running",
+        "dataset_id": "dataset_001",
+    }
+    # Training waits for labeling to end, whatever the queue has given its piece.
+    assert not (scene.dir / "models").exists() or not list(
+        (scene.dir / "models").glob("*/told.json")
+    )
+
+    atomic.unlink(scene.signals / "hold-label")
+    code_stand_in.until(
+        lambda: distill_store.read_run(scene.dir, "distill_001")["status"]
+        not in ("pending", "running"),
+        "the distill run to end",
+    )
+    queue_stand_in.wait_queue(
+        lambda q: not q["entries"], "the distill's entry to leave the queue"
+    )
+    record = distill_store.read_run(scene.dir, "distill_001")
+    assert (record["status"], record.get("error")) == ("complete", None)
+    assert record["stages"] == {
+        "label": {"status": "complete", "dataset_id": "dataset_001"},
+        "train": {"status": "complete", "model_id": "model_001"},
+    }
+    train = code_stand_in.read_json(scene.dir / "models" / "model_001" / "told.json")
+    assert (train["entry"], train["piece"]) == (entry_id, "train")
+    assert train["pid"] != label["pid"]
+
+
 class _Stage:
     """A stand-in for the handle a start form returns: a job that has already ended."""
 
