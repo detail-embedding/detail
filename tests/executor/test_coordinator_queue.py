@@ -27,13 +27,15 @@ stand-in module, imported by the run's coordinator and its workers, stands in fo
 two checks that need a model and a video and for the labeling and the training runners,
 so the real start forms start real workers. The others drive the orchestrator in the
 test's own process, with stand-ins for the start forms
-(``queue_stand_in.GivesInTurn``).
+(``queue_stand_in.GivesInTurn``): among them a distill run that a restart cut off while
+a stage was active, which the next coordinator settles before it starts anything.
 """
 
 from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -47,6 +49,7 @@ from detail.core import child_python
 from detail.core import codefiles
 from detail.core import processes
 from detail.core.dataclasses import ComputeTarget
+from detail.core.dataclasses import JobStatus
 from detail.executor import local
 from detail.executor import rundir
 from detail.storage import distill_runs as distill_store
@@ -56,6 +59,7 @@ from detail.storage import runs as runs_store
 from tests import code_stand_in
 from tests import gpu_readings
 from tests import lock_stand_in as other
+from tests import queue_files
 from tests import queue_stand_in
 
 _MODULE_NAME = "queue_probe_module"
@@ -994,3 +998,162 @@ def test_a_distill_resumed_with_a_complete_dataset_has_only_a_train_piece(
         train={"status": "complete", "model_id": "model_003"},
     )
     assert distill_pieces(trained, cuda, cuda) == (("train", None, 0),)
+
+
+# --------------------------------------------------------------------------- #
+# a distill run that a restart cut off while a stage was active
+# --------------------------------------------------------------------------- #
+def _cut_off_in(stage: str, **stages) -> dict:
+    """The record of a distill run whose coordinator was lost while a stage ran."""
+    record = _distill_record(**stages)
+    record["status"] = "running"
+    assert record["stages"][stage]["status"] == "running"
+    return record
+
+
+def test_a_distill_cut_off_while_labeling_labels_again_as_a_new_dataset(
+    tmp_path, stages, monkeypatch
+):
+    """The labeling's worker went with the restart. The next coordinator says so in
+    the job and in the dataset's record, and labels again: a labeling cannot carry on
+    in its own folder."""
+    experiment = Experiment.create("study", tmp_path)
+    run_dir = queue_files.job_run(
+        experiment, "dataset", "dataset_001", "running", pid=queue_files.dead_pid()
+    )
+    record = _cut_off_in(
+        "label", label={"status": "running", "dataset_id": "dataset_001"}
+    )
+
+    def label_again(self, *, grant, code, **_settings):
+        stages.append(("label", grant.key))
+        return _Stage("dataset_002")
+
+    monkeypatch.setattr(Experiment, "_start_label_dataset", label_again)
+    queue = queue_stand_in.GivesInTurn("label", "train")
+    DistillOrchestrator(
+        experiment, "distill_001", record, lambda _p: None, queue=queue
+    ).run()
+
+    job = queue_files.read_job_json(run_dir)
+    assert (job["status"], job["error"]) == ("failed", _CUT_OFF)
+    dataset = queue_files.job_record(experiment, "dataset", "dataset_001")
+    assert (dataset["status"], dataset["error"]) == ("failed", _CUT_OFF)
+    # Nothing was started before the queue gave the piece, and training read the new
+    # dataset.
+    assert stages == [("label", "label"), ("train", "train", "dataset_002")]
+    assert queue.kinds() == ["started", "finished", "started", "finished"]
+    stored = distill_store.read_run(experiment.dir, "distill_001")
+    assert stored["status"] == "complete"
+    assert stored["stages"]["label"] == {
+        "status": "complete",
+        "dataset_id": "dataset_002",
+    }
+
+
+def test_a_distill_cut_off_while_training_resumes_the_same_model(
+    tmp_path, stages, monkeypatch
+):
+    """The training's worker went with the restart. The next coordinator marks the
+    model cut off, which makes it one a resume carries on, and resumes it in its own
+    folder when the queue gives the piece. The labeled dataset is not made again."""
+    experiment = Experiment.create("study", tmp_path)
+    run_dir = queue_files.job_run(
+        experiment, "model", "model_003", "running", pid=queue_files.dead_pid()
+    )
+    record = _cut_off_in(
+        "train",
+        label={"status": "complete", "dataset_id": "dataset_007"},
+        train={"status": "running", "model_id": "model_003"},
+    )
+
+    def resume(self, model_id, grant, *, code):
+        # What the settling left, read when the training is started again.
+        model = queue_files.job_record(experiment, "model", model_id)
+        stages.append(("resume", grant.key, model_id, model["status"], model["error"]))
+        return _Stage(model_id)
+
+    monkeypatch.setattr(Experiment, "_start_resume_training", resume)
+    queue = queue_stand_in.GivesInTurn("train")
+    DistillOrchestrator(
+        experiment, "distill_001", record, lambda _p: None, queue=queue
+    ).run()
+
+    assert stages == [("resume", "train", "model_003", "failed", _CUT_OFF)]
+    job = queue_files.read_job_json(run_dir)
+    assert (job["status"], job["error"]) == ("failed", _CUT_OFF)
+    assert queue.kinds() == ["started", "finished"]
+    stored = distill_store.read_run(experiment.dir, "distill_001")
+    assert stored["status"] == "complete"
+    assert stored["stages"]["train"] == {"status": "complete", "model_id": "model_003"}
+
+
+@pytest.mark.parametrize("ended", ["complete", "failed"])
+def test_a_stage_that_ended_while_no_coordinator_ran_is_adopted_not_run_again(
+    tmp_path, stages, ended
+):
+    """The training's worker outlived its coordinator and wrote how it ended. The next
+    coordinator copies that into the model's record and the run's, tells the queue
+    the piece ended, and starts nothing."""
+    experiment = Experiment.create("study", tmp_path)
+    run_dir = queue_files.job_run(experiment, "model", "model_003", "running")
+    queue_files.write_job_json(run_dir, ended, pid=queue_files.dead_pid())
+    record = _cut_off_in(
+        "train",
+        label={"status": "complete", "dataset_id": "dataset_007"},
+        train={"status": "running", "model_id": "model_003"},
+    )
+    queue = queue_stand_in.GivesInTurn("train")
+    DistillOrchestrator(
+        experiment, "distill_001", record, lambda _p: None, queue=queue
+    ).run()
+
+    assert stages == []
+    assert queue.told == [
+        ("finished", {"key": "train", "status": ended, "error": None})
+    ]
+    assert queue_files.job_record(experiment, "model", "model_003")["status"] == ended
+    stored = distill_store.read_run(experiment.dir, "distill_001")
+    assert stored["status"] == ended
+    assert stored["stages"]["train"] == {"status": ended, "model_id": "model_003"}
+    if ended == "failed":
+        assert stored["error"].startswith("training failed")
+
+
+def test_a_stage_whose_worker_outlived_its_coordinator_is_followed_to_its_end(
+    tmp_path, stages
+):
+    """The training's worker still runs. The next coordinator follows it, and settles
+    the stage with how it ends; it is not taken for cut off and started again."""
+    experiment = Experiment.create("study", tmp_path)
+    run_dir = experiment.dir / "models" / "model_003"
+    worker = queue_stand_in.sleeper(tmp_path, str(run_dir))
+    try:
+        queue_files.job_run(experiment, "model", "model_003", "running", pid=worker.pid)
+        record = _cut_off_in(
+            "train",
+            label={"status": "complete", "dataset_id": "dataset_007"},
+            train={"status": "running", "model_id": "model_003"},
+        )
+        queue = queue_stand_in.GivesInTurn("train")
+        ends = threading.Timer(
+            0.5, rundir.set_status, args=(run_dir, JobStatus.COMPLETE)
+        )
+        ends.start()
+        try:
+            DistillOrchestrator(
+                experiment, "distill_001", record, lambda _p: None, queue=queue
+            ).run()
+        finally:
+            ends.join()
+    finally:
+        queue_stand_in.stop(worker)
+
+    assert stages == []
+    assert queue.told == [
+        ("finished", {"key": "train", "status": "complete", "error": None})
+    ]
+    assert queue_files.read_job_json(run_dir)["error"] is None  # never marked cut off
+    stored = distill_store.read_run(experiment.dir, "distill_001")
+    assert stored["status"] == "complete"
+    assert stored["stages"]["train"] == {"status": "complete", "model_id": "model_003"}
