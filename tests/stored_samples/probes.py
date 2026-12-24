@@ -236,12 +236,13 @@ def _read_example_set(unit: Path, root: Path) -> None:
 
 
 def _read_keypoint_heads(unit: Path, root: Path) -> None:
-    """The record and its weights, which are read together and checked against each other."""
+    """Weights and their record, whichever is asked for: they are read together, and the
+    weights are checked against the hash in the record."""
     from detail.storage import keypoint_heads
 
     arrays, record = keypoint_heads.read(_experiment(root), unit.with_suffix(".npz"))
     if not arrays or record["key"] != unit.name.split(".")[0]:
-        raise ValueError(f"{unit} is not the record of the weights beside it")
+        raise ValueError(f"{unit} and the file beside it are not one training")
 
 
 def _read_keypoint_heads_check(unit: Path, root: Path) -> None:
@@ -699,10 +700,12 @@ PROBES: tuple[Probe, ...] = (
     ),
     Probe(
         "keypoint_heads",
-        (
-            EXPERIMENT + "/examples/{set}/heads/*.yaml",
-            EXPERIMENT + "/examples/{set}/heads/*.npz",
-        ),
+        (EXPERIMENT + "/examples/{set}/heads/*.yaml",),
+        _read_keypoint_heads,
+    ),
+    Probe(
+        "keypoint_heads_weights",
+        (EXPERIMENT + "/examples/{set}/heads/*.npz",),
         _read_keypoint_heads,
     ),
     Probe(
