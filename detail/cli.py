@@ -83,6 +83,7 @@ from detail.core.protocols import ModelNotReadyError
 from detail.core.utils import resolve_compute, seconds_to_t_ns
 from detail.storage import experiment_lock
 from detail.storage import metadata as metadata_store
+from detail.storage import queue_store
 from detail.storage import snapshots as snapshots_store
 from detail.storage import streams as streams_store
 from detail.storage import tool_runs
@@ -223,6 +224,11 @@ def _open_experiment(experiment_dir: Path) -> Experiment:
     except (ExperimentInUseError, ComputerIdError) as e:
         # Another computer has it, or this one has no id: the refusal says what to do.
         raise click.ClickException(str(e))
+    # The queue first (§6 *Reconcile on open*): a request whose sender was killed before
+    # a scheduler ran is picked up, and work that waits is set going after a restart of
+    # the computer. Then reconcile, which asks the queue before it fails a record.
+    queue_store.pick_up_requests()
+    queue_store.wake()
     # A one-recording run interrupted by Ctrl-C, a closed terminal or a script that never
     # waited leaves `recording.yaml` behind its `job.json`; every command adopts the real
     # status first, as the GUI does on open (issue #28, finding 5).

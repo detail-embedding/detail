@@ -745,9 +745,10 @@ def _waiting_adds() -> list[dict]:
     return entries
 
 
-def _listed_entries() -> list[dict]:
-    """Every unfinished entry this computer's queue lists: those of ``queue.json``,
-    then those of the ``add`` requests still waiting.
+def listed_entries() -> tuple[list[dict], list[dict]]:
+    """Every unfinished entry this computer's queue lists, in two lists: those of
+    ``queue.json``, in queue order, and those of the ``add`` requests still waiting that
+    the file does not hold yet (a launch no scheduler has answered).
 
     The requests are read first. A scheduler deletes a request only after the write of
     ``queue.json`` that holds its entry, so an entry read in this order is found in one
@@ -761,7 +762,7 @@ def _listed_entries() -> list[dict]:
     entries = [] if queue is None else queue.get("entries")
     listed = [dict(entry) for entry in entries or [] if isinstance(entry, Mapping)]
     known = {entry.get("id") for entry in listed}
-    return listed + [entry for entry in waiting if entry.get("id") not in known]
+    return listed, [entry for entry in waiting if entry.get("id") not in known]
 
 
 def _steps_of(entry: Mapping) -> list[Mapping]:
@@ -769,6 +770,28 @@ def _steps_of(entry: Mapping) -> list[Mapping]:
     if not isinstance(steps, list):
         return []
     return [step for step in steps if isinstance(step, Mapping)]
+
+
+def find_listed(
+    experiment_dir: Path | str, step_kind: str, run_id: str
+) -> tuple[dict, int] | None:
+    """:func:`find_entry`, with the entry's place in the queue: from 1 in
+    ``queue.json``'s order, and 0 for an entry found only in a waiting ``add`` request,
+    which has no place yet.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    key = experiment_key(experiment_dir)
+    queued, waiting = listed_entries()
+    places = list(range(1, len(queued) + 1)) + [0] * len(waiting)
+    for entry, place in zip(queued + waiting, places):
+        if entry.get("experiment_dir") != key:
+            continue
+        for step in _steps_of(entry):
+            if step.get("kind") == step_kind and step.get("run_id") == run_id:
+                return entry, place
+    return None
 
 
 def find_entry(experiment_dir: Path | str, step_kind: str, run_id: str) -> dict | None:
@@ -791,14 +814,8 @@ def find_entry(experiment_dir: Path | str, step_kind: str, run_id: str) -> dict 
     Raises:
         StoredFormatError: ``queue.json`` cannot be read.
     """
-    key = experiment_key(experiment_dir)
-    for entry in _listed_entries():
-        if entry.get("experiment_dir") != key:
-            continue
-        for step in _steps_of(entry):
-            if step.get("kind") == step_kind and step.get("run_id") == run_id:
-                return entry
-    return None
+    found = find_listed(experiment_dir, step_kind, run_id)
+    return None if found is None else found[0]
 
 
 def entry_of_run_dir(run_dir: Path | str) -> dict | None:
@@ -812,7 +829,8 @@ def entry_of_run_dir(run_dir: Path | str) -> dict | None:
         StoredFormatError: ``queue.json`` cannot be read.
     """
     wanted = experiment_key(run_dir)
-    for entry in _listed_entries():
+    queued, waiting = listed_entries()
+    for entry in queued + waiting:
         experiment_dir = entry.get("experiment_dir")
         if entry.get("kind") != "job" or not isinstance(experiment_dir, str):
             continue
@@ -876,11 +894,15 @@ def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
     ``cancelled`` and the entry leaves the queue; with one, that recording's waiting
     piece does, and the entry stays for the others.
 
+    **A scheduler that does not answer does not stop a cancel.** The caller still
+    writes the run's cancel marker, and a worker or a coordinator started later finds it
+    and runs nothing.
+
     Returns:
-        ``False``, and nothing is raised, when no scheduler answered in
-        ``ANSWER_WAIT_S``: a scheduler that does not answer does not stop a cancel. The
-        request stays in the folder for the next scheduler, and the caller still writes
-        the run's cancel marker, which a process started later finds.
+        ``False``, and nothing is raised, when no scheduler took the request: none
+        answered in ``ANSWER_WAIT_S`` (the request stays in the folder for the next
+        scheduler), or none runs and none can be started from this process's code,
+        which changed since the process started (the request is not sent).
 
     Raises:
         QueueRefusedError: the scheduler refused the request; the message is its own.
@@ -891,9 +913,44 @@ def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
     try:
         # The wait is read here, not bound as a default: a test shortens it.
         ask("cancel", body, timeout_s=ANSWER_WAIT_S)
-    except QueueNotAnsweringError:
+    except (QueueNotAnsweringError, CodeChangedError):
         return False
     return True
+
+
+#: The ``reason`` of a piece a restart cut off. The piece keeps it while it waits again
+#: after a resume, and loses it when it starts.
+CUT_OFF_REASON = "cut off by a restart"
+
+
+def _piece_keys(entry: Mapping | None, wanted) -> frozenset[str]:
+    keys = set()
+    for step in _steps_of(entry or {}):
+        pieces = step.get("pieces")
+        for piece in pieces if isinstance(pieces, list) else []:
+            if not isinstance(piece, Mapping) or not wanted(piece):
+                continue
+            if isinstance(piece.get("key"), str):
+                keys.add(piece["key"])
+    return frozenset(keys)
+
+
+def cut_off_pieces(entry: Mapping | None) -> frozenset[str]:
+    """The keys of an entry's pieces that a restart cut off: those in the state
+    ``cut_off``, and those that wait again after a resume and still carry the reason.
+    Their processes are gone and their records still say ``running``; a cancel that
+    reaches them says so. None for no entry."""
+    return _piece_keys(
+        entry,
+        lambda piece: piece.get("state") == "cut_off"
+        or (piece.get("state") == "waiting" and piece.get("reason") == CUT_OFF_REASON),
+    )
+
+
+def cancelled_pieces(entry: Mapping | None) -> frozenset[str]:
+    """The keys of an entry's pieces that were cancelled one by one before they
+    started (the state ``cancelled``). None for no entry."""
+    return _piece_keys(entry, lambda piece: piece.get("state") == "cancelled")
 
 
 # --------------------------------------------------------------------------- #

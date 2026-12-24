@@ -77,6 +77,17 @@ class RunHandle(ABC):
         """
         return True
 
+    @property
+    def waiting(self) -> str | None:
+        """Why the run has not started yet: the job queue's waiting text (``waiting for
+        a GPU``), and ``None`` once the run has started (``DESIGN_PLAN.md`` §15 *The job
+        queue in the API, the CLI and the app*).
+
+        ``None`` by default. A handle over a run the queue lists answers from the queue;
+        the text is read from the queue each time and is never stored in a run's files.
+        """
+        return None
+
     @abstractmethod
     def progress(self) -> Iterator[ProgressEvent]:
         """Yield progress events as the job runs; returns immediately when complete."""

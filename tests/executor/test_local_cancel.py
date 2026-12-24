@@ -7,6 +7,7 @@ terminal status, no live handle.
 
 import contextlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -28,7 +29,12 @@ from detail.executor.local import _is_our_worker
 from detail.executor.local import cancel_run_dir
 from detail.executor.runners import JOB_RUNNERS
 from detail.executor.runners import register_runner
+from detail.storage import queue_store
 from tests import code_stand_in
+from tests import gpu_readings
+from tests import lock_stand_in
+from tests import queue_files
+from tests import queue_stand_in
 
 
 def _envelope(run_dir, **extra):
@@ -123,6 +129,192 @@ def test_cancel_does_not_kill_a_recycled_pid(tmp_path):
     finally:
         other.kill()
         other.wait(timeout=5)
+
+
+# --- every cancel tells the queue first (DESIGN_PLAN.md §6) --------------------------- #
+# A job that waits in the job queue has no worker. Marking its record cancelled is not
+# enough: the queue would start it later. So a cancel sends `cancel` for the job's entry
+# before anything else.
+def _waiting_job(tmp_path, run_id="an_01"):
+    """A single job as its launch left it, waiting: ``job.json`` pending with no pid,
+    and its entry in a hand-written ``queue.json``."""
+    experiment_dir = queue_stand_in.experiment(tmp_path / "experiment")
+    entry = queue_stand_in.job_entry(experiment_dir, run_id=run_id)
+    run_dir = queue_files.write_job_json(
+        experiment_dir / "analysis" / run_id, "pending"
+    ).parent
+    return entry, run_dir
+
+
+def test_cancel_of_a_waiting_job_tells_the_queue_before_it_marks_anything(
+    tmp_path, monkeypatch
+):
+    entry, run_dir = _waiting_job(tmp_path)
+    queue_files.write_queue([queue_files.listed(entry)])
+    seen = []
+    tell = queue_store.tell_cancel
+
+    def told(entry_id, **kwargs):
+        seen.append(
+            (rundir.read_status(run_dir).value, rundir.cancel_requested(run_dir))
+        )
+        return tell(entry_id, **kwargs)
+
+    monkeypatch.setattr(queue_store, "tell_cancel", told)
+    began = time.monotonic()
+    # No scheduler answers: that does not stop the cancel.
+    with queue_files.no_scheduler_answers(monkeypatch):
+        cancel_run_dir(run_dir)
+    assert seen == [
+        ("pending", False)
+    ]  # the queue first, then the marker and the record
+    assert queue_files.requests() == [
+        {"kind": "cancel", "body": {"entry_id": entry["id"]}}
+    ]
+    # It has no pid, so it is marked at once: nothing is waited for.
+    assert time.monotonic() - began < 2.0
+    envelope = queue_files.read_job_json(run_dir)
+    assert (envelope["status"], envelope["error"]) == ("cancelled", "cancelled by user")
+    assert rundir.cancel_requested(run_dir)  # a worker started later runs nothing
+
+
+def test_cancel_of_a_folder_no_entry_names_sends_nothing(tmp_path):
+    """One recording's job in a processing run: its folder is no entry's run directory.
+    The cancel of its run tells the queue; this one only stops the job."""
+    experiment_dir = queue_stand_in.experiment(tmp_path / "experiment")
+    run = queue_stand_in.run_entry(experiment_dir, run_id="run_014")
+    job = queue_stand_in.job_entry(experiment_dir, run_id="an_03")
+    piece = {"recording_001": {"state": "running", "stage_run_id": "det_04"}}
+    queue_files.write_queue(
+        [
+            queue_files.listed(run, state="running", pieces=piece),
+            queue_files.listed(job),
+        ]
+    )
+    recording_job = experiment_dir / "recordings/recording_001/detections/det_04"
+    for folder in (
+        recording_job,
+        experiment_dir / "analysis" / "an_04",
+        tmp_path / "x",
+    ):
+        queue_files.write_job_json(folder, "running")
+        cancel_run_dir(folder, grace_s=0.0)
+        assert rundir.read_status(folder).value == "cancelled"
+    assert queue_files.requests() == []
+
+
+def test_cancel_goes_on_when_the_queue_cannot_be_read(tmp_path):
+    _entry, run_dir = _waiting_job(tmp_path)
+    queue_files.spoil_queue()
+    cancel_run_dir(run_dir)
+    assert rundir.read_status(run_dir).value == "cancelled"
+    assert rundir.cancel_requested(run_dir)
+
+
+def test_a_cut_off_job_that_is_cancelled_says_what_cut_it_off(tmp_path, monkeypatch):
+    """A restart took its worker, and its ``job.json`` still says ``running``."""
+    entry, run_dir = _waiting_job(tmp_path)
+    queue_files.write_job_json(run_dir, "running", pid=queue_files.dead_pid())
+    cut = {"job": {"state": "cut_off", "reason": "cut off by a restart"}}
+    queue_files.write_queue([queue_files.listed(entry, state="cut_off", pieces=cut)])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        cancel_run_dir(run_dir)
+    envelope = queue_files.read_job_json(run_dir)
+    assert (envelope["status"], envelope["error"]) == (
+        "cancelled",
+        "cut off by a restart, then cancelled",
+    )
+    assert local_mod.CUT_OFF_THEN_CANCELLED == "cut off by a restart, then cancelled"
+
+
+def test_a_cut_off_piece_is_marked_cancelled_only_while_it_says_running(tmp_path):
+    """For one recording's job of a run that is cancelled: its own folder names no
+    entry, so the run's cancel marks it. A job that ended keeps what it ended with, and
+    one whose worker lives after all is left to the cancel that follows."""
+    gone = tmp_path / "gone"
+    queue_files.write_job_json(gone, "running", pid=queue_files.dead_pid())
+    local_mod.mark_cut_off_cancelled(gone)
+    envelope = queue_files.read_job_json(gone)
+    assert (envelope["status"], envelope["error"]) == (
+        "cancelled",
+        local_mod.CUT_OFF_THEN_CANCELLED,
+    )
+
+    ended = tmp_path / "ended"
+    queue_files.write_job_json(ended, "partial", pid=queue_files.dead_pid())
+    local_mod.mark_cut_off_cancelled(ended)
+    assert queue_files.read_job_json(ended)["status"] == "partial"
+
+    alive = tmp_path / "alive"
+    worker = queue_stand_in.sleeper(tmp_path, str(alive))
+    try:
+        queue_files.write_job_json(alive, "running", pid=worker.pid)
+        local_mod.mark_cut_off_cancelled(alive)
+        assert queue_files.read_job_json(alive)["status"] == "running"
+    finally:
+        queue_stand_in.stop(worker)
+    local_mod.mark_cut_off_cancelled(tmp_path / "no_job_here")  # nothing to mark
+
+
+@pytest.fixture
+def real_scheduler():
+    """For a test that lets the store start a real scheduler: at its end the
+    scheduler of the test's folder, and everything it started, is stopped and reaped."""
+    yield
+    queue_stand_in.stop_left_running(queue_store.queue_dir(create=False))
+    lock_stand_in.forget_holds()
+
+
+def test_a_waiting_job_that_is_cancelled_is_never_started(
+    real_scheduler, tmp_path, monkeypatch
+):
+    """Through a real scheduler, on a computer with one GPU: the first job has the GPU
+    and the second waits for it. Cancelled, the second leaves the queue; when the
+    first ends and the GPU is free, nothing is started for it."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    stand_ins = queue_stand_in.write_job_runner(tmp_path / "stand_ins")
+    monkeypatch.setenv(
+        "PYTHONPATH", code_stand_in.path_with(stand_ins, os.environ.get("PYTHONPATH"))
+    )
+    experiment_dir = queue_stand_in.experiment(tmp_path / "experiment")
+    code = code_stand_in.session_copy()
+    launch = queue_stand_in.launch((queue_stand_in.JOB_RUNNER,))
+    first = queue_stand_in.job_entry(
+        experiment_dir, run_id="an_01", gpus_wanted=1, launch_=launch
+    )
+    second = queue_stand_in.job_entry(
+        experiment_dir, run_id="an_02", gpus_wanted=1, launch_=launch
+    )
+    first_dir = queue_stand_in.prepare_job(first, hold=True)
+    second_dir = queue_stand_in.prepare_job(second)
+    for entry in (first, second):
+        queue_store.write_launch_env(entry["id"])
+        assert queue_store.ask("add", entry, code=code)["ok"]
+    code_stand_in.until((first_dir / "told.json").exists, "the first job to run")
+    queue = queue_stand_in.wait_queue(
+        lambda q: (queue_stand_in.entry_of(q, second["id"]) or {}).get("waiting_for"),
+        "the second job to wait",
+    )
+    assert queue_stand_in.piece_of(queue, second["id"])["state"] == "waiting"
+
+    cancel_run_dir(second_dir)
+
+    # The scheduler answered: the entry left the queue, with the first still running.
+    queue = queue_store.read_queue()
+    assert queue_stand_in.entry_of(queue, second["id"]) is None
+    assert queue_stand_in.piece_of(queue, first["id"])["state"] == "running"
+    assert rundir.read_status(second_dir) is JobStatus.CANCELLED
+    assert rundir.cancel_requested(second_dir)
+
+    (first_dir / "hold").unlink()  # the first ends, and the GPU is free
+    queue_stand_in.wait_queue(
+        lambda q: not q["entries"] and q["scheduler"].get("exited_at"),
+        "the queue to empty and its scheduler to exit",
+    )
+    assert rundir.read_status(first_dir) is JobStatus.COMPLETE
+    envelope = queue_files.read_job_json(second_dir)
+    assert envelope["status"] == "cancelled" and "pid" not in envelope
+    assert not (second_dir / "told.json").exists()  # no worker ever ran it
 
 
 # --- a worker this process spawned is followed and stopped without its envelope (#260) #

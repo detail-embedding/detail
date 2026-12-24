@@ -113,7 +113,7 @@ ENV_MISSING_TEXT = "this run's saved environment is missing. Start the run again
 #: A piece's ``reason`` once a restart cut it off. It stays on the piece while the piece
 #: waits again after a resume, and is how the scheduler knows to start a single job's
 #: worker with ``--restarted``.
-CUT_OFF_REASON = "cut off by a restart"
+CUT_OFF_REASON = queue_store.CUT_OFF_REASON
 
 #: The one call that starts a process of a run, and the one that starts the scheduler
 #: that takes over at an exit. Names of this module's own, so a test can stand in.

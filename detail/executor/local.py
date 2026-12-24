@@ -33,6 +33,7 @@ from detail.core import gpus
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
+from detail.core.errors import StoredFormatError
 from detail.core.errors import UnreadableFileError
 from detail.core.gpus import GrantedGpu
 from detail.executor import rundir
@@ -893,8 +894,29 @@ def cancel_run_dir(
     there is no reuse to guard against: the pid of a child this process has not reaped cannot
     be recycled, and once it is reaped :func:`_alive` says so. The envelope still gets
     ``cancelled`` if it can be read.
+
+    **The queue is told first** (``DESIGN_PLAN.md`` §6 *Every cancel tells the queue
+    first*): when ``run_dir`` is the run directory of a single job the queue lists, a
+    ``cancel`` is sent for its entry before anything else, so a job cancelled while it
+    waits is never started afterwards. A waiting job has no worker, so it is marked
+    ``cancelled`` at once. A scheduler that does not answer does not stop the cancel:
+    the marker is written all the same, and a worker started later finds it and runs
+    nothing. The folder of one recording's job is no entry's run directory, so nothing
+    is sent for it: the cancel of its run tells the queue.
+
+    A job a restart cut off, and that still says ``running``, ends ``cancelled`` with
+    :data:`CUT_OFF_THEN_CANCELLED`.
+
+    Raises:
+        QueueRefusedError: the scheduler refused the ``cancel``. Nothing was cancelled.
     """
     run_dir = Path(run_dir)
+    entry = _entry_of(run_dir)
+    said = "cancelled by user"
+    if entry is not None:
+        if queue_store.cut_off_pieces(entry):
+            said = CUT_OFF_THEN_CANCELLED
+        queue_store.tell_cancel(entry["id"])
     rundir.request_cancel(run_dir)
     if pid is None:
         pid = rundir.read_pid(run_dir)
@@ -916,7 +938,7 @@ def cancel_run_dir(
             _kill_tree(pid, force=True)
     status = _status_or_none(run_dir)
     if status is not None and status not in _TERMINAL:
-        rundir.set_status(run_dir, JobStatus.CANCELLED, error="cancelled by user")
+        rundir.set_status(run_dir, JobStatus.CANCELLED, error=said)
 
 
 def _status_or_none(run_dir: Path) -> JobStatus | None:
@@ -926,6 +948,48 @@ def _status_or_none(run_dir: Path) -> JobStatus | None:
         return rundir.read_status(run_dir)
     except (OSError, ValueError, KeyError):
         return None
+
+
+#: What a cancel writes for a job that a restart cut off and that still said ``running``
+#: (``DESIGN_PLAN.md`` §6 *Managing the queue*, Cancel run).
+CUT_OFF_THEN_CANCELLED = "cut off by a restart, then cancelled"
+
+
+def _entry_of(run_dir: Path) -> dict | None:
+    """The queue's unfinished entry of the single job in ``run_dir``
+    (``queue_store.entry_of_run_dir``), or ``None``: also when the queue cannot be read
+    or its folder cannot be named, since neither may stop a cancel."""
+    try:
+        return queue_store.entry_of_run_dir(run_dir)
+    except (StoredFormatError, experiment_lock.ComputerIdError):
+        return None
+
+
+def _queue_lists(run_dir: Path) -> bool:
+    """Whether the queue lists the single job in ``run_dir`` as unfinished: it is then
+    the queue's to settle, and no backstop fails it. A queue file that cannot be read
+    counts as listing it, since it cannot be told."""
+    try:
+        return queue_store.entry_of_run_dir(run_dir) is not None
+    except StoredFormatError:
+        return True
+    except experiment_lock.ComputerIdError:
+        return False  # no queue folder can be named, so no queue lists it
+
+
+def mark_cut_off_cancelled(run_dir: Path | str) -> None:
+    """End the job in ``run_dir`` ``cancelled`` with :data:`CUT_OFF_THEN_CANCELLED`:
+    for the job of a piece a restart cut off, when its run is cancelled.
+
+    Its worker went with the restart and wrote no terminal status, so its ``job.json``
+    still says ``running``. A job that holds a terminal status keeps it, and one whose
+    worker is in fact alive is left to the cancel that follows.
+    """
+    run_dir = Path(run_dir)
+    status = _status_or_none(run_dir)
+    if status is None or status in _TERMINAL or worker_alive(run_dir):
+        return
+    rundir.set_status(run_dir, JobStatus.CANCELLED, error=CUT_OFF_THEN_CANCELLED)
 
 
 def _run_libraries_file() -> str | None:
@@ -1220,8 +1284,8 @@ class LocalExecutor(Executor):
                 return
             if proc is not None and proc.poll() is not None:
                 # the worker exited without ever writing a terminal status
-                self._settle_exited_worker(run_dir)
-                return
+                if self._settle_exited_worker(run_dir):
+                    return
             # A run this executor did not spawn — a reattach (§15), or any handle built in
             # a process that is not the launcher — has no Popen to poll, so the branch above
             # can never fire and a terminal status becomes this loop's *only* exit. A worker
@@ -1239,26 +1303,42 @@ class LocalExecutor(Executor):
             # envelope ended the wait, and a driver that cannot wait stops its job (#260).
             # Here it may still raise: with no Popen, a pid this loop cannot read leaves it
             # nothing that could ever end it.
+            #
+            # The queue is asked before the process list: a job it lists (cut off by a
+            # restart, say) is the queue's to settle and keeps being polled, and that
+            # read costs less than asking for a command line at every poll.
             pid = None if proc is not None else rundir.read_pid(run_dir)
             if pid is not None and not pid_alive(pid):
-                if not worker_alive(run_dir):
-                    self._settle_exited_worker(run_dir)
-                    return
+                if not _queue_lists(run_dir) and not worker_alive(run_dir):
+                    if self._settle_exited_worker(run_dir):
+                        return
             time.sleep(self._poll_interval)
 
-    def _settle_exited_worker(self, run_dir: Path) -> None:
+    def _settle_exited_worker(self, run_dir: Path) -> bool:
         """Fail a run whose worker exited without writing a terminal status, only where this
         process holds the experiment (§6, *Reconcile writes only where the experiment is
         held*). Elsewhere the record is the holding computer's to settle: a worker refused at
         start, or one that gave up after its hold was lost, exits without writing, and this
-        process lost the experiment with it."""
+        process lost the experiment with it.
+
+        **The queue is asked first** (§6 *Reconcile on open and the attach backstops*): a
+        job this computer's queue lists as unfinished is the queue's to settle, so it is
+        left as it is.
+
+        Returns:
+            Whether the wait for the job is over. ``False`` for a job the queue lists:
+            the caller keeps polling it.
+        """
         if rundir.read_status(run_dir) in _TERMINAL:
-            return
+            return True
+        if _queue_lists(run_dir):
+            return False
         if not experiment_lock.held_here(self._experiment_root):
-            return
+            return True
         rundir.set_status(
             run_dir, JobStatus.FAILED, error="worker exited without completing"
         )
+        return True
 
     def _reap(self, job_id: str) -> None:
         """Wait on the worker process so it is not left unreaped (avoids a

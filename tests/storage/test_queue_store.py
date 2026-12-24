@@ -1291,6 +1291,89 @@ def test_a_cancel_the_scheduler_refuses_raises_its_words(monkeypatch):
     assert str(refused.value) == message
 
 
+def test_a_cancel_from_a_process_whose_code_changed_returns_false_and_raises_nothing(
+    started, monkeypatch
+):
+    """No scheduler runs, none can be started from this process's code, and the send
+    says so (``CodeChangedError``). That must not stop a cancel either: the caller goes
+    on to write the run's cancel marker. Nothing was sent, so no request is left."""
+
+    def changed():
+        raise CodeChangedError("Detail was updated. Restart Detail to start new runs.")
+
+    monkeypatch.setattr(queue_store, "ensure_scheduler", _ENSURE_SCHEDULER)
+    monkeypatch.setattr(code_copies.codefiles, "require_unchanged", changed)
+    monkeypatch.setattr(code_copies, "current_copy", lambda: None)
+    with pytest.raises(CodeChangedError):
+        queue_store.ask("cancel", {"entry_id": "q3f9a1c"})  # the send does raise
+    assert queue_store.tell_cancel("q3f9a1c") is False
+    assert queue_store.tell_cancel("q3f9a1c", recording_id="recording_002") is False
+    assert started == [] and _requests() == []
+
+
+def test_a_listed_run_is_found_with_its_place_in_the_queue(
+    experiment_dir, tmp_path_factory
+):
+    """From 1 in the file's order, whatever other experiments' entries are there; 0
+    for a run found only in a waiting ``add``, which has no place yet."""
+    another = queue_stand_in.experiment(tmp_path_factory.mktemp("another"))
+    elsewhere = queue_stand_in.run_entry(another, run_id="run_001")
+    run = queue_stand_in.run_entry(experiment_dir, run_id="run_014")
+    job = queue_stand_in.job_entry(experiment_dir, run_id="an_03")
+    waiting = queue_stand_in.job_entry(experiment_dir, run_id="an_04")
+    _write_queue(_queue_body(entries=[elsewhere, run, job]))
+    queue_store.send_request("add", waiting)
+    queue_store.send_request("add", job)  # applied already: the file's entry counts
+
+    assert queue_store.find_listed(experiment_dir, "processing", "run_014") == (run, 2)
+    assert queue_store.find_listed(experiment_dir, "analysis", "an_03") == (job, 3)
+    assert queue_store.find_listed(experiment_dir, "analysis", "an_04") == (waiting, 0)
+    assert queue_store.find_listed(experiment_dir, "analysis", "an_05") is None
+    assert queue_store.listed_entries() == ([elsewhere, run, job], [waiting])
+
+
+def _with_pieces(experiment_dir, **pieces) -> dict:
+    """A run's entry as the scheduler lists it, each piece with the members given."""
+    entry = queue_stand_in.run_entry(experiment_dir, tuple(pieces), run_id="run_014")
+    entry["steps"][0]["pieces"] = [
+        {**piece, **pieces[piece["key"]]} for piece in entry["steps"][0]["pieces"]
+    ]
+    return entry
+
+
+def test_the_pieces_a_restart_cut_off_and_those_cancelled_alone(experiment_dir):
+    """What a cancel of the run needs of its entry. A cut-off piece that was resumed
+    waits again and keeps its reason until it starts: its job still says ``running``."""
+    cut = {"reason": queue_store.CUT_OFF_REASON}
+    entry = _with_pieces(
+        experiment_dir,
+        recording_001={"state": "cut_off", **cut},
+        recording_002={"state": "waiting", **cut},
+        recording_003={"state": "waiting", "reason": None},
+        recording_004={
+            "state": "running",
+            **cut,
+        },  # it started again: the reason is stale
+        recording_005={"state": "cancelled", "status": "cancelled"},
+        recording_006={"state": "done", "status": "cancelled"},
+    )
+    assert queue_store.cut_off_pieces(entry) == {"recording_001", "recording_002"}
+    assert queue_store.cancelled_pieces(entry) == {"recording_005"}
+    # No entry, and an entry this Detail cannot read the pieces of: none.
+    for nothing in (None, {}, {"steps": "none"}, {"steps": [{"pieces": [7, {}]}]}):
+        assert queue_store.cut_off_pieces(nothing) == frozenset()
+        assert queue_store.cancelled_pieces(nothing) == frozenset()
+
+
+def test_the_scheduler_writes_the_reason_a_cancel_reads():
+    """One text: the scheduler marks a cut-off piece with it, and a cancel tells a
+    cut-off piece that waits again by it."""
+    from detail.executor import scheduler
+
+    assert scheduler.CUT_OFF_REASON is queue_store.CUT_OFF_REASON
+    assert queue_store.CUT_OFF_REASON == "cut off by a restart"
+
+
 def test_a_record_is_not_failed_as_unlisted_in_its_first_minute():
     assert queue_store.NOT_LISTED_AFTER_S == 60
 
