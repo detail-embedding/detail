@@ -107,9 +107,9 @@ COORDINATOR_STOPPED_TEXT = "not run: the run's coordinator stopped"
 NO_RUN_DIR_TEXT = "the entry names no run directory"
 #: Why a piece ended, when the environment its launch saved for its entry is not there,
 #: cannot be read or holds no variable. ``{path}`` is the file in the queue folder.
-ENV_MISSING_TEXT = (
-    "this run's saved environment is missing ({path}). Start the run again."
-)
+#: It names no folder: the text is copied into the run's record, which holds no path of
+#: this computer. The log line beside it says where the file should be.
+ENV_MISSING_TEXT = "this run's saved environment is missing. Start the run again."
 #: A piece's ``reason`` once a restart cut it off. It stays on the piece while the piece
 #: waits again after a resume, and is how the scheduler knows to start a single job's
 #: worker with ``--restarted``.
@@ -2374,9 +2374,8 @@ class Scheduler:
         except (OSError, StoredFormatError):
             base_env = None
         if not base_env:
-            missing = ENV_MISSING_TEXT.format(path=self._env_file(entry_id))
-            self._log(f"{entry_id}: {missing}")
-            return missing
+            self._log(f"{entry_id}: {ENV_MISSING_TEXT} ({self._env_file(entry_id)})")
+            return ENV_MISSING_TEXT
         try:
             proc = _start_process(
                 module,

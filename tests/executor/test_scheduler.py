@@ -97,7 +97,7 @@ _OLDER = (
 )
 _STOPPED = "the process stopped without reporting (it may have been killed)"
 _COPY_MISSING = "This run's copy of Detail's code is missing ({key}), so it was not started. Start the run again."
-_ENV_MISSING = "this run's saved environment is missing ({path}). Start the run again."
+_ENV_MISSING = "this run's saved environment is missing. Start the run again."
 _NOT_STARTED = "the process could not be started: [Errno 2] No such file or directory"
 _NO_RUN_DIR = "the entry names no run directory"
 
@@ -2000,10 +2000,11 @@ def test_an_entry_whose_saved_environment_is_missing_starts_nothing(
         }[file]
         path.write_text(body, encoding="utf-8")
     assert _add(sched, entry) is None
-    text = _ENV_MISSING.format(path=path)
+    # The reason names no folder (it is copied into the run's record); the log does.
+    text = _ENV_MISSING
     assert [(status, reason) for _key, status, reason in ended] == [("failed", text)]
     assert sched.starts.calls == []
-    assert sched.lines.count(f"{entry['id']}: {text}") == 1
+    assert sched.lines.count(f"{entry['id']}: {text} ({path})") == 1
     assert [row["reason"] for row in _read()["not_started"]] == [text]
     assert not path.exists()  # it goes with its entry, whatever it held
 
@@ -2023,7 +2024,7 @@ def _make_unstartable(case: str, sched, entry: dict, tmp_path: Path) -> str:
     assert case == "no saved environment", case
     path = queue_stand_in.env_file(entry)
     path.unlink()
-    return _ENV_MISSING.format(path=path)
+    return _ENV_MISSING
 
 
 _UNSTARTABLE = (
