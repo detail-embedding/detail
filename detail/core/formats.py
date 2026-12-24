@@ -207,8 +207,8 @@ _SET_V130 = "v1.3.0"
 #: The settings of a keypoint track run gained dynamic tracking. The points are stored, so
 #: an older copy reads such a run right. It does not know the setting: a new run started
 #: there from these settings uses the fixed scale. Raising the number would make it refuse
-#: every new keypoint track run, those with the setting off too, so the number stays and the
-#: release note asks for every copy to be updated.
+#: every new keypoint track run, those with the setting off too, so the number stays, and
+#: the release that adds this asks for every copy to be updated.
 _DYNAMIC_TRACKING_CHANGE = (
     "A keypoint track run's settings hold dynamic tracking: `dynamic`, its two transition "
     "scales, the moving speed and the moving window."
