@@ -3262,6 +3262,10 @@ class Experiment:
         recording_ids = list(dict.fromkeys(recording_ids))
         if not recording_ids:
             raise ValueError("recording_ids must be non-empty")
+        # Each recording's checked config, kept for `require_features` below: a default
+        # a recording's check fills in (its compute, say) is only in what that check
+        # returned, never in the shared config the record stores.
+        checked: list[dict] = []
         if module.batch:
             # A batch module validates the whole subset once and its cross-recording step
             # needs the normalized config in the record (there is no per-recording
@@ -3287,8 +3291,12 @@ class Experiment:
                 sdata = recording_store.read_recording(sdir)
                 # Resolve the batch spec per recording before fail-fast validation (§6.5);
                 # the stored run-record config keeps the spec so the coordinator re-resolves.
-                module.validate(
-                    sdir, sdata, module.resolve_upstream_spec(sdir, sdata, dict(config))
+                checked.append(
+                    module.validate(
+                        sdir,
+                        sdata,
+                        module.resolve_upstream_spec(sdir, sdata, dict(config)),
+                    )
                 )
             checks.finish()
         config = _with_model_defaults(module, config)
@@ -3296,6 +3304,8 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch(progress) as code:
+            # The record's config, and what each recording's job will hold.
+            experiment_store.require_features(self._dir, config, *checked)
             # Allocate and reserve under one lock: `next_run_id` is max+1 over a directory scan,
             # so two launches racing between the scan and the write both take the same id and the
             # loser's atomic replace fails on a tmp file the winner already consumed.
@@ -3395,7 +3405,9 @@ class Experiment:
         # The record stores _jsonable(config); restore the typed values before validating,
         # whose checks read compute.backend / prompt.targets as objects (cf. __init__).
         config = _typed_config(record.get("config") or {})
-        errors = self._validate_retry_recordings(module, pending, config, progress)
+        errors, checked = self._validate_retry_recordings(
+            module, pending, config, progress
+        )
         if errors:
             detail = "; ".join(f"{sid}: {err}" for sid, err in errors.items())
             raise ValueError(f"cannot retry run {run_id!r} — {detail}")
@@ -3408,6 +3420,9 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch(progress) as code:
+            # The record as it is stored, and what each pending recording's job will
+            # hold: a default its check fills in is only in what that check returned.
+            experiment_store.require_features(self._dir, record, *checked)
             runs_store.write_run(self._dir, run_id, record)
             # A cancelled run's sentinel outlives its coordinator; leave it and the fresh one
             # stops on its first recording and re-records cancelled (cf. resume_training).
@@ -3447,35 +3462,46 @@ class Experiment:
         recording_ids: list[str],
         config: dict,
         progress: Callable[[str, float, str], None] | None = None,
-    ) -> dict[str, str]:
-        """``{recording_id: reason}`` for every recording that no longer validates.
+    ) -> tuple[dict[str, str], list[dict]]:
+        """``{recording_id: reason}`` for every recording that no longer validates, and
+        the checked config of every one that does (for a batch module, of the subset).
 
         Collects instead of raising on the first: a retry names *every* broken recording so
         the user fixes them in one pass. Broad except is the aggregation boundary — every
         reason is re-raised by the caller, nothing is swallowed.
+
+        The checked configs are what ``retry_run`` passes to ``require_features``: a
+        default a check fills in is only in what the check returned.
         """
         errors: dict[str, str] = {}
+        checked: list[dict] = []
         if module.batch:
             # A batch run has no per-recording validate; re-validate the whole subset once.
             try:
-                module.validate_batch(self._dir, recording_ids, dict(config))
+                checked.append(
+                    module.validate_batch(self._dir, recording_ids, dict(config))
+                )
             except Exception as exc:  # noqa: BLE001 — aggregation boundary
                 errors[recording_ids[0]] = f"{type(exc).__name__}: {exc}"
-            return errors
+            return errors, checked
         checks = _RecordingSteps(self._dir, progress, "Validating", len(recording_ids))
         for sid in recording_ids:
             checks(sid)
             sdir = experiment_store.recording_path(self._dir, sid)
             try:
                 sdata = recording_store.read_recording(sdir)
-                module.validate(
-                    sdir, sdata, module.resolve_upstream_spec(sdir, sdata, dict(config))
+                checked.append(
+                    module.validate(
+                        sdir,
+                        sdata,
+                        module.resolve_upstream_spec(sdir, sdata, dict(config)),
+                    )
                 )
             # Aggregation boundary; see docstring.
             except Exception as exc:  # noqa: BLE001
                 errors[sid] = f"{type(exc).__name__}: {exc}"
         checks.finish()
-        return errors
+        return errors, checked
 
     def _fail_run_record(self, run_id: str, error: str) -> None:
         record = runs_store.read_run(self._dir, run_id)
@@ -3645,6 +3671,13 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(
+                self._dir,
+                lab_cfg.model_dump(),
+                hyperparams,
+                label_compute,
+                train_compute,
+            )
             run_id = distill_store.next_distill_id(self._dir)
             config = {
                 "name": name,
@@ -3725,6 +3758,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, record)
             distill_store.write_run(self._dir, run_id, record)
             # A cancelled run's sentinel outlives its coordinator; clear it so the fresh one
             # doesn't stop on its first stage (cf. retry_run / resume_training).
@@ -4031,6 +4065,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, cfg.model_dump())
             dataset_id = datasets_store.next_dataset_id(self._dir)
             job = DatasetExportJob(
                 job_id=dataset_id,
@@ -4169,6 +4204,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, cfg.model_dump(), compute)
             dataset_id = datasets_store.next_dataset_id(self._dir)
             job = LabelingJob(
                 job_id=dataset_id,
@@ -4457,6 +4493,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, hyperparams, compute)
             model_id = models_store.next_model_id(self._dir)
             job = TrainingJob(
                 job_id=model_id,
@@ -4555,6 +4592,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, job)
             models_store.set_model_status(mdir, "running")
             # A cancelled/partial run left a `cancel` marker in the run dir; clear it or the resumed
             # worker's cancel watcher sees it and immediately re-cancels (cf. api/annotation.py).
@@ -5165,6 +5203,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, _scope_dict(scope), options)
             run_id = export_runs_store.reserve_export_id(self._dir)
             job = ExportJob(
                 job_id=run_id,
@@ -5336,6 +5375,7 @@ class Experiment:
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).
         with code_copies.for_launch() as code:
+            experiment_store.require_features(self._dir, config)
             run_id = analysis_store.reserve_analysis_id(self._dir)
             job = module.build_job(run_id, config)
             # An initial record so the run is discoverable while it runs, written

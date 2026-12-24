@@ -46,8 +46,8 @@ def backend_options(prefix: str = "", subject: str = "Compute backend") -> Calla
             f"{name}devices",
             multiple=True,
             type=int,
-            help=f"CUDA device index (repeatable; needs --{prefix}backend cuda). "
-            "Left out: GPU 0 alone.",
+            help=f"GPU number, as `nvidia-smi` shows it (repeatable; needs "
+            f"--{prefix}backend cuda). Left out: the first GPU the program can see.",
         )(command)
         return click.option(
             f"--{prefix}backend",

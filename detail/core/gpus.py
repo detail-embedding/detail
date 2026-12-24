@@ -1,0 +1,215 @@
+"""The GPUs a process was given, and the devices it uses for them.
+
+**How a process gets its GPUs** (``DESIGN_PLAN.md`` §6 *The job queue*). A process the queue
+starts gets its GPUs in its environment, the way a cluster's scheduler gives them, in two
+variables:
+
+- ``CUDA_VISIBLE_DEVICES``: the given GPUs' UUIDs, comma-separated, in the order given. CUDA
+  takes UUIDs as ``nvidia-smi -L`` prints them, and a UUID cannot be misread under
+  ``CUDA_DEVICE_ORDER``.
+- ``DETAIL_GPUS``: the same GPUs as ``nvidia-smi``'s numbers, comma-separated. It marks a
+  process that was given GPUs, so a ``CUDA_VISIBLE_DEVICES`` a user set for their own reasons
+  is never taken for one.
+
+**This module is the one place that builds those two variables and the one place that reads
+them.** Nothing else in ``detail/`` assigns ``CUDA_VISIBLE_DEVICES``
+(``tests/core/test_gpu_numbering.py``).
+
+**Two numberings, kept apart.** A GPU number a person sees, types or finds in a record is the
+one ``nvidia-smi`` shows (``core/gpu_state.py``). The numbers here that are called *devices*
+are a process's own CUDA device numbers (PyTorch's): used only inside the process, never
+shown and never stored. :func:`devices_for` turns a job's compute target into them, and
+``utils.resolve_device`` joins them into the string a model loads on. Only a number a
+person named is converted (by UUID, ``utils.cuda_ordinals``). A run that names no GPU uses
+the process's own device 0, the first GPU it can see, so a ``CUDA_VISIBLE_DEVICES`` the
+user set keeps working.
+
+Nothing gives a process GPUs yet: the scheduler (#284) calls :func:`grant_env` for the
+processes it starts, and sets ``DETAIL_QUEUE_ENTRY`` in them. Until then every process takes
+the nothing-given branch of each function here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+import os
+
+from detail.core import utils
+from detail.core.dataclasses import ComputeTarget
+
+#: The variable a process the queue started has set. Such a process is given its GPUs and
+#: never picks one for itself.
+QUEUE_ENTRY_ENV = "DETAIL_QUEUE_ENTRY"
+
+_VISIBLE_ENV = "CUDA_VISIBLE_DEVICES"
+_GIVEN_ENV = "DETAIL_GPUS"
+
+#: The UUID ``gpu_state`` gives a Mac's one GPU. It is not a CUDA device, so it is never
+#: put in either variable.
+_MPS_UUID = "mps"
+
+#: This process's own CUDA device 0: the first GPU it can see. What a run that names no GPU
+#: uses, with no conversion from ``nvidia-smi``'s numbers.
+_OWN_FIRST_DEVICE = 0
+
+_GIVEN_NONE = (
+    "this job asks for any free GPU but was given none; it must be started through the "
+    "queue"
+)
+
+
+@dataclass(frozen=True)
+class GrantedGpu:
+    """One GPU given to a process."""
+
+    index: int  # the number nvidia-smi shows
+    uuid: str  # "GPU-…", or "mps"
+    name: str
+
+
+def grant_env(gpus: Sequence[GrantedGpu]) -> dict[str, str]:
+    """``CUDA_VISIBLE_DEVICES`` and ``DETAIL_GPUS`` for the GPUs given; ``{}`` on macOS or
+    for no GPU. The one place that builds them.
+
+    A Mac's GPU (the ``mps`` one) is not a CUDA device and gets neither variable, so a Mac
+    always gets ``{}``.
+    """
+    cuda = [gpu for gpu in gpus if gpu.uuid != _MPS_UUID]
+    if not cuda:
+        return {}
+    return {
+        _VISIBLE_ENV: ",".join(gpu.uuid for gpu in cuda),
+        _GIVEN_ENV: ",".join(str(gpu.index) for gpu in cuda),
+    }
+
+
+def given_gpus() -> list[str] | None:
+    """The GPUs this process was given, as UUIDs in the order given: the entries of
+    ``CUDA_VISIBLE_DEVICES`` when ``DETAIL_GPUS`` is set; ``None`` otherwise (a process the
+    queue did not start, such as the app running a tool)."""
+    if not os.environ.get(_GIVEN_ENV):
+        return None
+    return _entries(os.environ.get(_VISIBLE_ENV))
+
+
+def given_devices() -> list[int] | None:
+    """PyTorch's device numbers for the given GPUs, ``0..n-1``; ``None`` when nothing was
+    given. A process sees only the GPUs it was given, in the order given, so its device
+    numbers are their positions."""
+    given = given_gpus()
+    if given is None:
+        return None
+    return list(range(len(given)))
+
+
+def devices_for(compute: ComputeTarget) -> list[int]:
+    """The CUDA device numbers a job on several GPUs spreads over; ``[]`` for a backend
+    other than cuda.
+
+    The rules of ``utils.resolve_device``, which calls this for cuda:
+
+    - Given GPUs: :func:`given_devices`.
+    - Nothing given, GPU numbers listed: ``utils.cuda_ordinals(compute.device_indices)``.
+      A number a person named is found by UUID, and refused when this process cannot see
+      that GPU.
+    - Nothing given, no number listed (``device_indices`` ``None`` or empty) and
+      ``any_free_gpu`` false: ``[0]``, this process's own device 0, with no conversion.
+      It is the first GPU the process can see, which is GPU 0 unless the user hid it. The
+      computer's GPUs are not read and PyTorch is not asked. This is the one place a
+      process's own numbering decides: a run that names no GPU must keep working under
+      a ``CUDA_VISIBLE_DEVICES`` the user, or a cluster's scheduler, set to hide GPU 0.
+    - Nothing given, ``any_free_gpu``, in a process the queue did not start: the one GPU
+      ``utils.pick_free_gpu`` names, taking this process and its children as its own;
+      device 0 when the computer's GPUs cannot be read.
+
+    **"Device 0" has one meaning here**: this process's own device 0, for a run that names
+    no GPU and for a run asked for any free GPU on a computer whose GPUs cannot be read.
+
+    Raises:
+        ValueError: ``any_free_gpu``, nothing given, in a process the queue started; and
+            what ``cuda_ordinals`` raises for a listed GPU this process cannot see.
+    """
+    if compute.backend != "cuda":
+        return []
+    given = given_devices()
+    if given is not None:
+        return given
+    if compute.device_indices:
+        return utils.cuda_ordinals(list(compute.device_indices))
+    if not compute.any_free_gpu:
+        return [_OWN_FIRST_DEVICE]
+    if os.environ.get(QUEUE_ENTRY_ENV):
+        raise ValueError(_GIVEN_NONE)
+    picked = utils.pick_free_gpu(_own_pids())
+    if picked is None:
+        return [_OWN_FIRST_DEVICE]
+    return utils.cuda_ordinals([picked])
+
+
+def pin_child(device: int) -> None:
+    """In a pool child, before torch is imported: pin the child to the GPU its parent
+    numbers ``device`` (one of :func:`devices_for`'s numbers).
+
+    ``CUDA_VISIBLE_DEVICES`` becomes the entry at position ``device`` of the inherited
+    ``CUDA_VISIBLE_DEVICES`` when one is set: one of the UUIDs the process was given, or an
+    entry of a list the user set. With none set it becomes ``str(device)``: the child
+    inherits ``CUDA_DEVICE_ORDER``, so the number means the same device as in its parent.
+
+    Raises:
+        ValueError: ``CUDA_VISIBLE_DEVICES`` is set and has no entry at that position.
+    """
+    inherited = os.environ.get(_VISIBLE_ENV)
+    entries = _entries(inherited)
+    if not entries:
+        os.environ[_VISIBLE_ENV] = str(device)
+        return
+    if not 0 <= device < len(entries):
+        raise ValueError(
+            f"{_VISIBLE_ENV} is {inherited!r}, which lets this process see "
+            f"{len(entries)} GPU(s); it has no device {device}"
+        )
+    os.environ[_VISIBLE_ENV] = entries[device]
+
+
+def recorded_number(device: int, unread: int | None = None) -> int:
+    """The GPU number Detail stores or shows for this process's CUDA device ``device``: the
+    one ``nvidia-smi`` shows (``utils.shown_gpu_number``).
+
+    Args:
+        device: One of this process's own CUDA device numbers.
+        unread: The number to give where the computer's GPUs cannot be read; ``device``
+            when left out. A pool worker passes its parent's number, which is then the one
+            the run named.
+    """
+    shown = utils.shown_gpu_number(device)
+    if shown is not None:
+        return shown
+    return device if unread is None else unread
+
+
+def shown_device(device: str) -> str:
+    """A device string of ``utils.resolve_device`` as a person reads it: ``"GPU 1"`` by the
+    number ``nvidia-smi`` shows, where the string holds this process's own CUDA numbers;
+    ``"mps"`` and ``"cpu"`` as they are."""
+    numbers = device.split(",")
+    if not all(number.isdigit() for number in numbers):
+        return device
+    return ", ".join(f"GPU {recorded_number(int(number))}" for number in numbers)
+
+
+def _entries(value: str | None) -> list[str]:
+    """The entries of a comma-separated variable; none for one that is unset or empty."""
+    return [entry.strip() for entry in (value or "").split(",") if entry.strip()]
+
+
+def _own_pids() -> frozenset[int]:
+    """This process and every process it started: the ones whose GPU memory is its own
+    when it picks a free GPU. A child that cannot be listed is left out."""
+    import psutil
+
+    try:
+        children = psutil.Process().children(recursive=True)
+    except psutil.Error:
+        children = []
+    return frozenset({os.getpid(), *(child.pid for child in children)})

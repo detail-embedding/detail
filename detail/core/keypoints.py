@@ -10,11 +10,14 @@ returns, not a keypoint type. Each PR fills its own block below.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import field
 
 import numpy as np
 
 from detail.core import records
 from detail.core.dataclasses import ComputeTarget
+from detail.core.dataclasses import optional_compute
+from detail.core.dataclasses import optional_compute_entry
 
 
 # -- keypoints (§26): PR 3 -- what a KeypointModel is handed, and what its scores mean ---- #
@@ -172,6 +175,8 @@ class KeypointTrackJob:
     # skeleton the points follow, read by the skeleton dependents search. None when the
     # detect run had none.
     skeleton_ref: dict | None = None
+    # Where it runs: this computer's CPU, and written only when it is anything else.
+    compute: ComputeTarget = field(default_factory=ComputeTarget.cpu)
 
     def to_dict(self) -> dict:
         return {
@@ -188,6 +193,7 @@ class KeypointTrackJob:
             "skeleton_ref": (
                 None if self.skeleton_ref is None else dict(self.skeleton_ref)
             ),
+            **optional_compute_entry(self.compute),
         }
 
     @classmethod
@@ -195,7 +201,9 @@ class KeypointTrackJob:
         # A job made from a per-track detect run (no ``tracking_run_id``) is refused as a
         # pre-release form where ``job.json`` is read. A key this class has no field for is
         # dropped (``records.known_keys``).
-        return cls(**records.known_keys(d, cls))
+        d = records.known_keys(d, cls)
+        d["compute"] = optional_compute(d)
+        return cls(**d)
 
 
 @dataclass

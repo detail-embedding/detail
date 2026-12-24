@@ -193,6 +193,35 @@ def _machine_state_floor(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _no_real_gpus(tmp_path_factory):
+    """No test reads this computer's GPUs: every test, and every process it starts, reads
+    a computer with no NVIDIA driver (#283).
+
+    ``gpu_state.read_gpus`` returns the reading in the file ``DETAIL_GPU_STATE_FILE`` names
+    and asks NVML nothing. Set for the whole session, like the folders above, so the
+    suite gives the same result on a computer with GPUs and on CI, which has none, and a
+    thread or a child that outlives its test still reads the stand-in. A test that needs
+    GPUs points the variable at a reading of its own (``tests/gpu_readings.py::use``).
+    ``tests/test_machine_state_isolation.py`` is the guard.
+    """
+    from detail.core import gpu_state
+    from tests import gpu_readings
+
+    reading = gpu_readings.write(
+        tmp_path_factory.mktemp("gpu_state_floor") / "no_nvidia_driver.json",
+        state=gpu_readings.NO_NVIDIA_DRIVER["state"],
+        error=gpu_readings.NO_NVIDIA_DRIVER["error"],
+    )
+    previous = os.environ.get(gpu_state.STATE_FILE_ENV)
+    os.environ[gpu_state.STATE_FILE_ENV] = str(reading)
+    yield
+    if previous is None:
+        os.environ.pop(gpu_state.STATE_FILE_ENV, None)
+    else:
+        os.environ[gpu_state.STATE_FILE_ENV] = previous
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _session_code_copy(_machine_state_floor):
     """This test process's copy of Detail's code, held for the whole session (§6 *A run
     keeps its code*).

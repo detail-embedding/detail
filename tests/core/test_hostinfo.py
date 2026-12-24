@@ -32,6 +32,7 @@ import types
 
 from detail.core import buildinfo
 from detail.core import hostinfo
+from tests import gpu_readings
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 
@@ -327,7 +328,96 @@ def test_the_system_report_survives_a_torch_that_will_not_import(monkeypatch):
     monkeypatch.setattr(builtins, "__import__", _no_torch)
     rows = dict(hostinfo.system_report())
     assert rows["PyTorch"] == "not installed, or fails to import"
-    assert rows["GPU"] == "none that PyTorch can use"
+    assert rows["GPU"] == (
+        "no NVIDIA driver library (NVML) was found; PyTorch cannot use CUDA"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# the GPU row: the GPUs of the one reading, by the numbers nvidia-smi shows (#283)
+# --------------------------------------------------------------------------- #
+# The row used to list PyTorch's devices in PyTorch's order, so the number a person read
+# off `detail doctor` was not always the GPU `--device` took that number for. It is now
+# the reading's list, and PyTorch is asked only whether it can use CUDA.
+def _facts(accelerator: str, gpu: str = hostinfo.UNKNOWN) -> dict:
+    return {"accelerator": accelerator, "gpu": gpu, "gpu_memory_gb": hostinfo.UNKNOWN}
+
+
+def _a_48_and_an_11(monkeypatch, tmp_path) -> None:
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, name="NVIDIA RTX A6000", total=51527024640),
+        gpu_readings.gpu(1, name="NVIDIA GeForce RTX 2080 Ti", total=11811160064),
+    )
+
+
+def test_the_gpu_row_lists_the_readings_gpus_by_number_with_their_memory(
+    monkeypatch, tmp_path
+):
+    _a_48_and_an_11(monkeypatch, tmp_path)
+    assert hostinfo._gpu_line(_facts("cuda", gpu="PyTorch's own device 0")) == (
+        "GPU 0: NVIDIA RTX A6000 (48 GB), GPU 1: NVIDIA GeForce RTX 2080 Ti (11 GB); "
+        "PyTorch can use CUDA"
+    )
+
+
+def test_the_gpu_row_says_when_pytorch_cannot_use_the_gpus_it_lists(
+    monkeypatch, tmp_path
+):
+    """A CPU-only PyTorch on an NVIDIA computer: the GPUs are there and are listed."""
+    _a_48_and_an_11(monkeypatch, tmp_path)
+    assert hostinfo._gpu_line(_facts("cpu")) == (
+        "GPU 0: NVIDIA RTX A6000 (48 GB), GPU 1: NVIDIA GeForce RTX 2080 Ti (11 GB); "
+        "PyTorch cannot use CUDA"
+    )
+
+
+def test_the_gpu_row_gives_the_drivers_reason_when_the_gpus_cannot_be_read(
+    monkeypatch, tmp_path
+):
+    """No GPU is listed by a number Detail could not read, even where PyTorch has one."""
+    gpu_readings.use(monkeypatch, tmp_path, state="unreadable", error="GPU is lost")
+    assert hostinfo._gpu_line(_facts("cuda", gpu="NVIDIA RTX A6000")) == (
+        "GPU is lost; PyTorch can use CUDA"
+    )
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        state="none",
+        error="no NVIDIA driver library (NVML) was found",
+    )
+    assert hostinfo._gpu_line(_facts("cpu")) == (
+        "no NVIDIA driver library (NVML) was found; PyTorch cannot use CUDA"
+    )
+
+
+def test_the_gpu_row_of_a_driver_that_lists_no_gpu(monkeypatch, tmp_path):
+    gpu_readings.use(monkeypatch, tmp_path)
+    assert hostinfo._gpu_line(_facts("cpu")) == (
+        "none found by the NVIDIA driver; PyTorch cannot use CUDA"
+    )
+
+
+def test_the_gpu_row_of_a_mac_is_unchanged(monkeypatch, tmp_path):
+    apple = {**gpu_readings.gpu(0, name="Apple GPU", total=0), "uuid": "mps"}
+    gpu_readings.use(monkeypatch, tmp_path, apple, state="skipped")
+    assert hostinfo._gpu_line(_facts("mps", gpu="Apple arm64 (unified memory)")) == (
+        "Apple arm64 (unified memory), through MPS"
+    )
+    gpu_readings.use(monkeypatch, tmp_path, state="skipped")  # an Intel Mac
+    assert hostinfo._gpu_line(_facts("cpu")) == "none that PyTorch can use"
+
+
+def test_the_system_reports_gpu_row_is_the_readings(monkeypatch, tmp_path):
+    """Through the report itself: the row a person pastes into a bug report."""
+    _a_48_and_an_11(monkeypatch, tmp_path)
+    row = dict(hostinfo.system_report())["GPU"]
+    listed, _, pytorch = row.partition("; ")
+    assert listed == (
+        "GPU 0: NVIDIA RTX A6000 (48 GB), GPU 1: NVIDIA GeForce RTX 2080 Ti (11 GB)"
+    )
+    assert pytorch in ("PyTorch can use CUDA", "PyTorch cannot use CUDA")
 
 
 # --------------------------------------------------------------------------- #

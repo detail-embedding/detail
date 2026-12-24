@@ -41,6 +41,7 @@ from detail.configs.keypoint_track import (
     KeypointTrackConfig,
     TemporalDecodeConfig,
 )
+from detail.core.dataclasses import ComputeTarget
 from detail.core.keypoints import KeypointProgressEvent, KeypointTrackJob, TrackPart
 from detail.core.progress import ThrottledProgress, remaining_seconds
 from detail.core.protocols import KeypointTrackMethod
@@ -50,7 +51,11 @@ from detail.core.registries import (
 )
 from detail.core.skeleton import Skeleton
 from detail.core.utils import utc_timestamp
-from detail.executor.runners import ProcessingModule, register_processing_module
+from detail.executor.runners import (
+    ProcessingModule,
+    check_given_compute,
+    register_processing_module,
+)
 from detail.pipeline.pose_match import assign_part, frame_subjects, subject_mask_hw
 from detail.storage import experiment as experiment_store
 from detail.storage import keypoint_runs
@@ -537,6 +542,8 @@ class KeypointTrackModule(ProcessingModule):
         method and its every setting are resolved and written back, so the record names what
         ran (Tenet 9)."""
         model = KeypointTrackConfig.model_validate(config)
+        # Every track method runs on the CPU, so a compute that names a GPU is refused.
+        check_given_compute(config, ["cpu"], what="keypoint tracking")
         recording_dir = Path(recording_dir)
         detect_run_id = config["detect_run_id"]
         entry = {
@@ -638,6 +645,7 @@ class KeypointTrackModule(ProcessingModule):
             skeleton=dict(config["skeleton"]),
             created_at=utc_timestamp(),
             skeleton_ref=config.get("skeleton_ref"),
+            compute=config.get("compute") or ComputeTarget.cpu(),
         )
 
     def extra_record_fields(self, config: dict) -> dict:

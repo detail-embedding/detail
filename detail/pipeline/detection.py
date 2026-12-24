@@ -31,6 +31,7 @@ from detail.configs.detection import (
     BATCHABLE_DEFAULT_BATCH_SIZE,
     DetectionConfig,
 )
+from detail.core import gpus
 from detail.core.dataclasses import (
     ACTIVE_STATUSES,
     DetectionJob,
@@ -401,15 +402,11 @@ def _read_live_parts_status(
 # Decisions + helpers
 # --------------------------------------------------------------------------- #
 def _resolve_device_indices(job: DetectionJob) -> list[int]:
-    if job.compute.backend != "cuda":
-        return []
-    indices = job.compute.device_indices
-    if indices is None or len(indices) == 0:
-        # device_indices=None means GPU 0 alone (§5): spreading a run over every
-        # available GPU when none are named is not built, so the inline single-device
-        # path takes it, and CUDA device-count probing stays with the validator.
-        return [0]
-    return list(indices)
+    """This process's CUDA device numbers for the job's GPUs (``gpus.devices_for``); none
+    for another backend. ``device_indices=None`` means one GPU, the first this process can
+    see (§5): spreading a run over every GPU when none are named is not built, so the
+    inline single-device path takes it."""
+    return gpus.devices_for(job.compute)
 
 
 def _is_multi_gpu(job: DetectionJob, device_indices: list[int]) -> bool:
@@ -600,6 +597,14 @@ class DetectionModule(ProcessingModule):
                     f"detection run {run_entry['id']!r} is already active on this recording"
                 )
         return config
+
+    def gpus_wanted(self, recording_dir, recording_data: dict, config: dict) -> int:
+        """On cuda a GPU per video part, the most its parts can spread over, and at least
+        1: 0 means "needs no GPU", which a cuda job never does, whatever its recording
+        holds. Else the default (1 on mps, 0 on the CPU)."""
+        if config["compute"].backend != "cuda":
+            return super().gpus_wanted(recording_dir, recording_data, config)
+        return max(1, len(recording_store.video_files(recording_data)))
 
     def build_job(self, recording_id: str, run_id: str, config: dict) -> DetectionJob:
         return DetectionJob(

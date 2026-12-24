@@ -601,8 +601,9 @@ def test_train_model_defaults_to_cuda_when_available(tmp_path, monkeypatch):
     with _registered("cuda_stub", CudaStubTrainer):
         Experiment(proj).train_model("m", "dataset_001", "cuda_stub", "yolo11s-seg.pt")
     assert submitted[0].compute.backend == "cuda"  # not CPU by default
-    assert submitted[0].compute.device_indices == [0]
-    # GPU 0 was chosen because CUDA is there; only a device somebody named is checked (#156).
+    # The default names no GPU: the run uses the first one its process can see (#283).
+    assert submitted[0].compute.device_indices is None
+    # cuda was chosen because CUDA is there; only a device somebody named is checked (#156).
     assert checked == []
 
 

@@ -63,6 +63,13 @@ detail/
 │   │                     # `detail doctor`'s System section; the one NVIDIA driver reader (NVML);
 │   │                     # §6 the library facts: dependency_problems (doctor's Library versions
 │   │                     # check) and libraries_changed (a run's check before each recording)
+│   ├── gpu_state.py      # the one reader of the computer's GPUs (NVML): read_gpus, whose GPU
+│   │                     # numbers are the ones nvidia-smi shows, and in_use_by_others, the one
+│   │                     # rule for a GPU that something other than Detail is using
+│   ├── gpus.py           # the one place that builds and reads a process's given GPUs
+│   │                     # (CUDA_VISIBLE_DEVICES and DETAIL_GPUS): grant_env, given_gpus,
+│   │                     # devices_for (a job's own CUDA device numbers), pin_child; and back,
+│   │                     # recorded_number / shown_device (what a record and a person read)
 │   ├── installed.py      # is_importable: the one package probe; re-reads .pth files on a
 │   │                     # miss so an editable install made with the app open is seen;
 │   │                     # torch_reinstall_command: the one PyTorch reinstall, with the
@@ -118,6 +125,8 @@ detail/
 │   ├── stream_csv.py     # the CSV stream importer's config (§3)
 │   ├── stream_select.py  # MED-PC session / BORIS observation+subject selectors (§3)
 │   ├── windows.py        # §23 the window model: where a measure is evaluated
+│   ├── compute.py        # ComputeChoice: the one model of the compute choice (backend, GPUs),
+│   │                     # and the ComputeTarget it names (§5 *Compute targeting*)
 │   ├── display.py        # view parameters: what a finished result shows, not what a run computes
 │   ├── describe.py       # renders the generated parameter reference from the models (§7)
 │   ├── baselines.py      # loads named presets from configs/baselines/ (none ship today)

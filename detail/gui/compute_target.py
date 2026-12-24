@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from PyQt6.QtWidgets import QComboBox, QFormLayout
 
+from detail.core import gpus
 from detail.core.dataclasses import ComputeTarget
 from detail.core.utils import available_backends, best_supported_backend
 from detail.gui.help_ui import help_button, label_with
@@ -22,6 +23,17 @@ from detail.gui.spin import IntSpin
 _ALL_BACKENDS = ["cuda", "mps", "cpu"]
 _MAX_DEVICE_INDEX = 8
 _NONE_AVAILABLE = "(none available)"
+
+
+def _first_gpu() -> int:
+    """The GPU number the device box starts on: the first GPU this process can see, which
+    is what a run that names no GPU uses, by the number ``nvidia-smi`` shows.
+
+    The box always names a GPU, so starting on 0 would name ``nvidia-smi``'s GPU 0 for a
+    user who chose nothing: refused where ``CUDA_VISIBLE_DEVICES`` hides that GPU, and the
+    slower card on a computer where it is not the one PyTorch puts first.
+    """
+    return gpus.recorded_number(0) if "cuda" in available_backends() else 0
 
 
 class ComputeTargetRow:
@@ -36,6 +48,7 @@ class ComputeTargetRow:
         self.backend = QComboBox()
         self.device = IntSpin()
         self.device.setRange(0, _MAX_DEVICE_INDEX)
+        self.device.setValue(_first_gpu())
         self.backend.currentTextChanged.connect(self._sync_device_enabled)
         self.set_backends(_ALL_BACKENDS)
 

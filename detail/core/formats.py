@@ -153,11 +153,26 @@ class ExperimentFeature:
     detector: str  # "module:function": does a stored body hold it? (for the file check)
 
 
-#: The features that raise the experiment's number. No row as of ``v1.1.0``: each feature
-#: that stores something an older copy would misread adds its row, its case in
-#: ``core/stored_features.job_features``, and its call to
-#: ``storage/experiment.require_number``, in the change that adds the feature.
-EXPERIMENT_FEATURES: dict[str, ExperimentFeature] = {}
+#: The features that raise the experiment's number. Each feature that stores something an
+#: older copy would misread adds its row and its case in
+#: ``core/stored_features.job_features``, in the change that adds the feature. Every launch
+#: already passes what it is about to write to ``storage/experiment.require_features``,
+#: which raises the number for each feature the detector finds.
+EXPERIMENT_FEATURES: dict[str, ExperimentFeature] = {
+    "compute_field": ExperimentFeature(
+        id="compute_field",
+        label='the GPU choice "any free GPU"',
+        stored="a compute block that holds `any_free_gpu`, in any record that stores one",
+        why=(
+            "a copy older than v1.1.0 builds a ComputeTarget with `cls(**d)` and stops "
+            "with a TypeError on the key (detail/core/dataclasses.py:339 at 5f632dc, the "
+            "last change before v1.1.0)"
+        ),
+        owner="#281",
+        raised_by="detail.storage.experiment:require_features",
+        detector="detail.core.stored_features:job_features",
+    ),
+}
 
 
 @dataclass(frozen=True)

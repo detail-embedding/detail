@@ -639,6 +639,9 @@ def keypoint_dataset(
     # The copy is taken once the launch has passed its checks, and before its first
     # write in the experiment: a refused launch makes none (§6 *A run keeps its code*).
     with code_copies.for_launch() as code:
+        experiment_store.require_features(
+            experiment.dir, cfg.model_dump(), teacher, compute
+        )
         dataset_id = datasets_store.next_dataset_id(experiment.dir)
         job = KeypointDatasetJob(
             job_id=dataset_id,
@@ -770,6 +773,14 @@ def distill_keypoints(
     # The copy is taken once the launch has passed its checks, and before its first
     # write in the experiment: a refused launch makes none (§6 *A run keeps its code*).
     with code_copies.for_launch() as code:
+        experiment_store.require_features(
+            experiment.dir,
+            cfg.model_dump(),
+            teacher,
+            compute,
+            hyperparams,
+            train_compute,
+        )
         run_id = distill_store.next_distill_id(experiment.dir)
         config = {
             "name": str(name).strip(),

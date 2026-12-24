@@ -210,12 +210,23 @@ _SOURCES = (
     "detail/api/recording.py",
 )
 #: A call whose name has one of these words between underscores writes something: a
-#: record, a reserved id, a folder, a status, a cleared flag.
+#: record, a reserved id, a folder, a status, a cleared flag, the experiment's number
+#: (``require_features`` and ``require_number`` write ``config.yaml``).
 _WRITE_WORDS = frozenset(
     "write reserve mkdir clear init create save register unlink remove rename touch "
-    "set next reconcile".split()
+    "set next reconcile require".split()
 )
 _BUILTINS = frozenset({"set", "next"})
+#: Calls with a write word in their name that every launch makes before its copy, on
+#: purpose, and that write nothing in the experiment's own files.
+_CHECKS_BEFORE_THE_COPY = frozenset(
+    {
+        # Asks for the experiment's lock: the first line of every launch (§15).
+        "require_experiment_lock",
+        # Compares the code's files with the start's, and only reads.
+        "require_unchanged",
+    }
+)
 #: Writes a launch makes before it takes its copy, each with why that is right.
 _WRITES_BEFORE_THE_COPY = {
     ("run_export", "mkdir"): "the user's own export folder, outside the experiment; a "
@@ -260,7 +271,7 @@ def writes_before_the_copy(source: str) -> dict[tuple[str, str], int]:
                 if not isinstance(call, ast.Call):
                     continue
                 name = _called(call)
-                if name in _BUILTINS or name == "require_experiment_lock":
+                if name in _BUILTINS or name in _CHECKS_BEFORE_THE_COPY:
                     continue
                 if _WRITE_WORDS & set(name.strip("_").split("_")):
                     found[(node.name, name)] = call.lineno
@@ -312,6 +323,7 @@ def test_the_scan_would_catch_a_write_moved_above_the_copy():
                 run_id = analysis_store.reserve_analysis_id(self._dir)
                 runs_store.set_coordinator_pid(self._dir, run_id, 1)
                 chosen = set(config)
+                experiment_store.require_features(self._dir, config)
                 with code_copies.for_launch() as code:
                     analysis_store.write_analysis_yaml(adir, {})
                     executor.submit(job, code=code)
@@ -322,4 +334,85 @@ def test_the_scan_would_catch_a_write_moved_above_the_copy():
     assert writes_before_the_copy(planted) == {
         ("run_new", "reserve_analysis_id"): 7,
         ("run_new", "set_coordinator_pid"): 8,
+        # Raising the experiment's number writes config.yaml (#283).
+        ("run_new", "require_features"): 10,
     }
+
+
+# --- the experiment's number is raised first, inside the copy -------------------------- #
+def launches_that_do_not_raise_the_number_first(source: str) -> list[str]:
+    """The launches in ``source`` whose ``with code_copies.for_launch(...)`` block does
+    not start with a call to ``require_features``."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        block = next((s for s in node.body if _is_for_launch(s)), None)
+        if block is None:
+            continue
+        first = block.body[0]
+        raises_first = (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Call)
+            and _called(first.value) == "require_features"
+        )
+        if not raises_first:
+            found.append(node.name)
+    return sorted(found)
+
+
+def test_every_launch_raises_the_experiments_number_first_inside_its_copy():
+    """A launch that writes a feature of ``formats.EXPERIMENT_FEATURES`` raises the
+    experiment's number before the first file that holds it (``DESIGN_PLAN.md`` §3 *The
+    experiment's number*), through ``storage/experiment.require_features``. The call is
+    placed by hand in each launch, as the first statement of its copy block: after the
+    checks and the copy, so a refused launch raises nothing, and before any record, job
+    or reserved id. A launch without it writes files that a copy of Detail older than
+    ``v1.1.0`` misreads, in an experiment that copy still opens.
+
+    ``tests/api/test_experiment_number.py`` follows real launches through it; this reads
+    the source for the launches those do not reach. The scan above is what fails when
+    the call is moved above the block."""
+    repo = Path(__file__).resolve().parents[2]
+    missing = {}
+    for relative in _SOURCES:
+        source = (repo / relative).read_text(encoding="utf-8-sig")
+        for name in launches_that_do_not_raise_the_number_first(source):
+            missing[name] = relative
+    assert missing == {}, (
+        "these launches do not call experiment_store.require_features as the first "
+        f"statement of their `with code_copies.for_launch(...)` block: {missing}"
+    )
+
+
+def test_the_scan_would_catch_a_launch_that_does_not_raise_the_number_first():
+    planted = textwrap.dedent("""
+        class Experiment:
+            def raises_first(self, config):
+                with code_copies.for_launch() as code:
+                    experiment_store.require_features(self._dir, config)
+                    executor.submit(job, code=code)
+
+            def never_raises(self, config):
+                with code_copies.for_launch() as code:
+                    executor.submit(job, code=code)
+
+            def raises_after_its_first_write(self, config):
+                with code_copies.for_launch(progress) as code:
+                    run_id = analysis_store.reserve_analysis_id(self._dir)
+                    experiment_store.require_features(self._dir, config)
+                    executor.submit(job, code=code)
+
+            def raises_above_the_copy(self, config):
+                experiment_store.require_features(self._dir, config)
+                with code_copies.for_launch() as code:
+                    executor.submit(job, code=code)
+
+            def not_a_launch(self):
+                runs_store.write_run(self._dir, "run_001", {})
+        """)
+    assert launches_that_do_not_raise_the_number_first(planted) == [
+        "never_raises",
+        "raises_above_the_copy",
+        "raises_after_its_first_write",
+    ]

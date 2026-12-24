@@ -3,11 +3,19 @@
 A real, locally built checkpoint (no download) run through Ultralytics, so this file is in the
 ``slow`` tier. The segmentation model's check is in ``tests/models/test_trained_yolo.py``; this
 is the pose student's, through ``TrainedYoloPose`` (§26 *Execution*).
+
+Also here: which GPU Ultralytics means by the device number it is given (#283).
 """
+
+import os
+import pathlib
+import tomllib
 
 import numpy as np
 import pytest
+from packaging.requirements import Requirement
 
+import detail
 from detail.core.keypoints import InstanceFrame
 from detail.core.skeleton import Skeleton
 from detail.models import yolo_pose
@@ -110,3 +118,38 @@ def test_predict_batch_is_ultralytics_predict_split_at_its_own_stages(tmp_path):
     predictor.inference = counted
     model.predict_batch(batches[0])
     assert forwards == [3]
+
+
+def test_ultralytics_uses_a_device_number_as_this_process_own(monkeypatch):
+    """Detail hands Ultralytics this process's own CUDA number (``utils.resolve_device``).
+    Before 8.4.87 Ultralytics wrote that number into ``CUDA_VISIBLE_DEVICES`` and loaded on
+    ``cuda:0``. With CUDA already started, which matching a named GPU's id does, the write
+    did nothing and ``--device 1`` ran on GPU 0; before that, it moved a process given one
+    GPU by its id onto GPU 0. So the installed one must do neither, and ``pyproject.toml``
+    must not allow one that does. Stands in for a computer with two GPUs."""
+    pytest.importorskip("ultralytics")
+    import torch
+
+    import_ultralytics()
+    from ultralytics.utils import torch_utils
+
+    chosen = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "set_device", chosen.append)
+    monkeypatch.setattr(torch_utils, "get_gpu_info", lambda index: f"GPU {index}")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-aaaa,GPU-bbbb")
+
+    assert torch_utils.select_device("1", verbose=False) == torch.device("cuda:1")
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "GPU-aaaa,GPU-bbbb"
+
+
+@pytest.mark.parametrize(
+    ("version", "allowed"), [("8.4.86", False), ("8.4.87", True), ("8.5.0", False)]
+)
+def test_the_project_allows_no_ultralytics_that_rewrites_the_variable(version, allowed):
+    root = pathlib.Path(detail.__file__).parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8-sig"))
+    (line,) = project["project"]["optional-dependencies"]["yolo"]
+    assert Requirement(line).specifier.contains(version) is allowed

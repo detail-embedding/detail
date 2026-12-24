@@ -2154,9 +2154,9 @@ Every command that runs a model takes:
 
 - `--backend {cpu,cuda,mps}`. Left out, the fastest this machine has that the model runs on
   (CUDA, then MPS, then CPU)
-- `--device N`: CUDA device index, **repeatable** for multiple GPUs. It needs `--backend cuda`;
-  without it the command stops and says so. Left out, a CUDA run uses GPU 0 alone, not every
-  GPU the machine has
+- `--device N`: a GPU number, as `nvidia-smi` and `detail doctor` show it, **repeatable** for
+  multiple GPUs. It needs `--backend cuda`; without it the command stops and says so. Left
+  out, a CUDA run uses the first GPU the program can see, not every GPU the machine has
 
 A command with two steps that run in different places names them: `--label-backend` /
 `--label-device` and `--train-backend` / `--train-device`.

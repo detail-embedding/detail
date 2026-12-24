@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import pytest
 
 from detail.api._runner_modules import PIPELINE_RUNNERS
+from detail.core.dataclasses import ComputeTarget
 from detail.core.dataclasses import _JOB_TAGS, _JOB_TYPES
 from detail.executor.runners import (
     ANALYSIS_MODULES,
@@ -84,3 +85,25 @@ def test_register_raises_on_id_taken_by_a_processing_module():
     import_runner_modules(PIPELINE_RUNNERS)  # registers detection/tracking/...
     with pytest.raises(ValueError, match="already registered"):
         register_analysis_module(_dummy_analysis_cls("detection"))  # cross-family clash
+
+
+# --- gpus_wanted (#283): how many GPUs this run's job can use --------------------------- #
+def test_gpus_wanted_defaults_to_none_for_an_analysis_module():
+    module = _dummy_analysis_cls()()
+    assert module.gpus_wanted({}) == 0
+    assert module.gpus_wanted({"compute": ComputeTarget.cpu()}) == 0
+
+
+def test_no_registered_analysis_module_wants_a_gpu():
+    """The table of #283 step 9: analysis modules run on the CPU, so each takes the
+    default and the queue gives its run no GPU."""
+    import_runner_modules(PIPELINE_RUNNERS)
+    modules = {
+        module_id: module
+        for module_id, module in ANALYSIS_MODULES.items()
+        if type(module).__module__.startswith("detail.")
+    }
+    assert {"location_export", "query", "temporal_clustering"} <= set(modules)
+    for module_id, module in modules.items():
+        assert type(module).gpus_wanted is AnalysisModule.gpus_wanted, module_id
+        assert module.gpus_wanted({"source_recording_ids": ["recording_001"]}) == 0
