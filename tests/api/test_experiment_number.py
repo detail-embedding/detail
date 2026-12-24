@@ -643,6 +643,51 @@ def test_the_same_launch_on_the_cpu_or_named_gpus_stays_at_1(study, launched, co
     assert _number(study.dir) == 1
 
 
+def test_a_launch_with_nothing_chosen_writes_any_free_gpu_and_raises_the_number_first(
+    study, launched, added
+):
+    """**The default is any free GPU from #285 on**, so the first GPU run an experiment
+    makes with nothing chosen holds the feature. No compute is named here. The
+    recording's check fills in the default, and the launch raises the number from that
+    checked config: after it has its copy of the code, and before its record exists.
+    The job the run's coordinator then writes says ``any_free_gpu: true``, in an
+    experiment already at 2, and the queue is told the run may have any GPU."""
+    with pytest.raises(_Stopped):
+        _detect(study, None)
+    assert launched["copies"] == [1]
+    assert launched["records"] == [2]
+    (entry,) = added["entries"]
+    assert entry["steps"][0]["allowed_gpus"] == "any"
+    # The run's own record names no compute: only the recording's checked config does.
+    assert runs_store.read_run(study.dir, "run_001")["config"]["compute"] is None
+    _drive(study, "run_001")
+    assert launched["numbers"] == [2]
+    (job,) = launched["jobs"]
+    assert job.compute == ANY_FREE_GPU
+    assert job_to_dict(job)["compute"]["any_free_gpu"] is True
+    assert stored_features.job_features(job_to_dict(job)) == {"compute_field"}
+    assert _number(study.dir) == 2
+
+
+def test_the_same_launch_where_pytorch_sees_no_gpu_runs_on_the_cpu_and_stays_at_1(
+    study, launched, added, monkeypatch
+):
+    """The default is the fastest backend the computer has, and any free GPU only on
+    cuda: with no NVIDIA GPU the run is on the CPU, holds no feature, and an experiment
+    used only there stays one an older Detail opens."""
+    monkeypatch.setattr(core_utils, "cuda_available", lambda: False)
+    with pytest.raises(_Stopped):
+        _detect(study, None)
+    assert (launched["copies"], launched["records"]) == ([1], [1])
+    (entry,) = added["entries"]
+    assert entry["steps"][0]["allowed_gpus"] == []
+    _drive(study, "run_001")
+    (job,) = launched["jobs"]
+    assert job.compute == ComputeTarget.cpu()
+    assert stored_features.job_features(job_to_dict(job)) == set()
+    assert _number(study.dir) == 1
+
+
 def test_a_launch_its_check_refuses_raises_nothing(study, launched):
     """Asked for any free GPU, and refused for its prompt: the number is raised after
     the launch's full check, so a refused launch leaves the experiment as it was."""
@@ -800,9 +845,10 @@ def test_a_retry_of_a_run_stored_with_any_free_gpu_raises_the_number(
 # what was left out: its compute, for one. Handed the shared config, ``require_features``
 # never saw that compute, so once a check fills in "any free GPU" (the default from #285
 # on) the run's jobs would hold the feature in an experiment still at 1. So each launch
-# passes what it will store after every default is filled in. Nothing fills in "any free
-# GPU" yet, so the default is stood in here: a module whose check fills it in, and
-# ``default_compute`` itself for the launches that resolve it.
+# passes what it will store after every default is filled in. "Any free GPU" is the
+# default from #285 on (``core.utils.default_compute``): the distill launches below resolve
+# the real one, and a stand-in module's check fills it in for the launches over
+# recordings, so those do not depend on a real stage.
 
 
 @dataclasses.dataclass
@@ -966,14 +1012,13 @@ def _distill(study, **compute) -> None:
     )
 
 
-def test_a_distill_left_to_a_default_of_any_free_gpu_raises_the_number_first(
-    study, distill_records, no_coordinator, monkeypatch
+def test_a_distill_left_to_the_default_of_any_free_gpu_raises_the_number_first(
+    study, distill_records, no_coordinator
 ):
     """Neither stage's compute is named. The launch resolves both, and passes them as
-    resolved, never the ``None`` the caller gave: with the default stood in as "any free
-    GPU", the number is 2 before the run's record exists, and the record holds the
-    choice for both stages."""
-    monkeypatch.setattr(core_utils, "default_compute", lambda supported: ANY_FREE_GPU)
+    resolved, never the ``None`` the caller gave: the default is "any free GPU", so the
+    number is 2 before the run's record exists, and the record holds the choice for both
+    stages."""
     with pytest.raises(_Stopped):
         _distill(study)
     assert distill_records[0] == 2
@@ -986,9 +1031,8 @@ def test_a_distill_left_to_a_default_of_any_free_gpu_raises_the_number_first(
 
 @pytest.mark.parametrize("left_out", ["label_compute", "train_compute"])
 def test_one_distill_stage_left_to_the_default_is_enough(
-    study, distill_records, no_coordinator, monkeypatch, left_out
+    study, distill_records, no_coordinator, left_out
 ):
-    monkeypatch.setattr(core_utils, "default_compute", lambda supported: ANY_FREE_GPU)
     named = {"label_compute": ComputeTarget.cpu(), "train_compute": ComputeTarget.cpu()}
     del named[left_out]
     with pytest.raises(_Stopped):
@@ -996,16 +1040,19 @@ def test_one_distill_stage_left_to_the_default_is_enough(
     assert distill_records[0] == 2
 
 
-def test_a_distill_left_to_todays_default_stays_at_1(
-    study, distill_records, no_coordinator
+def test_a_distill_left_to_the_default_where_pytorch_sees_no_gpu_stays_at_1(
+    study, distill_records, no_coordinator, monkeypatch
 ):
-    """Today's default names no GPU and is not "any free GPU": nothing is raised."""
+    """The default is any free GPU only on cuda. On a computer with no NVIDIA GPU both
+    stages resolve to the CPU, which holds no feature: nothing is raised."""
+    monkeypatch.setattr(core_utils, "cuda_available", lambda: False)
     with pytest.raises(_Stopped):
         _distill(study)
     assert set(distill_records) == {1}
     (run_dir,) = no_coordinator
     stored = distill_store.read_run(study.dir, run_dir.name)["config"]
-    assert stored["train_compute"] == ComputeTarget("cuda", None, None, None).to_dict()
+    assert stored["label_compute"] == ComputeTarget.cpu().to_dict()
+    assert stored["train_compute"] == ComputeTarget.cpu().to_dict()
     assert _number(study.dir) == 1
 
 
