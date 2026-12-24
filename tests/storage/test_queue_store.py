@@ -40,6 +40,7 @@ import psutil
 import pytest
 from pydantic import ValidationError
 
+from detail.configs import queue as queue_config
 from detail.configs.queue import QueueSettings
 from detail.core import atomic
 from detail.core import formats
@@ -1246,7 +1247,26 @@ def test_every_part_of_the_queues_files_is_open_in_a_file_its_writer_wrote(
         assert (name, 1, 1) in shapes.NO_SAMPLE_YET
 
 
+@pytest.mark.parametrize(
+    ("cores", "slots"),
+    [(1, 1), (2, 1), (3, 1), (4, 2), (6, 3), (15, 7), (16, 8), (32, 8), (128, 8)],
+)
+def test_the_default_number_of_runs_without_a_gpu_goes_by_the_cores(
+    monkeypatch, cores, slots
+):
+    """Half the cores, at least one and at most eight."""
+    monkeypatch.setenv(queue_config.CORES_ENV, str(cores))
+    assert queue_config.default_cpu_slots() == slots == QueueSettings().cpu_slots
+    # With nothing set it is the computer's own count; one that cannot be told is two.
+    monkeypatch.delenv(queue_config.CORES_ENV)
+    monkeypatch.setattr(queue_config.os, "cpu_count", lambda: cores)
+    assert queue_config.default_cpu_slots() == slots
+    monkeypatch.setattr(queue_config.os, "cpu_count", lambda: None)
+    assert queue_config.default_cpu_slots() == 1
+
+
 def test_the_queues_one_setting_has_its_bounds_and_its_words():
+    # Every test's computer has four cores (`tests/conftest.py`).
     assert QueueSettings().cpu_slots == 2
     assert QueueSettings(cpu_slots=1).cpu_slots == 1
     assert QueueSettings(cpu_slots=64).cpu_slots == 64

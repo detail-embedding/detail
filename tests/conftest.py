@@ -488,6 +488,9 @@ def _no_scheduler_outlives_its_test(_isolate_machine_storage, monkeypatch):
     from detail.storage import locations
 
     monkeypatch.setenv("DETAIL_SCHEDULER_IDLE_EXIT_S", "1")
+    # Four cores, so two runs that need no GPU at once: the queue's default goes by the
+    # computer's cores, and which run waits must not differ from one computer to the next.
+    monkeypatch.setenv("DETAIL_CPU_CORES", "4")
     yield
     queues = locations.CONFIG_DIR / "queue"
     if not queues.is_dir():

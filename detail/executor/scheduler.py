@@ -1537,9 +1537,16 @@ class Scheduler:
         self._reading = reading
         self._forget_gone_gpu_processes()
         taken = self._taken_gpus()
-        # Whose memory is whose matters only where the driver lists a process.
-        listed = any(gpu.compute_processes for gpu in reading.gpus)
-        own = self._own_pids() if listed else frozenset()
+        # Whose memory is whose matters only where the driver gives a listed process a
+        # figure: nothing else is taken off a GPU's memory in use (`in_use_by_others`).
+        # A Windows desktop lists programs with no figure in every reading, and the look
+        # at every process of the computer cost 34 ms a tick there, for nothing.
+        figured = any(
+            process.used_memory_bytes is not None
+            for gpu in reading.gpus
+            for process in gpu.compute_processes
+        )
+        own = self._own_pids() if figured else frozenset()
         rows = []
         for gpu in reading.gpus:
             mps = gpu.uuid == "mps"

@@ -1473,6 +1473,31 @@ def test_the_macs_one_gpu_is_given_to_one_piece_at_a_time(
     assert "CUDA_VISIBLE_DEVICES" not in env and "DETAIL_GPUS" not in env
 
 
+def test_details_own_processes_are_looked_up_only_where_a_listed_one_has_a_figure(
+    make, monkeypatch, tmp_path
+):
+    """Whose memory is whose changes a GPU's use only where the driver gives a listed
+    process a memory figure. A Windows desktop lists programs with no figure in every
+    reading: the look at every process of the computer is then left out."""
+    no_figure = gpu_readings.gpu(0, used=GIB, processes=((_free_pid(), None),))
+    reading = gpu_readings.use(monkeypatch, tmp_path, no_figure)
+    sched = make()
+    looks = []
+    own_pids = sched._own_pids
+    monkeypatch.setattr(sched, "_own_pids", lambda: looks.append(1) or own_pids())
+    assert sched.tick()
+    assert looks == [] and _read()["gpus"][0]["use"] == "free"
+    # With a figure, it is asked: the figure is taken off only when the process is ours.
+    mine, other = os.getpid(), _free_pid()
+    gpu_readings.write(
+        reading,
+        gpu_readings.gpu(0, used=40 * GIB, processes=((mine, 30 * GIB), (other, None))),
+    )
+    _reread_gpus(sched)
+    assert sched.tick()
+    assert looks == [1] and _read()["gpus"][0]["use"] == "other"
+
+
 def test_a_gpu_another_program_uses_is_not_given_until_the_user_says_start_anyway(
     make, exp, monkeypatch, tmp_path
 ):
