@@ -2647,7 +2647,7 @@ dependencies:                    # PEP 508 requirements, as declared, in order
   # …
 optional:                        # every extra but the tooling extras (dev, docs)
   torch: ["torch<2.16", "torchvision", "huggingface_hub", "transformers>=4.50,<5"]
-  yolo: ["ultralytics>=8.4,<8.5"]
+  yolo: ["ultralytics>=8.4.87,<8.5"]
   # …
 ```
 
@@ -3937,7 +3937,9 @@ class GpuReader:
 | what the scheduler gives, `queue.json`'s `gpus`, `DETAIL_GPUS`, `job.json`'s `gpus`, the waiting texts, messages | the same numbers |
 | a worker the queue gave GPUs to | it gets them as UUIDs and numbers them 0 to n-1 inside (*How a piece gets its GPUs*) |
 | a process the queue gave no GPUs (a tool run in the app's or a command's own process, a test, a script that calls a runner) | the numbers a person named become this process's CUDA numbers by UUID, through `cuda_ordinals` (below). A run that names no GPU is not converted: it uses the process's own device 0 (below) |
-| a part's `gpu` in the results of a detection or an embedding run on several GPUs | the number `nvidia-smi` shows for the GPU the part's pool worker is pinned to, found by UUID (`core/utils.py::shown_gpu_number`, the inverse of `cuda_ordinals`); where the GPUs cannot be read, the number the run named |
+| a part's `gpu` in the results of a detection or an embedding run on several GPUs | the number `nvidia-smi` shows for the GPU the part's pool worker is pinned to, found by UUID (`core/utils.py::shown_gpu_number`, the inverse of `cuda_ordinals`); where the GPUs cannot be read, the number the run named (`core/gpus.py::recorded_number`) |
+| the keypoint teacher test's "Ran on", in the app and on the command line | `GPU {n}` by the number `nvidia-smi` shows (`core/gpus.py::shown_device`), never the string a model is loaded with |
+| a number handed to Ultralytics | the process's own, on a new training and on a resumed one: left out of a resume, Ultralytics takes the number saved in the checkpoint, which was another process's. `ultralytics` is not below 8.4.87, because an older one rewrites `CUDA_VISIBLE_DEVICES` with the number it is given |
 
 ```python
 # core/utils.py
@@ -3994,7 +3996,7 @@ class ComputeTarget:
 
 - **"Any free GPU" is its own field**, not a new meaning of `device_indices: null`, because null already means "no GPU named" (GPU 0, unless it is hidden) in every record on disk.
 - **Serialization.** `to_dict` writes today's four keys in today's order, then `any_free_gpu` only when it is true. So a job that does not use it keeps today's shape. `from_dict` reads as today (`records.known_keys`).
-- **The default becomes any free GPU.** `core/utils.py::default_compute` returns, for cuda, `any_free_gpu=True, device_indices=None`. Until the queue starts every run it returns `device_indices=None` with `any_free_gpu` false: no GPU named, never `[0]`, which could not be told from a typed `--device 0` once stored (*One GPU numbering*, a run that names no GPU). The command line builds the same when `--device` is left out; the app's compute row names a number the user sees and can change, which is a named number. Only the scheduler can choose a free GPU, which is why the default changes with this feature and not before.
+- **The default becomes any free GPU.** `core/utils.py::default_compute` returns, for cuda, `any_free_gpu=True, device_indices=None`. Until the queue starts every run it returns `device_indices=None` with `any_free_gpu` false: no GPU named, never `[0]`, which could not be told from a typed `--device 0` once stored (*One GPU numbering*, a run that names no GPU). The command line builds the same when `--device` is left out; the app's compute row names a number the user sees and can change, which is a named number. It starts on the GPU a run that names none would use (`core/gpus.py::recorded_number(0)`), not on 0, so a user who changes nothing gets the same GPU from the app as from the command line. Only the scheduler can choose a free GPU, which is why the default changes with this feature and not before.
 - **Older forms.** A record from before has no `any_free_gpu`, so `device_indices: null` reads as no GPU named (GPU 0 under the queue; in a process the queue did not start, its own device 0) and `[n, …]` as those GPUs. A retry, or a script built from an old record's stored config, keeps that meaning. Only a new choice made on a surface defaults to any free GPU. The app's **Start from** has never restored where a run runs, so it shows the form's own choice, Any free GPU.
 - **`any_free_gpu` is an experiment feature**, the first row of `EXPERIMENT_FEATURES` (§2 *Stored formats*; §3 *The experiment's number*): id `compute_field`, a stored `ComputeTarget` that holds `any_free_gpu`, in any record that stores one. A copy older than `v1.1.0` builds the class with `cls(**d)` and stops with a `TypeError` on every read of the job. It is raised by the launch, inside its copy block and just before its record (*Adding work*, step 5). `core/stored_features.py::job_features` gains its case: `compute_field` for a compute block that holds `any_free_gpu`. So **the first GPU run started with the default choice raises the experiment's number**; an experiment used only on the CPU, or only with GPU numbers named, stays at 1. A copy from `v1.1.0` up to this feature reads past the key: a retry made there runs on GPU 0, at once, with no queue.
 - **On macOS** a job with backend `mps` carries `device_indices: None` and `any_free_gpu: False`. GPU numbers and any free GPU are for cuda only.
@@ -6001,7 +6003,7 @@ class Trainer(ABC):
 
     def resolved_settings(self, model_dir: Path) -> dict:
         """What the backend actually trained with — its name, version and every resolved
-        setting, machine paths left out — recorded as model.yaml → trained_with."""
+        setting, machine paths and the device number left out — recorded as model.yaml → trained_with."""
 ```
 
 ---
@@ -6332,7 +6334,8 @@ trained_with:               # trainer.resolved_settings(): what the backend actu
   backend: "ultralytics"
   version: "8.4.70"
   args: {task: segment, epochs: 100, batch: 32, imgsz: 640, lr0: 0.01, seed: 0, ...}
-                            # run/args.yaml minus machine paths (data, project, save_dir)
+                            # run/args.yaml minus machine paths (data, project, save_dir) and
+                            # `device`, the training process's own GPU number (§6)
 
 stopped_at_epoch: 37        # present only when Stop and keep ended the run early: the model is
                             # complete, and this says it did not run its course (absent otherwise)
@@ -6379,7 +6382,7 @@ detection_runs:
 
 **Closed-set, no-prompt detection (extends §5/§9).** A trained model is **closed-set** — its classes are fixed by training; you don't prompt it. So a `DetectionModel` may declare `supported_cue_types = []` ("takes no cues"). Detection's `validate` treats such a model specially: it requires an **empty prompt** (`Prompt(targets=[])`) and rejects any prompt cues; `predict` ignores the prompt entirely, runs the model, and returns detections labeled with the model's own trained class names (from `model.yaml`). Symmetrically, an open-vocabulary model (non-empty `supported_cue_types`) now requires at least one prompt target. Slice 3 detects **all** of the trained model's classes; a per-class checkbox selection in the detection config (subset filtering, surfaced via an API accessor — Tenet 2) is a deferred GUI refinement (Slice 4).
 
-**Ultralytics output paths (Tenet 6).** The trainer writes its run into `models/<id>/run/` — and Ultralytics' *own* files there (`args.yaml`, etc.) may embed absolute machine paths. Decision: `run/` is **trainer-owned scratch**, not relied on for portability; DETAIL's authoritative files — `model.yaml`, `dataset.yaml`, and the trainer `data.yaml` (`path: .`) — stay relative and are what every other stage reads. The one file read back is `run/args.yaml`, Ultralytics' resolved settings, copied into `model.yaml → trained_with` with its version and **without** any value that is a path on this machine — so the record says what trained the model and still holds no absolute path. `ultralytics` is pinned to one minor series (`>=8.4,<8.5`) because its defaults decide every setting this tool does not set.
+**Ultralytics output paths (Tenet 6).** The trainer writes its run into `models/<id>/run/` — and Ultralytics' *own* files there (`args.yaml`, etc.) may embed absolute machine paths. Decision: `run/` is **trainer-owned scratch**, not relied on for portability; DETAIL's authoritative files — `model.yaml`, `dataset.yaml`, and the trainer `data.yaml` (`path: .`) — stay relative and are what every other stage reads. The one file read back is `run/args.yaml`, Ultralytics' resolved settings, copied into `model.yaml → trained_with` with its version and **without** any value that is a path on this machine and without `device` (PyTorch's own number for the GPU, §6 *One GPU numbering*) — so the record says what trained the model and still holds no absolute path. `ultralytics` is pinned to one minor series (`>=8.4.87,<8.5`) because its defaults decide every setting this tool does not set.
 
 ---
 

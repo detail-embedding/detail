@@ -123,11 +123,8 @@ def devices_for(compute: ComputeTarget) -> list[int]:
       ``utils.pick_free_gpu`` names, taking this process and its children as its own;
       device 0 when the computer's GPUs cannot be read.
 
-    **"Device 0" has one meaning here.** A run that names no GPU, and a run asked for any
-    free GPU on a computer whose GPUs cannot be read, both get this process's own device
-    0. Before, the first was ``cuda_ordinals([0])`` (``nvidia-smi``'s GPU 0, found by
-    UUID) and the second the process's own device 0, and the two differed under a
-    ``CUDA_VISIBLE_DEVICES`` that hides GPU 0 and on a computer with two models of card.
+    **"Device 0" has one meaning here**: this process's own device 0, for a run that names
+    no GPU and for a run asked for any free GPU on a computer whose GPUs cannot be read.
 
     Raises:
         ValueError: ``any_free_gpu``, nothing given, in a process the queue started; and
@@ -173,6 +170,32 @@ def pin_child(device: int) -> None:
             f"{len(entries)} GPU(s); it has no device {device}"
         )
     os.environ[_VISIBLE_ENV] = entries[device]
+
+
+def recorded_number(device: int, unread: int | None = None) -> int:
+    """The GPU number Detail stores or shows for this process's CUDA device ``device``: the
+    one ``nvidia-smi`` shows (``utils.shown_gpu_number``).
+
+    Args:
+        device: One of this process's own CUDA device numbers.
+        unread: The number to give where the computer's GPUs cannot be read; ``device``
+            when left out. A pool worker passes its parent's number, which is then the one
+            the run named.
+    """
+    shown = utils.shown_gpu_number(device)
+    if shown is not None:
+        return shown
+    return device if unread is None else unread
+
+
+def shown_device(device: str) -> str:
+    """A device string of ``utils.resolve_device`` as a person reads it: ``"GPU 1"`` by the
+    number ``nvidia-smi`` shows, where the string holds this process's own CUDA numbers;
+    ``"mps"`` and ``"cpu"`` as they are."""
+    numbers = device.split(",")
+    if not all(number.isdigit() for number in numbers):
+        return device
+    return ", ".join(f"GPU {recorded_number(int(number))}" for number in numbers)
 
 
 def _entries(value: str | None) -> list[str]:
