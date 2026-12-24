@@ -891,6 +891,144 @@ def _queue_lists(run_dir: Path) -> bool:
         return False  # no queue folder can be named, so no queue lists it
 
 
+#: What a ``pending`` run is failed with when no queue lists it, its process never ran,
+#: and the queue kept no reason for it (``DESIGN_PLAN.md`` §6 *Reconcile on open and
+#: the attach backstops*).
+NOT_IN_THE_QUEUE = "not in the queue"
+
+
+def added_as(run_dir: Path | str) -> str | None:
+    """The id of the queue entry the run in ``run_dir`` was last added as: the
+    ``entry`` of its libraries reference, which every launch writes just before its
+    ``add``. ``None`` when the folder has no reference, or one that cannot be read or
+    names no entry."""
+    try:
+        reference = run_facts.read_libraries(
+            Path(run_dir) / run_facts.LIBRARIES_FILENAME
+        )
+    except (OSError, StoredFormatError):
+        return None
+    entry_id = None if reference is None else reference.get("entry")
+    return entry_id if isinstance(entry_id, str) and entry_id else None
+
+
+def not_started_reason(
+    experiment_dir: Path | str, step_kind: str, run_id: str, entry_id: str | None
+) -> str | None:
+    """Why the queue could not start the process of a run, as the scheduler kept it
+    (``queue_store.not_started``; ``DESIGN_PLAN.md`` §6 *What it starts*).
+
+    **The row counts only when it is the row of ``entry_id``**, the entry the run was
+    last added as (:func:`added_as`), or, for a coordinator, its own. A run that was
+    queued again has a new entry, and the row of an earlier attempt says nothing
+    about it.
+
+    Args:
+        experiment_dir: The run's experiment.
+        step_kind: The kind of the run's step in ``queue.json``: ``processing``,
+            ``analysis``, ``dataset``, ``model``, ``export`` or ``distill``.
+        run_id: The run record's id.
+        entry_id: The entry whose row counts. ``None`` gives ``None``.
+
+    Returns:
+        The reason, or ``None``: the queue kept none for that entry, or it cannot be
+        told (the queue file cannot be read, or its folder cannot be named).
+    """
+    if entry_id is None:
+        return None
+    try:
+        row = queue_store.not_started(experiment_dir, step_kind, run_id)
+    except (OSError, StoredFormatError, experiment_lock.ComputerIdError):
+        return None
+    if row is None or row.get("entry_id") != entry_id:
+        return None
+    reason = row.get("reason")
+    return reason if isinstance(reason, str) and reason else None
+
+
+def _written_ns(path: Path) -> int | None:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def unstarted_reason(
+    experiment_dir: Path | str,
+    step_kind: str,
+    run_id: str,
+    run_dir: Path | str,
+    written: Path | str,
+) -> str | None:
+    """What a ``pending`` run that no queue lists, and whose process never ran, is
+    failed with now; ``None`` while it is left alone. The caller has asked the queue.
+
+    - **The reason the queue kept, at once** (:func:`not_started_reason`): the queue
+      has said what happened, so there is nothing to wait for.
+    - **Otherwise** :data:`NOT_IN_THE_QUEUE`, **and only once** ``written`` **was last
+      written more than** ``queue_store.NOT_LISTED_AFTER_S`` **ago**, so that a launch
+      between writing its record and sending its ``add`` is never caught.
+
+    A kept reason is used at once only when the run's libraries reference is not older
+    than ``written``. A retry or a resume writes the record ``pending`` first and the
+    reference, with its new entry, a moment later; in between, the reference still
+    names the entry of the earlier attempt, whose row may still be kept. Such a record
+    waits out the minute like any other.
+
+    Args:
+        experiment_dir, step_kind, run_id: As :func:`not_started_reason`.
+        run_dir: The run's directory, where its libraries reference is.
+        written: The file whose age says how long ago the run was last written: the
+            last one its launch writes before its ``add`` (``run.yaml``,
+            ``distill.yaml``, a single job's ``job.json``).
+    """
+    run_dir = Path(run_dir)
+    record_ns = _written_ns(Path(written))
+    if record_ns is None:
+        return None
+    kept = not_started_reason(experiment_dir, step_kind, run_id, added_as(run_dir))
+    reference_ns = _written_ns(run_dir / run_facts.LIBRARIES_FILENAME)
+    if kept is not None and reference_ns is not None and reference_ns >= record_ns:
+        return kept
+    if time.time() - record_ns / 1e9 > queue_store.NOT_LISTED_AFTER_S:
+        return kept or NOT_IN_THE_QUEUE
+    return None
+
+
+def fail_unstarted_job(
+    run_dir: Path | str, *, experiment_dir: Path | str, step_kind: str, run_id: str
+) -> str | None:
+    """Fail the ``pending`` single job in ``run_dir`` that no queue lists and that no
+    worker ever started for, by :func:`unstarted_reason`. Writes ``job.json`` only: the
+    job's record is the caller's.
+
+    The caller has asked the queue, and holds the experiment.
+
+    Returns:
+        The reason the job was failed with, or ``None`` when it was left alone: it is
+        too early to tell, or a worker has started since the caller looked.
+    """
+    run_dir = Path(run_dir)
+    reason = unstarted_reason(
+        experiment_dir, step_kind, run_id, run_dir, run_dir / rundir.JOB_FILENAME
+    )
+    if reason is None:
+        return None
+    # Read again: a worker that started since the caller looked has written its pid.
+    # An envelope that cannot be read now is asked about again at the next look.
+    try:
+        started = (
+            rundir.read_pid(run_dir) is not None
+            or rundir.read_status(run_dir) is not JobStatus.PENDING
+        )
+    except (OSError, KeyError, ValueError):
+        return None
+    if started:
+        return None
+    rundir.set_status(run_dir, JobStatus.FAILED, error=reason)
+    return reason
+
+
 def mark_cut_off_cancelled(run_dir: Path | str) -> None:
     """End the job in ``run_dir`` ``cancelled`` with :data:`CUT_OFF_THEN_CANCELLED`:
     for the job of a piece a restart cut off, when its run is cancelled.
@@ -1058,6 +1196,9 @@ class LocalExecutor(Executor):
         self._poll_interval = poll_interval
         self._runs: dict[str, Path] = {}
         self._procs: dict[str, subprocess.Popen] = {}
+        #: The step's kind and the run's id of each job :meth:`submit` added to the
+        #: queue: what the queue's kept reason for a job is found by.
+        self._queued: dict[str, tuple[str, str]] = {}
         import_runner_modules(self._runner_modules)
 
     def _run_dir(self, job: Job) -> Path:
@@ -1117,6 +1258,7 @@ class LocalExecutor(Executor):
         )
         add_run(run_dir, queued, code=code)
         self._runs[job.job_id] = run_dir
+        self._queued[job.job_id] = (entry.record_kind, entry.run_id)
         return job.job_id
 
     def start(self, job: Job, grant: Grant, *, code: CodeCopy) -> str:
@@ -1193,6 +1335,7 @@ class LocalExecutor(Executor):
         run_dir = self._runs[job_id]
         proc = self._procs.get(job_id)
         last = None
+        unstarted = 0
         while True:
             # A poll that cannot read the envelope learns nothing this tick and re-reads on the
             # next. `read_envelope` already retries the Windows sharing violation; when that
@@ -1240,12 +1383,55 @@ class LocalExecutor(Executor):
             # The queue is asked before the process list: a job it lists (cut off by a
             # restart, say) is the queue's to settle and keeps being polled, and that
             # read costs less than asking for a command line at every poll.
+            #
+            # **Nothing waits for ever.** A job that is still ``pending`` with no pid
+            # usually waits in the queue. One that no queue lists will never be
+            # started: its worker could not be started, or the queue's file was put
+            # back from before it was added. After two such reads in a row it is
+            # settled (:meth:`_settle_unstarted`).
             pid = None if proc is not None else rundir.read_pid(run_dir)
             if pid is not None and not pid_alive(pid):
+                unstarted = 0
                 if not _queue_lists(run_dir) and not worker_alive(run_dir):
                     if self._settle_exited_worker(run_dir):
                         return
+            elif pid is None and proc is None and status is JobStatus.PENDING:
+                unstarted += 1
+                if unstarted >= 2:
+                    unstarted = 0
+                    if self._settle_unstarted(job_id, run_dir):
+                        return
+            else:
+                unstarted = 0
             time.sleep(self._poll_interval)
+
+    def _settle_unstarted(self, job_id: str, run_dir: Path) -> bool:
+        """Fail a job this executor added to the queue that is still ``pending``, that
+        no queue lists, and that no worker ever started for (§6, rule 7: nothing waits
+        for ever): with the reason the queue kept when its worker could not be
+        started, at once, or as ``not in the queue`` once its ``job.json`` is older
+        than ``NOT_LISTED_AFTER_S`` (:func:`fail_unstarted_job`).
+
+        Only where this process holds the experiment, as every backstop. It writes
+        ``job.json``; the handle that waits through this copies the status into the
+        job's record.
+
+        Returns:
+            Whether the wait for the job is over.
+        """
+        queued = self._queued.get(job_id)
+        if queued is None or _queue_lists(run_dir):
+            return False
+        if not experiment_lock.held_here(self._experiment_root):
+            return False
+        step_kind, run_id = queued
+        failed = fail_unstarted_job(
+            run_dir,
+            experiment_dir=self._experiment_root,
+            step_kind=step_kind,
+            run_id=run_id,
+        )
+        return failed is not None
 
     def _settle_exited_worker(self, run_dir: Path) -> bool:
         """Fail a run whose worker exited without writing a terminal status, only where this

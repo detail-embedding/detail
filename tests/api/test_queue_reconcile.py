@@ -8,7 +8,19 @@ whose process it cannot find would fail both. So each asks the queue first: a re
 this computer's queue lists as unfinished is the queue's to settle, and is left alone.
 And the other way round, **nothing waits for ever**: a ``pending`` record that no queue
 lists, and whose process never ran, is failed as ``not in the queue``, once it was
-last written more than a minute ago.
+last written more than a minute ago. A handle that waits on such a run settles it
+itself, so that its ``wait()`` ends.
+
+**The reason the queue kept is copied.** When the scheduler cannot start a run's
+process (its copy of the code is gone, say), the entry leaves the queue and the
+scheduler keeps why (``queue.json``'s ``not_started``). Failed as ``not in the queue``,
+the run would hide that. So a record that is about to be failed is failed with the
+kept reason, at once, when the reason is the one of the entry the run was last added
+as.
+
+**A stage's job of a listed distill run is the queue's too.** A distill's labeling and
+training are a dataset and a model with jobs of their own, which no entry names. While
+the queue lists their distill run they are left alone like it.
 
 The cases are driven over one table of the backstops (:data:`BACKSTOPS`), so a new
 kind of run comes with its case. No scheduler runs here: each test writes
@@ -18,6 +30,7 @@ kind of run comes with its case. No scheduler runs here: each test writes
 from __future__ import annotations
 
 import ast
+import concurrent.futures
 import inspect
 import logging
 import textwrap
@@ -422,6 +435,264 @@ def test_a_process_that_does_not_hold_the_experiment_writes_nothing(
 
 
 # --------------------------------------------------------------------------- #
+# the reason the queue kept for a process it could not start
+# --------------------------------------------------------------------------- #
+_COPY_MISSING = "This run's copy of Detail's code is missing. Start the run again."
+
+_kept = pytest.mark.parametrize("backstop", _AGED, ids=lambda b: b.name)
+
+
+def _could_not_be_started(
+    experiment: Experiment, backstop: Backstop, state: str = "waiting", **row
+) -> Path:
+    """A run whose process the scheduler could not start: its entry has left the
+    queue, which keeps why. ``row`` replaces members of the kept row. Returns the file
+    whose age says how long ago the run's record was written."""
+    entry, path = backstop.make(experiment, state)
+    queue_files.added_as(path.parent, entry)
+    kept = queue_files.not_started_row(entry, _COPY_MISSING, **row)
+    queue_files.write_queue([], not_started=[kept])
+    return path
+
+
+@_kept
+def test_a_run_that_could_not_be_started_is_failed_with_the_kept_reason_at_once(
+    experiment, backstop
+):
+    """Its record was written a moment ago. The queue has said what happened, so the
+    minute is not waited, and the reason is not hidden behind ``not in the queue``."""
+    _could_not_be_started(experiment, backstop)
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == "failed"
+    assert backstop.error(experiment) == _COPY_MISSING
+
+
+@_kept
+def test_a_cut_off_run_that_could_not_be_started_again_says_the_kept_reason(
+    experiment, backstop
+):
+    """A restart took its process, and on the resume the scheduler could not start
+    one: the kept reason, in place of the text for a process that is gone."""
+    _could_not_be_started(experiment, backstop, "cut_off")
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == "failed"
+    assert backstop.error(experiment) == _COPY_MISSING
+    assert backstop.error(experiment) != backstop.gone
+
+
+@_kept
+def test_a_listed_run_is_left_alone_whatever_reason_is_kept(experiment, backstop):
+    entry, path = backstop.make(experiment, "waiting")
+    queue_files.added_as(path.parent, entry)
+    queue_files.age(path)
+    kept = queue_files.not_started_row(entry, _COPY_MISSING)
+    queue_files.write_queue([queue_files.listed(entry)], not_started=[kept])
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == "pending"
+
+
+_NOT_THIS_RUNS = {
+    "the entry of an earlier attempt": {"entry_id": "q_earlier"},
+    "another run": {"run_id": "another"},
+    "a run of another kind": {"step_kind": "another"},
+    "another experiment": {"experiment_dir": "another_experiment"},
+}
+
+
+@_kept
+@pytest.mark.parametrize("row", sorted(_NOT_THIS_RUNS))
+def test_a_reason_kept_for_something_else_is_not_this_runs(experiment, backstop, row):
+    """A run queued again has a new entry, and the row of an earlier attempt says
+    nothing about it. Such a run is failed as any that no queue lists."""
+    path = _could_not_be_started(experiment, backstop, **_NOT_THIS_RUNS[row])
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == "pending"  # left its minute
+    queue_files.age(path)
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == "failed"
+    assert backstop.error(experiment) == _NOT_LISTED
+
+
+@_kept
+def test_a_run_with_no_libraries_reference_takes_no_kept_reason(experiment, backstop):
+    """The reference is what says which entry the run was added as. Without one, a
+    kept row cannot be told to be this attempt's."""
+    entry, path = backstop.make(experiment, "waiting")
+    kept = queue_files.not_started_row(entry, _COPY_MISSING)
+    queue_files.write_queue([], not_started=[kept])
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == "pending"
+    queue_files.age(path)
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == "failed"
+    assert backstop.error(experiment) == _NOT_LISTED
+
+
+@_kept
+def test_a_record_written_after_its_reference_is_not_failed_at_once(
+    experiment, backstop
+):
+    """A retry writes the record ``pending`` first, and the reference, with its new
+    entry, a moment later. In between, the reference still names the entry of the
+    earlier attempt, whose reason is still kept. That is a launch about to send its
+    ``add``: it is left its minute, like any other."""
+    entry, path = backstop.make(experiment, "waiting")
+    reference = queue_files.added_as(path.parent, entry)
+    queue_files.age(reference, by_s=30)  # written by the earlier attempt
+    kept = queue_files.not_started_row(entry, _COPY_MISSING)
+    queue_files.write_queue([], not_started=[kept])
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == "pending"
+    # No ``add`` came in a minute, and the reference still names that entry.
+    queue_files.age(reference, by_s=7200)
+    queue_files.age(path)
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == "failed"
+    assert backstop.error(experiment) == _COPY_MISSING
+
+
+def test_a_distill_cut_off_between_its_stages_has_the_kept_reason_in_its_record(
+    experiment,
+):
+    """Its labeling had finished and its training had not started, so no stage is
+    active to carry the reason: the run's own error says it."""
+    path = queue_files.distill_run(
+        experiment,
+        "distill_001",
+        status="running",
+        stages={"label": {"status": "complete", "dataset_id": "dataset_001"}},
+    )
+    distill_store.set_coordinator_pid(
+        experiment.dir, "distill_001", queue_files.dead_pid()
+    )
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        run_id="distill_001",
+        module_id="distill",
+        entry_kind="distill",
+        pieces=(("train", None, 1),),
+    )
+    queue_files.added_as(path.parent, entry)
+    kept = queue_files.not_started_row(entry, _COPY_MISSING)
+    queue_files.write_queue([], not_started=[kept])
+    experiment.reconcile_distill_runs()
+    record = distill_store.read_run(experiment.dir, "distill_001")
+    assert record["status"] == "failed"
+    assert record["error"] == _COPY_MISSING
+    assert record["stages"]["label"] == {
+        "status": "complete",
+        "dataset_id": "dataset_001",
+    }
+
+
+# --------------------------------------------------------------------------- #
+# a stage's job of a listed distill run is the queue's too
+# --------------------------------------------------------------------------- #
+#: A single job's kind → the distill stage it can be, and the member of the stage
+#: that names it in the distill's record.
+_STAGES = {"dataset": ("label", "dataset_id"), "model": ("train", "model_id")}
+
+_stage = pytest.mark.parametrize("kind", sorted(_STAGES))
+
+
+def _stage_job(experiment: Experiment, kind: str, state: str) -> tuple[dict, Path]:
+    """A distill run in its labeling (``dataset``) or its training (``model``). Its
+    record names the stage's job, ``x_01``, as its coordinator writes it once it has
+    started the job. The job is between its ``job.json`` and its worker's pid
+    (``waiting``), or was running when a restart took its worker (``cut_off``).
+    Returns the distill's entry and the job's ``job.json``."""
+    stage, id_field = _STAGES[kind]
+    run_dir = queue_files.job_run(
+        experiment,
+        kind,
+        "x_01",
+        status="pending" if state == "waiting" else "running",
+        pid=None if state == "waiting" else queue_files.dead_pid(),
+    )
+    queue_files.distill_run(
+        experiment,
+        "distill_001",
+        status="running",
+        stages={stage: {"status": "running", id_field: "x_01"}},
+    )
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        run_id="distill_001",
+        module_id="distill",
+        entry_kind="distill",
+        pieces=(("label", None, 1), ("train", None, 1)),
+    )
+    return entry, run_dir / "job.json"
+
+
+@_stage
+@pytest.mark.parametrize("state", ["waiting", "cut_off"])
+def test_a_stage_job_of_a_listed_distill_run_is_left_alone(experiment, kind, state):
+    """No entry names the dataset or the model: the entry's step names the distill
+    run. A slow start past the minute, or a restart, must not have the job failed
+    under the run that owns it. Once the queue no longer lists the distill run, the
+    job is settled as before."""
+    entry, path = _stage_job(experiment, kind, state)
+    queue_files.age(path)
+    queue_files.write_queue([queue_files.listed(entry, state="running")])
+    experiment.reconcile_job_runs()
+    assert _job_status(kind)(experiment) == _ACTIVE[state]
+    queue_files.write_queue([])
+    experiment.reconcile_job_runs()
+    assert _job_status(kind)(experiment) == "failed"
+    assert _job_error(kind)(experiment) == (
+        _NOT_LISTED if state == "waiting" else _WORKER_GONE
+    )
+
+
+@_stage
+def test_a_listed_distill_run_protects_only_the_jobs_its_record_names(experiment, kind):
+    entry, path = _stage_job(experiment, kind, "cut_off")
+    another = queue_files.job_run(
+        experiment, kind, "x_02", status="running", pid=queue_files.dead_pid()
+    )
+    queue_files.write_queue([queue_files.listed(entry, state="running")])
+    experiment.reconcile_job_runs()
+    assert queue_files.read_job_json(path.parent)["status"] == "running"
+    assert queue_files.read_job_json(another)["status"] == "failed"
+    assert queue_files.read_job_json(another)["error"] == _WORKER_GONE
+
+
+def test_a_recordings_job_of_a_listed_run_is_left_alone_by_every_reconciler(
+    experiment,
+):
+    """One recording's job between its ``job.json`` and its worker's pid: its
+    ``recording.yaml`` entry names its run, and that is what the queue is asked
+    about. No reconciler of the open fails it while the run is listed."""
+    entry, path = _one_recording(experiment, "waiting")
+    run = queue_files.processing_run(
+        experiment,
+        "run_001",
+        ("recording_001",),
+        status="running",
+        per_recording={"recording_001": {"run_id": "track_01", "status": "pending"}},
+    )
+    queue_files.age(path, run)
+    queue_files.write_queue([queue_files.listed(entry, state="running")])
+
+    def open_reconciles() -> tuple[str, str, str]:
+        experiment.reconcile_runs()
+        experiment.reconcile_job_runs()
+        experiment.reconcile_distill_runs()
+        experiment.reconcile_recording_runs()
+        told = queue_files.recording_entry(experiment, "recording_001", "track_01")
+        return (
+            told["status"],
+            queue_files.read_job_json(path.parent)["status"],
+            runs_store.read_run(experiment.dir, "run_001")["status"],
+        )
+
+    assert open_reconciles() == ("pending", "pending", "running")
+    queue_files.write_queue([])  # the rule is the listing: without it, it is failed
+    assert open_reconciles()[:2] == ("failed", "failed")
+
+
+# --------------------------------------------------------------------------- #
 # the attach backstops: a listed run keeps being polled
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True)
@@ -484,6 +755,7 @@ def _follow_in_the_executor(experiment: Experiment):
     launch returns waits through."""
     executor = local.LocalExecutor(experiment.dir, poll_interval=0.01)
     executor._runs["x_01"] = _job_dir(experiment, "analysis")
+    executor._queued["x_01"] = ("analysis", "x_01")  # as its submit leaves it
     return lambda: list(executor.stream_progress("x_01"))
 
 
@@ -584,6 +856,103 @@ def test_wait_waits_through_the_queue(experiment, attached):
         attached.follow(experiment)()
         # Had the wait given up on the run, it would have returned before the run ended.
         assert status(experiment) == "complete"
+    finally:
+        ends.join()
+
+
+def _ends(follow: Callable[[], object], give_up: Callable[[], object]) -> None:
+    """Follow a run to its end, and fail when the follow has not returned in half a
+    minute: it waits for ever. ``give_up()`` then ends the run as its own process
+    would, so that the thread that follows it stops too."""
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    following = pool.submit(follow)
+    try:
+        following.result(timeout=30.0)
+    except concurrent.futures.TimeoutError:
+        give_up()
+        pytest.fail("the handle still waits for a run that nothing will ever start")
+    finally:
+        pool.shutdown(wait=True)
+
+
+@_attached
+def test_a_handle_on_a_waiting_run_no_queue_lists_does_not_wait_for_ever(
+    experiment, attached
+):
+    """The run is ``pending``, no process ever ran for it, and no queue lists it (the
+    queue's file was put back from before it was added, say). Nothing will start it,
+    so nothing but the handle itself can end its ``wait()``: it settles the run."""
+    status = attached.status or attached.run.status
+    error = attached.error or attached.run.error
+    _entry, path = attached.run.make(experiment, "waiting")
+    queue_files.age(path)
+    queue_files.write_queue([])
+    _ends(attached.follow(experiment), lambda: attached.finish(experiment))
+    assert status(experiment) == "failed"
+    assert error(experiment) == _NOT_LISTED
+
+
+@_attached
+def test_a_handle_on_a_run_that_could_not_be_started_ends_at_once_with_the_reason(
+    experiment, attached
+):
+    """Its record was written a moment ago: the kept reason ends the wait at once."""
+    status = attached.status or attached.run.status
+    error = attached.error or attached.run.error
+    _could_not_be_started(experiment, attached.run)
+    _ends(attached.follow(experiment), lambda: attached.finish(experiment))
+    assert status(experiment) == "failed"
+    assert error(experiment) == _COPY_MISSING
+
+
+@_attached
+def test_a_handle_waits_for_a_launch_that_has_not_sent_its_add_yet(
+    experiment, attached
+):
+    """Written a moment ago and listed nowhere: a launch between its record and its
+    ``add``. The handle fails nothing, and follows the run once it runs."""
+    status = attached.status or attached.run.status
+    attached.run.make(experiment, "waiting")
+    queue_files.write_queue([])
+    ends = threading.Timer(0.3, attached.finish, args=(experiment,))
+    ends.start()
+    try:
+        attached.follow(experiment)()
+        assert status(experiment) == "complete"
+    finally:
+        ends.join()
+
+
+@_stage
+def test_a_handle_on_a_stage_job_of_a_listed_distill_run_keeps_polling(
+    experiment, kind, monkeypatch
+):
+    """The attach backstop of a dataset or a model that is a stage of a distill run a
+    restart cut off: the queue has the distill run, so the job is left as it is. Once
+    the queue no longer lists the run, the same poll settles the job as before."""
+    entry, _path = _stage_job(experiment, kind, "cut_off")
+    queue_files.write_queue([queue_files.listed(entry, state="cut_off")])
+    status = _job_status(kind)
+    seen = _leaves_the_queue_after(monkeypatch, 4, lambda: status(experiment))
+    _follow_job(kind)(experiment)()
+    assert seen == ["running"] * 4
+    assert status(experiment) == "failed"
+    assert _job_error(kind)(experiment) == _WORKER_GONE
+
+
+@_stage
+def test_a_handle_waits_while_a_stage_job_of_a_listed_distill_run_starts(
+    experiment, kind
+):
+    """Between the job's ``job.json`` and its worker's pid, however long that takes."""
+    entry, path = _stage_job(experiment, kind, "waiting")
+    queue_files.age(path)
+    queue_files.write_queue([queue_files.listed(entry, state="running")])
+    ends = threading.Timer(0.3, _finish_job(kind), args=(experiment,))
+    ends.start()
+    try:
+        _follow_job(kind)(experiment)()
+        assert _job_status(kind)(experiment) == "complete"
     finally:
         ends.join()
 

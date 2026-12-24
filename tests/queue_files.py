@@ -6,7 +6,10 @@ A test here writes ``queue.json`` as a scheduler would have left it
 (:func:`write_queue`), with entries the one builder of an entry made
 (``tests/queue_stand_in.py``) and what the scheduler writes of them beside
 (:func:`listed`). It writes a run's record and its ``job.json`` as a launch would have
-(:func:`job_run`, :func:`processing_run`, :func:`recording_job`). **No scheduler is
+(:func:`job_run`, :func:`processing_run`, :func:`recording_job`), and the run's
+libraries reference, which names the entry the run was added as (:func:`added_as`).
+What the scheduler keeps of an entry whose process it could not start is
+:func:`not_started_row`. **No scheduler is
 started**: a test whose code sends a request holds ``scheduler.lock`` itself, so none is
 started and none answers (:func:`no_scheduler_answers`).
 """
@@ -16,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import platform
 import subprocess
 import sys
 import time
@@ -23,6 +27,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from detail.core import atomic
+from detail.core.utils import utc_timestamp
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import datasets as datasets_store
 from detail.storage import distill_runs as distill_store
@@ -30,6 +35,7 @@ from detail.storage import export_runs as export_runs_store
 from detail.storage import models as models_store
 from detail.storage import queue_store
 from detail.storage import recording as recording_store
+from detail.storage import run_facts
 from detail.storage import runs as runs_store
 from tests import experiments
 
@@ -141,6 +147,23 @@ def listed(entry: dict, *, state: str = "waiting", pieces=None, **members) -> di
     return out
 
 
+def not_started_row(entry: dict, reason: str, **changes) -> dict:
+    """The row the scheduler keeps in ``queue.json``'s ``not_started`` for an entry
+    whose process it could not start (``write_queue(not_started=[...])``). ``changes``
+    replace its members."""
+    step = entry["steps"][0]
+    return {
+        "entry_id": entry["id"],
+        "experiment_dir": entry["experiment_dir"],
+        "step_kind": step["kind"],
+        "run_id": step["run_id"],
+        "label": entry["label"],
+        "reason": reason,
+        "at": utc_timestamp(),
+        **changes,
+    }
+
+
 @contextlib.contextmanager
 def no_scheduler_answers(monkeypatch) -> Iterator[None]:
     """While this holds, a request that is sent starts no scheduler and gets no answer:
@@ -164,6 +187,18 @@ def requests(kind: str | None = None) -> list[dict]:
 
 
 # --- run records, as a launch leaves them ------------------------------------------ #
+def added_as(run_dir: Path, entry: dict | str) -> Path:
+    """The libraries reference of the run in ``run_dir``, as its launch writes it just
+    before its ``add``: it names the entry the run was added as. Returns the file."""
+    path = Path(run_dir) / run_facts.LIBRARIES_FILENAME
+    run_facts.copy_libraries(
+        path,
+        {"python": platform.python_version(), "libraries": {}},
+        entry=entry if isinstance(entry, str) else entry["id"],
+    )
+    return path
+
+
 def dead_pid() -> int:
     """The pid of a process that has ended."""
     proc = subprocess.Popen([sys.executable, "-c", "pass"])

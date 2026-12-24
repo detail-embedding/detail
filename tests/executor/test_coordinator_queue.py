@@ -28,7 +28,8 @@ two checks that need a model and a video and for the labeling and the training r
 so the real start forms start real workers. The others drive the orchestrator in the
 test's own process, with stand-ins for the start forms
 (``queue_stand_in.GivesInTurn``): among them a distill run that a restart cut off while
-a stage was active, which the next coordinator settles before it starts anything.
+a stage was active, which the next coordinator settles before it starts anything, and a
+coordinator whose entry is gone from the queue.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ import pytest
 from detail.api._runner_modules import EXTRA_RUNNER_MODULES_ENV
 from detail.api.experiment import DistillOrchestrator
 from detail.api.experiment import Experiment
+from detail.api.experiment import RunOrchestrator
 from detail.api.experiment import distill_pieces
 from detail.core import atomic
 from detail.core import child_python
@@ -52,6 +54,7 @@ from detail.core.dataclasses import ComputeTarget
 from detail.core.dataclasses import JobStatus
 from detail.executor import local
 from detail.executor import rundir
+from detail.executor.queue_link import NotInQueueError
 from detail.storage import distill_runs as distill_store
 from detail.storage import queue_store
 from detail.storage import recording as recording_store
@@ -1157,3 +1160,108 @@ def test_a_stage_whose_worker_outlived_its_coordinator_is_followed_to_its_end(
     stored = distill_store.read_run(experiment.dir, "distill_001")
     assert stored["status"] == "complete"
     assert stored["stages"]["train"] == {"status": "complete", "model_id": "model_003"}
+
+
+# --------------------------------------------------------------------------- #
+# a coordinator whose entry is gone from the queue
+# --------------------------------------------------------------------------- #
+_COULD_NOT_START = "This run's copy of Detail's code is missing. Start the run again."
+_OWN_ENTRY = "q_this_run"
+
+
+class _GoneFromTheQueue:
+    """A stand-in for a coordinator's link to the queue whose entry ``queue.json`` no
+    longer lists, and for which no cancel was asked."""
+
+    entry_id = _OWN_ENTRY
+
+    def tell(self, kind: str, **body) -> None:
+        pass
+
+    def flush(self) -> bool:
+        return True
+
+    def drain(self, timeout_s: float = 0.0) -> bool:
+        return True
+
+    def pieces(self) -> list[dict]:
+        raise NotInQueueError(f"{self.entry_id} is not in the queue")
+
+
+def _keeps_a_reason(
+    experiment: Experiment, step_kind: str, run_id: str, entry_id: str | None
+) -> None:
+    """``queue.json`` as a scheduler left it that could not start a process for the
+    entry ``entry_id`` of that run; with no entry, a queue that keeps nothing."""
+    rows = []
+    if entry_id is not None:
+        rows.append(
+            {
+                "entry_id": entry_id,
+                "experiment_dir": queue_store.experiment_key(experiment.dir),
+                "step_kind": step_kind,
+                "run_id": run_id,
+                "label": step_kind,
+                "reason": _COULD_NOT_START,
+                "at": "2026-01-01T00:00:00Z",
+            }
+        )
+    queue_files.write_queue([], not_started=rows)
+
+
+_kept_for = pytest.mark.parametrize(
+    ("entry_id", "said"),
+    [
+        (_OWN_ENTRY, _COULD_NOT_START),
+        ("q_an_earlier_attempt", "not in the queue"),
+        (None, "not in the queue"),
+    ],
+    ids=["its own entry", "another entry", "nothing kept"],
+)
+
+
+@_kept_for
+def test_a_run_whose_entry_left_the_queue_fails_with_the_reason_kept_for_its_entry(
+    tmp_path, monkeypatch, entry_id, said
+):
+    """The coordinator finds its entry gone, with no cancel asked. Its recordings that
+    never started end ``failed``: with the reason the queue kept for this entry, or
+    as ``not in the queue`` when it kept none for it."""
+    monkeypatch.setattr("detail.api.experiment.SCHEDULER_TICK_S", 0.01)
+    experiment = Experiment.create("study", tmp_path)
+    experiment.create_recording("recording_001")
+    _keeps_a_reason(experiment, "processing", "run_001", entry_id)
+    RunOrchestrator(
+        experiment,
+        "run_001",
+        "detection",
+        ["recording_001"],
+        {},
+        lambda _p: None,
+        "2026-01-01T00:00:00Z",
+        queue=_GoneFromTheQueue(),
+    ).run()
+    stored = runs_store.read_run(experiment.dir, "run_001")
+    assert stored["status"] == "failed"
+    assert stored["per_recording"] == {
+        "recording_001": {"run_id": None, "status": "failed", "error": said}
+    }
+
+
+@_kept_for
+def test_a_distill_whose_entry_left_the_queue_fails_with_the_reason_kept_for_its_entry(
+    tmp_path, stages, entry_id, said
+):
+    experiment = Experiment.create("study", tmp_path)
+    _keeps_a_reason(experiment, "distill", "distill_001", entry_id)
+    DistillOrchestrator(
+        experiment,
+        "distill_001",
+        _distill_record(),
+        lambda _p: None,
+        queue=_GoneFromTheQueue(),
+    ).run()
+    assert stages == []  # nothing was started
+    stored = distill_store.read_run(experiment.dir, "distill_001")
+    assert stored["status"] == "failed"
+    assert stored["error"] == said

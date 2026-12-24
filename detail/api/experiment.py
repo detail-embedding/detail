@@ -24,6 +24,7 @@ from detail.api import models as api_models
 from detail.api import spatial_categories
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
 from detail.api.models import ImportedModelRef  # re-exported; machine-global (§5)
+from detail.api.queue import STEP_KINDS
 from detail.api.queue import Queue
 from detail.api.queue import queued_readers
 from detail.api.queue import refuse_if_read
@@ -79,7 +80,12 @@ from detail.executor import rundir
 from detail.executor.base import RunHandle
 from detail.executor.handles import ExecutorRunHandle
 from detail.executor.local import CUT_OFF_THEN_CANCELLED
+from detail.executor.local import NOT_IN_THE_QUEUE
+from detail.executor.local import added_as
+from detail.executor.local import fail_unstarted_job
 from detail.executor.local import mark_cut_off_cancelled
+from detail.executor.local import not_started_reason
+from detail.executor.local import unstarted_reason
 from detail.executor.local import (
     Grant,
     LocalExecutor,
@@ -333,8 +339,6 @@ _CANCELLED_BEFORE_START = "not run: cancelled before it started"
 #: A recording, or a distill's stage, whose worker was lost to a restart, when its run's
 #: coordinator settles it before running it again.
 _CUT_OFF = "cut off: the computer restarted or Detail stopped while it ran"
-#: Work that nothing will give a GPU or a slot any more: the queue does not list its run.
-_NOT_IN_QUEUE = "not in the queue"
 #: A recording that never ran because its run's coordinator stopped for another reason.
 _COORDINATOR_STOPPED_FIRST = "not run: the coordinator stopped first"
 #: How long a coordinator that is stopping waits for the thread of a job it has just
@@ -517,10 +521,6 @@ def roll_up_run_status(
     return JobStatus.CANCELLED.value if cancelled else JobStatus.FAILED.value
 
 
-#: What reconcile says of a ``pending`` record that no queue lists and whose process
-#: never ran (``DESIGN_PLAN.md`` §6 *Reconcile on open and the attach backstops*).
-NOT_IN_THE_QUEUE = "not in the queue"
-
 #: Why a recording was not run, when it was cancelled alone while it waited.
 CANCELLED_BEFORE_START = "not run: cancelled before it started"
 
@@ -565,17 +565,38 @@ def _queue_lists(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
     return listed
 
 
-def _waited_unlisted(path: Path) -> bool:
-    """Whether a ``pending`` record that no queue lists was last written long enough ago
-    to be failed as not in the queue: more than ``NOT_LISTED_AFTER_S``, by the file's
-    modification time, so a launch between writing its record and sending its ``add``
-    is never caught. Not counted from the record's ``created_at``: a retry or a resume
-    sets an old record back to ``pending``."""
-    try:
-        written = path.stat().st_mtime
-    except OSError:
+def _owner_listed(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
+    """Whether a dataset or a model is a stage of a distill run that this computer's
+    queue lists as unfinished: it is then the queue's to settle, with its distill.
+
+    A distill's labeling and its training are jobs with records and run folders of
+    their own (``datasets/<id>``, ``models/<id>``), and no queue entry names them: the
+    entry's step names the distill run. **The distill's record names its stages**:
+    ``stages.label.dataset_id`` and ``stages.train.model_id``, written when the stage's
+    job has been started. So a stage's job is found through the distill records, and
+    its distill is asked about as any run is (:func:`_queue_lists`).
+
+    A recording's job in a processing run needs none of this: its ``recording.yaml``
+    entry names its run (``processing_run_id``), and
+    ``Experiment._reconcile_one_recording`` asks about that.
+
+    Args:
+        experiment_dir: The experiment.
+        kind: The job's kind in ``Experiment._JOB_RUN_KINDS``. Only ``dataset`` and
+            ``model`` can be a distill's stage.
+        run_id: The dataset's or the model's id.
+    """
+    named = {"dataset": ("label", "dataset_id"), "model": ("train", "model_id")}
+    if kind not in named:
         return False
-    return time.time() - written > queue_store.NOT_LISTED_AFTER_S
+    stage_name, id_field = named[kind]
+    for record in distill_store.list_runs(experiment_dir, skipped=[]):
+        stage = (record.get("stages") or {}).get(stage_name) or {}
+        if stage.get(id_field) != run_id or not record.get("id"):
+            continue
+        if _queue_lists(experiment_dir, "distill", record["id"]):
+            return True
+    return False
 
 
 def _run_status(run) -> str:
@@ -1320,7 +1341,12 @@ class RunOrchestrator:
         if cancelled:
             unlaunched = (JobStatus.CANCELLED.value, _CANCELLED_FIRST)
         elif self._left_queue:
-            unlaunched = (JobStatus.FAILED.value, _NOT_IN_QUEUE)
+            # With the reason the queue kept for this run's entry, when it kept one:
+            # a coordinator that could not be started for it (§6 *What it starts*).
+            kept = not_started_reason(
+                self._experiment.dir, "processing", self.id, self._queue.entry_id
+            )
+            unlaunched = (JobStatus.FAILED.value, kept or NOT_IN_THE_QUEUE)
         else:
             unlaunched = (JobStatus.FAILED.value, _COORDINATOR_STOPPED_FIRST)
         # A recording that waited and was never started (a retry, or the settling of a
@@ -1419,8 +1445,13 @@ class AttachedRun(RunHandle):
             # Cheap liveness on the hot path (no ps/PowerShell every poll); the
             # authoritative PID-reuse-guarded check runs inside _reconcile_run only
             # once the coordinator looks gone for two consecutive polls.
+            #
+            # No coordinator pid is a dead read too. A run that waits in the queue has
+            # none, and _reconcile_run leaves it alone while the queue lists it. One
+            # that no queue lists will never be started, and nothing else would end
+            # this loop (§6, rule 7: nothing waits for ever).
             pid = runs_store.read_coordinator_pid(self._experiment.dir, self.id)
-            if pid is not None and not pid_alive(pid):
+            if pid is None or not pid_alive(pid):
                 dead_strikes += 1
                 if dead_strikes >= 2:
                     self._experiment._reconcile_run(record)
@@ -1521,9 +1552,20 @@ class AttachedJobRun(RunHandle):
         return waiting_text(self._experiment_dir, self._kind, self.id)
 
     def _queue_lists(self) -> bool:
-        return self._kind is not None and _queue_lists(
+        """Whether the run is the queue's to settle: the queue lists it, or lists the
+        distill run it is a stage of."""
+        if self._kind is None:
+            return False
+        return _queue_lists(self._experiment_dir, self._kind, self.id) or _owner_listed(
             self._experiment_dir, self._kind, self.id
         )
+
+    def _step(self) -> tuple[str, str] | None:
+        """The kind of the run's step in ``queue.json`` and its id there, or ``None``
+        for a run the queue is never asked about."""
+        if self._kind is None:
+            return None
+        return STEP_KINDS[self._kind], self.id
 
     def progress(self) -> Iterator[ProgressEvent]:
         last = None
@@ -1549,15 +1591,42 @@ class AttachedJobRun(RunHandle):
                         experiment_lock.held_here(self._experiment_dir)
                         and not self._queue_lists()
                     ):
+                        # The reason the queue kept, when its worker could not be
+                        # started again after a restart (§6 *What it starts*).
+                        step = self._step()
+                        kept = step and not_started_reason(
+                            self._experiment_dir, *step, added_as(self._run_dir)
+                        )
                         rundir.set_status(
                             self._run_dir,
                             JobStatus.FAILED,
-                            error="worker exited without completing",
+                            error=kept or "worker exited without completing",
                         )
                         self._finalize(JobStatus.FAILED.value)
                         return
                     # Another computer's, only being read (§6), or the queue's.
                     dead_strikes = 0
+            elif pid is None and status is JobStatus.PENDING and self._kind is not None:
+                # No worker has started for it. It usually waits in the queue; one
+                # that no queue lists will never be started, and nothing else would
+                # end this loop (§6, rule 7: nothing waits for ever).
+                dead_strikes += 1
+                if dead_strikes >= 2:
+                    dead_strikes = 0
+                    if (
+                        experiment_lock.held_here(self._experiment_dir)
+                        and not self._queue_lists()
+                    ):
+                        step_kind, run_id = self._step()
+                        failed = fail_unstarted_job(
+                            self._run_dir,
+                            experiment_dir=self._experiment_dir,
+                            step_kind=step_kind,
+                            run_id=run_id,
+                        )
+                        if failed is not None:
+                            self._finalize(JobStatus.FAILED.value)
+                            return
             else:
                 dead_strikes = 0
             time.sleep(self._poll)
@@ -1843,7 +1912,12 @@ class DistillOrchestrator:
             except NotInQueueError:
                 if self._cancel_requested():
                     raise _RunCancelled() from None
-                raise _StageFailed(_NOT_IN_QUEUE) from None
+                # With the reason the queue kept for this run's entry, when it kept
+                # one (§6 *What it starts*).
+                kept = not_started_reason(
+                    self._experiment.dir, "distill", self.id, self._queue.entry_id
+                )
+                raise _StageFailed(kept or NOT_IN_THE_QUEUE) from None
             if pieces is not None:
                 piece = next((p for p in pieces if p.get("key") == key), None)
                 state = None if piece is None else piece.get("state")
@@ -2301,8 +2375,11 @@ class AttachedDistillRun(RunHandle):
                 last = data
             if record.get("status") not in ACTIVE_STATUSES:
                 return
+            # No coordinator pid is a dead read too, as in AttachedRun.progress: a
+            # run that no queue lists and that never started must not be waited on
+            # for ever.
             pid = distill_store.read_coordinator_pid(self._experiment.dir, self.id)
-            if pid is not None and not pid_alive(pid):
+            if pid is None or not pid_alive(pid):
                 dead_strikes += 1
                 if dead_strikes >= 2:
                     self._experiment._reconcile_distill_run(record)
@@ -3848,7 +3925,15 @@ class Experiment:
         run this computer's queue lists as unfinished is left alone. A ``pending`` run
         that no queue lists and that has no ``coordinator.pid`` never ran and never
         will: it is ``failed``, each recording ``not in the queue``, once its record was
-        last written more than ``NOT_LISTED_AFTER_S`` ago."""
+        last written more than ``NOT_LISTED_AFTER_S`` ago.
+
+        **The reason the queue kept is copied** (§6 *What it starts*). When the
+        scheduler could not start the run's coordinator, it kept why
+        (``queue_store.not_started``). A run that is about to be failed here is failed
+        with that reason, in place of ``not in the queue`` or of the text for a
+        coordinator that is gone, and without the wait: the queue has said what
+        happened. Only the row of the entry the run was last added as counts
+        (``local.added_as``)."""
         if not experiment_lock.held_here(self.dir):
             return False  # another computer's, or only being read (§6)
         if record.get("status") not in ACTIVE_STATUSES:
@@ -3859,34 +3944,45 @@ class Experiment:
         run_id = record["id"]
         if self._queue_lists("run", run_id):
             return False  # the queue's to settle: waiting, running, paused or cut off
+        run_dir = runs_store.run_dir(self._dir, run_id)
         pid = runs_store.read_coordinator_pid(self._dir, run_id)
         if pid is None:
             # No coordinator ever ran for it, and no queue lists it. One written a
             # moment ago is a launch about to send its `add`.
-            path = runs_store.run_dir(self._dir, run_id) / runs_store.RUN_FILENAME
             if record.get("status") != JobStatus.PENDING.value:
                 # An earlier Detail's launch, between its record and its pid.
                 return False
-            if not _waited_unlisted(path):
+            reason = unstarted_reason(
+                self._dir,
+                "processing",
+                run_id,
+                run_dir,
+                run_dir / runs_store.RUN_FILENAME,
+            )
+            if reason is None:
                 return False
             per_recording = dict(record.get("per_recording") or {})
             for entry in per_recording.values():
                 if entry.get("status") in ACTIVE_STATUSES:
                     entry["status"] = JobStatus.FAILED.value
-                    entry["error"] = NOT_IN_THE_QUEUE
+                    entry["error"] = reason
             # For what it writes: each planned recording that has no entry gets one.
             roll_up_run_status(
                 record.get("recording_ids") or [],
                 per_recording,
                 cancelled=False,
-                unlaunched=(JobStatus.FAILED.value, NOT_IN_THE_QUEUE),
+                unlaunched=(JobStatus.FAILED.value, reason),
             )
             record["per_recording"] = per_recording
             record["status"] = JobStatus.FAILED.value
             runs_store.write_run(self._dir, run_id, record)
             return True
-        if coordinator_alive(runs_store.run_dir(self._dir, run_id), pid):
+        if coordinator_alive(run_dir, pid):
             return False  # the coordinator is driving it
+        # Why the queue could not start a coordinator for it again (after a restart
+        # cut the run off), when it kept that: said in place of "coordinator gone".
+        kept = not_started_reason(self._dir, "processing", run_id, added_as(run_dir))
+        never_launched = kept or "interrupted: coordinator gone before launch"
         per_recording = dict(record.get("per_recording") or {})
         changed = False
         for sid, entry in per_recording.items():
@@ -3897,7 +3993,7 @@ class Experiment:
                 # Never launched — `retry_run` seeds its pending recordings this way, so a
                 # retry whose coordinator died first left the run `running` for good.
                 entry["status"] = JobStatus.FAILED.value
-                entry["error"] = "interrupted: coordinator gone before launch"
+                entry["error"] = never_launched
                 changed = True
                 continue
             sess_run_dir = experiment_store.recording_path(
@@ -3911,7 +4007,9 @@ class Experiment:
                 if status is not None and worker_alive(sess_run_dir):
                     continue  # a detached recording worker still finishing — leave it
                 status = JobStatus.FAILED.value
-                entry["error"] = "interrupted: coordinator gone (reconciled on open)"
+                entry["error"] = (
+                    kept or "interrupted: coordinator gone (reconciled on open)"
+                )
             entry["status"] = status
             changed = True
             with contextlib.suppress(FileNotFoundError, ValueError, KeyError):
@@ -3923,10 +4021,7 @@ class Experiment:
             record.get("recording_ids") or [],
             per_recording,  # a recording the coordinator never launched → failed
             cancelled=False,
-            unlaunched=(
-                JobStatus.FAILED.value,
-                "interrupted: coordinator gone before launch",
-            ),
+            unlaunched=(JobStatus.FAILED.value, never_launched),
         )
         changed = changed or len(per_recording) != before
         record["per_recording"] = per_recording
@@ -4993,7 +5088,10 @@ class Experiment:
 
         **The queue is asked first**, as :meth:`_reconcile_run` asks it: a listed distill
         run is left alone, and a ``pending`` one that no queue lists and that has no
-        ``coordinator.pid`` is ``failed``, ``not in the queue``."""
+        ``coordinator.pid`` is ``failed``, ``not in the queue``. The reason the queue
+        kept when it could not start the run's coordinator is copied in place of that,
+        or of the text for a coordinator that is gone, and without the wait, as
+        :meth:`_reconcile_run` copies it."""
         if not experiment_lock.held_here(self.dir):
             return False  # another computer's, or only being read (§6)
         if record.get("status") not in ACTIVE_STATUSES:
@@ -5001,17 +5099,21 @@ class Experiment:
         run_id = record["id"]
         if self._queue_lists("distill", run_id):
             return False  # the queue's to settle: waiting, running, paused or cut off
+        run_dir = distill_store.run_dir(self._dir, run_id)
         pid = distill_store.read_coordinator_pid(self._dir, run_id)
         if pid is None:
             # No coordinator ever ran for it, and no queue lists it (as _reconcile_run).
-            path = (
-                distill_store.run_dir(self._dir, run_id)
-                / distill_store.DISTILL_FILENAME
-            )
             if record.get("status") != JobStatus.PENDING.value:
                 # An earlier Detail's launch, between its record and its pid.
                 return False
-            if not _waited_unlisted(path):
+            reason = unstarted_reason(
+                self._dir,
+                "distill",
+                run_id,
+                run_dir,
+                run_dir / distill_store.DISTILL_FILENAME,
+            )
+            if reason is None:
                 return False
             stages = dict(record.get("stages") or {})
             for name, stage in stages.items():
@@ -5019,11 +5121,14 @@ class Experiment:
                     stages[name] = {**stage, "status": JobStatus.FAILED.value}
             record["stages"] = stages
             record["status"] = JobStatus.FAILED.value
-            record["error"] = NOT_IN_THE_QUEUE
+            record["error"] = reason
             distill_store.write_run(self._dir, run_id, record)
             return True
-        if coordinator_alive(distill_store.run_dir(self._dir, run_id), pid):
+        if coordinator_alive(run_dir, pid):
             return False  # the coordinator is driving it
+        # Why the queue could not start a coordinator for it again (after a restart
+        # cut the run off), when it kept that: said in place of "coordinator gone".
+        kept = not_started_reason(self._dir, "distill", run_id, added_as(run_dir))
         stages = dict(record.get("stages") or {})
         changed = False
         alive = False
@@ -5040,7 +5145,8 @@ class Experiment:
                     continue
                 stage["status"] = JobStatus.FAILED.value
                 stage.setdefault(
-                    "error", "interrupted: coordinator gone (reconciled on open)"
+                    "error",
+                    kept or "interrupted: coordinator gone (reconciled on open)",
                 )
             else:
                 stage["status"] = status
@@ -5054,6 +5160,10 @@ class Experiment:
             new_status = "complete"
         else:
             new_status = "failed"
+            if kept is not None and not record.get("error"):
+                # Also for a run with no stage left active to carry the reason: its
+                # labeling had finished, and its training could not be started.
+                record["error"] = kept
         if new_status != record.get("status"):
             record["status"] = new_status
             changed = True
@@ -6581,6 +6691,17 @@ class Experiment:
         ``not in the queue``, in ``job.json`` and in the record, once ``job.json`` (the
         last file its launch wrote before its ``add``) is older than
         ``NOT_LISTED_AFTER_S``.
+
+        **The reason the queue kept is copied** (§6 *What it starts*): a job that is
+        about to be failed here, whose worker the scheduler could not start, is failed
+        with the reason the queue kept for it, in place of ``not in the queue`` or of
+        ``worker exited without completing``, and without the wait.
+
+        **A stage's job of a listed distill run is left alone too.** A distill's
+        labeling and training are a dataset and a model with jobs of their own, which
+        no queue entry names. While the queue lists their distill run they are its to
+        settle (:func:`_owner_listed`): between such a job's ``job.json`` and its
+        worker's pid, and after a restart cut the distill off.
         """
         if not experiment_lock.held_here(self.dir):
             return False  # another computer's, or only being read (§6)
@@ -6618,24 +6739,29 @@ class Experiment:
         # settle, so it is asked first, and only here: not once for every finished run.
         if self._queue_lists(_listing_kind(kind), run_id):
             return False
+        if _owner_listed(self._dir, kind, run_id):
+            return False  # a stage of a distill run the queue lists
         if adopted is not None:
             set_status(run_dir, adopted, rundir.read_envelope(run_dir).get("error"))
             return True
+        step_kind = STEP_KINDS[_listing_kind(kind)]
         pid = rundir.read_pid(run_dir)
         if pid is not None and not pid_alive(pid):
-            reason = "worker exited without completing"
+            # With the reason the queue kept, when its worker could not be started
+            # again after a restart cut the job off.
+            kept = not_started_reason(self._dir, step_kind, run_id, added_as(run_dir))
+            reason = kept or "worker exited without completing"
             rundir.set_status(run_dir, JobStatus.FAILED, error=reason)
             set_status(run_dir, JobStatus.FAILED.value, reason)
             return True
-        if (
-            pid is None
-            and status is JobStatus.PENDING
-            and _waited_unlisted(run_dir / rundir.JOB_FILENAME)
-        ):
+        if pid is None and status is JobStatus.PENDING:
             # It waits, no queue lists it, and no worker ever started for it.
-            rundir.set_status(run_dir, JobStatus.FAILED, error=NOT_IN_THE_QUEUE)
-            set_status(run_dir, JobStatus.FAILED.value, NOT_IN_THE_QUEUE)
-            return True
+            reason = fail_unstarted_job(
+                run_dir, experiment_dir=self._dir, step_kind=step_kind, run_id=run_id
+            )
+            if reason is not None:
+                set_status(run_dir, JobStatus.FAILED.value, reason)
+                return True
         return False
 
     def reconcile_analysis_runs(self) -> None:

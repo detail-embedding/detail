@@ -58,9 +58,6 @@ _ORPHANS_WITH_REASONS = {
     # add_run, and the worker's start), the launches and coordinators, the queue's read
     # side, the cancels, reconcile and the delete refusals are in, and each has its
     # callers.
-    # (`queue_store.not_started` has no caller yet, and cannot be listed: the scan goes
-    # by name, and other code reads the member of that name. Reconcile calls it for a
-    # record the queue does not list: #285.)
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",
