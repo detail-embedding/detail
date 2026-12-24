@@ -27,7 +27,7 @@ Core terms used across the tool, one line each. A term with more to say links to
 
 **Skeleton**: the list of keypoints, in the order the tool stores them, plus the edges that join them and the left/right pairs among them. Skeletons live in the machine's **Keypoints manager** library.
 
-**Example set**: a skeleton plus a few frames with its points marked by hand, which the patch-matching keypoint method learns from.
+**Example set**: a skeleton plus a few frames with its points marked by hand, which a keypoint method learns from.
 
 **Score cutoff**: in a keypoint distill, the score a point the teacher placed needs to be taught to the student as visible; a point below it is taught as not visible. Set it with **Test cut-off…**. See [Set the score cutoff](how-to/keypoints.md#set-the-score-cutoff).
 

@@ -52,6 +52,13 @@ class ScoreSpec:
     )  # below this a point reads as not visible; None = none set
 
 
+#: The keypoint method new work starts on: every default for the method that teaches from an
+#: example set, in the Python API, the CLI and the GUI, reads this one name (§26 "Keypoint
+#: heads"). It is a default for choosing, never for reading: a record that names no method is
+#: older than this one and meant ``dinov3_match``.
+DEFAULT_KEYPOINT_METHOD = "dinov3_conv_head"
+
+
 # -- keypoints (§26): PR 4 -- the detect stage's job, and both stages' progress event ---- #
 @dataclass
 class KeypointDetectJob:
@@ -221,7 +228,7 @@ class KeypointDatasetJob:
     - ``teacher = {kind: "keypoint_detect", detect_runs: {recording_id: kd_NN}, tracking_runs,
       match}``: finished keypoint detect runs, whose stored instances are the labels.
     - ``teacher = {kind: "model", model_id, model_variant, settings, example_set, skeleton,
-      tracking_runs, match}``: the patch method runs on the sampled frames' detections, built
+      tracking_runs, match}``: the keypoint method runs on the sampled frames' detections, built
       from the run's own copy of the example set (``example_set`` is the snapshot keypoint
       detect records). ``compute`` is where it runs.
 

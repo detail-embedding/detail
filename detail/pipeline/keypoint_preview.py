@@ -1,19 +1,20 @@
 """Test a keypoint teacher before a distill (§12 *Distill keypoints*): what *Test cut-off…* and
 *Test keypoints…* show.
 
-The keypoint counterpart of detection's *Test prompts…*: **synchronous, in-process, writes
-nothing**, so trying again is free. It draws frames **the way the distill would**
-(``keypoint_dataset._gather`` → ``_share`` + ``_slices``: spread across the recordings in
-proportion to their tracked frames, then over time, only frames on which every animal is tracked,
-audit frames left out), so what the user judges is what the student would be taught. The patch
-teacher places points on them (``keypoint_dataset._ModelTeacher``); a detect-run teacher's stored
-instances are read. Either way the instances are given to the tracking run's subjects by §26
-*Assignment*'s function, as the distill gives them (``keypoint_dataset._assign``). Points are as
-the teacher placed them: nothing is smoothed (both teachers are raw, the user's decision
-2026-10-09).
+The keypoint counterpart of detection's *Test prompts…*: **synchronous, in-process, and no run
+is written**, so trying again is free. (A method that trains heads on its example set keeps them
+with the set, so the first test of a set is the slow one and the distill reuses them.) It draws
+frames **the way the distill would** (``keypoint_dataset._gather`` → ``_share`` + ``_slices``:
+spread across the recordings in proportion to their tracked frames, then over time, only frames
+on which every animal is tracked, audit frames left out), so what the user judges is what the
+student would be taught. The teacher places points on them
+(``keypoint_dataset._ModelTeacher``); a detect-run teacher's stored instances are read. Either
+way the instances are given to the tracking run's subjects by §26 *Assignment*'s function, as
+the distill gives them (``keypoint_dataset._assign``). Points are as the teacher placed them:
+nothing is smoothed (both teachers are raw, the user's decision 2026-10-09).
 
 **The held-out check.** For a method that learns from an example set, each example frame is
-scored by the *other* examples (``PatchMatch.score_held_out``): the user's own clicks are the
+scored by the *other* examples (``keypoint_heads.score_held_out``): the user's own clicks are the
 answer key, so :func:`cutoff_report` can say, at any cut-off, how far points above it land from
 where a person put them, in **pixels** with % of body size beside (rigs record at different
 sizes). Counts are always shown; a median over fewer than :data:`MIN_N` placements is withheld.
@@ -37,6 +38,7 @@ from detail.core.keypoints import KeypointDatasetJob
 from detail.core.skeleton import Skeleton
 from detail.core.visualize import bgr_to_rgb
 from detail.pipeline import keypoint_dataset as kds
+from detail.pipeline import keypoint_heads
 
 #: Frames a test draws unless asked otherwise: enough to see a teacher's habits, few enough to
 #: wait for.
@@ -77,7 +79,7 @@ class TeacherTest:
     load_seconds: float
     label_seconds: float
     requested: int
-    #: ``PatchMatch.score_held_out`` rows, or None when the method has no example set to
+    #: ``keypoint_heads.score_held_out`` rows, or None when the method has no example set to
     #: hold out (a student, a method without the hook).
     held_out: list[dict] | None = None
     sources: dict = field(default_factory=dict)
@@ -220,7 +222,9 @@ def run_teacher_test(
         # One step with no bar inside it: the weights, then the backbone over every example
         # frame. Said in the label, so a long wait reads as the model, not the frames.
         report(f"loading {method}", 0.0, "weights, then the example frames")
-        teacher_obj = kds._ModelTeacher(job, root, sources, lambda *_a, **_k: None)
+        teacher_obj = kds._ModelTeacher(
+            job, root, sources, lambda *_a, **_k: None, report
+        )
         model = teacher_obj._model
         device = getattr(teacher_obj, "device", None)
         load_s = time.monotonic() - start
@@ -278,14 +282,8 @@ def run_teacher_test(
             )
         )
     label_s = time.monotonic() - label_start
-    if model is not None and hasattr(model, "score_held_out"):
-        held_out = model.score_held_out(
-            progress=lambda done, total: report(
-                "checking against your example clicks",
-                done / max(total, 1),
-                f"{done}/{total} example frames",
-            )
-        )
+    if model is not None:
+        held_out = keypoint_heads.score_held_out(root, model, device, report)
     report("complete", 1.0)
     return TeacherTest(
         frames=frames,
@@ -340,5 +338,6 @@ def _load_for_held_out(root: Path, sources: dict, compute, report):
         check_backend=model.check_backend,
     )
     device = resolve_device(compute, model.supported_backends)
-    model.load(device)
+    if not getattr(model, "trains_on_examples", False):  # else it trains heads for this
+        model.load(device)
     return model, device, time.monotonic() - start

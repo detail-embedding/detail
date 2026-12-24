@@ -17,6 +17,7 @@ class DINOv3Match(PatchMatch):
     """Zero-training keypoints: DINOv3 patch features matched to a few marked example frames."""
 
     model_id = "dinov3_match"
+    display_name = "DINOv3 patch matching"
     gated = True
     hf_gate = "dinov3"
     shares_weights_with = "dinov3_vit"

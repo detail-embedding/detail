@@ -200,6 +200,11 @@ FILE_TIER = {
     # the one a GUI-only paths filter skips.
     "tests/gui/test_frame_panes.py": "unit",
     # -- keypoints (§26): a PR's exemptions go here, alphabetical, with the reason --
+    # Really trains the heads on a CPU, small and briefly; a stub could not show what a copy taught.
+    "tests/models/test_keypoint_heads.py": "slow",
+    # Encodes a video and runs detect, the label stage and the teacher test in-process, training
+    # one small head for each case that must not share one.
+    "tests/pipeline/test_keypoint_heads.py": "slow",
 }
 
 # --------------------------------------------------------------------------- #
@@ -363,6 +368,8 @@ GUARD_FILES = frozenset(
         "tests/configs/test_cli_defaults_match_models.py",
         "tests/configs/test_unit_conventions.py",
         "tests/configs/test_describe.py",
+        # What a keypoint method is, read from its class and never from its id (§26).
+        "tests/models/test_keypoint_method_ids.py",
         # Walks every config model: a field naming a run, an example set or a recording list
         # is declared a selection, or a shipped baseline can carry it.
         "tests/configs/test_selection_scope.py",

@@ -46,6 +46,11 @@ from detail.gui.model_availability import (
     variant_available,
 )
 from detail.gui.example_set_picker import ExampleSetPicker
+from detail.gui.keypoint_methods import (
+    ExamplesNote,
+    add_methods,
+    offered_methods,
+)
 from detail.gui.modules._common import UpstreamSpecPicker, spec_runs
 from detail.gui.modules._every_n import EveryNRow, source_rate
 from detail.gui.sizing import set_available
@@ -53,8 +58,8 @@ from detail.gui.modules.registry import (
     ConfigWidget,
     ModuleUI,
     register_module_ui,
-    surfaced,
 )
+from detail.models.resolve import keypoint_method_takes
 from detail.storage import read_cache
 
 _MODULE = "keypoint_detect"
@@ -71,7 +76,7 @@ class _KeypointDetectConfig(ConfigWidget):
     def __init__(self):
         super().__init__()
         import_runner_modules(PIPELINE_RUNNERS)  # populate KEYPOINT_MODELS
-        form = ConfigForm(self, KeypointDetectConfig)
+        form = self._form = ConfigForm(self, KeypointDetectConfig)
         # The Test keypoints button and what its state reads exist before any row whose
         # selection changes it: marking the methods' availability below can move the method,
         # which re-syncs the button.
@@ -82,7 +87,7 @@ class _KeypointDetectConfig(ConfigWidget):
             {}
         )  # frozen spec -> {recording_id: detection run id}
         # (recording_id, detection run id) -> the complete tracking runs on it: what Test
-        # keypoints places points on (the patch teacher is handed tracked frames, §12).
+        # keypoints places points on (the method teacher is handed tracked frames, §12).
         self._tracking_on: dict = {}
         self._unavailable = None
         self._picker = UpstreamSpecPicker("detection")
@@ -100,8 +105,7 @@ class _KeypointDetectConfig(ConfigWidget):
         )
         self._method = QComboBox()
         self._method.setToolTip(field_meta(KeypointDetectConfig, "model_id")["help"])
-        for model_id in surfaced(KEYPOINT_MODELS):
-            self._method.addItem(model_id, model_id)
+        add_methods(self._method, offered_methods())
         self._method.currentIndexChanged.connect(self._sync_method)
         form.addRow(field_label(_MODULE, "model_id", "Method:"), self._method)
         self._no_methods = availability_note()
@@ -123,6 +127,8 @@ class _KeypointDetectConfig(ConfigWidget):
         self._example_picker.changed.connect(lambda: self.coverage_changed.emit())
         self._examples_label = field_label(_MODULE, "example_set_id", "Examples:")
         form.addRow(self._examples_label, self._example_picker)
+        self._examples_note = ExamplesNote()
+        form.addRow("", self._examples_note)
         self._student_ids: set[str] = set()  # pose models offered in `_method`
         # Built before availability marking moves the method, which re-syncs its visibility.
         self._min_conf = optional_spin(
@@ -139,20 +145,20 @@ class _KeypointDetectConfig(ConfigWidget):
         # runnable method, which fires _sync_method.
         self._unavailable = apply_availability(self._method, "keypoint")
         if self._unavailable:
-            # Say what each method needs: dinov3_match has no Model manager row of its own,
-            # so the generic "install models" sentence names nothing anyone can find.
+            # Say what each method needs: one on shared weights has no Model manager row of
+            # its own, so the generic "install models" sentence names nothing anyone can find.
             from detail.gui.model_availability import unavailable_reason
 
             reasons = [
                 f"{model_id} {unavailable_reason(model_id)}"
-                for model_id in surfaced(KEYPOINT_MODELS)
+                for model_id in offered_methods()
                 if unavailable_reason(model_id)
             ]
             if reasons:
                 self._unavailable = (
                     "No keypoint method can run here: "
                     + "; ".join(reasons)
-                    + ". Install it on the Model manager."
+                    + ". Install one on the Model manager."
                 )
         # What the registered methods alone say; a pose model offered later can still run
         # where they cannot (`_refresh_students`).
@@ -234,7 +240,38 @@ class _KeypointDetectConfig(ConfigWidget):
         reports = bool(getattr(cls, "reports_confidence", False))
         self._min_conf.setVisible(reports)
         self._min_conf_label.setVisible(reports)
+        # Only the settings this method is built with: `validate` refuses any other.
+        for name, widget in self._method_settings().items():
+            self._form.set_row_visible(widget, keypoint_method_takes(cls, name))
         self._sync_test()
+
+    def _method_settings(self) -> dict[str, QWidget]:
+        """The method's own settings' fields; empty while the form is still being built (the
+        method row comes first, and marking its availability can move the selection)."""
+        return {
+            name: getattr(self, attr)
+            for name, attr in (
+                ("decode", "_decode"),
+                ("side_rule", "_side_rule"),
+                ("crop_px", "_crop_px"),
+            )
+            if hasattr(self, attr)
+        }
+
+    def _settings(self) -> dict:
+        """The chosen method's settings; one it does not take is None, whatever its hidden
+        field was left at."""
+        cls = self._method_class()
+        values = {
+            "decode": any_field_value(KeypointDetectConfig, "decode", self._decode),
+            "side_rule": any_field_value(
+                KeypointDetectConfig, "side_rule", self._side_rule
+            ),
+            "crop_px": optional_value(self._crop_px),
+        }
+        return {
+            k: v if keypoint_method_takes(cls, k) else None for k, v in values.items()
+        }
 
     # -- Test keypoints --------------------------------------------------------- #
     def _test_blocker(self) -> str | None:
@@ -277,11 +314,17 @@ class _KeypointDetectConfig(ConfigWidget):
     def _sync_test(self, *_args) -> None:
         reason = self._test_blocker()
         set_available(self._test, reason is None, reason or "")
+        cls = self._method_class()
+        learns = bool(getattr(cls, "needs_examples", False))
+        self._examples_note.show_for(
+            selected_model_id(self._method) if learns else None,
+            self._example_picker,
+        )
         if reason is None:
             self._test.setToolTip(
                 "Place this method's points on about a dozen tracked frames of the chosen "
-                "detection run across the selected recordings, with a score cut-off to look through. Creates no run "
-                "and writes nothing."
+                "detection run across the selected recordings, with a score cut-off to look "
+                "through. Creates no run."
             )
 
     def selected_detection_runs(self) -> dict[str, str]:
@@ -322,20 +365,13 @@ class _KeypointDetectConfig(ConfigWidget):
         size, example set, method settings, the tracking on the chosen detection run and
         compute, drawn at its frame step, so the test places points the way the run will.
         """
-        settings = {
-            "decode": any_field_value(KeypointDetectConfig, "decode", self._decode),
-            "side_rule": any_field_value(
-                KeypointDetectConfig, "side_rule", self._side_rule
-            ),
-            "crop_px": optional_value(self._crop_px),
-        }
         return {
             "example_set": self._example_picker.set_id(),
             "tracking": self.selected_tracking_runs(),
             "model_id": selected_model_id(self._method),
             "model_variant": self._variant.currentData(),
             "label_compute": self._compute.compute_target(),
-            "settings": {k: v for k, v in settings.items() if v is not None},
+            "settings": {k: v for k, v in self._settings().items() if v is not None},
             "every_n_frames": self._every_n.value() or 1,
         }
 
@@ -476,11 +512,7 @@ class _KeypointDetectConfig(ConfigWidget):
                 if self._min_conf.isVisibleTo(self)
                 else None
             ),
-            "decode": any_field_value(KeypointDetectConfig, "decode", self._decode),
-            "side_rule": any_field_value(
-                KeypointDetectConfig, "side_rule", self._side_rule
-            ),
-            "crop_px": optional_value(self._crop_px),
+            **self._settings(),
             "every_n_frames": self._every_n.value(),
             "batch_size": self._batch.value(),
             "compute": self._compute.compute_target(),

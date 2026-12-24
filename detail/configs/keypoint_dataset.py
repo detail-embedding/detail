@@ -1,6 +1,6 @@
 """Keypoint dataset config model (§12 *Distill keypoints*): the flat parameters of the label
 stage that turns a teacher's placements into a YOLO-pose training set. The teacher is either a
-finished ``keypoint_detect`` run per recording, or the patch method itself (a keypoint model
+finished ``keypoint_detect`` run per recording, or a keypoint method itself (a keypoint model
 with an example set) run on the sampled frames.
 
 The teacher (its runs per recording, or the method and its example set) and the dataset's name

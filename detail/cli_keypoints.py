@@ -25,6 +25,7 @@ from detail.configs.keypoint_dataset import KeypointDatasetConfig
 from detail.configs.keypoint_detect import KeypointDetectConfig
 from detail.configs.keypoint_track import METHOD_CONFIGS, KeypointTrackConfig
 from detail.configs.training import UltralyticsYOLOConfig
+from detail.core.keypoints import DEFAULT_KEYPOINT_METHOD
 
 _EXPERIMENT_OPT = click.option(
     "--experiment",
@@ -66,7 +67,7 @@ def keypoints() -> None:
 @keypoints.group("examples")
 def examples() -> None:
     """Example sets: a skeleton plus a few frames with its points marked on them, the input
-    a patch-matching keypoint method learns from.
+    a keypoint method (dinov3_conv_head, dinov3_match) learns from.
 
     One set serves every recording. Create one on a library skeleton (`detail skeleton
     list`), another set's skeleton or a skeleton file; sample frames here, then mark them in
@@ -361,6 +362,25 @@ def examples_delete(experiment_dir: Path, set_id: str) -> None:
     click.echo(f"deleted example set: {set_id}")
 
 
+def _echo_few_examples(proj, model_id: str | None, set_id: str | None) -> None:
+    """Say so when a method does better with more example frames than its set holds
+    (``resolve.few_examples_note``). It runs as asked either way; a set that cannot be read is
+    the run's own check to refuse."""
+    from detail.core.errors import StoredFormatError
+    from detail.models.resolve import few_examples_note
+    from detail.storage import example_sets
+
+    if not set_id:
+        return
+    try:
+        n_frames = example_sets.read_set(proj.dir, set_id).n_teaching_frames()
+    except (OSError, KeyError, TypeError, ValueError, StoredFormatError):
+        return
+    note = few_examples_note(model_id, n_frames)
+    if note:
+        click.echo(f"note: {note}", err=True)
+
+
 # -- keypoints (§26): PR 4 -- `keypoints detect` (also `process keypoint_detect`, cli.py)
 _KD = KeypointDetectConfig.model_fields
 
@@ -468,8 +488,9 @@ def keypoints_detect(
     with no subject; ``keypoints track`` gives each one to a tracked animal. Point at the
     detections with either ``--detection det_NN`` (that id must be complete in every selected
     recording) or ``--detection-ref RECORDING:det_NN``. A method that learns from examples
-    (dinov3_match) needs ``--example-set``; a setting left out is resolved against the set's
-    skeleton and recorded on the run. The same command is ``process keypoint_detect``.
+    (dinov3_conv_head, dinov3_match) needs ``--example-set``; a setting left out is resolved
+    against the set's skeleton and recorded on the run. The same command is ``process
+    keypoint_detect``.
     """
     from detail.cli import (
         _check_status,
@@ -499,6 +520,7 @@ def keypoints_detect(
         config["detection_spec"] = _spec_from_ref(proj, "detection", detection_ref)
     else:
         config["detection_run_id"] = detection_run_id
+    _echo_few_examples(proj, model_id, example_set_id)
     try:
         refs = _resolve_recording_refs(proj, recording_ids)
         run = _with_stage_progress(
@@ -637,8 +659,8 @@ def keypoints_track(
     tracking run with ``--tracking track_NN`` or ``--tracking-ref RECORDING:track_NN``;
     without either, each recording uses the one complete tracking run on the detect run's
     detection run, and several are refused, named. The method defaults to the detect run's
-    method's own (dinov3_match: temporal_decode); every setting left out takes the method's
-    default and is recorded on the run. CPU only. The same command is ``process
+    method's own (dinov3_conv_head, dinov3_match: temporal_decode); every setting left out
+    takes the method's default and is recorded on the run. CPU only. The same command is ``process
     keypoint_track``."""
     from detail.cli import (
         _check_status,
@@ -697,10 +719,12 @@ _TEACHER_OPTIONS = (
         "--teacher",
         "teacher",
         required=True,
-        type=click.Choice(["patch", "detect"]),
-        help="What labels the frames, both unsmoothed: `patch`, the patch method itself run "
-        "on the sampled frames (with --example-set and the tracking runs), or `detect`, "
-        "finished keypoint detect runs' stored poses, each given to a tracked animal.",
+        type=click.Choice(["examples", "patch", "detect"]),
+        help="What labels the frames, unsmoothed: `examples`, a keypoint method run on the "
+        "sampled frames from your example set (with --example-set and the tracking runs; "
+        "--model says which method); `patch`, the same with patch matching (dinov3_match); "
+        "or `detect`, finished keypoint detect runs' stored poses, each given to a tracked "
+        "animal.",
     ),
     click.option(
         "--recording",
@@ -708,7 +732,7 @@ _TEACHER_OPTIONS = (
         multiple=True,
         type=str,
         help="Recording name (or id) to label from (repeatable): its only complete "
-        "tracking run for --teacher patch, its only complete keypoint detect run for "
+        "tracking run for --teacher examples, its only complete keypoint detect run for "
         "--teacher detect.",
     ),
     click.option(
@@ -725,7 +749,7 @@ _TEACHER_OPTIONS = (
         multiple=True,
         metavar="RECORDING:track_NN",
         help="A named tracking run, for a recording with several (repeatable). --teacher "
-        "patch: the run whose animals the method labels (alternative to --recording). "
+        "examples: the run whose animals the method labels (alternative to --recording). "
         "--teacher detect: the run the detect run's poses are given to; left out, the one "
         "complete tracking run on the detect run's detection run.",
     ),
@@ -734,45 +758,45 @@ _TEACHER_OPTIONS = (
         "example_set",
         default=None,
         type=str,
-        help="--teacher patch: the example set (ex_NN) the patch method learns from.",
+        help="--teacher examples: the example set (ex_NN) the method learns from.",
     ),
     click.option(
         "--model",
         "model_id",
-        default="dinov3_match",
-        show_default=True,
+        default=None,
         type=str,
-        help="--teacher patch: the patch method.",
+        help="--teacher examples: the keypoint method that learns from the example set "
+        f"(default: {DEFAULT_KEYPOINT_METHOD}; with --teacher patch, dinov3_match).",
     ),
     click.option(
         "--model-variant",
         "model_variant",
         default=None,
         type=str,
-        help="--teacher patch: the method's size (default: its own default).",
+        help="--teacher examples: the method's size (default: its own default).",
     ),
-    backend_options("label-", "--teacher patch: where the method runs"),
-    # The patch method's settings: test and distill take the same ones, so a cut-off judged in
+    backend_options("label-", "--teacher examples: where the method runs"),
+    # The method's settings: test and distill take the same ones, so a cut-off judged in
     # `keypoints test` is the one the distill labels with.
     click.option(
         "--decode",
         type=click.Choice(["skeleton", "per_point"]),
         default=None,
-        help="--teacher patch: " + _KD["decode"].description,
+        help="--teacher examples: " + _KD["decode"].description,
     ),
     click.option(
         "--side-rule",
         "side_rule",
         type=click.Choice(["auto", "midline", "hard", "soft", "off"]),
         default=None,
-        help="--teacher patch: " + _KD["side_rule"].description,
+        help="--teacher examples: " + _KD["side_rule"].description,
     ),
     click.option(
         "--crop-px",
         "crop_px",
         type=int,
         default=None,
-        help="--teacher patch: " + _KD["crop_px"].description,
+        help="--teacher examples: " + _KD["crop_px"].description,
     ),
 )
 
@@ -859,7 +883,7 @@ def _teacher_args(
     detect_run_refs,
     tracking_run_refs,
     example_set,
-    model_id,
+    model_id: str | None,
     model_variant,
     label_backend,
     label_devices,
@@ -870,12 +894,12 @@ def _teacher_args(
     if teacher == "detect":
         if example_set or label_backend or label_devices:
             raise click.ClickException(
-                "--example-set, --label-backend and --label-device are for --teacher patch; "
-                "--teacher detect reads finished keypoint detect runs"
+                "--example-set, --label-backend and --label-device are for --teacher "
+                "examples; --teacher detect reads finished keypoint detect runs"
             )
         if settings:
             raise click.ClickException(
-                "--decode, --side-rule and --crop-px are for --teacher patch; a detect "
+                "--decode, --side-rule and --crop-px are for --teacher examples; a detect "
                 "run's settings are the ones it recorded"
             )
         detect_runs = _named_runs(
@@ -894,11 +918,11 @@ def _teacher_args(
         return {"detect_runs": detect_runs, "tracking": tracking}
     if detect_run_refs:
         raise click.ClickException(
-            "--detect-run is for --teacher detect; --teacher patch takes --tracking-run"
+            "--detect-run is for --teacher detect; --teacher examples takes --tracking-run"
         )
     if not example_set:
         raise click.ClickException(
-            "--teacher patch learns from an example set: give --example-set ex_NN"
+            f"--teacher {teacher} learns from an example set: give --example-set ex_NN"
         )
     return {
         "example_set": example_set,
@@ -909,13 +933,21 @@ def _teacher_args(
             "RECORDING:track_NN",
             "recording to label",
         ),
-        "model_id": model_id,
+        "model_id": model_id
+        or ("dinov3_match" if teacher == "patch" else DEFAULT_KEYPOINT_METHOD),
         "model_variant": model_variant,
         "label_compute": (
             compute_target(label_backend, label_devices, prefix="label-")
         ),
         **({"settings": settings} if settings else {}),
     }
+
+
+def _echo_teacher_note(proj, teacher_args: dict) -> None:
+    """:func:`_echo_few_examples` for a teacher's keywords; nothing for a detect-run one."""
+    _echo_few_examples(
+        proj, teacher_args.get("model_id"), teacher_args.get("example_set")
+    )
 
 
 @keypoints.command("test")
@@ -950,7 +982,7 @@ def keypoints_test(
     detect_run_refs: tuple[str, ...],
     tracking_run_refs: tuple[str, ...],
     example_set: str | None,
-    model_id: str,
+    model_id: str | None,
     model_variant: str | None,
     label_backend: str | None,
     label_devices: tuple[int, ...],
@@ -965,8 +997,9 @@ def keypoints_test(
 ) -> None:
     """Test a teacher before a distill: place points on about a dozen frames drawn the way
     the distill would, and check the method against the example set's own clicks, each example
-    frame scored by the others (errors in pixels and % of body size). Writes nothing; the GUI's
-    Test cut-off… shows the same."""
+    frame scored by the others (errors in pixels and % of body size). No run is written; the
+    GUI's Test cut-off… shows the same. A method that trains on the examples trains the first
+    time a set is used, and keeps the result with the set for the runs that follow."""
     from detail.cli import _StageProgress
     from detail.pipeline.keypoint_preview import cutoff_report
 
@@ -983,6 +1016,7 @@ def keypoints_test(
         label_devices,
         {"decode": decode, "side_rule": side_rule, "crop_px": crop_px},
     )
+    _echo_teacher_note(proj, teacher_args)
     bar = _StageProgress()
     try:
         result = proj.test_keypoints(
@@ -1074,7 +1108,7 @@ def keypoints_distill(
     detect_run_refs: tuple[str, ...],
     tracking_run_refs: tuple[str, ...],
     example_set: str | None,
-    model_id: str,
+    model_id: str | None,
     model_variant: str | None,
     label_backend: str | None,
     label_devices: tuple[int, ...],
@@ -1096,9 +1130,10 @@ def keypoints_distill(
     train_devices: tuple[int, ...],
 ) -> None:
     """Distill a teacher into a fast YOLO-pose student: label, train, then register it as a
-    keypoint method, as one durable run. The teacher is the patch method run on the
-    sampled frames (`--teacher patch`) or finished keypoint detect runs (`--teacher detect`).
-    Blocks until complete (Ctrl-C detaches; the run keeps going, `distill attach` rejoins).
+    keypoint method, as one durable run. The teacher is a keypoint method run on the
+    sampled frames from your example set (`--teacher examples`) or finished keypoint detect
+    runs (`--teacher detect`). Blocks until complete (Ctrl-C detaches; the run keeps going,
+    `distill attach` rejoins).
     """
     from detail.cli import _check_status, _stream_distill_progress
 
@@ -1115,6 +1150,7 @@ def keypoints_distill(
         label_devices,
         {"decode": decode, "side_rule": side_rule, "crop_px": crop_px},
     )
+    _echo_teacher_note(proj, teacher_args)
     hyperparams: dict = {}
     for key, value in (
         ("epochs", epochs),
@@ -1158,7 +1194,7 @@ def dataset_keypoints(
     detect_run_refs: tuple[str, ...],
     tracking_run_refs: tuple[str, ...],
     example_set: str | None,
-    model_id: str,
+    model_id: str | None,
     model_variant: str | None,
     label_backend: str | None,
     label_devices: tuple[int, ...],
@@ -1172,7 +1208,7 @@ def dataset_keypoints(
     every_n_frames: int,
 ) -> None:
     """Build a YOLO-pose dataset (the label stage of a keypoint distill, on its own), taught
-    by the patch method or by finished keypoint detect runs; blocks until complete.
+    by a keypoint method or by finished keypoint detect runs; blocks until complete.
     Registered as `dataset keypoints`."""
     from detail.cli import _check_status, _stream_progress
 
@@ -1189,6 +1225,7 @@ def dataset_keypoints(
         label_devices,
         {"decode": decode, "side_rule": side_rule, "crop_px": crop_px},
     )
+    _echo_teacher_note(proj, teacher_args)
     try:
         run = proj.keypoint_dataset(
             name,

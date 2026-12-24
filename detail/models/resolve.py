@@ -15,6 +15,7 @@ it; the keypoint functions below resolve it in the same order (built-in
 imports none.
 """
 
+import inspect
 from pathlib import Path
 
 from detail.core.protocols import DetectionModel
@@ -200,6 +201,21 @@ def negative_class_ids(record: dict) -> list[int]:
 KEYPOINT_WEIGHTS_SOURCES = ("trained", "imported")
 
 
+def ensure_keypoint_methods() -> None:
+    """Import the modules that register the built-in keypoint methods, so a lookup here does
+    not depend on an import something else happened to make.
+
+    A method registers itself when its module is imported. The app's form and every launcher
+    import them first; a process that reached a lookup another way (``detail keypoints test``,
+    a script, an export reading a run's score cut-off) found the registry empty.
+    ``import_runner_modules`` is idempotent, so the lookups pay it once.
+    """
+    from detail.api._runner_modules import PIPELINE_RUNNERS
+    from detail.executor.runners import import_runner_modules
+
+    import_runner_modules(PIPELINE_RUNNERS)
+
+
 def resolve_keypoint_model(model_id: str, model_variant: str | None = None, **kwargs):
     """A keypoint method (§26) by id, constructed with the inputs it takes.
 
@@ -213,10 +229,9 @@ def resolve_keypoint_model(model_id: str, model_variant: str | None = None, **kw
     rebuilds the model it validated; without one the order is built-in → this experiment's
     students → the machine catalog (§12 *Keypoint models in the catalog*).
     """
-    import inspect
-
     from detail.core.registries import KEYPOINT_MODELS
 
+    ensure_keypoint_methods()
     experiment_dir = kwargs.pop("experiment_dir", None)
     weights_source = kwargs.pop("weights_source", None)
     if weights_source is not None:
@@ -256,6 +271,7 @@ def resolve_keypoint_weights_source(
     """
     from detail.core.registries import KEYPOINT_MODELS
 
+    ensure_keypoint_methods()
     if model_id in KEYPOINT_MODELS:
         return None
     hit = _find_keypoint_student(experiment_dir, model_id)
@@ -283,6 +299,7 @@ def keypoint_method_class(experiment_dir: Path | str | None, model_id: str | Non
 
     if not model_id:
         return None
+    ensure_keypoint_methods()
     cls = KEYPOINT_MODELS.get(str(model_id))
     if cls is not None:
         return cls
@@ -291,6 +308,39 @@ def keypoint_method_class(experiment_dir: Path | str | None, model_id: str | Non
 
         return TrainedYoloPose
     return None
+
+
+def keypoint_method_takes(model_cls, setting: str) -> bool:
+    """Whether a method is built with ``setting`` (``decode`` / ``side_rule`` / ``crop_px``):
+    a form shows only the settings the chosen method takes, since the rest are refused.
+    """
+    return (
+        model_cls is not None
+        and setting in inspect.signature(model_cls.__init__).parameters
+    )
+
+
+def keypoint_method_label(model_id: str | None) -> str:
+    """A keypoint method's name as a person reads it (``display_name``); the id for a method
+    that gives none, a student or an id this install does not know."""
+    cls = keypoint_method_class(None, model_id)
+    return getattr(cls, "display_name", None) or str(model_id)
+
+
+def few_examples_note(model_id: str | None, n_frames: int) -> str | None:
+    """What to tell someone about to use a method on fewer example frames than it does well
+    with (``advised_examples``), or None. Said, never acted on: the method runs as chosen.
+    """
+    cls = keypoint_method_class(None, model_id)
+    advised = int(getattr(cls, "advised_examples", 1))
+    if n_frames < 1 or n_frames >= advised:
+        return None
+    frames = "1 example frame" if n_frames == 1 else f"{n_frames} example frames"
+    return (
+        f"{frames}: {keypoint_method_label(model_id)} does better with {advised} or more. "
+        f"With this few, {keypoint_method_label('dinov3_match')} (dinov3_match) may place "
+        "points better."
+    )
 
 
 def keypoint_students(experiment_dir: Path | str | None) -> list[dict]:

@@ -2851,8 +2851,9 @@ class Recording:
         gives each to a tracked subject.
 
         ``detection`` is the detection run id. ``model_id`` names the method
-        (``dinov3_match``, which learns from ``example_set_id``'s marked frames, or a
-        distilled student, which keeps every pose at or above ``min_pose_confidence``).
+        (``dinov3_conv_head`` or ``dinov3_match``, which learn from ``example_set_id``'s
+        marked frames, or a distilled student, which keeps every pose at or above
+        ``min_pose_confidence``).
         ``decode`` / ``side_rule`` / ``crop_px`` left unset are resolved against the
         skeleton and written back to the run record; ``every_n_frames`` omitted inherits the
         detection run's cadence. Thin wrapper over ``run``.
@@ -2930,9 +2931,10 @@ class Recording:
         subjects the instances are assigned to — omitted, the one complete tracking run on
         the detect run's detection run (several are refused, named). ``match_min_inside`` /
         ``match_mask_grow`` left unset take the assignment's defaults. ``method`` omitted
-        takes the detect run's method's own default (``dinov3_match``: ``temporal_decode``);
-        ``config`` holds the method's settings, every field of which is resolved and
-        recorded. CPU only, seconds per recording. Thin wrapper over ``run``.
+        takes the detect run's method's own default (``dinov3_conv_head`` and
+        ``dinov3_match``: ``temporal_decode``); ``config`` holds the method's settings,
+        every field of which is resolved and recorded. CPU only, seconds per recording.
+        Thin wrapper over ``run``.
         """
         run_config = {
             "detect_run_id": detect,

@@ -287,6 +287,30 @@ _LOCK_FIRST = (
         1, 1, "The shape when the lock was added.", raises=False, sample_set=_SET_V120
     ),
 )
+#: The first set built with trained keypoint heads (``dinov3_conv_head``).
+_SET_V130 = "v1.3.0"
+_HEADS_FIRST = (
+    ShapeChange(
+        1,
+        1,
+        "The shape when keypoint heads trained on an example set were added.",
+        raises=False,
+        sample_set=_SET_V130,
+    ),
+)
+
+
+def _by_heads(revision: int) -> ShapeChange:
+    """A run that places points with trained heads records their recipe under ``matching``,
+    where a patch-matching run records its constants."""
+    return ShapeChange(
+        1,
+        revision,
+        "A keypoint run by a method that trains heads records the heads' recipe as its "
+        "matching settings and names the heads it used.",
+        raises=False,
+        sample_set=_SET_V130,
+    )
 
 
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
@@ -474,6 +498,52 @@ _ROWS: tuple[Format, ...] = (
         readers=("detail.storage.example_sets:load_image",),
         spec="26",
     ),
+    Format(
+        "keypoint_heads",
+        "keypoint heads trained on an example set",
+        "trained keypoint heads",
+        "yaml",
+        _x("examples/{set}/heads/{heads}.yaml"),
+        writer="detail.storage.keypoint_heads:write",
+        readers=("detail.storage.keypoint_heads:read",),
+        spec="26",
+        shapes=_HEADS_FIRST,
+    ),
+    Format(
+        "keypoint_heads_weights",
+        "the weights of trained keypoint heads",
+        "trained keypoint heads",
+        "npz",
+        _x("examples/{set}/heads/{heads}.npz"),
+        numbered_by="keypoint_heads",
+        # The channels each layer reads (the backbone's, then the head's own width), and a
+        # convolution's two axes.
+        dims={
+            f"head_{i}/{layer}.weight": (channels, side, side)
+            for i in range(3)
+            for layer, channels, side in (
+                (0, "C", "1"),
+                (4, "W", "3"),
+                (8, "W", "3"),
+                (11, "W/2", "1"),
+            )
+        },
+        writer="detail.storage.keypoint_heads:write",
+        readers=("detail.storage.keypoint_heads:read",),
+        spec="26",
+        shapes=_HEADS_FIRST,
+    ),
+    Format(
+        "keypoint_heads_check",
+        "how trained keypoint heads do on their own examples",
+        "keypoint heads check",
+        "json",
+        _x("examples/{set}/heads/{key}.held_out.json"),
+        writer="detail.storage.keypoint_heads:write_held_out",
+        readers=("detail.storage.keypoint_heads:read_held_out",),
+        spec="26",
+        shapes=_HEADS_FIRST,
+    ),
     # ---- a recording ----------------------------------------------------------------- #
     Format(
         "recording_record",
@@ -487,7 +557,7 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         open={"streams[].metadata": "an importer's own"},
         entry_lists=_RECORDING_ENTRY_LISTS,
-        shapes=_FIRST,
+        shapes=(*_FIRST, _by_heads(2)),
         pre_release=(
             _old(
                 _DOWNSAMPLED,
@@ -591,6 +661,7 @@ _ROWS: tuple[Format, ...] = (
                 "recorded",
                 sample_set=_SET_V111,
             ),
+            _by_heads(3),
         ),
         pre_release=(
             _old(_DOWNSAMPLED, _C("job", "set", "downsampling_run_id")),
@@ -836,7 +907,7 @@ _ROWS: tuple[Format, ...] = (
         spec="26",
         in_run_folder=True,
         open={"coverage": "keyed by video part", "resolved": "a method's own"},
-        shapes=_FIRST,
+        shapes=(*_FIRST, _by_heads(2)),
         pre_release=(
             _old(_PER_TRACK_DETECT, _C("", "lacks", "detection_run_id")),
             _old(_PER_TRACK_DETECT, _C(FOLDER_PART, "has", "track_*")),
@@ -1298,7 +1369,17 @@ _ROWS: tuple[Format, ...] = (
             "source.example_sets": "keyed by recording id",
             "source.tracking_runs": "keyed by recording id",
         },
-        shapes=_FIRST,
+        shapes=(
+            *_FIRST,
+            ShapeChange(
+                1,
+                2,
+                "A dataset taught by a keypoint method that learns from an example set "
+                "names the method and, where it trains heads, the ones that taught it.",
+                raises=False,
+                sample_set=_SET_V130,
+            ),
+        ),
     ),
     Format(
         "yolo_dataset",

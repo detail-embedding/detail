@@ -135,7 +135,7 @@ class ExampleSetPicker(QWidget):
         self._sets: list[ExampleSet] = []
         self._reading = False
         self._pending_select: str | None = None
-        self._last: str | None = None
+        self._last: tuple[str | None, int | None] = (None, None)
 
         form = QFormLayout(self)
         form.setContentsMargins(0, 0, 0, 0)
@@ -174,6 +174,11 @@ class ExampleSetPicker(QWidget):
     def set_id(self) -> str | None:
         """The chosen example set, or None."""
         return self._set.currentData() or None
+
+    def n_teaching_frames(self) -> int | None:
+        """How many of the chosen set's frames show a point, or None with no set chosen."""
+        chosen = next((s for s in self._sets if s.id == self.set_id()), None)
+        return None if chosen is None else chosen.n_teaching_frames()
 
     def skeleton_id(self) -> str | None:
         """The chosen library skeleton, or None (none chosen, or the unlinked sets)."""
@@ -274,8 +279,10 @@ class ExampleSetPicker(QWidget):
             counts = es.counts()
             self._counts.setText(f"{counts['labeled']} / {counts['drawn']} frames")
         self._sync()
-        if self.set_id() != self._last:
-            self._last = self.set_id()
+        # Marking frames changes what the same set can teach, so that is a change too.
+        chosen = (self.set_id(), self.n_teaching_frames())
+        if chosen != self._last:
+            self._last = chosen
             self.changed.emit()
 
     def _sync(self) -> None:

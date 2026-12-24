@@ -31,16 +31,19 @@ class KeypointDetectConfig(BaseModel):
     model_id: str = Field(
         ...,
         description=(
-            "The keypoint method, by registered id (dinov3_match). No default: which method "
-            "fits is a fact about the animal and the camera, and a default is where a wrong "
-            "one hides."
+            "The keypoint method, by registered id. dinov3_conv_head and dinov3_match both "
+            "learn from an example set: dinov3_conv_head trains small networks on it (once, "
+            "then every run on that set reuses them) and does better with three or more "
+            "example frames; dinov3_match compares patches with no training and may do "
+            "better with one or two. A run must name its method."
         ),
         json_schema_extra={"label": "Method"},
     )
     model_variant: str | None = Field(
         None,
         description=(
-            "The method's size variant; omit for its default (dinov3_match: vit_large). "
+            "The method's size variant; omit for its default (dinov3_conv_head and "
+            "dinov3_match: vit_large). "
             "For a method on a shared backbone this is the backbone's size."
         ),
         json_schema_extra={"label": "Size / variant"},
@@ -70,9 +73,10 @@ class KeypointDetectConfig(BaseModel):
     decode: Literal["skeleton", "per_point"] | None = Field(
         None,
         description=(
-            "How a frame's candidates become points. 'skeleton' chooses jointly: the "
-            "midline as a tree with edge lengths learned from the examples, left/right "
-            "pairs as two distinct places (the default when the skeleton has edges). "
+            "dinov3_match only: how a frame's candidates become points. 'skeleton' "
+            "chooses jointly: the midline as a tree with edge lengths learned from the "
+            "examples, left/right pairs as two distinct places (the default when the "
+            "skeleton has edges). "
             "'per_point' takes each point's best candidate on its own."
         ),
         json_schema_extra={"label": "Decode"},
@@ -80,8 +84,9 @@ class KeypointDetectConfig(BaseModel):
     side_rule: Literal["auto", "midline", "hard", "soft", "off"] | None = Field(
         None,
         description=(
-            "How a left/right pair is kept apart under the skeleton decode. 'auto' decides "
-            "per pair from the example clicks (the default when the skeleton has a pair): "
+            "dinov3_match only: how a left/right pair is kept apart under the skeleton "
+            "decode. 'auto' decides per pair from the example clicks (the default when the "
+            "skeleton has a pair): "
             "'midline' puts each member on its own side of the midline (right from above), "
             "'hard' keeps their relative order across the body (right from the side). "
             "'soft' only penalises a swap; 'off' ignores sides (the default without pairs)."
@@ -93,7 +98,7 @@ class KeypointDetectConfig(BaseModel):
         ge=64,
         le=1792,
         description=(
-            "Side of the square crop around each detection's box the method matches in, in "
+            "Side of the square crop around each detection's box the method looks at, in "
             f"pixels; a multiple of the backbone's patch size (16). Omit for {DEFAULT_CROP_PX}. "
             "Every animal is resized to this crop, so a patch is a fixed fraction of body "
             "size whatever the rig."

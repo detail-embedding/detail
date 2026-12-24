@@ -300,7 +300,7 @@ def test_the_patch_teacher_options_refuse_a_mix_and_reach_the_api(tracked, monke
         "--detect-run",
         "recording_002:kd_01",
     )
-    assert "are for --teacher patch" in _fails(
+    assert "are for --teacher examples" in _fails(
         "distill",
         *tracked.exp,
         "--teacher",
@@ -344,6 +344,17 @@ def test_the_patch_teacher_options_refuse_a_mix_and_reach_the_api(tracked, monke
     assert seen["tracking"] == {"recording_002": "track_01"}
     assert seen["model_id"] == "dinov3_match" and seen["score_cutoff"] == 0.5
     assert seen["label_compute"].backend == "cpu"
+    # `patch` is the name patch matching has always had; `examples` is the default method.
+    named = [
+        *patch,
+        "--example-set",
+        "ex_01",
+        "--tracking-run",
+        "recording_002:track_01",
+    ]
+    named[1] = "examples"
+    CliRunner().invoke(main, ["dataset", "keypoints", *tracked.exp, *named])
+    assert seen["model_id"] == "dinov3_conv_head" and seen["example_set"] == "ex_01"
 
 
 def test_the_detect_teacher_names_its_tracking_run_only_when_asked(
@@ -401,6 +412,69 @@ def test_help_names_distill_and_dataset_keypoints():
     assert result.exit_code == 0, result.output
     assert "--detect-run" in result.output and "--base-model" not in result.output
     assert "--teacher" in result.output and "--example-set" in result.output
+
+
+def test_a_teacher_on_few_examples_is_noted_and_runs_as_asked(tracked, monkeypatch):
+    """The convolutional head does better with three frames or more. Every command that starts
+    it says so on stderr and changes nothing; patch matching gets no such line."""
+    from detail.api.experiment import Experiment
+    from detail.core.examples import ExampleFrame, ExampleMark, ExampleSet
+
+    teaching = {"ex_01": 2, "ex_02": 3}
+    monkeypatch.setattr(
+        "detail.storage.example_sets.read_set",
+        lambda _dir, set_id: ExampleSet(
+            id=set_id,
+            name="s",
+            purpose="example",
+            created_at="",
+            skeleton=PRESETS["midline_2"][1],
+            frames=[
+                ExampleFrame(
+                    image="x.png",
+                    recording_id="r",
+                    tracking_run_id="t",
+                    track_id=0,
+                    part_id="p",
+                    frame_idx=i,
+                    t_ns=0,
+                    bbox=(0, 0, 1, 1),
+                    marks=[ExampleMark(target="head", x=0.5, y=0.5)],
+                )
+                for i in range(teaching[set_id])
+            ],
+        ),
+    )
+    asked = []
+
+    def capture(name):
+        def stop(self, *args, **options):
+            asked.append(options)
+            raise ValueError("stop here")
+
+        monkeypatch.setattr(Experiment, name, stop)
+
+    for name in ("distill_keypoints", "test_keypoints", "run_processing"):
+        capture(name)
+    teacher = ["--teacher", "examples", "--tracking-run", "recording_002:track_01"]
+    named = ["--name", "s", "--n-frames", "4"]
+    detect = ["--recording", "recording_002", "--detection", "det_01"]
+    note = (
+        "note: 2 example frames: DINOv3 convolutional head does better with 3 or more"
+    )
+    for command, head in (
+        (["test", *tracked.exp, *teacher], []),
+        (["distill", *tracked.exp, *teacher, *named], []),
+        (["detect", *tracked.exp, *detect], ["--model", "dinov3_conv_head"]),
+    ):
+        result = _run(*command, *head, "--example-set", "ex_01")
+        assert note in result.stderr and "stop here" in result.output, result.output
+        result = _run(*command, *head, "--example-set", "ex_02")
+        assert "note:" not in result.output
+        result = _run(*command, "--model", "dinov3_match", "--example-set", "ex_01")
+        assert "note:" not in result.output
+    assert len(asked) == 9, "it ran as asked every time"
+    assert asked[0]["model_id"] == "dinov3_conv_head"
 
 
 # --- audit sets an earlier version made ------------------------------------------- #

@@ -74,11 +74,18 @@ EXEMPT: dict[str, dict[str, str]] = {
     "keypoint_detect": {
         "min_pose_confidence": (
             "shown only for a method that reports a pose confidence (§26 *Visibility*); "
-            "the form opens on dinov3_match, which reports none and whose validate refuses "
+            "the form opens on a method that reports none and whose validate refuses "
             "the threshold, so config() sends None there. The round trip and the falsy 0.0 "
             "for a method that reports one are test_keypoint_detect_gui.py's "
             "test_min_pose_confidence_shows_only_for_a_method_that_reports_one"
         ),
+        "decode": (
+            "shown only for a method built with it: the form opens on dinov3_conv_head, "
+            "which takes none and whose validate refuses it. The round trip for "
+            "dinov3_match, which does, is test_keypoint_detect_gui.py's "
+            "test_settings_round_trip_and_selections_are_re_asked"
+        ),
+        "side_rule": "as `decode`",
     },
 }
 

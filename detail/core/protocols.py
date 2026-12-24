@@ -136,7 +136,8 @@ class Model(VariantedModel, ABC):
     supported_backends: list[str]  # e.g. ["cuda", "cpu"] — for device resolution
     # Shown before install when the weights' terms restrict use. None = nothing to show.
     license: ModelLicense | None = None
-    # Another model_id whose download this one reuses (§26: dinov3_match on dinov3_vit).
+    # Another model_id whose download this one reuses (§26: dinov3_conv_head and dinov3_match on
+    # dinov3_vit).
     shares_weights_with: str | None = None
     # The machine check (a CHECKS id) that imports this model's backend for real.
     # ``readiness()`` only asks whether the backend is installed (``find_spec``, Tenet 13);
@@ -410,7 +411,7 @@ class EmbeddingModel(Model):
 class PatchFeatures(ABC):
     """Dense per-patch features, a capability an embedding model declares (§14).
 
-    A patch-matching keypoint method (§26) needs the backbone's per-patch features, not the
+    A keypoint method built on patches (§26) needs the backbone's per-patch features, not the
     pooled vector an embedding reads out. Same model, same weights, so this is mixed into the
     ``EmbeddingModel`` that offers it rather than registered as a second model: one download
     is listed once and read for both uses.
@@ -433,9 +434,22 @@ class KeypointModel(Model):
     contract, ``check_backend`` and ``resolved`` are ``Model``'s.
     """
 
-    needs_examples: ClassVar[bool] = False  # built with an example set (dinov3_match)
-    # True: one instance per detection it is handed (dinov3_match); False: the whole frame,
-    # every animal it finds (the student). No default — each method states which it is.
+    #: The name a person reads in a picker; the id when None
+    #: (``models.resolve.keypoint_method_label``).
+    display_name: ClassVar[str | None] = None
+    needs_examples: ClassVar[bool] = (
+        False  # built with an example set (dinov3_conv_head, dinov3_match)
+    )
+    # True: weights are trained on the example set before ``load`` can run (dinov3_conv_head).
+    # Every place that loads a method goes through ``pipeline.keypoint_heads.load_method``,
+    # which trains them once per set and stores them with it.
+    trains_on_examples: ClassVar[bool] = False
+    # Fewer example frames than this and another method may do better: said where the user
+    # chooses (``models.resolve.few_examples_note``), never acted on.
+    advised_examples: ClassVar[int] = 1
+    # True: one instance per detection it is handed (dinov3_conv_head, dinov3_match); False: the
+    # whole frame, every animal it finds (the student). No default — each method states which it
+    # is.
     per_detection: ClassVar[bool]
     needs_mask: ClassVar[bool] = (
         False  # matching restricted to the detection's mask (dinov3_match)

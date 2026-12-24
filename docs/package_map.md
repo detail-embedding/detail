@@ -118,6 +118,8 @@ detail/
 │   ├── experiment_lock.py  # §6: THE module that reads or writes <experiment>/.detail_lock/: one
 │   │                     # computer per experiment (hold, release, require_experiment_lock, LockKeeper)
 │   ├── example_sets.py   # §26: examples/<id>/examples.yaml + content-hash PNGs; the delete guard
+│   ├── keypoint_heads.py # §26 *Keypoint heads*: examples/<id>/heads/, one file of weights per training,
+│   │                     # named by its content, never overwritten; the only reader and writer of them
 │   │                     # reads detect.yaml, never a marker
 │   ├── skeleton_library.py  # §26: the machine-wide skeleton library, <model cache>/skeletons/sk_NN/
 │   ├── recording.py        # recording.yaml read/write + TimestampMap + load_active_timestamps[_cached]
@@ -208,6 +210,8 @@ detail/
 │   ├── pose_match.py           # §26 *Assignment*: the one pose → subject match (share of points
 │   │                           # inside the grown mask, one-to-one), for keypoint track and the
 │   │                           # distill teacher
+│   ├── keypoint_heads.py       # §26 *Keypoint heads*: load_method, the one way a stage loads a keypoint
+│   │                           # method: finds or trains (once, under a lock) the heads it needs
 │   ├── keypoint_dataset.py     # §12 *Distill keypoints*: the keypoint_dataset runner — a teacher's
 │   │                           # instances assigned by pose_match, one YOLO-pose label line per tracked animal
 │   ├── keypoint_preview.py     # §12 *Distill keypoints*: what *Test cut-off…* and *Test keypoints…*
@@ -274,6 +278,13 @@ detail/
 │   ├── yolo_pose.py      # TrainedYoloPose(KeypointModel) — the distilled student (§12 *Distill keypoints*)
 │   ├── distilled.py, imported.py
 │   ├── dinov3.py         # DINOv3ConvNextBase + DINOv3ViT (size variants; ViT also PatchFeatures, §14)
+│   ├── example_method.py # §26: BackboneExampleMethod — what every method that learns from an
+│   │                     # example set on a frozen backbone shares (settings, weights, loading)
+│   ├── keypoint_heads/   # §26 *Keypoint heads*: small networks trained on the example frames.
+│   │                     # The machinery: copies.py (changed copies, left/right swapped in
+│   │                     # mirrored ones), training.py (fit, reading a map), engine.py
+│   │                     # (KeypointHeadMethod, HeadSpec). One head: conv_head.py (layers, recipe,
+│   │                     # its version) and dinov3_conv_head.py (the registered default method)
 │   └── patch_match/      # §26: the patch-matching keypoint engine — view.py (the crop), bank.py
 │                         # (example descriptors + similarity maps), decode.py (candidates, the
 │                         # skeleton decode, side rules), engine.py (PatchMatch(KeypointModel);
@@ -434,6 +445,7 @@ detail/
     ├── confidence.py     # the confidence-view control every detection result carries
     ├── example_set_picker.py  # §26: the skeleton + example-set picker every examples-needing
     │                     # model's surface embeds (New / Mark frames / Delete)
+    ├── keypoint_methods.py  # §26: the method pickers' order and labels, and the few-examples note
     ├── keypoints_manager.py  # §26: the Keypoints manager banner mode (the skeleton library)
     ├── skeleton_editor.py  # §26: SkeletonCanvas (on ArenaCanvas) + SkeletonEditor, the drawing half
     ├── keypoint_labeling.py  # §26: the labeling screen (a player + the example set), the

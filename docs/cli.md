@@ -122,6 +122,7 @@ detail model list                      # confirm: installed
 | Trained / imported YOLO | `model_NNN` / imported id | detection (closed-set) | **local** (no account) | CPU / MPS / CUDA |
 | DINOv3 ConvNeXt | `dinov3_convnext_base` (variants `convnext_tiny` / `_small` / `_base` / `_large`) | embedding | **gated** (HF token + access) | CPU / MPS / CUDA |
 | DINOv3 ViT | `dinov3_vit` (variants `vit_small` / `vit_base` / `vit_large`); **the default embedding model**, at `vit_large` and 224 px | embedding | **gated** (HF token + access) | CPU / MPS / CUDA |
+| DINOv3 convolutional head | `dinov3_conv_head`, the default keypoint method for new work: small heads trained on an example set, on the `dinov3_vit` weights' patch features (default `vit_large`) | keypoint | **gated** (install `dinov3_vit`) | CPU / MPS / CUDA |
 | DINOv3 patch matching | `dinov3_match`, a keypoint method that reads the `dinov3_vit` weights' patch features (default `vit_large`); learns from an example set, no training | keypoint | **gated** (install `dinov3_vit`) | CPU / MPS / CUDA |
 | Keypoint student / imported YOLO-pose | `model_NNN` / imported id | keypoint (closed-set) | **local** (no account) | CPU / MPS / CUDA |
 
@@ -599,18 +600,35 @@ points, edges and pairs; otherwise it is listed under *(no library skeleton)*. I
   and resolve each recording's own match). `--model` is a registered method, a keypoint student
   trained in this experiment, or a keypoint model from the machine's catalog (`model list`
   shows them with `role=keypoint`), looked up in that order; the run records which
-  (`weights_source`: `trained` or `imported`). A method that works on each animal (`dinov3_match`)
-  crops around every detection on the frame; a trained student looks at the whole frame. The
-  method `dinov3_match` learns from an example set, so it needs `--example-set <ex_NN>`; its
-  settings (`--decode`, `--side-rule`, `--crop-px`) can be left out, in which case they are
-  resolved against the set's skeleton and recorded on the run. A trained student scores each
+  (`weights_source`: `trained` or `imported`). A method that works on each animal (`dinov3_conv_head`,
+  `dinov3_match`) crops around every detection on the frame; a trained student looks at the whole
+  frame. Both of those learn from an example set, so they need `--example-set <ex_NN>`. Their
+  settings can be left out, in which case they are resolved and recorded on the run: `--crop-px`
+  for both, and `--decode` and `--side-rule` for `dinov3_match` alone, resolved against the set's
+  skeleton (`dinov3_conv_head` refuses them). A trained student scores each
   whole pose, and `--min-pose-confidence` (default 0.25) is the lowest score it keeps; a pose
-  below it is not stored, so changing it means running again. The patch method has no such
-  score and refuses the option. `--every-n-frames` must be a multiple of the detection run's;
+  below it is not stored, so changing it means running again. A method that learns from
+  an example set has no such score and refuses the option. `--every-n-frames` must be a multiple of the detection run's;
   `--batch-size` only changes speed. Writes `run_NNN`, and in each recording a `kd_NN` run
   under `keypoint_detect/` holding, per video part, one row per pose: its frame, the box it was
   placed in, the points, their scores and the method's candidates. No pose belongs to an
   animal yet. `process keypoint_detect` is the same command.
+
+**The two methods that learn from an example set** read the same image model (DINOv3) and are used
+the same way:
+
+- **`dinov3_conv_head`** (DINOv3 convolutional head), the default wherever a new distill or test
+  needs a teacher, trains three small heads on your example frames, once, and keeps them with the
+  example set: the next run, test or distill on the same marks reuses them. That first training
+  takes about a minute on a GPU and tens of minutes on a CPU, with its progress shown. Its score
+  is a probability from 0 to 1, with a default cutoff of 0.5.
+- **`dinov3_match`** (DINOv3 patch matching) trains nothing: it puts each point where the picture
+  looks most like the spot you marked. Its score is a similarity with no default cutoff, so a
+  distill asks for one.
+
+Use `dinov3_conv_head` with three or more example frames. With one or two, `dinov3_match` may do
+better; the commands say so and carry on with the method you chose. The two scores are on
+different scales, so a cutoff chosen for one does not suit the other.
 
 **Track.** Give each pose to a tracked animal, then settle the points over time, on the CPU, in
 seconds:
@@ -628,8 +646,8 @@ seconds:
   defaults are choices, not measured values.
   Then, optionally, `--method temporal_decode|despike_smooth` with `--method-param
   NAME=VALUE` for its settings (names and defaults on the method's parameter page, `detail
-  docs`). Without `--method`, the detect run's method chooses: `dinov3_match` settles its
-  stored candidates along a path through time and its left/right pairs over frames
+  docs`). Without `--method`, the detect run's method chooses: `dinov3_conv_head` and `dinov3_match` settle their
+  stored candidates along a path through time and their left/right pairs over frames
   (`temporal_decode`); a trained student despikes and smooths its points (`despike_smooth`).
   Every window is in seconds and every setting, the tracking run and both matching numbers
   included, is part of the run's identity. Writes `run_NNN` and a `kt_NN` run under
@@ -642,9 +660,10 @@ seconds:
 **Distill.** Turn a teacher into a fast YOLO-pose **student**, a model that places the same
 skeleton on its own, with no example set and on any backend, in one durable run of three stages:
 label, train, register. `--teacher` says what labels the frames, and both teachers give their
-placements unsmoothed, frame by frame. `patch` runs the patch method itself (`dinov3_match`) on
-the sampled frames, from an example set and the tracking runs whose boxes it is given, so no
-keypoint detect run is needed first. `detect` reads finished keypoint detect runs: their stored
+placements unsmoothed, frame by frame. `examples` runs a method that learns from an example set
+(`--model`, `dinov3_conv_head` by default) on the sampled frames, from an example set and the
+tracking runs whose boxes it is given, so no keypoint detect run is needed first. `patch` is
+`examples` with `--model dinov3_match`, kept so older scripts mean what they meant. `detect` reads finished keypoint detect runs: their stored
 poses are given to the animals of a tracking run on the same detection run, the way `keypoints
 track` gives them, and become the labels, so nothing runs on the accelerator while labeling. Either way each
 label is one YOLO-pose line per tracked animal (the tracking box, then each point with its
@@ -655,37 +674,39 @@ gave on each frame it used (`teacher.npz`: points, scores and the other candidat
 different cutoff can be applied later without running the teacher again.
 
 **Test first.** `keypoints test` takes the same teacher options and runs the teacher on about a
-dozen frames drawn the way the distill would draw them, writing nothing. It prints how many
-placed points a cutoff keeps and, for the patch method, a **held-out check**: each example
+dozen frames drawn the way the distill would draw them, making no run (heads it trains are
+kept with the example set, for the distill to use). It prints how many placed points a cutoff
+keeps and, for `examples`, a **held-out check**: each example
 frame is placed by the others and compared with your own clicks, as a median error in pixels and
 as a share of body size, above and below the cutoff, with counts (a median from fewer than 8
 placements is not shown). Use it to choose `--score-cutoff`; `--seed` draws another sample.
 
 ```bash
-detail keypoints test --teacher patch --example-set ex_01 --recording cage_a --cutoff 0.4 --label-backend cuda --experiment my_experiment
-detail keypoints distill --teacher patch --example-set ex_01 --recording cage_a --recording cage_b --name fast_rats --n-frames 300 --score-cutoff 0.4 --label-backend cuda --experiment my_experiment
+detail keypoints test --teacher examples --example-set ex_01 --recording cage_a --label-backend cuda --experiment my_experiment
+detail keypoints distill --teacher examples --example-set ex_01 --recording cage_a --recording cage_b --name fast_rats --n-frames 300 --label-backend cuda --experiment my_experiment
+detail keypoints distill --teacher examples --model dinov3_match --example-set ex_01 --recording cage_a --name fast_rats --n-frames 300 --score-cutoff 0.4 --label-backend cuda --experiment my_experiment
 detail keypoints distill --teacher detect --recording cage_a --recording cage_b --name fast_rats --n-frames 300 --score-cutoff 0.5 --experiment my_experiment
 detail keypoints distill --teacher detect --detect-run cage_a:kd_02 --name fast_rats --n-frames 300 --epochs 60 --train-backend cuda --experiment my_experiment
 detail distill status distill_001 --experiment my_experiment
 ```
 
-- `keypoints test --experiment <dir> --teacher patch|detect` plus the teacher options below,
+- `keypoints test --experiment <dir> --teacher examples|patch|detect` plus the teacher options below,
   `--every-n-frames` and `--exclude-audit-s` (draw as the distill will), `--n` (frames, default
-  12), `--seed` (default 0) and `--cutoff` (default the method's own, if it has one). With
-  `--teacher patch`, `--decode`, `--side-rule` and `--crop-px` set the method the way
+  12), `--seed` (default 0) and `--cutoff` (default the method's own, if it has one). `--decode`,
+  `--side-rule` and `--crop-px` set the method the way
   `keypoints detect` takes them, so a test before a detect run places points as the run will
   (left out, the method decides, as on a run). Shows a progress bar through loading, labeling
   and the held-out check.
-- `keypoints distill --experiment <dir> --name <name> --n-frames N --teacher patch|detect`.
-  For `patch`: `--example-set ex_NN`, and the recordings to label as `--recording <name>`
+- `keypoints distill --experiment <dir> --name <name> --n-frames N --teacher examples|patch|detect`.
+  For `examples`: `--example-set ex_NN`, and the recordings to label as `--recording <name>`
   (repeatable; the recording's only complete tracking run) or `--tracking-run
   RECORDING:track_NN` (a named run, for a recording with several); `--model` (default
-  `dinov3_match`), `--model-variant`, `--label-backend` / `--label-device` (where it runs; a
+  `dinov3_conv_head`), `--model-variant`, `--label-backend` / `--label-device` (where it runs; a
   real number of frames wants CUDA), and `--decode` / `--side-rule` / `--crop-px` as
   `keypoints test` takes them, so the distill labels with the settings you tested the cutoff
-  on (left out, the method's own; what was used is recorded on the dataset). The patch method
-  has no default cutoff, so
-  `--score-cutoff` is required. For `detect`: `--recording <name>` (repeatable; the recording's
+  on (left out, the method's own; what was used is recorded on the dataset). `--score-cutoff` is
+  0.5 for `dinov3_conv_head` unless you say otherwise; `dinov3_match` has no default, so it is
+  required there. For `detect`: `--recording <name>` (repeatable; the recording's
   only complete keypoint detect run) or `--detect-run RECORDING:kd_NN` (a named run, for a
   recording with several), and optionally `--tracking-run RECORDING:track_NN` for the
   tracking run whose animals get the poses (left out, the one complete tracking run on the
@@ -843,8 +864,8 @@ for its background color), then the run's own progress follows.
   with SAM 3 where `tether` finds nothing. Check it first with [`detection prompt-test`](#detection-prompt-test): it must
   find the cable and no part of the animal, such as a tail. A negative prompt that is also one
   of your classes, by name or prompt, is refused.
-- `keypoints --experiment <dir> --name <name> --n-frames N --teacher patch|detect`: the third
-  dataset source, a YOLO-pose dataset taught by the patch method or by finished keypoint detect
+- `keypoints --experiment <dir> --name <name> --n-frames N --teacher examples|patch|detect`: the
+  third dataset source, a YOLO-pose dataset taught by a keypoint method or by finished keypoint detect
   runs, the label stage of [`keypoints distill`](#keypoints) on its own. Same teacher and label
   options as there (`--recording`, `--detect-run`, `--tracking-run`, `--example-set`,
   `--val-split`, `--score-cutoff`, `--exclude-audit-s`, `--every-n-frames`). Writes

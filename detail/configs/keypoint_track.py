@@ -19,8 +19,8 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 #: The method a detect run gets when nobody picks one is the *detect* method's own
-#: ``default_track_method`` (dinov3_match: temporal_decode; the student: despike_smooth), so
-#: there is no stage-level default here.
+#: ``default_track_method`` (dinov3_conv_head and dinov3_match: temporal_decode; the student:
+#: despike_smooth), so there is no stage-level default here.
 METHOD_IDS = ("temporal_decode", "despike_smooth")
 
 
@@ -147,8 +147,9 @@ class TemporalDecodeConfig(_Filters):
     decode_cutoff: float | None = Field(
         None,
         description=(
-            "The score below which a candidate is not offered to the path. Omit for the "
-            "method's default cut-off (none for dinov3_match). This is the decode cut-off and "
+            "The score below which a candidate is not offered to the path. Omit to offer "
+            "every candidate. Scores mean something else for each keypoint method, so a "
+            "value that suits one does not suit another. This is the decode cut-off and "
             "part of the run's identity; what the viewer shows is a separate display cut-off."
         ),
         json_schema_extra={"label": "Decode cut-off"},
