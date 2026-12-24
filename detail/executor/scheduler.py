@@ -1299,11 +1299,10 @@ class Scheduler:
         no pid: its process may have been started all the same."""
         import psutil
 
-        wanted = os.path.normcase(mark)
         for process in psutil.process_iter(["pid", "cmdline"]):
             pid = process.info["pid"]
             arguments = process.info["cmdline"] or []
-            if pid == os.getpid() or wanted not in map(os.path.normcase, arguments):
+            if pid == os.getpid() or not local.is_argument(mark, arguments):
                 continue
             # Asked of a match only: on Windows a status takes about 10 ms a process.
             if processes.process_start(pid) is None:

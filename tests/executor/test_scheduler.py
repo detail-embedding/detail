@@ -53,7 +53,9 @@ stopped and reaped by the test that started it.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import posixpath
 import threading
 import time
 from pathlib import Path
@@ -2398,6 +2400,30 @@ def test_a_starting_piece_with_no_pid_whose_process_lives_is_taken_not_started_a
         assert _pieces(_entry(not_started))[0]["pid"] == start.proc.pid
     finally:
         queue_stand_in.stop(one, two, coordinator)
+
+
+def test_the_search_for_a_process_folds_a_path_by_the_one_rule(
+    make, monkeypatch, tmp_path
+):
+    """Where the system folds letter case the queue spells a run directory in lower
+    case, and its process has it as the disk spells it. The search and the check that
+    follows it use one rule (``local._fold_path``). It is set here to Windows' rule, so
+    a search with a rule of its own fails on every system, not only when run there."""
+    run_dir = tmp_path / "Study" / "analysis" / "an_01"
+    run_dir.mkdir(parents=True)
+    queue_spelling = str(run_dir).lower()
+    assert queue_spelling != str(run_dir)
+    proc = queue_stand_in.sleeper(tmp_path, str(run_dir))
+    try:
+        sched = make()
+        monkeypatch.setattr(local, "_fold_path", posixpath.normcase)
+        assert sched._find_process(queue_spelling) is None
+        monkeypatch.setattr(local, "_fold_path", ntpath.normcase)
+        found = sched._find_process(queue_spelling)
+        assert found is not None
+        assert code_stand_in.is_process(found, started=proc.pid)
+    finally:
+        queue_stand_in.stop(proc)
 
 
 # --------------------------------------------------------------------------- #

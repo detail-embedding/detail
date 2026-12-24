@@ -161,6 +161,16 @@ def on_command_line(mark: str, command_line: str) -> bool:
     return _fold_path(mark) in _fold_path(command_line)
 
 
+def is_argument(mark: str, arguments: list[str]) -> bool:
+    """Whether ``mark`` is one of ``arguments``, a process's command line in pieces.
+
+    Two spellings of a path are one by the rule of :func:`on_command_line`: there is
+    one rule, so a search for a process and the check that follows it agree.
+    """
+    wanted = _fold_path(mark)
+    return any(_fold_path(argument) == wanted for argument in arguments)
+
+
 def process_is_ours(pid: int, mark: str) -> bool:
     """Whether ``mark`` is on the command line of process ``pid``.
 

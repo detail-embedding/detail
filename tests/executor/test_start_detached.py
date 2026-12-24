@@ -1102,5 +1102,10 @@ def test_two_spellings_of_a_path_are_one_where_the_system_folds_case(monkeypatch
     monkeypatch.setattr(local, "_fold_path", ntpath.normcase)
     assert local.on_command_line("c:\\data\\study\\runs\\run_001", line)
     assert not local.on_command_line("c:\\data\\study\\runs\\run_002", line)
+    # The same rule for a command line in pieces, where a whole argument must match.
+    assert local.is_argument("c:\\data\\study\\runs\\run_001", line.split())
+    assert not local.is_argument("c:\\data\\study\\runs", line.split())
     monkeypatch.setattr(local, "_fold_path", posixpath.normcase)
     assert not local.on_command_line("/data/study", "worker /Data/Study")
+    assert not local.is_argument("/data/study", ["worker", "/Data/Study"])
+    assert local.is_argument("/Data/Study", ["worker", "/Data/Study"])
