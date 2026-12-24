@@ -3721,6 +3721,11 @@ class Experiment:
         waits is protected from deletion*): cancel it, or remove it from the queue,
         first. ``kind`` is the run's kind in ``api/active.py::RUN_KINDS``.
 
+        **Asked only of a run whose record is still ``pending`` or ``running``.** A run
+        writes how it ended a moment before the scheduler takes its entry out of the
+        queue; in that moment the entry is still listed, and a run that has ended
+        refuses no delete.
+
         Raises:
             ValueError: The queue lists the run.
         """
@@ -4906,8 +4911,8 @@ class Experiment:
         record = self.distill_run_record(
             run_id
         )  # reconciled; FileNotFoundError if absent
-        self._refuse_while_queued("distill", run_id)
         if record.get("status") in ACTIVE_STATUSES:
+            self._refuse_while_queued("distill", run_id)
             raise ValueError(
                 f"distill run {run_id!r} is still active — cancel it first"
             )
@@ -6935,8 +6940,8 @@ class Experiment:
         record = export_runs_store.read_export_yaml(
             export_runs_store.export_dir(self._dir, run_id)
         )
-        self._refuse_while_queued("export", run_id)
         if record.get("status") in ACTIVE_STATUSES:
+            self._refuse_while_queued("export", run_id)
             raise ValueError(
                 f"export run {run_id!r} is still {record.get('status')}; cancel it first"
             )
@@ -7212,8 +7217,8 @@ class Experiment:
         record = analysis_store.read_analysis_yaml(  # FileNotFoundError if absent
             analysis_store.analysis_dir(self._dir, run_id)
         )
-        self._refuse_while_queued("analysis_run", run_id)
         if record.get("status") in ACTIVE_STATUSES:
+            self._refuse_while_queued("analysis_run", run_id)
             raise ValueError(
                 f"analysis run {run_id!r} is still active — cancel it first"
             )

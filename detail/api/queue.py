@@ -32,7 +32,13 @@ from detail.configs.queue import default_cpu_slots
 from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.errors import QueueError
 from detail.core.errors import StoredFormatError
+from detail.storage import analysis_runs as analysis_store
+from detail.storage import datasets as datasets_store
+from detail.storage import dirscan
+from detail.storage import distill_runs as distill_store
 from detail.storage import experiment_lock
+from detail.storage import export_runs as export_runs_store
+from detail.storage import models as models_store
 from detail.storage import queue_store
 from detail.storage import runs as runs_store
 
@@ -52,6 +58,19 @@ STEP_KINDS = {
 
 #: A piece in one of these states has ended: nothing of it will run.
 _ENDED = ("done", "cancelled")
+
+#: A run whose record has one of these statuses has ended: the four a job ends with,
+#: as the scheduler knows them.
+_ENDED_STATUSES = ("complete", "failed", "cancelled", "partial")
+
+#: The kind of an entry's step → where a single job of that kind keeps its record, and
+#: the reader of that record.
+_JOB_RECORDS = {
+    "analysis": (analysis_store.analysis_dir, analysis_store.read_analysis_yaml),
+    "dataset": (datasets_store.dataset_dir, datasets_store.read_dataset_yaml),
+    "model": (models_store.model_dir, models_store.read_model_yaml),
+    "export": (export_runs_store.export_dir, export_runs_store.read_export_yaml),
+}
 
 
 @dataclass(frozen=True)
@@ -255,6 +274,41 @@ def _reads(raw: Mapping, recording_id: str | None, run: tuple[str, str] | None) 
     return False
 
 
+def _record_status(experiment_dir: Path, step_kind: object, run_id: str) -> object:
+    """The status in the record of the run a step names, or ``None`` when that cannot
+    be told: no record, one that cannot be read, or a kind this Detail does not know."""
+    try:
+        if step_kind == "processing":
+            return runs_store.read_run(experiment_dir, run_id).get("status")
+        if step_kind == "distill":
+            return distill_store.read_run(experiment_dir, run_id).get("status")
+        if step_kind in _JOB_RECORDS:
+            run_dir, read = _JOB_RECORDS[step_kind]
+            return read(run_dir(experiment_dir, run_id)).get("status")
+    except dirscan.REPORTED_RECORD_ERRORS:
+        return None
+    return None
+
+
+def _run_has_ended(experiment_dir: Path | str, raw: Mapping) -> bool:
+    """Whether the record of an entry's run says the run has ended.
+
+    A worker or a coordinator writes how its run ended and then tells the scheduler,
+    which takes the entry out at its next tick. For that moment the queue still lists
+    an entry whose run reads nothing more. A record that is not there or cannot be
+    read has not ended: what cannot be told still protects what the entry reads.
+    """
+    named = [
+        (step.get("kind"), run_id)
+        for step in _mappings(raw.get("steps"))
+        if (run_id := _text(step.get("run_id")))
+    ]
+    return bool(named) and all(
+        _record_status(Path(experiment_dir), kind, run_id) in _ENDED_STATUSES
+        for kind, run_id in named
+    )
+
+
 class Queue:
     """This computer's job queue, for this user: what waits and what runs, across
     experiments.
@@ -370,6 +424,13 @@ class Queue:
         """The unfinished entries of an experiment that read a target: what a delete
         asks before it removes anything.
 
+        **An entry whose run's record has already ended reads nothing more**, so it is
+        left out: a run writes how it ended a moment before the scheduler takes its
+        entry out of the queue, and a delete in that moment is not refused. The
+        record's status is read once for each entry that would otherwise be given;
+        nothing is waited for. An entry whose record is not there or cannot be read
+        is given.
+
         Args:
             experiment_dir: The experiment, in any spelling of its folder.
             recording_id: A recording. Alone, every entry with a piece on it that has
@@ -390,7 +451,9 @@ class Queue:
         return [
             _entry(raw, place)
             for raw, place in self._listed()
-            if raw.get("experiment_dir") == key and _reads(raw, recording_id, run)
+            if raw.get("experiment_dir") == key
+            and _reads(raw, recording_id, run)
+            and not _run_has_ended(experiment_dir, raw)
         ]
 
     def cancel(self, entry_id: str, *, recording_id: str | None = None) -> None:

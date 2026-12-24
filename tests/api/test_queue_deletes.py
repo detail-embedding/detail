@@ -7,9 +7,17 @@ that refuses while an active run depends on its target also refuses while an
 unfinished queue entry will read the target: "refuse, don't orphan", for queued work.
 The queue is asked first, and nothing is deleted.
 
+**An entry whose run has ended reads nothing more.** A run writes how it ended, then
+tells the scheduler, which takes its entry out of the queue at its next tick. For that
+moment the queue still lists the entry, and a delete right after a run completed was
+refused for about a second. So an entry protects what it reads only while its run's
+record is ``pending`` or ``running``; the record's status is read, and nothing is
+waited for.
+
 One test for each row of the design text's table (:data:`ROWS`). Each writes
 ``queue.json`` by hand with the entry that reads the target, as its launch would have
-added it (``tests/queue_files.py``). No scheduler runs here.
+added it, and the record of that entry's run (``tests/queue_files.py``). No scheduler
+runs here.
 """
 
 from __future__ import annotations
@@ -21,12 +29,16 @@ from pathlib import Path
 import pytest
 
 from detail.api.experiment import Experiment
+from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.errors import UnreadableFileError
 from detail.storage import queue_store
 from tests import queue_files
 from tests import queue_stand_in
 
 _FIRST = " Remove that work from the queue, or let it finish, first."
+
+#: The statuses a run's record ends with.
+_ENDED = ("complete", "failed", "cancelled")
 
 
 @pytest.fixture
@@ -80,13 +92,35 @@ class Row:
     reads it.
 
     ``make(experiment)`` writes the target and returns the entry that reads it and a
-    path that is gone once the delete went through.
+    path that is gone once the delete went through. ``reader(experiment, status)``
+    writes the record of that entry's run with that status. ``own`` says the entry is
+    the target's own: the run that would be deleted is the one that waits.
     """
 
     name: str
     make: Callable[[Experiment], tuple[dict, Path]]
+    reader: Callable[[Experiment, str], object]
     delete: Callable[[Experiment], object]
     refusal: str
+    own: bool = False
+
+
+def _job_record(kind: str, run_id: str) -> Callable[[Experiment, str], object]:
+    """The writer of a single job's record (and its ``job.json``) with a status."""
+    return lambda experiment, status: queue_files.job_run(
+        experiment, kind, run_id, status
+    )
+
+
+def _detection_record(experiment: Experiment, status: str) -> None:
+    """The record of the queued detection of :func:`_a_queued_detection`."""
+    queue_files.processing_run(
+        experiment, "run_015", ("recording_001",), status=status, module_id="detection"
+    )
+
+
+def _distill_record(experiment: Experiment, status: str) -> None:
+    queue_files.distill_run(experiment, "distill_001", status=status)
 
 
 def _run_read_as_a_whole(experiment: Experiment) -> tuple[dict, Path]:
@@ -130,16 +164,14 @@ def _model_a_detection_uses(experiment: Experiment) -> tuple[dict, Path]:
 
 def _own_entry(kind: str, run_id: str, label: str):
     def make(experiment: Experiment) -> tuple[dict, Path]:
-        # Its record has ended (it was failed on another computer, say), and this
-        # computer's queue still has its entry.
-        run_dir = queue_files.job_run(experiment, kind, run_id, "failed")
+        run_dir = queue_files.job_run(experiment, kind, run_id, "pending")
         return queue_files.job_entry(experiment, kind, run_id, label=label), run_dir
 
     return make
 
 
 def _own_distill_entry(experiment: Experiment) -> tuple[dict, Path]:
-    path = queue_files.distill_run(experiment, "distill_001", status="failed")
+    path = queue_files.distill_run(experiment, "distill_001", status="pending")
     entry = queue_stand_in.run_entry(
         experiment.dir,
         run_id="distill_001",
@@ -158,6 +190,7 @@ ROWS = [
     Row(
         name="Experiment.delete_run, the run itself",
         make=_run_read_as_a_whole,
+        reader=_job_record("dataset", "dataset_005"),
         delete=lambda e: e.delete_run("run_001"),
         refusal="tracking run run_001 is used by dataset dataset_005 waiting in the "
         "queue (dataset).",
@@ -165,6 +198,7 @@ ROWS = [
     Row(
         name="Experiment.delete_run, one of its recordings' runs",
         make=_run_read_on_a_recording,
+        reader=_job_record("analysis", "an_03"),
         delete=lambda e: e.delete_run("run_001"),
         refusal="tracking run track_01 is used by location an_03 waiting in the queue "
         "(location).",
@@ -172,6 +206,7 @@ ROWS = [
     Row(
         name="Recording.delete_run",
         make=_run_read_on_a_recording,
+        reader=_job_record("analysis", "an_03"),
         delete=lambda e: e.get_recording("recording_001").delete_run(
             "tracking", "track_01"
         ),
@@ -181,6 +216,7 @@ ROWS = [
     Row(
         name="Experiment.delete_recording",
         make=_recording_with_a_piece,
+        reader=_detection_record,
         delete=lambda e: e.delete_recording("recording_001"),
         refusal="recording recording_001 is used by detection run_015 waiting in the "
         "queue (detection).",
@@ -188,6 +224,7 @@ ROWS = [
     Row(
         name="Experiment.delete_dataset",
         make=_dataset_a_training_reads,
+        reader=_job_record("model", "model_003"),
         delete=lambda e: e.delete_dataset("dataset_001"),
         refusal="dataset dataset_001 is used by training model_003 waiting in the "
         "queue (training).",
@@ -195,6 +232,7 @@ ROWS = [
     Row(
         name="Experiment.delete_model",
         make=_model_a_detection_uses,
+        reader=_detection_record,
         delete=lambda e: e.delete_model("model_001"),
         refusal="model model_001 is used by detection run_015 waiting in the queue "
         "(detection).",
@@ -202,27 +240,34 @@ ROWS = [
     Row(
         name="Experiment.delete_analysis",
         make=_own_entry("analysis", "an_01", "location"),
+        reader=_job_record("analysis", "an_01"),
         delete=lambda e: e.delete_analysis("an_01"),
         refusal="analysis run an_01 is used by location an_01 waiting in the queue "
         "(location).",
+        own=True,
     ),
     Row(
         name="Experiment.delete_export",
         make=_own_entry("export", "export_01", "export"),
+        reader=_job_record("export", "export_01"),
         delete=lambda e: e.delete_export("export_01"),
         refusal="export run export_01 is used by export export_01 waiting in the "
         "queue (export).",
+        own=True,
     ),
     Row(
         name="Experiment.delete_distill",
         make=_own_distill_entry,
+        reader=_distill_record,
         delete=lambda e: e.delete_distill("distill_001"),
         refusal="distill run distill_001 is used by distill distill_001 waiting in "
         "the queue (distill).",
+        own=True,
     ),
     Row(
         name="Experiment.delete",
         make=_whole_experiment,
+        reader=_detection_record,
         delete=lambda e: e.delete(),
         refusal="experiment open_field is used by detection run_015 waiting in the "
         "queue (detection).",
@@ -242,9 +287,16 @@ def _files(experiment: Experiment) -> set[str]:
 
 
 @_rows
-def test_a_delete_is_refused_while_queued_work_reads_its_target(experiment, row):
+@pytest.mark.parametrize("status", ACTIVE_STATUSES)
+def test_a_delete_is_refused_while_queued_work_reads_its_target(
+    experiment, row, status
+):
+    """The refusal stands while the record of the entry's run is ``pending`` or
+    ``running``, whatever the entry's own state."""
     entry, target = row.make(experiment)
-    queue_files.write_queue([queue_files.listed(entry)])
+    row.reader(experiment, status)
+    state = "waiting" if status == "pending" else "running"
+    queue_files.write_queue([queue_files.listed(entry, state=state)])
     before = _files(experiment)
     with pytest.raises(ValueError) as refused:
         row.delete(experiment)
@@ -252,7 +304,38 @@ def test_a_delete_is_refused_while_queued_work_reads_its_target(experiment, row)
     assert "waiting in the queue" in str(refused.value)
     assert _files(experiment) == before  # nothing was deleted
 
-    queue_files.write_queue([])  # the entry is gone: removed, or the work finished
+    row.reader(experiment, "complete")  # the work finished,
+    queue_files.write_queue([])  # and its entry is gone
+    row.delete(experiment)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    "row", [row for row in ROWS if not row.own], ids=lambda row: row.name
+)
+def test_queued_work_whose_record_is_not_there_still_protects_what_it_reads(
+    experiment, row
+):
+    """What cannot be told refuses: an entry with no record of its run is not taken
+    for one that has ended. (A run that would be deleted itself has a record, or there
+    is nothing to delete.)"""
+    entry, target = row.make(experiment)
+    queue_files.write_queue([queue_files.listed(entry)])
+    with pytest.raises(ValueError) as refused:
+        row.delete(experiment)
+    assert str(refused.value) == row.refusal + _FIRST
+    assert target.exists()
+
+
+@_rows
+@pytest.mark.parametrize("status", _ENDED)
+def test_an_entry_whose_run_has_ended_refuses_no_delete(experiment, row, status):
+    """A run writes how it ended a moment before the scheduler takes its entry out, so
+    the queue still lists it, running. It reads nothing more: the delete goes through,
+    at once, with nothing waited for."""
+    entry, target = row.make(experiment)
+    row.reader(experiment, status)
+    queue_files.write_queue([queue_files.listed(entry, state="running")])
     row.delete(experiment)
     assert not target.exists()
 
@@ -279,6 +362,13 @@ def test_another_experiments_queued_work_protects_nothing_here(
     another = Experiment.create("another", tmp_path)
     entry["experiment_dir"] = queue_store.experiment_key(another.dir)
     queue_files.write_queue([queue_files.listed(entry)])
+    if row.own:
+        # Its own record still says it waits, so today's refusal stands: it is the
+        # record's, and names no queue.
+        with pytest.raises(ValueError, match="still") as refused:
+            row.delete(experiment)
+        assert "waiting in the queue" not in str(refused.value)
+        row.reader(experiment, "cancelled")
     row.delete(experiment)
     assert not target.exists()
 
