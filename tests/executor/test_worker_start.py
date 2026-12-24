@@ -574,11 +574,14 @@ def test_a_job_started_for_the_first_time_makes_no_new_run(
     calls = _stand_in_analysis()
     root = queue_stand_in.experiment(tmp_path / "study")
     run_dir = _cut_off_analysis(root, monkeypatch)
+    # As its launch left it at the add: the record and the job.json both pending.
     rundir.set_status(run_dir, JobStatus.PENDING)
+    analysis_store.set_analysis_status(run_dir, "pending")
 
     assert worker.main([str(run_dir)]) == 0
 
     assert _analysis_runs(root) == ["an_01"] and calls[0]["run_dir"] == run_dir
+    # The record turned running when the worker started, before its runner.
     assert calls[0]["record"]["status"] == "running"
     assert _requests() == [_finished("complete", None)]
 
@@ -627,8 +630,7 @@ def test_a_cut_off_training_runs_on_in_its_own_run_directory(
     calls = []
 
     def train(job, run_dir, progress_cb, stop_event):
-        record = models_store.read_model_yaml(run_dir)
-        calls.append((Path(run_dir), job.model_id, record["status"]))
+        calls.append((Path(run_dir), job.model_id))
 
     register_runner(
         "training",
@@ -659,7 +661,8 @@ def test_a_cut_off_training_runs_on_in_its_own_run_directory(
 
     assert worker.main([str(model_dir), "--restarted"]) == 0
 
-    assert calls == [(model_dir, model_id, "running")]
+    assert calls == [(model_dir, model_id)]
+    assert models_store.read_model_yaml(model_dir)["status"] == "running"
     assert [path.name for path in (root / "models").iterdir() if path.is_dir()] == [
         model_id
     ]
