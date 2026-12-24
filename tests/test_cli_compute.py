@@ -206,7 +206,7 @@ def test_a_detect_teacher_refuses_a_label_device_it_would_drop(tmp_path, command
         ],
     )
     assert result.exit_code != 0, result.output
-    assert "--label-device are for --teacher patch" in result.output, result.output
+    assert "--label-device are for --teacher examples" in result.output, result.output
 
 
 # --------------------------------------------------------------------------- #

@@ -89,6 +89,8 @@ FILE_TIER = {
     # The real setup probe, started from such a folder. It goes through
     # `checks._run_in_subprocess`, so the signature scan sees no heavy symbol here.
     "tests/api/test_checks_start_folder.py": "slow",
+    # What a process that has imported nothing finds in the registry: two fresh interpreters.
+    "tests/api/test_test_keypoints_registry.py": "slow",
     # Real runs of the lock script contending for one lock, one of them killed mid-hold, ~4s:
     # a fresh interpreter each.
     "tests/scripts/test_with_suite_lock.py": "slow",

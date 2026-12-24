@@ -28,7 +28,8 @@ Swept (every import of a model or trainer class in ``detail/``): fixed,
 ``pipeline/training.py`` (the preview, now ``TRAINED_LOADERS[trainer.model_family]``) and
 ``pipeline/subject_frames.py`` (both calls, now ``EMBEDDING_MODELS``); already by
 function-level import, ``api/models.py``, ``models/imported.py`` and ``models/resolve.py``
-(the student); deliberately not, ``DINOv3Match.backbone_class`` (in ``ALLOWED``).
+(the student); deliberately not, ``DINOv3Match.backbone_class`` and
+``DINOv3ConvHead.backbone_class`` (in ``ALLOWED``).
 """
 
 from __future__ import annotations
@@ -54,6 +55,9 @@ UNREGISTERED_MODELS: dict[tuple[str, str], str] = {
 
 #: ``(file, class)`` pairs allowed to import a registered class, and why.
 ALLOWED: dict[tuple[str, str], str] = {
+    ("detail/models/keypoint_heads/dinov3_conv_head.py", "DINOv3ViT"): (
+        "as dinov3_match: the backbone it reads patch features from, declared by class"
+    ),
     ("detail/models/patch_match/dinov3_match.py", "DINOv3ViT"): (
         "the matcher's own backbone declaration (backbone_class), which a "
         "replacement matcher overrides"

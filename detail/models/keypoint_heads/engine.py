@@ -230,7 +230,10 @@ class KeypointHeadMethod(BackboneExampleMethod):
     # -- load --------------------------------------------------------------- #
     def _load_backbone(self, device: str):
         if not is_importable("torch"):
-            raise RuntimeError(f"{self.model_id} needs PyTorch: pip install torch")
+            raise RuntimeError(
+                f"{self.model_id} needs PyTorch: install it with "
+                "`uv pip install -e '.[torch]'`."
+            )
         where = torch_device(device)
         if self._backbone is None or self._backbone_device != where:
             backbone = self._make_backbone()
