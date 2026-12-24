@@ -201,9 +201,19 @@ _SEAMS = (
 #: Launch methods this scan does not look for, and why. An entry that is no longer a launch
 #: fails (`test_every_launch_method_is_a_seam`).
 _LAUNCHES_NOT_SEAMS: dict[str, str] = {
-    "run": (
-        "`Recording.run`. Every thread and worker has a `run`; the app starts a recording's "
-        "run through `run_processing`"
+    "_queue_job": (
+        "`Experiment._queue_job`, private: the shared end of the single-job launches "
+        "(the copy, the record, the `add`). A window reaches it only through a public "
+        "launch method, each of which is a seam"
+    ),
+    "_add_distill": (
+        "`Experiment._add_distill`, private: the shared end of the distill launches. A "
+        "window reaches it only through `distill`, `distill_keypoints` or "
+        "`resume_distill`, each of which is a seam"
+    ),
+    "_start": (
+        "`Recording._start`, private: what a run's coordinator calls to start one "
+        "recording's worker on the GPUs the queue gave it. No window calls it"
     ),
     "run_export": (
         "four windows call `gui/animation_export.run_export`, another function of the same "

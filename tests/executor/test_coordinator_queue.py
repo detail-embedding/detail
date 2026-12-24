@@ -45,6 +45,7 @@ from detail.api.experiment import distill_pieces
 from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
+from detail.core import processes
 from detail.core.dataclasses import ComputeTarget
 from detail.executor import local
 from detail.executor import rundir
@@ -306,8 +307,13 @@ def _kill(*pids: int) -> None:
     to be gone."""
     for pid in pids:
         local._kill_tree(pid, force=True)
+    # Gone, or dead and not yet waited for by whoever started it (a launcher that is
+    # still running): a killed process another process started stays listed until then.
     for pid in pids:
-        code_stand_in.until(lambda: not local.pid_alive(pid), f"process {pid} to end")
+        code_stand_in.until(
+            lambda: not local.pid_alive(pid) or processes.process_start(pid) is None,
+            f"process {pid} to end",
+        )
 
 
 def _scheduler_pid() -> int:

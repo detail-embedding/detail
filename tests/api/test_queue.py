@@ -1093,7 +1093,7 @@ def test_cancel_of_one_running_recording_stops_it_and_leaves_the_others(
         )
         with queue_files.no_scheduler_answers(monkeypatch):
             Queue.local().cancel(entry["id"], recording_id="recording_001")
-        worker.wait(timeout=queue_stand_in.WAIT_S)
+        assert worker.wait(timeout=queue_stand_in.WAIT_S) is not None
     finally:
         queue_stand_in.stop(worker)
     assert _cancels_sent() == [

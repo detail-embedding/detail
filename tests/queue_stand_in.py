@@ -455,8 +455,11 @@ def stop_left_running(folder: Path) -> list[int]:
     to be gone. Returns what was stopped."""
     left = left_running(folder)
     for pid in left:
-        if os.name != "nt" and os.getpgid(pid) == os.getpgid(0):
-            continue  # in the test runner's own group: stopping its tree would stop us
+        try:
+            if os.name != "nt" and os.getpgid(pid) == os.getpgid(0):
+                continue  # in the test runner's own group: stopping its tree would stop us
+        except ProcessLookupError:
+            continue  # it ended since it was found: nothing is left to stop
         local._kill_tree(pid, force=True)
     deadline = time.monotonic() + WAIT_S
     for pid in left:
