@@ -504,9 +504,10 @@ def test_start_detached_tells_the_child_its_experiment_and_returns_its_handle(
     proc.wait(timeout=30)
 
 
-def test_a_coordinator_and_a_worker_both_start_through_start_detached(
-    tmp_path, monkeypatch
-):
+def test_a_worker_starts_through_start_detached(tmp_path, monkeypatch):
+    """A coordinator starts a recording's worker through ``LocalExecutor.start``, which
+    goes through ``start_detached``. (A coordinator itself is started by the queue's
+    scheduler, through the same call: ``tests/executor/test_scheduler.py``.)"""
     from detail.executor import local
 
     real = local.start_detached
@@ -519,19 +520,6 @@ def test_a_coordinator_and_a_worker_both_start_through_start_detached(
 
     monkeypatch.setattr(local, "start_detached", spy)
 
-    run_dir = tmp_path / "experiment" / "runs" / "run_001"
-    run_dir.mkdir(parents=True)
-    pid = local.spawn_coordinator(
-        run_dir, ("mod_a",), entrypoint="this", code=code_stand_in.session_copy()
-    )
-    [(module, experiment_dir, proc)] = started
-    assert (module, experiment_dir, proc.pid) == ("this", tmp_path / "experiment", pid)
-    assert (
-        proc in local._SPAWNED_COORDINATORS
-    ), "a running coordinator would be GC-warned"
-    local.reap_coordinator(pid)
-
-    started.clear()
     body = "progress_cb(DetectionProgressEvent(1, 1, 10, 10, 0.1, 0.0))"
     with _runner_module(tmp_path, monkeypatch, "dummy_detached", body):
         ex = LocalExecutor(
@@ -542,7 +530,9 @@ def test_a_coordinator_and_a_worker_both_start_through_start_detached(
     [(module, experiment_dir, proc)] = started
     assert (module, experiment_dir) == ("detail.executor.worker", tmp_path)
     assert ex._procs[job_id] is proc
-    assert proc not in local._SPAWNED_COORDINATORS
+    # What the coordinator tells the queue in the piece's `started`.
+    assert local.started_worker_pid(tmp_path / "runs" / job_id) == proc.pid
+    assert local.started_worker_pid(tmp_path / "runs" / "no_such_job") is None
 
 
 # --- the experiment lock in a real worker (§6, #190) --------------------------- #

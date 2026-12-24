@@ -14,6 +14,9 @@ import types
 import pytest
 
 from detail.api.experiment import DistillOrchestrator, Experiment
+from detail.core.errors import QueueRefusedError
+from detail.executor import local
+from detail.executor.queue_link import QueueLink
 from detail.core.dataclasses import (
     LabelingClass,
     LabelingProgressEvent,
@@ -22,9 +25,25 @@ from detail.core.dataclasses import (
 from detail.core.registries import TRAINERS
 from detail.core.utils import default_compute
 from detail.storage import distill_runs as distill_store
+from tests import queue_stand_in
 
 
 # --- fakes / helpers -------------------------------------------------------- #
+@pytest.fixture(autouse=True)
+def _no_scheduler(monkeypatch):
+    """An orchestrator driven in this process has no scheduler behind it. Its two stages
+    are given their pieces at once (``queue_stand_in.GivesInTurn``), so each starts when
+    the orchestrator reaches it, and its looks at the queue come without a wait."""
+    monkeypatch.setattr(
+        QueueLink,
+        "from_environment",
+        classmethod(
+            lambda cls: queue_stand_in.GivesInTurn("label", "train", at_once=2)
+        ),
+    )
+    monkeypatch.setattr("detail.api.experiment.SCHEDULER_TICK_S", 0.01)
+
+
 class _FakeRun:
     """Stand-in for the DatasetRun / ModelRun handle the orchestrator drives."""
 
@@ -157,20 +176,12 @@ def _pass_validation(proj, monkeypatch):
     )
 
 
-def test_distill_reserves_record_then_spawns_the_distill_coordinator(
+def test_distill_writes_its_record_pending_then_adds_the_run_to_the_queue(
     tmp_path, monkeypatch
 ):
     proj = Experiment.create("p", tmp_path)
     _pass_validation(proj, monkeypatch)
-    captured = {}
-
-    def _fake_spawn(
-        run_dir, runner_modules, entrypoint="detail.executor.coordinator", *, code
-    ):
-        captured["entrypoint"] = entrypoint
-        return 4321
-
-    monkeypatch.setattr("detail.api.experiment.spawn_coordinator", _fake_spawn)
+    added = queue_stand_in.adds_nothing(monkeypatch)
     proj.distill(
         "m",
         classes=[LabelingClass(0, "mouse", "a mouse")],
@@ -178,24 +189,43 @@ def test_distill_reserves_record_then_spawns_the_distill_coordinator(
         source_recording_ids=["recording_001"],
         trainer_id="faketrainer",
     )
-    assert captured["entrypoint"] == "detail.executor.distill_coordinator"
+    # One entry of kind distill: one step, its two stages as the pieces. The compute
+    # here is the CPU, so neither piece wants a GPU.
+    [entry] = added
+    [step] = entry["steps"]
+    assert (entry["kind"], entry["label"], step["kind"]) == (
+        "distill",
+        "distill",
+        "distill",
+    )
+    assert (step["run_id"], step["run_dir"]) == ("distill_001", "distill/distill_001")
+    assert [(p["key"], p["gpus_wanted"]) for p in step["pieces"]] == [
+        ("label", 0),
+        ("train", 0),
+    ]
+    assert (step["allowed_gpus"], step["inputs"], entry["record_before"]) == (
+        [],
+        [],
+        None,
+    )
+    # The launch started nothing: the record waits, and no coordinator has a pid.
     rec = distill_store.read_run(proj.dir, "distill_001")
-    assert rec["status"] == "running"
+    assert rec["status"] == "pending"
     assert rec["stages"]["label"]["status"] == "pending"
     assert rec["stages"]["train"]["status"] == "pending"
     assert rec["config"]["classes"][0]["prompt"] == "a mouse"
-    assert distill_store.read_coordinator_pid(proj.dir, "distill_001") == 4321
+    assert distill_store.read_coordinator_pid(proj.dir, "distill_001") is None
 
 
-def test_distill_spawn_failure_marks_run_failed(tmp_path, monkeypatch):
+def test_a_distill_the_queue_refuses_leaves_no_record(tmp_path, monkeypatch):
     proj = Experiment.create("p", tmp_path)
     _pass_validation(proj, monkeypatch)
 
-    def _boom(*_a, **_k):
-        raise OSError("cannot fork")
+    def _refused(run_dir, entry, *, code):
+        raise QueueRefusedError("an older Detail is still finishing its work")
 
-    monkeypatch.setattr("detail.api.experiment.spawn_coordinator", _boom)
-    with pytest.raises(OSError):
+    monkeypatch.setattr(local, "add_run", _refused)
+    with pytest.raises(QueueRefusedError, match="an older Detail"):
         proj.distill(
             "m",
             classes=[LabelingClass(0, "mouse", "a mouse")],
@@ -203,9 +233,8 @@ def test_distill_spawn_failure_marks_run_failed(tmp_path, monkeypatch):
             source_recording_ids=["recording_001"],
             trainer_id="faketrainer",
         )
-    rec = distill_store.read_run(proj.dir, "distill_001")
-    assert rec["status"] == "failed"
-    assert "coordinator failed to launch" in (rec.get("error") or "")
+    assert distill_store.list_runs(proj.dir) == []
+    assert not distill_store.run_dir(proj.dir, "distill_001").exists()
 
 
 # --- orchestrator: fold + phase order + failure + resume -------------------- #
@@ -221,10 +250,10 @@ def test_orchestrator_folds_progress_and_advances_phases(tmp_path, monkeypatch):
         TrainingProgressEvent(5, 5, {"box_map50": 0.9}, 0.5, 0.0, None),
     ]
     monkeypatch.setattr(
-        proj, "label_dataset", lambda **kw: _FakeRun("dataset_001", label_events)
+        proj, "_start_label_dataset", lambda **kw: _FakeRun("dataset_001", label_events)
     )
     monkeypatch.setattr(
-        proj, "train_model", lambda **kw: _FakeRun("model_001", train_events)
+        proj, "_start_train_model", lambda **kw: _FakeRun("model_001", train_events)
     )
 
     emitted = []
@@ -253,10 +282,10 @@ def test_orchestrator_fails_the_run_when_a_stage_fails(tmp_path, monkeypatch):
     trained = []
     monkeypatch.setattr(
         proj,
-        "label_dataset",
+        "_start_label_dataset",
         lambda **kw: _FakeRun("dataset_001", [], status="failed", error="boom"),
     )
-    monkeypatch.setattr(proj, "train_model", lambda **kw: trained.append(kw))
+    monkeypatch.setattr(proj, "_start_train_model", lambda **kw: trained.append(kw))
 
     DistillOrchestrator(proj, "distill_001", record, lambda _p: None).run()
 
@@ -286,8 +315,8 @@ def test_orchestrator_resume_skips_a_complete_dataset(tmp_path, monkeypatch):
         train_calls.append(kw)
         return _FakeRun("model_002", [TrainingProgressEvent(5, 5, {}, 0.1, 0.0, None)])
 
-    monkeypatch.setattr(proj, "label_dataset", _label)
-    monkeypatch.setattr(proj, "train_model", _train)
+    monkeypatch.setattr(proj, "_start_label_dataset", _label)
+    monkeypatch.setattr(proj, "_start_train_model", _train)
 
     DistillOrchestrator(proj, "distill_001", record, lambda _p: None).run()
 
@@ -446,8 +475,8 @@ def _distill_at_epoch_14(proj, monkeypatch, *, train_eta):
         [(14 * 62.0, TrainingProgressEvent(14, 100, {}, 868.0, train_eta, None))],
         clock,
     )
-    monkeypatch.setattr(proj, "label_dataset", lambda **kw: label)
-    monkeypatch.setattr(proj, "train_model", lambda **kw: train)
+    monkeypatch.setattr(proj, "_start_label_dataset", lambda **kw: label)
+    monkeypatch.setattr(proj, "_start_train_model", lambda **kw: train)
     emitted = []
     DistillOrchestrator(proj, "distill_001", record, emitted.append).run()
     return emitted
@@ -577,7 +606,7 @@ def test_distill_with_no_recordings_named_samples_those_with_video(
             },
         },
     )
-    monkeypatch.setattr("detail.api.experiment.spawn_coordinator", lambda *a, **k: 4321)
+    queue_stand_in.adds_nothing(monkeypatch)
     proj.distill(
         "m",
         classes=[LabelingClass(0, "mouse", "a mouse")],
@@ -595,9 +624,7 @@ def test_a_distill_records_its_negative_prompt_and_labels_with_it(
     """The prompt is recorded on the run and reaches the label stage, which adds the class."""
     proj = Experiment.create("p", tmp_path)
     _pass_validation(proj, monkeypatch)
-    monkeypatch.setattr(
-        "detail.api.experiment.spawn_coordinator", lambda *_a, **_k: 4321
-    )
+    queue_stand_in.adds_nothing(monkeypatch)
     proj.distill(
         "m",
         classes=[LabelingClass(0, "mouse", "a mouse")],
@@ -614,7 +641,7 @@ def test_a_distill_records_its_negative_prompt_and_labels_with_it(
     labelled = {}
     monkeypatch.setattr(
         proj,
-        "label_dataset",
+        "_start_label_dataset",
         lambda **kw: labelled.update(kw) or _FakeRun("dataset_001", [], "failed"),
     )
     DistillOrchestrator(proj, "distill_001", record, lambda _p: None).run()
@@ -628,7 +655,7 @@ def test_a_distill_recorded_before_the_field_labels_without_one(tmp_path, monkey
     labelled = {}
     monkeypatch.setattr(
         proj,
-        "label_dataset",
+        "_start_label_dataset",
         lambda **kw: labelled.update(kw) or _FakeRun("dataset_001", [], "failed"),
     )
     DistillOrchestrator(proj, "distill_001", record, lambda _p: None).run()
@@ -651,7 +678,7 @@ def test_label_dataset_adds_the_negative_class_to_the_job(tmp_path, monkeypatch)
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job, code: submitted.append(job),
+        lambda self, job, code, entry: submitted.append(job),
     )
     proj.label_dataset(
         "d",

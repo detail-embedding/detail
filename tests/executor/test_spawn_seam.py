@@ -15,7 +15,7 @@ without a failing behaviour test, since the run still works, on the installed co
 - a ``main`` that imports its runner modules, or holds its experiment, before it has
   asked whether it runs the copy, or that never asks.
 
-The job queue (§6 *The job queue*) adds two processes that are no run's, and three ways
+The job queue (§6 *The job queue*) adds two processes that are no run's, and four ways
 to break the same thing:
 
 - its scheduler, and the launcher that starts the scheduler on Windows
@@ -27,7 +27,14 @@ to break the same thing:
 - an entry of the queue says how its processes are started, in its ``launch`` member:
   the Python, the copy and the runner modules. A second place that writes one could
   name the installed code. So a mapping with a ``launch`` key is built in
-  ``queue_store.entry_for_run`` and in the scheduler, and nowhere else in ``detail/``.
+  ``queue_store.entry_for_run`` and in the scheduler, and nowhere else in ``detail/``;
+- **a launch that starts a process itself.** A launch adds its run to the queue and
+  starts nothing: only the scheduler starts a run's first process, and only a
+  coordinator that was given a piece starts that piece's worker. A launch method that
+  called ``start_detached`` or ``LocalExecutor.start`` would run its work at once, beside
+  whatever the queue had given the GPU to, and every test of the launch would still
+  pass. So those two are called only in ``executor/local.py``, in the scheduler, and in
+  the start forms a coordinator calls (:data:`_STARTS_A_WORKER`).
 
 What the scan reads as "starts a process", and as "names a Python", is in
 :func:`process_starts` and :func:`python_references`. Nothing is started here, so the
@@ -434,7 +441,6 @@ def required_keyword(function, name: str) -> bool:
     "function",
     [
         local.start_detached,
-        local.spawn_coordinator,
         # The job queue (§6 *Adding work*): the two functions every launch adds its run
         # through, and the one a coordinator starts a worker with.
         local.add_run,
@@ -464,6 +470,128 @@ def test_the_signature_check_would_catch_a_default_and_a_missing_parameter():
     assert required_keyword(required, "code")
     for function in (defaulted, positional, absent, swallowed):
         assert not required_keyword(function, "code"), function.__name__
+
+
+# --- no launch starts a process: only the queue does --------------------------------- #
+
+_START = "start_detached"
+#: The files that hold the mechanism: ``start_detached`` itself, with ``LocalExecutor``,
+#: and the scheduler, which starts every run's first process.
+_STARTS_ANYTHING = (_LOCAL, "detail/executor/scheduler.py")
+#: The start forms: what a run's coordinator calls for a piece the queue gave something.
+#: Each starts that piece's worker through ``LocalExecutor.start``, and is no launch.
+_STARTS_A_WORKER = {
+    ("detail/api/recording.py", "_start"),
+    ("detail/api/experiment.py", "_start_label_dataset"),
+    ("detail/api/experiment.py", "_start_train_model"),
+    ("detail/api/experiment.py", "_start_resume_training"),
+    ("detail/api/keypoint_distill.py", "_start_keypoint_dataset"),
+}
+
+
+def process_starts_outside_the_queue(source: str) -> list[tuple[str, int]]:
+    """``(function, line)`` for each place ``source`` starts a detached process of a
+    run: a use of the name ``start_detached``, under any prefix and also where it is
+    only given another name, and a call of a method ``start`` that is handed the copy
+    (``code=``), which only ``LocalExecutor.start`` takes."""
+    found = []
+    for function, node in _functions(ast.parse(source)):
+        for child in _own_nodes(node):
+            names_it = (
+                isinstance(child, (ast.Name, ast.Attribute))
+                and _name_of(child) == _START
+            ) or (isinstance(child, ast.alias) and _name_of(child) == _START)
+            starts_a_worker = (
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr == "start"
+                and any(keyword.arg == "code" for keyword in child.keywords)
+            )
+            if names_it or starts_a_worker:
+                found.append((function, child.lineno))
+    return sorted(set(found))
+
+
+def starts_by_a_launch(
+    starts: dict[str, list[tuple[str, int]]],
+) -> list[tuple[str, str, int]]:
+    """Each ``(file, function, line)`` of ``starts`` (file ->
+    :func:`process_starts_outside_the_queue`) that is neither in the mechanism's own
+    files nor in a start form a coordinator calls."""
+    return sorted(
+        (path, function, line)
+        for path, found in starts.items()
+        if path not in _STARTS_ANYTHING
+        for function, line in found
+        if (path, function) not in _STARTS_A_WORKER
+    )
+
+
+def test_no_launch_starts_a_process_itself():
+    from tests.api.test_experiment_open_lock import LAUNCHES
+
+    sources = _package_sources()
+    starts = {
+        path: process_starts_outside_the_queue(source)
+        for path, source in sources.items()
+    }
+    # The scan reads the mechanism, and finds every start form.
+    assert starts[_LOCAL]
+    found = {(path, function) for path in starts for function, _ in starts[path]}
+    assert _STARTS_A_WORKER <= found, sorted(_STARTS_A_WORKER - found)
+    assert starts_by_a_launch(starts) == []
+    # None of the launch methods is a start form.
+    launches = {name for _owner, name in LAUNCHES}
+    assert not launches & {function for _path, function in _STARTS_A_WORKER}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "proc = local.start_detached('detail.executor.worker', [run_dir], code=code)",
+        "proc = start_detached('detail.executor.coordinator', [run_dir], code=code)",
+        "start = local.start_detached",
+        "from detail.executor.local import start_detached",
+        "from detail.executor.local import start_detached as begin",
+        "executor.start(job, grant, code=code)",
+        "LocalExecutor(root).start(job, Grant(None, 1, 'job', ()), code=code)",
+    ],
+)
+def test_the_start_scan_would_catch_a_launch_that_starts_a_process(source):
+    assert process_starts_outside_the_queue(source) == [("<module>", 1)]
+    in_a_launch = (
+        f"def run_analysis(self, config):\n{textwrap.indent(source, '    ')}\n"
+    )
+    found = {"detail/api/experiment.py": process_starts_outside_the_queue(in_a_launch)}
+    assert starts_by_a_launch(found) == [
+        ("detail/api/experiment.py", "run_analysis", 2)
+    ]
+
+
+def test_the_start_scan_passes_the_mechanism_the_start_forms_and_other_starts():
+    start = (
+        "def _start(self, module_id, config, grant, *, code):\n"
+        "    executor.start(job, grant, code=code)\n"
+    )
+    found = process_starts_outside_the_queue(start)
+    assert found == [("_start", 2)]
+    assert starts_by_a_launch({"detail/api/recording.py": found}) == []
+    # The same call in another function of the file, or the same name in another file,
+    # is a start by something that is no start form.
+    assert starts_by_a_launch({"detail/api/experiment.py": found}) == [
+        ("detail/api/experiment.py", "_start", 2)
+    ]
+    for path in _STARTS_ANYTHING:
+        assert starts_by_a_launch({path: found}) == []
+    # A thread, a sampler and a process pool are started too, and none is handed a copy.
+    others = (
+        "def run(self):\n"
+        "    threading.Thread(target=work, daemon=True).start()\n"
+        "    peaks = PeakSampler().start()\n"
+        "    self._keeper.start()\n"
+        "    executor.submit(job, code=code, entry=entry)\n"
+    )
+    assert process_starts_outside_the_queue(others) == []
 
 
 # --- every process of a run asks first ---------------------------------------------- #

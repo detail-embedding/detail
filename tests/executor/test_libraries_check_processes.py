@@ -20,9 +20,11 @@ rewrites its run's record with another version of one package, and to every work
 started after that the installed version differs from the record.
 
 **The one real run.** One launcher process, in a module-scoped fixture every test of the
-run reads:
+run reads. Each launch adds its run to the job queue, whose scheduler starts the run's
+coordinator, which starts each recording's worker:
 
-1. it starts a single job through the API and waits for it;
+1. it runs one recording through ``Recording.run``, a processing run with one
+   recording, and waits for it;
 2. it then holds another run's ``DETAIL_LIBRARIES_FILE``, as a process started by a
    run's own process would, and starts a processing run over two recordings. The first
    recording's runner is the reinstall, so the second recording is refused;
@@ -31,7 +33,7 @@ run reads:
 Below the launch, each case starts one process itself: a worker with
 ``LocalExecutor.start``, or with ``local.start_detached`` on a run folder built by hand,
 which is how a reference that does not match is arranged without a race; and one distill
-coordinator, on a run cancelled before it starts.
+coordinator, which the queue did not start and which ends its run saying so.
 
 **Each status a worker writes is written down** by the stand-in job runner, which a
 worker imports before it does anything else. ``job.json`` holds only the last status, so
@@ -44,6 +46,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 from importlib import metadata
@@ -67,6 +70,7 @@ from detail.executor.runners import register_runner
 from detail.storage import code_copies
 from detail.storage import distill_runs as distill_store
 from detail.storage import experiment as experiment_store
+from detail.storage import queue_store
 from detail.storage import recording as recording_store
 from detail.storage import records
 from detail.storage import run_facts
@@ -257,10 +261,14 @@ experiment = Experiment.create("study", root)
 for recording_id in [*recordings, "recording_002"]:
     experiment.create_recording(recording_id)
 
-# A single job, from a process that holds no libraries file.
+# One recording's run, from a process that holds no libraries file.
 single = experiment.get_recording("recording_002").run("libraries_probe", {})
 single.wait()
-result = {"single": [single.id, str(single.status), single.error]}
+result = {
+    "single": [
+        single.id, str(single.status), single.error, single.processing_run_id
+    ]
+}
 
 # From here on this process holds another run's libraries file.
 os.environ["DETAIL_LIBRARIES_FILE"] = another_runs
@@ -298,15 +306,23 @@ def _record_another_version(reference: Path, version: str) -> None:
     records.write_record(reference, "run_libraries", record)
 
 
-def _as_a_launch_writes_it() -> dict:
-    """A reference written now, by a launch of this code from this environment."""
+def _as_a_launch_writes_it(entry: str | None = None) -> dict:
+    """A reference written now, by a launch of this code from this environment, for the
+    queue entry ``entry`` (none for a run folder a test builds by hand)."""
     names_from = code_stand_in.session_copy().root
     return {
         "schema_version": 1,
-        "entry": None,
+        "entry": entry,
         "python": platform.python_version(),
         "libraries": dict(hostinfo.package_versions(names_from=names_from)),
     }
+
+
+def _of_an_entry(reference: dict) -> dict:
+    """``reference`` after a look at its ``entry``: a launch names the queue entry it
+    adds, ``q`` and six hexadecimal characters."""
+    assert re.fullmatch(r"q[0-9a-f]{6}", reference["entry"]), reference["entry"]
+    return reference
 
 
 def _logged(log: Path) -> list[str]:
@@ -333,8 +349,8 @@ def stand_ins(tmp_path_factory) -> Path:
 # --------------------------------------------------------------------------- #
 @pytest.fixture(scope="module")
 def launched(tmp_path_factory, stand_ins) -> dict:
-    """The one launcher process: a single job, a processing run over two recordings whose
-    first recording is the reinstall, and the run's retry."""
+    """The one launcher process: one recording's run, a processing run over two
+    recordings whose first recording is the reinstall, and the run's retry."""
     root = tmp_path_factory.mktemp("libraries_check_launch")
     copies, report, out = root / "copies", root / "report", root / "result.json"
     report.mkdir()
@@ -351,6 +367,10 @@ def launched(tmp_path_factory, stand_ins) -> dict:
             code_copies.COPIES_DIR_ENV: str(copies),
             "DETAIL_CONFIG_DIR": str(root / "config"),
             "LIBRARIES_PROBE_REPORT": str(report),
+            # The launcher's own queue folder is under its config folder, and its
+            # scheduler exits a second after its last run has ended.
+            "DETAIL_SCHEDULER_IDLE_EXIT_S": "1",
+            "DETAIL_CPU_CORES": "4",
         }
     )
     done = subprocess.run(
@@ -383,6 +403,10 @@ def launched(tmp_path_factory, stand_ins) -> dict:
         "another_runs": another_runs,
         "reference": experiment / "runs" / result["run_id"] / "libraries.yaml",
         "single": result["single"],
+        "single_reference": experiment
+        / "runs"
+        / result["single"][3]
+        / "libraries.yaml",
         "held": result["held"],
         "first": result["first"],
         "retried": result["retried"],
@@ -480,8 +504,11 @@ def test_retry_writes_a_fresh_reference_and_completes_the_stopped_recording(laun
         (again["run_id"], "complete"),
     ]
     # The retry is a new start: the reference is what is installed now, so the version
-    # the reinstall left in it is gone.
-    assert code_stand_in.read_yaml(launched["reference"]) == _as_a_launch_writes_it()
+    # the reinstall left in it is gone, and it names the retry's own queue entry.
+    retried = _of_an_entry(code_stand_in.read_yaml(launched["reference"]))
+    assert retried == _as_a_launch_writes_it(retried["entry"])
+    first = yaml.safe_load(launched["first"]["reference"])
+    assert retried["entry"] != _of_an_entry(first)["entry"]
 
 
 def test_a_run_started_by_a_process_that_holds_another_runs_file_checks_its_own(
@@ -498,23 +525,20 @@ def test_a_run_started_by_a_process_that_holds_another_runs_file_checks_its_own(
     assert str(refused.value) == _changed(_ANOTHER_RUNS)
 
     reference = code_stand_in.same(launched["reference"])
-    # Two coordinators, the run's and its retry's: started with no file named, and each
-    # named its run's once it was working.
-    assert _told(launched, _COORDINATOR_ROLE, "start") == [None, None]
-    assert [
+    single = code_stand_in.same(launched["single_reference"])
+    # Three coordinators, the one recording's run's, the run's and its retry's: started
+    # with no file named, and each named its own run's once it was working.
+    assert _told(launched, _COORDINATOR_ROLE, "start") == [None, None, None]
+    assert sorted(
         code_stand_in.same(named)
         for named in _told(launched, _COORDINATOR_ROLE, "validate")
-    ] == [
-        reference,
-        reference,
-    ]
-    # Four workers: the single job's, started by a launcher that then held no file, and
-    # the three recordings', each told its run's file by name.
+    ) == sorted([single, reference, reference])
+    # Four workers, each told its own run's file by name: the one recording's, and the
+    # three of the run and its retry.
     workers = _told(launched, _WORKER_ROLE, "start")
-    assert workers.count(None) == 1
-    assert [code_stand_in.same(named) for named in workers if named is not None] == [
-        reference
-    ] * 3
+    assert sorted(code_stand_in.same(named) for named in workers) == sorted(
+        [single, reference, reference, reference]
+    )
 
 
 def test_a_launch_inside_a_coordinator_writes_no_reference_of_its_own(launched):
@@ -532,30 +556,35 @@ def test_a_launch_inside_a_coordinator_writes_no_reference_of_its_own(launched):
     def holding(filename: str) -> list[Path]:
         return sorted(path.parent for path in experiment.rglob(filename))
 
-    # One reference for the run, and the single job's own: none beside a recording's
-    # job, the stopped one and the retried one included.
+    # One reference for each run: none beside a recording's job, the stopped one and
+    # the retried one included.
     assert holding(run_facts.LIBRARIES_FILENAME) == sorted(
-        [single, launched["reference"].parent]
+        [launched["single_reference"].parent, launched["reference"].parent]
     )
     # Every job wrote what it was started with, the refused one too.
     assert holding(run_facts.BUILD_FILENAME) == sorted([*recordings, single])
 
 
-def test_a_single_job_launched_through_the_api_has_its_reference_in_its_own_folder(
+def test_one_recordings_run_launched_through_the_api_checks_its_runs_reference(
     launched,
 ):
-    run_id, status, error = launched["single"]
+    """``Recording.run`` is a processing run with one recording: its reference is in the
+    run's folder, written at the click and naming the run's queue entry, and the
+    recording's worker compares with it. (A single job's worker, which the scheduler
+    starts with no file named, reads the reference in its own folder:
+    ``tests/executor/test_worker_start.py``.)"""
+    run_id, status, error, _processing_run_id = launched["single"]
     assert (status, error) == ("complete", None)
     folder = _job_dir(launched, _SINGLE, run_id)
 
-    reference = code_stand_in.read_yaml(folder / run_facts.LIBRARIES_FILENAME)
+    reference = code_stand_in.read_yaml(launched["single_reference"])
     assert list(reference) == ["schema_version", "entry", "python", "libraries"]
-    assert reference == _as_a_launch_writes_it()
-    # Its worker was named no file, so this is the one it compared with.
-    assert code_stand_in.read_json(folder / "done.json") == {
-        "recording": _SINGLE,
-        "libraries_file": None,
-    }
+    assert reference == _as_a_launch_writes_it(_of_an_entry(reference)["entry"])
+    done = code_stand_in.read_json(folder / "done.json")
+    assert done["recording"] == _SINGLE
+    assert code_stand_in.same(done["libraries_file"]) == code_stand_in.same(
+        launched["single_reference"]
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -844,24 +873,27 @@ def test_a_distill_coordinator_names_its_runs_reference_and_not_its_starters(
                 "created_at": "2026-01-01T00:00:00Z",
             },
         )
-        # Cancelled before it starts, so the coordinator ends its run without a step.
-        distill_store.request_cancel(experiment.dir, "distill_001")
+        # No queue started this coordinator, so nothing gives its stages anything: it
+        # names its run's reference, and ends its run without a step, saying why.
         run_dir = distill_store.run_dir(experiment.dir, "distill_001")
         another_runs = code_stand_in.give_libraries(tmp_path / "another_run")
         monkeypatch.setenv(rundir.LIBRARIES_FILE_ENV, str(another_runs))
-        pid = local.spawn_coordinator(
+        for name in (queue_store.QUEUE_ENTRY_ENV, queue_store.QUEUE_STEP_ENV):
+            monkeypatch.delenv(name, raising=False)
+        started = code_stand_in.start_coordinator(
             run_dir,
             (runner,),
             entrypoint="detail.executor.distill_coordinator",
             code=code_stand_in.session_copy(),
         )
-        code_stand_in.wait_for_coordinator(pid)
-        status = distill_store.read_run(experiment.dir, "distill_001")["status"]
+        code_stand_in.wait_for_coordinator(started)
+        record = distill_store.read_run(experiment.dir, "distill_001")
     finally:
         experiment.close()
 
     # It got as far as its run: past the copy guard, holding the experiment.
-    assert status == "cancelled"
+    assert record["status"] == "failed"
+    assert "was not started by the job queue" in record["error"]
     reference = run_dir / run_facts.LIBRARIES_FILENAME
     assert (
         code_stand_in.read_yaml(reference) == _as_a_launch_writes_it()

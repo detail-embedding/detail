@@ -774,7 +774,14 @@ def test_define_arena_writes_keyframes_csv(tmp_path):
     assert (recording.dir / "arenas" / "arena_001" / "keyframes.csv").is_file()
 
 
-def test_run_tracking_rejects_active_run(tmp_path):
+def test_a_second_tracking_run_on_a_recording_is_accepted(tmp_path):
+    """A second run of a stage on a recording is not refused by its check: it is added to
+    the job queue and waits there while the first runs, since the queue runs one piece
+    for each recording and stage at a time (``DESIGN_PLAN.md`` §6 *Handing out GPUs*).
+    Putting the refusal back in ``TrackingModule.validate`` makes this raise ``already
+    active``."""
+    from detail.executor.runners import PROCESSING_MODULES
+
     recording = _setup(tmp_path)
     data = recording_store.read_recording(recording.dir)
     data["tracking_runs"] = [
@@ -787,8 +794,16 @@ def test_run_tracking_rejects_active_run(tmp_path):
         }
     ]
     recording_store.write_recording(recording.dir, data)
-    with pytest.raises(ValueError, match="already active"):
-        recording.run_tracking("det_01", "anchor_tracker", {})
+    config = {
+        "detection_run_id": "det_01",
+        "tracker_id": "anchor_tracker",
+        "hyperparams": {},
+        "arena_ids": None,
+        "arena_name": None,
+        "every_n_frames": None,
+    }
+    checked = PROCESSING_MODULES["tracking"].validate(recording.dir, data, config)
+    assert checked["detection_run_id"] == "det_01"
 
 
 # --- run_detection ---------------------------------------------------------- #
@@ -997,6 +1012,34 @@ def test_run_detection_no_video(tmp_path):
     with _registered_fake_model():
         with pytest.raises(ValueError, match="no video parts"):
             recording.run_detection("fake_detector", _text_prompt(), _cpu())
+
+
+def test_a_second_detection_run_on_a_recording_is_accepted(tmp_path):
+    """The twin of the tracking case: a detection run that is still active on the
+    recording does not refuse a second one at its check. The second waits in the job
+    queue. Putting the refusal back in ``DetectionModule.validate`` makes this raise
+    ``already active``."""
+    from detail.executor.runners import PROCESSING_MODULES
+
+    recording = _make_recording(tmp_path)
+    _add_video(recording)
+    data = recording_store.read_recording(recording.dir)
+    data["detection_runs"] = [
+        {"id": "det_01", "status": "running", "output": "detections/det_01/"}
+    ]
+    recording_store.write_recording(recording.dir, data)
+    config = {
+        "model_id": "fake_detector",
+        "model_variant": None,
+        "prompt": _text_prompt(),
+        "compute": _cpu(),
+        "conf_threshold": 0.5,
+        "batch_size": None,
+        "every_n_frames": 1,
+    }
+    with _registered_fake_model():
+        checked = PROCESSING_MODULES["detection"].validate(recording.dir, data, config)
+    assert checked["model_id"] == "fake_detector"
 
 
 def test_run_detection_end_to_end(tmp_path, monkeypatch):

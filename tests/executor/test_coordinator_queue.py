@@ -1,0 +1,784 @@
+"""A run's coordinator under the job queue, through real processes (``DESIGN_PLAN.md`` §6
+*Coordinators under the queue*).
+
+**The class: a coordinator that starts work the queue did not give it.** A launch adds
+its run to the queue and starts nothing. The scheduler starts the run's coordinator when
+it gives the run's first recording a GPU, and the coordinator starts a recording's
+worker only once the queue has given that recording something. A coordinator that
+started its recordings by itself, as it did before the queue, would run them beside
+whatever else has the GPU, and every test of the run's own outcome would still pass. So
+these tests hold the recordings still and look at the order: what the queue file, the
+run's record and each recording's files say while a recording waits.
+
+**Why the processes are real.** What is tested is what passes between four processes:
+the launch's ``add``, the scheduler's grant in ``queue.json``, the coordinator's
+``started`` and ``finished``, the worker it starts. A stand-in for any of them would be
+a stand-in for the thing under test.
+
+**The stand-ins.** One processing module, named only by ``DETAIL_EXTRA_RUNNER_MODULES``.
+Its runner writes down what its worker was given and waits while a file ``hold-<rid>``
+is in the signals folder; its check refuses a recording while ``refuse-<rid>`` is there.
+The GPUs are a reading the test writes (``tests/gpu_readings.py``). Each launch is made
+by a small launcher process, as an app or a script makes it, so no stand-in is
+registered in the test's own process.
+
+A distill run's two stages are the last tests: the orchestrator is driven in the test's
+own process, with stand-ins for the start forms of labeling and training
+(``queue_stand_in.GivesInTurn``), since the real ones need a model and a video.
+
+Measured on the development computer: the file runs in about 40 s.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from detail.api._runner_modules import EXTRA_RUNNER_MODULES_ENV
+from detail.api.experiment import DistillOrchestrator
+from detail.api.experiment import Experiment
+from detail.api.experiment import distill_pieces
+from detail.core import atomic
+from detail.core import child_python
+from detail.core import codefiles
+from detail.core.dataclasses import ComputeTarget
+from detail.executor import local
+from detail.executor import rundir
+from detail.storage import distill_runs as distill_store
+from detail.storage import queue_store
+from detail.storage import recording as recording_store
+from detail.storage import runs as runs_store
+from tests import code_stand_in
+from tests import gpu_readings
+from tests import lock_stand_in as other
+from tests import queue_stand_in
+
+_MODULE_NAME = "queue_probe_module"
+_MODULE_ID = "queue_probe"
+_RECORDINGS = ["recording_000", "recording_001"]
+_LAUNCH_TIMEOUT_S = 90.0
+
+_CUT_OFF = "cut off: the computer restarted or Detail stopped while it ran"
+
+_MODULE = """
+import json
+import os
+import time
+from dataclasses import asdict
+from dataclasses import dataclass
+from pathlib import Path
+
+from detail.executor.runners import ProcessingModule
+from detail.executor.runners import register_processing_module
+from detail.storage import experiment as experiment_store
+
+_SIGNALS = Path(os.environ["QUEUE_PROBE_SIGNALS"])
+
+
+@dataclass
+class ProbeJob:
+    job_id: str
+    recording_id: str
+
+    def to_dict(self):
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(**data)
+
+
+@register_processing_module
+class QueueProbe(ProcessingModule):
+    module_id = "queue_probe"
+    id_prefix = "probe"
+    runs_key = "detection_runs"  # a list recording.yaml knows; nothing else is borrowed
+    upstream = None
+    job_class = ProbeJob
+    progress_counts_frames = False
+    resumes = False
+
+    def validate(self, recording_dir, recording_data, config):
+        name = Path(recording_dir).name
+        if (_SIGNALS / f"refuse-{name}").exists():
+            raise ValueError(f"{name} is refused by its check")
+        return config
+
+    def build_job(self, recording_id, run_id, config):
+        return ProbeJob(job_id=run_id, recording_id=recording_id)
+
+    def runner(self, job, run_dir, progress_cb, stop_event):
+        told = {
+            "pid": os.getpid(),
+            "gpus": os.environ.get("DETAIL_GPUS"),
+            "entry": os.environ.get("DETAIL_QUEUE_ENTRY"),
+            "piece": os.environ.get("DETAIL_QUEUE_PIECE"),
+            "libraries": os.environ.get("DETAIL_LIBRARIES_FILE"),
+            "modules": os.environ.get("DETAIL_RUNNER_MODULES"),
+        }
+        part = Path(run_dir, "told.json.part")
+        part.write_text(json.dumps(told), encoding="utf-8")
+        os.replace(part, Path(run_dir, "told.json"))
+        deadline = time.monotonic() + 120
+        while (_SIGNALS / f"hold-{job.recording_id}").exists():
+            if stop_event.is_set():
+                return
+            if time.monotonic() > deadline:
+                raise RuntimeError("the recording was never let go")
+            time.sleep(0.02)
+
+    def run_dir_for(self, experiment_root, job):
+        recording = experiment_store.recording_path(experiment_root, job.recording_id)
+        return recording / "queue_probe" / job.job_id
+
+    def output_path(self, run_id):
+        return f"queue_probe/{run_id}/"
+"""
+
+#: argv: the experiment's folder, the file to write the run's id to, and what to launch
+#: (JSON). One launch, then the launcher lets go of the experiment and ends.
+_LAUNCHER = """
+import json
+import sys
+from pathlib import Path
+
+from detail.api.experiment import Experiment
+from detail.core.dataclasses import ComputeTarget
+
+root, out, what = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3])
+experiment = Experiment.open(root)
+if what["do"] == "retry":
+    run = experiment.retry_run(what["run_id"])
+else:
+    config = {"compute": ComputeTarget.from_dict(what["compute"])}
+    run = experiment.run_processing("queue_probe", what["recordings"], config)
+out.write_text(json.dumps({"run_id": run.id}), encoding="utf-8")
+experiment.close()
+"""
+
+
+class _Scene:
+    """One experiment with the stand-in module, and what a test does to it."""
+
+    def __init__(self, tmp_path: Path, monkeypatch) -> None:
+        self.tmp_path = tmp_path
+        self.signals = tmp_path / "signals"
+        self.signals.mkdir()
+        self._stand_ins = tmp_path / "stand_ins"
+        self._stand_ins.mkdir()
+        module = self._stand_ins / f"{_MODULE_NAME}.py"
+        module.write_text(_MODULE, encoding="utf-8")
+        made = Experiment.create("study", tmp_path)
+        for recording_id in _RECORDINGS:
+            made.create_recording(recording_id)
+        made.close()
+        # As the queue spells an experiment: the folder a coordinator is started with.
+        self.dir = Path(queue_store.experiment_key(made.dir))
+        self._launches = 0
+
+    # --- what a test arranges ----------------------------------------------------- #
+    def hold(self, *recordings: str) -> None:
+        for recording_id in recordings:
+            (self.signals / f"hold-{recording_id}").write_text("", encoding="utf-8")
+
+    def let_go(self, *recordings: str) -> None:
+        for recording_id in recordings:
+            atomic.unlink(self.signals / f"hold-{recording_id}")
+
+    def refuse(self, recording_id: str) -> None:
+        (self.signals / f"refuse-{recording_id}").write_text("", encoding="utf-8")
+
+    def _env(self) -> dict[str, str]:
+        """What a launcher is started with now, and so what its run's processes get:
+        the launch keeps its own environment for them. It holds this test's GPUs, which
+        a scheduler the launcher starts reads."""
+        env = child_python.module_env()
+        env.pop(codefiles.COPY_ENV, None)
+        env.update(
+            {
+                "PYTHONPATH": code_stand_in.path_with(
+                    self._stand_ins, env.get("PYTHONPATH")
+                ),
+                EXTRA_RUNNER_MODULES_ENV: _MODULE_NAME,
+                "QUEUE_PROBE_SIGNALS": str(self.signals),
+            }
+        )
+        return env
+
+    def launch(self, **what) -> str:
+        """Make one launch in a launcher process, and return the run's id."""
+        self._launches += 1
+        out = self.tmp_path / f"launch_{self._launches}.json"
+        done = subprocess.run(
+            [
+                child_python.interpreter(),
+                "-P",
+                "-c",
+                _LAUNCHER,
+                str(self.dir),
+                str(out),
+                json.dumps(what),
+            ],
+            env=self._env(),
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_LAUNCH_TIMEOUT_S,
+            **local.new_process_group_kwargs(),
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        return code_stand_in.read_json(out)["run_id"]
+
+    def run(self, *gpus: int, recordings=_RECORDINGS) -> str:
+        compute = ComputeTarget("cuda", list(gpus), None, None).to_dict()
+        return self.launch(do="run", recordings=list(recordings), compute=compute)
+
+    # --- what a test reads -------------------------------------------------------- #
+    def record(self, run_id: str) -> dict:
+        return runs_store.read_run(self.dir, run_id)
+
+    def entry_id(self, run_id: str) -> str:
+        entry = queue_store.find_entry(self.dir, "processing", run_id)
+        assert entry is not None, f"the queue does not list {run_id}"
+        return entry["id"]
+
+    def told(self, recording_id: str) -> list[dict]:
+        """What each worker of the recording wrote down, by its per-recording run id."""
+        folder = self.dir / "recordings" / recording_id / _MODULE_ID
+        return [
+            {"run_id": path.parent.name, **code_stand_in.read_json(path)}
+            for path in sorted(folder.glob("*/told.json"))
+        ]
+
+    def started(self, recording_id: str, count: int = 1) -> dict:
+        """Wait until ``count`` workers of the recording have started; the last one."""
+        code_stand_in.until(
+            lambda: len(self.told(recording_id)) >= count,
+            f"worker {count} of {recording_id} to start",
+        )
+        return self.told(recording_id)[count - 1]
+
+    def job(self, recording_id: str, stage_run_id: str) -> dict:
+        folder = self.dir / "recordings" / recording_id / _MODULE_ID / stage_run_id
+        return rundir.read_envelope(folder)
+
+    def recorded(self, recording_id: str) -> list[tuple[str, str]]:
+        """The recording's own list of its runs: each id and status."""
+        data = recording_store.read_recording(self.dir / "recordings" / recording_id)
+        return [(run["id"], run["status"]) for run in data.get("detection_runs", [])]
+
+    def ended(self, run_id: str) -> dict:
+        """Wait for the run's record to be terminal and its entry to leave the queue."""
+        code_stand_in.until(
+            lambda: self.record(run_id)["status"] not in ("pending", "running"),
+            f"{run_id} to end",
+        )
+        queue_stand_in.wait_queue(
+            lambda queue: not queue["entries"], "the run's entry to leave the queue"
+        )
+        return self.record(run_id)
+
+
+@pytest.fixture
+def scene(tmp_path, monkeypatch):
+    made = _Scene(tmp_path, monkeypatch)
+    yield made
+    # Nothing waits for ever, whatever failed: every recording is let go.
+    for path in made.signals.glob("hold-*"):
+        atomic.unlink(path)
+
+
+def _paused() -> None:
+    """Pause the queue, so that a run added next waits until the test resumes it."""
+    queue_store.ask("pause_queue")
+
+
+def _resumed() -> None:
+    queue_store.ask("resume_queue")
+
+
+def _kill(*pids: int) -> None:
+    """Kill each process outright, as a restart of the computer does, and wait for it
+    to be gone."""
+    for pid in pids:
+        local._kill_tree(pid, force=True)
+    for pid in pids:
+        code_stand_in.until(lambda: not local.pid_alive(pid), f"process {pid} to end")
+
+
+def _scheduler_pid() -> int:
+    return queue_store.read_queue()["scheduler"]["pid"]
+
+
+# --------------------------------------------------------------------------- #
+# the queue decides when a recording starts
+# --------------------------------------------------------------------------- #
+def test_two_recordings_on_one_gpu_run_one_after_the_other(scene, monkeypatch):
+    gpu_readings.use(monkeypatch, scene.tmp_path, gpu_readings.gpu(0))
+    scene.hold(*_RECORDINGS)
+    _paused()
+    run_id = scene.run(0)
+    entry_id = scene.entry_id(run_id)
+
+    # Added, and nothing started: the record waits, with no pid of any process.
+    waiting = scene.record(run_id)
+    assert (waiting["status"], waiting["per_recording"]) == ("pending", {})
+    assert runs_store.read_coordinator_pid(scene.dir, run_id) is None
+    assert scene.told("recording_000") == []
+
+    _resumed()
+    first = scene.started("recording_000")
+    queue = queue_stand_in.wait_queue(
+        lambda q: queue_stand_in.piece_of(q, entry_id, "recording_000")["state"]
+        == "running",
+        "the first recording's `started` to be applied",
+    )
+    running = queue_stand_in.piece_of(queue, entry_id, "recording_000")
+    second = queue_stand_in.piece_of(queue, entry_id, "recording_001")
+    # The coordinator wrote its own pid file, and it is the one the scheduler started.
+    coordinator = runs_store.read_coordinator_pid(scene.dir, run_id)
+    assert coordinator == running["coordinator_pid"] and local.pid_alive(coordinator)
+    assert local.coordinator_alive(runs_store.run_dir(scene.dir, run_id), coordinator)
+    # `started` told the queue the worker, its per-recording id and its folder.
+    assert (running["pid"], running["stage_run_id"], running["gpus"]) == (
+        first["pid"],
+        first["run_id"],
+        [0],
+    )
+    assert running["run_dir"] == (
+        f"recordings/recording_000/{_MODULE_ID}/{first['run_id']}"
+    )
+    # The worker was given the GPU, and names its piece: its coordinator reports for it.
+    assert (first["gpus"], first["entry"], first["piece"]) == (
+        "0",
+        entry_id,
+        "recording_000",
+    )
+    assert _MODULE_NAME in first["modules"].split(",")
+    # The run is `running` from the first recording's start, and the second waits.
+    record = scene.record(run_id)
+    assert record["status"] == "running"
+    assert list(record["per_recording"]) == ["recording_000"]
+    assert record["per_recording"]["recording_000"]["run_id"] == first["run_id"]
+    assert second["state"] == "waiting" and scene.told("recording_001") == []
+
+    scene.let_go("recording_000")
+    scene.started("recording_001")
+    # The second started only after the first's `finished` freed the GPU, by which time
+    # everything the first one's end writes was written.
+    queue = queue_store.read_queue()
+    assert queue_stand_in.piece_of(queue, entry_id, "recording_000")["state"] == "done"
+    assert scene.job("recording_000", first["run_id"])["status"] == "complete"
+    assert scene.recorded("recording_000") == [(first["run_id"], "complete")]
+    assert scene.record(run_id)["per_recording"]["recording_000"] == {
+        "run_id": first["run_id"],
+        "status": "complete",
+    }
+
+    scene.let_go("recording_001")
+    record = scene.ended(run_id)
+    assert record["status"] == "complete"
+    assert {entry["status"] for entry in record["per_recording"].values()} == {
+        "complete"
+    }
+    # Each worker wrote down the GPU it was given.
+    gpus = scene.job("recording_000", first["run_id"])["gpus"]
+    assert [gpu["index"] for gpu in gpus] == [0]
+
+
+def test_two_recordings_on_two_gpus_run_at_once(scene, monkeypatch):
+    gpu_readings.use(
+        monkeypatch, scene.tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1)
+    )
+    scene.hold(*_RECORDINGS)
+    run_id = scene.run(0, 1)
+
+    # Both are held, and both have started: each on a GPU of its own.
+    told = [scene.started(recording_id) for recording_id in _RECORDINGS]
+    assert sorted(each["gpus"] for each in told) == ["0", "1"]
+    assert scene.record(run_id)["status"] == "running"
+
+    scene.let_go(*_RECORDINGS)
+    assert scene.ended(run_id)["status"] == "complete"
+
+
+def test_a_run_cancelled_before_its_coordinator_starts_runs_nothing(scene, monkeypatch):
+    gpu_readings.use(monkeypatch, scene.tmp_path, gpu_readings.gpu(0))
+    _paused()
+    run_id = scene.run(0)
+    # The cancel's marker, set while the run waits. (A cancel also tells the queue,
+    # which then never starts the run: this is the cancel that came too late for that.)
+    runs_store.request_cancel(scene.dir, run_id)
+    _resumed()
+
+    record = scene.ended(run_id)
+    assert record["status"] == "cancelled"
+    assert record["per_recording"] == {
+        recording_id: {
+            "run_id": None,
+            "status": "cancelled",
+            "error": "not run: the run was cancelled first",
+        }
+        for recording_id in _RECORDINGS
+    }
+    # Its coordinator did start, wrote its pid file before it looked at the marker, and
+    # started no worker.
+    assert runs_store.read_coordinator_pid(scene.dir, run_id) is not None
+    assert [scene.told(recording_id) for recording_id in _RECORDINGS] == [[], []]
+    assert [scene.recorded(recording_id) for recording_id in _RECORDINGS] == [[], []]
+
+
+def test_a_recording_whose_check_fails_at_its_start_fails_and_the_next_runs(
+    scene, monkeypatch
+):
+    gpu_readings.use(monkeypatch, scene.tmp_path, gpu_readings.gpu(0))
+    _paused()
+    run_id = scene.run(0)
+    # It passed the launch's check; by the time it starts, it does not.
+    scene.refuse("recording_000")
+    _resumed()
+
+    record = scene.ended(run_id)
+    assert record["status"] == "failed"
+    assert record["per_recording"]["recording_000"] == {
+        "run_id": None,
+        "status": "failed",
+        "error": "ValueError: recording_000 is refused by its check",
+    }
+    assert scene.told("recording_000") == [], "a worker was started for it"
+    assert record["per_recording"]["recording_001"]["status"] == "complete"
+    assert len(scene.told("recording_001")) == 1
+
+
+# --------------------------------------------------------------------------- #
+# a coordinator refused its experiment
+# --------------------------------------------------------------------------- #
+def test_a_coordinator_refused_its_experiment_writes_nothing_and_says_step_done(
+    scene, monkeypatch
+):
+    run_dir = runs_store.run_dir(scene.dir, "run_001")
+    runs_store.write_run(
+        scene.dir,
+        "run_001",
+        {
+            "id": "run_001",
+            "module_id": _MODULE_ID,
+            "recording_ids": _RECORDINGS,
+            "config": {},
+            "per_recording": {},
+            "status": "pending",
+            "created_at": "2026-01-01T00:00:00Z",
+        },
+    )
+    other.forget_holds()
+    other.other_takes_over(scene.dir, age=5)
+    before = other.tree_bytes(scene.dir)
+    folder = queue_store.queue_dir()
+    # No scheduler runs, and none can start: the lock a scheduler holds is taken here.
+    with atomic.file_lock(folder / queue_store.SCHEDULER_LOCK_FILENAME):
+        proc = local.start_detached(
+            "detail.executor.coordinator",
+            [str(run_dir)],
+            code=code_stand_in.session_copy(),
+            experiment_dir=scene.dir,
+            runner_modules=(),
+            # Outside the experiment: a refused coordinator writes nothing in it.
+            log_path=scene.tmp_path / "coordinator.log",
+            env={
+                queue_store.QUEUE_DIR_ENV: str(folder),
+                queue_store.QUEUE_ENTRY_ENV: "qabc123",
+                queue_store.QUEUE_STEP_ENV: "1",
+            },
+        )
+        assert proc.wait(timeout=code_stand_in.WAIT_S) == 1
+        [request] = [queue_store.read_request(p) for p in queue_store.request_paths()]
+    assert other.tree_bytes(scene.dir) == before
+    assert request["kind"] == "step_done"
+    assert request["body"]["entry_id"] == "qabc123"
+    assert str(request["body"]["step"]) == "1"
+    assert request["body"]["status"] == "cancelled"
+    assert f"in use on {other.OTHER_NAME}" in request["body"]["error"]
+    other.forget_holds()
+
+
+# --------------------------------------------------------------------------- #
+# after a restart
+# --------------------------------------------------------------------------- #
+def test_a_recording_cut_off_by_a_restart_runs_again_under_a_new_id(scene, monkeypatch):
+    gpu_readings.use(monkeypatch, scene.tmp_path, gpu_readings.gpu(0))
+    scene.hold("recording_000")
+    run_id = scene.run(0)
+    entry_id = scene.entry_id(run_id)
+    first = scene.started("recording_000")
+    queue_stand_in.wait_queue(
+        lambda q: queue_stand_in.piece_of(q, entry_id, "recording_000")["state"]
+        == "running",
+        "the recording's `started` to be applied",
+    )
+
+    # The restart: the scheduler, the coordinator and the worker, each killed outright.
+    _kill(
+        _scheduler_pid(),
+        runs_store.read_coordinator_pid(scene.dir, run_id),
+        first["pid"],
+    )
+    scene.let_go("recording_000")
+    queue_store.wake()  # the next Detail that is opened
+    queue = queue_stand_in.wait_queue(
+        lambda q: (queue_stand_in.entry_of(q, entry_id) or {}).get("paused"),
+        "the next scheduler to pause the run that was cut off",
+    )
+    assert queue_stand_in.entry_of(queue, entry_id)["paused_reason"] == "restart"
+    # Until it is resumed nothing runs, and the record is left as it was.
+    assert scene.record(run_id)["status"] == "running"
+
+    queue_store.ask("resume_entry", {"entry_id": entry_id})
+    record = scene.ended(run_id)
+    assert record["status"] == "complete"
+    again = record["per_recording"]["recording_000"]["run_id"]
+    assert again != first["run_id"]
+    # The cut-off attempt keeps its own entry, failed, and says why; the recording ran
+    # again from its start under a new id.
+    assert scene.recorded("recording_000") == [
+        (first["run_id"], "failed"),
+        (again, "complete"),
+    ]
+    cut_off = scene.job("recording_000", first["run_id"])
+    assert (cut_off["status"], cut_off["error"]) == ("failed", _CUT_OFF)
+    assert scene.recorded("recording_001") == [
+        (record["per_recording"]["recording_001"]["run_id"], "complete")
+    ]
+
+
+def test_a_recording_that_ended_while_no_coordinator_ran_is_adopted_not_run_again(
+    scene, monkeypatch
+):
+    gpu_readings.use(monkeypatch, scene.tmp_path, gpu_readings.gpu(0))
+    scene.hold("recording_000")
+    run_id = scene.run(0)
+    entry_id = scene.entry_id(run_id)
+    first = scene.started("recording_000")
+    queue_stand_in.wait_queue(
+        lambda q: queue_stand_in.piece_of(q, entry_id, "recording_000")["state"]
+        == "running",
+        "the recording's `started` to be applied",
+    )
+
+    # The scheduler and the coordinator are lost; the worker runs on to its end.
+    _kill(_scheduler_pid(), runs_store.read_coordinator_pid(scene.dir, run_id))
+    scene.let_go("recording_000")
+    code_stand_in.until(
+        lambda: scene.job("recording_000", first["run_id"])["status"] == "complete",
+        "the worker to finish with no coordinator",
+    )
+    code_stand_in.until(lambda: not local.pid_alive(first["pid"]), "the worker to end")
+    # Nothing adopted it: in the run's record the recording has not ended.
+    unadopted = scene.record(run_id)["per_recording"]["recording_000"]
+    assert unadopted["status"] in ("pending", "running")
+
+    queue_store.wake()
+    record = scene.ended(run_id)
+    # Nothing was cut off, so the run went on by itself. Its new coordinator adopted
+    # the finished recording and ran only the other one.
+    assert record["status"] == "complete"
+    assert record["per_recording"]["recording_000"] == {
+        "run_id": first["run_id"],
+        "status": "complete",
+    }
+    assert scene.recorded("recording_000") == [(first["run_id"], "complete")]
+    assert len(scene.told("recording_000")) == 1
+    assert len(scene.told("recording_001")) == 1
+
+
+def test_with_no_scheduler_a_coordinator_keeps_running_and_keeps_the_lock_fresh(
+    scene, monkeypatch
+):
+    gpu_readings.use(monkeypatch, scene.tmp_path, gpu_readings.gpu(0))
+    scene.hold("recording_000")
+    run_id = scene.run(0)
+    entry_id = scene.entry_id(run_id)
+    first = scene.started("recording_000")
+    queue_stand_in.wait_queue(
+        lambda q: queue_stand_in.piece_of(q, entry_id, "recording_000")["state"]
+        == "running",
+        "the recording's `started` to be applied",
+    )
+    coordinator = runs_store.read_coordinator_pid(scene.dir, run_id)
+    folder = queue_store.queue_dir()
+
+    _kill(_scheduler_pid())
+    # None can start either: the lock a scheduler holds is taken here.
+    with atomic.file_lock(folder / queue_store.SCHEDULER_LOCK_FILENAME):
+        scene.let_go("recording_000")
+        # The coordinator records the recording's end and sends its `finished`, which
+        # waits in the folder: no scheduler applies it.
+        code_stand_in.until(
+            lambda: scene.record(run_id)["per_recording"]["recording_000"]["status"]
+            == "complete",
+            "the coordinator to record the recording's end",
+        )
+        code_stand_in.until(
+            lambda: any(
+                queue_store.read_request(path)["kind"] == "finished"
+                for path in queue_store.request_paths()
+            ),
+            "the `finished` to wait in the requests folder",
+        )
+        # It keeps waiting for the queue to give its next recording something, and
+        # goes on holding its experiment.
+        seen = Experiment.lock_holder(scene.dir)
+        assert "coordinator" in seen.kinds
+        assert local.coordinator_alive(
+            runs_store.run_dir(scene.dir, run_id), coordinator
+        )
+        assert scene.record(run_id)["status"] == "running"
+        assert scene.told("recording_001") == []
+    # A scheduler that starts again applies what waited, and the run goes on.
+    queue_store.pick_up_requests()
+    queue_store.wake()
+    assert scene.ended(run_id)["status"] == "complete"
+    assert len(scene.told("recording_001")) == 1
+    assert (
+        first["run_id"]
+        == scene.record(run_id)["per_recording"]["recording_000"]["run_id"]
+    )
+
+
+# --------------------------------------------------------------------------- #
+# a distill run's stages are pieces too
+# --------------------------------------------------------------------------- #
+class _Stage:
+    """A stand-in for the handle a start form returns: a job that has already ended."""
+
+    def __init__(self, run_id: str, status: str = "complete") -> None:
+        self.id = run_id
+        self.status = status
+        self.error = None if status == "complete" else "boom"
+
+    def progress(self):
+        return iter(())
+
+    def wait(self):
+        return self
+
+    def cancel(self) -> None:
+        pass
+
+
+def _distill_record(**stages) -> dict:
+    return {
+        "id": "distill_001",
+        "name": "student",
+        "status": "pending",
+        "created_at": "2026-01-01T00:00:00Z",
+        "config": {
+            "name": "student",
+            "base_model": "base.pt",
+            "trainer_id": "trainer",
+            "classes": [],
+            "source_recording_ids": None,
+            "labeling": {
+                "n_frames": 1,
+                "logit_threshold": 0.5,
+                "min_contour_area": 1,
+                "val_split": 0.1,
+                "background_share": 0.0,
+                "sampling": "uniform",
+                "model_id": "sam3",
+                "model_variant": None,
+            },
+            "training": {},
+            "label_compute": ComputeTarget.cpu().to_dict(),
+            "train_compute": ComputeTarget.cpu().to_dict(),
+        },
+        "stages": {
+            "label": {"status": "pending", "dataset_id": None},
+            "train": {"status": "pending", "model_id": None},
+            **stages,
+        },
+        "resume": False,
+    }
+
+
+@pytest.fixture
+def stages(monkeypatch):
+    """Stand-ins for the start forms of labeling and training: each writes down the
+    piece it was started for, and returns a job that has ended."""
+    started: list[tuple[str, str]] = []
+
+    def label(self, *, grant, code, **_settings):
+        started.append(("label", grant.key))
+        return _Stage("dataset_001")
+
+    def train(self, *, grant, code, dataset_id, **_settings):
+        started.append(("train", grant.key, dataset_id))
+        return _Stage("model_001")
+
+    monkeypatch.setattr(Experiment, "_start_label_dataset", label)
+    monkeypatch.setattr(Experiment, "_start_train_model", train)
+    monkeypatch.setattr("detail.api.experiment.SCHEDULER_TICK_S", 0.01)
+    return started
+
+
+def test_a_distill_runs_label_then_train_each_when_the_queue_gives_its_piece(
+    tmp_path, stages
+):
+    experiment = Experiment.create("study", tmp_path)
+    record = _distill_record()
+    queue = queue_stand_in.GivesInTurn(
+        *(key for key, _recording, _gpus in distill_pieces(record, None, None))
+    )
+
+    DistillOrchestrator(
+        experiment, "distill_001", record, lambda _p: None, queue=queue
+    ).run()
+
+    assert stages == [("label", "label"), ("train", "train", "dataset_001")]
+    # Each stage: `started` once its job runs, `finished` once its end is recorded.
+    assert queue.kinds() == ["started", "finished", "started", "finished"]
+    assert [body["key"] for _kind, body in queue.told] == [
+        "label",
+        "label",
+        "train",
+        "train",
+    ]
+    assert queue.told[0][1]["run_dir"] == "datasets/dataset_001"
+    assert queue.told[2][1]["run_dir"] == "models/model_001"
+    stored = distill_store.read_run(experiment.dir, "distill_001")
+    assert stored["status"] == "complete"
+    assert stored["stages"]["train"] == {"status": "complete", "model_id": "model_001"}
+
+
+def test_a_distill_resumed_with_a_complete_dataset_has_only_a_train_piece(
+    tmp_path, stages
+):
+    experiment = Experiment.create("study", tmp_path)
+    record = _distill_record(label={"status": "complete", "dataset_id": "dataset_007"})
+    record["resume"] = True
+    cuda = ComputeTarget("cuda", [1, 2], None, None)
+
+    pieces = distill_pieces(record, cuda, cuda)
+    # The labeled dataset is reused, so labeling is no piece; training wants the GPUs
+    # the user named.
+    assert pieces == (("train", None, 2),)
+    queue = queue_stand_in.GivesInTurn("train")
+    DistillOrchestrator(
+        experiment, "distill_001", record, lambda _p: None, queue=queue
+    ).run()
+
+    assert stages == [("train", "train", "dataset_007")]
+    assert queue.kinds() == ["started", "finished"]
+    # A fresh run has both, and a resume with only the register stage left keeps one
+    # piece that wants no GPU: an entry holds at least one.
+    assert distill_pieces(_distill_record(), cuda, None) == (
+        ("label", None, 1),
+        ("train", None, 0),
+    )
+    trained = _distill_record(
+        label={"status": "complete", "dataset_id": "dataset_007"},
+        train={"status": "complete", "model_id": "model_003"},
+    )
+    assert distill_pieces(trained, cuda, cuda) == (("train", None, 0),)

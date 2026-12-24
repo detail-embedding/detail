@@ -2,9 +2,8 @@
 §6 *A run keeps its code*).
 
 A launch takes its run's copy and hands it to whatever starts the run's first process. A
-test that calls ``LocalExecutor.start``, ``spawn_coordinator`` or ``start_detached``
-itself, or calls a run process's ``main`` in its own process, has no launch to do that for
-it. This is the one place such a test gets what a launch would have given it, as
+test that calls ``LocalExecutor.start`` or ``start_detached`` itself, or calls a run
+process's ``main`` in its own process, has no launch to do that for it. This is the one place such a test gets what a launch would have given it, as
 ``tests/lock_stand_in.py`` is for a second computer. No test sets ``DETAIL_CODE_COPY`` by
 hand.
 
@@ -46,7 +45,7 @@ _session_copy: CodeCopy | None = None
 
 def session_copy() -> CodeCopy:
     """This test process's copy of Detail's code: what ``submit(job, code=)``,
-    ``spawn_coordinator(..., code=)`` and ``start_detached(..., code=)`` are handed."""
+    ``start(job, grant, code=)`` and ``start_detached(..., code=)`` are handed."""
     if _session_copy is None:
         raise RuntimeError(
             "no session copy: conftest._session_code_copy has not run in this process"
@@ -209,28 +208,16 @@ def path_with(folder: Path | str, inherited: str | None) -> str:
     return os.pathsep.join([str(folder), *([inherited] if inherited else [])])
 
 
-def wait_for_coordinator(
-    started: int | subprocess.Popen, timeout: float = WAIT_S
-) -> None:
-    """Wait for a coordinator this process started, stop it if it outlives ``timeout``,
-    and reap it either way: the process :func:`start_coordinator` returned, or the pid
-    ``spawn_coordinator`` returned."""
-    if isinstance(started, subprocess.Popen):
-        try:
-            started.wait(timeout=timeout)
-        finally:
-            if started.poll() is None:
-                local._kill_tree(started.pid, force=True)
-                started.wait(timeout=timeout)
-            _coordinators[:] = [proc for proc in _coordinators if proc is not started]
-        return
-    [proc] = [p for p in local._SPAWNED_COORDINATORS if p.pid == started]
+def wait_for_coordinator(started: subprocess.Popen, timeout: float = WAIT_S) -> None:
+    """Wait for a coordinator this process started (the process :func:`start_coordinator`
+    returned), stop it if it outlives ``timeout``, and reap it either way."""
     try:
-        proc.wait(timeout=timeout)
+        started.wait(timeout=timeout)
     finally:
-        if proc.poll() is None:
-            local._kill_tree(started, force=True)
-        local.reap_coordinator(started)
+        if started.poll() is None:
+            local._kill_tree(started.pid, force=True)
+            started.wait(timeout=timeout)
+        _coordinators[:] = [proc for proc in _coordinators if proc is not started]
 
 
 def is_process(reported: int, *, started: int) -> bool:

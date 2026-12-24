@@ -45,8 +45,8 @@ line (swept: ``Experiment.generate_dataset``, ``label_dataset``, ``train_model``
 ``keypoint_dataset``).
 
 **Where it stops.** The ``register`` stage runs inside the coordinator and has no job. A
-batch processing module runs inside the coordinator too. Launching a coordinator
-(``spawn_coordinator``) hands back a process that drives its own run to a terminal status. A
+batch processing module runs inside the coordinator too. A coordinator, which the job
+queue's scheduler starts, is a process that drives its own run to a terminal status. A
 process with no handle (a cancel from a fresh process) can find a worker only through its
 envelope, so a worker whose ``job.json`` is gone is stoppable only by the process that
 spawned it.
@@ -60,17 +60,20 @@ import types
 import pytest
 
 from detail.api import experiment as experiment_api
+from detail.api import keypoint_distill
 from detail.api.experiment import Experiment
 from detail.api.experiment import RunOrchestrator
 from detail.api.recording import Recording
 from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.utils import default_compute
 from detail.executor import distill_coordinator
+from detail.executor.queue_link import QueueLink
 from detail.executor.runners import PROCESSING_MODULES
 from detail.storage import distill_runs as distill_store
 from detail.storage import recording as recording_store
 from detail.storage import runs as runs_store
 from tests import code_stand_in
+from tests import queue_stand_in
 
 #: What the coordinator's ``wait()`` raised in the incident.
 VANISHED = FileNotFoundError(2, "No such file or directory", "datasets/x/job.json")
@@ -102,16 +105,32 @@ class _Job:
             self.status = "cancelled"
 
 
+@pytest.fixture(autouse=True)
+def _no_scheduler(monkeypatch):
+    """A coordinator driven in this process has no scheduler behind it. A distill's two
+    stages are given their pieces at once (``queue_stand_in.GivesInTurn``), so each
+    starts when its orchestrator reaches it, and its looks at the queue come without a
+    wait."""
+    monkeypatch.setattr(
+        QueueLink,
+        "from_environment",
+        classmethod(
+            lambda cls: queue_stand_in.GivesInTurn("label", "train", at_once=2)
+        ),
+    )
+    monkeypatch.setattr(experiment_api, "SCHEDULER_TICK_S", 0.01)
+
+
 # --------------------------------------------------------------------------- #
 # distill: every stage that runs a job, through the real coordinator backstop
 # --------------------------------------------------------------------------- #
 #: The distill stages that start a job, and the ``Experiment`` method each starts it with, by
 #: kind. ``register`` is not here: it runs inside the coordinator and has no job to stop.
 _JOB_STAGES = {
-    ("detection", "label"): "label_dataset",
-    ("detection", "train"): "train_model",
-    ("keypoints", "label"): "keypoint_dataset",
-    ("keypoints", "train"): "train_model",
+    ("detection", "label"): "_start_label_dataset",
+    ("detection", "train"): "_start_train_model",
+    ("keypoints", "label"): "_start_keypoint_dataset",
+    ("keypoints", "train"): "_start_train_model",
 }
 _NO_JOB = {"register"}
 
@@ -185,7 +204,10 @@ def _distill_that_abandons(tmp_path, monkeypatch, kind, stage, exc):
         if k != kind:
             continue
         job = abandoned if s == stage else _Job(f"{s}_job")
-        monkeypatch.setattr(Experiment, method, lambda self, _job=job, **_kw: _job)
+        # The start form of the stage's job: a method of the experiment, or for the
+        # keypoint dataset a function that takes the experiment first.
+        owner = keypoint_distill if "keypoint" in method else Experiment
+        monkeypatch.setattr(owner, method, lambda *_a, _job=job, **_kw: _job)
     return experiment, abandoned
 
 
@@ -239,7 +261,7 @@ def test_a_stage_that_fails_on_its_own_is_not_cancelled(tmp_path, monkeypatch):
     )
     failed = _Job("label_job")
     failed.status, failed.error = "failed", "CUDA error: unknown error"
-    monkeypatch.setattr(Experiment, "label_dataset", lambda self, **_kw: failed)
+    monkeypatch.setattr(Experiment, "_start_label_dataset", lambda self, **_kw: failed)
 
     distill_coordinator.main(
         [str(distill_store.run_dir(experiment.dir, "distill_001"))]
@@ -257,7 +279,7 @@ def test_a_stage_that_fails_on_its_own_is_not_cancelled(tmp_path, monkeypatch):
 def _orchestrator(tmp_path, monkeypatch, job) -> tuple[Experiment, RunOrchestrator]:
     experiment = Experiment.create("p", tmp_path)
     experiment.create_recording("recording_001")
-    monkeypatch.setattr(Recording, "run", lambda self, mid, cfg: job)
+    monkeypatch.setattr(Recording, "_start", lambda self, mid, cfg, grant, *, code: job)
     orchestrator = RunOrchestrator(
         experiment,
         "run_001",
@@ -266,6 +288,7 @@ def _orchestrator(tmp_path, monkeypatch, job) -> tuple[Experiment, RunOrchestrat
         {},
         lambda _p: None,
         "2026-01-01T00:00:00Z",
+        queue=queue_stand_in.GivesInTurn("recording_001"),
     )
     return experiment, orchestrator
 
@@ -285,7 +308,7 @@ def test_a_processing_run_does_not_move_on_beside_a_job_it_cannot_wait_for(
     job = _Job("det_01", wait_raises=VANISHED)
     experiment, orchestrator = _orchestrator(tmp_path, monkeypatch, job)
 
-    orchestrator._run_recording("recording_001")
+    orchestrator._run_recording("recording_001", queue_stand_in.grant("recording_001"))
 
     assert job.cancelled
     assert _entry(experiment)["status"] == "cancelled"
@@ -337,7 +360,7 @@ def test_a_job_that_already_ended_is_not_stopped(tmp_path, monkeypatch):
     job.status = "complete"
     experiment, orchestrator = _orchestrator(tmp_path, monkeypatch, job)
 
-    orchestrator._run_recording("recording_001")
+    orchestrator._run_recording("recording_001", queue_stand_in.grant("recording_001"))
 
     assert not job.cancelled
     assert _entry(experiment)["status"] == "complete"
@@ -346,10 +369,11 @@ def test_a_job_that_already_ended_is_not_stopped(tmp_path, monkeypatch):
 def test_a_started_job_is_handed_back_when_its_first_status_read_fails(
     tmp_path, monkeypatch
 ):
-    """``Recording.run`` submits the job, then reads its status back into
-    ``recording.yaml``. That read is the ``job.json`` read #257 lost; raised from there, the
-    worker was already running and no handle left ``run()``, so the driver recorded the
-    recording ``failed`` and launched the next one beside it, with nothing able to stop it.
+    """A recording's start (``Recording._start``, which its run's coordinator calls)
+    starts the job, then reads its status back into ``recording.yaml``. That read is the
+    ``job.json`` read #257 lost; raised from there, the worker was already running and no
+    handle left the start, so the driver recorded the recording ``failed`` and launched the
+    next one beside it, with nothing able to stop it.
     """
     experiment = Experiment.create("p", tmp_path)
     recording = experiment.create_recording("recording_001")
@@ -362,15 +386,24 @@ def test_a_started_job_is_handed_back_when_its_first_status_read_fails(
         lambda _rec, run_id, _config: types.SimpleNamespace(job_id=run_id),
     )
 
-    def submit_whose_envelope_is_gone(executor, job, *, code):
+    monkeypatch.setattr(
+        module, "run_dir_for", lambda _root, job: tmp_path / "gone" / job.job_id
+    )
+
+    def start_whose_envelope_is_gone(executor, job, grant, *, code):
         executor._runs[job.job_id] = tmp_path / "gone" / job.job_id
         return job.job_id
 
     monkeypatch.setattr(
-        "detail.api.recording.LocalExecutor.submit", submit_whose_envelope_is_gone
+        "detail.api.recording.LocalExecutor.start", start_whose_envelope_is_gone
     )
 
-    run = recording.run("detection", {})
+    run = recording._start(
+        "detection",
+        {},
+        queue_stand_in.grant("recording_001"),
+        code=code_stand_in.session_copy(),
+    )
 
     (entry,) = recording_store.read_recording(recording.dir)[module.runs_key]
     assert run.id == entry["id"]

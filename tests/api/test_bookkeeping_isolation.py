@@ -40,6 +40,7 @@ from detail.api.experiment import Experiment, RunOrchestrator
 from detail.api.recording import Recording
 from detail.core.dataclasses import DetectionProgressEvent
 from detail.storage import runs as runs_store
+from tests import queue_stand_in
 
 #: What Windows raised in #289, verbatim enough to be recognisable in a failure message.
 WIN_ACCESS_DENIED = PermissionError(5, "Access is denied")
@@ -83,6 +84,10 @@ class _FakeRun:
         return self
 
 
+#: What a test gives the recording it starts itself: no queue entry, and no GPU.
+_GRANT = queue_stand_in.grant("recording_001")
+
+
 def _raise_on(nth: int, exc: BaseException = WIN_ACCESS_DENIED):
     """A callable that raises ``exc`` on its ``nth`` call (1-based) and returns None otherwise."""
     seen = {"n": 0}
@@ -109,7 +114,9 @@ def orchestrated(tmp_path, monkeypatch):
         experiment = Experiment.create("p", tmp_path)
         experiment.create_recording("recording_001")
         handle = _FakeRun() if run is None else run
-        monkeypatch.setattr(Recording, "run", lambda self, mid, cfg: handle)
+        monkeypatch.setattr(
+            Recording, "_start", lambda self, mid, cfg, grant, *, code: handle
+        )
         orchestrator = RunOrchestrator(
             experiment,
             "run_001",
@@ -118,6 +125,7 @@ def orchestrated(tmp_path, monkeypatch):
             {},
             emit,
             "2026-01-01T00:00:00Z",
+            queue=queue_stand_in.GivesInTurn("recording_001"),
         )
         return experiment, orchestrator, handle
 
@@ -141,7 +149,9 @@ def test_a_failed_progress_write_does_not_fail_the_recording(orchestrated, nth):
     emit = _raise_on(nth)
     experiment, orchestrator, handle = orchestrated(emit=emit)
 
-    orchestrator._run_recording("recording_001")  # the boundary records, never raises
+    orchestrator._run_recording(
+        "recording_001", _GRANT
+    )  # the boundary records, never raises
 
     assert emit.calls["n"] >= nth, "the emit under test was never reached"
     entry = _entry(experiment)
@@ -176,7 +186,7 @@ def test_a_failed_run_record_write_does_not_fail_the_recording(
 
     monkeypatch.setattr(runs_store, "write_run", flaky)
 
-    orchestrator._run_recording("recording_001")
+    orchestrator._run_recording("recording_001", _GRANT)
 
     assert calls["n"] > 1, "the flaky write was never reached"
     assert _entry(experiment)["status"] == "complete"
@@ -198,7 +208,7 @@ def test_a_failed_progress_read_does_not_fail_the_recording(orchestrated):
 
     experiment, orchestrator, handle = orchestrated(run=_FlakyProgress())
 
-    orchestrator._run_recording("recording_001")
+    orchestrator._run_recording("recording_001", _GRANT)
 
     assert _entry(experiment)["status"] == "complete"
     assert handle.waited
@@ -223,7 +233,7 @@ def test_a_failing_wait_does_not_take_down_the_run(orchestrated):
 
     experiment, orchestrator, handle = orchestrated(run=_FlakyWait())
 
-    orchestrator._run_recording("recording_001")  # must not raise
+    orchestrator._run_recording("recording_001", _GRANT)  # must not raise
 
     assert handle.waited
     assert (
@@ -240,7 +250,7 @@ def test_the_worker_is_waited_on_before_the_batch_moves_on(orchestrated):
     """
     experiment, orchestrator, handle = orchestrated(emit=_raise_on(1))
 
-    orchestrator._run_recording("recording_001")
+    orchestrator._run_recording("recording_001", _GRANT)
 
     assert handle.waited
 
@@ -296,11 +306,13 @@ def test_a_real_launch_failure_still_fails_the_recording(orchestrated, monkeypat
     experiment, orchestrator, _ = orchestrated()
     monkeypatch.setattr(
         Recording,
-        "run",
-        lambda self, mid, cfg: (_ for _ in ()).throw(RuntimeError("no gpu")),
+        "_start",
+        lambda self, mid, cfg, grant, *, code: (_ for _ in ()).throw(
+            RuntimeError("no gpu")
+        ),
     )
 
-    orchestrator._run_recording("recording_001")
+    orchestrator._run_recording("recording_001", _GRANT)
 
     entry = _entry(experiment)
     assert entry["status"] == "failed"
@@ -314,7 +326,7 @@ def test_a_failed_job_is_still_recorded_as_failed(orchestrated):
     handle.error = "CUDA out of memory"
     experiment, orchestrator, _ = orchestrated(run=handle)
 
-    orchestrator._run_recording("recording_001")
+    orchestrator._run_recording("recording_001", _GRANT)
 
     entry = _entry(experiment)
     assert entry["status"] == "failed"
@@ -344,9 +356,6 @@ def test_a_failed_progress_write_does_not_fail_a_whole_batch(tmp_path, monkeypat
             on_progress("exporting", 0.5, "recording_001")  # the emit that raises
             return "ds_01"
 
-        def recording_parallelism(self):
-            return 1
-
     monkeypatch.setitem(PROCESSING_MODULES, "fake_batch", _BatchModule())
     orchestrator = RunOrchestrator(
         experiment,
@@ -356,6 +365,8 @@ def test_a_failed_progress_write_does_not_fail_a_whole_batch(tmp_path, monkeypat
         {},
         _raise_on(1),
         "2026-01-01T00:00:00Z",
+        # A batch is one piece of its run, `all`.
+        queue=queue_stand_in.GivesInTurn("all"),
     )
 
     orchestrator.run()

@@ -102,6 +102,10 @@ FILE_TIER = {
     "tests/scripts/test_run_python.py": "slow",
     # A Quick tools run and an import in a fresh interpreter each, killed outright: ~4s.
     "tests/api/test_killed_owner.py": "slow",
+    # Each launches through a real scheduler, which starts real processes of stand-in
+    # jobs: the launch order of every launch method, and one recording's queued run.
+    "tests/api/test_queue_launch.py": "slow",
+    "tests/api/test_recording_run_queued.py": "slow",
     # Real second processes: computers racing for one experiment, a killed holder, and a
     # holder taken by force (#189): ~40s.
     "tests/storage/test_experiment_lock_processes.py": "slow",
@@ -188,10 +192,6 @@ FILE_TIER = {
     # the identity guard's decision table, which costs a millisecond and guards a re-submit
     # stacking onto a live process, so it belongs where it runs at every stage.
     "tests/executor/test_liveness_guard.py": "unit",
-    # `test_coordinator_reap` drives `reap_coordinator` over stand-in exited handles from two
-    # threads held at a barrier — no process is spawned; the race it pins is deterministic
-    # and costs milliseconds, and it guards a GUI abort, so it runs at every stage.
-    "tests/executor/test_coordinator_reap.py": "unit",
     # `test_process_liveness` does spawn — see its UNIT_EXEMPTIONS entry for why and what it costs.
     "tests/executor/test_process_liveness.py": "unit",
     "tests/executor/test_base.py": "unit",
@@ -439,7 +439,6 @@ GUARD_FILES = frozenset(
         "tests/gui/test_empty_states.py",
         "tests/gui/test_pydantic_form_defaults.py",
         "tests/executor/test_liveness_guard.py",
-        "tests/executor/test_coordinator_reap.py",
         "tests/executor/test_process_liveness.py",
         # Every process of a run is started by `start_detached` from the run's copy of
         # the code, and asks first whether the copy is what it runs.

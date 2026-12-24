@@ -40,7 +40,7 @@ REAL_RUN_CEILING: dict[str, int] = {
     # Exercises the run lifecycle itself — launch, reattach, retry, cancel — which is a different
     # pipeline each time rather than one artifact rebuilt. Unexamined for sharing; the highest number
     # here and the first place to look.
-    "tests/api/test_experiment.py": 14,
+    "tests/api/test_experiment.py": 13,
     "tests/pipeline/test_location_analysis.py": 6,
     "tests/api/test_analysis.py": 4,
     # Two apiece: one per method the module registers, which is the thing under test.

@@ -683,6 +683,8 @@ class RunOrchestrator:
         self._ended: set[str] = set()
         #: Set when queue.json no longer lists the run's entry.
         self._left_queue = False
+        #: What took a piece's thread out of its work, for the run's own loop to raise.
+        self._thread_error: BaseException | None = None
 
     def run(self) -> None:
         # Isolation boundary (like the executor worker): a per-recording failure is
@@ -807,6 +809,8 @@ class RunOrchestrator:
         """
         taken: dict[str, object] = {}
         while True:
+            if self._thread_error is not None:
+                raise self._thread_error
             self._queue.flush()
             if self._cancel_requested():
                 break
@@ -828,14 +832,26 @@ class RunOrchestrator:
         # The pieces still running end by themselves, or are stopped by the cancel.
         for thread in list(self._threads.values()):
             thread.join()
+        if self._thread_error is not None:
+            raise self._thread_error
 
     def _working(self) -> bool:
         return any(thread.is_alive() for thread in self._threads.values())
 
     def _in_a_thread(self, key: str, target: Callable, *args) -> None:
-        thread = threading.Thread(
-            target=target, args=args, name=f"piece-{key}", daemon=True
-        )
+        """Do one piece in a thread of its own. Whatever takes the thread out of its
+        work is raised by the run's own loop, which stops the jobs still in flight
+        and ends the run: a piece whose thread died would otherwise never end, and
+        the run would wait for it for ever."""
+
+        def work() -> None:
+            try:
+                target(*args)
+            except BaseException as exc:  # noqa: BLE001 — raised again by the loop
+                if self._thread_error is None:
+                    self._thread_error = exc
+
+        thread = threading.Thread(target=work, name=f"piece-{key}", daemon=True)
         self._threads[key] = thread
         thread.start()
 
@@ -1855,16 +1871,18 @@ class DistillOrchestrator:
                 # resolved and copied at launch (§12 *Distill keypoints*); its config
                 # was resolved then.
                 teacher = cfg["teacher"]
+                settings = dict(cfg["keypoint_dataset"])
+                n_frames = settings.pop("n_frames", None)
                 if teacher["kind"] == "model":
                     run = keypoint_distill._start_keypoint_dataset(
                         self._experiment,
                         cfg["name"],
                         None,
-                        None,
+                        n_frames,
                         grant,
                         code=code,
                         teacher=teacher,
-                        **cfg["keypoint_dataset"],
+                        **settings,
                     )
                 else:
                     # The tracking runs resolved at launch, replayed.
@@ -1872,11 +1890,11 @@ class DistillOrchestrator:
                         self._experiment,
                         cfg["name"],
                         teacher["detect_runs"],
-                        None,
+                        n_frames,
                         grant,
                         code=code,
                         tracking=teacher["tracking_runs"],
-                        **cfg["keypoint_dataset"],
+                        **settings,
                     )
             else:
                 lab = cfg["labeling"]
