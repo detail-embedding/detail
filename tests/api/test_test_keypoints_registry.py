@@ -2,12 +2,12 @@
 
 **The class: a lookup by id that depends on an import something else happened to make.** Built-in
 keypoint methods register themselves when their modules are imported. The app's form and every
-``Experiment`` launcher import them first; ``Experiment.test_keypoints`` did not. So the same
-call that worked in the app failed from the command line and from a script:
-``detail keypoints test --model dinov3_match`` answered that ``dinov3_match`` was not a method
-that learns from an example set, ``available: []``. The import is now made in the lookups
-(``models.resolve.ensure_keypoint_methods``), which also covers a bare export asking a run's
-method for its score cut-off.
+launcher import them first; ``Experiment.test_keypoints`` does not. While ``dinov3_match`` was the
+only one it was found by luck, because the assignment code imports a helper from its package. A
+second method, in a package nothing on that path imports, was not: ``detail keypoints test`` with
+the default method would have answered that it does not learn from an example set. The import is
+made in the lookups (``models.resolve.ensure_keypoint_methods``), which also covers a bare process
+asking a run's method for its score cut-off.
 
 **Why this is a fresh interpreter.** The suite's own process has long since imported every method,
 and the registry fixtures add their own, so an in-process test passes with the fix removed. The
@@ -28,7 +28,6 @@ SNIPPET = textwrap.dedent("""
     import sys
 
     from detail.api.experiment import Experiment
-    from detail.models.resolve import keypoint_method_class
 
     experiment = Experiment.create("e", sys.argv[1])
     experiment.create_recording("recording_001")
@@ -40,22 +39,32 @@ SNIPPET = textwrap.dedent("""
         )
     except ValueError as error:
         print(error)
-    print(keypoint_method_class(None, "dinov3_match").__name__)
+    """)
+
+LOOKUP = textwrap.dedent("""
+    from detail.models.resolve import keypoint_method_class
+
+    print(keypoint_method_class(None, "dinov3_conv_head").__name__)
     """)
 
 
-def test_a_bare_process_finds_the_built_in_methods(tmp_path):
+def _bare(code, *args) -> str:
     done = subprocess.run(
-        [sys.executable, "-c", SNIPPET, str(tmp_path)],
+        [sys.executable, "-c", code, *args],
         capture_output=True,
         encoding="utf-8",
         env={**os.environ, "PYTHONPATH": str(ROOT)},
         cwd=ROOT,
     )
-
     assert done.returncode == 0, done.stderr[-800:]
-    refusal, method_class = done.stdout.strip().splitlines()[-2:]
+    return done.stdout.strip().splitlines()[-1]
+
+
+def test_a_bare_process_finds_every_built_in_teacher(tmp_path):
+    refusal = _bare(SNIPPET, str(tmp_path))
     assert "'no_such_method' is not one" in refusal
-    # the built-in, which only an import of its module makes available
-    assert "dinov3_match" in refusal
-    assert method_class == "DINOv3Match"
+    assert "['dinov3_conv_head', 'dinov3_match']" in refusal
+
+
+def test_a_bare_process_finds_a_methods_class():
+    assert _bare(LOOKUP) == "DINOv3ConvHead"

@@ -207,7 +207,7 @@ def ensure_keypoint_methods() -> None:
 
     A method registers itself when its module is imported. The app's form and every launcher
     import them first; a process that reached a lookup another way (``detail keypoints test``,
-    a script, an export reading a run's score cut-off) found the registry empty.
+    a script, an export reading a run's score cut-off) may find the registry without them.
     ``import_runner_modules`` is idempotent, so the lookups pay it once.
     """
     from detail.api._runner_modules import PIPELINE_RUNNERS
