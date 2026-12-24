@@ -70,6 +70,7 @@ from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.executor import local
 from detail.executor import rundir
 from detail.storage import experiment_lock
+from detail.storage import queue_store
 from detail.storage import recording as recording_store
 from tests import gpu_readings
 
@@ -183,6 +184,11 @@ class Surface:
         if "error" in answer:
             raise SurfaceError(f"{answer['error']}\n{answer.get('traceback', '')}")
         return answer.get("result")
+
+    def answered(self, number: int) -> bool:
+        """Whether what was sent as ``number`` has been answered, or never will be."""
+        with self._told:
+            return number in self._answers or self._proc.poll() is not None
 
     def call(self, do: str, *, timeout: float = WAIT_S, **what):
         """Tell the surface to do something and wait for its answer."""
@@ -422,6 +428,8 @@ class Scene:
         self.copies_dir: Path | None = None
         self.said: dict[str, dict] = {}
         self.cpu_slots: int | None = None
+        #: What a test file found of the scene as a whole, by a name of its own.
+        self.notes: dict[str, object] = {}
         self._slot_holder: dict | None = None
         for name in ("machine", "experiments", "logs"):
             (self.root / name).mkdir(parents=True)
@@ -528,12 +536,20 @@ class Scene:
         restart leaves, whatever the timing. ``between`` is called once the scheduler
         and the coordinators are gone, for a test that lets a worker write its last
         status before it is killed too.
+
+        No scheduler can start meanwhile (the scene has ``start.lock``): a worker that
+        is still alive and reports its end leaves its request in the folder, for the
+        scheduler the next command starts.
         """
-        self.kill("scheduler")
-        self.kill("coordinator")
-        if between is not None:
-            between()
-        self.kill()
+        # No scheduler is started while they are being killed: a worker that reports
+        # its end in these moments would start one, which would then see the others
+        # die. Whoever starts a scheduler takes this lock first.
+        with atomic.file_lock(self.queue_dir / queue_store.START_LOCK_FILENAME):
+            self.kill("scheduler")
+            self.kill("coordinator")
+            if between is not None:
+                between()
+            self.kill()
         self.surface = None
 
     def stop(self) -> None:
@@ -616,16 +632,47 @@ class Scene:
             return case.gpus[:1]
         return case.gpus[: len(case.recordings)]
 
-    def _gather(self, sent: dict[Case, int], what: str) -> dict[Case, object]:
-        """The surface's answers to what was sent for each case; a case whose request
-        failed keeps the failure."""
+    def gather(
+        self,
+        sent: dict[Case, int],
+        what: str,
+        each_time: Callable[[], None] | None = None,
+    ) -> dict[Case, object]:
+        """The surface's answers to what was sent for each case (``Surface.send``),
+        waited for together. A case whose request failed, or was not answered in time,
+        keeps that as its problem. ``each_time`` is called while the answers are
+        waited for: for a test that has to let a stand-in go before a call returns."""
+        deadline = time.monotonic() + WAIT_S
+        while not all(self.surface.answered(number) for number in sent.values()):
+            if time.monotonic() > deadline:
+                break
+            if each_time is not None:
+                each_time()
+            time.sleep(_POLL_S)
         results = {}
         for case, number in sent.items():
             try:
-                results[case] = self.surface.result(number)
+                results[case] = self.surface.result(number, timeout=0.5)
             except SurfaceError as failed:
                 case.fail(f"could not {what}: {failed}")
         return results
+
+    def tell_each(
+        self,
+        cases: Iterable[Case],
+        do: str,
+        what: Callable[[Case], dict],
+        each_time: Callable[[], None] | None = None,
+    ) -> dict[Case, object]:
+        """Tell the surface to do one thing for each case that has no problem, all at
+        once, and wait for the answers (:meth:`gather`). ``what`` gives each case's
+        arguments."""
+        sent = {
+            case: self.surface.send(do, **what(case))
+            for case in cases
+            if case.problem is None
+        }
+        return self.gather(sent, do, each_time)
 
     def hold(self) -> None:
         """Build every case and bring it to its state.
@@ -644,7 +691,7 @@ class Scene:
         surface = self.start_surface()
         for case in self.cases:
             case.said = self.said[case.step]
-        made = self._gather(
+        made = self.gather(
             {
                 case: surface.send(
                     "experiment",
@@ -695,7 +742,7 @@ class Scene:
             )
             self._slot_holder["experiment"] = str(holder.experiment)
             slots = 1
-        for case, answer in self._gather(blockers, "add its blocker").items():
+        for case, answer in self.gather(blockers, "add its blocker").items():
             case.blocker = answer
         self.cpu_slots = max(1, slots)
         surface.call("ask", kind="set", body={"cpu_slots": self.cpu_slots})
@@ -703,7 +750,7 @@ class Scene:
         # second piece finds no slot left; then the runs that find none at all.
         last = split + waits_for_a_slot
         for group in ([c for c in cases if c not in last], split, waits_for_a_slot):
-            added = self._gather(
+            added = self.gather(
                 {
                     case: surface.send(
                         "add",
@@ -727,6 +774,12 @@ class Scene:
         surface.call("let_go")
         self.read_all("held")
 
+    def set_cpu_slots(self, slots: int) -> None:
+        """Change the queue's CPU slots: how many pieces that need no GPU run at once.
+        With fewer than are running, a slot that comes free is given to nothing."""
+        self.surface.call("ask", kind="set", body={"cpu_slots": slots})
+        self.cpu_slots = slots
+
     def let_slot_holder_go(self) -> None:
         """Let go of the job that holds the only CPU slot, when the scene has one."""
         if self._slot_holder is not None:
@@ -740,11 +793,13 @@ class Scene:
         what: str,
         timeout: float = WAIT_S,
         each_time: Callable[[], None] | None = None,
+        required: bool = True,
     ) -> None:
         """Wait until each case's condition holds, all at once. A condition is called
         with its case and one look at the scene (:class:`Look`), shared by the cases.
         A case with a problem is not waited for; one whose condition does not hold in
-        time gets the problem. ``each_time`` is called before each look."""
+        time gets the problem, unless the wait is not ``required``: then the test's
+        own assertions say what is wrong. ``each_time`` is called before each look."""
         pending = {c: cond for c, cond in conditions.items() if c.problem is None}
         deadline = time.monotonic() + timeout
         while pending:
@@ -756,7 +811,7 @@ class Scene:
             if not pending:
                 return
             if time.monotonic() > deadline:
-                for case in pending:
+                for case in pending if required else ():
                     entry = self.entry(case.entry_id, look.queue)
                     case.fail(
                         f"did not {what} in {timeout:.0f} s; its entry in the queue: "
@@ -1031,14 +1086,23 @@ def queue_state(case: Case, point: str) -> str:
 # --------------------------------------------------------------------------- #
 # what every case asserts, whatever its action
 # --------------------------------------------------------------------------- #
-def assert_nothing_left(case: Case, reading: Reading) -> None:
+def assert_nothing_left(
+    case: Case, reading: Reading, *, lock_let_go: bool = True
+) -> None:
     """The case has ended: its entry has left the queue, its GPUs are free, none of
-    its processes is alive, and its experiment's lock was let go of."""
+    its processes is alive, and no live process holds its experiment.
+
+    Args:
+        lock_let_go: The experiment's lock also says it was let go of. Not so when
+            the last process that held the experiment was killed and none has opened
+            it since: a killed process lets go of nothing.
+    """
     assert reading.entry is None, f"{case.name}: its entry is still in the queue"
     assert reading.gpus_taken == [], f"{case.name}: GPUs still taken"
     assert reading.alive == {}, f"{case.name}: processes left alive: {reading.alive}"
     assert reading.holders == [], f"{case.name}: the experiment is still held"
-    assert reading.released is True, f"{case.name}: the lock was not let go of"
+    if lock_let_go:
+        assert reading.released is True, f"{case.name}: the lock was not let go of"
 
 
 def assert_gpus_free(case: Case, queue: dict) -> None:
@@ -1070,15 +1134,16 @@ def assert_job_ran_on_what_it_was_given(case: Case, job: JobReading) -> None:
         assert job.gpus == [], (job.run_dir, job.gpus)
 
 
-def assert_run_complete(case: Case, reading: Reading, keys=None) -> None:
-    """The run ended complete: its record, each recording's place in it, each
-    recording's own list, and the last job of each piece, which ran on what the queue
-    gave it and left its outputs."""
-    assert reading.record["status"] == "complete", (case.name, reading.record)
-    for key in case.keys if keys is None else keys:
+def assert_pieces_complete(case: Case, reading: Reading, keys: Iterable[str]) -> None:
+    """Each of these pieces ended complete: its last job, which ran on what the queue
+    gave it and left its outputs; for a recording, its place in the run's record and
+    its own list of runs."""
+    for key in keys:
+        assert reading.jobs_of(key), f"{case.name}: {key} never ran"
         job = reading.jobs_of(key)[-1]
         assert job.status == "complete", (case.name, key, job)
         assert job.error is None, (case.name, key, job.error)
+        assert job.outputs == sorted(case.said["parts"]), (case.name, key, job)
         assert_job_ran_on_what_it_was_given(case, job)
         if case.per_recording:
             run_id = Path(job.run_dir).name
@@ -1088,6 +1153,13 @@ def assert_run_complete(case: Case, reading: Reading, keys=None) -> None:
             }, (case.name, key, reading.per_recording(key))
             listed = {run["id"]: run["status"] for run in reading.recordings[key]}
             assert listed[run_id] == "complete", (case.name, key, listed)
+
+
+def assert_run_complete(case: Case, reading: Reading) -> None:
+    """The run ended complete: its record, every piece of it, and no output but a
+    completed job's."""
+    assert reading.record["status"] == "complete", (case.name, reading.record)
+    assert_pieces_complete(case, reading, case.keys)
     assert_outputs_only_where_complete(case, reading)
 
 
