@@ -303,3 +303,36 @@ def test_the_cli_test_takes_the_detect_methods_settings(patch_teacher, monkeypat
         + ["--teacher", "detect", "--recording", "recording_002", "--crop-px", "96"],
     )
     assert result.exit_code != 0 and "are for --teacher patch" in result.output
+
+
+def test_a_test_names_its_gpu_by_the_number_nvidia_smi_shows(
+    patch_teacher, monkeypatch, tmp_path
+):
+    """The model is loaded on this process's own device number; what the app and the
+    command print is the number a person knows the GPU by (#283)."""
+    from detail.api import keypoint_distill
+    from detail.core.dataclasses import ComputeTarget
+    from detail.core.registries import KEYPOINT_MODELS
+    from tests import gpu_readings
+
+    it, _recording, set_id, seen = patch_teacher
+    teacher, _compute = keypoint_distill.resolve_teacher(
+        it.experiment,
+        example_set=set_id,
+        tracking=["recording_002"],
+        model_id="fake_learner",
+    )
+    monkeypatch.setattr(KEYPOINT_MODELS["fake_learner"], "supported_backends", ["cuda"])
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
+    gpu_readings.visible_to_pytorch(monkeypatch, 1, 0)  # PyTorch puts GPU 1 first
+    details = []
+    result = preview.run_teacher_test(
+        it.experiment.dir,
+        teacher,
+        compute=ComputeTarget("cuda", [1], None, None),
+        n_frames=4,
+        progress=lambda stage, fraction, detail: details.append(detail),
+    )
+    assert seen["devices"] == ["0"]
+    assert result.device == "GPU 1"
+    assert any(str(detail).endswith("frames on GPU 1") for detail in details), details

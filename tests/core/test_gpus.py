@@ -330,3 +330,31 @@ def test_own_pids_are_this_process_alone_when_its_children_cannot_be_listed(
 
 def test_own_pids_of_the_real_process_hold_its_own_pid():
     assert os.getpid() in gpus._own_pids()
+
+
+# --- and back: the number a record holds and a person reads ---------------------------- #
+
+
+def test_recorded_number_is_nvidia_smis_for_a_device_of_this_process(
+    monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path, *(gpu_readings.gpu(n) for n in range(3)))
+    gpu_readings.visible_to_pytorch(monkeypatch, 2, 0)
+    assert [gpus.recorded_number(device) for device in (0, 1)] == [2, 0]
+
+
+def test_recorded_number_where_the_gpus_cannot_be_read(monkeypatch, tmp_path):
+    gpu_readings.use(monkeypatch, tmp_path, state="unreadable", error="Unknown Error")
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    assert gpus.recorded_number(1) == 1
+    assert gpus.recorded_number(0, unread=3) == 3  # a pool worker: its parent's number
+
+
+@pytest.mark.parametrize(
+    ("device", "shown"),
+    [("0", "GPU 2"), ("0,1", "GPU 2, GPU 0"), ("mps", "mps"), ("cpu", "cpu")],
+)
+def test_shown_device_is_what_a_person_reads(monkeypatch, tmp_path, device, shown):
+    gpu_readings.use(monkeypatch, tmp_path, *(gpu_readings.gpu(n) for n in range(3)))
+    gpu_readings.visible_to_pytorch(monkeypatch, 2, 0)
+    assert gpus.shown_device(device) == shown

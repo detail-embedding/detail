@@ -32,6 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
+from detail.core import gpus
 from detail.core.dataclasses import ComputeTarget
 from detail.core.keypoints import KeypointDatasetJob
 from detail.core.skeleton import Skeleton
@@ -73,7 +74,7 @@ class TeacherTest:
     score_low: float | None
     score_high: float | None
     default_cutoff: float | None
-    device: str | None
+    device: str | None  # as it is shown: "GPU 1", "mps", "cpu" (gpus.shown_device)
     load_seconds: float
     label_seconds: float
     requested: int
@@ -226,6 +227,9 @@ def run_teacher_test(
         load_s = time.monotonic() - start
     else:
         model, device, load_s = _load_for_held_out(root, sources, compute, report)
+
+    if device:  # from here on it is only shown, so never PyTorch's own number
+        device = gpus.shown_device(device)
 
     frames: list[TestedFrame] = []
     label_start = time.monotonic()
