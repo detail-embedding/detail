@@ -55,17 +55,13 @@ _ORPHANS_WITH_REASONS = {
     # --- the job queue (§6), built before its callers --------------------------------- #
     # #284 built the queue as a mechanism nothing launched through. #285 sends every
     # launch through it, in stages: its groundwork (the executor's submit, start and
-    # add_run, and the worker's start) is in, and each entry here is called by a later
+    # add_run, and the worker's start) is in, and so are the queue's read side, the
+    # cancels, reconcile and the delete refusals. Each entry here is called by a later
     # stage of #285, named in it. Each entry goes when that stage lands.
-    "pick_up_requests": "starts a scheduler for a request whose sender was killed before "
-    "it could. Reconcile on open calls it, on both surfaces, once launches go through "
-    "the queue (#285)",
-    "find_entry": "the unfinished queue entry of a run: what 'the queue lists this run' "
-    "means. Queue.find, reconcile and Experiment.cancel_run call it (#285)",
-    "entry_of_run_dir": "the unfinished queue entry of a single job, by its run "
-    "directory. local.cancel_run_dir calls it, to tell the queue of a cancel first (#285)",
-    "tell_cancel": "tells the queue that an entry, or one recording of it, is cancelled. "
-    "Every cancel path calls it first (#285)",
+    "reap_coordinator": "no coordinator is this process's child once the scheduler "
+    "starts them, so the two handles that called it no longer do. The function goes "
+    "with spawn_coordinator, in the stage that sends every launch through the queue "
+    "(#285), and this entry with it",
     "launch_runner_modules": "the runner modules a launch passes on to its run's "
     "processes. Every launch site and both coordinators call it (#285)",
     # (`gpus.allowed_gpus` has no caller yet either, and cannot be listed: the scan goes

@@ -19,6 +19,8 @@ from pydantic import ValidationError as PydanticValidationError
 
 
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
+from detail.api.queue import queued_readers
+from detail.api.queue import refuse_if_read
 from detail.core import atomic
 from detail.core import codefiles
 from detail.core.dataclasses import (
@@ -2420,7 +2422,19 @@ class Recording:
         The caller must ensure nothing depends on it (see ``run_dependents``).
         Idempotent: a missing directory or entry is skipped. A run this Detail cannot
         read is deleted too: a delete never waits on the version that made it.
+
+        **Refused while a queued step reads the run** (``DESIGN_PLAN.md`` §6 *What waits
+        is protected from deletion*); the queue is asked first.
+
+        Raises:
+            ValueError: Queued work reads the run; nothing is deleted.
         """
+        refuse_if_read(
+            f"{module_id} run {run_id}",
+            queued_readers(
+                self._experiment_dir, recording_id=self.id, run=(module_id, run_id)
+            ),
+        )
         module = _module_owning_output(module_id)
         out_dir = self.dir / module.output_path(run_id).rstrip("/")
         if out_dir.is_dir():

@@ -1,0 +1,1172 @@
+"""``Queue``: the job queue's read side and its cancel, from hand-written queue files
+(``DESIGN_PLAN.md`` §15 *The job queue in the API, the CLI and the app*).
+
+**No scheduler runs here.** A test writes ``queue.json`` as a scheduler would have left
+it, and the records of the runs it names as their launches would have
+(``tests/queue_files.py``). Where the code under test sends a request, the test holds
+``scheduler.lock`` itself, so none is started and none answers: that is also the case
+"a scheduler that does not answer does not stop a cancel". What a real scheduler makes
+of a ``cancel`` is ``tests/executor/test_scheduler.py``'s, and cancelling one recording
+of a run that a real coordinator runs is tested with the coordinators
+(``tests/executor/``).
+
+**The classes these hold.**
+
+- *A reader that guesses.* Every member of the four dataclasses is read off
+  ``queue.json`` by name, and a key or an entry this Detail does not know stops no read.
+- *A run nobody knows is waiting.* ``find`` is what "the queue lists this run" means:
+  it takes each kind of run, finds a run whose ``add`` no scheduler has answered, and
+  finds it however the experiment's folder is spelled.
+- *A cancel that only marks the record.* Every cancel tells the queue first, so a run
+  cancelled while it waits is never started; and a cancel is never stopped by a
+  scheduler that does not answer, or by a queue file that cannot be read.
+- *A cancel that says the wrong thing.* What a restart cut off ends ``cancelled`` with
+  ``cut off by a restart, then cancelled``, not as cancelled by the user.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+from pathlib import Path
+
+import pytest
+
+import detail.api
+from detail.api import active
+from detail.api import queue as api_queue
+from detail.api import recording as api_recording
+from detail.api.experiment import AnalysisRun
+from detail.api.experiment import AttachedDistillRun
+from detail.api.experiment import AttachedJobRun
+from detail.api.experiment import AttachedRun
+from detail.api.experiment import DatasetRun
+from detail.api.experiment import Experiment
+from detail.api.experiment import ExportRun
+from detail.api.experiment import ModelRun
+from detail.api.queue import Queue
+from detail.api.queue import QueueEntry
+from detail.api.queue import QueuePiece
+from detail.api.queue import QueueState
+from detail.api.queue import QueueStep
+from detail.core import processes
+from detail.core.errors import QueueError
+from detail.core.errors import QueueNotAnsweringError
+from detail.core.errors import QueueRefusedError
+from detail.core.errors import UnreadableFileError
+from detail.executor import local
+from detail.executor import rundir
+from detail.executor.handles import ExecutorRunHandle
+from detail.storage import distill_runs as distill_store
+from detail.storage import experiment_lock
+from detail.storage import queue_store
+from detail.storage import runs as runs_store
+from tests import queue_files
+from tests import queue_stand_in
+
+_CUT_OFF = {
+    "code": "cut_off",
+    "text": "cut off by a restart; resume it to run it again",
+}
+_THEN_CANCELLED = "cut off by a restart, then cancelled"
+_NOT_RUN = "not run: the run was cancelled first"
+
+
+@pytest.fixture
+def experiment(tmp_path) -> Experiment:
+    """An experiment this process holds, with three recordings."""
+    made = Experiment.create("open_field", tmp_path)
+    for recording_id in ("recording_001", "recording_002", "recording_003"):
+        made.create_recording(recording_id)
+    return made
+
+
+# --------------------------------------------------------------------------- #
+# the dataclasses, whole
+# --------------------------------------------------------------------------- #
+def test_the_dataclasses_have_the_design_texts_members_in_its_order():
+    names = lambda cls: [field.name for field in dataclasses.fields(cls)]  # noqa: E731
+    assert names(QueuePiece) == [
+        "key",
+        "recording_id",
+        "state",
+        "gpus",
+        "stage_run_id",
+        "status",
+        "reason",
+    ]
+    assert names(QueueStep) == [
+        "index",
+        "module_id",
+        "run_id",
+        "state",
+        "done",
+        "total",
+        "pieces",
+    ]
+    assert names(QueueEntry) == [
+        "id",
+        "position",
+        "kind",
+        "experiment_dir",
+        "experiment_name",
+        "label",
+        "run_id",
+        "state",
+        "status_text",
+        "waiting_for",
+        "gpus",
+        "paused",
+        "paused_reason",
+        "use_busy_gpus",
+        "added_at",
+        "started_at",
+        "steps",
+    ]
+    assert names(QueueState) == [
+        "paused_reason",
+        "cut_off",
+        "scheduler_alive",
+        "headline",
+        "entries",
+        "gpus",
+        "cpu_slots",
+        "rebuilt_at",
+    ]
+    for cls in (QueuePiece, QueueStep, QueueEntry, QueueState):
+        assert cls.__dataclass_params__.frozen, cls
+
+
+def _two_entries(experiment) -> tuple[dict, dict]:
+    """A processing run with one recording running on GPU 1 and one waiting, and an
+    analysis job a restart cut off, for which Start anyway was said."""
+    run = queue_stand_in.run_entry(
+        experiment.dir,
+        ("recording_001", "recording_002", "recording_003"),
+        run_id="run_014",
+        module_id="detection",
+    )
+    run = queue_files.listed(
+        run,
+        state="running",
+        status_text="detection · 1 of 3",
+        # A running entry still says why its other pieces wait.
+        waiting_for={"code": "gpu", "text": "waiting for a GPU"},
+        pieces={
+            "recording_001": {
+                "state": "running",
+                "gpus": [1],
+                "stage_run_id": "det_04",
+                "started_at": "2026-12-15T09:43:14Z",
+            },
+            "recording_003": {
+                "state": "done",
+                "gpus": [0],
+                "stage_run_id": "det_03",
+                "status": "complete",
+                "started_at": "2026-12-15T09:43:11Z",
+            },
+        },
+    )
+    job = queue_stand_in.job_entry(experiment.dir, run_id="an_03", label="location")
+    job = queue_files.listed(
+        job,
+        state="cut_off",
+        paused=True,
+        paused_reason="restart",
+        use_busy_gpus=True,
+        waiting_for=_CUT_OFF,
+        status_text=_CUT_OFF["text"],
+        pieces={"job": {"state": "cut_off", "reason": "cut off by a restart"}},
+    )
+    return run, job
+
+
+def _expected(experiment, run: dict, job: dict) -> tuple[QueueEntry, QueueEntry]:
+    folder = Path(queue_store.experiment_key(experiment.dir))
+    return (
+        QueueEntry(
+            id=run["id"],
+            position=1,
+            kind="run",
+            experiment_dir=folder,
+            experiment_name="open_field",
+            label="detection",
+            run_id="run_014",
+            state="running",
+            status_text="detection · 1 of 3",
+            waiting_for=("gpu", "waiting for a GPU"),
+            gpus=(1,),  # a piece that is done has given its GPU back
+            paused=False,
+            paused_reason=None,
+            use_busy_gpus=False,
+            added_at=run["added_at"],
+            started_at="2026-12-15T09:43:11Z",
+            steps=(
+                QueueStep(
+                    index=1,
+                    module_id="detection",
+                    run_id="run_014",
+                    state="ready",
+                    done=1,
+                    total=3,
+                    pieces=(
+                        QueuePiece(
+                            key="recording_001",
+                            recording_id="recording_001",
+                            state="running",
+                            gpus=(1,),
+                            stage_run_id="det_04",
+                            status=None,
+                            reason=None,
+                        ),
+                        QueuePiece(
+                            key="recording_002",
+                            recording_id="recording_002",
+                            state="waiting",
+                            gpus=(),
+                            stage_run_id=None,
+                            status=None,
+                            reason=None,
+                        ),
+                        QueuePiece(
+                            key="recording_003",
+                            recording_id="recording_003",
+                            state="done",
+                            gpus=(0,),
+                            stage_run_id="det_03",
+                            status="complete",
+                            reason=None,
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        QueueEntry(
+            id=job["id"],
+            position=2,
+            kind="job",
+            experiment_dir=folder,
+            experiment_name="open_field",
+            label="location",
+            run_id="an_03",
+            state="cut_off",
+            status_text=_CUT_OFF["text"],
+            waiting_for=("cut_off", _CUT_OFF["text"]),
+            gpus=(),
+            paused=True,
+            paused_reason="restart",
+            use_busy_gpus=True,
+            added_at=job["added_at"],
+            started_at=None,
+            steps=(
+                QueueStep(
+                    index=1,
+                    module_id="location",
+                    run_id="an_03",
+                    state="ready",
+                    done=0,
+                    total=1,
+                    pieces=(
+                        QueuePiece(
+                            key="job",
+                            recording_id=None,
+                            state="cut_off",
+                            gpus=(),
+                            stage_run_id=None,
+                            status=None,
+                            reason="cut off by a restart",
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+_GPUS = [
+    {
+        "index": 0,
+        "uuid": "GPU-8932f937",
+        "name": "NVIDIA RTX A6000",
+        "memory_gb": 48.0,
+        "memory_used_gb": 21.4,
+        "use": "free",
+        "other_pids": [],
+    },
+    {
+        "index": 1,
+        "uuid": "GPU-1c0e",
+        "name": "NVIDIA RTX A6000",
+        "memory_gb": 48.0,
+        "memory_used_gb": 11.2,
+        "use": "detail",
+        "other_pids": [],
+    },
+]
+
+
+def test_state_gives_every_member_of_the_queue_and_of_its_entries(experiment):
+    run, job = _two_entries(experiment)
+    queue_files.write_queue(
+        [run, job],
+        gpus=_GPUS,
+        settings={"cpu_slots": 3},
+        rebuilt_at="2026-12-15T09:00:00Z",
+    )
+    assert Queue.local().state() == QueueState(
+        paused_reason=None,
+        cut_off=1,
+        scheduler_alive=False,
+        headline="Queue: running. 1 running, 0 waiting. 1 run was cut off by a restart.",
+        entries=_expected(experiment, run, job),
+        gpus=tuple(_GPUS),
+        cpu_slots=3,
+        rebuilt_at="2026-12-15T09:00:00Z",
+    )
+
+
+def test_entry_gives_one_entry_by_its_id_with_its_place(experiment):
+    run, job = _two_entries(experiment)
+    queue_files.write_queue([run, job])
+    first, second = _expected(experiment, run, job)
+    assert Queue.local().entry(run["id"]) == first
+    assert Queue.local().entry(job["id"]) == second
+
+
+def test_entry_of_an_id_the_queue_does_not_have_says_so(experiment):
+    queue_files.write_queue(_two_entries(experiment))
+    with pytest.raises(QueueError) as refused:
+        Queue.local().entry("q000000")
+    assert str(refused.value) == "q000000 is not in the queue."
+
+
+def test_with_no_queue_file_the_queue_is_empty_and_has_this_computers_slots():
+    """No scheduler has run yet. The suite's computer has four cores, so two slots."""
+    assert Queue.local().state() == QueueState(
+        paused_reason=None,
+        cut_off=0,
+        scheduler_alive=False,
+        headline="Queue: running. 0 running, 0 waiting.",
+        entries=(),
+        gpus=(),
+        cpu_slots=2,
+        rebuilt_at=None,
+    )
+
+
+def test_state_says_whether_the_scheduler_the_file_names_is_alive():
+    queue_files.write_queue(
+        scheduler={
+            "pid": os.getpid(),
+            "create_time": processes.process_start(os.getpid()),
+        }
+    )
+    assert Queue.local().state().scheduler_alive is True
+    queue_files.write_queue(scheduler={"pid": queue_files.dead_pid(), "create_time": 1})
+    assert Queue.local().state().scheduler_alive is False
+
+
+def test_a_reader_stops_on_nothing_it_does_not_know(experiment):
+    """The file passes between copies of Detail: a key this one does not know is read
+    past at every level, and so is an entry that is no entry."""
+    run, _job = _two_entries(experiment)
+    run["from_a_later_detail"] = {"anything": 1}
+    run["steps"][0]["from_a_later_detail"] = [1]
+    run["steps"][0]["pieces"][0]["from_a_later_detail"] = "kept"
+    odd = {"id": "q0dd000", "steps": "none", "waiting_for": "soon", "paused": None}
+    queue_files.write_queue([run, "not an entry", odd], from_a_later_detail=True)
+    state = Queue.local().state()
+    assert [entry.id for entry in state.entries] == [run["id"], "q0dd000"]
+    assert state.entries[1].steps == () and state.entries[1].waiting_for is None
+    assert state.entries[1].state == "waiting" and state.entries[1].run_id is None
+
+
+def test_a_queue_file_that_cannot_be_read_is_not_an_empty_queue():
+    queue_files.spoil_queue()
+    with pytest.raises(UnreadableFileError, match="queue.json cannot be read"):
+        Queue.local().state()
+
+
+# --------------------------------------------------------------------------- #
+# the headline
+# --------------------------------------------------------------------------- #
+def _entries_in(experiment, states: str) -> list[dict]:
+    """One entry for each letter: ``r`` running, ``w`` waiting, ``p`` paused by the
+    user, ``c`` cut off by a restart."""
+    members = {
+        "r": {"state": "running"},
+        "w": {"state": "waiting"},
+        "p": {"state": "paused", "paused": True, "paused_reason": "user"},
+        "c": {"state": "cut_off", "paused": True, "paused_reason": "restart"},
+    }
+    return [
+        queue_files.listed(
+            queue_stand_in.job_entry(experiment.dir, run_id=f"an_{place:02d}"),
+            **members[letter],
+        )
+        for place, letter in enumerate(states, 1)
+    ]
+
+
+@pytest.mark.parametrize(
+    "states, paused, headline, cut_off",
+    [
+        ("", False, "Queue: running. 0 running, 0 waiting.", 0),
+        ("rww", False, "Queue: running. 1 running, 2 waiting.", 0),
+        # A run the user paused waits, like any run that has not started.
+        ("rrwp", False, "Queue: running. 2 running, 2 waiting.", 0),
+        ("rww", True, "Queue is paused. 2 waiting.", 0),
+        (
+            "rwc",
+            False,
+            "Queue: running. 1 running, 1 waiting. 1 run was cut off by a restart.",
+            1,
+        ),
+        (
+            "wcc",
+            False,
+            "Queue: running. 0 running, 1 waiting. 2 runs were cut off by a restart.",
+            2,
+        ),
+        (
+            "wccc",
+            True,
+            "Queue is paused. 1 waiting. 3 runs were cut off by a restart.",
+            3,
+        ),
+    ],
+)
+def test_the_headline_has_three_texts(experiment, states, paused, headline, cut_off):
+    queue_files.write_queue(
+        _entries_in(experiment, states),
+        paused=paused,
+        paused_reason="user" if paused else None,
+    )
+    state = Queue.local().state()
+    assert state.headline == headline
+    assert state.cut_off == cut_off
+    # A restart pauses no queue: only the user's pause is the queue's own.
+    assert state.paused_reason == ("user" if paused else None)
+
+
+# --------------------------------------------------------------------------- #
+# find: what "the queue lists this run" means
+# --------------------------------------------------------------------------- #
+def _an_entry_of_each_kind(experiment) -> dict[str, tuple[str, dict]]:
+    """For each kind ``find`` takes: the id of a run of that kind, and its entry."""
+    out = {
+        "run": ("run_014", queue_stand_in.run_entry(experiment.dir, run_id="run_014")),
+        "distill": (
+            "distill_002",
+            queue_stand_in.run_entry(
+                experiment.dir,
+                run_id="distill_002",
+                module_id="distill",
+                entry_kind="distill",
+                pieces=(("label", None, 1), ("train", None, 1)),
+            ),
+        ),
+    }
+    for kind, (*_others, _step, listing) in queue_files.JOB_KINDS.items():
+        run_id = f"{kind}_003"
+        out[listing] = (run_id, queue_files.job_entry(experiment, kind, run_id))
+    return out
+
+
+def test_find_takes_every_kind_of_run_the_listing_has_but_an_import():
+    """An import is not queued; every other family of run is."""
+    listed = {kind.kind for kind in active.RUN_KINDS} - {"import"}
+    assert set(api_queue.STEP_KINDS) == listed
+
+
+@pytest.mark.parametrize("kind", sorted(api_queue.STEP_KINDS))
+def test_find_finds_a_run_of_each_kind_in_the_queue_file(experiment, kind):
+    entries = _an_entry_of_each_kind(experiment)
+    queue_files.write_queue(
+        [queue_files.listed(entry) for _id, entry in entries.values()]
+    )
+    run_id, entry = entries[kind]
+    found = Queue.local().find(experiment.dir, kind, run_id)
+    assert (found.id, found.run_id) == (entry["id"], run_id)
+    assert found.position == list(entries).index(kind) + 1
+    assert found.waiting_for == ("gpu", "waiting for a GPU")
+    # The run's id under another kind, and another id under this one, name no entry.
+    other = next(each for each in api_queue.STEP_KINDS if each != kind)
+    assert Queue.local().find(experiment.dir, other, run_id) is None
+    assert Queue.local().find(experiment.dir, kind, "nothing_404") is None
+
+
+def test_find_finds_a_run_whose_add_no_scheduler_has_answered(experiment, monkeypatch):
+    """Its record says ``pending`` and only its request names it. It has no place yet."""
+    entry = queue_files.job_entry(experiment, "analysis", "an_03")
+    with queue_files.no_scheduler_answers(monkeypatch):
+        queue_store.send_request("add", entry)
+    found = Queue.local().find(experiment.dir, "analysis_run", "an_03")
+    assert (found.id, found.position, found.state) == (entry["id"], 0, "waiting")
+    assert found.waiting_for is None and found.status_text == ""
+    assert Queue.local().entry(entry["id"]) == found
+    # Once a scheduler lists it, the file's entry is the one given.
+    queue_files.write_queue([queue_files.listed(entry)])
+    assert Queue.local().find(experiment.dir, "analysis_run", "an_03").position == 1
+
+
+def test_find_knows_an_experiment_by_any_spelling_of_its_folder(
+    experiment, tmp_path, monkeypatch
+):
+    link = tmp_path / "shortcut"
+    try:
+        link.symlink_to(experiment.dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("this user may not make a symbolic link")
+    monkeypatch.chdir(experiment.dir.parent)
+    entry = queue_stand_in.run_entry(experiment.dir, run_id="run_014")
+    queue_files.write_queue([queue_files.listed(entry)])
+    for spelling in (experiment.dir, str(experiment.dir), link, experiment.dir.name):
+        assert Queue.local().find(spelling, "run", "run_014").id == entry["id"]
+    another = Experiment.create("another", tmp_path)
+    assert Queue.local().find(another.dir, "run", "run_014") is None
+
+
+def test_find_refuses_a_kind_that_is_no_kind_of_run(experiment):
+    with pytest.raises(ValueError) as refused:
+        Queue.local().find(experiment.dir, "analysis", "an_03")
+    assert str(refused.value) == (
+        "'analysis' is not a kind of run the queue lists; give one of run, "
+        "analysis_run, dataset, model, export, distill"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# readers_of
+# --------------------------------------------------------------------------- #
+def _reading(entry: dict, *inputs: tuple) -> dict:
+    entry["steps"][0]["inputs"] = [
+        {"recording_id": recording_id, "module_id": module_id, "run_id": run_id}
+        for recording_id, module_id, run_id in inputs
+    ]
+    return entry
+
+
+def test_readers_of_gives_the_entries_that_read_a_run_a_recording_or_anything(
+    experiment, tmp_path, monkeypatch
+):
+    tracking = _reading(
+        queue_stand_in.run_entry(
+            experiment.dir,
+            ("recording_001", "recording_002"),
+            run_id="run_015",
+            module_id="tracking",
+        ),
+        ("recording_001", "detection", "det_04"),
+        ("recording_002", "detection", "det_04"),
+        (None, "model", "model_002"),
+    )
+    training = _reading(
+        queue_files.job_entry(experiment, "model", "model_003", label="training"),
+        (None, "dataset", "dataset_004"),
+    )
+    dataset = _reading(
+        queue_files.job_entry(experiment, "dataset", "dataset_005"),
+        (None, "processing", "run_014"),
+    )
+    another = Experiment.create("another", tmp_path)
+    elsewhere = _reading(
+        queue_stand_in.run_entry(another.dir, run_id="run_015", module_id="tracking"),
+        ("recording_001", "detection", "det_04"),
+    )
+    queue_files.write_queue(
+        [
+            queue_files.listed(elsewhere),
+            queue_files.listed(
+                tracking,
+                pieces={"recording_002": {"state": "done", "status": "complete"}},
+            ),
+            queue_files.listed(training),
+        ]
+    )
+    with queue_files.no_scheduler_answers(monkeypatch):
+        queue_store.send_request(
+            "add", dataset
+        )  # not answered yet: it reads all the same
+
+    def readers(**target) -> list[str]:
+        return [
+            entry.id for entry in Queue.local().readers_of(experiment.dir, **target)
+        ]
+
+    # A run, as a step's `inputs` name it.
+    assert readers(run=("model", "model_002")) == [tracking["id"]]
+    assert readers(run=("dataset", "dataset_004")) == [training["id"]]
+    assert readers(run=("processing", "run_014")) == [dataset["id"]]
+    assert readers(run=("detection", "det_04")) == [tracking["id"]]
+    assert readers(run=("detection", "det_05")) == []
+    assert readers(run=("tracking", "det_04")) == []
+    # A run on one recording: a per-recording id is one recording's.
+    on = lambda rid: readers(
+        recording_id=rid, run=("detection", "det_04")
+    )  # noqa: E731
+    assert on("recording_001") == [tracking["id"]]
+    assert on("recording_003") == []
+    assert readers(recording_id="recording_003", run=("model", "model_002")) == [
+        tracking["id"]
+    ]  # a model is no recording's
+    # A recording: a piece on it that has not ended.
+    assert readers(recording_id="recording_001") == [tracking["id"]]
+    assert readers(recording_id="recording_002") == []  # its piece is done
+    assert readers(recording_id="recording_003") == []
+    # Neither: every unfinished entry of the experiment, in queue order, then the adds.
+    assert readers() == [tracking["id"], training["id"], dataset["id"]]
+    assert [entry.position for entry in Queue.local().readers_of(experiment.dir)] == [
+        2,
+        3,
+        0,
+    ]
+    assert [entry.id for entry in Queue.local().readers_of(another.dir)] == [
+        elsewhere["id"]
+    ]
+
+
+# --------------------------------------------------------------------------- #
+# a handle's `waiting`
+# --------------------------------------------------------------------------- #
+def _handles(experiment) -> dict[str, tuple]:
+    """Each handle that answers ``waiting`` from the queue: the kind and id ``find``
+    is asked, and the handle."""
+    out = {
+        "AttachedRun": ("run", "run_014", AttachedRun(experiment, "run_014")),
+        "AttachedDistillRun": (
+            "distill",
+            "distill_002",
+            AttachedDistillRun(experiment, "distill_002"),
+        ),
+        "DatasetRun": (
+            "dataset",
+            "dataset_003",
+            DatasetRun(None, experiment, "dataset_003"),
+        ),
+        "ModelRun": ("model", "model_003", ModelRun(None, experiment, "model_003")),
+        "AnalysisRun": (
+            "analysis_run",
+            "analysis_003",
+            AnalysisRun(None, experiment, "analysis_003"),
+        ),
+        "ExportRun": (
+            "export",
+            "export_003",
+            ExportRun(None, experiment, "export_003"),
+        ),
+    }
+    for kind, (*_others, _step, listing) in queue_files.JOB_KINDS.items():
+        run_id = f"{kind}_003"
+        out[f"attach_job_run({kind})"] = (
+            listing,
+            run_id,
+            experiment.attach_job_run(kind, run_id),
+        )
+    return out
+
+
+_HANDLES = [
+    "AttachedRun",
+    "AttachedDistillRun",
+    "DatasetRun",
+    "ModelRun",
+    "AnalysisRun",
+    "ExportRun",
+    "attach_job_run(analysis)",
+    "attach_job_run(dataset)",
+    "attach_job_run(model)",
+    "attach_job_run(export)",
+]
+
+
+def test_every_handle_that_asks_the_queue_is_tried_here(experiment):
+    assert sorted(_handles(experiment)) == sorted(_HANDLES)
+    assert {name for name in _HANDLES if name.startswith("attach_job_run")} == {
+        f"attach_job_run({kind})" for kind in Experiment._JOB_RUN_KINDS
+    }
+
+
+@pytest.mark.parametrize("name", _HANDLES)
+def test_a_handles_waiting_is_the_queues_text_until_the_run_has_started(
+    experiment, name
+):
+    kind, run_id, handle = _handles(experiment)[name]
+    entry = _an_entry_of_each_kind(experiment)[kind][1]
+    assert handle.waiting is None  # no queue file: nothing lists it
+
+    waits = {"code": "same_recording", "text": "waiting for run_013, which runs it"}
+    queue_files.write_queue(
+        [queue_files.listed(entry, waiting_for=waits, status_text=waits["text"])]
+    )
+    assert handle.waiting == "waiting for run_013, which runs it"
+
+    # Started: `running`, also while others of its pieces still wait.
+    queue_files.write_queue(
+        [queue_files.listed(entry, state="running", waiting_for=waits)]
+    )
+    assert handle.waiting is None
+
+    # Cut off by a restart: it waits for a person, and says so.
+    queue_files.write_queue(
+        [queue_files.listed(entry, state="cut_off", waiting_for=_CUT_OFF)]
+    )
+    assert handle.waiting == _CUT_OFF["text"]
+
+    queue_files.write_queue([])  # it left the queue
+    assert handle.waiting is None
+    queue_files.spoil_queue()  # a file that cannot be read says nothing
+    assert handle.waiting is None
+
+
+def test_a_handle_that_does_not_ask_the_queue_waits_for_nothing(experiment, tmp_path):
+    """``RunHandle.waiting`` is ``None`` by default."""
+    assert ExecutorRunHandle(None, "an_01").waiting is None
+    bare = AttachedJobRun(tmp_path, "an_01", experiment_dir=experiment.dir)
+    assert bare.waiting is None
+
+
+# --------------------------------------------------------------------------- #
+# cancel
+# --------------------------------------------------------------------------- #
+def _cancels_sent() -> list[dict]:
+    return [request["body"] for request in queue_files.requests("cancel")]
+
+
+def test_cancel_of_another_experiments_entry_lets_go_of_that_experiment(
+    experiment, tmp_path, monkeypatch
+):
+    """The app cancels an entry of an experiment it does not have open: it goes on
+    holding only the experiment it had."""
+    other = Experiment.create("other", tmp_path)
+    other.close()
+    run_dir = queue_files.job_run(other, "analysis", "an_01")
+    entry = queue_files.job_entry(other, "analysis", "an_01")
+    queue_files.write_queue([queue_files.listed(entry)])
+    assert not experiment_lock.held_here(other.dir)
+
+    with queue_files.no_scheduler_answers(monkeypatch):
+        Queue.local().cancel(entry["id"])
+
+    assert _cancels_sent() == [{"entry_id": entry["id"]}]  # told, and told once
+    assert queue_files.read_job_json(run_dir)["status"] == "cancelled"
+    assert queue_files.job_record(other, "analysis", "an_01")["status"] == "cancelled"
+    assert rundir.cancel_requested(run_dir)  # a worker started later runs nothing
+    assert experiment_lock.held_here(experiment.dir)
+    assert not experiment_lock.held_here(other.dir)
+
+
+def test_cancel_keeps_an_experiment_this_process_had(experiment, monkeypatch):
+    run_dir = queue_files.job_run(experiment, "analysis", "an_01")
+    entry = queue_files.job_entry(experiment, "analysis", "an_01")
+    queue_files.write_queue([queue_files.listed(entry)])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        Queue.local().cancel(entry["id"])
+    assert queue_files.read_job_json(run_dir)["status"] == "cancelled"
+    assert experiment_lock.held_here(experiment.dir)
+
+
+def test_cancel_of_an_entry_the_queue_does_not_have_does_nothing(experiment):
+    """Not an error, unlike ``entry``: there is nothing left to cancel."""
+    queue_files.write_queue(_two_entries(experiment))
+    Queue.local().cancel("q000000")
+    assert queue_files.requests() == []
+
+
+def test_cancel_tells_the_queue_of_an_entry_whose_record_has_ended(
+    experiment, monkeypatch
+):
+    """Its own cancel does nothing for a record that ended, and so tells the queue
+    nothing. The entry must still leave, or it would be started."""
+    queue_files.job_run(experiment, "analysis", "an_01", status="failed")
+    entry = queue_files.job_entry(experiment, "analysis", "an_01")
+    queue_files.write_queue([queue_files.listed(entry)])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        Queue.local().cancel(entry["id"])
+    assert _cancels_sent() == [{"entry_id": entry["id"]}]
+    assert queue_files.job_record(experiment, "analysis", "an_01")["status"] == "failed"
+
+
+def test_cancel_of_an_entry_whose_experiment_is_gone_still_tells_the_queue(
+    experiment, tmp_path, monkeypatch
+):
+    entry = queue_files.job_entry(experiment, "analysis", "an_01")
+    entry["experiment_dir"] = str(tmp_path / "deleted")
+    queue_files.write_queue([queue_files.listed(entry)])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        with pytest.raises(FileNotFoundError):
+            Queue.local().cancel(entry["id"])
+    assert _cancels_sent() == [{"entry_id": entry["id"]}]
+
+
+def _cut_off_run(experiment) -> tuple[dict, Path]:
+    """A processing run a restart cut off while its first recording ran: that
+    recording's job still says ``running`` and its worker is gone, the second never
+    started, and the third was cancelled alone while it waited."""
+    gone = queue_files.dead_pid()
+    job_dir = queue_files.recording_job(
+        experiment, "recording_001", "track_01", processing_run_id="run_001", pid=gone
+    )
+    queue_files.processing_run(
+        experiment,
+        "run_001",
+        ("recording_001", "recording_002", "recording_003"),
+        status="running",
+        per_recording={"recording_001": {"run_id": "track_01", "status": "running"}},
+        coordinator_pid=gone,
+    )
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        ("recording_001", "recording_002", "recording_003"),
+        run_id="run_001",
+        module_id="tracking",
+        gpus_wanted=0,
+    )
+    entry = queue_files.listed(
+        entry,
+        state="cut_off",
+        paused=True,
+        paused_reason="restart",
+        waiting_for=_CUT_OFF,
+        pieces={
+            "recording_001": {
+                "state": "cut_off",
+                "reason": "cut off by a restart",
+                "stage_run_id": "track_01",
+            },
+            "recording_003": {"state": "cancelled", "status": "cancelled"},
+        },
+    )
+    return entry, job_dir
+
+
+def _assert_the_cut_off_run_ended_cancelled(experiment, job_dir: Path) -> None:
+    job = queue_files.read_job_json(job_dir)
+    assert (job["status"], job["error"]) == ("cancelled", _THEN_CANCELLED)
+    told = queue_files.recording_entry(experiment, "recording_001", "track_01")
+    assert told["status"] == "cancelled"
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["status"] == "cancelled"
+    assert record["per_recording"] == {
+        "recording_001": {
+            "run_id": "track_01",
+            "status": "cancelled",
+            "error": _THEN_CANCELLED,
+        },
+        "recording_002": {"run_id": None, "status": "cancelled", "error": _NOT_RUN},
+        "recording_003": {
+            "run_id": None,
+            "status": "cancelled",
+            "error": "not run: cancelled before it started",
+        },
+    }
+    assert runs_store.cancel_requested(experiment.dir, "run_001")
+
+
+def test_cancel_is_the_way_out_of_a_run_a_restart_cut_off(experiment, monkeypatch):
+    """What still said ``running`` ends ``cancelled``, saying that a restart cut it
+    off: the cut-off recording's job and entry, and the run's record. A recording that
+    waited ends as after any cancel of the run."""
+    entry, job_dir = _cut_off_run(experiment)
+    queue_files.write_queue([entry])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        Queue.local().cancel(entry["id"])
+    assert _cancels_sent() == [{"entry_id": entry["id"]}]
+    _assert_the_cut_off_run_ended_cancelled(experiment, job_dir)
+
+
+def test_cancel_run_itself_ends_a_cut_off_run_the_same_way(experiment, monkeypatch):
+    """The app's Cancel run reaches ``Experiment.cancel_run``, not ``Queue.cancel``."""
+    entry, job_dir = _cut_off_run(experiment)
+    queue_files.write_queue([entry])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        experiment.cancel_run("run_001")
+    assert _cancels_sent() == [{"entry_id": entry["id"]}]
+    _assert_the_cut_off_run_ended_cancelled(experiment, job_dir)
+
+
+def test_a_piece_that_waits_again_after_a_resume_is_still_a_cut_off_one(
+    experiment, monkeypatch
+):
+    """Resumed, a cut-off piece waits again and keeps its reason until it starts: its
+    job still says ``running`` with no worker behind it."""
+    entry, job_dir = _cut_off_run(experiment)
+    entry["steps"][0]["pieces"][0]["state"] = "waiting"
+    queue_files.write_queue([{**entry, "state": "waiting", "paused": False}])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        experiment.cancel_run("run_001")
+    assert queue_files.read_job_json(job_dir)["error"] == _THEN_CANCELLED
+
+
+def test_a_run_cancelled_with_no_entry_is_cancelled_by_the_user(experiment):
+    """The same records, and no queue that says a restart cut them off: today's cancel,
+    in today's words."""
+    _entry, job_dir = _cut_off_run(experiment)
+    experiment.cancel_run("run_001")
+    job = queue_files.read_job_json(job_dir)
+    assert (job["status"], job["error"]) == ("cancelled", "cancelled by user")
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["per_recording"]["recording_001"] == {
+        "run_id": "track_01",
+        "status": "cancelled",
+    }
+    assert record["per_recording"]["recording_003"]["error"] == _NOT_RUN
+    assert queue_files.requests() == []  # nothing lists it, so nothing is sent
+
+
+@pytest.mark.parametrize("kind", sorted(queue_files.JOB_KINDS))
+def test_cancel_ends_a_cut_off_single_job_saying_so(experiment, monkeypatch, kind):
+    run_dir = queue_files.job_run(
+        experiment, kind, "x_01", status="running", pid=queue_files.dead_pid()
+    )
+    entry = queue_files.listed(
+        queue_files.job_entry(experiment, kind, "x_01"),
+        state="cut_off",
+        paused=True,
+        paused_reason="restart",
+        waiting_for=_CUT_OFF,
+        pieces={"job": {"state": "cut_off", "reason": "cut off by a restart"}},
+    )
+    queue_files.write_queue([entry])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        Queue.local().cancel(entry["id"])
+    assert _cancels_sent() == [{"entry_id": entry["id"]}]
+    job = queue_files.read_job_json(run_dir)
+    assert (job["status"], job["error"]) == ("cancelled", _THEN_CANCELLED)
+    assert queue_files.job_record(experiment, kind, "x_01")["status"] == "cancelled"
+
+
+def test_cancel_run_of_a_run_that_still_waits_tells_the_queue_first(
+    experiment, monkeypatch
+):
+    """A waiting run has no coordinator and no worker. It ends ``cancelled``, each
+    recording not run, and its record stays, as after any cancel."""
+    queue_files.processing_run(
+        experiment, "run_001", ("recording_001", "recording_002")
+    )
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        ("recording_001", "recording_002"),
+        run_id="run_001",
+        module_id="tracking",
+    )
+    seen = []
+    real = queue_store.tell_cancel
+
+    def tell(entry_id, **kwargs):
+        # The queue is told before the run's record or its cancel marker is written.
+        seen.append(
+            (
+                runs_store.read_run(experiment.dir, "run_001")["status"],
+                runs_store.cancel_requested(experiment.dir, "run_001"),
+            )
+        )
+        return real(entry_id, **kwargs)
+
+    monkeypatch.setattr(queue_store, "tell_cancel", tell)
+    queue_files.write_queue([queue_files.listed(entry)])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        experiment.cancel_run("run_001")
+    assert seen == [("pending", False)]
+    assert _cancels_sent() == [{"entry_id": entry["id"]}]
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["status"] == "cancelled"
+    assert record["per_recording"] == {
+        recording_id: {"run_id": None, "status": "cancelled", "error": _NOT_RUN}
+        for recording_id in ("recording_001", "recording_002")
+    }
+    assert runs_store.cancel_requested(experiment.dir, "run_001")
+
+
+def test_a_handles_cancel_is_the_same_call(experiment, monkeypatch):
+    queue_files.processing_run(experiment, "run_001", ("recording_001",))
+    entry = queue_stand_in.run_entry(
+        experiment.dir, run_id="run_001", module_id="tracking"
+    )
+    queue_files.write_queue([queue_files.listed(entry)])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        experiment.attach_run("run_001").cancel()
+    assert _cancels_sent() == [{"entry_id": entry["id"]}]
+    assert runs_store.read_run(experiment.dir, "run_001")["status"] == "cancelled"
+
+
+def test_cancel_distill_tells_the_queue_first_and_says_what_was_cut_off(
+    experiment, monkeypatch
+):
+    """Its ``label`` stage was cut off by a restart; ``train`` never started."""
+    dataset_dir = queue_files.job_run(
+        experiment,
+        "dataset",
+        "dataset_001",
+        status="running",
+        pid=queue_files.dead_pid(),
+    )
+    queue_files.distill_run(
+        experiment,
+        "distill_001",
+        status="running",
+        stages={
+            "label": {"status": "running", "dataset_id": "dataset_001"},
+            "train": {"status": "pending"},
+        },
+    )
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        run_id="distill_001",
+        module_id="distill",
+        entry_kind="distill",
+        pieces=(("label", None, 1), ("train", None, 1)),
+    )
+    entry = queue_files.listed(
+        entry,
+        state="cut_off",
+        paused=True,
+        paused_reason="restart",
+        pieces={"label": {"state": "cut_off", "reason": "cut off by a restart"}},
+    )
+    queue_files.write_queue([entry])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        experiment.cancel_distill("distill_001")
+    assert _cancels_sent() == [{"entry_id": entry["id"]}]
+    job = queue_files.read_job_json(dataset_dir)
+    assert (job["status"], job["error"]) == ("cancelled", _THEN_CANCELLED)
+    record = distill_store.read_run(experiment.dir, "distill_001")
+    assert record["status"] == "cancelled"
+    assert record["stages"]["label"] == {
+        "status": "cancelled",
+        "dataset_id": "dataset_001",
+        "error": _THEN_CANCELLED,
+    }
+    assert record["stages"]["train"] == {"status": "cancelled"}
+    assert distill_store.cancel_requested(experiment.dir, "distill_001")
+
+
+def test_a_queue_file_that_cannot_be_read_does_not_stop_a_cancel(experiment):
+    queue_files.processing_run(experiment, "run_001", ("recording_001",))
+    run_dir = queue_files.job_run(experiment, "analysis", "an_01")
+    queue_files.spoil_queue()
+    experiment.cancel_run("run_001")
+    experiment.cancel_analysis("an_01")
+    assert runs_store.read_run(experiment.dir, "run_001")["status"] == "cancelled"
+    assert queue_files.read_job_json(run_dir)["status"] == "cancelled"
+
+
+def test_cancel_of_one_running_recording_stops_it_and_leaves_the_others(
+    experiment, tmp_path, monkeypatch
+):
+    """The entry stays for its other recordings: only that recording is named to the
+    queue, and only its worker is stopped. The run's coordinator, not this call, copies
+    how the recording ended into the run's record."""
+    job_dir = experiment.get_recording("recording_001").dir / "tracking" / "track_01"
+    worker = queue_stand_in.sleeper(tmp_path, str(job_dir))
+    try:
+        queue_files.recording_job(
+            experiment,
+            "recording_001",
+            "track_01",
+            processing_run_id="run_001",
+            pid=worker.pid,
+        )
+        queue_files.processing_run(
+            experiment,
+            "run_001",
+            ("recording_001", "recording_002"),
+            status="running",
+            per_recording={
+                "recording_001": {"run_id": "track_01", "status": "running"}
+            },
+        )
+        entry = queue_stand_in.run_entry(
+            experiment.dir,
+            ("recording_001", "recording_002"),
+            run_id="run_001",
+            module_id="tracking",
+        )
+        entry = queue_files.listed(
+            entry, state="running", pieces={"recording_001": {"state": "running"}}
+        )
+        queue_files.write_queue([entry])
+        # Patched where the recording's cancel reads it.
+        monkeypatch.setattr(
+            api_recording, "cancel_run_dir", _cancel_at_once(local.cancel_run_dir)
+        )
+        with queue_files.no_scheduler_answers(monkeypatch):
+            Queue.local().cancel(entry["id"], recording_id="recording_001")
+        worker.wait(timeout=queue_stand_in.WAIT_S)
+    finally:
+        queue_stand_in.stop(worker)
+    assert _cancels_sent() == [
+        {"entry_id": entry["id"], "recording_id": "recording_001"}
+    ]
+    assert queue_files.read_job_json(job_dir)["status"] == "cancelled"
+    told = queue_files.recording_entry(experiment, "recording_001", "track_01")
+    assert told["status"] == "cancelled"
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["status"] == "running"  # the run goes on
+    assert not runs_store.cancel_requested(experiment.dir, "run_001")
+
+
+def _cancel_at_once(cancel):
+    """``cancel_run_dir`` without its wait for a runner that stops by itself: the
+    stand-in worker never does."""
+    return lambda run_dir, **kwargs: cancel(run_dir, grace_s=0.0, **kwargs)
+
+
+def test_cancelling_the_last_waiting_recording_ends_a_run_no_coordinator_ran(
+    experiment, monkeypatch
+):
+    """Every recording of a run cancelled one by one before any started: the entry
+    leaves the queue, and no coordinator ever starts to end the run. Its record is
+    rolled up then, each recording as cancelled before it started."""
+    queue_files.processing_run(
+        experiment, "run_001", ("recording_001", "recording_002")
+    )
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        ("recording_001", "recording_002"),
+        run_id="run_001",
+        module_id="tracking",
+    )
+    entry = queue_files.listed(
+        entry, pieces={"recording_001": {"state": "cancelled", "status": "cancelled"}}
+    )
+    queue_files.write_queue([entry])
+
+    def scheduler_applies(entry_id, *, recording_id=None):
+        # As a scheduler does for an entry with no coordinator whose last piece ended.
+        assert (entry_id, recording_id) == (entry["id"], "recording_002")
+        queue_files.write_queue([])
+        return True
+
+    monkeypatch.setattr(queue_store, "tell_cancel", scheduler_applies)
+    Queue.local().cancel(entry["id"], recording_id="recording_002")
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["status"] == "cancelled"
+    assert record["per_recording"] == {
+        recording_id: {
+            "run_id": None,
+            "status": "cancelled",
+            "error": "not run: cancelled before it started",
+        }
+        for recording_id in ("recording_001", "recording_002")
+    }
+
+
+# --------------------------------------------------------------------------- #
+# what `detail.api` gives a script
+# --------------------------------------------------------------------------- #
+def test_the_api_gives_the_queue_its_dataclasses_and_its_errors():
+    for name, value in {
+        "Queue": Queue,
+        "QueueState": QueueState,
+        "QueueEntry": QueueEntry,
+        "QueueStep": QueueStep,
+        "QueuePiece": QueuePiece,
+        "QueueError": QueueError,
+        "QueueRefusedError": QueueRefusedError,
+        "QueueNotAnsweringError": QueueNotAnsweringError,
+    }.items():
+        assert getattr(detail.api, name) is value
+        assert name in detail.api.__all__
+    assert issubclass(QueueError, ValueError)  # a launch window shows it as a refusal
