@@ -3,7 +3,10 @@ queue*), beside ``tests/code_stand_in.py`` and ``tests/lock_stand_in.py``.
 
 - **Stand-in entries**, built with the one builder of an entry
   (``queue_store.entry_for_run``): a single job (:func:`job_entry`) and a run over
-  recordings (:func:`run_entry`).
+  recordings (:func:`run_entry`). Each is built as a launch leaves one: with the
+  environment of this process saved for it (:func:`env_file`), since the scheduler
+  starts nothing for an entry whose saved environment is missing. A test of that rule
+  takes the file away.
 - **A stand-in start** (:class:`Starts`), for a test that drives a ``Scheduler`` in its
   own process: in place of ``local.start_detached`` it starts a small sleeping Python
   with the run directory on its command line, and writes down the call.
@@ -57,6 +60,19 @@ def launch(runner_modules=(), code=None) -> dict:
     return copy.to_launch(runner_modules=runner_modules)
 
 
+def env_file(entry: dict) -> Path:
+    """Where the environment of the launch of ``entry`` is saved in the queue folder."""
+    return queue_store.queue_dir() / queue_store.ENV_DIRNAME / f"{entry['id']}.json"
+
+
+def _as_launched(entry: dict) -> dict:
+    """What every launch does before its ``add``: save this process's environment for
+    the entry (``queue_store.write_launch_env``). The one place a stand-in entry gets
+    its file, so every one has it unless a test takes it away."""
+    queue_store.write_launch_env(entry["id"])
+    return entry
+
+
 def job_entry(
     experiment_dir: Path,
     *,
@@ -78,13 +94,15 @@ def job_entry(
         allowed_gpus=allowed_gpus if gpus_wanted else [],
         pieces=(("job", None, gpus_wanted),),
     )
-    return queue_store.entry_for_run(
-        experiment_dir,
-        "job",
-        [step],
-        label=label,
-        launch=launch() if launch_ is None else launch_,
-        added_from="api",
+    return _as_launched(
+        queue_store.entry_for_run(
+            experiment_dir,
+            "job",
+            [step],
+            label=label,
+            launch=launch() if launch_ is None else launch_,
+            added_from="api",
+        )
     )
 
 
@@ -110,13 +128,15 @@ def run_entry(
         allowed_gpus=allowed_gpus,
         pieces=pieces or tuple((rid, rid, gpus_wanted) for rid in recordings),
     )
-    return queue_store.entry_for_run(
-        experiment_dir,
-        entry_kind,
-        [step],
-        label=module_id,
-        launch=launch(),
-        added_from="api",
+    return _as_launched(
+        queue_store.entry_for_run(
+            experiment_dir,
+            entry_kind,
+            [step],
+            label=module_id,
+            launch=launch(),
+            added_from="api",
+        )
     )
 
 

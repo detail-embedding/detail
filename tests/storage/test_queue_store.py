@@ -171,6 +171,18 @@ def _queue_body(**changes) -> dict:
                 "from_a_later_detail": 0,
             }
         },
+        "not_started": [
+            {
+                "entry_id": "q0a0b0c",
+                "experiment_dir": "/experiments/open_field",
+                "step_kind": "analysis",
+                "run_id": "an_02",
+                "label": "location",
+                "reason": "the entry names no run directory",
+                "at": "2026-12-15T09:40:00Z",
+                "from_a_later_detail": [],
+            }
+        ],
         "from_a_later_detail": {"anything": [1, 2]},
     }
     body.update(changes)
@@ -1125,8 +1137,9 @@ def test_a_request_that_cannot_be_read_hides_no_other_run(experiment_dir):
     [
         lambda folder: queue_store.find_entry(folder, "processing", "run_014"),
         lambda folder: queue_store.entry_of_run_dir(folder / "analysis" / "an_03"),
+        lambda folder: queue_store.not_started(folder, "analysis", "an_03"),
     ],
-    ids=["find_entry", "entry_of_run_dir"],
+    ids=["find_entry", "entry_of_run_dir", "not_started"],
 )
 def test_a_lookup_in_a_queue_file_that_cannot_be_read_raises(lookup, experiment_dir):
     """Never "not listed": the caller cannot tell, and leaves the run alone."""
@@ -1175,6 +1188,64 @@ def test_a_job_that_moved_is_found_by_the_run_directory_its_step_names(experimen
     _write_queue(_queue_body(entries=[job]))
     assert queue_store.entry_of_run_dir(experiment_dir / "analysis" / "an_04") == job
     assert queue_store.entry_of_run_dir(experiment_dir / "analysis" / "an_03") is None
+
+
+def _kept_reason(folder: Path | str, run_id: str = "an_03", **members) -> dict:
+    """A row of ``not_started`` as the scheduler keeps one: why the process of a run
+    could not be started."""
+    return {
+        "entry_id": "q0a0b0c",
+        "experiment_dir": queue_store.experiment_key(folder),
+        "step_kind": "analysis",
+        "run_id": run_id,
+        "label": "location",
+        "reason": "the process could not be started: [Errno 2] No such file",
+        "at": "2026-12-15T09:43:10Z",
+        **members,
+    }
+
+
+def test_why_a_run_was_not_started_is_found_however_its_experiment_is_spelled(
+    tmp_path, monkeypatch
+):
+    real, link, relative = _an_experiment_and_two_other_spellings(tmp_path, monkeypatch)
+    assert queue_store.not_started(real, "analysis", "an_03") is None  # no file yet
+    row = _kept_reason(real, from_a_later_detail=1)
+    elsewhere = _kept_reason(tmp_path / "another", entry_id="q1a1b1c")
+    # A row carries the folder as its entry gave it: one no builder of this Detail
+    # wrote may spell it another way.
+    as_given = {**_kept_reason(real, "an_04"), "experiment_dir": str(link)}
+    rows = [elsewhere, "no row", {"run_id": "an_03"}, row, as_given]
+    _write_queue(_queue_body(not_started=rows))
+
+    for spelling in (real, str(real), link, relative, "open_field"):
+        assert queue_store.not_started(spelling, "analysis", "an_03") == row, spelling
+        assert queue_store.not_started(spelling, "analysis", "an_04") == as_given
+    assert queue_store.not_started(tmp_path / "another", "analysis", "an_03") == (
+        elsewhere
+    )
+    # The step's kind, the run's id and the experiment all have to be the row's.
+    assert queue_store.not_started(real, "analysis", "an_05") is None
+    assert queue_store.not_started(real, "model", "an_03") is None
+    assert queue_store.not_started(tmp_path / "third", "analysis", "an_03") is None
+
+
+def test_the_reason_kept_last_for_a_run_is_the_one_given(experiment_dir):
+    first = _kept_reason(experiment_dir, reason="the entry names no run directory")
+    last = _kept_reason(experiment_dir, entry_id="q1a1b1c", at="2026-12-16T08:00:00Z")
+    _write_queue(_queue_body(not_started=[first, last]))
+    assert queue_store.not_started(experiment_dir, "analysis", "an_03") == last
+
+
+@pytest.mark.parametrize("kept", ["no member", None, {}, "text", []])
+def test_a_queue_file_that_keeps_no_reasons_gives_none(experiment_dir, kept):
+    """An older scheduler's file has no such member: nothing was kept, and the caller
+    goes by its other rules."""
+    body = _queue_body(not_started=kept)
+    if kept == "no member":
+        del body["not_started"]
+    _write_queue(body)
+    assert queue_store.not_started(experiment_dir, "analysis", "an_03") is None
 
 
 def test_a_cancel_is_told_to_the_queue_and_its_answer_waited_for(monkeypatch, asked):

@@ -85,6 +85,10 @@ JOB_PIECE = "job"
 
 ANSWER_WAIT_S = 10  # how long a sender waits for its answer
 ANSWER_KEEP_S = 600  # how long the scheduler keeps an answer in queue.json
+#: How long ``queue.json`` keeps why a run's process could not be started
+#: (``not_started``, :func:`not_started`): long enough for the next reconcile of the
+#: run's experiment to copy the reason into the run's record.
+NOT_STARTED_KEEP_S = 7 * 24 * 3600
 REQUEST_PICKUP_S = 5  # a request this old with no scheduler alive was left behind
 SCHEDULER_START_WAIT_S = 10  # how long a new scheduler has to name itself
 #: A ``pending`` record that no queue lists is failed as ``not in the queue`` only when
@@ -821,6 +825,46 @@ def entry_of_run_dir(run_dir: Path | str) -> dict | None:
             if experiment_key(Path(experiment_dir) / relative) == wanted:
                 return entry
     return None
+
+
+def not_started(experiment_dir: Path | str, step_kind: str, run_id: str) -> dict | None:
+    """Why the process of a run could not be started, as the scheduler kept it.
+
+    An entry whose first process cannot be started leaves the queue at once, and the
+    scheduler writes no record of a run. It keeps the reason in ``queue.json``'s
+    ``not_started`` for :data:`NOT_STARTED_KEEP_S`, one row for each run of the entry,
+    and reconcile copies it into the run's record. The experiment is compared by
+    :func:`experiment_key`, so any spelling of its folder finds the row.
+
+    Args:
+        experiment_dir: The experiment the run is in.
+        step_kind: The kind of the run's step, as for :func:`find_entry`.
+        run_id: The run record's id (``run_014``, ``an_03``, ``model_002``).
+
+    Returns:
+        The row, ``{entry_id, experiment_dir, step_kind, run_id, label, reason, at}``:
+        the last one kept, when several name the run. ``None`` when the queue keeps
+        none for it: its process was started, the row was dropped for its age, the
+        queue's file was put back from an earlier one, or there is no queue file.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    queue = read_queue()
+    rows = None if queue is None else queue.get("not_started")
+    if not isinstance(rows, list):
+        return None  # an older scheduler's file: it kept no reason
+    key = experiment_key(experiment_dir)
+    found = None
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("step_kind") != step_kind or row.get("run_id") != run_id:
+            continue
+        folder = row.get("experiment_dir")
+        if isinstance(folder, str) and experiment_key(folder) == key:
+            found = dict(row)
+    return found
 
 
 def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:

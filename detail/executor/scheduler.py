@@ -30,6 +30,13 @@ read and written back whole, so a key this scheduler does not know is kept. An e
 that holds a value this scheduler does not know, in a member that says what a scheduler
 must do, is never given anything, started, cut off or settled (:func:`knows`).
 
+**Why a process could not be started is kept, not written.** The scheduler writes no
+record of a run. An entry whose first process cannot be started (its copy is gone, its
+saved environment is missing, it names no run directory, the start fails) has nothing
+left to run and leaves the queue in the tick that tried, so the reason is kept in
+``queue.json``'s ``not_started`` for ``queue_store.NOT_STARTED_KEEP_S``, and reconcile
+copies it into the run's record (``queue_store.not_started``).
+
 **Kept thin for tests.** ``main`` is the copy guard, then a :class:`Scheduler` whose
 ``start``, ``tick`` and ``stop`` hold everything else, so a test can drive the rules in
 its own process. The one call that starts a process is a name of this module's own
@@ -96,6 +103,13 @@ OLDER_QUEUE_TEXT = (
 STOPPED_TEXT = "the process stopped without reporting (it may have been killed)"
 #: Why the pieces of a run that had not started ended, when the run's coordinator died.
 COORDINATOR_STOPPED_TEXT = "not run: the run's coordinator stopped"
+#: Why the pieces of an entry whose step names no run directory ended.
+NO_RUN_DIR_TEXT = "the entry names no run directory"
+#: Why a piece ended, when the environment its launch saved for its entry is not there,
+#: cannot be read or holds no variable. ``{path}`` is the file in the queue folder.
+ENV_MISSING_TEXT = (
+    "this run's saved environment is missing ({path}). Start the run again."
+)
 #: A piece's ``reason`` once a restart cut it off. It stays on the piece while the piece
 #: waits again after a resume, and is how the scheduler knows to start a single job's
 #: worker with ``--restarted``.
@@ -155,6 +169,16 @@ def _on_windows() -> bool:
 def _whole(value: object) -> bool:
     """Whether ``value`` is a whole number (and not ``True`` or ``False``)."""
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _seconds_since(at: object, now: datetime) -> float | None:
+    """How long before ``now`` the time ``at`` was, as ``utc_timestamp()`` writes one.
+    ``None`` for what is no such time."""
+    try:
+        written = datetime.strptime(str(at), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return (now - written.replace(tzinfo=timezone.utc)).total_seconds()
 
 
 # --------------------------------------------------------------------------- #
@@ -557,6 +581,7 @@ class Scheduler:
             self._locks.close()
             return 1
         self._fill_top()
+        self._drop_old_not_started()
         self._name_myself()
         # At once: whoever started this scheduler waits for the file to name it, and
         # from here on the file's last scheduler is one that did not exit yet.
@@ -654,7 +679,13 @@ class Scheduler:
         settings.setdefault("cpu_slots", QueueSettings().cpu_slots)
         queue.setdefault("gpus", [])
         queue.setdefault("gpu_reading", {"state": "unreadable", "error": None})
-        for name, empty in (("interactive", []), ("entries", []), ("answers", {})):
+        # ``not_started`` is the last: a file an older scheduler wrote has none.
+        for name, empty in (
+            ("interactive", []),
+            ("entries", []),
+            ("answers", {}),
+            ("not_started", []),
+        ):
             if not isinstance(queue.get(name), type(empty)):
                 queue[name] = empty
 
@@ -747,6 +778,7 @@ class Scheduler:
         self._hand_out()  # 5
         self._describe()
         self._drop_old_answers()  # 6
+        self._drop_old_not_started()
         if not self._write_if_changed(force=bool(applied)):
             return False
         for path in applied:  # 7
@@ -791,9 +823,12 @@ class Scheduler:
         for kept in (self._progress_at, self._progress_text, self._cut_order):
             kept.pop(entry_id, None)
         self._resumed_first.discard(entry_id)
-        env_file = self.dir / queue_store.ENV_DIRNAME / f"{entry_id}.json"
         with contextlib.suppress(OSError):
-            atomic.unlink(env_file)
+            atomic.unlink(self._env_file(entry_id))
+
+    def _env_file(self, entry_id: str) -> Path:
+        """Where the launch of an entry saved its environment."""
+        return self.dir / queue_store.ENV_DIRNAME / f"{entry_id}.json"
 
     def _once(self, text: str) -> None:
         """Log ``text`` the first time only: a tick repeats what it finds."""
@@ -981,6 +1016,7 @@ class Scheduler:
             entries.insert(min(max(position, 1), len(entries) + 1) - 1, entry)
         else:
             entries.append(entry)
+        self._forget_not_started(entry)
         return True, None
 
     def _apply_pause_queue(self, body: dict) -> tuple[bool, str | None]:
@@ -2066,14 +2102,76 @@ class Scheduler:
                 continue
             answer = answers[request_id]
             at = answer.get("at") if isinstance(answer, Mapping) else None
-            try:
-                written = datetime.strptime(str(at), "%Y-%m-%dT%H:%M:%SZ")
-            except ValueError:
+            age = _seconds_since(at, now)
+            if age is None or age > queue_store.ANSWER_KEEP_S:
                 del answers[request_id]
+
+    # ------------------------------------- why a process could not be started
+    def _keep_not_started(self, entry: Mapping, reason: str) -> None:
+        """Keep why a process of ``entry`` could not be started: one row of
+        ``not_started`` for each step of the entry that names a run.
+
+        The scheduler writes no record of a run, and an entry with nothing left to
+        run leaves the queue, its pieces' reasons with it. The row is what is left:
+        reconcile reads it (``queue_store.not_started``) and fails the run's record
+        with ``reason`` in place of ``not in the queue``. An entry has its rows
+        once: a later reason for the same entry replaces them.
+        """
+        entry_id = entry.get("id")
+        rows = [
+            row
+            for row in self.queue["not_started"]
+            if not (isinstance(row, Mapping) and row.get("entry_id") == entry_id)
+        ]
+        at = utc_timestamp()
+        for step in _steps(entry):
+            run_id = step.get("run_id")
+            if not isinstance(run_id, str) or not run_id:
                 continue
-            age = (now - written.replace(tzinfo=timezone.utc)).total_seconds()
-            if age > queue_store.ANSWER_KEEP_S:
-                del answers[request_id]
+            rows.append(
+                {
+                    "entry_id": entry_id,
+                    "experiment_dir": entry.get("experiment_dir"),
+                    "step_kind": step.get("kind"),
+                    "run_id": run_id,
+                    "label": entry.get("label"),
+                    "reason": reason,
+                    "at": at,
+                }
+            )
+        self.queue["not_started"] = rows
+
+    def _forget_not_started(self, entry: Mapping) -> None:
+        """A run that is added again is no longer one whose process could not be
+        started: the rows that name a run of ``entry`` go. Kept, the row of an
+        earlier attempt would be read as the reason of this one, were this one's
+        process to be lost later."""
+        experiment = entry.get("experiment_dir")
+        named = {(step.get("kind"), step.get("run_id")) for step in _steps(entry)}
+        self.queue["not_started"] = [
+            row
+            for row in self.queue["not_started"]
+            if not (
+                isinstance(row, Mapping)
+                and row.get("experiment_dir") == experiment
+                and (row.get("step_kind"), row.get("run_id")) in named
+            )
+        ]
+
+    def _drop_old_not_started(self) -> None:
+        """A row of ``not_started`` goes once it is older than
+        ``NOT_STARTED_KEEP_S``, and so does one whose time cannot be read: nothing
+        would ever drop it."""
+        now = datetime.now(timezone.utc)
+        kept = []
+        for row in self.queue["not_started"]:
+            age = (
+                _seconds_since(row.get("at"), now) if isinstance(row, Mapping) else None
+            )
+            if age is not None and age <= queue_store.NOT_STARTED_KEEP_S:
+                kept.append(row)
+        if len(kept) != len(self.queue["not_started"]):
+            self.queue["not_started"] = kept
 
     def _names_another(self, on_disk: Mapping) -> int | None:
         """The pid of another live scheduler that ``queue.json`` names, or ``None``."""
@@ -2188,7 +2286,7 @@ class Scheduler:
                 self._take_as_running(step, piece, found)
                 return
         if run_dir is None:
-            self._end_piece(piece, "failed", "the entry names no run directory")
+            self._could_not_start(entry, [piece], NO_RUN_DIR_TEXT)
             return
         args = [str(run_dir)]
         if piece.get("reason") == CUT_OFF_REASON:
@@ -2200,7 +2298,7 @@ class Scheduler:
         module, log_name = _WORKER
         proc = self._start(entry, step, module, args, run_dir / log_name, env)
         if isinstance(proc, str):
-            self._end_piece(piece, "failed", proc)
+            self._could_not_start(entry, [piece], proc)
             return
         piece["state"] = "running"
         piece["pid"] = proc.pid
@@ -2213,7 +2311,7 @@ class Scheduler:
             if self._adopt_coordinator(entry):
                 return
         run_dir = self._run_dir(entry, step.get("run_dir"))
-        refused = "the entry names no run directory"
+        refused = NO_RUN_DIR_TEXT
         if run_dir is not None:
             module, log_name = _COORDINATORS[entry["kind"]]
             proc = self._start(
@@ -2224,9 +2322,17 @@ class Scheduler:
                     piece["coordinator_pid"] = proc.pid
                 return
             refused = proc
-        for piece in _pieces(step):
-            if piece.get("state") in ("waiting", "starting"):
-                self._end_piece(piece, "failed", refused)
+        not_run = [
+            p for p in _pieces(step) if p.get("state") in ("waiting", "starting")
+        ]
+        self._could_not_start(entry, not_run, refused)
+
+    def _could_not_start(self, entry: Mapping, pieces: list[dict], reason: str) -> None:
+        """End ``pieces`` ``failed`` as a process that could not be started, and keep
+        the reason for the run's record (:meth:`_keep_not_started`)."""
+        for piece in pieces:
+            self._end_piece(piece, "failed", reason)
+        self._keep_not_started(entry, reason)
 
     def _granted(self, piece: Mapping) -> list[gpus.GrantedGpu]:
         rows = {row["index"]: row for row in self.queue["gpus"]}
@@ -2249,6 +2355,12 @@ class Scheduler:
     ):
         """Start one process of an entry, from the entry's copy, with the environment
         its launcher had. Returns the process, or the text of why nothing was started.
+
+        Nothing is started from the installed code, and nothing with an environment
+        that is not the entry's own: every launch saves its environment before its
+        ``add``, so a file that is not there, cannot be read or holds no variable
+        means something went wrong, and the scheduler's own environment is another
+        launch's.
         """
         launch = entry.get("launch") or {}
         entry_id = str(entry.get("id"))
@@ -2261,15 +2373,10 @@ class Scheduler:
             base_env = queue_store.read_launch_env(entry_id)
         except (OSError, StoredFormatError):
             base_env = None
-        if base_env is None:
-            self._log(
-                f"{entry_id}: no environment was kept for this entry, so its process "
-                "starts with the scheduler's own, less the variables whose names say "
-                "they are secrets"
-            )
-            # Less what a launch would have left out of the file, so that a run gets
-            # no secret either way.
-            base_env = local.without_secrets(os.environ)
+        if not base_env:
+            missing = ENV_MISSING_TEXT.format(path=self._env_file(entry_id))
+            self._log(f"{entry_id}: {missing}")
+            return missing
         try:
             proc = _start_process(
                 module,

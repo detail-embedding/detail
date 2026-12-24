@@ -66,6 +66,9 @@ _ORPHANS_WITH_REASONS = {
     "directory. local.cancel_run_dir calls it, to tell the queue of a cancel first (#285)",
     "tell_cancel": "tells the queue that an entry, or one recording of it, is cancelled. "
     "Every cancel path calls it first (#285)",
+    "not_started": "why the process of a run could not be started, as the scheduler "
+    "kept it in queue.json. Reconcile calls it for a record the queue does not list, and "
+    "fails the record with that reason (#285)",
     "launch_runner_modules": "the runner modules a launch passes on to its run's "
     "processes. Every launch site and both coordinators call it (#285)",
     # (`gpus.allowed_gpus` has no caller yet either, and cannot be listed: the scan goes
