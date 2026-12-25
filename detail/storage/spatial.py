@@ -261,21 +261,48 @@ def append_to_manifest(
     if active is not None and not k.has_active:
         raise ValueError(f"{kind!r} does not support an active interval")
     _validate_active(active)
-    data = recording_store.read_recording(recording_dir)
-    existing = list(data.get(k.dirname, []))
-    for entry in existing:
-        if entry.get("id") == def_id:
-            raise ValueError(f"{k.id_prefix} id {def_id!r} already exists in recording")
-        if entry.get("name") == name:
-            raise ValueError(f"{k.id_prefix} name {name!r} already exists in recording")
-    entry = {"id": def_id, "name": name, "n_vertices": int(n_vertices)}
+    added = {"id": def_id, "name": name, "n_vertices": int(n_vertices)}
     if k.has_active:
-        entry["active"] = (
+        added["active"] = (
             {"start": int(active[0]), "end": int(active[1])} if active else None
         )
-    existing.append(entry)
-    data[k.dirname] = existing
-    recording_store.write_recording(recording_dir, data)
+
+    def change(data: dict) -> None:
+        existing = list(data.get(k.dirname, []))
+        for entry in existing:
+            if entry.get("id") == def_id:
+                raise ValueError(
+                    f"{k.id_prefix} id {def_id!r} already exists in recording"
+                )
+            if entry.get("name") == name:
+                raise ValueError(
+                    f"{k.id_prefix} name {name!r} already exists in recording"
+                )
+        data[k.dirname] = [*existing, added]
+
+    recording_store.update_recording(recording_dir, change)
+
+
+def define(
+    recording_dir: Path | str,
+    kind: str,
+    name: str,
+    keyframes: Keyframes,
+    active: ActiveInterval = None,
+) -> str:
+    """Add one definition: its id, its keyframes and its manifest entry. Returns the id.
+
+    One hold of the recording's lock: an arena's id is the lowest free one, and a second
+    arena given the same one would write its keyframes over the first's.
+
+    Raises:
+        ValueError: As :func:`write_keyframes` and :func:`append_to_manifest`.
+    """
+    with recording_store.recording_lock(recording_dir):
+        def_id = next_id(recording_dir, kind)
+        n_vertices = write_keyframes(recording_dir, kind, def_id, keyframes)
+        append_to_manifest(recording_dir, kind, def_id, name, n_vertices, active)
+    return def_id
 
 
 def delete_def(recording_dir: Path | str, kind: str, def_id: str) -> None:
@@ -286,9 +313,11 @@ def delete_def(recording_dir: Path | str, kind: str, def_id: str) -> None:
     ddir = _def_dir(recording_dir, kind, def_id)
     if ddir.is_dir():
         shutil.rmtree(ddir)
-    data = recording_store.read_recording(recording_dir)
-    data[k.dirname] = [e for e in data.get(k.dirname, []) if e.get("id") != def_id]
-    recording_store.write_recording(recording_dir, data)
+
+    def change(data: dict) -> None:
+        data[k.dirname] = [e for e in data.get(k.dirname, []) if e.get("id") != def_id]
+
+    recording_store.update_recording(recording_dir, change)
 
 
 # --------------------------------------------------------------------------- #
@@ -354,6 +383,14 @@ def replace_defs(recording_dir: Path | str, kind: str, defs: list[dict]) -> list
         ValueError: An empty or duplicated name or id, or invalid keyframes / active.
     """
     n_vertices_of = validate_defs(kind, defs)
+    # One hold for the whole set: which ids exist, the deletes and the new entries.
+    with recording_store.recording_lock(recording_dir):
+        return _replace_defs(recording_dir, kind, defs, n_vertices_of)
+
+
+def _replace_defs(
+    recording_dir: Path | str, kind: str, defs: list[dict], n_vertices_of: list[int]
+) -> list[str]:
     existing_ids = {entry["id"] for entry in list_defs(recording_dir, kind)}
     prepared: list[tuple[str | None, str, Keyframes, ActiveInterval, int]] = []
     for d, n_vertices in zip(defs, n_vertices_of):
@@ -675,7 +712,7 @@ def import_spatial(recording_dir: Path | str, defs: list[dict]) -> int:
     as NEW ids — never clobbering existing definitions. A name that collides with an
     existing one gets a `` (2)`` suffix. Validates the whole set, of every kind in it,
     before writing any (all-or-nothing, Tenet 10). Returns the number appended."""
-    prepared: list[tuple[str, str, Keyframes, ActiveInterval, int]] = []
+    prepared: list[tuple[str, str, Keyframes, ActiveInterval]] = []
     for d in defs:
         kind = d["kind"]
         k = _kind(kind)
@@ -685,19 +722,13 @@ def import_spatial(recording_dir: Path | str, defs: list[dict]) -> int:
         if active is not None and not k.has_active:
             raise ValueError(f"{kind!r} does not support an active interval")
         _validate_active(active)
-        n_vertices = _validate_keyframes(d["keyframes"], k.min_vertices, k.max_vertices)
-        prepared.append((kind, d["name"], d["keyframes"], active, n_vertices))
-    for kind, name, keyframes, active, n_vertices in prepared:
-        def_id = next_id(recording_dir, kind)
-        write_keyframes(recording_dir, kind, def_id, keyframes)
-        append_to_manifest(
-            recording_dir,
-            kind,
-            def_id,
-            _unique_name(recording_dir, kind, stored_name(name)),
-            n_vertices,
-            active,
-        )
+        _validate_keyframes(d["keyframes"], k.min_vertices, k.max_vertices)
+        prepared.append((kind, d["name"], d["keyframes"], active))
+    # Held across the set: a name found free must still be free when its entry is written.
+    with recording_store.recording_lock(recording_dir):
+        for kind, name, keyframes, active in prepared:
+            free = _unique_name(recording_dir, kind, stored_name(name))
+            define(recording_dir, kind, free, keyframes, active)
     return len(prepared)
 
 
@@ -814,9 +845,9 @@ def _pixel_distance(points, width: int, height: int) -> float:
 
 
 def _write_calibration(recording_dir: Path | str, block: dict) -> None:
-    data = recording_store.read_recording(recording_dir)
-    data[CALIBRATION_KEY] = block
-    recording_store.write_recording(recording_dir, data)
+    recording_store.update_recording(
+        recording_dir, lambda data: data.update({CALIBRATION_KEY: block})
+    )
 
 
 def write_calibration_from_points(
@@ -968,10 +999,12 @@ def copy_calibration(
 
 def delete_calibration(recording_dir: Path | str) -> None:
     """Remove the calibration block (idempotent)."""
-    data = recording_store.read_recording(recording_dir)
-    if CALIBRATION_KEY in data:
-        del data[CALIBRATION_KEY]
-        recording_store.write_recording(recording_dir, data)
+
+    def change(data: dict) -> None:
+        data.pop(CALIBRATION_KEY, None)
+
+    if CALIBRATION_KEY in recording_store.read_recording(recording_dir):
+        recording_store.update_recording(recording_dir, change)
 
 
 def calibration_aspect_refusal(
@@ -1015,25 +1048,11 @@ def pixels_per_mm_at(calibration: dict, width: int, height: int) -> float:
 # --------------------------------------------------------------------------- #
 # Arena back-compat wrappers (kind="arena"; behavior unchanged)
 # --------------------------------------------------------------------------- #
-def write_arena_keyframes(
-    recording_dir: Path | str, arena_id: str, keyframes: Keyframes
-) -> int:
-    """Write ``arenas/<arena_id>/keyframes.csv``; returns the polygon's n_vertices."""
-    return write_keyframes(recording_dir, "arena", arena_id, keyframes)
-
-
 def read_arena_keyframes(
     recording_dir: Path | str, arena_id: str, n_vertices: int
 ) -> PolygonKeyframes:
     """Load ``arenas/<arena_id>/keyframes.csv`` into a ``PolygonKeyframes``."""
     return read_keyframes(recording_dir, "arena", arena_id, n_vertices)
-
-
-def append_arena_to_recording_yaml(
-    recording_dir: Path | str, arena_id: str, name: str, n_vertices: int
-) -> None:
-    """Append ``{id, name, n_vertices}`` to top-level ``arenas:`` in recording.yaml."""
-    append_to_manifest(recording_dir, "arena", arena_id, name, n_vertices)
 
 
 def delete_arena(recording_dir: Path | str, arena_id: str) -> None:

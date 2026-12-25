@@ -772,7 +772,13 @@ def known_keys(data: Mapping, owner: type, *, known: Iterable[str] | None = None
   through `number=`, which `require_number` alone passes (§3 *The experiment's number*): otherwise a
   missing one stays missing, and a file that held nothing at all, read with `empty_ok`, is no record
   any copy of Detail started and is written as a new one. It returns what it wrote. The caller holds
-  the file's lock.
+  the file's lock, `<file>.lock` beside it, when another process can write the file. For
+  `recording.yaml` that caller is `storage/recording.py::update_recording`, the one way to edit a
+  recording that exists: it takes `recording.yaml.lock` itself, and what an edit decides from the
+  record (a free id, a name not taken) it decides inside. A step made of several edits holds
+  `recording_lock` around them, which is re-entrant within a thread. An example set is edited
+  through `example_sets.update_set`, under `examples.yaml.lock`. Guard:
+  `tests/storage/test_recording_write_lock.py`.
 - **`record_number`** returns the number a file carries (1 when missing).
 - **`parse_record`** returns the mapping a file holds, parsed and not checked, for code that
   describes a file instead of using it (`storage/format_shapes.py`, the file check).

@@ -1,6 +1,7 @@
 import contextlib
 import json
 import os
+import threading
 
 import cv2
 import numpy as np
@@ -18,6 +19,7 @@ from detail.core.dataclasses import (
     PromptTarget,
     TextCue,
 )
+from detail.core import atomic
 from detail.core.protocols import DetectionModel, EmbeddingModel
 from detail.configs.tracking import DEFAULT_TRACKER
 from detail.core.registries import (
@@ -29,6 +31,7 @@ from detail.core.registries import (
     register_model,
     register_trained_loader,
 )
+from detail.storage import integrity
 from detail.storage import models as models_store
 from detail.storage import recording as recording_store
 from detail.storage import video as video_store
@@ -37,6 +40,10 @@ from detail.storage.zarr_io import (
     PartZarrReader,
     TracksSummaryWriter,
 )
+
+
+from tests.concurrency import WAIT_TIMEOUT_S
+from tests.concurrency import join_all
 
 
 def _write_part(path, frames):
@@ -1814,6 +1821,64 @@ def test_parts_join_in_time_whatever_each_file_starts_at(tmp_path, write_vfr_vid
     assert [c.read_bytes() for c in csvs] == before
 
 
+def test_an_edit_made_while_a_video_is_added_is_kept(tmp_path):
+    """The import reads the record, copies the video for minutes, then writes its part: it
+    once wrote back the record as it was before the copy
+    (``tests/storage/test_recording_write_lock.py``)."""
+    recording = _make_recording(tmp_path)
+    src = tmp_path / "raw.mp4"
+    _write_video(src, n_frames=5)
+    recording.add_video_part(
+        src,
+        progress=lambda *_event: recording_store.set_name(recording.dir, "renamed"),
+    )
+
+    data = recording_store.read_recording(recording.dir)
+    assert data["name"] == "renamed"
+    assert [part["id"] for part in data["video"]["files"]] == ["part_001"]
+
+
+def test_a_second_video_added_at_once_waits_and_is_the_next_part(tmp_path):
+    """Both once took part_001: one entry, and one video's file under the other's times."""
+    recording = _make_recording(tmp_path)
+    first, second = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    _write_video(first, n_frames=5)
+    _write_video(second, n_frames=9)
+    said, waiting, others = [], threading.Event(), []
+
+    def add_second():
+        def progress(_stage, _fraction, detail):
+            said.append(detail)
+            waiting.set()
+
+        recording.add_video_part(second, progress=progress)
+
+    def start_the_second(*_event):
+        if not others:
+            others.append(threading.Thread(target=add_second))
+            others[0].start()
+            assert waiting.wait(WAIT_TIMEOUT_S)
+
+    recording.add_video_part(first, progress=start_the_second)
+    join_all(others)
+
+    assert said[0] == "waiting: another video is being added here"
+    parts = recording_store.read_recording(recording.dir)["video"]["files"]
+    assert [part["id"] for part in parts] == ["part_001", "part_002"]
+    for part, src in zip(parts, (first, second)):
+        assert (recording.dir / part["file"]).read_bytes() == src.read_bytes()
+
+
+def test_a_wait_to_add_a_video_can_be_stopped(tmp_path):
+    recording = _make_recording(tmp_path)
+    src = tmp_path / "raw.mp4"
+    _write_video(src, n_frames=5)
+    with atomic.file_lock(recording.dir / api_recording.VIDEO_LOCK_FILENAME):
+        with pytest.raises(video_store.ImportStopped):
+            recording.add_video_part(src, should_stop=lambda: True)
+    assert "video" not in recording_store.read_recording(recording.dir)
+
+
 def test_add_video_part_missing_file_raises(tmp_path):
     recording = _make_recording(tmp_path)
     with pytest.raises(FileNotFoundError):
@@ -1922,6 +1987,26 @@ def test_verify_videos_reports_a_changed_reference(tmp_path, monkeypatch):
         fh.write(b"tampered")  # same path, new content
     issues = recording.verify_videos()
     assert [i.kind for i in issues] == ["changed_fingerprint"]
+
+
+def test_an_edit_made_while_a_part_is_relinked_is_kept(tmp_path, monkeypatch):
+    root = _register_root(tmp_path, monkeypatch)
+    _write_video(root / "raw.mp4", n_frames=5)
+    recording = _make_recording(tmp_path)
+    recording.add_video_part(root / "raw.mp4", storage="reference", video_root="nas")
+    (root / "raw.mp4").rename(root / "moved.mp4")
+    fingerprint = integrity.file_fingerprint
+
+    def renamed_meanwhile(path):
+        recording_store.set_name(recording.dir, "renamed")
+        return fingerprint(path)
+
+    monkeypatch.setattr(integrity, "file_fingerprint", renamed_meanwhile)
+    recording.relink_video_part(0, root / "moved.mp4")
+
+    data = recording_store.read_recording(recording.dir)
+    assert data["name"] == "renamed"
+    assert data["video"]["files"][0]["source"]["rel"] == "moved.mp4"
 
 
 def test_relink_accepts_a_moved_file(tmp_path, monkeypatch):

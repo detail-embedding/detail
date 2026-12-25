@@ -16,9 +16,11 @@ datasets/models stores predate the rule and are borderline, not a template here)
 """
 
 import shutil
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-
+from detail.core import atomic
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
@@ -101,7 +103,19 @@ def set_analysis_status(
         if error is not None:
             record["error"] = error
 
-    records.update_record(Path(run_dir) / ANALYSIS_FILENAME, "analysis_run", change)
+    _update_analysis_yaml(run_dir, change)
+
+
+def _update_analysis_yaml(run_dir: Path | str, change: Callable[[dict], Any]) -> None:
+    """The one read-modify-write of ``analysis.yaml``, under ``analysis.yaml.lock``.
+
+    An authored run stays editable after its job ends, so an edit in the app marking the
+    results stale and a command finishing the same run can both be here; without the lock
+    one writes back the status, or the mark, the other had just changed.
+    """
+    path = Path(run_dir) / ANALYSIS_FILENAME
+    with atomic.file_lock(path.with_name(ANALYSIS_FILENAME + ".lock")):
+        records.update_record(path, "analysis_run", change)
 
 
 #: Set on an authored run whose §19 artifact is not known to match its authored state.
@@ -183,11 +197,9 @@ def refuse_if_stale(run_dir: Path | str) -> None:
 
 def set_artifact_stale(run_dir: Path | str, stale: bool) -> None:
     """Record (or clear) the artifact-vs-state disagreement, in place."""
-    record = read_analysis_yaml(run_dir)
-    if bool(record.get(STALE_KEY)) == stale:
+    if bool(read_analysis_yaml(run_dir).get(STALE_KEY)) == stale:
         return
-    record[STALE_KEY] = stale
-    write_analysis_yaml(run_dir, record)
+    _update_analysis_yaml(run_dir, lambda record: record.update({STALE_KEY: stale}))
 
 
 def delete_analysis(experiment_dir: Path | str, run_id: str) -> None:

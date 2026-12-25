@@ -115,10 +115,13 @@ def test_runner_loads_arena_polygons_and_passes_through(
         np.arange(4, dtype=np.int64) * 1000,
     )
     arena_id = spatial_store.next_arena_id(recording_dir)
-    spatial_store.write_arena_keyframes(
-        recording_dir, arena_id, [(0, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])]
+    spatial_store.write_keyframes(
+        recording_dir,
+        "arena",
+        arena_id,
+        [(0, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])],
     )
-    spatial_store.append_arena_to_recording_yaml(recording_dir, arena_id, "main", 4)
+    spatial_store.append_to_manifest(recording_dir, "arena", arena_id, "main", 4)
 
     captured = {}
 
