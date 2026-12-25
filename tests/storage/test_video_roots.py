@@ -159,3 +159,54 @@ def test_a_failed_write_leaves_no_temp_file(isolated_storage, tmp_path, monkeypa
     with pytest.raises(OSError):
         video_roots.register_video_root("rig", folder)
     assert not list(isolated_storage.glob("*.tmp"))
+
+
+def test_resolve_or_register_reads_the_registry_under_its_own_lock(
+    isolated_storage, tmp_path, monkeypatch
+):
+    """Auto-registering a root must read storage.yaml fresh, under the lock it writes under.
+
+    The class: a read-modify-write whose read comes from the cached reader, outside the lock
+    that guards its write. `locations.read_storage`'s own docstring says a read-modify-write
+    must not use it, and `read_storage_fresh` says why — a copy that missed another writer's
+    change gets written back over it.
+
+    Here the loss is not an overwrite but a duplicate: `resolve_or_register` used `list_roots`
+    (cached, unlocked) to decide whether the folder already had an alias, then registered under
+    the lock. A worker that read a registry without the folder — because another worker was
+    between its own read and write, or because the cached copy was stale — registered a second
+    alias, and `_auto_alias` suffixed it rather than failing. Every write survived and the
+    folder ended up with `day1`, `day1_2`, `day1_3`.
+
+    That is expensive rather than untidy: the alias, not the path, is what a `{root, rel}`
+    reference stores and what a remote backend stages under, so one file reached through two
+    aliases is staged and uploaded twice. `register_root`'s docstring already names the parallel
+    import workers as the contended case; making each write atomic does not make check-then-act
+    atomic.
+
+    Patching the cached reader to raise is the one check that fails on the old code every time:
+    a thread-level race does not reproduce it, since each worker's path is far shorter than the
+    interpreter's switch interval.
+    """
+    folder = tmp_path / "day1"
+    folder.mkdir()
+    video = folder / "v.mp4"
+    video.write_bytes(b"x")
+
+    def refuse_cached_read():
+        raise AssertionError(
+            "resolve_or_register read storage.yaml through the cache; a read-modify-write "
+            "reads fresh, under its lock (locations.read_storage_fresh)"
+        )
+
+    # Restored by hand rather than with monkeypatch.undo(), which would also undo the
+    # isolated_storage fixture and point the assertions at the real ~/.config.
+    cached_read = locations.read_storage
+    monkeypatch.setattr(locations, "read_storage", refuse_cached_read)
+    try:
+        alias = video_roots.resolve_or_register_root(video)
+    finally:
+        monkeypatch.setattr(locations, "read_storage", cached_read)
+
+    assert alias == "day1"
+    assert set(video_roots.list_video_roots()) == {"day1"}
