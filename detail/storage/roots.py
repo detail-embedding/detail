@@ -104,18 +104,35 @@ def resolve_or_register(key: str, path: Path | str) -> str:
 
     ``path`` is used as-is when it is a directory and its parent otherwise, so a caller can hand
     over either an export destination or a file inside one.
+
+    **The look-up and the registration are one locked step.** Reading the registry and then
+    registering leaves a window between them: the parallel import workers ``register_root``
+    describes all resolve the same folder at once, so each can read a registry without it and
+    register its own alias. Every write survives — ``_auto_alias`` suffixes the loser rather than
+    overwriting it — and the folder ends up with ``videos``, ``videos_2``, ``videos_3``. That is
+    worse than a lost write, because the alias is what a ``{root, rel}`` reference stores and what
+    a remote backend stages under: two recordings of the same file under two aliases upload it
+    twice.
     """
     resolved = Path(path).expanduser().resolve()
-    containing = [
-        (alias, found)
-        for alias, found in list_roots(key).items()
-        if _is_within(resolved, found)
-    ]
-    if containing:
-        return max(containing, key=lambda ar: len(ar[1].resolve().parts))[0]
     folder = resolved if resolved.is_dir() else resolved.parent
-    alias = _auto_alias(key, folder)
-    register_root(key, alias, folder)
+    if not folder.is_dir():
+        raise NotADirectoryError(f"root {folder} is not an existing directory")
+    with _exclusive():
+        data = locations.read_storage_fresh()
+        roots = dict(data.get(key) or {})
+        registered = {alias: Path(p).expanduser() for alias, p in roots.items()}
+        containing = [
+            (alias, found)
+            for alias, found in registered.items()
+            if _is_within(resolved, found)
+        ]
+        if containing:
+            return max(containing, key=lambda ar: len(ar[1].resolve().parts))[0]
+        alias = _auto_alias(registered, folder)
+        roots[alias] = folder.as_posix()
+        data[key] = roots
+        _write(data)
     return alias
 
 
@@ -127,9 +144,12 @@ def _is_within(path: Path, within: Path) -> bool:
         return False
 
 
-def _auto_alias(key: str, folder: Path) -> str:
-    """A stable, human-ish alias for an auto-registered folder (its name, deduped)."""
-    existing = list_roots(key)
+def _auto_alias(existing: dict[str, Path], folder: Path) -> str:
+    """A stable, human-ish alias for an auto-registered folder (its name, deduped).
+
+    Takes the registry rather than reading it: the caller holds the lock and has already read
+    the registry it is about to write, and a second read here would be the stale one.
+    """
     base = folder.name or "roots"
     if base not in existing:
         return base
