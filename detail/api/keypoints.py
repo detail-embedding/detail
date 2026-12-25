@@ -183,10 +183,9 @@ def sample_example_frames(
         device=device,
         progress=progress,
     )
-    current = example_store.read_set(experiment.dir, set_id)
-    current.frames.extend(frames)
-    example_store.write_set(experiment.dir, current)
-    return current
+    return example_store.update_set(
+        experiment.dir, set_id, lambda current: current.frames.extend(frames)
+    )
 
 
 def add_example_frame(
@@ -214,10 +213,9 @@ def add_example_frame(
         int(frame_idx),
         int(track_id),
     )
-    current = example_store.read_set(experiment.dir, set_id)
-    current.frames.append(frame)
-    example_store.write_set(experiment.dir, current)
-    return current
+    return example_store.update_set(
+        experiment.dir, set_id, lambda current: current.frames.append(frame)
+    )
 
 
 def _frame_at(current: ExampleSet, frame_index: int) -> ExampleFrame:
@@ -283,15 +281,16 @@ def set_example_marks(
             without a position or with one off the frame.
         IndexError: No such frame.
     """
-    current = example_store.read_set(experiment.dir, set_id)
-    frame = _frame_at(current, frame_index)
-    parsed = [
-        m if isinstance(m, ExampleMark) else ExampleMark.from_dict(m) for m in marks
-    ]
-    check_frame_marks(parsed, current.skeleton, f"example set {set_id!r}")
-    frame.marks = parsed
-    example_store.write_set(experiment.dir, current)
-    return current
+
+    def change(current: ExampleSet) -> None:
+        frame = _frame_at(current, frame_index)
+        parsed = [
+            m if isinstance(m, ExampleMark) else ExampleMark.from_dict(m) for m in marks
+        ]
+        check_frame_marks(parsed, current.skeleton, f"example set {set_id!r}")
+        frame.marks = parsed
+
+    return example_store.update_set(experiment.dir, set_id, change)
 
 
 def remove_example_frame(
@@ -299,11 +298,12 @@ def remove_example_frame(
 ) -> ExampleSet:
     """Drop one frame from the set. Its PNG stays (a run may list it; §26 "Frames are
     immutable"). Raises ``IndexError`` for no such frame."""
-    current = example_store.read_set(experiment.dir, set_id)
-    _frame_at(current, frame_index)
-    del current.frames[int(frame_index)]
-    example_store.write_set(experiment.dir, current)
-    return current
+
+    def change(current: ExampleSet) -> None:
+        _frame_at(current, frame_index)
+        del current.frames[int(frame_index)]
+
+    return example_store.update_set(experiment.dir, set_id, change)
 
 
 def example_frame_image(
@@ -452,23 +452,24 @@ def update_example_set(
     """
     if name is None and skeleton is None:
         raise ValueError("nothing to change: give a name or a skeleton")
-    current = example_store.read_set(experiment.dir, set_id)
-    if name is not None:
-        if not str(name).strip():
-            raise ValueError("an example set needs a name")
-        current.name = str(name).strip()
-    if skeleton is not None:
-        sk, ref = resolve_skeleton(experiment, skeleton)
-        marked = sum(1 for f in current.frames if f.marks)
-        if marked and sk != current.skeleton:
-            raise ValueError(
-                f"example set {current.name!r} has marks on {marked} frame(s), so its "
-                "skeleton is fixed; make a new example set to use another skeleton"
-            )
-        current.skeleton = sk
-        current.skeleton_ref = dict(ref) if ref is not None else None
-    example_store.write_set(experiment.dir, current)
-    return current
+
+    def change(current: ExampleSet) -> None:
+        if name is not None:
+            if not str(name).strip():
+                raise ValueError("an example set needs a name")
+            current.name = str(name).strip()
+        if skeleton is not None:
+            sk, ref = resolve_skeleton(experiment, skeleton)
+            marked = sum(1 for f in current.frames if f.marks)
+            if marked and sk != current.skeleton:
+                raise ValueError(
+                    f"example set {current.name!r} has marks on {marked} frame(s), so its "
+                    "skeleton is fixed; make a new example set to use another skeleton"
+                )
+            current.skeleton = sk
+            current.skeleton_ref = dict(ref) if ref is not None else None
+
+    return example_store.update_set(experiment.dir, set_id, change)
 
 
 def duplicate_example_set(

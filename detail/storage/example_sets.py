@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import shutil
+from collections.abc import Callable
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -99,6 +100,28 @@ def write_set(experiment_dir: Path | str, example_set: ExampleSet) -> None:
     out = example_set.to_dict(image_hashes=image_hashes(experiment_dir, example_set))
     path = set_dir(experiment_dir, example_set.id) / EXAMPLES_FILENAME
     records.save_record(path, "example_set", out)
+
+
+def update_set(
+    experiment_dir: Path | str, set_id: str, change: Callable[[ExampleSet], None]
+) -> ExampleSet:
+    """Read the set, let ``change`` edit it in place, and write it back; returns it.
+
+    **The one way to edit a set that exists.** Under the set's ``examples.yaml.lock``: the
+    labeling screen saves every click while frames sampled in the background, or by a
+    command, are added to the same file, and without the lock each writes back what it read
+    and drops the other's (``tests/storage/test_recording_write_lock.py``).
+
+    Raises:
+        FileNotFoundError: No such set (naming those that exist).
+    """
+    read_set(experiment_dir, set_id)  # refuse a missing set before making its lock file
+    path = set_dir(experiment_dir, set_id) / EXAMPLES_FILENAME
+    with atomic.file_lock(path.with_name(EXAMPLES_FILENAME + ".lock")):
+        current = ExampleSet.from_dict(records.read_record(path, "example_set"))
+        change(current)
+        write_set(experiment_dir, current)
+    return current
 
 
 def _reserve_id(root: Path) -> str:

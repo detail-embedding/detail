@@ -50,6 +50,9 @@ ACTIVE_IMPORT_STATUSES = ("queued", "importing")
 _RECORDING_CACHE: dict[str, tuple[int, dict]] = {}
 _RECORDING_CACHE_LOCK = threading.Lock()
 
+#: The recordings whose :func:`recording_lock` this thread holds, by cache key.
+_HELD_LOCKS = threading.local()
+
 
 def clear_recording_cache() -> None:
     """Drop the whole recording.yaml cache (test isolation / forced reload)."""
@@ -166,6 +169,10 @@ def _parse_recording(path: Path) -> dict:
 def write_recording(recording_dir: Path | str, recording: dict) -> None:
     """Write ``recording.yaml`` with ``schema_version`` forced to the first key (Tenet 7).
 
+    For a **new** record. An edit of one that exists goes through :func:`update_recording`:
+    reading it, changing it and writing it back here drops whatever another process wrote
+    in between (``tests/storage/test_recording_write_lock.py``).
+
     Atomic (tmp + ``os.replace``) because the import worker thread rewrites the
     recording while the GUI thread reads it (e.g. ``Experiment.recordings`` rebuilding
     the tree); a reader never sees a torn, half-truncated file. Routed through
@@ -179,8 +186,7 @@ def write_recording(recording_dir: Path | str, recording: dict) -> None:
     )
     # Drop the cache entry so a read right after this write (before the mtime clock
     # necessarily advances) re-reads the just-written file rather than a stale parse.
-    with _RECORDING_CACHE_LOCK:
-        _RECORDING_CACHE.pop(_cache_key(recording_dir), None)
+    _forget_recording(recording_dir)
 
 
 def update_recording(
@@ -189,12 +195,15 @@ def update_recording(
     *,
     removing: tuple[str, str] | None = None,
 ) -> dict:
-    """Read ``recording.yaml``, let ``change`` edit it, and write it back.
+    """Read ``recording.yaml``, let ``change`` edit it, and write it back, all under
+    :func:`recording_lock`.
 
-    The read-modify-write of the record (``records.update_record``): it keeps the file's
-    number and everything the file holds that this Detail does not know, and it does not
-    refuse a record for what a *use* of it would refuse. A caller that races another
-    writer holds :func:`recording_lock`.
+    **The one way to edit a recording that exists.** It is the read-modify-write of the
+    record (``records.update_record``): it keeps the file's number and everything the file
+    holds that this Detail does not know, and it does not refuse a record for what a *use*
+    of it would refuse. ``change`` is handed the file as it is under the lock, so it decides
+    there whatever depends on the record (a free id, a name not taken). Keep it short: every
+    other writer of the recording waits for it.
 
     Args:
         removing: ``(list name, entry name)`` of the one entry this write deletes on
@@ -238,12 +247,18 @@ def update_recording(
         return returned
 
     try:
-        written = records.update_record(path, "recording_record", checked)
+        with recording_lock(recording_dir):
+            written = records.update_record(path, "recording_record", checked)
+            _forget_recording(recording_dir)
     except FileNotFoundError:
         raise FileNotFoundError(f"no {RECORDING_FILENAME} in {recording_dir}") from None
+    return written
+
+
+def _forget_recording(recording_dir: Path | str) -> None:
+    """Drop one recording's cache entry, so the next read parses the file."""
     with _RECORDING_CACHE_LOCK:
         _RECORDING_CACHE.pop(_cache_key(recording_dir), None)
-    return written
 
 
 @contextlib.contextmanager
@@ -253,13 +268,30 @@ def recording_lock(recording_dir: Path | str):
     Concurrent runs on one recording — several embedding runs pinned to different GPUs, say —
     each allocate a run id and append/update their record in recording.yaml. That read-modify-write
     has no natural atomicity, so without serialization two runs collide on the id and lose-update
-    each other's records. This advisory lock (a sibling ``recording.yaml.lock``) makes the
-    allocate+append and status-update critical sections mutually exclusive. Readers do not take it:
-    ``write_recording`` is atomic, so a read always sees a whole file, and ``read_recording`` re-parses
-    on any mtime change, so a caller inside the lock sees another process's committed write.
+    each other's records. The same holds for every other edit: a calibration set in the app
+    beside a run recording its status. This advisory lock (a sibling ``recording.yaml.lock``) makes
+    them mutually exclusive. :func:`update_recording` takes it for one edit; a caller holds it
+    itself only when several steps must be one (a region's id, its keyframes and its entry).
+
+    **Re-entrant within a thread**, so an edit inside a held lock goes ahead instead of waiting
+    for itself. Another thread waits, as another process does.
+
+    Readers do not take it: every write is atomic, so a read always sees a whole file. The cached
+    parse is dropped on taking it, so ``read_recording`` inside sees another process's last write
+    even when both landed within one tick of the file system's clock.
     """
-    with atomic.file_lock(Path(recording_dir) / (RECORDING_FILENAME + ".lock")):
+    held = _HELD_LOCKS.__dict__.setdefault("keys", set())
+    key = _cache_key(recording_dir)
+    if key in held:
         yield
+        return
+    with atomic.file_lock(Path(recording_dir) / (RECORDING_FILENAME + ".lock")):
+        held.add(key)
+        try:
+            _forget_recording(recording_dir)
+            yield
+        finally:
+            held.discard(key)
 
 
 def set_name(recording_dir: Path | str, name: str) -> None:
@@ -505,7 +537,13 @@ def reorder_video_parts(recording_dir: Path | str, new_order: list[int]) -> None
     Raises:
         ValueError: If ``new_order`` is not a permutation of the current parts.
     """
-    recording_dir = Path(recording_dir)
+    # One hold from the read to the write: the parts it reorders, and the timestamp maps it
+    # rewrites, are the ones it read.
+    with recording_lock(recording_dir):
+        _reorder_video_parts(Path(recording_dir), new_order)
+
+
+def _reorder_video_parts(recording_dir: Path, new_order: list[int]) -> None:
     data = read_recording(recording_dir)
     files = (data.get("video") or {}).get("files", [])
     n = len(files)

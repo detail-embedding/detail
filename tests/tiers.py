@@ -261,6 +261,9 @@ GUARD_FILES = frozenset(
         "tests/storage/test_zarr_seam.py",
         # Runs the race a source scan cannot see: a missing lock around metadata.csv edits.
         "tests/storage/test_user_tables.py",
+        # Scans for a record written back outside its lock, and lands a second writer inside
+        # each edit of recording.yaml: nothing fails when an edit is lost.
+        "tests/storage/test_recording_write_lock.py",
         # Pins the preview cache's keys, layout and encode parameters, and the node cache's
         # version: a change there makes every user rebuild, and no fresh-cache test sees it.
         "tests/storage/test_cache_compat.py",

@@ -21,7 +21,7 @@ def _square(d=0.0):
 
 
 def test_write_and_read_single_keyframe(recording_dir):
-    n = spatial.write_arena_keyframes(recording_dir, "arena_001", [(0, _square())])
+    n = spatial.write_keyframes(recording_dir, "arena", "arena_001", [(0, _square())])
     assert n == 4
     pk = spatial.read_arena_keyframes(recording_dir, "arena_001", 4)
     assert pk.n_vertices == 4
@@ -31,7 +31,7 @@ def test_write_and_read_single_keyframe(recording_dir):
 
 
 def test_write_csv_header_matches_n_vertices(recording_dir):
-    spatial.write_arena_keyframes(recording_dir, "arena_001", [(0, _square())])
+    spatial.write_keyframes(recording_dir, "arena", "arena_001", [(0, _square())])
     csv_path = recording_dir / "arenas" / "arena_001" / "keyframes.csv"
     header = csv_path.read_text(encoding="utf-8-sig").splitlines()[0].split(",")
     assert header == [
@@ -52,39 +52,42 @@ def test_write_multiple_keyframes_roundtrip(recording_dir):
         (0, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
         (100, [(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)]),
     ]
-    spatial.write_arena_keyframes(recording_dir, "arena_001", keyframes)
+    spatial.write_keyframes(recording_dir, "arena", "arena_001", keyframes)
     pk = spatial.read_arena_keyframes(recording_dir, "arena_001", 4)
     assert pk.keyframes == keyframes
 
 
 def test_write_rejects_empty_keyframes(recording_dir):
     with pytest.raises(ValueError, match="non-empty"):
-        spatial.write_arena_keyframes(recording_dir, "arena_001", [])
+        spatial.write_keyframes(recording_dir, "arena", "arena_001", [])
 
 
 def test_write_rejects_too_few_vertices(recording_dir):
     with pytest.raises(ValueError, match="at least 3 vertices"):
-        spatial.write_arena_keyframes(
-            recording_dir, "arena_001", [(0, [(0.0, 0.0), (1.0, 1.0)])]
+        spatial.write_keyframes(
+            recording_dir, "arena", "arena_001", [(0, [(0.0, 0.0), (1.0, 1.0)])]
         )
 
 
 def test_write_rejects_out_of_range_coords(recording_dir):
     with pytest.raises(ValueError, match=r"outside \[0, 1\]"):
-        spatial.write_arena_keyframes(
-            recording_dir, "arena_001", [(0, [(0.0, 0.0), (1.5, 0.0), (1.0, 1.0)])]
+        spatial.write_keyframes(
+            recording_dir,
+            "arena",
+            "arena_001",
+            [(0, [(0.0, 0.0), (1.5, 0.0), (1.0, 1.0)])],
         )
 
 
 def test_write_rejects_negative_frame_idx(recording_dir):
     with pytest.raises(ValueError, match=">= 0"):
-        spatial.write_arena_keyframes(recording_dir, "arena_001", [(-1, _square())])
+        spatial.write_keyframes(recording_dir, "arena", "arena_001", [(-1, _square())])
 
 
 def test_write_rejects_non_monotonic_frame_idx(recording_dir):
     with pytest.raises(ValueError, match="strictly increasing"):
-        spatial.write_arena_keyframes(
-            recording_dir, "arena_001", [(0, _square()), (0, _square())]
+        spatial.write_keyframes(
+            recording_dir, "arena", "arena_001", [(0, _square()), (0, _square())]
         )
 
 
@@ -94,11 +97,11 @@ def test_write_rejects_inconsistent_vertex_count(recording_dir):
         (10, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]),  # 3 verts, not 4
     ]
     with pytest.raises(ValueError, match="expected 4"):
-        spatial.write_arena_keyframes(recording_dir, "arena_001", keyframes)
+        spatial.write_keyframes(recording_dir, "arena", "arena_001", keyframes)
 
 
 def test_read_rejects_header_mismatch(recording_dir):
-    spatial.write_arena_keyframes(recording_dir, "arena_001", [(0, _square())])
+    spatial.write_keyframes(recording_dir, "arena", "arena_001", [(0, _square())])
     with pytest.raises(ValueError, match="expected 13 columns"):
         spatial.read_arena_keyframes(recording_dir, "arena_001", 6)
 
@@ -109,8 +112,8 @@ def test_read_missing_file(recording_dir):
 
 
 def test_append_to_recording_yaml_keeps_schema_version_first(recording_dir):
-    spatial.write_arena_keyframes(recording_dir, "arena_001", [(0, _square())])
-    spatial.append_arena_to_recording_yaml(recording_dir, "arena_001", "main", 4)
+    spatial.write_keyframes(recording_dir, "arena", "arena_001", [(0, _square())])
+    spatial.append_to_manifest(recording_dir, "arena", "arena_001", "main", 4)
     text = (recording_dir / "recording.yaml").read_text(encoding="utf-8-sig")
     assert text.splitlines()[0].startswith("schema_version:")
     data = yaml.safe_load(text)
@@ -118,25 +121,25 @@ def test_append_to_recording_yaml_keeps_schema_version_first(recording_dir):
 
 
 def test_append_rejects_duplicate_id(recording_dir):
-    spatial.append_arena_to_recording_yaml(recording_dir, "arena_001", "main", 4)
+    spatial.append_to_manifest(recording_dir, "arena", "arena_001", "main", 4)
     with pytest.raises(ValueError, match="id 'arena_001' already exists"):
-        spatial.append_arena_to_recording_yaml(recording_dir, "arena_001", "other", 4)
+        spatial.append_to_manifest(recording_dir, "arena", "arena_001", "other", 4)
 
 
 def test_append_rejects_duplicate_name(recording_dir):
-    spatial.append_arena_to_recording_yaml(recording_dir, "arena_001", "main", 4)
+    spatial.append_to_manifest(recording_dir, "arena", "arena_001", "main", 4)
     with pytest.raises(ValueError, match="name 'main' already exists"):
-        spatial.append_arena_to_recording_yaml(recording_dir, "arena_002", "main", 4)
+        spatial.append_to_manifest(recording_dir, "arena", "arena_002", "main", 4)
 
 
 def test_append_rejects_empty_name(recording_dir):
     with pytest.raises(ValueError, match="non-empty"):
-        spatial.append_arena_to_recording_yaml(recording_dir, "arena_001", "", 4)
+        spatial.append_to_manifest(recording_dir, "arena", "arena_001", "", 4)
 
 
 def test_next_arena_id_increments(recording_dir):
     assert spatial.next_arena_id(recording_dir) == "arena_001"
-    spatial.append_arena_to_recording_yaml(recording_dir, "arena_001", "main", 4)
+    spatial.append_to_manifest(recording_dir, "arena", "arena_001", "main", 4)
     assert spatial.next_arena_id(recording_dir) == "arena_002"
 
 
@@ -380,8 +383,8 @@ def test_export_spatial_roundtrips(recording_dir):
 def test_export_spatial_includes_the_field_of_view(recording_dir):
     # One file is the whole spatial setup, so the field of view rides along with the
     # regions rather than having to be redrawn on every recording.
-    spatial.write_arena_keyframes(recording_dir, "arena_001", [(0, _square())])
-    spatial.append_arena_to_recording_yaml(recording_dir, "arena_001", "fov", 4)
+    spatial.write_keyframes(recording_dir, "arena", "arena_001", [(0, _square())])
+    spatial.append_to_manifest(recording_dir, "arena", "arena_001", "fov", 4)
     spatial.replace_defs(
         recording_dir, "roi", [{"name": "z", "keyframes": [(0, _square())]}]
     )
