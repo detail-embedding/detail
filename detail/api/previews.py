@@ -143,7 +143,8 @@ def recording_tasks(
     """The builds a recording is missing on this machine, proxies before masks.
 
     One ``stat`` per part once the cache index knows the file; a part never seen on this
-    machine is fingerprinted (two 1 MiB reads). A part whose video is not here (a
+    machine is fingerprinted (two 1 MiB reads), and one with a build to do has its timestamp
+    map read, for the build's cost. A part whose video is not here (a
     video-excluded export, an unregistered video root) is skipped — there is nothing to
     build from. ``tracking_run_ids`` limits the masks considered; ``None`` is every complete
     tracking run.
@@ -161,20 +162,29 @@ def recording_tasks(
         path = _part_video(recording_dir, part)
         if path is None:
             continue
+        key = store.key_for_video(path)
+        no_proxy = not store.proxy_present(key)
+        unmasked = [
+            entry
+            for entry, detection in tracking
+            if not store.masks_complete(
+                store.masks_path(key, entry["id"], store.masks_digest(entry, detection))
+            )
+        ]
+        if not no_proxy and not unmasked:
+            continue
+        # Only a build is weighed, so only a part with one to do has its map read: a page
+        # asks this of every recording, and a map is a row per frame.
         frames = len(
             recording_store.load_active_timestamps_cached(
                 recording_dir, data, part_index
             ).values
         )
-        key = store.key_for_video(path)
-        if not store.proxy_present(key):
+        if no_proxy:
             proxies.append(
                 PreviewTask(recording_id, part_index, PROXY, None, float(frames))
             )
-        for entry, detection in tracking:
-            digest = store.masks_digest(entry, detection)
-            if store.masks_complete(store.masks_path(key, entry["id"], digest)):
-                continue
+        for entry in unmasked:
             masks.append(
                 PreviewTask(
                     recording_id,

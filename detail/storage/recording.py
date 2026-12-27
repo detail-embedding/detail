@@ -556,18 +556,26 @@ class TimestampMap:
         Raises:
             ValueError: If the frame_idx column is not contiguous from 0.
         """
-        frame_idx: list[int] = []
-        t_ns: list[int] = []
         with atomic.open_text(path) as f:
-            reader = csv.reader(f)
-            next(reader, None)  # header
-            for row in reader:
-                frame_idx.append(int(row[0]))
-                t_ns.append(int(row[1]))
-        frames = np.asarray(frame_idx, dtype=np.int64)
+            next(f, None)  # header
+            lines = [line for line in f if line.strip()]
+        if not lines:
+            return cls(np.zeros(0, dtype=np.int64))
+        # Parsed in numpy, not row by row: an hour at 30 fps is 108,000 rows, and a page over
+        # a large study reads one map per recording.
+        table = np.loadtxt(
+            lines,
+            dtype=np.int64,
+            delimiter=",",
+            usecols=(0, 1),
+            comments=None,
+            quotechar='"',
+            ndmin=2,
+        )
+        frames, t_ns = table[:, 0], table[:, 1]
         if not np.array_equal(frames, np.arange(len(frames), dtype=np.int64)):
             raise ValueError(f"timestamp map {path} frame_idx is not contiguous from 0")
-        return cls(np.asarray(t_ns, dtype=np.int64))
+        return cls(t_ns.copy())
 
     def t_ns(self, frame_idx: int) -> int:
         if not 0 <= frame_idx < len(self._t_ns):
