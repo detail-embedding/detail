@@ -7,11 +7,11 @@ replaced here by a deterministic CPU function. Everything else in a build (stora
 runners, the executor, every writer) is Detail's own code.
 
 Importing this module registers a stand-in under each real id: ``sam3``,
-``dinov3_convnext_base``, ``dinov3_vit``, ``dinov3_match``, the ``yolo`` trained loader and
-the ``ultralytics_yolo`` trainer. A second registration under an id replaces the first, and
-this module is imported last (it is named in ``DETAIL_EXTRA_RUNNER_MODULES``, which
-``detail/api/_runner_modules.py`` appends to ``PIPELINE_RUNNERS``), so every process of a
-build uses the stand-ins. The distilled keypoint student is built by the resolver, not
+``dinov3_convnext_base``, ``dinov3_vit``, ``dinov3_match``, ``dinov3_conv_head``, the
+``yolo`` trained loader and the ``ultralytics_yolo`` trainer. A second registration under
+an id replaces the first, and this module is imported last (it is named in
+``DETAIL_EXTRA_RUNNER_MODULES``, which ``detail/api/_runner_modules.py`` appends to
+``PIPELINE_RUNNERS``), so every process of a build uses the stand-ins. The distilled keypoint student is built by the resolver, not
 looked up in a registry, so its class is replaced on its module. A stand-in reaches only a
 call that looks its model up that way; ``tests/models/test_models_reached_by_registry.py``
 keeps ``detail/`` from building a model by naming its class.
@@ -28,6 +28,7 @@ the app.
 from __future__ import annotations
 
 import csv
+import functools
 import json
 from pathlib import Path
 
@@ -48,6 +49,9 @@ from detail.core.registries import register_trainer
 from detail.models import yolo_pose
 from detail.models.dinov3 import DINOv3ConvNextBase
 from detail.models.dinov3 import DINOv3ViT
+from detail.models.keypoint_heads import conv_head
+from detail.models.keypoint_heads.dinov3_conv_head import DINOv3ConvHead
+from detail.models.keypoint_heads.training import HeadSpec
 from detail.models.patch_match.dinov3_match import DINOv3Match
 from detail.models.sam3 import SAM3
 from detail.models.trained_yolo import TrainedYOLO
@@ -239,11 +243,31 @@ class StandInDINOv3ViT(_StandInDINOv3, DINOv3ViT):
 
 
 # --------------------------------------------------------------------------- #
-# Keypoints: dinov3_match
+# Keypoints: dinov3_match and dinov3_conv_head
 # --------------------------------------------------------------------------- #
 @register_keypoint_model("dinov3_match")
 class StandInDINOv3Match(DINOv3Match):
     """The real patch matcher, run over the stand-in backbone's patch grid."""
+
+    @classmethod
+    def backbone_class(cls) -> type:
+        return StandInDINOv3ViT
+
+
+_HEAD_WIDTH = 16
+
+
+@register_keypoint_model("dinov3_conv_head")
+class StandInDINOv3ConvHead(DINOv3ConvHead):
+    """The real heads, layers, copies and training over the stand-in backbone's patch grid,
+    narrow and trained for a few steps: a build has no GPU, and a set has a size limit.
+    """
+
+    head = HeadSpec(
+        recipe={**conv_head.RECIPE, "width": _HEAD_WIDTH, "steps": 5},
+        build=functools.partial(conv_head.build, width=_HEAD_WIDTH),
+    )
+    matching = head.recipe
 
     @classmethod
     def backbone_class(cls) -> type:

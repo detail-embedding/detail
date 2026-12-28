@@ -2,12 +2,12 @@
 
 An example set is experiment-level — one set serves every recording, which is the
 held-out-animal protocol the research measured (clicks on one animal, applied to others). With
-``purpose: "example"`` its marks are the input a patch-matching keypoint method learns from:
-user input, the way an exemplar clip is in §20, so they build the method legitimately and
-nothing here reads ground truth. With ``purpose: "audit"`` the same storage holds the frames a
-person labels to *score* a run (§26 "Auditing"); the two purposes never mix — a frame cannot be
-added to a set of the other purpose, and the scorer excludes the frames a run recorded as its
-examples.
+``purpose: "example"`` its marks are the input a keypoint method (``dinov3_conv_head``,
+``dinov3_match``) learns from: user input, the way an exemplar clip is in §20, so they build the
+method legitimately and nothing here reads ground truth. With ``purpose: "audit"`` the same
+storage holds the frames a person labels to *score* a run (§26 "Auditing"); the two purposes
+never mix — a frame cannot be added to a set of the other purpose, and the scorer excludes the
+frames a run recorded as its examples.
 
 Today a mark is a clicked **point** (or "not visible"). The ``kind`` field reserves ``region``
 and ``box``, and ``positive: false`` reserves "not this", so a later readout adds a kind rather
@@ -252,6 +252,13 @@ class ExampleSet:
             "skipped": skipped,
             "pending": len(self.frames) - labeled - skipped,
         }
+
+    def n_teaching_frames(self) -> int:
+        """Frames that show a method something: at least one point marked visible."""
+        return sum(
+            any(m.kind == "point" and m.visible and m.positive for m in f.marks)
+            for f in self.frames
+        )
 
     def next_round(self) -> int:
         return max((f.round or 0 for f in self.frames), default=0) + 1

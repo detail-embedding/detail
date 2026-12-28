@@ -30,11 +30,10 @@ The pipeline turns a video into pose embeddings in four steps:
 
 1. **Segment** the animal from a text prompt such as "rat" (SAM 3).
 2. **Track** it across frames.
-3. **Detect keypoints** by patch matching from as little as one marked frame (DINOv3), to align
-   the animal egocentrically.
+3. **Detect keypoints** from a few marked frames (DINOv3), to align the animal egocentrically.
 4. **Embed** the aligned pose image (DINOv3).
 
-SAM 3 and patch matching can be distilled into small YOLO models that run faster than real time
+SAM 3 and the keypoint methods can be distilled into small YOLO models that run faster than real time
 on a consumer GPU. Two analysis modules use the embeddings: **behavior clustering** finds
 behaviors without labels, and **behavior scan** finds a behavior from one or more examples.
 Results can be audited for precision, compared between groups, and exported.

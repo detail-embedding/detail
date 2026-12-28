@@ -1,13 +1,14 @@
 """The keypoint half of **Distill new model** (§12 *Distill keypoints*): a teacher → a fast
 YOLO-pose student, as one durable distill run (label → train → register).
 
-**Teacher**, one of two: the **patch method** itself (``dinov3_match``, the default) with an
-example set (the shared ``ExampleSetPicker``) and a tracking run (``UpstreamSpecPicker``: every
-recording that has the chosen tracking is labelled), run on the sampled frames on its own
-compute; or **finished keypoint detect runs**, one ticked per recording. Either teacher's poses
-are unassigned (§26, revised 2026-10-21) and are given to a tracking run's subjects by §26
-*Assignment*'s function: a detect-run teacher's tracking run is the one complete tracking run on
-its detection run, which each row shows; a row with none or several is refused before launch.
+**Teacher**, one of two: a **keypoint method** itself (``DEFAULT_KEYPOINT_METHOD``, or
+``dinov3_match``) with an example set (the shared ``ExampleSetPicker``) and a tracking run
+(``UpstreamSpecPicker``: every recording that has the chosen tracking is labelled), run on the
+sampled frames on its own compute; or **finished keypoint detect runs**, one ticked per
+recording. Either teacher's poses are unassigned (§26, revised 2026-10-21) and are given to a
+tracking run's subjects by §26 *Assignment*'s function: a detect-run teacher's tracking run is
+the one complete tracking run on its detection run, which each row shows; a row with none or
+several is refused before launch.
 
 A keypoint model is a model like any other, so it is made from the same dialog as a detector
 (``gui/fit.py::DistillDialog``, *Model type: Keypoints*), which embeds :class:`KeypointDistillForm`.
@@ -44,13 +45,23 @@ from detail.configs.keypoint_dataset import KeypointDatasetConfig
 from detail.core.registries import KEYPOINT_MODELS, TRAINERS
 from detail.executor.runners import import_runner_modules
 from detail.gui import sizing
-from detail.gui._pydantic_form import build_fields, optional_spin, optional_value
+from detail.gui._pydantic_form import (
+    build_fields,
+    optional_spin,
+    optional_value,
+    set_optional_value,
+)
 from detail.gui.busy import run_busy
 from detail.gui.compute_target import ComputeTargetRow
 from detail.gui.example_set_picker import ExampleSetPicker
 from detail.gui.modules._common import UpstreamSpecPicker, spec_runs
 from detail.gui.forms import ConfigForm
 from detail.gui.help_ui import field_label
+from detail.gui.keypoint_methods import (
+    ExamplesNote,
+    add_methods,
+    learning_methods,
+)
 from detail.gui.model_availability import (
     fill_variants,
     unavailable_reason,
@@ -70,27 +81,16 @@ _POSE_BASES = [
     "yolo11m-pose.pt",
     "yolo11l-pose.pt",
 ]
-#: The two teachers, the patch method first: it needs no keypoint runs to exist.
+#: The two teachers, the method first: it needs no keypoint runs to exist.
 TEACHERS = (
-    ("model", "Patch method + example set"),
+    ("model", "Keypoint method + example set"),
     ("keypoint_detect", "Finished keypoint detect run"),
 )
 
 
-def patch_methods() -> list[str]:
-    """The keypoint methods that learn from an example set: what can teach directly."""
-    from detail import surfaces
-
-    return sorted(
-        m
-        for m, cls in KEYPOINT_MODELS.items()
-        if getattr(cls, "needs_examples", False) and surfaces.is_surfaced(m)
-    )
-
-
 def _read_teachers(experiment, tracking: UpstreamSpecPicker) -> tuple:
     """Off the UI thread: the finished detect runs, the tracking-run groups over every
-    recording (what the patch teacher can be given), and each group's own run per recording
+    recording (what the method teacher can be given), and each group's own run per recording
     (a run id is a per-recording counter, §6.5), so launching reads nothing."""
     # Readable recordings only: one that cannot be read has no runs to offer (#152).
     recordings = list(experiment.recording_listing().items)  # off-thread
@@ -187,16 +187,15 @@ class KeypointDistillForm(QWidget):
         for value, label in TEACHERS:
             self._kind.addItem(label, value)
         self._kind.setToolTip(
-            "Patch method: the method runs on the sampled frames itself, from an example set "
+            "Keypoint method: it runs on the sampled frames itself, from an example set "
             "and a tracking run. Finished detect run: its stored placements are the labels."
         )
         self._kind.currentIndexChanged.connect(lambda _i: self._sync_kind())
         form.addRow("Teacher:", self._kind)
 
-        # --- the patch-method teacher ---
+        # --- the method teacher ---
         self._method = QComboBox()
-        for model_id in patch_methods():
-            self._method.addItem(model_id, model_id)
+        add_methods(self._method, learning_methods())
         self._method.currentIndexChanged.connect(lambda _i: self._sync_method())
         form.addRow("Method:", self._method)
         self._variant = QComboBox()
@@ -205,6 +204,8 @@ class KeypointDistillForm(QWidget):
         self._examples = ExampleSetPicker()
         self._examples.changed.connect(self._sync)
         form.addRow("Examples:", self._examples)
+        self._examples_note = ExamplesNote()
+        form.addRow("", self._examples_note)
         self._tracking = UpstreamSpecPicker("tracking")
         self._tracking.combo.setToolTip(
             "The tracking whose boxes and masks the method is given. Every recording with "
@@ -217,7 +218,7 @@ class KeypointDistillForm(QWidget):
         self._recording_total = 0
         self._tracking_runs: dict = {}  # frozen spec -> {recording_id: tracking run id}
         form.addRow("Tracking:", self._tracking.combo)
-        self._patch_rows = (
+        self._method_rows = (
             self._method,
             self._variant,
             self._examples,
@@ -283,7 +284,7 @@ class KeypointDistillForm(QWidget):
             "points from it."
         )
         form.addRow("Student (the fast pose model):", self._base_model)
-        self._label_compute = ComputeTargetRow()  # where the patch method runs
+        self._label_compute = ComputeTargetRow()  # where the teaching method runs
         self._label_compute.add_to(form.section(), prefix="Label")
         self._train_compute = ComputeTargetRow()
         self._train_compute.add_to(form.section(), prefix="Train")
@@ -293,7 +294,7 @@ class KeypointDistillForm(QWidget):
         self._sync_trainer()
         self._sync_method()
         self._fit_list()
-        if not patch_methods():
+        if not learning_methods():
             self._kind.setCurrentIndex(self._kind.findData("keypoint_detect"))
         self._sync_kind()
         self.set_experiment(experiment)
@@ -307,7 +308,7 @@ class KeypointDistillForm(QWidget):
 
     def set_experiment(self, experiment) -> None:
         """Read ``experiment``'s teachers off the UI thread: its finished keypoint detect runs,
-        and the tracking runs a patch teacher can be given."""
+        and the tracking runs a method teacher can be given."""
         self._experiment = experiment
         self._examples.set_experiment(experiment)
         self._runs.clear()
@@ -370,7 +371,7 @@ class KeypointDistillForm(QWidget):
         if not rows:
             self._runs_note.setText(
                 "No finished keypoint detect run in this experiment. Run keypoint detect on "
-                "a recording first, or use the patch method directly."
+                "a recording first, or teach from a keypoint method directly."
             )
         else:
             self._runs_note.setText(
@@ -388,7 +389,7 @@ class KeypointDistillForm(QWidget):
     def _sync_kind(self) -> None:
         by_model = self.teacher_kind() == "model"
         main = self._form.main
-        for widget in self._patch_rows:
+        for widget in self._method_rows:
             main.setRowVisible(widget, by_model)
         for widget in (self._runs, self._runs_note):
             main.setRowVisible(widget, not by_model)
@@ -403,6 +404,8 @@ class KeypointDistillForm(QWidget):
             cls.default_variant() if cls is not None else None,
         )
         self._label_compute.set_backends(cls.supported_backends if cls else [])
+        # A cut-off is on its method's own scale: one set for another method means nothing.
+        set_optional_value(self._score_cutoff, None)
         self._sync()
 
     def _method_teacher(self) -> list[dict]:
@@ -433,8 +436,8 @@ class KeypointDistillForm(QWidget):
                 )
         return out
 
-    def _patch_blocker(self) -> str | None:
-        if not patch_methods():
+    def _method_blocker(self) -> str | None:
+        if not learning_methods():
             return "No method that learns from an example set is available"
         # Refused here, before Test cut-off… or Distill, rather than inside the run: the
         # same check `resolve_method` makes, read off the greyed size row and the model.
@@ -464,7 +467,7 @@ class KeypointDistillForm(QWidget):
         if self._reading:
             return "Reading the teachers…", []
         if self.teacher_kind() == "model":
-            reason = self._patch_blocker()
+            reason = self._method_blocker()
             if reason is not None:
                 return reason, []
             return None, self._method_teacher()
@@ -484,6 +487,10 @@ class KeypointDistillForm(QWidget):
         the cut-off means for it, and hold Distill until one is set when the teacher's method
         has no default (Tenet 9: never guess it). *Test cut-off…* follows the teacher alone:
         it is how a cut-off gets chosen."""
+        self._examples_note.show_for(
+            self._method.currentData() if self.teacher_kind() == "model" else None,
+            self._examples,
+        )
         if self._experiment is None:
             return
         reason, teachers = self._teacher_state()
@@ -599,7 +606,7 @@ class KeypointDistillForm(QWidget):
             ValueError: The teacher is not complete, or two runs ticked for one recording.
         """
         if self.teacher_kind() == "model":
-            reason = self._patch_blocker()
+            reason = self._method_blocker()
             if reason is not None:
                 raise ValueError(reason + ".")
             return {

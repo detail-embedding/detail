@@ -1331,15 +1331,15 @@ _ALIGNMENT_DEFAULTS = {
 def _heading_cutoff(track_run, detect) -> float | None:
     """The score under which a point does not move the heading mean (§14: "at or above the
     track run's decode cut-off"). A track method that chooses among candidates carries
-    ``decode_cutoff`` in its config, ``None`` included (dinov3_match's scores are its own,
-    and a cut-off of none is a faithful reading). A method with no such field — a student's
-    ``despike_smooth`` — falls back to the detect method's display cut-off
-    (``score_spec.default_cutoff``), so a point at confidence 0.05 does not pull the axis.
+    ``decode_cutoff`` in its config, and a number there is the answer. Where it is ``None``
+    (every candidate was offered to the path) or there is no such field (``despike_smooth``),
+    it is the detect method's own display cut-off (``score_spec.default_cutoff``), so a point
+    at confidence 0.05 does not pull the axis: none for dinov3_match, whose scores set no
+    threshold, and a probability for a method whose scores are one.
     """
-    track_config = track_run.meta.get("config") or {}
-    if "decode_cutoff" in track_config:
-        value = track_config["decode_cutoff"]
-        return None if value is None else float(value)
+    value = (track_run.meta.get("config") or {}).get("decode_cutoff")
+    if value is not None:
+        return float(value)
     from detail.models.resolve import keypoint_method_class
 
     model_cls = keypoint_method_class(

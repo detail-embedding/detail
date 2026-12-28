@@ -1,0 +1,25 @@
+{
+  "format": "keypoint_heads_check",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{key}.held_out.json": {
+      "members": {
+        "rows": {
+          "list": {
+            "members": {
+              "body_px": "float",
+              "error_px": "float",
+              "frame": "int",
+              "point": "str",
+              "score": "float"
+            },
+            "optional": []
+          }
+        },
+        "schema_version": "int"
+      },
+      "optional": []
+    }
+  }
+}

@@ -80,7 +80,7 @@ def _installed(model_id: str) -> bool:
 
 
 def _variants(model_id: str) -> list[str]:
-    """The sizes a model has. A model that shares another's weights (`dinov3_match` on
+    """The sizes a model has. A model that shares another's weights (`dinov3_conv_head` on
     `dinov3_vit`) has no catalog row of its own, so its sizes come from its class: without
     this it read as size-less, was checked at its default size only, and a machine with
     `vit_small` installed but not `vit_large` was told no keypoint method was available.

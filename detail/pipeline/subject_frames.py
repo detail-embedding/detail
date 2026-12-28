@@ -22,7 +22,7 @@ Two sampling strategies, both copying tracked-subject frames into an example set
   2. **Groups.** k-means on the standardized shape rows. The member nearest each centre stands
      for its group, so a pick is a posture many frames share rather than one odd frame.
   3. **Embedding pass, representatives only.** Each is decoded, cropped to a padded square
-     around its box, and embedded by the DINOv3 ViT the patch-matching method is built on
+     around its box, and embedded by the DINOv3 ViT the example-set keypoint methods are built on
      (the largest installed of ``BACKBONES``), so "different" means different *to that
      backbone*, head and ears included, not only in outline. With no DINOv3 ViT installed the
      shape rows stand in, and ``sampled_by`` says so.
@@ -81,7 +81,7 @@ EDGE_MARGIN = 0.005
 # A mask area outside this range of the recording's median (two animals merged, a fragment) is
 # never a candidate. The extremes of a feature space are where such frames sit.
 AREA_RANGE = (0.4, 2.5)
-#: DINOv3 ViT sizes the embedding pass uses, best first: the patch-matching method's own two.
+#: DINOv3 ViT sizes the embedding pass uses, best first: the example-set keypoint methods' own two.
 BACKBONES = ("vit_large", "vit_base")
 EMBED_BATCH = 16
 # The padded square the embedding pass crops around a subject's box, as a fraction of the box.
@@ -917,7 +917,8 @@ def embed_subjects(
     progress=None,
 ) -> np.ndarray:
     """``(N, D)`` unit vectors: each subject's DINOv3 ViT embedding of its padded square
-    crop (``subject_crop``), the backbone the patch-matching method is built on."""
+    crop (``subject_crop``), the backbone the example-set keypoint methods are
+    built on."""
     from detail.core.utils import default_compute, resolve_device
     from detail.models.session import release_dropped_model
 

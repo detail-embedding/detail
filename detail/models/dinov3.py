@@ -248,7 +248,8 @@ class DINOv3ViT(_DINOv3Base, PatchFeatures):
 
     def patch_grids(self, images) -> list:
         """One L2-normalised patch-feature grid ``(C, H/16, W/16)`` per RGB uint8 image —
-        the per-patch features ``dinov3_match`` matches (§26), not a pooled read-out.
+        the per-patch features ``dinov3_conv_head`` and ``dinov3_match`` read (§26), not a
+        pooled read-out.
 
         The final layer's patch tokens after the model's final LayerNorm (DINOv3's own
         recommendation for dense features), CLS and register tokens dropped. The images are

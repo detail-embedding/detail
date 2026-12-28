@@ -26,17 +26,16 @@ disk check delegate to the backbone, since the method installs nothing of its ow
 
 from __future__ import annotations
 
-from abc import abstractmethod
 from collections.abc import Sequence
 
 import numpy as np
 
-from detail.core.dataclasses import FrameResult, ModelReadiness
+from detail.core.dataclasses import FrameResult
 from detail.core.examples import ExampleSet
 from detail.core.installed import is_importable
 from detail.core.keypoints import InstanceFrame, ScoreSpec
-from detail.core.protocols import KeypointModel
 from detail.core.skeleton import Skeleton
+from detail.models.example_method import BackboneExampleMethod
 from detail.models.patch_match import decode as _decode
 from detail.models.patch_match.bank import ExampleBank, sample_at
 from detail.models.patch_match.view import (
@@ -48,17 +47,10 @@ from detail.models.patch_match.view import (
     render,
 )
 
-#: Example crops run through the backbone this many at a time at ``load()``.
-_EXAMPLE_BATCH = 16
 
-
-class PatchMatch(KeypointModel):
+class PatchMatch(BackboneExampleMethod):
     """Keypoints by matching a backbone's patch features to a few marked example frames."""
 
-    architecture = "vit"
-    supported_backends = ["cuda", "mps", "cpu"]
-    needs_examples = True
-    per_detection = True  # one instance per detection: a crop around each (§26 *View*)
     needs_mask = True
     n_candidates = _decode.SKEL_TOPK
     # Whether a cosine separates "not visible" is §26 open question 1, unanswered: no default
@@ -97,19 +89,7 @@ class PatchMatch(KeypointModel):
             raise ValueError(
                 f"crop_px must be a multiple of {self.patch_size}; got {crop_px}"
             )
-        if (examples is None) != (example_images is None):
-            raise ValueError("pass examples and example_images together")
-        if examples is not None and len(example_images) != len(examples.frames):
-            raise ValueError(
-                f"one image per example frame: {len(examples.frames)} frames, "
-                f"{len(example_images)} images"
-            )
-        self.examples = examples
-        self._example_images = (
-            [np.asarray(im) for im in example_images]
-            if example_images is not None
-            else None
-        )
+        self._take_examples(examples, example_images)
         if examples is not None:
             self.settings = self.resolve_settings(
                 examples.skeleton, decode, side_rule, crop_px
@@ -120,33 +100,10 @@ class PatchMatch(KeypointModel):
                 "side_rule": side_rule,
                 "crop_px": int(crop_px) if crop_px is not None else DEFAULT_CROP_PX,
             }
-        self._backbone = None
         self._bank: ExampleBank | None = None
         self._mirror_bank: ExampleBank | None = None
         self._plan: _decode.DecodePlan | None = None
         self._stats = _decode.SkeletonStats()
-
-    # -- the backbone ------------------------------------------------------- #
-    @classmethod
-    @abstractmethod
-    def backbone_class(cls) -> type:
-        """The ``EmbeddingModel`` with ``PatchFeatures`` this method reads (imported lazily)."""
-
-    @property
-    def patch_size(self) -> int:
-        return int(self.backbone_class().patch_size)
-
-    def _make_backbone(self):
-        return self.backbone_class()(variant=self.weight)
-
-    def readiness(self) -> ModelReadiness:
-        return self._make_backbone().readiness()
-
-    def is_installed(self) -> bool:
-        return self._make_backbone().is_installed()
-
-    def install(self, progress_cb=None) -> None:
-        self._make_backbone().install(progress_cb)
 
     # -- settings ----------------------------------------------------------- #
     @classmethod
@@ -211,13 +168,6 @@ class PatchMatch(KeypointModel):
             )
         return {"decode": decode, "side_rule": side_rule, "crop_px": resolved_crop}
 
-    def skeleton(self) -> Skeleton:
-        if self.examples is None:
-            raise ValueError(
-                f"{self.model_id}'s skeleton is its example set's; construct it with one"
-            )
-        return self.examples.skeleton
-
     # -- load: the banks and the learned skeleton ---------------------------- #
     def load(self, device: str) -> None:
         if self.examples is None:
@@ -277,12 +227,6 @@ class PatchMatch(KeypointModel):
         # Kept for score_held_out: the examples' own grids and rows, so each example can be
         # scored against the others without running the backbone again.
         self._held = {"grids": grids, "views": views, "clicks": clicks, "rows": rows}
-
-    def _grids(self, images: list[np.ndarray]) -> list:
-        out: list = []
-        for i in range(0, len(images), _EXAMPLE_BATCH):
-            out.extend(self._backbone.patch_grids(images[i : i + _EXAMPLE_BATCH]))
-        return out
 
     # -- predict ------------------------------------------------------------- #
     # Split in three for keypoint_detect's stages (§26 *Execution*): crops and mask cells on

@@ -253,7 +253,7 @@ def test_the_patch_teacher_carries_the_detect_forms_method_settings(patch_teache
             model_id="fake_learner",
             settings={"batch": 4},
         )
-    with pytest.raises(ValueError, match="method settings are for the patch-method"):
+    with pytest.raises(ValueError, match="method settings are for a keypoint-method"):
         keypoint_distill.resolve_teacher(
             it.experiment, DETECT["detect_runs"], settings={"crop_px": 96}
         )
@@ -302,4 +302,4 @@ def test_the_cli_test_takes_the_detect_methods_settings(patch_teacher, monkeypat
         base
         + ["--teacher", "detect", "--recording", "recording_002", "--crop-px", "96"],
     )
-    assert result.exit_code != 0 and "are for --teacher patch" in result.output
+    assert result.exit_code != 0 and "are for --teacher examples" in result.output

@@ -3,7 +3,8 @@ by a teacher, written as a YOLO-pose training set.
 
 **Two teachers, both raw** (``KeypointDatasetJob.teacher_kind``; no smoothing over time, the
 user's decision 2026-10-09). A finished ``keypoint_detect`` run: its stored instances. Or **the
-patch method itself** (``kind: model``, ``dinov3_match`` with an example set) run on the sampled
+keypoint method itself** (``kind: model``, ``dinov3_conv_head`` or ``dinov3_match`` with an example
+set) run on the sampled
 frames, the way SAM 3 labels frames for the detector distill: built once from the run's own copy
 of the example set (``keypoint_detect.build_method``), on the job's compute target, given each
 sampled frame's **detections** (boxes and masks) as the detect stage gives them. Either way the
@@ -47,12 +48,17 @@ import numpy as np
 from detail.core import atomic
 from detail.core.dataclasses import LabelingProgressEvent, register_job_type
 from detail.core.keypoints import InstanceFrame, KeypointDatasetJob
-from detail.core.progress import ThrottledProgress, remaining_seconds
+from detail.core.progress import (
+    OperationCancelled,
+    ThrottledProgress,
+    remaining_seconds,
+)
 from detail.core.skeleton import Skeleton
 from detail.core.skeleton import flip_index
 from detail.core.visualize import bgr_to_rgb, rgb_to_bgr
 from detail.executor.runners import register_runner
 from detail.pipeline._dataset_common import StagedExamples
+from detail.pipeline import keypoint_heads
 from detail.pipeline import pose_match
 from detail.pipeline import subject_frames
 from detail.storage import datasets as datasets_store
@@ -190,7 +196,7 @@ def _gather(experiment_root: Path, job: KeypointDatasetJob, progress=None) -> di
     the audit times and the example frames the detect run learned from. Neither teacher's
     placements are read here: which frames qualify needs only whether the detect run placed
     anything on them (``frame_idx``), and :func:`_teach` assigns the drawn frames' instances.
-    A patch-method teacher has no instances yet: :func:`_gather_model` gathers the frames it
+    A method teacher has no instances yet: :func:`_gather_model` gathers the frames it
     will label. ``progress(stage, fraction, detail)`` hears each recording as it is read.
     """
     if job.teacher_kind == "model":
@@ -284,7 +290,7 @@ def _reading(progress, i: int, n: int, recording_id: str) -> None:
 def _gather_model(
     experiment_root: Path, job: KeypointDatasetJob, progress=None
 ) -> dict:
-    """The patch-method teacher's frames: per recording, every frame on which **every**
+    """The method teacher's frames: per recording, every frame on which **every**
     detection is assigned to a track (so no animal in a training image goes unlabelled), minus
     audit frames and off-cadence frames, each with its tracked subjects and its detection
     rows (what the method is given, §26 revision 2026-10-21)."""
@@ -567,6 +573,7 @@ def _label(job: KeypointDatasetJob, run_dir: Path, progress_cb, stop_event) -> N
         []
     )  # (frame index in `used`, track, teacher output)
     phase = "labeling frames" if by_model else "decoding frames"
+    labeling_from = start
 
     def _write(cand: dict, frame: np.ndarray) -> None:
         lines = [
@@ -603,7 +610,11 @@ def _label(job: KeypointDatasetJob, run_dir: Path, progress_cb, stop_event) -> N
                 1 if used else 0,
                 1,
                 elapsed,
-                remaining_seconds(done / total, elapsed) if total else None,
+                (
+                    remaining_seconds(done / total, time.monotonic() - labeling_from)
+                    if total
+                    else None
+                ),
                 phase,
             ),
             force=force,
@@ -611,7 +622,23 @@ def _label(job: KeypointDatasetJob, run_dir: Path, progress_cb, stop_event) -> N
 
     teacher = None
     if by_model:
-        teacher = _ModelTeacher(job, experiment_root, sources, emit)
+
+        def load_report(stage: str, _fraction: float, detail: str) -> None:
+            if stop_event is not None and stop_event.is_set():
+                raise OperationCancelled(stage)
+            message = f"{stage} ({detail})" if detail else stage
+            emit(
+                LabelingProgressEvent(
+                    0, total, 0, 1, time.monotonic() - start, None, message
+                )
+            )
+
+        try:
+            teacher = _ModelTeacher(job, experiment_root, sources, emit, load_report)
+        except OperationCancelled:
+            interrupted = True  # stopped while its heads trained: nothing is labeled
+        # Training says nothing about how fast frames are labeled.
+        labeling_from = time.monotonic()
     # The phase boundary is always shown (§6): past the throttle, before the first frame.
     _progress(force=True)
     for cand in sorted(
@@ -669,12 +696,20 @@ def _label(job: KeypointDatasetJob, run_dir: Path, progress_cb, stop_event) -> N
     n_val = sum(1 for frame in used if frame["split"] == "val")
     _write_teacher_output(run_dir, skeleton, raw)
     _finalize(
-        run_dir, job, gathered, skeleton, used, len(used) - n_val, n_val, interrupted
+        run_dir,
+        job,
+        gathered,
+        skeleton,
+        used,
+        len(used) - n_val,
+        n_val,
+        interrupted,
+        None if teacher is None else teacher.resolved,
     )
 
 
 class _ModelTeacher:
-    """The patch method as a teacher: built once from the job's own copy of the example set,
+    """A keypoint method as a teacher: built once from the job's own copy of the example set,
     loaded on the job's compute target, then fed the sampled frames in batches. Each frame is
     given as the detect stage gives it (§26 revision 2026-10-21): every **detection** on it
     (its box, and its mask for a method that reads masks), or nothing for a whole-frame
@@ -682,7 +717,16 @@ class _ModelTeacher:
     *Assignment*'s function (:func:`_assign`), as a detect-run teacher's stored ones are.
     """
 
-    def __init__(self, job: KeypointDatasetJob, experiment_root, sources, emit) -> None:
+    def __init__(
+        self,
+        job: KeypointDatasetJob,
+        experiment_root,
+        sources,
+        emit,
+        report,
+    ) -> None:
+        """``report(stage, fraction, detail)`` hears a method that trains heads do so; raising
+        from it stops the training."""
         from detail.configs.keypoint_detect import KeypointDetectConfig
         from detail.pipeline.keypoint_detect import build_method
 
@@ -705,7 +749,11 @@ class _ModelTeacher:
             teacher["skeleton"],
         )
         self.device = resolve_device(job.compute, self._model.supported_backends)
-        self._model.load(self.device)
+        keypoint_heads.load_method(
+            Path(experiment_root), self._model, self.device, report
+        )
+        #: What loading decided, for the dataset's record (which trained heads taught it).
+        self.resolved = self._model.resolved()
         self._per_detection = bool(getattr(type(self._model), "per_detection", True))
         self._needs_mask = self._per_detection and bool(
             getattr(self._model, "needs_mask", False)
@@ -793,7 +841,15 @@ def _instances(result) -> dict:
 
 
 def _finalize(
-    run_dir, job, gathered, skeleton, used, n_train, n_val, interrupted
+    run_dir,
+    job,
+    gathered,
+    skeleton,
+    used,
+    n_train,
+    n_val,
+    interrupted,
+    teacher_resolved,
 ) -> None:
     datasets_store.write_data_yaml(
         run_dir,
@@ -809,7 +865,7 @@ def _finalize(
             "name": job.name,
             "created_at": job.created_at,
             "task": "pose",
-            "source": _source_record(job, sources),
+            "source": _source_record(job, sources, teacher_resolved),
             # The library skeleton the teacher's example set copied (§26): what the Keypoints
             # manager's dependents search reads, so a used skeleton stays frozen.
             "skeleton_ref": (job.teacher or {}).get("skeleton_ref"),
@@ -836,11 +892,16 @@ def _finalize(
     )
 
 
-def _source_record(job: KeypointDatasetJob, sources: dict) -> dict:
+def _source_record(
+    job: KeypointDatasetJob, sources: dict, teacher_resolved: dict | None = None
+) -> dict:
     """What taught the dataset, in ``dataset.yaml → source``: the ``keypoint_detect`` runs
     (with the tracking runs their instances were assigned to and the example sets behind them),
-    or the patch method with the example set it was built from and the tracking runs whose
-    subjects its instances were assigned to; either way the assignment's settings."""
+    or the keypoint method with the example set it was built from and the tracking runs whose
+    subjects its instances were assigned to; either way the assignment's settings.
+    ``resolved`` is what the method decided when it loaded: which trained heads taught the
+    dataset, for a method that trains them (a detect run's own record says it for the rest).
+    """
     if job.teacher_kind == "model":
         teacher = job.teacher or {}
         example_set = teacher.get("example_set") or {}
@@ -855,6 +916,7 @@ def _source_record(job: KeypointDatasetJob, sources: dict) -> dict:
             },
             "tracking_runs": dict(teacher["tracking_runs"]),
             "match": _match(teacher),
+            **({"resolved": teacher_resolved} if teacher_resolved else {}),
         }
     return {
         "kind": "keypoint_detect",

@@ -254,10 +254,10 @@ def suggested_models() -> tuple[tuple[str, str | None], ...]:
     ``EmbeddingConfig`` and the model's ``default_variant()``, never written out here, so the
     model a user is told to install is the one a run with no ``--model`` uses. (A literal
     ``("dinov3_vit", "vit_base")`` sat here while the default size was elsewhere.) The same
-    ``dinov3_vit`` weights serve ``dinov3_match``, so one install covers embedding and
-    keypoints. The Model manager lists these above everything else. Declared here, not in the
-    GUI, so the CLI can say the same thing; ``tests/gui/test_model_manager.py`` fails if a pair
-    stops naming a real row.
+    ``dinov3_vit`` weights serve ``dinov3_conv_head`` and ``dinov3_match``, so one install
+    covers embedding and keypoints. The Model manager lists these above everything else.
+    Declared here, not in the GUI, so the CLI can say the same thing;
+    ``tests/gui/test_model_manager.py`` fails if a pair stops naming a real row.
     """
     from detail.configs.embedding import EmbeddingConfig
 

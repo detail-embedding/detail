@@ -1,0 +1,21 @@
+{
+  "format": "keypoint_heads",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{heads}.yaml": {
+      "members": {
+        "device": "str",
+        "examples": "int",
+        "head": "str",
+        "key": "str",
+        "recipe_version": "int",
+        "schema_version": "int",
+        "seconds": "float",
+        "sha256": "str",
+        "trained_at": "str"
+      },
+      "optional": []
+    }
+  }
+}

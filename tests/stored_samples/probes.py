@@ -235,6 +235,24 @@ def _read_example_set(unit: Path, root: Path) -> None:
     example_sets.read_set(_experiment(root), unit.parent.name)
 
 
+def _read_keypoint_heads(unit: Path, root: Path) -> None:
+    """Weights and their record, whichever is asked for: they are read together, and the
+    weights are checked against the hash in the record."""
+    from detail.storage import keypoint_heads
+
+    arrays, record = keypoint_heads.read(_experiment(root), unit.with_suffix(".npz"))
+    if not arrays or record["key"] != unit.name.split(".")[0]:
+        raise ValueError(f"{unit} and the file beside it are not one training")
+
+
+def _read_keypoint_heads_check(unit: Path, root: Path) -> None:
+    from detail.storage import keypoint_heads
+
+    set_id, key = unit.parent.parent.name, unit.name.removesuffix(".held_out.json")
+    if not keypoint_heads.read_held_out(_experiment(root), set_id, key):
+        raise ValueError(f"{unit} holds no row")
+
+
 def _read_example_frame(unit: Path, root: Path) -> None:
     from detail.storage import example_sets
 
@@ -679,6 +697,21 @@ PROBES: tuple[Probe, ...] = (
         "example_frame",
         (EXPERIMENT + "/examples/{set}/frames/{image}",),
         _read_example_frame,
+    ),
+    Probe(
+        "keypoint_heads",
+        (EXPERIMENT + "/examples/{set}/heads/*.yaml",),
+        _read_keypoint_heads,
+    ),
+    Probe(
+        "keypoint_heads_weights",
+        (EXPERIMENT + "/examples/{set}/heads/*.npz",),
+        _read_keypoint_heads,
+    ),
+    Probe(
+        "keypoint_heads_check",
+        (EXPERIMENT + "/examples/{set}/heads/*.held_out.json",),
+        _read_keypoint_heads_check,
     ),
     # ---- a recording ------------------------------------------------------- #
     Probe("recording_record", (RECORDING + "/recording.yaml",), _read_recording),

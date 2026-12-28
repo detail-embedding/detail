@@ -496,7 +496,7 @@ def test_the_distill_teacher_takes_and_records_the_methods_settings(patch_teache
     )
     assert teacher["settings"]["decode"] == "per_point"
     assert teacher["settings"]["crop_px"] == 96
-    with pytest.raises(ValueError, match="method settings are for the patch-method"):
+    with pytest.raises(ValueError, match="method settings are for a keypoint-method"):
         keypoint_distill.plan_keypoint_dataset(
             it.experiment,
             "rats",
@@ -562,7 +562,7 @@ def test_the_cli_distill_takes_the_same_settings_as_keypoints_test(
         base
         + ["--teacher", "detect", "--recording", "recording_002", "--crop-px", "96"],
     )
-    assert result.exit_code != 0 and "are for --teacher patch" in result.output
+    assert result.exit_code != 0 and "are for --teacher examples" in result.output
 
 
 # --- the teacher is freed when the test returns (models/session.py, #139) -------------- #

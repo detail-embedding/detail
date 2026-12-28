@@ -14,7 +14,8 @@ detection on the frame; a whole-frame method visits every frame at the cadence. 
 from the detection part's rows or the timestamp map, never ``CAP_PROP_FRAME_COUNT``. Frames are
 batched in a bounded buffer of ``batch_size``; the writer flushes only on frame boundaries.
 Progress names each phase and forces an emit at every boundary (§6): ``counting frames`` →
-``loading model`` → ``placing keypoints``.
+``loading model`` → (for a method that trains heads, the first time its example set is used)
+``training the keypoint heads`` → ``placing keypoints``.
 
 No resume (§26, Tenet 12): a stop keeps what was written and records coverage, and a cancelled
 or failed run is re-run whole under a fresh run id (``Experiment.retry_run``), so a run directory
@@ -42,7 +43,7 @@ from detail.core.keypoints import (
     KeypointDetectJob,
     KeypointProgressEvent,
 )
-from detail.core.progress import remaining_seconds
+from detail.core.progress import OperationCancelled, remaining_seconds
 from detail.core.protocols import KeypointModel
 from detail.core.protocols import ModelNotReadyError
 from detail.core.registries import KEYPOINT_MODELS
@@ -58,6 +59,7 @@ from detail.core.visualize import bgr_to_rgb
 from detail.executor import rundir
 from detail.executor.runners import ProcessingModule, register_processing_module
 from detail.models.resolve import resolve_keypoint_model
+from detail.pipeline import keypoint_heads
 from detail.storage import example_sets
 from detail.storage import experiment as experiment_store
 from detail.storage import keypoint_runs
@@ -71,7 +73,7 @@ from detail.storage.keypoint_zarr import (
 from detail.storage.zarr_io import DetectionPartReader
 
 #: The method's settings a config may pass through to the model's constructor.
-#: A patch method's own settings, resolved per run and recorded (detect and distill alike).
+#: The example-set methods' settings, resolved per run and recorded (detect and distill alike).
 METHOD_SETTINGS = ("decode", "side_rule", "crop_px")
 
 
@@ -387,6 +389,11 @@ class _Progress:
         self._start = time.monotonic()
         self.parts_done = 0
 
+    def restart_clock(self) -> None:
+        """Leave the time before now out of the frame rate and the time left: training heads
+        says nothing about how fast frames go."""
+        self._start = time.monotonic()
+
     def emit(self, message: str | None = None) -> None:
         if self._cb is None:
             return
@@ -487,18 +494,19 @@ def run(job: KeypointDetectJob, run_dir, progress_cb, stop_event) -> None:
     )
     progress = _Progress(progress_cb, len(plan), frames_total)
     progress.emit("loading model")
-    model.load(resolve_device(job.compute, model.supported_backends))
-    if getattr(model, "reports_confidence", False):
-        model.set_min_pose_confidence(float(job.min_pose_confidence))
-    keypoint_runs.update_detect_yaml(run_dir, resolved=model.resolved())
+    # Stopped while its heads were training: nothing is placed, and the record says so.
+    stopped = not _load_model(model, job, experiment_dir, progress, stop_event)
+    if not stopped:
+        if getattr(model, "reports_confidence", False):
+            model.set_min_pose_confidence(float(job.min_pose_confidence))
+        keypoint_runs.update_detect_yaml(run_dir, resolved=model.resolved())
 
     halves = tuple(
         _model_half(model, name)
         for name in ("prepare_batch", "run_prepared", "finish_batch")
     )
-    stopped = False
     for part in plan:
-        if stop_event is not None and stop_event.is_set():
+        if stopped or (stop_event is not None and stop_event.is_set()):
             stopped = True
             break
         todo = part["frames"]
@@ -535,6 +543,32 @@ def run(job: KeypointDetectJob, run_dir, progress_cb, stop_event) -> None:
         },
     )
     progress.emit("stopped" if stopped else "complete")
+
+
+def _load_model(
+    model, job, experiment_dir: Path, progress: _Progress, stop_event
+) -> bool:
+    """The run's method loaded, its heads found or trained first; False when the run was
+    stopped while they trained."""
+
+    def report(stage: str, _fraction: float, detail: str) -> None:
+        if stop_event is not None and stop_event.is_set():
+            raise OperationCancelled(stage)
+        # In the message, not the bar: the bar counts this run's frames.
+        progress.emit(f"{stage} ({detail})" if detail else stage)
+
+    try:
+        keypoint_heads.load_method(
+            experiment_dir,
+            model,
+            resolve_device(job.compute, model.supported_backends),
+            report,
+        )
+    except OperationCancelled:
+        return False
+    if getattr(model, "trains_on_examples", False):
+        progress.restart_clock()
+    return True
 
 
 def _place_part(halves, model, frame_iter, part, names, job, progress, stop_event):
