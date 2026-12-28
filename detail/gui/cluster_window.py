@@ -62,7 +62,12 @@ from PyQt6.QtWidgets import QDialogButtonBox, QLineEdit
 
 from detail.api.clip_tiles import TileLook
 from detail.gui.dialog import Dialog
-from detail.gui.live_montage import LiveMontage, MontageClip, context_span
+from detail.gui.live_montage import (
+    LiveMontage,
+    MontageClip,
+    context_span,
+    first_shown,
+)
 from detail.gui.sizing import fit_to_screen, lines, set_available
 
 #: The window's orientation (As recorded / Aligned), kept for every cluster window.
@@ -72,6 +77,7 @@ GEOMETRY_KEY = "interpret/cluster_window_geometry"
 #: What the window shows, kept between windows: ``TileLook`` fields and the context.
 LOOK_KEY = "interpret/cluster_window_look"
 CONTEXT_KEY = "interpret/cluster_window_context"
+LIMIT_KEY = "interpret/cluster_window_clips_shown"
 #: The opening size, in lines: about 960 × 740 at 16 px a line, a comfortable share of a
 #: 1440 × 900 laptop screen with INTERPRET still visible beside it.
 _WIDE = 60
@@ -122,8 +128,10 @@ class ClusterWindow(Dialog):
             aligned_key=ALIGNED_KEY,
             look_key=LOOK_KEY,
             context_key=CONTEXT_KEY,
+            limit_key=LIMIT_KEY,
             export=ExportSource(
                 clips=self.export_clips,
+                total=lambda: 0 if self._clips is None else len(self._clips),
                 experiment_dir=lambda: page._experiment.dir,
                 origin=self._origin,
                 name=self._export_stem,
@@ -137,6 +145,7 @@ class ClusterWindow(Dialog):
         self.montage.setMinimumHeight(lines(18))
         self.montage.order_changed.connect(self._on_order)
         self.montage.context_changed.connect(lambda _s: self._on_context())
+        self.montage.limit_changed.connect(lambda _n: self._on_limit())
         self.montage.clip_activated.connect(self._open_clip)
         self.montage.set_hover_text(self._hover_text)
         self.montage.canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -175,7 +184,7 @@ class ClusterWindow(Dialog):
         return self._node
 
     def display_order(self) -> list[int]:
-        """The clips, as indices into the cluster's clip table, in the window's order."""
+        """The clips on the grid, as indices into the cluster's clip table, in its order."""
         return [int(i) for i in self._order]
 
     def look(self) -> TileLook:
@@ -321,11 +330,11 @@ class ClusterWindow(Dialog):
     def _show_clip_count(self) -> None:
         from detail.gui.node_workspace import clip_count_text
 
-        self._say(clip_count_text(self._page, self._clips))
+        self._say(clip_count_text(self._page, self._clips, len(self._order)))
 
     def _show_clips(self, clips, *, keep_scroll: bool = False) -> None:
         self._clips = clips
-        self._order = clips.order(self.montage.order(), seed=self._node)
+        self._order = self._shown_order()
         self._set_source(keep_pictures=keep_scroll)
         self._show_tiles(keep_scroll=keep_scroll)
         self._show_clip_count()
@@ -403,9 +412,20 @@ class ClusterWindow(Dialog):
         self.montage.set_order(key)
         if self._clips is None:
             return
-        self._order = self._clips.order(key, seed=self._node)
+        self._order = self._shown_order()
         self._set_source()
         self._show_tiles(keep_scroll=False)
+
+    def _shown_order(self) -> np.ndarray:
+        """The clips the window holds of the cluster's, in its order: up to *Clips shown*."""
+        order = self._clips.order(self.montage.order(), seed=self._node)
+        return first_shown(order, self.montage.clip_limit())
+
+    def _on_limit(self) -> None:
+        """**Show ▾**'s *Clips shown* changed."""
+        if self._clips is not None:
+            self._on_order(self.montage.order())
+            self._show_clip_count()
 
     def _on_context(self) -> None:
         """**Show ▾**'s context changed: every tile plays its clip widened by it."""

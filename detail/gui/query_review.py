@@ -188,6 +188,7 @@ class QueryReviewTab(QWidget):
         self.pane = ReviewPane(
             export=ExportSource(
                 clips=self.export_clips,
+                total=lambda: len(self.pane.montage.clips()),
                 experiment_dir=lambda: self._experiment.dir,
                 origin=lambda: None,
                 name=self._export_stem,

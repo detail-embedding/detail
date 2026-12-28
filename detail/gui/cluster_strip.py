@@ -33,6 +33,7 @@ each other, and the two want opposite things from a cell.
 
 import colorsys
 
+import numpy as np
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
 from PyQt6.QtCore import QObject, QRunnable
@@ -558,6 +559,35 @@ def clock(ns: float) -> str:
 _TICK_STEPS_S = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
 
 
+def _pixel_runs(x0, x1, keys, left: int, right: int) -> list[tuple[int, int, int]]:
+    """Spans ``x0[i]..x1[i]`` of ``keys[i]`` as the fewest ``(start, stop, key)`` that draw the
+    same picture between ``left`` and ``right``.
+
+    Every span is at least a pixel wide and a later one covers an earlier, as painting them one
+    by one in order does. At most ``right - left`` runs come back however many spans go in.
+    """
+    x1 = np.maximum(x1, x0 + 1)
+    x0, x1 = np.clip(x0, left, right), np.clip(x1, left, right)
+    lengths = x1 - x0
+    total = int(lengths.sum())
+    if not total:
+        return []
+    # Each span's own pixels, end to end, in order: a repeated pixel keeps the last key.
+    offsets = np.repeat(np.cumsum(lengths) - lengths, lengths)
+    pixels = np.repeat(x0, lengths) + np.arange(total) - offsets - left
+    column = np.zeros(right - left, dtype=np.int64)
+    covered = np.zeros(right - left, dtype=bool)
+    column[pixels] = np.repeat(keys, lengths)
+    covered[pixels] = True
+    change = np.flatnonzero((column[1:] != column[:-1]) | (covered[1:] != covered[:-1]))
+    edges = np.concatenate(([0], change + 1, [right - left]))
+    return [
+        (int(a) + left, int(b) + left, int(column[a]))
+        for a, b in zip(edges[:-1], edges[1:])
+        if covered[a]
+    ]
+
+
 class EthogramStrip(QWidget):
     """One row per recording on **one time axis**: where every cluster happens.
 
@@ -587,6 +617,12 @@ class EthogramStrip(QWidget):
 
     The recording's name sits in a **left gutter**, not on a line of its own above the bar. Above,
     it cost 14px a row — 40% of each row was a caption — and an experiment has dozens.
+
+    **A repaint costs the pixels it shows, not the bands behind them.** Only the rows inside the
+    exposed rectangle are painted, and a row's bands are reduced to one colour per pixel column
+    before anything is drawn (:func:`_pixel_runs`), so a row holding thousands of bands draws at
+    most its width in rectangles. It drew every band of every row on every repaint, scrolled out
+    of view or not: seconds of a frozen window per hundred thousand bands, on each expose.
     """
 
     BAR_PX = 16
@@ -616,6 +652,10 @@ class EthogramStrip(QWidget):
         self._describe = None
         self._describe_lane = None
         self._rows: list[tuple[str, list[tuple[float, float, int]]]] = []
+        #: ``{row: its bands as an (n, 3) array}`` and the lane's marks as (n, 2), built when a
+        #: row is first painted.
+        self._band_arrays: dict[int, np.ndarray] = {}
+        self._lane_arrays: dict[int, np.ndarray] = {}
         self._lengths: list[int] = []
         self._axis_ns = 1
         #: The visible window, as fractions of the axis (the longest recording) — the shared
@@ -628,7 +668,7 @@ class EthogramStrip(QWidget):
         self._highlight: tuple[int, int] | None = None
         self._lane: list[list[tuple[float, float]]] | None = None
         self._lane_color: QColor | None = None
-        self._gutter_for: tuple | None = None
+        self._gutter_for: str | None = None
         self._gutter_px = 0
         #: A row outlined for a moment after something asked to show it (`mark_row`).
         self._marked: int | None = None
@@ -666,7 +706,9 @@ class EthogramStrip(QWidget):
         """
         if not self._rows:
             return 0
-        key = (self.font().key(), tuple(name for name, _bands in self._rows))
+        # `set_rows` clears it for new names. Keyed on the names, it built a tuple of every
+        # recording's name each time a position was asked for: twice per band painted.
+        key = self.font().key()
         if key != self._gutter_for:
             metrics = self.fontMetrics()
             widest = max(metrics.horizontalAdvance(name) for name, _bands in self._rows)
@@ -765,6 +807,7 @@ class EthogramStrip(QWidget):
         selection) on the same picture, and a redraw of the first must not drop it.
         """
         self._lane = None if lane is None else [list(marks) for marks in lane]
+        self._lane_arrays.clear()
         self._lane_color = color
         self._fit()
         self.update()
@@ -805,6 +848,8 @@ class EthogramStrip(QWidget):
         if axis != self._axis_ns:
             self.zoom.fit()  # a window into another axis means nothing here
         self._rows = list(rows)
+        self._band_arrays.clear()
+        self._gutter_for = None
         self._lengths = lengths
         self._axis_ns = axis
         self._colors = list(colors)
@@ -822,7 +867,9 @@ class EthogramStrip(QWidget):
         painter.fillRect(self.rect(), QColor(theme.surface))
         left, width = self.track()
         metrics = painter.fontMetrics()
-        for row, (recording_id, _bands) in enumerate(self._rows):
+        exposed = self.rows_in(event.rect())
+        for row in exposed:
+            recording_id = self._rows[row][0]
             top = self._bar_top(row)
             painter.setPen(QColor(theme.text_secondary))
             name = metrics.elidedText(
@@ -836,7 +883,7 @@ class EthogramStrip(QWidget):
         visible = QRectF(left, 0, width, self.height())
         painter.setClipRect(visible)
         painter.setPen(Qt.PenStyle.NoPen)
-        for row, (_recording_id, bands) in enumerate(self._rows):
+        for row in exposed:
             top = self._bar_top(row)
             # The empty bar first, as long as this recording is, so unobserved time and gaps
             # between bands read as absence rather than as a colour nobody defined — and the
@@ -847,13 +894,18 @@ class EthogramStrip(QWidget):
             # Grouped by identity, so each one's pattern is stroked once along the row rather
             # than once per bout (`plot_theme.paint_label_mark`).
             by_identity: dict[int, list[QRectF]] = {}
-            for start, end, cluster in bands:
-                x0 = self._x(start, row)
-                x1 = max(self._x(end, row), x0 + 1)
-                # Cut to what is on screen first: zoomed in, one band can be a hundred thousand
-                # pixels wide, and its pattern would be drawn across all of them.
-                band = QRectF(x0, top, x1 - x0, self.BAR_PX).intersected(visible)
-                by_identity.setdefault(int(cluster), []).append(band)
+            bands = self._band_arrays.get(row)
+            if bands is None:
+                bands = np.array(self._rows[row][1], dtype=np.float64).reshape(-1, 3)
+                self._band_arrays[row] = bands
+            # Cut to what is on screen: zoomed in, one band can be a hundred thousand pixels
+            # wide, and its pattern would be drawn across all of them.
+            for x0, x1, cluster in self._runs_of(
+                bands[:, 0], bands[:, 1], bands[:, 2].astype(np.int64), row
+            ):
+                by_identity.setdefault(cluster, []).append(
+                    QRectF(x0, top, x1 - x0, self.BAR_PX)
+                )
             for cluster, rects in by_identity.items():
                 plot_theme.paint_label_mark(
                     painter,
@@ -877,10 +929,33 @@ class EthogramStrip(QWidget):
         x0, x1 = self._x(0.0, row), self._x(1.0, row)
         painter.drawRect(x0, top, x1 - x0, self.LANE_PX)
         painter.setBrush(self._lane_color or QColor(theme.text))
-        for start, end in self._lane[row]:
-            x0 = self._x(start, row)
-            x1 = max(self._x(end, row), x0 + 1)
+        marks = self._lane_arrays.get(row)
+        if marks is None:
+            marks = np.array(self._lane[row], dtype=np.float64).reshape(-1, 2)
+            self._lane_arrays[row] = marks
+        one = np.zeros(len(marks), dtype=np.int64)
+        for x0, x1, _key in self._runs_of(marks[:, 0], marks[:, 1], one, row):
             painter.drawRect(x0, top, x1 - x0, self.LANE_PX)
+
+    def rows_in(self, rect) -> range:
+        """The rows ``rect`` touches: the only ones a repaint of it draws."""
+        first = max(rect.top() // self.row_px(), 0)
+        last = min(rect.bottom() // self.row_px(), len(self._rows) - 1)
+        return range(first, last + 1)
+
+    def _runs_of(self, starts, ends, keys, row: int) -> list[tuple[int, int, int]]:
+        """``[(x0, x1, key)]`` to draw for ``row``'s spans under the current zoom, inside the
+        track (:func:`_pixel_runs`); positions as :meth:`_x` gives them, for a whole row.
+        """
+        left, width = self.track()
+        v0, v1 = self.zoom.view
+        scale = self._scale(row)
+
+        def pixels(fractions) -> np.ndarray:
+            x = left + (fractions * scale - v0) / (v1 - v0) * width
+            return np.rint(x).astype(np.int64)
+
+        return _pixel_runs(pixels(starts), pixels(ends), keys, left, left + width)
 
     def _paint_highlight(self, painter) -> None:
         """Stroke the highlighted band, at least a few pixels wide so a sliver still shows."""

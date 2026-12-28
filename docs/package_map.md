@@ -507,10 +507,11 @@ detail/
     ├── density_map.py    # DensityMap (the 16×16 position grid; a live box with corner handles)
     │                     # + RegionPicker (it as a filter)
     ├── throttle.py       # Throttle: a drag emits at most every 50 ms, then once on release
-    ├── live_montage.py   # LiveMontage: every clip playing, a clock per tile, one QTimer, a
+    ├── live_montage.py   # LiveMontage: a cluster's clips, paused until Play, up to Clips shown
+    │                     # (first_shown), a clock per tile, one QTimer, a
     │                     # TileSource read off the UI thread, virtualised, a blocked state,
     │                     # click-to-mark (clip_clicked) and titled sections, the TileLook it
-    │                     # asks for, the toolbar (order, Show ▾, Size, Export ▾) every clip
+    │                     # asks for, the toolbar (Play, order, Show ▾, Size, Export ▾) every clip
     │                     # grid has, a ClickLayer (pick mode) over the page's own click
     ├── montage_export.py # Export ▾ and pick mode for every clip grid: ExportSource (what a page
     │                     # hands its montage), PickBar, MontageExport (the writers, one copy)

@@ -95,6 +95,8 @@ class ExportSource:
 
     ``clips``: the grid's clips as ``api.clip_montage.MontageClip``, in grid order, one per tile,
     each its own span (the context is widened here) and ranked by its place on the grid.
+    ``total``: how many clips the cluster has, more than ``clips`` when the grid holds only the
+    first of them (``live_montage.first_shown``): the menu says so.
     ``experiment_dir``: where the source video is read from. ``origin``: where the clips came
     from, for the CSV list (``api.clip_montage.MontageOrigin``). ``name``: the stem a suggested
     file name starts with ("climb"). ``empty``: why there is nothing to export while the grid
@@ -102,18 +104,26 @@ class ExportSource:
     """
 
     clips: Callable[[], Sequence]
+    total: Callable[[], int]
     experiment_dir: Callable[[], Path]
     origin: Callable[[], object]
     name: Callable[[], str]
     empty: Callable[[], str]
 
 
-def describe(look, context_s: float, *, picking: bool) -> str:
-    """``Writes what the grid shows: video + masks, as recorded, no context``."""
+def left_out(shown: int, total: int) -> str:
+    """``the first 1,000 of 48,210 clips``, or ``""`` when the grid holds them all."""
+    return f"the first {shown:,} of {total:,} clips" if total > shown else ""
+
+
+def describe(look, context_s: float, *, picking: bool, of: str = "") -> str:
+    """``Writes what the grid shows: video + masks, as recorded, no context``, with ``of``
+    (:func:`left_out`) first when the grid does not hold every clip."""
     from detail.gui.show_menu import context_words, describe_look
 
     shown = describe_look(look).replace(" · ", ", ")
-    line = f"Writes what the grid shows: {shown}, {context_words(context_s)}"
+    parts = ([of] if of else []) + [shown, context_words(context_s)]
+    line = f"Writes what the grid shows: {', '.join(parts)}"
     return f"{line}, in pick order" if picking else line
 
 
@@ -515,6 +525,13 @@ class MontageExport(QObject):
             session=self._session if self._picking else None,
         )
 
+    def _left_out(self) -> str:
+        """What the grid holds of its cluster's clips, while that is not all of them; the
+        picks are chosen one by one, so nothing is left out of those."""
+        if self._picking or self._montage.clip_limit() is None:
+            return ""
+        return left_out(len(self._clips()), int(self._source.total()))
+
     def reason(self) -> str | None:
         """Why nothing can be exported now, or ``None``."""
         if not self._clips():
@@ -528,7 +545,10 @@ class MontageExport(QObject):
         reason = self.reason()
         count = len(self._picks) if self._picking else len(self._clips())
         line = describe(
-            self._montage.look(), self._montage.context_s(), picking=self._picking
+            self._montage.look(),
+            self._montage.context_s(),
+            picking=self._picking,
+            of=self._left_out(),
         )
         self.button.sync(count, line, reason)
         if self.button.pick_action is not None:
@@ -568,7 +588,12 @@ class MontageExport(QObject):
             return
         owner, n = self._montage, len(job.clips)
         what = "picks" if job.picks else "montage"
-        shown = describe(self._montage.look(), job.context_s, picking=job.picks)
+        shown = describe(
+            self._montage.look(),
+            job.context_s,
+            picking=job.picks,
+            of=self._left_out(),
+        )
         shown = shown.split(": ", 1)[1]
         if kind == "video":
             path = ax.ask_save_path(owner, "Export video", self._file(what, MP4), MP4)

@@ -61,6 +61,7 @@ from detail.gui.cluster_strip import EthogramStrip, cluster_colors, ruled
 from detail.gui.collapse import CollapsibleBand
 from detail.gui.grip_splitter import GripSplitter
 from detail.gui.label_panel import path_rows, root_slots, row_path
+from detail.gui.result_views import ReadsWhenShown
 from detail.gui.sizing import emphasis_font, lines, set_available
 from detail.gui.status_color import MUTED, set_label_color
 from detail.gui.tables import (
@@ -224,10 +225,12 @@ def _display(path: str) -> str:
 # --------------------------------------------------------------------------- #
 # the tab
 # --------------------------------------------------------------------------- #
-class LabelBrowseTab(QWidget):
+class LabelBrowseTab(ReadsWhenShown, QWidget):
     """Every labelled instance: filter it, see where it falls, watch any of it."""
 
-    def __init__(self, run, experiment, terms) -> None:
+    def __init__(
+        self, run, experiment, terms, *, read_when_shown: bool = False
+    ) -> None:
         from detail.gui.behavior_query import (
             _ClipPlayer,
         )  # local: avoids an import cycle
@@ -284,7 +287,7 @@ class LabelBrowseTab(QWidget):
         self._pages.addWidget(self._build_empty())
         self._pages.addWidget(self._build_content(_ClipPlayer))
         layout.addWidget(self._pages)
-        self.reload()
+        self._init_read(read_when_shown)
 
     # -- construction --------------------------------------------------------- #
     def _build_empty(self) -> QWidget:
@@ -596,7 +599,7 @@ class LabelBrowseTab(QWidget):
             split.setSizes([width, total - width])
 
     # -- reading (off the UI thread) ------------------------------------------ #
-    def reload(self) -> None:
+    def _read_now(self) -> None:
         run_busy(
             self,
             self._load,
@@ -1037,6 +1040,7 @@ class LabelBrowseTab(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt virtual
         super().showEvent(event)
+        self.read_owed()
         if self._lane_wanted:
             self._read_lane()
 

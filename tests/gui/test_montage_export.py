@@ -27,7 +27,12 @@ from detail.gui.cluster_workspace import ClusterWorkspace
 from detail.gui.montage_export import NOTHING_PICKED, ExportMenu
 from detail.gui.show_menu import ShowButton
 
-from tests.gui.conftest import Pictures, drain_busy_calls, drain_until
+from tests.gui.conftest import (
+    Pictures,
+    drain_busy_calls,
+    drain_until,
+    read_hidden_tabs,
+)
 
 NO_MODIFIER = Qt.KeyboardModifier.NoModifier
 
@@ -44,7 +49,7 @@ def workspace(qapp, fitted_temporal):
     view = handle.node_view()
     a, b = view.children(view.root)[:2]
     handle.name_nodes({a: "climb", b: "rear"})
-    widget = ClusterWorkspace(experiment, handle)
+    widget = read_hidden_tabs(ClusterWorkspace(experiment, handle))
     widget.resize(1400, 900)
     widget.show()
     interpret, audit = widget._interpret, widget._audit
@@ -124,6 +129,7 @@ def test_every_clip_grid_has_one_toolbar(qapp, workspace):
     first = None
     for name, montage in grids.items():
         assert _toolbar(montage) == [
+            "Play",
             "Most",
             "Show ▾",
             "Size",
@@ -131,13 +137,21 @@ def test_every_clip_grid_has_one_toolbar(qapp, workspace):
             "Export ▾",
         ], name
         shape = (
-            _menu(montage.show_button),
+            [t for t in _menu(montage.show_button) if not t.startswith("Clips shown")],
             [a.text() for a in montage.exports.button.actions_by_kind.values()],
             montage.exports.button.pick_action.text(),
         )
         first = first or shape
         assert shape == first, f"{name}'s toolbar differs from INTERPRET's"
     assert grids["AUDIT"].order_button.isHidden(), "AUDIT's order is fixed"
+    assert {
+        name: grid.clip_limit() is not None and bool(grid.show_button.limit_actions)
+        for name, grid in grids.items()
+    } == {
+        "INTERPRET": True,
+        "cluster window": True,
+        "AUDIT": False,
+    }, "a review must show every clip"
     assert not grids["INTERPRET"].order_button.isHidden()
     assert not grids["cluster window"].order_button.isHidden()
     context = [

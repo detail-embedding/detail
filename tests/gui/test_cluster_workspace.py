@@ -47,6 +47,7 @@ from detail.gui.cluster_workspace import TEMPORAL_TERMS, ClusterWorkspace
 from detail.gui.label_panel import label_rows
 from tests.audit_seed import draw
 from tests.gui.conftest import pump_for
+from tests.gui.conftest import read_hidden_tabs
 
 
 def _drain(qapp, predicate, timeout_ms: int = 10_000) -> bool:
@@ -95,6 +96,7 @@ def _workspace(qapp, fitted, terms=None, handle=None):
         if terms is not None
         else ClusterWorkspace(experiment, handle)
     )
+    read_hidden_tabs(workspace)
     # Every tab loads off-thread and a tab's controls are only right once its own load lands;
     # waiting for INTERPRET alone let a walk over all three read BROWSE before it had delivered.
     assert _drain(
@@ -346,7 +348,7 @@ def test_browse_shows_twenty_rows_with_the_player_level_beside_them(
     recording_id = experiment.recordings[0].id
     output = labelled_output(recording_id, 30)
     monkeypatch.setattr(handle, "artifact", lambda: output)
-    workspace = ClusterWorkspace(experiment, handle)
+    workspace = read_hidden_tabs(ClusterWorkspace(experiment, handle))
     browse = workspace._browse
     workspace.show_view("Browse")
     workspace.resize(1400, 1200)
@@ -396,7 +398,7 @@ def test_an_export_with_nothing_selected_is_everything_not_the_clip_on_screen(
     handle = experiment.authored_run(run_id)
     recording_id = experiment.recordings[0].id
     monkeypatch.setattr(handle, "artifact", lambda: labelled_output(recording_id, 5))
-    workspace = ClusterWorkspace(experiment, handle)
+    workspace = read_hidden_tabs(ClusterWorkspace(experiment, handle))
     browse = workspace._browse
     workspace.show_view("Browse")
     assert _drain(qapp, lambda: browse._model.rowCount() == 5)
@@ -610,7 +612,9 @@ def test_building_the_clips_fills_audit_without_reopening_the_run(qapp, fitted):
     view = labelled.node_view()
     labelled.name_nodes({view.children(view.root)[0]: "rear"})
     shutil.rmtree(node_cache_store.cache_path(labelled._run_dir()))
-    workspace = ClusterWorkspace(experiment, experiment.authored_run(run_id))
+    workspace = read_hidden_tabs(
+        ClusterWorkspace(experiment, experiment.authored_run(run_id))
+    )
     interpret, audit = workspace._interpret, workspace._audit
     assert _drain(qapp, lambda: interpret._state is not None and audit._loaded)
     assert audit._pages.currentIndex() == audit.PAGE_EMPTY
@@ -847,6 +851,7 @@ _LIVE_ON_A_SNAPSHOT = {
     ("QLineEdit", "field_search"): "finding a filter field by name is looking",
     # The montage's order: the same clips, sorted another way.
     ("QPushButton", "montage_order"): "ordering the montage is looking at it",
+    ("QPushButton", "montage_play"): "playing the montage's clips is looking at them",
     (
         "ShowButton",
         "montage_show",
@@ -998,7 +1003,7 @@ def test_no_control_that_changes_a_snapshot_is_live_before_the_loads_land(qapp, 
     first, _second = view.children(view.root)
     handle.name_nodes({first: "pinned"})
     snapshot_id = handle.pin(reason="finish")
-    workspace = ClusterWorkspace(experiment, handle.view(snapshot_id))
+    workspace = read_hidden_tabs(ClusterWorkspace(experiment, handle.view(snapshot_id)))
     unexpected = [
         pair for pair in _enabled_controls(workspace) if pair not in _LIVE_ON_A_SNAPSHOT
     ]
@@ -3624,3 +3629,98 @@ def test_a_screen_with_nothing_to_contrast_is_listed_and_cannot_be_ticked(
         "groups)."
     )
     assert bar.screen("cmp_14").leaves is None
+
+
+# --- a run too large to put on the page whole ------------------------------------------------ #
+def test_browse_and_audit_read_the_run_only_once_their_tab_is_opened(qapp, fitted):
+    """**The class: work done for a tab nobody opened.** Each hidden view read the whole run as
+    the page was built, and again after every label, and held what it read."""
+    experiment, run_id = fitted
+    workspace = ClusterWorkspace(experiment, experiment.authored_run(run_id))
+    workspace.show()
+    try:
+        interpret, browse, audit = (
+            workspace._interpret,
+            workspace._browse,
+            workspace._audit,
+        )
+        assert _drain(qapp, lambda: interpret._clips is not None)
+        interpret.changed.emit()  # as a label written does
+        pump_for(qapp, 200)
+        assert not browse._loaded and not audit._loaded, "read while hidden"
+        workspace.show_view("Browse")
+        assert _drain(qapp, lambda: browse._loaded)
+        assert not audit._loaded
+        workspace.show_view("Audit")
+        assert _drain(qapp, lambda: audit._loaded)
+        # An edit made while a tab is behind another is read when it comes back.
+        workspace.show_view("Interpret")
+        interpret.changed.emit()
+        assert browse._read_owed
+        workspace.show_view("Browse")
+        assert not browse._read_owed
+    finally:
+        workspace.close()
+
+
+def test_a_cluster_over_the_limit_shows_its_first_clips_and_says_so(
+    qapp, fitted, monkeypatch
+):
+    """**The class: objects made per item of a set with no bound.** The root of a run holds every
+    clip in it; the page made several objects for each before it could draw thirty tiles.
+    """
+    from detail.gui import live_montage
+
+    monkeypatch.setattr(live_montage, "CLIPS_SHOWN", 3)
+    monkeypatch.setattr(live_montage, "CLIPS_SHOWN_CHOICES", (3, 5))
+    _experiment, _handle, workspace = _workspace(qapp, fitted)
+    interpret = workspace._interpret
+    interpret.select(interpret._view.root)
+    assert _drain(qapp, lambda: interpret._clips is not None)
+    montage, total = interpret.montage(), len(interpret._clips)
+    assert total > 5
+    whole = interpret._clips.order(montage.order(), seed=int(interpret._view.root))
+    assert interpret.montage_order() == whole[:3].tolist()
+    assert len(montage.clips()) == len(interpret.export_clips()) == 3
+    assert f"{total:,} clips, 3 shown" in interpret.label_bar().figures.text()
+    montage.exports.sync()
+    assert (
+        f"the first 3 of {total:,} clips"
+        in montage.exports.button.describe_action.text()
+    )
+    popout = interpret.open_window()
+    try:
+        assert _drain(qapp, lambda: popout._clips is not None)
+        assert len(popout.montage.clips()) == 3
+        popout.montage.set_clip_limit(5)
+        assert len(popout.montage.clips()) == 5
+        assert "5 shown" in popout.bar.figures.text()
+    finally:
+        popout.close()
+    montage.set_clip_limit(5)
+    assert interpret.montage_order() == whole[:5].tolist()
+
+    # A filter whose matches sit past the cut brings them onto the grid.
+    late = int(whole[-1])
+    every = np.zeros(total, dtype=bool)
+    every[late] = True
+    monkeypatch.setattr(
+        type(interpret._selection), "is_empty", property(lambda self: False)
+    )
+    monkeypatch.setattr(
+        interpret, "_match_clips", lambda: setattr(interpret, "_every_passed", every)
+    )
+    interpret._apply_matching()
+    assert late in interpret.montage_order() and len(montage.clips()) == 5
+    assert [c.matching for c in montage.clips()].count(True) == 1
+
+
+def test_removed_clips_are_counted_over_the_whole_cluster(qapp, fitted):
+    from detail.gui.node_workspace import clip_count_text
+
+    _experiment, _handle, workspace = _workspace(qapp, fitted)
+    interpret = workspace._interpret
+    clips = interpret._clips
+    interpret._taken = {interpret._clip_key(i): {} for i in (0, len(clips) - 1)}
+    text = clip_count_text(interpret, clips, 1)
+    assert text == f"{len(clips):,} clips, 1 shown · 2 removed"

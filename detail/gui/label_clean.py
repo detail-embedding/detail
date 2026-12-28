@@ -420,6 +420,7 @@ class ReviewPane(QWidget):
             aligned_key=ALIGNED_KEY.replace("label_check", keys, 1),
             look_key=LOOK_KEY.replace("label_check", keys, 1),
             context_key=CONTEXT_KEY.replace("label_check", keys, 1),
+            limit_key=None,  # a review is finished once every clip has been on screen
             export=export,
         )
         # The order is fixed: least typical first.

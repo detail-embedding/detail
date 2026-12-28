@@ -122,6 +122,7 @@ from detail.gui.live_montage import (
     LiveMontage,
     MontageClip,
     context_span,
+    first_shown,
 )
 from detail.gui.match_key import TreeKeyRow
 from detail.gui.match_key import one_sided
@@ -141,6 +142,8 @@ TREE_HEIGHT_KEY = "interpret/tree_height_dragged"
 ALIGNED_KEY = "interpret/montage_aligned"
 #: The context **Show ▾** plays either side of each of Interpret's clips, kept for the page.
 CONTEXT_KEY = "interpret/montage_context"
+#: Where *Clips shown* is kept (``live_montage.CLIPS_SHOWN_CHOICES``).
+LIMIT_KEY = "interpret/montage_clips_shown"
 #: What **Show ▾** draws on Interpret's montage (``show_menu``).
 LOOK_KEY = "interpret/montage_look"
 #: Tile rows the montage keeps when the tree takes the height for every level.
@@ -346,15 +349,20 @@ def show_label_state(page, bar: LabelBar, node: int) -> None:
     bar.quick.show_node(node, own, choices)
 
 
-def clip_count_text(page, clips) -> str:
-    """ "48 clips · 6 removed": ``clips``' count, and how many AUDIT took out of the label."""
+def clip_count_text(page, clips, shown: int) -> str:
+    """ "48 clips · 6 removed": ``clips``' count, and how many AUDIT took out of the label;
+    "48,210 clips, 1,000 shown" when the grid holds only ``shown`` of them."""
     n = len(clips)
     text = f"{n:,} clip{'s' if n != 1 else ''}"
-    out = (
-        sum(1 for i in range(n) if page._clip_key_of(clips, i) in page._taken)
-        if page._taken
-        else 0
-    )
+    if shown < n:
+        text += f", {shown:,} shown"
+    out = 0
+    if page._taken:
+        # Only a clip starting where a removed one does can be it: the rest are never looked
+        # up, on a cluster that can hold millions.
+        starts = np.fromiter((int(key[2]) for key in page._taken), dtype=np.int64)
+        near = np.flatnonzero(np.isin(clips.start_ns, starts))
+        out = sum(1 for i in near if page._clip_key_of(clips, int(i)) in page._taken)
     if out:
         text += f" · {out:,} removed"
     return text
@@ -591,10 +599,13 @@ class NodeInterpretTab(QWidget):
         #: The ticked screen, when its effects are known: what the tree is coloured by
         #: while the Differences tab is open, and whose kept clusters it frames on Filters.
         self._effect_screen: ScreenChoice | None = None
-        #: The selected cluster's clips, in the montage's order, and each condition's pass.
+        #: The selected cluster's clips; all of them in the montage's order, and the ones the
+        #: grid holds (`_first_shown`); each condition's pass, and every condition's together.
         self._clips = None
+        self._full_order = np.zeros(0, dtype=np.int64)
         self._order = np.zeros(0, dtype=np.int64)
         self._passed: dict[tuple, np.ndarray] = {}
+        self._every_passed = np.zeros(0, dtype=bool)
         self._clip_reader: BackgroundCall | None = None
         self._clip_request = 0
         self._tracking: dict[str, str] = {}
@@ -781,8 +792,10 @@ class NodeInterpretTab(QWidget):
             aligned_key=ALIGNED_KEY,
             look_key=LOOK_KEY,
             context_key=CONTEXT_KEY,
+            limit_key=LIMIT_KEY,
             export=ExportSource(
                 clips=self.export_clips,
+                total=lambda: 0 if self._clips is None else len(self._clips),
                 experiment_dir=lambda: self._experiment.dir,
                 origin=self._origin,
                 name=self._export_stem,
@@ -798,6 +811,9 @@ class NodeInterpretTab(QWidget):
         self._montage.setMinimumHeight(self._montage.height_for_rows(1))
         self._montage.order_changed.connect(self._on_order)
         self._montage.context_changed.connect(lambda _s: self._on_context())
+        self._montage.limit_changed.connect(
+            lambda _n: self._on_order(self._montage.order())
+        )
         self._montage.clip_activated.connect(self._play_clip)
         self._montage.clip_context_requested.connect(self._on_clip_menu)
         self._montage.set_hover_text(self._hover_text)
@@ -1889,9 +1905,29 @@ class NodeInterpretTab(QWidget):
         """Each of the montage's clips meets the filters or is drawn grey; the per-condition
         ✓ / ✗ for the hover come from the same rule (``clip_matches`` on one condition).
         """
+        self._match_clips()
+        if self._clips is None or not len(self._clips):
+            return
+        order = self._first_shown()
+        if not np.array_equal(order, self._order):
+            # More clips than the grid holds: the filter changes which it holds.
+            self._order = order
+            self._show_tiles(keep_scroll=False)
+        self._mark_matching()
+
+    def _mark_matching(self) -> None:
+        if self._clips is not None and len(self._clips):
+            self._montage.set_matching(
+                self._every_passed[self._order].tolist(),
+                filtered=not self._selection.is_empty,
+            )
+
+    def _match_clips(self) -> None:
+        """Which of the cluster's clips meet each condition (``_passed``) and all of them."""
         clips = self._clips
         if clips is None or not len(clips):
             self._passed = {}
+            self._every_passed = np.zeros(0, dtype=bool)
             return
         selection = self._selection
         self._passed = {
@@ -1907,9 +1943,7 @@ class NodeInterpretTab(QWidget):
         every = np.ones(len(clips), dtype=bool)
         for flags in self._passed.values():
             every &= flags
-        self._montage.set_matching(
-            every[self._order].tolist(), filtered=not selection.is_empty
-        )
+        self._every_passed = every
 
     def _hover_text(self, index: int) -> str:
         clips = self._clips
@@ -1977,18 +2011,34 @@ class NodeInterpretTab(QWidget):
         or context switch drew the previous node's tiles back.
         """
         self._clips = None
-        self._order = np.zeros(0, dtype=np.int64)
+        self._order = self._full_order = np.zeros(0, dtype=np.int64)
         self._passed = {}
         self._montage.set_clips([])
 
     def _show_clips(self, node: int, clips, *, keep_scroll: bool = False) -> None:
         self._clips = clips
-        self._order = clips.order(self._montage.order(), seed=int(node))
+        self._full_order = clips.order(self._montage.order(), seed=int(node))
+        self._match_clips()
+        self._order = self._first_shown()
+        self._show_tiles(keep_scroll=keep_scroll)
+        self._mark_matching()
+
+    def _first_shown(self) -> np.ndarray:
+        """The clips the grid holds of the cluster's, in its order: up to *Clips shown*, those
+        that meet the filters first in line (``live_montage.first_shown``)."""
+        filtered = not self._selection.is_empty
+        return first_shown(
+            self._full_order,
+            self._montage.clip_limit(),
+            self._every_passed if filtered else None,
+        )
+
+    def _show_tiles(self, *, keep_scroll: bool) -> None:
+        """The tiles, their count and their pictures, for ``_order``."""
         names = self._view.recording_names
         self._montage.set_clips(self._tiles(names), keep_scroll=keep_scroll)
         self._show_clip_count()
         self._set_source()
-        self._apply_matching()
 
     def _set_source(self, *, keep_pictures: bool = False) -> None:
         """The montage's pictures, from the page's catalog, for its clips in its order."""
@@ -2051,7 +2101,7 @@ class NodeInterpretTab(QWidget):
 
     def _show_clip_count(self) -> None:
         """ "48 clips · 6 removed" in the label bar's figures."""
-        self._clip_text = clip_count_text(self, self._clips)
+        self._clip_text = clip_count_text(self, self._clips, len(self._order))
         self._show_figures()
 
     def _mark_taken(self) -> None:
@@ -2324,7 +2374,7 @@ class NodeInterpretTab(QWidget):
 
     def export_clips(self) -> list:
         """The montage's clips in its order as ``api.clip_montage.MontageClip`` — what
-        **Export ▾** writes (``montage_export.ExportSource``): every clip, each its own span,
+        **Export ▾** writes (``montage_export.ExportSource``): each its own span,
         ranked by its place in the order. The exports read the source video, not the previews.
         """
         from detail.api import clip_montage as montage_api
@@ -2841,7 +2891,7 @@ class NodeInterpretTab(QWidget):
         return self._label_bar
 
     def montage_order(self) -> list[int]:
-        """The selected cluster's clips, as indices into its ``ClipTable``, in montage order."""
+        """The clips on the grid, as indices into the cluster's ``ClipTable``, in its order."""
         return [int(i) for i in self._order]
 
 

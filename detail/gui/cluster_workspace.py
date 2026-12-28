@@ -1,7 +1,7 @@
 """The workspace a clustering run is interpreted in (§21/§22): INTERPRET, AUDIT, BROWSE.
 
 INTERPRET is ``gui/node_workspace.NodeInterpretTab``: the label field and the filters, the merge
-tree shaded by what matches them, and every clip of the selected cluster playing under it. AUDIT
+tree shaded by what matches them, and the selected cluster's clips under it. AUDIT
 is the shared §19 reliability audit and BROWSE the instances the current labels yield; both read
 only the artifact, so they follow every label the moment the output catches up.
 
@@ -142,7 +142,7 @@ def cluster_view_specs(
     specs = [
         (
             INTERPRET,
-            f"Label {terms.units}: the tree, the filters, and every clip playing.",
+            f"Label {terms.units}: the tree, the filters, and each cluster's clips.",
         ),
         (
             AUDIT,
@@ -280,10 +280,10 @@ class ClusterWorkspace(MultiViewWorkspace):
         layout.setContentsMargins(0, 0, 0, 0)
         self._tabs = _CurrentTabWidget()
         self._interpret = NodeInterpretTab(run, experiment, terms)
-        self._browse = LabelBrowseTab(run, experiment, terms)
+        self._browse = LabelBrowseTab(run, experiment, terms, read_when_shown=True)
         # The browse list is a view of the artifact, which every authored edit reprojects, so it
         # has to follow rather than hold whatever it read when the tab was built.
-        self._audit = LabelCheckTab(experiment, run)
+        self._audit = LabelCheckTab(experiment, run, read_when_shown=True)
         # Both views read the artifact, which every authored edit reprojects, so both follow
         # rather than hold whatever they read when the tab was built. Renaming a cluster changes
         # what the audit is asking about.

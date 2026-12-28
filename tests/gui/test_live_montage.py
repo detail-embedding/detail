@@ -30,12 +30,16 @@ from detail.gui.live_montage import LiveMontage, MontageClip  # noqa: E402
 
 
 def _montage(**keys) -> LiveMontage:
-    """A montage on its own: the page's keys as given, a context key and no exports."""
+    """A montage on its own, playing: the page's keys as given, a context key, every clip and
+    no exports."""
     from tests.gui.conftest import export_source
 
     keys.setdefault("context_key", "interpret/test_context")
+    keys.setdefault("limit_key", None)
     keys.setdefault("export", export_source())
-    return LiveMontage(**keys)
+    montage = LiveMontage(**keys)
+    montage.set_playing(True)  # a grid opens paused
+    return montage
 
 
 SECOND = 1_000_000_000
@@ -1601,3 +1605,79 @@ def test_a_request_posted_as_the_worker_goes_idle_is_still_served(qapp, monkeypa
     until(qapp, lambda: 1 in served, "the request posted as the worker went idle")
     worker.stop()
     finished(worker, "the stopped picture worker")
+
+
+# --- opening paused, and how many clips a grid holds ------------------------------------- #
+def _page_montage(**keys) -> LiveMontage:
+    """A montage as a page builds one: paused, holding up to *Clips shown*."""
+    from tests.gui.conftest import export_source
+
+    return LiveMontage(
+        aligned_key="interpret/test_aligned",
+        look_key=None,
+        context_key="interpret/test_context",
+        export=export_source(),
+        **{"limit_key": "interpret/test_limit", **keys},
+    )
+
+
+def test_a_grid_opens_paused_on_its_first_pictures_and_plays_when_asked(qapp):
+    from tests.gui.conftest import drain_until
+
+    montage = _page_montage()
+    source = FakeSource()
+    montage.resize(600, 400)
+    montage.show()
+    try:
+        montage.set_clips([MontageClip(SECOND, i + 1, "") for i in range(6)])
+        montage.set_source(source)
+        assert drain_until(qapp, lambda: len(montage._images) == 6), "still pictures"
+        assert montage.play_button.text() == "Play"
+        assert not montage.is_playing() and not montage._clock.isActive()
+        assert {call[1] for call in source.calls} == {
+            0
+        }, "only first pictures were read"
+
+        montage.play_button.click()
+        assert montage.play_button.text() == "Pause" and montage._clock.isActive()
+        assert drain_until(qapp, lambda: montage.offset_ns(0) > 0)
+
+        montage.set_clips([MontageClip(SECOND, 1, "another cluster")])
+        assert montage._clock.isActive(), "playing carries over to the next cluster"
+        montage.play_button.click()
+        assert not montage._clock.isActive()
+        montage.hide()
+        montage.show()
+        assert (
+            not montage._clock.isActive()
+        ), "a paused grid stays paused when shown again"
+    finally:
+        montage.close()
+
+
+def test_first_shown_keeps_the_order_and_puts_matches_first_in_line():
+    order = np.array([7, 3, 5, 1, 0, 2, 6, 4])
+    assert lm.first_shown(order, None).tolist() == order.tolist()
+    assert lm.first_shown(order, 8).tolist() == order.tolist()
+    assert lm.first_shown(order, 3).tolist() == [7, 3, 5]
+    matching = np.isin(np.arange(8), (0, 6))
+    assert lm.first_shown(order, 3, matching).tolist() == [
+        7,
+        0,
+        6,
+    ], "in the grid's order"
+    assert lm.first_shown(order, 1, matching).tolist() == [0]
+
+
+def test_clips_shown_is_chosen_on_the_show_menu_and_kept(qapp):
+    montage = _page_montage()
+    assert montage.clip_limit() == lm.CLIPS_SHOWN == 1000
+    asked = []
+    montage.limit_changed.connect(asked.append)
+    montage.show_button.limit_actions[5000].trigger()
+    assert asked == [5000] and montage.clip_limit() == 5000
+    assert _page_montage().clip_limit() == 5000, "kept under the page's key"
+    whole = _page_montage(limit_key=None)
+    assert whole.clip_limit() is None and not whole.show_button.limit_actions
+    with pytest.raises(ValueError, match="shows every clip"):
+        whole.set_clip_limit(250)

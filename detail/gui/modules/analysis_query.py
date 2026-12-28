@@ -791,8 +791,10 @@ class _CalibrateTab(QWidget):
             aligned_key=CALIBRATE_ALIGNED_KEY,
             look_key=CALIBRATE_LOOK_KEY,
             context_key=CALIBRATE_CONTEXT_KEY,
+            limit_key=None,  # the cutoff is judged on every clip it keeps
             export=ExportSource(
                 clips=self.export_clips,
+                total=lambda: len(self._montage.clips()),
                 experiment_dir=lambda: self._experiment.dir,
                 origin=lambda: None,
                 name=self._export_stem,
