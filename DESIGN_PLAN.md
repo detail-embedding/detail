@@ -8479,7 +8479,13 @@ too, and the hardcoded status tuple in `gui/pages.py` reads the flag instead of 
   staging directory the other was writing into). `AuthoredRun` holds one lock per run directory
   across the whole of `_edit`, reprojection included. A lock rather than a refusal: the second edit
   is a real thing the user asked for, it is already off the UI thread so waiting costs nothing, and
-  raising would surface as an error box for an ordinary double-click.
+  raising would surface as an error box for an ordinary double-click. The lock is a file,
+  `edit.lock` in the run directory (`api/authored_run.py::_edit_lock`), so it also holds between
+  the app and a command on one computer (#306): `reproject`, `bring_frame_views_current` and
+  `rebuild_node_cache` take it too. An edit holds it for as long as its reprojection takes, so
+  the one waiting reports the stage `waiting` through `progress` every `atomic.WAIT_POLL_S`, and a
+  cancel raised from `progress` ends the wait with nothing written. Guard:
+  `tests/api/test_authored_run_concurrency.py`.
 - **An interrupted operation leaves authored state intact**, because it lives in different files
   from the compute output. The log survives by construction, so a crash mid-operation costs the
   operation and nothing the user typed.

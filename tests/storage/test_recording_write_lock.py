@@ -17,7 +17,9 @@ then wrote back what it had read.
 **The rule.** The helper takes the lock, not its caller. ``recording.yaml`` is edited through
 ``recording_store.update_recording``, an example set through ``example_sets.update_set``,
 ``analysis.yaml`` through ``analysis_runs``' setters, and ``config.yaml`` and ``job.json`` as
-``tests/api/test_experiment_number.py`` and ``tests/executor/test_envelope_writers.py`` say.
+``tests/api/test_experiment_number.py`` and ``tests/executor/test_envelope_writers.py`` say,
+and an authored run's state under the run's ``edit.lock``
+(``tests/api/test_authored_run_concurrency.py``).
 What an edit decides from the record (a free id, a name not taken) it decides inside. A step
 made of several edits holds ``recording_lock`` around them; it is re-entrant within a thread.
 

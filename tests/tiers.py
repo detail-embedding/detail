@@ -568,6 +568,10 @@ UNIT_EXEMPTIONS = {
     "the liveness probe is only wrong against a real process, so nothing smaller tests it; "
     "no workload. 4.7 s for the file on Windows (three PowerShell CIM lookups ~0.6 s each, "
     "two repo-wide AST scans ~1 s each)",
+    "tests/api/test_authored_run_concurrency.py": "one spawned interpreter holds a run's "
+    "edit lock and does nothing else: a lock of the process passes every test made of "
+    "threads, so the app beside a command needs a second process. 0.4 s for that test, "
+    "1.4 s for the file on Windows",
     "tests/api/test_experiment_number.py": "two spawned interpreters write config.yaml at "
     "once, no workload: a lost update needs two processes, and the guard of the "
     "experiment's number belongs where it runs at every stage. 0.7 s for that test, 1.4 s "
