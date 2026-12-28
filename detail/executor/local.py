@@ -29,6 +29,7 @@ from pathlib import Path
 from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
+from detail.core import gpus
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError

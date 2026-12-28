@@ -439,6 +439,8 @@ detail/
 ├── cli.py                # click-based CLI; entry point `detail` (or `python -m detail`)
 ├── cli_paths.py          # UserPath: the one path type for every CLI path option (expands `~`)
 ├── cli_compute.py        # --backend / --device for every command; left out, the stage picks
+├── cli_queue.py          # §15 *The job queue in the API, the CLI and the app*: `--no-wait`, one option
+│                         # and one help text for the commands that queue a run
 ├── cli_keypoints.py      # §26: the `keypoints` command group, registered on cli.py's root
 │                         # group — its own module so the keypoint work never edits one region of cli.py
 ├── cli_numbers.py        # the finite float option types every float option in cli*.py uses
