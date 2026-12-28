@@ -465,7 +465,12 @@ class Queue:
         ``cancel_model``, ``cancel_dataset``, ``cancel_export``, ``cancel_distill``),
         which is also the way out of an entry a restart cut off. For one recording: a
         waiting one is cancelled in the queue, and one that runs is stopped
-        (``Recording.cancel_run``); the entry stays for its other recordings.
+        (``Recording.cancel_run``); the entry stays for its other recordings. One
+        that the queue has given its GPUs or its slot, and whose worker its run's
+        coordinator has not started yet, is neither: the queue writes the cancel on
+        its piece, and the coordinator starts no worker for it, or stops the one it
+        has just started, and records the recording ``cancelled``. That happens
+        within a moment of this call, not before it returns.
 
         The entry's experiment is opened for this (``Experiment.open``) and let go of
         afterwards when this process did not have it before. An entry the queue does

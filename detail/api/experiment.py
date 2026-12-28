@@ -29,6 +29,7 @@ from detail.api.queue import Queue
 from detail.api.queue import queued_readers
 from detail.api.queue import refuse_if_read
 from detail.api.queue import waiting_text
+from detail.api.recording import CancelledBeforeStartError
 from detail.api.recording import Recording
 from detail.api.recording import _RecordedRun
 from detail.configs.dataset_export import DatasetExportConfig
@@ -690,6 +691,13 @@ class RunOrchestrator:
     wait for its end, and ``finished``. How many recordings run at once is what the
     scheduler gave. The run ends when every piece has ended.
 
+    **A cancel of one recording that was given something is this coordinator's to act
+    on.** The scheduler cannot end such a piece itself: the worker may be starting at
+    that moment, on GPUs that would go to the next piece. It writes the cancel on the
+    piece (``cancel_requested``) and keeps the piece's GPUs for it. This starts no
+    worker for such a piece, or stops the one it started, at once, and its ``finished``
+    is what ends the piece.
+
     ``queue`` is the run's entry in the queue; left out, the one the scheduler named
     when it started this process. ``status`` is the record's status as the coordinator
     found it: ``pending`` until the first piece starts."""
@@ -770,6 +778,9 @@ class RunOrchestrator:
         self._threads: dict[str, threading.Thread] = {}
         #: The pieces whose end this coordinator has recorded.
         self._ended: set[str] = set()
+        #: The pieces whose job this coordinator has stopped, or is stopping, because
+        #: the queue was asked to cancel the recording after it was given something.
+        self._stopped_for_cancel: set[str] = set()
         #: Set when queue.json no longer lists the run's entry.
         self._left_queue = False
         #: What took a piece's thread out of its work, for the run's own loop to raise.
@@ -948,6 +959,25 @@ class RunOrchestrator:
         key = str(piece.get("key"))
         state = piece.get("state")
         running = self._threads.get(key)
+        if piece.get(queue_store.CANCEL_REQUESTED) is True and state in (
+            "starting",
+            "running",
+        ):
+            # A cancel of this one recording, which came after the queue had given
+            # it something. The piece keeps its GPUs until this coordinator says
+            # `finished`.
+            granted_at = piece.get("granted_at")
+            if running is not None and running.is_alive():
+                # Its thread starts no worker once it sees the cancel; a worker it
+                # had already started is stopped here.
+                self._stop_cancelled(key, wait=False)
+            elif state == "starting" and not (
+                key in taken and taken[key] == granted_at
+            ):
+                # Not taken yet: no worker is started for it.
+                taken[key] = granted_at
+                self._record_cancelled_before_start(key)
+            return
         if state == "starting":
             granted_at = piece.get("granted_at")
             if (running is not None and running.is_alive()) or (
@@ -980,6 +1010,48 @@ class RunOrchestrator:
                 status=JobStatus.FAILED.value,
                 error=f"run {self.id} has no recording {key}",
             )
+
+    def _record_cancelled_before_start(self, key: str) -> None:
+        """One recording the queue had given something, cancelled before a worker was
+        started for it: recorded as a waiting recording's cancel is, and told to the
+        queue, whose piece ends with this ``finished``."""
+        if key in self._ended or key not in self._recording_ids:
+            return
+        prior = self._per_recording.get(key) or {}
+        self._record_end(
+            key,
+            {
+                "run_id": prior.get("run_id"),
+                "status": JobStatus.CANCELLED.value,
+                "error": _CANCELLED_BEFORE_START,
+            },
+        )
+
+    def _stop_cancelled(self, key: str, *, wait: bool) -> None:
+        """Stop the job of a recording that the queue was asked to cancel after its
+        worker was started. Once for each job; nothing while the recording has no job
+        yet. The recording's own thread then records how the job ended and tells the
+        queue ``finished``, as for any job.
+
+        Args:
+            wait: Stop it in the calling thread. Otherwise in a thread of its own: the
+                run's loop must not wait on one job while it has other pieces to start.
+        """
+        with self._lock:
+            run = self._live.get(key)
+            if run is None or key in self._stopped_for_cancel:
+                return
+            self._stopped_for_cancel.add(key)
+        what = f"the cancelled job for {key}"
+        if wait:
+            _stop_abandoned_job(run, what)
+        else:
+            threading.Thread(
+                target=_stop_abandoned_job,
+                args=(run, what),
+                name=f"stop-{key}",
+                daemon=True,
+            ).start()
 
     def _record_not_run(self, key: str, piece: Mapping) -> None:
         """One waiting recording that the queue cancelled: recorded as not run."""
@@ -1180,6 +1252,11 @@ class RunOrchestrator:
                 grant,
                 code=code_copies.current_copy(),
             )
+        except CancelledBeforeStartError:
+            # The cancel came while the recording's check ran: nothing was reserved,
+            # and no worker was started.
+            self._record_cancelled_before_start(sid)
+            return
         except Exception as exc:  # noqa: BLE001 — boundary; record + continue
             # A recording whose check fails at its start ends `failed` with the check's
             # message, and no worker is started.
@@ -1209,6 +1286,13 @@ class RunOrchestrator:
                 stage_run_id=run.id,
                 run_dir=Path(run_dir).relative_to(self._experiment.dir).as_posix(),
             )
+        # A cancel of this recording that came between its check and here: the worker
+        # has been started, and is stopped at once, before its runner has begun where
+        # the worker is still starting (a job whose cancel marker is set runs nothing).
+        # The queue has kept the piece's GPUs for it meanwhile. A cancel that comes
+        # after this look is seen by the run's own loop (`_look_at`).
+        if queue_store.piece_cancel_requested(grant.entry_id, grant.step, grant.key):
+            self._stop_cancelled(sid, wait=True)
         self._follow(sid, run)
 
     def _follow(self, sid: str, run) -> None:

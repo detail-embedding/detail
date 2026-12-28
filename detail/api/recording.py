@@ -211,6 +211,13 @@ def _copied_from(origin: dict | None) -> Path | None:
         return None
 
 
+class CancelledBeforeStartError(RuntimeError):
+    """The queue was asked to cancel this recording while its check ran, after the queue
+    had given the recording its GPUs or its slot. Nothing was reserved in
+    ``recording.yaml`` and no worker was started; the run's coordinator records the
+    recording as cancelled before it started."""
+
+
 class _RecordedRun(RunHandle):
     """Run handle that writes its final status back to a recording.yaml run list.
 
@@ -2607,10 +2614,11 @@ class Recording:
         queue*).
 
         The recording's start path: the lock call, which returns at once in a process
-        that has the experiment; the upstream spec resolved; the full ``validate``; the
-        experiment's number for the checked config (nothing to do: the run's launch
-        raised it); the ``recording.yaml`` entry reserved ``pending`` under a new id;
-        and ``LocalExecutor.start``, which starts the worker from ``code`` with
+        that has the experiment; the upstream spec resolved; the full ``validate``; a
+        look at whether the queue was asked to cancel the recording while that check
+        ran; the experiment's number for the checked config (nothing to do: the run's
+        launch raised it); the ``recording.yaml`` entry reserved ``pending`` under a
+        new id; and ``LocalExecutor.start``, which starts the worker from ``code`` with
         ``grant``'s GPUs.
 
         Args:
@@ -2625,6 +2633,8 @@ class Recording:
                 recording is checked again when it starts.
             ModelNotReadyError: If a model-backed stage's weights/credentials are not
                 in place.
+            CancelledBeforeStartError: The queue was asked to cancel the recording
+                while its check ran. Nothing was reserved and no worker was started.
         """
         experiment_lock.require_experiment_lock(self._experiment_dir)
         import_runner_modules(_PIPELINE_RUNNERS)
@@ -2640,6 +2650,15 @@ class Recording:
         # with no lineage parent.
         config = module.resolve_upstream_spec(self.dir, data, config)
         config = module.validate(self.dir, data, config)
+        # A cancel of this one recording that came while the check ran: the queue's
+        # file says so on the recording's piece. Asked here, after the check and
+        # before anything is reserved, so such a recording leaves no run behind. One
+        # that comes after this look is acted on by the coordinator, which stops the
+        # worker it has started (`RunOrchestrator`).
+        if queue_store.piece_cancel_requested(grant.entry_id, grant.step, grant.key):
+            raise CancelledBeforeStartError(
+                f"{self.id} was cancelled while it was starting"
+            )
         experiment_store.require_features(self._experiment_dir, config)
         # Reserve the id + record atomically (under the recording lock) so concurrent runs on
         # this recording — e.g. several embeddings pinned to different GPUs — never collide on the
