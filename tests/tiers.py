@@ -261,6 +261,9 @@ GUARD_FILES = frozenset(
         "tests/storage/test_zarr_seam.py",
         # Runs the race a source scan cannot see: a missing lock around metadata.csv edits.
         "tests/storage/test_user_tables.py",
+        # Scans for a record written back outside its lock, and lands a second writer inside
+        # each edit of recording.yaml: nothing fails when an edit is lost.
+        "tests/storage/test_recording_write_lock.py",
         # Pins the preview cache's keys, layout and encode parameters, and the node cache's
         # version: a change there makes every user rebuild, and no fresh-cache test sees it.
         "tests/storage/test_cache_compat.py",
@@ -565,6 +568,10 @@ UNIT_EXEMPTIONS = {
     "the liveness probe is only wrong against a real process, so nothing smaller tests it; "
     "no workload. 4.7 s for the file on Windows (three PowerShell CIM lookups ~0.6 s each, "
     "two repo-wide AST scans ~1 s each)",
+    "tests/api/test_authored_run_concurrency.py": "one spawned interpreter holds a run's "
+    "edit lock and does nothing else: a lock of the process passes every test made of "
+    "threads, so the app beside a command needs a second process. 0.4 s for that test, "
+    "1.4 s for the file on Windows",
     "tests/api/test_experiment_number.py": "two spawned interpreters write config.yaml at "
     "once, no workload: a lost update needs two processes, and the guard of the "
     "experiment's number belongs where it runs at every stage. 0.7 s for that test, 1.4 s "
