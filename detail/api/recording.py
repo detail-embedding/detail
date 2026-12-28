@@ -122,6 +122,10 @@ def _downstream_edges(module_id: str) -> list[tuple[str, str, str]]:
 STAGE_TIMESTAMPS = "Reading timestamps"
 STAGE_COPYING = "Copying"
 
+#: Held while a video is added to the recording (``add_video_part``). Its own lock and not
+#: ``recording_lock``: a copy takes minutes, and every other edit of the recording goes on.
+VIDEO_LOCK_FILENAME = "video.lock"
+
 
 def _size_label(done: int, total: int) -> str:
     """Human byte progress — GB for large files, MB otherwise."""
@@ -351,6 +355,10 @@ class Recording:
         location). The external source is only read, never modified. ``t_ns`` is each frame's
         time, global across parts (offset by the cumulative duration before it, Tenet 8).
 
+        One video is added to a recording at a time: a part's number, file and offset follow
+        from the parts before it. A second one waits, saying so through ``progress``, and is
+        the part after.
+
         Raises:
             FileNotFoundError: If ``path`` is not a file.
             ValueError: If a reference import is missing/mismatched against its video root.
@@ -361,6 +369,26 @@ class Recording:
         src = Path(path)
         if not src.is_file():
             raise FileNotFoundError(f"video file not found: {path}")
+
+        def waiting() -> None:
+            if should_stop is not None and should_stop():
+                raise video_store.ImportStopped()
+            if progress is not None:
+                progress(
+                    STAGE_TIMESTAMPS, 0.0, "waiting: another video is being added here"
+                )
+
+        with atomic.file_lock(self.dir / VIDEO_LOCK_FILENAME, waiting=waiting):
+            self._add_video_part(src, storage, video_root, progress, should_stop)
+
+    def _add_video_part(
+        self,
+        src: Path,
+        storage: str,
+        video_root: str | None,
+        progress: Callable[[str, float, str], None] | None,
+        should_stop: Callable[[], bool] | None,
+    ) -> None:
         reference = storage == "reference"
         rel: str | None = None
         data = recording_store.read_recording(self.dir)
@@ -442,14 +470,6 @@ class Recording:
         ts_rel = f"video/timestamps/generated/{part_name}.csv"
         recording_store.write_timestamps_csv(self.dir / ts_rel, t_ns)
 
-        if index == 0:
-            video.update(
-                fps_container=fps,
-                fps_actual=eff_fps,
-                fps_source="container",
-                resolution=eff_resolution,
-                total_duration_s=0.0,
-            )
         entry = {
             "index": index,
             "id": part_name,  # stable stem for zarr/progress names (Section 3)
@@ -484,10 +504,24 @@ class Recording:
             # putting the video back after a slim import checks a candidate file against
             # (`relink_video_part`). Taken from the copy, which is the file the tool holds.
             entry["fingerprint"] = integrity.file_fingerprint(dest)
-        video["files"].append(entry)
-        video["total_duration_s"] += duration_s
-        data["video"] = video
-        recording_store.write_recording(self.dir, data)
+
+        def change(held: dict) -> None:
+            # The record as it is now, not as it was read above: the copy can take minutes,
+            # and the recording may have been renamed, calibrated or drawn on meanwhile.
+            now = held.get("video") or {"storage": storage, "files": []}
+            if index == 0:
+                now.update(
+                    fps_container=fps,
+                    fps_actual=eff_fps,
+                    fps_source="container",
+                    resolution=eff_resolution,
+                    total_duration_s=0.0,
+                )
+            now["files"].append(entry)
+            now["total_duration_s"] += duration_s
+            held["video"] = now
+
+        recording_store.update_recording(self.dir, change)
 
     def verify_videos(self) -> list[video_integrity.VideoIssue]:
         """Check every video part is present and (for referenced parts) unchanged (Section 2).
@@ -557,10 +591,24 @@ class Recording:
                 "different video, not a move; remove and re-add the recording to use it"
             )
         alias, rel, registered = _relink_root(new, part["source"])
-        part["source"] = {"root": alias, "rel": rel}
-        part["fingerprint"] = current  # a moved/renamed file may have a fresh mtime
-        recording_store.write_recording(self.dir, data)
+        self._update_part(
+            part,
+            source={"root": alias, "rel": rel},
+            fingerprint=current,  # a moved/renamed file may have a fresh mtime
+        )
         return registered
+
+    def _update_part(self, part: dict, **fields) -> None:
+        """Set ``fields`` on the video part ``part`` was read as, found again by its id: the
+        parts may have been reordered since."""
+        stem = recording_store.part_stem(part)
+
+        def change(held: dict) -> None:
+            for entry in recording_store.video_files(held):
+                if recording_store.part_stem(entry) == stem:
+                    entry.update(fields)
+
+        recording_store.update_recording(self.dir, change)
 
     def _put_back_copied_part(
         self,
@@ -627,12 +675,7 @@ class Recording:
             # A cancel raises out of the progress callback mid-copy; nothing half-copied stays.
             staging.unlink(missing_ok=True)
             raise
-        # Re-read: the copy can take minutes, and the recording may have been edited meanwhile.
-        fresh = recording_store.read_recording(self.dir)
-        for entry in fresh["video"]["files"]:
-            if entry.get("id") == part.get("id") and entry.get("file") == part["file"]:
-                entry["fingerprint"] = integrity.file_fingerprint(dest)
-        recording_store.write_recording(self.dir, fresh)
+        self._update_part(part, fingerprint=integrity.file_fingerprint(dest))
 
     def parts_to_locate(self) -> list["LocatablePart"]:
         """The parts Locate video can act on: every referenced part, and each copied part
@@ -678,15 +721,10 @@ class Recording:
 
         Raises:
             ValueError: If keyframes are invalid (see
-                ``storage.spatial.write_arena_keyframes``) or the name is empty
+                ``storage.spatial.write_keyframes``) or the name is empty
                 or already in use within this recording.
         """
-        arena_id = spatial_store.next_arena_id(self.dir)
-        n_vertices = spatial_store.write_arena_keyframes(self.dir, arena_id, keyframes)
-        spatial_store.append_arena_to_recording_yaml(
-            self.dir, arena_id, name, n_vertices
-        )
-        return arena_id
+        return spatial_store.define(self.dir, "arena", name, keyframes)
 
     def arena_dependents(self, arena_id: str) -> list[str]:
         """Tracking run ids that used ``arena_id`` — editing or removing the arena
@@ -821,10 +859,7 @@ class Recording:
             ValueError: If keyframes/active are invalid, or the name is empty or
                 already used within this recording.
         """
-        roi_id = spatial_store.next_id(self.dir, "roi")
-        n = spatial_store.write_keyframes(self.dir, "roi", roi_id, keyframes)
-        spatial_store.append_to_manifest(self.dir, "roi", roi_id, name, n, active)
-        return roi_id
+        return spatial_store.define(self.dir, "roi", name, keyframes, active)
 
     def roi_keyframes(self, roi_id: str) -> list[tuple[int, list[tuple[float, float]]]]:
         """The ROI's polygon keyframes (to reload it into the editor).
@@ -861,10 +896,7 @@ class Recording:
         Returns:
             The auto-assigned stable id (e.g. ``"point_001"``).
         """
-        point_id = spatial_store.next_id(self.dir, "point")
-        n = spatial_store.write_keyframes(self.dir, "point", point_id, keyframes)
-        spatial_store.append_to_manifest(self.dir, "point", point_id, name, n, active)
-        return point_id
+        return spatial_store.define(self.dir, "point", name, keyframes, active)
 
     def point_keyframes(
         self, point_id: str
@@ -3104,17 +3136,15 @@ class Recording:
         recording (e.g. embeddings on separate GPUs) get distinct ids without losing each other's
         records. ``make_record(run_id)`` builds the record once the id is known.
         """
-        with recording_store.recording_lock(self.dir):
-            data = recording_store.read_recording(self.dir)
+        reserved = []
+
+        def change(data: dict) -> None:
             run_id = self._next_run_id(recording_store.every_entry(data, key), prefix)
             data.setdefault(key, []).append(make_record(run_id))
-            recording_store.write_recording(self.dir, data)
-        return run_id
+            reserved.append(run_id)
+
+        recording_store.update_recording(self.dir, change)
+        return reserved[0]
 
     def _set_run_status(self, key: str, run_id: str, status: str) -> None:
-        with recording_store.recording_lock(self.dir):
-            data = recording_store.read_recording(self.dir)
-            for run in recording_store.every_entry(data, key):
-                if run.get("id") == run_id:
-                    run["status"] = status
-            recording_store.write_recording(self.dir, data)
+        recording_store.set_run_status(self.dir, key, run_id, status)

@@ -23,6 +23,7 @@ from typing import Self
 
 from detail.analysis import provenance
 from detail.api.experiment import AnalysisRun, Experiment
+from detail.core import atomic
 from detail.core import run_selection
 from detail.core.dataclasses import reconciled_status
 from detail.core.errors import UserInputError
@@ -1065,18 +1066,38 @@ class ReadOnlyRunError(RuntimeError):
 #:
 #: A lock rather than a refusal: the second edit is a real thing the user asked for, and making it
 #: wait costs nothing (it is already off the UI thread) where raising would surface as an error box
-#: for an ordinary double-click. Keyed by directory rather than held on the instance because a
-#: handle is rebuilt per call — ``experiment.temporal_clustering_run(id)`` returns a new object each
-#: time, so an instance attribute would lock nothing.
-_EDIT_LOCKS: dict[str, threading.Lock] = {}
-_EDIT_LOCKS_GUARD = threading.Lock()
+#: for an ordinary double-click.
+#:
+#: A lock **file** in the run directory, not a lock of this process: the app and a command
+#: (``analysis query-calibrate``, ``temporal-interpret``, ``rebuild``) reach one run from two
+#: processes, and a lock object kept two edits apart only inside each (#306). The run
+#: directory's and not the handle's, because a handle is rebuilt per call:
+#: ``experiment.temporal_clustering_run(id)`` returns a new object each time, so an instance
+#: attribute would lock nothing.
+EDIT_LOCK_FILENAME = "edit.lock"
+
+#: The stage an edit reports while another edit of its run holds the lock.
+STAGE_WAITING = "waiting"
 
 
-def _edit_lock(run_dir) -> threading.Lock:
-    """The lock for one run directory, created on first use."""
-    key = str(run_dir)
-    with _EDIT_LOCKS_GUARD:
-        return _EDIT_LOCKS.setdefault(key, threading.Lock())
+@contextlib.contextmanager
+def _edit_lock(run_dir, progress=None) -> Iterator[None]:
+    """Hold ``run_dir``'s edit lock for the block, across threads and processes.
+
+    An edit holds it through its reprojection, which can take minutes. So the one waiting
+    says so through ``progress`` every ``atomic.WAIT_POLL_S``, and a cancel raised from
+    ``progress`` ends the wait with nothing written: a thread parked in a blocking lock can
+    neither report nor be stopped. With no ``progress`` there is nobody to tell, and it waits.
+    """
+
+    def waiting() -> None:
+        progress(STAGE_WAITING, 0.0, "another change to this run is being saved")
+
+    with atomic.file_lock(
+        Path(run_dir) / EDIT_LOCK_FILENAME,
+        waiting=waiting if progress is not None else None,
+    ):
+        yield
 
 
 def _as_label(source_label: str) -> int | str:
@@ -1536,7 +1557,7 @@ class AuthoredRun(AnalysisRun):
         analyzed unit), so it reports through ``progress(stage, fraction, detail)``.
         """
         self._refuse_if_read_only("reproject")
-        with _edit_lock(self._run_dir()):
+        with _edit_lock(self._run_dir(), progress):
             self._set_stale(True)
             self._project(progress=progress)
             self._set_stale(False)
@@ -1569,7 +1590,7 @@ class AuthoredRun(AnalysisRun):
         # reader can call this unconditionally, whatever state the run is otherwise in.
         if not frame_view.is_pending(self._run_dir()):
             return 0
-        with _edit_lock(self._run_dir()):
+        with _edit_lock(self._run_dir(), progress):
             return self._project_frames(progress=progress)
 
     # — the operation --------------------------------------------------------------------
@@ -1579,12 +1600,12 @@ class AuthoredRun(AnalysisRun):
         instances are.
 
         Every edit funnels through here so the finalize check, the history entry and the
-        reprojection cannot be forgotten by one of them — and, now, so that two of them cannot
-        run at once (see :data:`_EDIT_LOCKS`). The read-modify-write and the reprojection are
-        both inside the lock, because both break when they interleave.
+        reprojection cannot be forgotten by one of them — and so that two of them cannot run at
+        once, in this process or in two (see :func:`_edit_lock`). The read-modify-write and the
+        reprojection are both inside the lock, because both break when they interleave.
         """
         self._refuse_if_read_only(op)
-        with _edit_lock(self._run_dir()):
+        with _edit_lock(self._run_dir(), progress):
             self._refuse_if_finalized(op)
             state = self._read_state()
             entry = mutate(state)

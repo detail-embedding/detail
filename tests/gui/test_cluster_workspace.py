@@ -542,7 +542,8 @@ def test_a_run_whose_job_failed_opens_nothing_and_writes_nothing(qapp, fitted):
     page = AnalysisRunDetailPage(experiment, run_id)
     pump_for(qapp, 1_500)
     after = fingerprint()
-    assert set(after) == set(before)
+    # The record's status may be corrected, under its lock; nothing else is touched.
+    assert set(after) - {"analysis.yaml.lock"} == set(before)
     assert {n for n in before if before[n] != after[n]} <= {"analysis.yaml"}
     assert not page.findChildren(ClusterWorkspace)
 

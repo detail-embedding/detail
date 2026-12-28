@@ -3714,6 +3714,8 @@ class Experiment:
             distill_store.run_dir(self._dir, run_id),
             distill_store.read_coordinator_pid(self._dir, run_id),
         )
+        # Read again now that its other writer is gone (cf. `cancel_run`).
+        record = distill_store.read_run(self._dir, run_id)
         stages = dict(record.get("stages") or {})
         for name in distill_stage_names(record):
             stage = dict(stages.get(name) or {})
@@ -4651,6 +4653,9 @@ class Experiment:
             runs_store.run_dir(self._dir, run_id),
             runs_store.read_coordinator_pid(self._dir, run_id),
         )
+        # Read again now that its other writer is gone: the coordinator may have recorded a
+        # recording's result, or started another, between the read above and the kill.
+        record = runs_store.read_run(self._dir, run_id)
         module_id = record["module_id"]
         per_recording = record.get("per_recording", {})
         for recording_id, info in per_recording.items():

@@ -207,7 +207,7 @@ class NodeCacheMixin:
         from detail.api import node_cache
 
         self._refuse_if_read_only("rebuild node cache")
-        with authored_run._edit_lock(self._run_dir()):
+        with authored_run._edit_lock(self._run_dir(), progress):
             method, fit = self._method(), self._load_fit()
             state = self._read_state()
             node_cache.write_for_run(
