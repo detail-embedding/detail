@@ -475,15 +475,21 @@ def default_compute(supported_backends: list[str] | None = None) -> ComputeTarge
     ``supported_backends`` to keep the choice within what it can run; omit for the
     generic cuda > mps > cpu order.
 
-    **The default names no GPU**: ``device_indices`` is ``None`` on every backend. For
-    cuda that is the first GPU the process can see (:func:`resolve_device`, rule 3),
-    which is GPU 0 unless the user hid it. A default stored as ``[0]`` could not be told
-    from a typed ``--device 0``, and a typed number is found by UUID and refused when
-    ``CUDA_VISIBLE_DEVICES`` hides that GPU; ``null`` already means "no GPU named" in
-    every record on disk.
+    **For cuda the default is any free GPU** (``DESIGN_PLAN.md`` §6 *The compute
+    choice*): ``any_free_gpu=True`` and ``device_indices=None``, so the job queue gives
+    the run a GPU that is free when it starts, and keeps the next run off it. It is what
+    ``ComputeChoice().to_target(supported_backends)`` returns: the one model of the
+    choice holds the default, and the command line and the app's compute row read the
+    same one. On mps and the CPU the default names no GPU.
+
+    It never names GPU 0. A default stored as ``[0]`` could not be told from a typed
+    ``--device 0``, and a record with ``device_indices: null`` and no ``any_free_gpu``
+    keeps its own meaning: a run made before the job queue, which named no GPU.
     """
-    backend = best_supported_backend(supported_backends or ["cuda", "mps", "cpu"])
-    return ComputeTarget(backend, None, None, None)
+    # Imported here: ``configs.compute`` imports this module for the backend pick.
+    from detail.configs.compute import ComputeChoice
+
+    return ComputeChoice().to_target(supported_backends or ["cuda", "mps", "cpu"])
 
 
 def resolve_compute(

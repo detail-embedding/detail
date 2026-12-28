@@ -278,7 +278,8 @@ LITERAL_RANGES: dict[tuple[str, str], str] = {
     ("compute_target.py", "self.device"): (
         "The real bound is the machine's GPU count, which "
         "`core.utils.check_cuda_indices` checks at launch; `_MAX_DEVICE_INDEX` only "
-        "sizes the box."
+        "sizes the box. -1 is the box's 'Any free GPU' value and is never sent as a "
+        "number."
     ),
     ("export.py", "self._kp_cutoff"): (
         "-1 is the box's 'the method's default' value and is never sent. The real range "

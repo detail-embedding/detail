@@ -59,6 +59,12 @@ three into a ``UserInputError``; a ``KeyError`` from inside Ultralytics still pr
 shared venv has no Ultralytics, so its rows stand Ultralytics in raising what 8.4.215 raised;
 ``tests/models/test_trained_yolo.py`` reads the real files where it is installed.
 
+**The job queue's refusals (#285).** Every launch adds its run to this computer's job queue,
+and the queue can refuse (an older Detail's scheduler is still finishing its work) or not
+answer in time. ``QueueError`` and its two subclasses are ``ValueError``s by descent, which
+the root deliberately does not catch, so they join ``cli.USER_ERRORS`` by name: raised
+anywhere in a command, the open of the experiment included, each is one ``Error:`` line.
+
 The second half of this file is the table: one row per #33 finding with a CLI step, driven
 through the real ``main``, each asserting exit 1, a clean ``Error:`` line and the new
 message's key words.
@@ -81,7 +87,11 @@ from click.testing import CliRunner
 
 from detail import cli
 from detail.api import tools as api_tools
+from detail.core.errors import QueueError
+from detail.core.errors import QueueNotAnsweringError
+from detail.core.errors import QueueRefusedError
 from detail.core.errors import UserInputError
+from detail.storage import queue_store
 from detail.storage.export import ExperimentChangedError
 
 #: Raised by a stub command; the root must show each as one ``Error:`` line.
@@ -98,6 +108,18 @@ NAMED["subclass"] = _ReaderError("rig.csv row 7: expected 12 cells, found 6")
 NAMED["experiment-changed"] = ExperimentChangedError(
     "config.yaml changed while the experiment was being exported"
 )
+
+# The job queue's three (#285): something asked of the queue cannot be done, the
+# scheduler refused, and no scheduler answered in time.
+_NOT_ANSWERING = (
+    "detection was added, but the queue on this computer has not answered yet. It starts "
+    "once the queue answers: do not add it again. See scheduler.log for why."
+)
+NAMED["queue"] = QueueError("q3f9a1c is not in the queue.")
+NAMED["queue-refused"] = QueueRefusedError(
+    "this work was added by a newer Detail than the one that runs the queue"
+)
+NAMED["queue-not-answering"] = QueueNotAnsweringError(_NOT_ANSWERING)
 
 #: ``OSError``s the root must show as one line: the folder or disk cannot take the write.
 #: ``(error, the line it must print)``; the line names the file, or a temporary file's folder.
@@ -254,6 +276,52 @@ def test_the_root_boundary_would_catch_a_missing_handler():
 
     problems = boundary_violations(_NoBoundary)
     assert {p.split(":")[0] for p in problems} == set(NAMED) | set(NAMED_OS)
+
+
+def test_the_queues_errors_are_named_not_caught_as_value_errors():
+    """``QueueError`` is a ``ValueError`` by descent. It is in the tuple by its own
+    name, and its two subclasses come with it; a plain ``ValueError`` still does not."""
+    assert QueueError in cli.USER_ERRORS
+    assert issubclass(QueueError, ValueError)
+    for raised in (QueueRefusedError, QueueNotAnsweringError):
+        assert issubclass(raised, cli.USER_ERRORS)
+    assert not issubclass(ValueError, cli.USER_ERRORS)
+
+
+def test_the_root_boundary_would_miss_a_queue_error_left_out(monkeypatch):
+    """Without its name in the tuple a queue refusal is a traceback: nothing else in
+    the tuple is a parent of it."""
+    monkeypatch.setattr(
+        cli,
+        "USER_ERRORS",
+        tuple(caught for caught in cli.USER_ERRORS if caught is not QueueError),
+    )
+    problems = boundary_violations(cli._ConsoleSafeGroup)
+    assert {p.split(":")[0] for p in problems} == {
+        "queue",
+        "queue-refused",
+        "queue-not-answering",
+    }
+
+
+@pytest.mark.parametrize(
+    "raised",
+    [QueueRefusedError("the queue refused"), QueueNotAnsweringError(_NOT_ANSWERING)],
+    ids=["refused", "not-answering"],
+)
+def test_a_queue_error_inside_a_command_is_one_error_line(
+    raised, experiment_dir, monkeypatch
+):
+    """Through the real ``main``, raised where no command has a handler of its own: a
+    command that opens an experiment to write asks the queue to pick up what waits
+    (``_open_experiment``), before the command's own ``try``."""
+
+    def refuse() -> None:
+        raise raised
+
+    monkeypatch.setattr(queue_store, "wake", refuse)
+    result = _invoke("process", "cancel", "run_001", "--experiment", experiment_dir)
+    assert _clean_error(result) == f"Error: {raised}"
 
 
 def test_the_root_boundary_rejects_a_missing_file_as_a_user_error(monkeypatch):

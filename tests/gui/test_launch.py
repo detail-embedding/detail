@@ -80,7 +80,8 @@ def test_detection_config_widget(qapp, monkeypatch, stub_yolo_model):
     assert cfg["prompt"].targets[0].class_name == "mouse"
     assert cfg["prompt"].targets[0].cue.text == "mouse"
     assert isinstance(cfg["compute"], ComputeTarget)
-    assert cfg["compute"].backend == "cuda" and cfg["compute"].device_indices == [0]
+    # Nothing chosen: any free GPU, the default of every surface (#285), not GPU 0.
+    assert cfg["compute"] == ComputeTarget("cuda", None, None, None, any_free_gpu=True)
     assert cfg["conf_threshold"] == 0.5 and cfg["every_n_frames"] == 1
     assert cfg["batch_size"] == 1  # sam3 does not batch → fixed at 1
     # A cpu backend clears the CUDA device index. SAM3 is cuda-only (its combo offers no
