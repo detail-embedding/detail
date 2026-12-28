@@ -772,7 +772,13 @@ def known_keys(data: Mapping, owner: type, *, known: Iterable[str] | None = None
   through `number=`, which `require_number` alone passes (§3 *The experiment's number*): otherwise a
   missing one stays missing, and a file that held nothing at all, read with `empty_ok`, is no record
   any copy of Detail started and is written as a new one. It returns what it wrote. The caller holds
-  the file's lock.
+  the file's lock, `<file>.lock` beside it, when another process can write the file. For
+  `recording.yaml` that caller is `storage/recording.py::update_recording`, the one way to edit a
+  recording that exists: it takes `recording.yaml.lock` itself, and what an edit decides from the
+  record (a free id, a name not taken) it decides inside. A step made of several edits holds
+  `recording_lock` around them, which is re-entrant within a thread. An example set is edited
+  through `example_sets.update_set`, under `examples.yaml.lock`. Guard:
+  `tests/storage/test_recording_write_lock.py`.
 - **`record_number`** returns the number a file carries (1 when missing).
 - **`parse_record`** returns the mapping a file holds, parsed and not checked, for code that
   describes a file instead of using it (`storage/format_shapes.py`, the file check).
@@ -8473,7 +8479,13 @@ too, and the hardcoded status tuple in `gui/pages.py` reads the flag instead of 
   staging directory the other was writing into). `AuthoredRun` holds one lock per run directory
   across the whole of `_edit`, reprojection included. A lock rather than a refusal: the second edit
   is a real thing the user asked for, it is already off the UI thread so waiting costs nothing, and
-  raising would surface as an error box for an ordinary double-click.
+  raising would surface as an error box for an ordinary double-click. The lock is a file,
+  `edit.lock` in the run directory (`api/authored_run.py::_edit_lock`), so it also holds between
+  the app and a command on one computer (#306): `reproject`, `bring_frame_views_current` and
+  `rebuild_node_cache` take it too. An edit holds it for as long as its reprojection takes, so
+  the one waiting reports the stage `waiting` through `progress` every `atomic.WAIT_POLL_S`, and a
+  cancel raised from `progress` ends the wait with nothing written. Guard:
+  `tests/api/test_authored_run_concurrency.py`.
 - **An interrupted operation leaves authored state intact**, because it lives in different files
   from the compute output. The log survives by construction, so a crash mid-operation costs the
   operation and nothing the user typed.

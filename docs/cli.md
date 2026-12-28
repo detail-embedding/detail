@@ -229,6 +229,21 @@ The experiment is free again a few minutes after the last Detail window, command
 that computer ends. If that computer crashed or was turned off, use
 [`experiment take-over`](#experiment).
 
+### The app and a command at the same time
+
+On one computer, the app and a command can change the same experiment at the same time, and
+both changes are kept: a calibration saved in the app while a run records that it finished, a
+region drawn while a video is added. Two things take turns, and the one that waits says so on
+its bar:
+
+- **Adding a video to a recording.** A second `recording add-video` on the same recording
+  waits (`waiting: another video is being added here`) and becomes the part after.
+- **Changing an analysis run.** `analysis query-calibrate`, `analysis temporal-interpret` and
+  `analysis rebuild` wait while the app, or another command, saves a change to the same run
+  (`another change to this run is being saved`). The app waits for a command the same way.
+
+Ctrl+C while a command waits stops it, with nothing changed.
+
 ### Items that cannot be read
 
 Only `config.yaml` can stop an experiment from opening. Any other file that is damaged, or was
