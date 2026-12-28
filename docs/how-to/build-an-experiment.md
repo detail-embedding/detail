@@ -172,6 +172,9 @@ works.
   it, was closed or shut down while it imported. An import cannot carry on where it stopped: double-click the recording to open its
   page, click **Delete recording** at the bottom, then add the video again with **Add
   recordings**. An import still going in another window or terminal is left alone.
+- **A recording that was ready says cancelled or failed:** a video part or a stream you added
+  to it afterwards did not go in. The recording keeps what it had. Add the part or the stream
+  again; the status returns to **ready** when one goes in.
 
 ### The Recordings page
 

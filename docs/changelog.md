@@ -2,6 +2,16 @@
 
 What changed in each labelled release of Detail, newest first. To get a newer release, see [Launch and update](user-guides/launch-and-update.md).
 
+## v1.2.1
+
+- **A recording says when its video or a stream did not go in.** Adding a video part or a stream to a recording you already made, with `detail recording add-video` or `add-stream`, from the recording's page, or with `add_video_part` or `add_stream` in Python, could stop with an error and leave the recording looking complete: its status said **ready** and it had no video. A script that then skipped recordings it had already made skipped that one. Now the recording's status is `importing` while the video or stream is added, and `failed` if that stops with an error, or `cancelled` if you stop it or the command is closed. It returns to `ready` when a video or a stream next goes in. The Recordings table shows it, `detail experiment status` and `detail recording status` print it, and in Python it is `Recording.import_status`. A recording that was ready also reads `failed` after a part or a stream you add to it later is refused, until one goes in; it keeps what it had.
+- **These adds are listed under Imports.** A video part or a stream added to one recording, in the app or from a terminal, is listed under **Imports** on **Active processes** while it goes and when it is done, like an import from **Add recordings**.
+- **A video that fails to copy leaves no partial file.** If the disk filled up while a video was copied in, the part of the file already copied stayed in the experiment. It is now removed.
+- **Two changes to one recording at the same moment are both kept.** A calibration, a region, a name or a stream saved while a run finished, or while a video was being added, could be lost with no error. Two videos added to one recording at once now take turns; the second says it is waiting.
+- **On Windows, a page no longer fails when it reads a table that is being rewritten.** Opening a result, a comparison, a stream or a recording's timestamps at the moment Detail replaced the file could fail with "Permission denied". Detail now waits a moment and reads it.
+
+Recordings made before this version are not marked. One with a name and no video may be a recording whose video never went in: add the video again.
+
 ## v1.2.0
 
 - **An experiment is open on one computer at a time.** Several people can share one data folder, and before this, two computers could open the same experiment and write to it at once, so one computer's changes could silently replace the other's. Now the second computer is told who has it and since when, in the app, the CLI and Python: *This experiment is in use on lab-ws-3 since 14:02. Close Detail there first.* The experiment is free a few minutes after the last Detail window, command or run on that computer ends.

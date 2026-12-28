@@ -181,7 +181,8 @@ A recording is an experimental unit carrying *optional* video, streams, and
   metadata-only one. Create hands the batch to the app **import queue** and closes
   immediately. The **whole bout appears at once** in the Recordings table: empty ones
   `ready`, video ones `queued` → `importing` → `ready` / `failed` (the `import_status`
-  column), with a **Source** column showing each queued recording's pending video path
+  column; a part or a stream added later, from Add video part, Add stream or a terminal,
+  writes it the same way, `DESIGN_PLAN.md` §3), with a **Source** column showing each queued recording's pending video path
   (held in the in-memory queue, never persisted — Tenet 6). A "Cancel imports" button
   stops the queue and marks the remaining `queued` recordings `cancelled` (tags kept);
   progress surfaces on the status bar: a bar plus one line naming the recording in flight,
