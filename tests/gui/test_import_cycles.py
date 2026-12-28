@@ -105,7 +105,9 @@ def test_the_check_would_catch_a_cycle(tmp_path):
         cwd=str(tmp_path),
     )
     assert result.returncode != 0
-    assert "partially initialized" in result.stderr, result.stderr[-400:]
+    # Not "partially initialized": Python 3.13 and later word it another way for a package
+    # found in the folder the script runs from.
+    assert "cannot import name 'NAME'" in result.stderr, result.stderr[-400:]
 
 
 def test_a_shared_helper_never_imports_a_hub():

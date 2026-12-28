@@ -136,8 +136,8 @@ def test_a_killed_run_is_dropped(monkeypatch, tmp_path):
     suite_progress.write_state({**live, "pid": 1, "finished_at": now - 600})
     assert [s["pid"] for s in suite_progress.read_runs(now)] == [os.getpid()]
     assert len(list(tmp_path.glob("*.json"))) == 1
-    # A live process does not keep a run on screen forever: on Windows liveness cannot be asked,
-    # so age is the only way a killed run leaves.
+    # A live process does not keep a run on screen forever: a killed run's number may since
+    # belong to another program.
     later = now + suite_progress.MAX_RUN_S + 1
     assert suite_progress.read_runs(later) == []
 

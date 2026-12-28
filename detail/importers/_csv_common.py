@@ -68,10 +68,10 @@ _OTHER_SEPARATORS = {";": "semicolon", "\t": "tab"}
 def _read_cells(path: Path | str) -> tuple[list[str], list[tuple[int, list[str]]]]:
     """The header and each non-blank row with the file line it ends on.
 
-    Run through ``atomic.retry_on_lock``: ``metadata.csv`` is replaced by a file move on
+    Opened through ``atomic.open_text``: ``metadata.csv`` is replaced by a file move on
     every edit (#149), and on Windows an ``open`` during that move can fail.
     """
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    with atomic.open_text(path) as f:
         reader = csv.reader(f)
         header = next(reader, [])
         records = [
@@ -103,7 +103,7 @@ def read_user_csv(path: Path | str) -> tuple[list[str], list[CsvRow]]:
     """
     source = str(path)
     try:
-        header, records = atomic.retry_on_lock(lambda: _read_cells(path), path=path)
+        header, records = _read_cells(path)
     except UnicodeDecodeError:
         raise UserInputError(
             f"{source} is not UTF-8 text. If it is a spreadsheet, save it from Excel with "
