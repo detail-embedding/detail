@@ -8,6 +8,7 @@ relative to the recording directory.
 """
 
 from collections.abc import Callable
+from collections.abc import Iterator
 from collections.abc import Mapping
 import contextlib
 import copy
@@ -317,7 +318,8 @@ def set_import_status(
     ``failed`` | ``cancelled``), and ``import_error`` to ``reason`` (removed when ``None``).
 
     Persisted so a crashed/interrupted import is visible + deletable, not stuck.
-    Absent on older recordings → ``ready`` (read via ``.get``).
+    Absent on a recording nothing was ever added to, and on older recordings → ``ready``
+    (read via ``.get``). Work that brings data in sets it through :func:`importing`.
 
     **Setting an active status makes this process the import's owner** (#54): it writes the
     owner file before the status says the import is going, and removes it once a status says
@@ -339,6 +341,55 @@ def set_import_status(
     update_recording(recording_dir, change)
     if status not in ACTIVE_IMPORT_STATUSES:
         owner_file.release(owner)
+
+
+def import_going(recording_dir: Path | str) -> bool:
+    """Whether an import into the recording is going now: its status says so and the process
+    that owns it is running.
+
+    A status left ``queued`` or ``importing`` by a process that is gone, or written before
+    owner files existed, is not an import that is going: nothing will ever finish it.
+    """
+    status = read_recording(recording_dir).get("import_status")
+    if status not in ACTIVE_IMPORT_STATUSES:
+        return False
+    return owner_file.owner_alive(import_owner_path(recording_dir)) is True
+
+
+@contextlib.contextmanager
+def importing(recording_dir: Path | str) -> Iterator[None]:
+    """Do work that brings data into the recording, with ``import_status`` saying how it went.
+
+    **The one bracket for every door data comes in through** (a queued import's
+    ``api.imports.import_data``, ``Recording.add_video_part``, ``Recording.add_stream``), so
+    a recording that reads ``ready`` holds everything it was given. The status is
+    ``importing`` while the body runs, written with this process as its owner *before* the
+    work starts: a process killed part-way (the out-of-memory killer, a closed terminal)
+    runs no handler, and the status it left is what ``Experiment.reconcile_imports`` settles.
+    Afterwards it is ``ready``; ``cancelled`` when the body was stopped
+    (``video.ImportStopped``, Ctrl-C); ``failed`` when it raised anything else. The
+    exception is raised again unchanged.
+
+    A step of an import that is already going (:func:`import_going`) does not enter this a
+    second time: the import it belongs to owns the status.
+    """
+    set_import_status(recording_dir, "importing")
+    try:
+        yield
+    except (video.ImportStopped, KeyboardInterrupt):
+        # A Ctrl-C is the user stopping the import, like Cancel. `except Exception` never
+        # saw it, so the recording read `importing` until the experiment was next opened.
+        set_import_status(recording_dir, "cancelled")
+        raise
+    except Exception:
+        set_import_status(recording_dir, "failed")
+        raise
+    # Outside the `try` on purpose: `ready` is a statement *about* finished work, so the
+    # handler that writes `failed` must not span it. Inside, a transient error writing this
+    # one status marked a recording whose video and streams were all in as `failed`, and
+    # `recording.yaml` is the contended file, the one the GUI thread reads while the import
+    # worker rewrites it.
+    set_import_status(recording_dir, "ready")
 
 
 #: ``recording.yaml``'s run lists, in the order the stages run: the table's

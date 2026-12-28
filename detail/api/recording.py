@@ -301,10 +301,25 @@ class Recording:
 
     @property
     def import_status(self) -> str:
-        """``ready`` | ``queued`` | ``importing`` | ``failed`` | ``cancelled`` —
-        defaults to ``ready`` for recordings created before the field existed (and
-        for ones with no deferred import work)."""
+        """How the last import into this recording went: ``ready`` | ``queued`` |
+        ``importing`` | ``failed`` | ``cancelled``.
+
+        Anything but ``ready`` means the recording may hold less than it was given: a video
+        part or a stream that was being added (a queued import, :meth:`add_video_part`,
+        :meth:`add_stream`) is not in, or not yet. The next one that goes in sets it
+        ``ready`` again. Defaults to ``ready`` for a recording nothing was ever added to,
+        and for one made before the field existed.
+        """
         return recording_store.read_recording(self.dir).get("import_status", "ready")
+
+    def _importing(self) -> contextlib.AbstractContextManager[None]:
+        """The bracket an add does its work in: its own import, or nothing when it is a
+        step of an import already going here (a queued import adds its parts and streams
+        through the same methods), whose owner writes the status.
+        """
+        if recording_store.import_going(self.dir):
+            return contextlib.nullcontext()
+        return recording_store.importing(self.dir)
 
     @property
     def video_available(self) -> bool:
@@ -359,6 +374,14 @@ class Recording:
         from the parts before it. A second one waits, saying so through ``progress``, and is
         the part after.
 
+        :attr:`import_status` is ``importing`` while the part is added and ``ready`` once it
+        is in. If this raises, the part is not in and the recording says so: ``failed``, or
+        ``cancelled`` when it was stopped (``should_stop``, Ctrl-C), until a part or a stream
+        next goes in. A process killed part-way leaves ``importing``, which the next
+        ``detail`` command or the app settles as ``cancelled``. So a script that makes a
+        recording and then adds its video can tell one that has its video from one that does
+        not, by this alone.
+
         Raises:
             FileNotFoundError: If ``path`` is not a file.
             ValueError: If a reference import is missing/mismatched against its video root.
@@ -367,8 +390,6 @@ class Recording:
                 in its pixels, and a detection run decodes every part's masks at one size.
         """
         src = Path(path)
-        if not src.is_file():
-            raise FileNotFoundError(f"video file not found: {path}")
 
         def waiting() -> None:
             if should_stop is not None and should_stop():
@@ -378,8 +399,11 @@ class Recording:
                     STAGE_TIMESTAMPS, 0.0, "waiting: another video is being added here"
                 )
 
+        # The status inside the lock: an add still waiting its turn has started nothing,
+        # and until it starts the status belongs to the add it is waiting for.
         with atomic.file_lock(self.dir / VIDEO_LOCK_FILENAME, waiting=waiting):
-            self._add_video_part(src, storage, video_root, progress, should_stop)
+            with self._importing():
+                self._add_video_part(src, storage, video_root, progress, should_stop)
 
     def _add_video_part(
         self,
@@ -389,6 +413,8 @@ class Recording:
         progress: Callable[[str, float, str], None] | None,
         should_stop: Callable[[], bool] | None,
     ) -> None:
+        if not src.is_file():
+            raise FileNotFoundError(f"video file not found: {src}")
         reference = storage == "reference"
         rel: str | None = None
         data = recording_store.read_recording(self.dir)
@@ -457,8 +483,12 @@ class Recording:
                 )
                 eff_fps = fps
                 eff_resolution = probe["resolution"]
-        except video_store.ImportStopped:
-            dest.unlink(missing_ok=True)  # remove the partial part; no entry written
+        except BaseException:
+            # No entry is written, so nothing would ever name the partial copy: stopped,
+            # failed (a full disk is the usual reason, and the copy is what filled it) or
+            # interrupted, it goes. A referenced part wrote no file.
+            if not reference:
+                dest.unlink(missing_ok=True)
             raise
         t_ns = local_t_ns + offset_ns
         # Measured, not len/advertised-fps: the PTS map was demuxed precisely so this
@@ -1575,6 +1605,10 @@ class Recording:
         canonical CSV, and appends the manifest. The folder is built aside and moved into
         place only once every check has passed, so a refused import leaves nothing behind.
 
+        :attr:`import_status` follows this the way it follows :meth:`add_video_part`:
+        ``importing`` while the stream is added, ``ready`` once it is in, and ``failed``
+        (``cancelled`` on Ctrl-C) when this raises, until a part or a stream next goes in.
+
         Args:
             name: Unique, path-safe stream name (also the directory name).
             raw_path: The primary data file to import.
@@ -1609,6 +1643,29 @@ class Recording:
                 covering a present label, or an ``origin`` outside the allowed set.
             FileNotFoundError: If ``raw_path`` or any aux path is not a file.
         """
+        with self._importing():
+            self._add_stream(
+                name,
+                raw_path,
+                importer,
+                aux_paths,
+                covered_behaviors,
+                origin,
+                config,
+                offset_ns,
+            )
+
+    def _add_stream(
+        self,
+        name: str,
+        raw_path: Path | str,
+        importer: str,
+        aux_paths: dict[str, Path | str] | None,
+        covered_behaviors: list[str] | None,
+        origin: str | None,
+        config: dict | None,
+        offset_ns: int,
+    ) -> None:
         import_stream_importers()
         streams_store.validate_stream_name(name)
         importer_cls = STREAM_IMPORTERS.get(importer)
