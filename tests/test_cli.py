@@ -540,6 +540,63 @@ def test_recording_status_shows_video(tmp_path):
     assert result.exit_code == 0, result.output
     assert "video parts: 1" in result.output
     assert "32x24" in result.output
+    assert "import:" not in result.output  # said only when something did not go in
+
+
+def test_the_status_commands_say_a_video_did_not_go_in(tmp_path, monkeypatch):
+    """`recording create` then `recording add-video` in a loop is #302's script, typed.
+
+    The recording a failed add left read as complete in every listing the CLI has: neither
+    status command printed `import_status` at all, though the app's Recordings table does.
+    """
+    r = _runner()
+    r.invoke(main, ["experiment", "create", "p1", "--dir", str(tmp_path)])
+    pdir = str(tmp_path / "p1")
+    r.invoke(main, ["recording", "create", "--experiment", pdir, "--name", "cage_a"])
+    video = tmp_path / "clip.mp4"
+    _write_video(video)
+    add = ["recording", "add-video", "--experiment", pdir, "--recording", "cage_a"]
+    add += ["--video", str(video), "--no-preview"]
+    experiment_status = ["experiment", "status", "--experiment", pdir]
+    recording_status = ["recording", "status", "--experiment", pdir]
+    recording_status += ["--recording", "cage_a"]
+
+    with monkeypatch.context() as broken:
+        broken.setattr(
+            "detail.api.recording.video_store.generate_timestamps",
+            lambda *a, **k: (_ for _ in ()).throw(
+                MemoryError("Cannot allocate memory")
+            ),
+        )
+        failed = r.invoke(main, add)
+    assert isinstance(failed.exception, MemoryError)
+
+    assert "cage_a  (det=0, track=0, emb=0)  import failed" in (
+        r.invoke(main, experiment_status).output
+    )
+    assert "  import: failed\n" in r.invoke(main, recording_status).output
+
+    assert r.invoke(main, add).exit_code == 0  # the same command, with memory to run in
+
+    assert "cage_a  (det=0, track=0, emb=0)\n" in (
+        r.invoke(main, experiment_status).output
+    )
+    assert "import:" not in r.invoke(main, recording_status).output
+
+
+def test_recording_status_says_why_an_import_was_settled(tmp_path):
+    r = _runner()
+    r.invoke(main, ["experiment", "create", "p1", "--dir", str(tmp_path)])
+    pdir = str(tmp_path / "p1")
+    r.invoke(main, ["recording", "create", "--experiment", pdir, "--name", "cage_a"])
+    (rdir,) = (Path(pdir) / "recordings").iterdir()
+    recording_store.set_import_status(rdir, "cancelled", reason="its process is gone")
+
+    result = r.invoke(
+        main, ["recording", "status", "--experiment", pdir, "--recording", "cage_a"]
+    )
+
+    assert "  import: cancelled (its process is gone)\n" in result.output
 
 
 # --- detection run validation only (no model invocation) ------------------- #

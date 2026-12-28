@@ -2833,8 +2833,9 @@ class Experiment:
             for recording in self.recording_listing().items:
                 record = recording_store.read_recording(recording.dir)
                 # The key, not `Recording.import_status`, which defaults a missing one to
-                # "ready". Only an import writes it: a recording made before the field existed,
-                # or given video by `recording add-video`, never went through one.
+                # "ready". Only an import writes it (a queued one, or an add of a video part
+                # or a stream: `recording_store.importing`): a recording nothing was added
+                # to, or filled before every add wrote it, never went through one.
                 status = self._IMPORT_RUN_STATUS.get(record.get("import_status"))
                 if status is None:
                     continue

@@ -234,6 +234,21 @@ def test_an_add_reads_importing_and_names_its_owner_while_it_works(
     assert recording.import_status == "ready"
 
 
+@pytest.mark.parametrize("door", DOORS.values(), ids=list(DOORS))
+def test_an_add_that_goes_in_is_listed_as_a_finished_import(door, experiment, files):
+    """Listed beside the queued imports, which were the only ones that could be.
+
+    ``detail recording add-video``, the Add video part window and a script all call these
+    methods, and none of them wrote a status: the longest thing they do was the one import
+    the Active processes listing (``Experiment.import_runs``) could not show.
+    """
+    door.add(experiment.add_recording("by_hand"), files)
+
+    assert [(run["name"], run["status"]) for run in experiment.import_runs] == [
+        ("by_hand", "complete")
+    ]
+
+
 # --------------------------------------------------------------------------- #
 # One import, one status: a step of an import already going leaves the status to it
 # --------------------------------------------------------------------------- #

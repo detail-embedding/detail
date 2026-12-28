@@ -287,6 +287,25 @@ _LOCK_FIRST = (
         1, 1, "The shape when the lock was added.", raises=False, sample_set=_SET_V120
     ),
 )
+#: The set #302 carries. Every add of a video part or a stream now writes how it went, so a
+#: recording made with `add_video_part` holds the `import_status` only a queued import wrote
+#: before. An older Detail reads the key as it always has, so the number stays.
+_SET_V121 = "v1.2.1"
+_IMPORT_STATUS = (
+    *_FIRST,
+    ShapeChange(
+        1,
+        2,
+        "A recording says how the last video part or stream added to it went, in "
+        "`import_status`, whichever way it was added, and why in `import_error` when the "
+        "process adding it stopped without reporting. Before, only an import from the Add "
+        "recordings window or a bundle wrote them.",
+        raises=False,
+        old_meaning="a recording with no `import_status` is `ready`: nothing was added to "
+        "it, or its video and streams went in before every add wrote the status",
+        sample_set=_SET_V121,
+    ),
+)
 
 
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
@@ -487,7 +506,7 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         open={"streams[].metadata": "an importer's own"},
         entry_lists=_RECORDING_ENTRY_LISTS,
-        shapes=_FIRST,
+        shapes=_IMPORT_STATUS,
         pre_release=(
             _old(
                 _DOWNSAMPLED,

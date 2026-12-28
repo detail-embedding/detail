@@ -370,6 +370,9 @@ GUARD_FILES = frozenset(
         # is declared a selection, or a shipped baseline can carry it.
         "tests/configs/test_selection_scope.py",
         "tests/api/test_job_reattach.py",
+        # Every function that makes a recording hold video or a stream is behind a door that
+        # enters the one import-status bracket; nothing else writes `importing` (#302).
+        "tests/api/test_import_doors.py",
         # Every surfaced analysis that selects an upstream run resolves it per recording by
         # settings, and no GUI picker outside its allow-list intersects ids (#547).
         "tests/api/test_analysis_selection.py",
@@ -576,6 +579,10 @@ UNIT_EXEMPTIONS = {
     "once, no workload: a lost update needs two processes, and the guard of the "
     "experiment's number belongs where it runs at every stage. 0.7 s for that test, 1.4 s "
     "for the file on Windows",
+    "tests/api/test_import_doors.py": "cv2.VideoWriter writes one 4-frame 16x16 stub clip "
+    "per test (two for the part of another size), because adding a video part reads a real "
+    "file's frame times and copies it; no decode, no pipeline. 6.3 s for the 34-test file "
+    "on Windows",
     "tests/api/test_recording_identity.py": "cv2.VideoWriter writes 16x16 stub clips so a "
     "recording has a video part at all — 0.4 s for the file, no decode, no pipeline",
     "tests/models/test_dinov3.py": "torch is imported to build tiny fake tensors for the "

@@ -524,11 +524,11 @@ def test_a_recording_that_brought_nothing_in_is_not_a_finished_import(workspace)
 
 def test_a_recording_no_import_ever_touched_is_not_listed(workspace):
     """`Recording.import_status` defaults a missing key to "ready", which would make every
-    recording made before the field existed — and every one given video by `recording add-video`,
-    which never writes it — read as a finished import. The adapter reads the key instead.
+    recording given its video before any add wrote the status read as a finished import. The
+    adapter reads the key instead.
     """
     exp = Experiment.create("alpha", workspace)
-    _with_video(exp.create_recording("rec_added_by_cli"))
+    _with_video(exp.create_recording("rec_from_before_the_status"))
     _with_video(_importing(exp, "rec_imported", "ready"))
 
     assert [row.run_id for row in active.list_active()] == ["rec_imported"]
