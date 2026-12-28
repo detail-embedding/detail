@@ -68,6 +68,7 @@ _READERS = {
     "write_tool_run": {"read_tool_run"},
     "_write_state": {"_read_state"},
     "_write_credentials": {"_read_credentials"},
+    "_write_index": {"_read_index"},
     "library.write": {"library.read"},
     "save_record": {"read_record"},
     "write_record": {"read_record"},
@@ -153,6 +154,10 @@ NOT_LOCKED = {
         "register_distilled_model",
     ): "a new model, written in a staging folder",
     # --- machine settings, not an experiment's ------------------------------------------------ #
+    (
+        "detail/storage/previews.py",
+        "key_for_video",
+    ): "a memo of this machine's preview cache: a lost entry costs one more hash of that video",
     ("detail/api/models.py", "update_model_metadata"): _CATALOG,
     ("detail/api/models.py", "set_model_preview"): _CATALOG,
     ("detail/api/skeletons.py", "update_skeleton"): _CATALOG,
