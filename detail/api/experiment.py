@@ -423,29 +423,55 @@ def _gpus_text(allowed: str | list) -> str:
     return "GPU " + ", ".join(str(number) for number in allowed)
 
 
+def _says_any_gpu(compute: ComputeTarget | None) -> bool:
+    """Whether a compute names no GPU number and takes any free one."""
+    return compute is not None and compute.backend == "cuda" and compute.any_free_gpu
+
+
+def _names_gpu_numbers(compute: ComputeTarget | None) -> bool:
+    """Whether a compute names GPU numbers: a cuda target that does not say any free
+    GPU. One made before the queue names none, which is GPU 0."""
+    return (
+        compute is not None and compute.backend == "cuda" and not compute.any_free_gpu
+    )
+
+
 def distill_allowed_gpus(
     label_compute: ComputeTarget | None, train_compute: ComputeTarget | None
 ) -> str | list:
     """The GPUs the one step of a distill run may use (§6 *Handing out GPUs*).
 
     A distill has two computes, its labeling's and its training's, and its step in
-    the queue has one list for both stages. The list is read off the labeling compute;
-    when labeling needs no GPU, off the training compute. Two computes that name
-    different GPUs are refused: the queue could give a stage only what the other chose.
+    the queue has one list for both stages. **Two computes that name different GPU
+    numbers are refused**: the queue could give a stage only what the other chose.
+    Any free GPU names no number, so it differs from nothing. When one stage says any
+    free GPU and the other names numbers, the list is those numbers, which any free
+    GPU includes; so one stage's GPUs can be named with the other left out. Two that
+    say any are ``"any"``. A stage that needs no GPU leaves the list to the other.
+
+    A ``CUDA_VISIBLE_DEVICES`` the user set limits each compute first, through
+    ``gpus.allowed_gpus``: any free GPU is then the GPUs the variable names, and a
+    named number it hides is refused there.
 
     Raises:
-        ValueError: the two computes name different GPUs; or what
+        ValueError: the two computes name different GPU numbers; or what
             ``gpus.allowed_gpus`` raises for either.
     """
     for_labeling = gpus.allowed_gpus(label_compute)
     for_training = gpus.allowed_gpus(train_compute)
-    if for_labeling and for_training and for_labeling != for_training:
+    if not for_labeling or not for_training:
+        return for_labeling or for_training
+    if _says_any_gpu(label_compute) and _names_gpu_numbers(train_compute):
+        return for_training
+    if _names_gpu_numbers(label_compute) and _says_any_gpu(train_compute):
+        return for_labeling
+    if for_labeling != for_training:
         raise ValueError(
             "A distill's labeling and its training use the same GPUs, and these "
             f"differ: labeling {_gpus_text(for_labeling)}, training "
             f"{_gpus_text(for_training)}. Choose the same for both."
         )
-    return for_labeling or for_training
+    return for_labeling
 
 
 def distill_pieces(

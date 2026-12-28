@@ -14,10 +14,12 @@ import types
 import pytest
 
 from detail.api.experiment import DistillOrchestrator, Experiment
+from detail.api.experiment import distill_allowed_gpus
 from detail.core.errors import QueueRefusedError
 from detail.executor import local
 from detail.executor.queue_link import QueueLink
 from detail.core.dataclasses import (
+    ComputeTarget,
     LabelingClass,
     LabelingProgressEvent,
     TrainingProgressEvent,
@@ -25,6 +27,7 @@ from detail.core.dataclasses import (
 from detail.core.registries import TRAINERS
 from detail.core.utils import default_compute
 from detail.storage import distill_runs as distill_store
+from tests import gpu_readings
 from tests import queue_stand_in
 
 
@@ -693,3 +696,86 @@ def test_label_dataset_adds_the_negative_class_to_the_job(tmp_path, monkeypatch)
         (1, "cable", "cable"),
     ]
     assert job.negative_classes == ["cable"]
+
+
+# --- the GPUs a distill's one step may use (§6 *Handing out GPUs*) ------------ #
+# The class: one stage's GPUs named, and the launch refused. A distill has two
+# computes and its step in the queue has one list for both. "Any free GPU" names no
+# number, so it never differs from the numbers the other stage names: since it became
+# what a stage left out means, a refusal there refused `--label-device 0` alone.
+def _cuda(numbers=None, *, any_free_gpu=False) -> ComputeTarget:
+    return ComputeTarget("cuda", numbers, None, None, any_free_gpu=any_free_gpu)
+
+
+_ANY = _cuda(any_free_gpu=True)
+_CPU = ComputeTarget.cpu()
+
+
+@pytest.mark.parametrize(
+    "labeling, training, allowed",
+    [
+        (_ANY, _ANY, "any"),
+        (_cuda([0]), _ANY, [0]),  # --label-device 0, the training device left out
+        (_ANY, _cuda([1, 2]), [1, 2]),  # --train-device 1,2 alone
+        (_cuda([0, 1]), _cuda([0, 1]), [0, 1]),
+        (_cuda(None), _ANY, [0]),  # an old record names no GPU: GPU 0
+        (_cuda(None), _cuda([0]), [0]),
+        (_CPU, _cuda([1]), [1]),  # labeling needs no GPU: the training's
+        (_ANY, _CPU, "any"),
+        (_CPU, _CPU, []),
+        (None, None, []),
+    ],
+)
+def test_a_distills_step_may_use_the_gpus_its_two_computes_name(
+    labeling, training, allowed, monkeypatch
+):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    assert distill_allowed_gpus(labeling, training) == allowed
+
+
+@pytest.mark.parametrize(
+    "labeling, training, named",
+    [
+        (_cuda([0]), _cuda([1]), "labeling GPU 0, training GPU 1"),
+        (_cuda([0, 1]), _cuda([0]), "labeling GPU 0, 1, training GPU 0"),
+        # A record made before the queue names no GPU, which is GPU 0.
+        (_cuda(None), _cuda([1]), "labeling GPU 0, training GPU 1"),
+    ],
+)
+def test_a_distill_whose_computes_name_different_gpu_numbers_is_refused(
+    labeling, training, named, monkeypatch
+):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    with pytest.raises(ValueError) as refused:
+        distill_allowed_gpus(labeling, training)
+    assert str(refused.value) == (
+        "A distill's labeling and its training use the same GPUs, and these differ: "
+        f"{named}. Choose the same for both."
+    )
+
+
+def test_a_cuda_visible_devices_the_user_set_still_limits_a_distill(
+    monkeypatch, tmp_path
+):
+    """The limit is read through ``gpus.allowed_gpus``: any free GPU is then the GPUs
+    the variable names, and a named GPU it hides is refused, also when the other stage
+    says any."""
+    gpu_readings.use(
+        monkeypatch, tmp_path, *(gpu_readings.gpu(number) for number in range(3))
+    )
+    monkeypatch.delenv("DETAIL_GPUS", raising=False)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,0")
+    assert distill_allowed_gpus(_ANY, _ANY) == [2, 0]
+    assert distill_allowed_gpus(_cuda([0]), _ANY) == [0]
+    assert distill_allowed_gpus(_ANY, _cuda([2])) == [2]
+    assert distill_allowed_gpus(_CPU, _ANY) == [2, 0]
+    with pytest.raises(ValueError) as refused:
+        distill_allowed_gpus(_ANY, _cuda([1]))
+    assert str(refused.value) == (
+        "GPU 1 is hidden from Detail by CUDA_VISIBLE_DEVICES (2,0). Choose one of "
+        "GPU 0, 2, or start Detail without that variable."
+    )
+    with pytest.raises(
+        ValueError, match="these differ: labeling GPU 2, training GPU 0"
+    ):
+        distill_allowed_gpus(_cuda([2]), _cuda([0]))
