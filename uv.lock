@@ -763,7 +763,7 @@ requires-dist = [
     { name = "torchvision", marker = "extra == 'torch'" },
     { name = "tqdm" },
     { name = "transformers", marker = "extra == 'torch'", specifier = ">=4.50,<5" },
-    { name = "ultralytics", marker = "extra == 'yolo'", specifier = ">=8.4,<8.5" },
+    { name = "ultralytics", marker = "extra == 'yolo'", specifier = ">=8.4.87,<8.5" },
     { name = "umap-learn", marker = "extra == 'analysis'" },
     { name = "zarr", specifier = ">=3.2" },
 ]

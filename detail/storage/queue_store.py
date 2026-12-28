@@ -123,6 +123,10 @@ _PRIVATE_FILE = 0o600
 _ANSWER_POLL_S = 0.1
 #: How far a process's start may be from the one ``queue.json`` gives for the scheduler.
 _START_SLACK_S = 1.0
+#: What a read of a queue file raises when the file cannot be read: it is damaged or a
+#: newer Detail's, or the system refused the read this time (on Windows, a program that
+#: has it open for longer than the doorway waits).
+_CANNOT_READ = (OSError, StoredFormatError)
 
 #: The clock a request's name is taken from, and the wait between two looks for an
 #: answer. Names of this module's own, so a test can stand in for either.
@@ -192,8 +196,9 @@ def read_queue() -> dict | None:
     replacing the file. Takes no lock and creates nothing.
 
     Raises:
-        StoredFormatError: the file cannot be read, or a newer Detail's scheduler wrote
-            it with a higher number.
+        StoredFormatError: the file is damaged, or a newer Detail's scheduler wrote it
+            with a higher number.
+        OSError: the system refused the read.
         ComputerIdError: the queue folder cannot be named.
     """
     try:
@@ -215,7 +220,7 @@ def scheduler_alive() -> bool:
     """
     try:
         queue = read_queue()
-    except StoredFormatError:
+    except _CANNOT_READ:
         return False
     scheduler = None if queue is None else queue.get("scheduler")
     if not isinstance(scheduler, Mapping):
@@ -330,8 +335,10 @@ def not_answering_text() -> str:
 def _answer(request_id: str) -> dict | None:
     try:
         queue = read_queue()
-    except UnreadableFileError:
-        # A starting scheduler sets such a file aside and writes the queue again.
+    except (OSError, UnreadableFileError):
+        # Looked at again until the wait ends: a starting scheduler sets a damaged file
+        # aside and writes the queue again, and a refused read says nothing about the
+        # answer. The request was sent either way.
         return None
     answers = None if queue is None else queue.get("answers")
     answer = answers.get(request_id) if isinstance(answers, Mapping) else None
@@ -402,7 +409,7 @@ def _unfinished_entries() -> list[Mapping]:
     """The entries of ``queue.json``; none when there is no file or it cannot be read."""
     try:
         queue = read_queue()
-    except StoredFormatError:
+    except _CANNOT_READ:
         return []
     entries = None if queue is None else queue.get("entries")
     if not isinstance(entries, list):
@@ -433,7 +440,7 @@ def _named_itself(pid: int, asked_at: float) -> bool:
     scheduler's)."""
     try:
         queue = read_queue()
-    except StoredFormatError:
+    except _CANNOT_READ:
         return False
     named = None if queue is None else queue.get("scheduler")
     if not isinstance(named, Mapping) or named.get("exited_at"):
@@ -510,7 +517,7 @@ def _waiting_requests_need_a_scheduler() -> tuple[bool, CodeCopy | None]:
             request = read_request(path)
         except FileNotFoundError:
             continue
-        except StoredFormatError:
+        except _CANNOT_READ:
             return True, None  # a scheduler answers it, or deletes it
         kind = request.get("kind")
         if kind in KINDS_THAT_START_NOTHING:
@@ -993,7 +1000,7 @@ def code_keys_kept() -> set[str] | None:
                 return None
             keys.add(key)
         queue = read_queue()
-    except (OSError, StoredFormatError, experiment_lock.ComputerIdError):
+    except (*_CANNOT_READ, experiment_lock.ComputerIdError):
         return None
     entries = [] if queue is None else queue.get("entries", [])
     if not isinstance(entries, list):

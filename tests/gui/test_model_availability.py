@@ -32,6 +32,7 @@ from detail.gui.model_availability import (  # noqa: E402
 )
 from detail.gui.modules.registry import GUI_MODULES  # noqa: E402
 from detail.gui.tools.registry import TOOL_GUIS, import_tool_uis  # noqa: E402
+from tests import gpu_readings  # noqa: E402
 
 
 @pytest.fixture
@@ -90,6 +91,26 @@ def test_the_backend_row_never_offers_a_device_this_machine_lacks(qapp, mac):
     assert not row.backend.isEnabled()
     assert not row.device.isEnabled()
     assert row.compute_target().device_indices is None
+
+
+def test_the_device_box_starts_on_the_gpu_a_run_that_names_none_uses(
+    qapp, gpu_box, monkeypatch, tmp_path
+):
+    """The box always names a GPU, so where it starts is what a user who chose nothing
+    runs on. On 0 it named ``nvidia-smi``'s GPU 0: refused when the model loaded where
+    ``CUDA_VISIBLE_DEVICES`` hides that GPU, and the small display card where PyTorch puts
+    the other one first (#283)."""
+    two = (gpu_readings.gpu(0, name="NVIDIA T400"), gpu_readings.gpu(1))
+    gpu_readings.use(monkeypatch, tmp_path, *two)
+    gpu_readings.visible_to_pytorch(monkeypatch, 1, 0)  # the faster card is GPU 1
+    assert ComputeTargetRow().compute_target().device_indices == [1]
+    gpu_readings.visible_to_pytorch(monkeypatch, 1)  # GPU 0 is hidden
+    assert ComputeTargetRow().compute_target().device_indices == [1]
+
+
+def test_the_device_box_asks_for_no_gpu_where_there_is_no_cuda(qapp, mac, monkeypatch):
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    assert ComputeTargetRow().device.value() == 0
 
 
 # --------------------------------------------------------------------------- #

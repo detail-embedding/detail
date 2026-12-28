@@ -1,5 +1,6 @@
 """Asking the operating system whether this process holds a file open, and having it refuse a
-delete for an instant the way a reader's open handle does (`delete_refused_for`).
+delete for an instant the way a reader's open handle does (`delete_refused_for`), or a read
+(`read_refused`). And a second path to one folder (`link_folder`).
 
 Here rather than private to one module because the question has two askers: the storage guard
 that pins the release (`tests/storage/test_video_handle_release.py`) and the GUI test that moves
@@ -22,6 +23,7 @@ import contextlib
 import os
 import sys
 import threading
+from collections.abc import Callable
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -61,6 +63,65 @@ def delete_refused_for(path: Path | str, seconds: float = 0.05) -> Iterator[None
         timer.cancel()
         timer.join()
         allow()
+
+
+@contextlib.contextmanager
+def read_refused(path: Path | str) -> Iterator[Callable[[], None]]:
+    """A read of ``path`` is refused until the block ends, or until what this yields is called.
+
+    The file is whole and can be deleted and renamed meanwhile, so a caller that judges it by the
+    refusal has nothing to stop it. On Windows, a handle that shares deleting and nothing else,
+    which refuses an open with ``PermissionError`` (WinError 32). Elsewhere, a file mode with no
+    right to read, which refuses it with the same error; root reads all the same, so there the
+    test is skipped.
+    """
+    path = Path(path)
+    if sys.platform == "win32":
+        import _winapi
+
+        share_delete, open_existing = 0x4, 3
+        handle = _winapi.CreateFile(
+            str(path), _winapi.GENERIC_READ, share_delete, 0, open_existing, 0, 0
+        )
+
+        def allow() -> None:
+            _winapi.CloseHandle(handle)
+
+    else:
+        if os.geteuid() == 0:
+            pytest.skip(
+                "root reads a file with no right to read: nothing would refuse it"
+            )
+        mode = path.stat().st_mode
+        path.chmod(0)
+
+        def allow() -> None:
+            with contextlib.suppress(FileNotFoundError):
+                path.chmod(mode)
+
+    lock, done = threading.Lock(), []
+
+    def allow_once() -> None:
+        with lock:
+            if not done:
+                done.append(True)
+                allow()
+
+    try:
+        yield allow_once
+    finally:
+        allow_once()
+
+
+def link_folder(link: Path, folder: Path) -> None:
+    """Make ``link`` a second path to ``folder``: a junction on Windows, where a symbolic link
+    takes a right most accounts do not have."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(folder), str(link))
+    else:
+        link.symlink_to(folder, target_is_directory=True)
 
 
 def file_is_held(path: Path | str) -> bool:

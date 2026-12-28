@@ -68,8 +68,10 @@ torch = [
 ]  # lazy backend (Tenet 13); hf gated weights
 # Pinned to one minor series: its defaults decide every training setting this tool does not
 # set, so a new series can change what a distill trains. A model records the exact version
-# it trained with (model.yaml -> trained_with).
-yolo = ["ultralytics>=8.4,<8.5"]                # lazy backend
+# it trained with (model.yaml -> trained_with). Not below 8.4.87: an older one rewrites
+# CUDA_VISIBLE_DEVICES with the device number it is given, so a run on "device 1" loads on
+# GPU 0, and a process given one GPU moves off it. Guard: tests/models/test_ultralytics.py.
+yolo = ["ultralytics>=8.4.87,<8.5"]             # lazy backend
 # Runtime deps SAM3's inference path imports but its own pyproject leaves out
 # (psutil is a core dependency above, not listed again here; einops is not core —
 # decord is only ever imported, not called; iopath is the checkpoint loader; timm

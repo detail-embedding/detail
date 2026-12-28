@@ -18,6 +18,7 @@ from pycocotools import mask as mask_utils
 
 from detail.core.protocols import EmbeddingModel
 from detail.core.registries import EMBEDDING_MODELS, register_embedding_model
+from detail.pipeline import _detection_worker
 from detail.pipeline import _embedding_worker
 from detail.storage.zarr_io import (
     AssignmentPartWriter,
@@ -416,26 +417,34 @@ def test_pool_initializer_sets_cuda_visible_devices(monkeypatch):
     assert os.environ.get("CUDA_VISIBLE_DEVICES") == "3"
 
 
-def test_a_pool_worker_records_the_gpu_number_nvidia_smi_shows(monkeypatch, tmp_path):
+@pytest.mark.parametrize("worker", [_detection_worker, _embedding_worker])
+def test_a_pool_worker_records_the_gpu_number_nvidia_smi_shows(
+    monkeypatch, tmp_path, worker
+):
     """The parent hands a pool worker one of its own device numbers. What the worker
     writes into its results is the number ``nvidia-smi`` shows for the GPU it is pinned
     to: here the parent's device 0 is the GPU ``nvidia-smi`` numbers 2."""
-    from detail.core import utils
     from tests import gpu_readings
 
-    gpu_readings.use(
-        monkeypatch,
-        tmp_path,
-        gpu_readings.gpu(0),
-        gpu_readings.gpu(1),
-        gpu_readings.gpu(2),
-    )
+    gpu_readings.use(monkeypatch, tmp_path, *(gpu_readings.gpu(n) for n in range(3)))
     gpu_readings.visible_to_pytorch(monkeypatch, 2)  # what the pinned worker sees
-    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-    assert _embedding_worker._recorded_gpu(0) == 2
+    # Set, then removed: the pin writes the variable, and the test must put it back.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    state = {}
+    monkeypatch.setattr(worker, "_WORKER_STATE", state)
+    monkeypatch.setattr(worker, "load_worker", lambda *_args, **kwargs: dict(kwargs))
+    arguments = {"job": None, "pipeline_runner_modules": ()}
+    if worker is _detection_worker:
+        arguments["experiment_root"] = str(tmp_path)
+
+    worker.pool_initializer(gpu_idx=0, **arguments)
+    assert (state["device"], state["gpu_idx"]) == ("0", 2)
+
     # With no reading, the parent's number is all there is.
-    monkeypatch.setattr(utils, "shown_gpu_number", lambda device: None)
-    assert _embedding_worker._recorded_gpu(3) == 3
+    gpu_readings.use(monkeypatch, tmp_path, state="none", error="no driver")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    worker.pool_initializer(gpu_idx=3, **arguments)
+    assert state["gpu_idx"] == 3
 
 
 def test_pool_run_one_catches_initializer_state_missing(tmp_path):

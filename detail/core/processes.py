@@ -1,11 +1,12 @@
 """Whether a process id still names the process a record was written about.
 
 A pid alone does not: the system gives a stopped process's id to a later one. A pid with
-the process's start time does. Three records ask the question, each with its own
+the process's start time does. Four records ask the question, each with its own
 tolerance and its own answer when it cannot tell: the owner file
 (``storage/owner_file.py``), the experiment lock's holder files
-(``storage/experiment_lock.py``) and a code copy's in-use files
-(``storage/code_copies.py``). They all read a start here, so "gone" means one thing: no
+(``storage/experiment_lock.py``), a code copy's in-use files
+(``storage/code_copies.py``) and the job queue's file (``storage/queue_store.py``,
+``executor/scheduler.py``). They all read a start here, so "gone" means one thing: no
 such pid, or a zombie.
 """
 

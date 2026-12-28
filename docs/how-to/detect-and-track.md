@@ -220,7 +220,7 @@ window opens a notes box for the run.
 | 5 | **Min contour area** | Outlines smaller than this many pixels are dropped as noise. |
 | 6 | **Negative prompt** | Something touching the animal that is not the animal, such as a tether's cable. Empty for none. See [If your animal wears a tether](#if-your-animal-wears-a-tether-cable-or-patch-cord). |
 | 7 | **Label backend** | Where SAM 3 labels the frames: **cuda** is your computer's GPU. |
-| 8 | **Label CUDA device** | Which GPU, on a computer with more than one: its number, as `nvidia-smi` and `detail doctor` show it. |
+| 8 | **Label CUDA device** | Which GPU, on a computer with more than one: its number, as `nvidia-smi` and `detail doctor` show it. It starts on the GPU PyTorch puts first, normally the fastest. |
 | 9 | **Train backend** | Where the fast model trains. |
 | 10 | **Train CUDA device** | Which GPU trains it. |
 | 11 | **Epochs** | How many times the training goes through all the labeled frames, at most. |
