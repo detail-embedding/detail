@@ -1830,11 +1830,12 @@ class AuthoredRun(AnalysisRun):
         """
         from detail.storage import behavior_audit as audit
 
-        audit_dir = Path(self._audit_dir())
-        if (
-            audit_dir / behavior_output.MANIFEST_FILENAME
-        ).is_file() and not audit.has_audit(audit_dir):
-            return None  # one stat, where the answer below costs three artifact reads
+        audit_dir = self._audit_dir()
+        # Two stats, where the answer below costs a read of the artifact.
+        if behavior_output.has_behavior_output(audit_dir) and not audit.has_audit(
+            audit_dir
+        ):
+            return None
         with self.artifact_held():
             return self._audit_precision(label, path, cutoff, own_only)
 
@@ -1931,7 +1932,7 @@ class AuthoredRun(AnalysisRun):
         from detail.storage import behavior_audit as audit
         from detail.storage import run_labels
 
-        rows = [row for row in self.artifact().instances if row.label]
+        rows = [row for row in self._held_artifact().instances if row.label]
         if path:
             rows = self._audit_scope(rows, path, own_only=own_only)
         clusters = self._audit_clusters(rows)
@@ -2003,24 +2004,25 @@ class AuthoredRun(AnalysisRun):
         different animals, which an overall figure hides completely (§20)."""
         from detail.storage import behavior_audit as audit
 
-        artifact = self.artifact()
-        rows, storage_cutoff = self._audit_rows(label, cutoff)
-        examples = self._audit_examples(rows)
-        rows = [
-            row
-            for row in rows
-            if row.instance_id not in examples
-            and (not (own_only and path) or (row.label_path or row.label) == path)
-        ]
-        return audit.precision_by_recording(
-            self._audit_dir(),
-            rows,
-            cutoff=storage_cutoff,
-            manifest=artifact.manifest,
-            universe=self._audit_pool(None),
-            target_path=path,
-            edges=self._audit_edges({str(row.source_label) for row in rows}),
-        )
+        with self.artifact_held():  # its rows, its manifest and its universe: one read
+            artifact = self._held_artifact()
+            rows, storage_cutoff = self._audit_rows(label, cutoff)
+            examples = self._audit_examples(rows)
+            rows = [
+                row
+                for row in rows
+                if row.instance_id not in examples
+                and (not (own_only and path) or (row.label_path or row.label) == path)
+            ]
+            return audit.precision_by_recording(
+                self._audit_dir(),
+                rows,
+                cutoff=storage_cutoff,
+                manifest=artifact.manifest,
+                universe=self._audit_pool(None),
+                target_path=path,
+                edges=self._audit_edges({str(row.source_label) for row in rows}),
+            )
 
     def audit_decisions(self) -> list:
         """Every standing decision — one row per instance, the most recent judgment about it.
@@ -2129,7 +2131,9 @@ class SnapshotViewMixin:
     #: ``_node_view`` too: a view takes its own state's clip edits into it
     #: (``NodeCacheMixin._sync_clip_edits``), so sharing the run's would show one's edits on the
     #: other.
-    _NOT_INHERITED = ("editable", "_node_view", "_clip_edit_stamp", *_CACHES)
+    #: ``_held`` too (:meth:`AuthoredRun.artifact_held`): shared, a view asked inside its run's
+    #: block would answer from the run's artifact, not from its own frozen one.
+    _NOT_INHERITED = ("editable", "_node_view", "_clip_edit_stamp", "_held", *_CACHES)
 
     def __init__(self, run, snapshot_id: str, record: dict) -> None:
         self.__dict__.update(run.__dict__)

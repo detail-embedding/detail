@@ -225,9 +225,8 @@ class TemporalClusteringRun(
         whoever is first loads and the rest wait (``read_cache.computing``): each loading its own
         read a large study's fit twice over."""
         if self._fit is not None:
-            return (
-                self._fit
-            )  # loaded: never wait for another handle of this run to load its own
+            # Loaded: never wait for another handle of this run to load its own.
+            return self._fit
         with read_cache.computing(("temporal_fit", str(self._run_dir()))):
             if self._fit is None:
                 method = temporal_pipeline.resolve_method(
