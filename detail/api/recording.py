@@ -21,6 +21,7 @@ from pydantic import ValidationError as PydanticValidationError
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
 from detail.api.queue import queued_readers
 from detail.api.queue import refuse_if_read
+from detail.api.queue import waiting_text
 from detail.core import atomic
 from detail.core.dataclasses import (
     ComputeTarget,
@@ -371,14 +372,9 @@ class RecordingRun(RunHandle):
     @property
     def waiting(self) -> str | None:
         """The queue's waiting text for the run (``waiting for a GPU``); ``None`` once
-        the run has started, or has left the queue."""
-        entry = queue_store.find_entry(
-            self._experiment_dir, "processing", self.processing_run_id
-        )
-        waiting_for = None if entry is None else entry.get("waiting_for")
-        if not isinstance(waiting_for, dict):
-            return None
-        return waiting_for.get("text")
+        the run has started, when it has left the queue, and when the queue cannot be
+        read: as every handle answers it (``detail.api.queue.waiting_text``)."""
+        return waiting_text(self._experiment_dir, "run", self.processing_run_id)
 
     def progress(self) -> Iterator[ProgressEvent]:
         """The recording's own events (the inner events of the run's progress), until

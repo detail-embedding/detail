@@ -30,6 +30,7 @@ from detail.storage import queue_store
 from detail.storage import runs as runs_store
 from tests import code_stand_in
 from tests import gpu_readings
+from tests import queue_files
 from tests import queue_stand_in
 from tests.executor.test_coordinator_queue import _kill
 from tests.executor.test_coordinator_queue import _paused
@@ -224,3 +225,13 @@ def test_a_cancel_no_scheduler_answers_still_cancels_and_nothing_starts_later(
     assert scene.told(_RECORDING) == []
     assert scene.recorded(_RECORDING) == []
     assert scene.record("run_001")["status"] == "cancelled"
+
+
+def test_a_queue_file_that_cannot_be_read_says_nothing_of_why_the_run_waits(tmp_path):
+    """``waiting`` is asked while a run is polled, and a file that cannot be read this
+    time is no reason to end the poll: the handle answers ``None``, as every other
+    handle does (``detail.api.queue.waiting_text``)."""
+    run = RecordingRun(tmp_path / "study", _RECORDING, "run_001")
+    assert run.waiting is None  # no queue file: nothing lists the run
+    queue_files.spoil_queue()
+    assert run.waiting is None
