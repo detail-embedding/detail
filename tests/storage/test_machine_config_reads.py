@@ -19,7 +19,8 @@ variable saw the new value. Three things then compounded:
 **The rule.** ``locations.read_storage`` is the one reader. It costs a ``stat``; the parse
 happens once per ``(mtime, size)``. Every lookup in ``locations``, ``roots`` and
 ``video_roots`` goes through it, and nothing else in the package parses the file. The one
-exception is the writer's read-modify-write (``roots.register_root``), which reads the disk
+exception is a writer's read-modify-write (``roots.register_root``, and
+``roots.resolve_or_register`` once the cached look-up has found no alias), which reads the disk
 directly under its lock: merging into a cached copy that missed another process's write would
 write that process's alias away.
 
@@ -329,6 +330,10 @@ ALLOWED = {
     ("detail/storage/locations.py", "read_storage_fresh"): "the uncached read itself",
     ("detail/storage/roots.py", "register_root"): (
         "read-modify-write under the file lock: it must merge into what is on disk"
+    ),
+    ("detail/storage/roots.py", "resolve_or_register"): (
+        "the same, and only after the cached look-up found no alias; that a folder with an "
+        "alias costs no parse is READERS' to check"
     ),
     ("detail/storage/roots.py", "_write"): (
         "register_root's write: the record doorway reads the file to keep its number"

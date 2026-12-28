@@ -122,8 +122,8 @@ def read_storage() -> dict:
 def read_storage_fresh() -> dict:
     """``storage.yaml`` parsed from disk now, bypassing the cache.
 
-    For the writer's read-modify-write, under its lock (``roots.register_root``). What it
-    merges into must be what is on disk: a cached copy that missed another process's write
+    For a writer's read-modify-write, under its lock (``roots.register_root`` and the
+    registering half of ``roots.resolve_or_register``). What it merges into must be what is on disk: a cached copy that missed another process's write
     would be written back over it, and that write's alias would be gone.
     """
     try:

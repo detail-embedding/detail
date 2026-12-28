@@ -105,16 +105,22 @@ def resolve_or_register(key: str, path: Path | str) -> str:
     ``path`` is used as-is when it is a directory and its parent otherwise, so a caller can hand
     over either an export destination or a file inside one.
 
-    **The look-up and the registration are one locked step.** Reading the registry and then
-    registering leaves a window between them: the parallel import workers ``register_root``
-    describes all resolve the same folder at once, so each can read a registry without it and
-    register its own alias. Every write survives — ``_auto_alias`` suffixes the loser rather than
-    overwriting it — and the folder ends up with ``videos``, ``videos_2``, ``videos_3``. That is
-    worse than a lost write, because the alias is what a ``{root, rel}`` reference stores and what
-    a remote backend stages under: two recordings of the same file under two aliases upload it
-    twice.
+    **A folder nobody has registered is looked up again under the lock, from disk, before it is
+    registered.** Reading the registry and then registering leaves a window between them: the
+    parallel import workers ``register_root`` describes all resolve the same folder at once, so
+    each can read a registry without it and register its own alias. Every write survives —
+    ``_auto_alias`` suffixes the loser rather than overwriting it — and the folder ends up with
+    ``videos``, ``videos_2``, ``videos_3``. That is worse than a lost write, because the alias is
+    what a ``{root, rel}`` reference stores and what a remote backend stages under: two recordings
+    of the same file under two aliases upload it twice.
+
+    The first look-up is the cached one, without the lock: a folder that has an alias is the
+    common case, and it costs a ``stat``. Only its *miss* needs confirming.
     """
     resolved = Path(path).expanduser().resolve()
+    alias = _deepest_root_holding(resolved, list_roots(key))
+    if alias is not None:
+        return alias
     folder = resolved if resolved.is_dir() else resolved.parent
     if not folder.is_dir():
         raise NotADirectoryError(f"root {folder} is not an existing directory")
@@ -122,18 +128,24 @@ def resolve_or_register(key: str, path: Path | str) -> str:
         data = locations.read_storage_fresh()
         roots = dict(data.get(key) or {})
         registered = {alias: Path(p).expanduser() for alias, p in roots.items()}
-        containing = [
-            (alias, found)
-            for alias, found in registered.items()
-            if _is_within(resolved, found)
-        ]
-        if containing:
-            return max(containing, key=lambda ar: len(ar[1].resolve().parts))[0]
+        alias = _deepest_root_holding(resolved, registered)
+        if alias is not None:
+            return alias
         alias = _auto_alias(registered, folder)
         roots[alias] = folder.as_posix()
         data[key] = roots
         _write(data)
     return alias
+
+
+def _deepest_root_holding(path: Path, registered: dict[str, Path]) -> str | None:
+    """The alias of the deepest registered root that contains ``path``, or ``None``."""
+    containing = [
+        (alias, found) for alias, found in registered.items() if _is_within(path, found)
+    ]
+    if not containing:
+        return None
+    return max(containing, key=lambda ar: len(ar[1].resolve().parts))[0]
 
 
 def _is_within(path: Path, within: Path) -> bool:

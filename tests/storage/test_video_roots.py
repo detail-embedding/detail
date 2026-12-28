@@ -161,52 +161,56 @@ def test_a_failed_write_leaves_no_temp_file(isolated_storage, tmp_path, monkeypa
     assert not list(isolated_storage.glob("*.tmp"))
 
 
-def test_resolve_or_register_reads_the_registry_under_its_own_lock(
+def test_a_folder_registered_while_it_is_being_resolved_keeps_one_alias(
     isolated_storage, tmp_path, monkeypatch
 ):
-    """Auto-registering a root must read storage.yaml fresh, under the lock it writes under.
+    """Another worker registers the folder between this one's look-up and its registration.
 
-    The class: a read-modify-write whose read comes from the cached reader, outside the lock
-    that guards its write. `locations.read_storage`'s own docstring says a read-modify-write
-    must not use it, and `read_storage_fresh` says why — a copy that missed another writer's
-    change gets written back over it.
+    The class: check-then-act across a lock. ``resolve_or_register`` decided from a read outside
+    the lock that the folder had no alias, then registered under it. ``_auto_alias`` suffixed the
+    second alias rather than failing, so every write survived and one folder ended up as ``day1``,
+    ``day1_2``, ``day1_3``.
 
-    Here the loss is not an overwrite but a duplicate: `resolve_or_register` used `list_roots`
-    (cached, unlocked) to decide whether the folder already had an alias, then registered under
-    the lock. A worker that read a registry without the folder — because another worker was
-    between its own read and write, or because the cached copy was stale — registered a second
-    alias, and `_auto_alias` suffixed it rather than failing. Every write survived and the
-    folder ended up with `day1`, `day1_2`, `day1_3`.
-
-    That is expensive rather than untidy: the alias, not the path, is what a `{root, rel}`
+    That is expensive rather than untidy: the alias, not the path, is what a ``{root, rel}``
     reference stores and what a remote backend stages under, so one file reached through two
-    aliases is staged and uploaded twice. `register_root`'s docstring already names the parallel
-    import workers as the contended case; making each write atomic does not make check-then-act
-    atomic.
+    aliases is staged and uploaded twice.
 
-    Patching the cached reader to raise is the one check that fails on the old code every time:
-    a thread-level race does not reproduce it, since each worker's path is far shorter than the
-    interpreter's switch interval.
+    The other worker's write is placed in the window by hand, because racing threads do not
+    reproduce it: each one's path is far shorter than the interpreter's switch interval.
     """
     folder = tmp_path / "day1"
     folder.mkdir()
     video = folder / "v.mp4"
     video.write_bytes(b"x")
+    real = locations.read_storage
+    reads = []
 
-    def refuse_cached_read():
-        raise AssertionError(
-            "resolve_or_register read storage.yaml through the cache; a read-modify-write "
-            "reads fresh, under its lock (locations.read_storage_fresh)"
-        )
+    def read_then_another_worker_registers():
+        found = real()
+        reads.append(found)
+        if len(reads) == 1:
+            video_roots.register_video_root("day1", folder)
+        return found
 
-    # Restored by hand rather than with monkeypatch.undo(), which would also undo the
-    # isolated_storage fixture and point the assertions at the real ~/.config.
-    cached_read = locations.read_storage
-    monkeypatch.setattr(locations, "read_storage", refuse_cached_read)
-    try:
-        alias = video_roots.resolve_or_register_root(video)
-    finally:
-        monkeypatch.setattr(locations, "read_storage", cached_read)
+    monkeypatch.setattr(locations, "read_storage", read_then_another_worker_registers)
 
+    alias = video_roots.resolve_or_register_root(video)
+
+    assert not reads[0].get("video_roots"), "the first read already had the folder"
     assert alias == "day1"
     assert set(video_roots.list_video_roots()) == {"day1"}
+
+
+def test_a_path_inside_a_registered_root_resolves_when_its_folder_is_gone(
+    isolated_storage, tmp_path
+):
+    """A registered root answers for what is under it, present or not; only registering a new
+    folder needs the folder to exist."""
+    library = tmp_path / "library"
+    library.mkdir()
+    video_roots.register_video_root("library", library)
+    assert (
+        video_roots.resolve_or_register_root(library / "deleted" / "v.mp4") == "library"
+    )
+    with pytest.raises(NotADirectoryError, match="not an existing directory"):
+        video_roots.resolve_or_register_root(tmp_path / "nowhere" / "v.mp4")
