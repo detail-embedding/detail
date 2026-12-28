@@ -522,24 +522,21 @@ def cluster_colors(n: int) -> list[tuple[float, float, float, float]]:
 
 
 def _nearest(marks, fraction: float, tolerance: float) -> int | None:
-    """Index of the ``(start, end, …)`` mark nearest ``fraction``, if within ``tolerance``.
+    """Index of the mark nearest ``fraction``, if within ``tolerance``; ``marks`` is an array of
+    ``(start, end, …)`` rows.
 
     Nearest rather than first: a recording can hold hundreds of bands, so most are **narrower than
     a pixel**. Widening each to a pixel and taking the first match makes neighbours overlap and
     hands the click to whichever came first — on a real 733-band row that selected cluster 24 for a
     click squarely inside cluster 22. The tolerance still leaves a genuine gap selecting nothing.
     """
-    best, best_gap = None, None
-    for index, mark in enumerate(marks):
-        start, end = mark[0], mark[1]
-        gap = (
-            0.0
-            if start <= fraction <= end
-            else min(abs(fraction - start), abs(fraction - end))
-        )
-        if gap <= tolerance and (best_gap is None or gap < best_gap):
-            best, best_gap = index, gap
-    return best
+    if len(marks) == 0:
+        return None
+    starts, ends = marks[:, 0], marks[:, 1]
+    gaps = np.minimum(np.abs(fraction - starts), np.abs(fraction - ends))
+    gaps[(starts <= fraction) & (fraction <= ends)] = 0.0
+    best = int(np.argmin(gaps))
+    return best if gaps[best] <= tolerance else None
 
 
 #: The narrowest window a zoom reaches. Below it a bout is a frame or two and a mark is a pixel
@@ -806,7 +803,7 @@ class EthogramStrip(QWidget):
         Kept apart from the rows, so ``set_rows`` leaves it standing: the lane is a second fact (a
         selection) on the same picture, and a redraw of the first must not drop it.
         """
-        self._lane = None if lane is None else [list(marks) for marks in lane]
+        self._lane = None if lane is None else list(lane)
         self._lane_arrays.clear()
         self._lane_color = color
         self._fit()
@@ -833,6 +830,9 @@ class EthogramStrip(QWidget):
     def set_rows(self, rows, colors, selected: int | None, *, lengths_ns) -> None:
         """``rows`` is ``[(recording, [(start_fraction, end_fraction, cluster_id), …]), …]``;
         ``lengths_ns`` is each row's recording span, in the same order.
+
+        A row's bands may be an ``(n, 3)`` array instead of a list: an embedder with thousands
+        of them per row hands over what it computed rather than a tuple for each.
 
         Fractions of the row's own recording, so an embedder never converts to the axis. The
         lengths have no default: without them every row would be drawn the length of the
@@ -894,10 +894,7 @@ class EthogramStrip(QWidget):
             # Grouped by identity, so each one's pattern is stroked once along the row rather
             # than once per bout (`plot_theme.paint_label_mark`).
             by_identity: dict[int, list[QRectF]] = {}
-            bands = self._band_arrays.get(row)
-            if bands is None:
-                bands = np.array(self._rows[row][1], dtype=np.float64).reshape(-1, 3)
-                self._band_arrays[row] = bands
+            bands = self._bands(row)
             # Cut to what is on screen: zoomed in, one band can be a hundred thousand pixels
             # wide, and its pattern would be drawn across all of them.
             for x0, x1, cluster in self._runs_of(
@@ -929,13 +926,26 @@ class EthogramStrip(QWidget):
         x0, x1 = self._x(0.0, row), self._x(1.0, row)
         painter.drawRect(x0, top, x1 - x0, self.LANE_PX)
         painter.setBrush(self._lane_color or QColor(theme.text))
-        marks = self._lane_arrays.get(row)
-        if marks is None:
-            marks = np.array(self._lane[row], dtype=np.float64).reshape(-1, 2)
-            self._lane_arrays[row] = marks
+        marks = self._marks(row)
         one = np.zeros(len(marks), dtype=np.int64)
         for x0, x1, _key in self._runs_of(marks[:, 0], marks[:, 1], one, row):
             painter.drawRect(x0, top, x1 - x0, self.LANE_PX)
+
+    def _bands(self, row: int) -> np.ndarray:
+        """``row``'s bands as an ``(n, 3)`` array, whichever way the embedder gave them."""
+        bands = self._band_arrays.get(row)
+        if bands is None:
+            bands = np.asarray(self._rows[row][1], dtype=np.float64).reshape(-1, 3)
+            self._band_arrays[row] = bands
+        return bands
+
+    def _marks(self, row: int) -> np.ndarray:
+        """The lane's marks under ``row`` as an ``(n, 2)`` array."""
+        marks = self._lane_arrays.get(row)
+        if marks is None:
+            marks = np.asarray(self._lane[row], dtype=np.float64).reshape(-1, 2)
+            self._lane_arrays[row] = marks
+        return marks
 
     def rows_in(self, rect) -> range:
         """The rows ``rect`` touches: the only ones a repaint of it draws."""
@@ -1123,7 +1133,7 @@ class EthogramStrip(QWidget):
         fraction = self._fraction(pos.x(), row)
         if fraction is None:
             return None
-        index = _nearest(self._lane[row], fraction, self._tolerance(row))
+        index = _nearest(self._marks(row), fraction, self._tolerance(row))
         return None if index is None else (row, index)
 
     def band_at(self, pos) -> tuple[int, int] | None:
@@ -1134,7 +1144,7 @@ class EthogramStrip(QWidget):
         fraction = self._fraction(pos.x(), row)
         if fraction is None:
             return None
-        index = _nearest(self._rows[row][1], fraction, self._tolerance(row))
+        index = _nearest(self._bands(row), fraction, self._tolerance(row))
         return None if index is None else (row, index)
 
     def _cluster_at(self, pos):
@@ -1148,7 +1158,7 @@ class EthogramStrip(QWidget):
         if band is None:
             return None
         row, index = band
-        return self._rows[row][1][index][2]
+        return int(self._rows[row][1][index][2])
 
     def _color_for(self, cluster: int) -> QColor:
         if not self._colors:
