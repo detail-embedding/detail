@@ -116,12 +116,12 @@ _JOB_RECORDS = {
 #: How a delete's refusal names where a run waits when its reference names this
 #: computer and a queue that is not this account's. Detail cannot tell another
 #: account's queue from one of this account's that was removed, so it names both.
-ANOTHER_ACCOUNTS_QUEUE = (
+IN_ANOTHER_QUEUE = (
     "waiting in another queue on this computer, another account's or one that was "
     "removed"
 )
 #: What a handle's ``waiting`` says of such a run: where it waits, and the way out.
-WAITS_IN_ANOTHER_QUEUE = f"{ANOTHER_ACCOUNTS_QUEUE}. Cancel it if it is not wanted."
+WAITS_IN_ANOTHER_QUEUE = f"{IN_ANOTHER_QUEUE}. Cancel it if it is not wanted."
 
 #: The kind of an entry's step → what a run of that kind is called where its record
 #: names no module: as the launch of that kind labels its entry.
@@ -905,7 +905,7 @@ def refuse_if_read(target: str, readers: Sequence[QueueEntry]) -> None:
     what = f"{entry.label} {entry.run_id}" if entry.run_id else entry.label
     if isinstance(entry, OtherAccountsRun):
         raise ValueError(
-            f"{target} is used by {what} {ANOTHER_ACCOUNTS_QUEUE} ({entry.label}). "
+            f"{target} is used by {what} {IN_ANOTHER_QUEUE} ({entry.label}). "
             "Cancel that run, or let it finish, first."
         )
     raise ValueError(
