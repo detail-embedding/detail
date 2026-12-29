@@ -174,6 +174,17 @@ def _on_windows() -> bool:
     return os.name == "nt"
 
 
+def _exit_text(code: int) -> str:
+    """How a process ended, for the log: by a signal where ``Popen`` gives one (a
+    negative code), else its exit code, in hex as well where it is a status Windows
+    gives a crash (``0xC0000005``)."""
+    if code < 0:
+        return f"was ended by signal {-code}"
+    if code > 255:
+        return f"ended with exit code {code} (0x{code:08X})"
+    return f"ended with exit code {code}"
+
+
 def _whole(value: object) -> bool:
     """Whether ``value`` is a whole number (and not ``True`` or ``False``)."""
     return isinstance(value, int) and not isinstance(value, bool)
@@ -558,7 +569,9 @@ class Scheduler:
         # pid -> (its start, the GPUs its piece was given): the processes that keep
         # their GPUs taken until they are gone, whatever became of their piece.
         self._gpu_processes: dict[int, tuple[float, frozenset[int]]] = {}
-        self._children: list = []
+        #: Each process this scheduler started that has not been seen ended: its
+        #: ``Popen``, its entry's id and its module (:meth:`_note_ended_children`).
+        self._children: list[tuple] = []
         self._progress_at: dict[str, float] = {}
         self._progress_text: dict[str, str] = {}
         self._cut_order: dict[str, int] = {}
@@ -1553,8 +1566,28 @@ class Scheduler:
         else:
             self._end_piece(piece, *wrote)
 
+    def _note_ended_children(self) -> None:
+        """Forget each process this scheduler started that has ended, and say in the
+        log how it ended.
+
+        A worker that stops without reporting leaves nothing that says why: its piece
+        ends as ``STOPPED_TEXT``, and its own log may hold no traceback. How it ended
+        separates the cases: it returned (0), something ended it (a signal, or a
+        kill's code on Windows), or it crashed (a large code on Windows). Only this
+        scheduler's own starts have that to read: a single job's worker and a run's
+        coordinator. A worker its coordinator started, and a process taken over from
+        an earlier scheduler, have none here."""
+        alive = []
+        for child, entry_id, module in self._children:
+            code = child.poll()
+            if code is None:
+                alive.append((child, entry_id, module))
+            else:
+                self._log(f"{entry_id}: {module} ({child.pid}) {_exit_text(code)}")
+        self._children = alive
+
     def _look_at_processes(self) -> None:
-        self._children = [child for child in self._children if child.poll() is None]
+        self._note_ended_children()
         for entry in self._acted():
             if entry.get("kind") == "job":
                 for step, piece in _all_pieces(entry):
@@ -2522,7 +2555,7 @@ class Scheduler:
         except OSError as failed:
             self._log(f"{entry_id}: {module} could not be started: {failed}")
             return f"the process could not be started: {failed}"
-        self._children.append(proc)
+        self._children.append((proc, entry_id, module))
         self._log(f"{entry_id}: started {module} as {proc.pid}")
         return proc
 

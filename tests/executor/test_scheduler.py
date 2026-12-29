@@ -2023,6 +2023,36 @@ def test_a_gpu_another_piece_has_explains_a_wait_before_one_a_leaving_process_is
     assert _entry(waits)["waiting_for"] is None
 
 
+def test_the_log_says_how_each_process_the_scheduler_started_ended(make, exp):
+    """On Windows a job's worker once stopped between its result and its last status,
+    with no traceback in its log and no crash recorded, and nothing said how: the
+    scheduler ended its piece and forgot the process. Whether it returned, was killed
+    or crashed is its exit code, which only its starter can read."""
+    sched = make()
+    entry = queue_stand_in.job_entry(exp, run_id="an_01")
+    worker = _pieces(_add(sched, entry))[0]["pid"]
+    said = f"{entry['id']}: detail.executor.worker ({worker}) "
+    assert sched.tick()
+    assert not [line for line in sched.lines if line.startswith(said)]
+    _process_ends(sched, worker)  # killed outright
+    assert sched.tick() and sched.tick()
+    how = "ended with exit code 1" if os.name == "nt" else "was ended by signal 9"
+    assert [line for line in sched.lines if line.startswith(said)] == [said + how]
+
+
+@pytest.mark.parametrize(
+    "code, text",
+    [
+        (0, "ended with exit code 0"),
+        (15, "ended with exit code 15"),
+        (-9, "was ended by signal 9"),
+        (3221225477, "ended with exit code 3221225477 (0xC0000005)"),
+    ],
+)
+def test_how_a_process_ended_reads_as_a_signal_a_code_or_a_windows_status(code, text):
+    assert scheduler._exit_text(code) == text
+
+
 # --------------------------------------------------------------------------- #
 # starting a process
 # --------------------------------------------------------------------------- #
