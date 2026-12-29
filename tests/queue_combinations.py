@@ -1018,9 +1018,17 @@ def _kill(pid: int) -> None:
 
 def _holders(experiment: Path) -> list[str]:
     """The kinds of the live processes whose holder file is in the experiment's lock
-    folder."""
+    folder.
+
+    ``holder_*.yaml``, as the lock itself lists them. A holder file is rewritten every
+    few seconds through a file beside it (``holder_<id>_<pid>.yaml.<pid>.<hex>.tmp``),
+    and ``holder_*`` read that one too while it was there: one process, counted twice.
+    With ten copies of the app-closed file at once, 3 of 30 failed on a list with one
+    ``worker`` or ``coordinator`` too many.
+    """
     kinds = []
-    for path in sorted((experiment / experiment_lock.LOCK_DIRNAME).glob("holder_*")):
+    lock_folder = experiment / experiment_lock.LOCK_DIRNAME
+    for path in sorted(lock_folder.glob("holder_*.yaml")):
         try:
             held = read_yaml(path)
         except (OSError, yaml.YAMLError):

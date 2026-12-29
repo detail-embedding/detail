@@ -34,8 +34,13 @@ computer it was written on (32 cores), measured with ``--durations``.
 
 from __future__ import annotations
 
+import os
+import shutil
+
 import pytest
 
+from detail.core import records
+from detail.storage import experiment_lock
 from tests import queue_combinations as qc
 
 _MOMENTS = ("held", "closed", "end")
@@ -133,3 +138,19 @@ def _the_run_goes_on_to_its_end(case: qc.Case) -> None:
         # Nothing of it had started when the app closed.
         assert all(job.told == [] for job in held.jobs), held.jobs
         assert held.record["status"] == "pending"
+
+
+def test_a_holder_file_being_rewritten_is_one_holder(tmp_path):
+    """The reading these tests compare. A process rewrites its holder file every few
+    seconds through a file beside it; a listing that also read that file counted the
+    process twice, and ``closed.holders`` had one ``worker`` too many."""
+    experiment_lock.hold(tmp_path)
+    try:
+        assert qc._holders(tmp_path) == ["script"]
+        own = experiment_lock._holder_path(
+            tmp_path, experiment_lock.computer_id(), os.getpid()
+        )
+        shutil.copyfile(own, records.temporary_path(own))
+        assert qc._holders(tmp_path) == ["script"]
+    finally:
+        experiment_lock.release(tmp_path)
