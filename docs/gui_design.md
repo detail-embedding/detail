@@ -1519,7 +1519,7 @@ detail/gui/
 ├── cluster_workspace.py # the clustering result workspace
 ├── node_workspace.py    # INTERPRET: pick a cluster, watch every clip of it, label it
 ├── node_icicle.py       # INTERPRET's node tree, drawn as an icicle
-├── live_montage.py      # every clip of a cluster, all playing, under the tree
+├── live_montage.py      # a cluster's clips, paused until Play, under the tree
 ├── cluster_filters.py   # the cluster page's filter dock
 ├── match_key.py         # the match key atop the filter dock, and the label swatches
 ├── cluster_window.py    # one cluster's clips in a window of their own

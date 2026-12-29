@@ -9884,7 +9884,8 @@ to another branch).
 top and each row is one level down. **A lopsided merge is not a level**: real fits are mostly chains,
 one cluster shedding a piece per merge, and drawn merge by merge that is a staircase of identical
 bars. A merge whose smaller half holds under 20% of it (a *peel*) gets no row; the pieces it is made
-of stand in for it, so what a chain shed sits side by side in one row, largest first. A chain's own
+of stand in for it, so what a chain shed sits side by side in one row, largest first. **A labelled
+cluster is never a peel**: it keeps its block, so every name given is on the tree. A chain's own
 nodes stay clusters, reached with the arrow keys and AUDIT's *Open in INTERPRET*, and when one is
 selected its drawn pieces are outlined. **Every block is followed by a 1 px gap** to its right and
 below it, in one dark neutral (`node_icicle.GAP_COLOUR`, both themes, so it stands apart from the
@@ -10044,7 +10045,16 @@ shows every level (`NodeIcicle.whole_tree_levels`); when that would leave the mo
 tile rows its rows shrink to fit (`set_fit_rows`, down to `min_row_px`) rather than scroll. The
 tree **drags and does not fold** (a `ResizeHandle` under it, no `CollapsibleBand` header: user
 decision 2026-11-07, pinned by `test_workspace_parity`). A drag of the handle is kept under
-`interpret/tree_height_dragged` and wins from then on, with full-height rows. The montage's **Show ▾** (`gui/show_menu.ShowButton`, 2026-11-09; it replaced a *Show masks*
+`interpret/tree_height_dragged` and wins from then on, with full-height rows. The montage **opens paused**
+and plays on **Play** (`LiveMontage.set_playing`), and holds at most *Clips shown* clips
+(`live_montage.first_shown`: the first in its order, those meeting the filters first in line; 1,000
+until changed, kept per page under `interpret/montage_clips_shown` and
+`interpret/cluster_window_clips_shown`): the root of a run over hundreds of recordings holds millions
+of clips, and a page makes several objects for each it puts on the grid. The label bar and
+**Export ▾** say how many are left out. AUDIT's review grid has no limit (`limit_key=None`), since it
+is finished once every clip has been on screen. BROWSE and AUDIT read the run when their tab is first
+opened, and again when it is next in front after an edit (`result_views.ReadsWhenShown`). The montage's
+**Show ▾** (`gui/show_menu.ShowButton`, 2026-11-09; it replaced a *Show masks*
 check box and an *As recorded ▾* menu) ticks the `TileLook` layers — Video, Masks, Mask trail,
 Keypoints, one definition in `show_menu.LAYERS` — the orientation and the context (none, 1, 2,
 5 s either side, `show_menu.CONTEXT_CHOICES_S`; the page widens its clips by

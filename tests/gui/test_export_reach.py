@@ -30,6 +30,7 @@ from detail.api import export_targets  # noqa: F401,E402  (registers the catalog
 from detail.api import exporters  # noqa: E402
 from detail.api.exporters import ExportSubject  # noqa: E402
 from detail.gui import export as gui_export  # noqa: E402
+from tests.gui.conftest import read_hidden_tabs  # noqa: E402
 
 pytestmark = pytest.mark.guard
 
@@ -88,7 +89,9 @@ def test_the_analysis_result_pages_show_panels_and_can_export_them(
     from detail.gui.cluster_workspace import ClusterWorkspace
 
     experiment = authored_cohort.experiment
-    workspace = ClusterWorkspace(experiment, experiment.authored_run("an_01"))
+    workspace = read_hidden_tabs(
+        ClusterWorkspace(experiment, experiment.authored_run("an_01"))
+    )
     workspace.resize(1000, 800)
     workspace.show()
     qapp.processEvents()
