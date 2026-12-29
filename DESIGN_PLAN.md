@@ -652,6 +652,8 @@ Qt's own settings live in the operating system's store and have no line. A folde
 record (`test.json`, `preview.json`) is the part with a shape.
 
 *Being built (#281):* the table gains the job queue's lines, all under `config_dir`: `queue_file`
+
+*Being built (#281), in files the sets already hold:* `job_envelope` has revision 3 of number 1 (a worker's `gpus`; optional, absent in a `job.json` made before the queue), and `processing_run` has revision 2 of number 1 (a run of one recording has a `run.yaml`, whose `config` names the runs it reads by id where a run of several recordings names a spec). Neither raises its number: an older Detail reads past `gpus`, and has always stored and read back the settings `run_processing` was given as they came. Both name the set this feature's last part builds and are in `NO_SAMPLE_YET` until then. `recording.yaml`'s run entries all hold `processing_run_id` now, a run of one recording included; each file still matches its saved shape (the member was optional), and what the next set's shape does about it is that part's to decide.
 (`queue/{computer}/queue.json` and `queue.prev.json`, json, 1) and `queue_request`
 (`queue/{computer}/requests/{name}.json`, json, 1), every part of both open because the two files are
 exchanged between processes that run different copies of Detail; `queue_env`
@@ -728,6 +730,12 @@ change also adds a set), never written by hand, and never rewritten: a saved sha
 from the build's is refused, and the change adds a `ShapeChange` instead.
 `tests/stored_samples/shapes.py` holds the code that derives a set's shapes, saves them and
 compares a build with them.
+
+A new revision of a number the sets already hold may be recorded before its set is built. Its saved
+shape is written from a fresh build (`--save-shapes` with no `--set`), its line is named in
+`NO_SAMPLE_YET`, and until the set is built the committed sets are held to the revision before it
+(`shapes.in_a_set`). Such a shape may only add to the one before it (an optional member, a wider
+type), so every committed set's files still match it.
 
 #### The record doorway (`core/records.py`, reached as `storage/records.py`)
 
@@ -4697,7 +4705,7 @@ What the table of formats requires of these lines:
 - **`any_free_gpu` does raise the experiment's number**: `EXPERIMENT_FEATURES` gains its first row, `compute_field` (*The compute choice*), with its call to `require_number` in the launch (*Adding work*, step 5: after the copy, before the record) and its case in `job_features`. The saved shape `("experiment_config", 2, 1)` leaves `NO_SAMPLE_YET` with the sample set that first holds an experiment at 2.
 - **`column_types`** state the values that differ from one computer or one moment to the next: `scheduler.exited_at`, `paused_reason`, `paused_at`, `rebuilt_at`, `waiting_for`, `record_before` and `chain` as their type or null; a GPU's `memory_gb` and `memory_used_gb` as `float|null`.
 - **What the app may write into a run folder** (`MAY_WRITE_IN_RUN`, §2) gains what the table below lists.
-- **Samples and probes** (§28): one probe for each of the three new kinds in `tests/stored_samples/probes.py`. A sample holds no path of the computer that built it and no computer's name, so the set's `queue.json` is one with no entry, written under the stand-in computer name, and its request is one that names no folder (a `pause_queue`). The lines are in `NO_SAMPLE_YET` until this feature's last part builds the set. The logs are left out of a set.
+- **Samples and probes** (§28): one probe for each of the three new kinds in `tests/stored_samples/probes.py`. A sample holds no path of the computer that built it and no computer's name, so the set's `queue.json` is one with no entry, written under the stand-in computer name, and its request is one that names no folder (a `pause_queue`). The lines are in `NO_SAMPLE_YET` until this feature's last part builds the set. Until then the samples check passes over the queue's files, which have no saved shape (a fresh build has them, since its runs go through the queue); `job_envelope` 1.3 and `processing_run` 1.2 have theirs from #285 on and are compared. The logs are left out of a set.
 - **The experiment export never packs the queue folder**: it is not in an experiment.
 
 | file in a run folder | keys this feature writes | writer |
@@ -15615,6 +15623,9 @@ the table of formats records? It builds with `--models stand-in` into a temporar
 checks that every file of the fresh build matches exactly one line (`formats.match`) and that,
 for every format, the shape derived from every fresh file matches the saved shape of the format's
 current number and newest revision. It exits 0, or 1 after printing for each difference:
+
+A file of a line whose saved shape is not written yet (named in `NO_SAMPLE_YET`, with no saved shape:
+the job queue's lines until its set is built) is placed and not compared.
 
 ```
 <format>: this Detail now writes a different shape (<differences>). If that is intended, add a
