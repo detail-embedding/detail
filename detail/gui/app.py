@@ -75,8 +75,6 @@ from detail.api.exporters import ExportSubject
 from detail.api.readiness import ReadinessSignals
 from detail.core import buildinfo
 from detail.core import codefiles
-from detail.core.errors import CodeChangedError
-from detail.core.errors import CodeCopyError
 from detail.gui.active_processes import ActiveProcessesPage
 from detail.gui import busy
 from detail.gui import comparison as gui_comparison
@@ -1515,14 +1513,23 @@ class MainWindow(QMainWindow):
         read_cache.clear_read_cache()
         recording_store.clear_recording_cache()
         self._experiment = experiment
+
         # The queue first (§6 *Reconcile on open*): a request whose sender was killed
-        # before a scheduler ran is picked up, and waiting work is set going. Then the
-        # reconcilers, each of which asks the queue before it fails a record.
-        try:
-            queue_store.pick_up_requests()
-            queue_store.wake()
-        except (CodeChangedError, CodeCopyError, OSError) as error:
-            _queue_not_woken(error)  # the experiment opens all the same
+        # before a scheduler ran is picked up, and waiting work is set going. Off the UI
+        # thread, like the wake at start: either call may have to start a scheduler,
+        # and then waits for a lock, for the scheduler to name itself and for a copy
+        # of the code. A failure is logged, and the experiment opens all the same.
+        def set_waiting_work_going() -> None:
+            queue_store.pick_up_requests()  # off-thread
+            queue_store.wake()  # off-thread
+
+        woken = BackgroundCall(set_waiting_work_going, receiver=self)
+        woken.failed.connect(_queue_not_woken)
+        woken.start()
+        # The reconcilers do not wait for those two. Each asks the queue before it
+        # fails a record and leaves alone a run the queue lists, and a run is listed
+        # whether or not a scheduler runs: in `queue.json`, or in an `add` request
+        # that nothing has answered yet.
         experiment.reconcile_imports()  # imports whose process is gone → settled (§3, #54)
         experiment.reconcile_runs()  # orphaned runs → real on-disk status (§15)
         experiment.reconcile_job_runs()  # same backstop for every single-job run kind
