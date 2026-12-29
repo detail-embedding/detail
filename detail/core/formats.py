@@ -351,6 +351,40 @@ _QUEUE_FIRST = (
         sample_set=_SET_V140,
     ),
 )
+#: What sending every launch through the queue changed in two files that sets already
+#: hold (#285). Neither raises its number, and both wait for the same set as the queue's
+#: own files (``tests/stored_samples/shapes.py``, ``NO_SAMPLE_YET``).
+#:
+#: A worker writes the GPUs it was given into its ``job.json`` when it starts. An older
+#: Detail reads past the key: nothing it computes depends on it.
+_JOB_GPUS = ShapeChange(
+    1,
+    3,
+    "A run's worker records the GPUs it was given in `gpus` when it starts: a list, "
+    "empty for work on the CPU.",
+    raises=False,
+    old_meaning="no `gpus`: made before the job queue; its GPU was what "
+    "`compute.device_indices` named, null meaning GPU 0",
+    sample_set=_SET_V140,
+)
+#: A run of one recording is a processing run like any other, so it has a ``run.yaml``
+#: where it had none. Its ``config`` is the one-recording form of the module's settings,
+#: which names the run it reads by id where a run of several recordings names a spec.
+#: None of it is new to what Detail writes here: every Detail since the first release
+#: stores the settings ``run_processing`` was given as they came, an id in place of a
+#: spec included, and reads them back the same way. So an older Detail lists, retries
+#: and starts from such a run as it does from its own, and the number stays.
+_ONE_RECORDING_RUN = ShapeChange(
+    1,
+    2,
+    "A run of one recording has a run.yaml too. Its `config` names the runs it reads "
+    "by id (`detection_run_id`, `detect_run_id`, `tracking_run_id`, `keypoint_run_id`) "
+    "where a run of several recordings names a spec, and it holds `renderer_spec`.",
+    raises=False,
+    old_meaning="before the job queue only a run started over a selection of "
+    "recordings had a run.yaml; a run of one recording had none",
+    sample_set=_SET_V140,
+)
 
 
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
@@ -771,6 +805,7 @@ _ROWS: tuple[Format, ...] = (
                 "recorded",
                 sample_set=_SET_V111,
             ),
+            _JOB_GPUS,
         ),
         pre_release=(
             _old(_DOWNSAMPLED, _C("job", "set", "downsampling_run_id")),
@@ -1138,7 +1173,7 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         in_run_folder=True,
         open={"per_recording": "keyed by recording id"},
-        shapes=_FIRST,
+        shapes=(*_FIRST, _ONE_RECORDING_RUN),
     ),
     Format(
         "run_progress",

@@ -58,15 +58,41 @@ def derived(placed):
 def test_the_saved_shapes_are_the_newest_sets(derived):
     # A format's newest change names the set it was first built in. A later set adds a
     # change only for the formats it changed; every other format still names its own
-    # set, and its saved shape must still be what the newest set's files hold.
+    # set, and its saved shape must still be what the newest set's files hold. A
+    # revision that waits for its set is ahead of every set: the newest set holds the
+    # revision before it, and is held to that one.
     for name, by_key in derived.items():
-        change = shapes.newest(formats.get(name))
+        change = shapes.in_a_set(formats.get(name))
         if (name, change.number, change.revision) not in shapes.NO_SAMPLE_YET:
             assert change.sample_set in place.set_names(), name
         assert shapes.load(name, change) == by_key, (
             f"{name}: the saved shape is not the shape of {NEWEST}'s files. Saved shapes "
             "are generated (scripts/build_stored_samples.py --save-shapes), never edited"
         )
+
+
+def test_a_revision_waiting_for_its_set_leaves_the_sets_to_the_one_before(monkeypatch):
+    """A new revision of a number that sets already hold can be recorded before the
+    set that holds it is built: the worker's ``gpus`` in ``job.json``, written from
+    #285 on, with the set coming in #287. The sets are then held to the revision
+    before it, and only while the line says so."""
+
+    def held(name: str) -> tuple[int, int]:
+        change = shapes.in_a_set(formats.get(name))
+        return change.number, change.revision
+
+    assert held("job_envelope") == (1, 2)
+    assert held("processing_run") == (1, 1)
+    # A format with nothing waiting: the newest shape is the one the sets hold.
+    assert shapes.in_a_set(formats.get("track_record")) == shapes.newest(
+        formats.get("track_record")
+    )
+    # The first shape of a number has none before it: the experiment at 2 waits for
+    # its set too, and is still compared with the shape saved for it.
+    assert held("experiment_config") == (2, 1)
+    # Once its line is gone, a revision is the one the newest set must hold.
+    monkeypatch.delitem(shapes.NO_SAMPLE_YET, ("job_envelope", 1, 3))
+    assert held("job_envelope") == (1, 3)
 
 
 def test_every_shaped_format_has_a_shape_in_the_set(derived):
@@ -83,6 +109,9 @@ def test_every_shaped_format_has_a_shape_in_the_set(derived):
 
 
 def test_the_set_matches_the_saved_shapes(placed):
+    # Against the newest shapes, the ones that wait for their set included: a shape
+    # recorded ahead of its set only adds to the one before it (a member every older
+    # file lacks is optional), so the files of the newest set still match it.
     assert shapes.differences(placed) == {}
     assert check_stored_samples.compare(placed) == 0
 
