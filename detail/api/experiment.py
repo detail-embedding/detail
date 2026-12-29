@@ -1035,9 +1035,10 @@ class RunOrchestrator:
     def _follow_queue(self) -> None:
         """Start each piece the queue gives something, until every piece has ended.
 
-        Every ``SCHEDULER_TICK_S`` this reads the run's pieces in ``queue.json``. A
-        piece that is ``starting`` and was not taken since that grant is started in a
-        thread of its own. A cancel of the run stops it taking more; the pieces that
+        Every ``SCHEDULER_TICK_S``, and sooner when ``queue.json`` was written again
+        (``QueueLink.wait_for_change``), this reads the run's pieces in ``queue.json``.
+        A piece that is ``starting`` and was not taken since that grant is started in
+        a thread of its own. A cancel of the run stops it taking more; the pieces that
         run are the caller's to stop, as today. With no scheduler answering, the file
         does not change and this keeps waiting, with the experiment's lock kept fresh.
         """
@@ -1062,7 +1063,7 @@ class RunOrchestrator:
                 ended = all(piece.get("state") in ENDED_STATES for piece in pieces)
                 if ended and not self._working():
                     break
-            time.sleep(SCHEDULER_TICK_S)
+            self._queue.wait_for_change(SCHEDULER_TICK_S)
         # The pieces still running end by themselves, or are stopped by the cancel.
         for thread in list(self._threads.values()):
             thread.join()
@@ -2131,9 +2132,10 @@ class DistillOrchestrator:
         """Wait until the queue gives this run's piece ``key`` its GPUs or its slot, and
         return what it gave.
 
-        Every ``SCHEDULER_TICK_S`` this reads the run's pieces in ``queue.json``. With
-        no scheduler answering, the file does not change and this keeps waiting, with
-        the experiment's lock kept fresh.
+        Every ``SCHEDULER_TICK_S``, and sooner when ``queue.json`` was written again
+        (``QueueLink.wait_for_change``), this reads the run's pieces in ``queue.json``.
+        With no scheduler answering, the file does not change and this keeps waiting,
+        with the experiment's lock kept fresh.
 
         Raises:
             _RunCancelled: the run, or the piece, was cancelled while it waited.
@@ -2174,7 +2176,7 @@ class DistillOrchestrator:
                     raise _StageFailed(
                         f"the queue has no {key} piece left to give this run"
                     )
-            time.sleep(SCHEDULER_TICK_S)
+            self._queue.wait_for_change(SCHEDULER_TICK_S)
 
     def _has_piece(self, key: str) -> bool:
         """Whether the run's entry holds a piece ``key`` that has not ended."""

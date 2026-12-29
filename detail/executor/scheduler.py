@@ -80,7 +80,10 @@ from detail.storage import queue_store
 from detail.storage import records
 from detail.storage.code_copies import CodeCopy
 
-SCHEDULER_TICK_S = 0.5  # one pass of the loop
+SCHEDULER_TICK_S = 0.5  # one pass of the loop, whatever arrives
+#: Between two passes, how often the requests folder is looked at. A request that has
+#: arrived starts a pass at once.
+REQUEST_LOOK_S = queue_store.REQUEST_LOOK_S
 GPU_READ_S = 2  # how often the GPUs are read
 GPU_READ_TIMEOUT_S = gpu_state.GPU_READ_TIMEOUT_S  # a read this long: UNREADABLE
 SCHEDULER_LOCK_TRY_S = 2  # how long a starting scheduler tries scheduler.lock
@@ -537,6 +540,11 @@ class Scheduler:
         self._reasons: dict[tuple[str, object, str], dict] = {}
         self._just_given: set[tuple[str, object, str]] = set()
         self._seen_requests: set[str] = set()
+        # The names of the request files the last tick found in the folder: the look
+        # between two ticks asks only whether there is one that is not among them.
+        self._listed_requests: frozenset[str] = frozenset()
+        # As text, worked out once: the look is made fifty times a second.
+        self._requests_dir = os.fspath(self.dir / queue_store.REQUESTS_DIRNAME)
         # The name of a request file whose read the system refuses -> since when.
         self._refused_reads: dict[str, float] = {}
         # Kept between ticks, and lost with the process: nothing depends on them after
@@ -775,10 +783,55 @@ class Scheduler:
             return status
         try:
             while self.tick():
-                time.sleep(SCHEDULER_TICK_S)
+                self._wait_for_the_next_tick()
         finally:
             self.stop()
         return 0
+
+    def _wait_for_the_next_tick(self) -> None:
+        """Sleep until the next tick: ``SCHEDULER_TICK_S`` from now, or as soon as a
+        request arrives (``DESIGN_PLAN.md`` §6 *The scheduler process*, a request is
+        applied when it arrives).
+
+        Every ``REQUEST_LOOK_S`` the requests folder is listed, and no file is opened.
+        A tick still comes after ``SCHEDULER_TICK_S`` whatever the looks find, so a
+        look that sees nothing makes nothing later than it was.
+        """
+        due = time.monotonic() + SCHEDULER_TICK_S
+        while True:
+            left = due - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(REQUEST_LOOK_S, left))
+            if self._a_request_arrived():
+                return
+
+    def _a_request_arrived(self) -> bool:
+        """Whether the requests folder holds a request file that the last tick did not
+        find there: one listing of the folder, and no file is opened.
+
+        A request the last tick found and left (its read was refused, or it waits
+        behind one whose read was) does not count. It is read again at the next full
+        tick, as before, and counting it would start a tick at every look for as long
+        as it stays.
+
+        **A listing, not the folder's modification time.** The time is one system call
+        where a listing is five, and measured here it is half the cost (35 against 74
+        millionths of a second a look, in a process that sleeps in between). But a
+        file system dates a folder in steps (a millisecond on this computer's, more on
+        others), and two changes within one step look like one: a sender's temporary
+        file and the request it is renamed to can fall in the same step. The names
+        say what is there on every file system.
+        """
+        try:
+            names = os.listdir(self._requests_dir)
+        except OSError:
+            return False  # the next full tick meets the folder, and says what is wrong
+        seen = self._listed_requests
+        return any(
+            name not in seen and queue_store.REQUEST_NAME.fullmatch(name)
+            for name in names
+        )
 
     def tick(self) -> bool:
         """One pass, in the order ``DESIGN_PLAN.md`` §6 *Each tick* gives.
@@ -890,6 +943,7 @@ class Scheduler:
         self._seen_requests = set()
         paths = queue_store.request_paths()
         there = {path.name for path in paths}
+        self._listed_requests = frozenset(there)
         self._refused_reads = {
             name: since for name, since in self._refused_reads.items() if name in there
         }

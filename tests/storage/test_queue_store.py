@@ -28,6 +28,10 @@ test has its own config folder (``conftest._isolate_machine_storage``).
   only, and an ``OSError`` (on Windows, a program that has the file open) went to
   whoever asked: a sender whose request was already in the folder got an error in place
   of its answer.
+- *A wait that is the slowest part of a launch.* A running scheduler applies a request
+  when it arrives. A sender that looked for its answer only every tenth of a second
+  would add up to that much to every launch, so it looks as often as the scheduler does
+  for its first second, and no more often than before after that.
 - *A secret left readable.* An environment file holds no variable whose name says it
   is a secret, so no token is written to disk. It is still a user's own environment,
   so the folder is the user's alone and the file is written for its owner only. It
@@ -43,6 +47,7 @@ import re
 import shutil
 import stat
 import threading
+import time
 from pathlib import Path
 
 import psutil
@@ -71,6 +76,7 @@ from detail.storage.code_copies import CodeCopy
 from tests import code_stand_in
 from tests import queue_stand_in
 from tests.file_handles import read_refused
+from tests.module_clock import patch_module_time
 from tests.stored_samples import probes
 from tests.stored_samples import shapes
 
@@ -433,6 +439,25 @@ def test_only_a_request_files_own_name_is_read():
     assert queue_store.request_paths() == [request]
 
 
+def test_the_stamp_of_the_queue_file_differs_once_the_file_is_written_again():
+    """What a coordinator looks at between two reads. There is none with no file; it
+    is the same for a file nobody wrote; and it differs after a write that moves a new
+    file into place, as every write of the scheduler does, also when the new file has
+    the same length and the same time to the millisecond."""
+    path = queue_store.queue_file_path()
+    assert path == queue_store.queue_dir(create=False) / "queue.json"
+    assert queue_store.queue_file_stamp(path) is None
+    assert _write_queue(_queue_body()) == path
+    first = queue_store.queue_file_stamp(str(path))
+    assert first is not None and queue_store.queue_file_stamp(path) == first
+    for _ in range(20):
+        before = queue_store.queue_file_stamp(path)
+        new = path.with_name("queue.json.new")
+        new.write_bytes(path.read_bytes())
+        atomic.replace(new, path)
+        assert queue_store.queue_file_stamp(path) != before
+
+
 def test_a_request_with_a_higher_number_is_refused_by_the_read_and_still_names_itself():
     queue_store.send_request("pause_queue")
     (path,) = _requests()
@@ -705,7 +730,53 @@ def test_a_sender_waits_until_its_answer_is_in_the_queue(monkeypatch):
     waits = _answering(monkeypatch, answer, after=3)
     request_id = queue_store.send_request("pause_queue")
     assert queue_store.wait_answer(request_id) == answer
-    assert waits == [queue_store._ANSWER_POLL_S] * 3
+    assert waits == [queue_store.REQUEST_LOOK_S] * 3
+
+
+def test_a_sender_finds_an_answer_written_right_after_it_asked_within_a_few_looks(
+    monkeypatch,
+):
+    """The answer is written 50 ms after the wait began, as a running scheduler writes
+    it. The slower pace is made five seconds here, so a sender that began with it, as
+    the code before did, would find the answer only after its first five-second wait:
+    the bound holds on a slow computer and cannot be met without the fast looks."""
+    monkeypatch.setattr(queue_store, "_ANSWER_POLL_S", 5.0)
+    answer = {"ok": True, "message": None, "at": "2026-12-15T09:43:10Z"}
+    request_id = queue_store.send_request("pause_queue")
+    scheduler = threading.Timer(
+        0.05, lambda: _write_queue(_queue_body(answers={request_id: answer}))
+    )
+    began = time.monotonic()
+    scheduler.start()
+    try:
+        assert queue_store.wait_answer(request_id, timeout_s=20) == answer
+    finally:
+        scheduler.join(queue_stand_in.WAIT_S)
+    assert time.monotonic() - began < 2.0
+
+
+def test_after_its_first_second_a_sender_looks_for_its_answer_as_often_as_before(
+    asked, monkeypatch
+):
+    """A stand-in clock that only the waits move: fifty looks in the first second, one
+    every ``REQUEST_LOOK_S``, then one every ``_ANSWER_POLL_S`` until the wait ends.
+    The look for a missing scheduler still comes once a second."""
+    now_ms = [100_000]
+    waits: list[float] = []
+
+    def wait(seconds: float) -> None:
+        waits.append(seconds)
+        now_ms[0] += round(seconds * 1000)
+
+    patch_module_time(monkeypatch, queue_store, monotonic=lambda: now_ms[0] / 1000)
+    monkeypatch.setattr(queue_store, "_sleep", wait)
+    request_id = queue_store.send_request("pause_queue")
+    asked.clear()
+    with pytest.raises(QueueNotAnsweringError):
+        queue_store.wait_answer(request_id, timeout_s=1.5)
+    assert (queue_store.REQUEST_LOOK_S, queue_store._ANSWER_POLL_S) == (0.02, 0.1)
+    assert waits == [0.02] * 50 + [0.1] * 5
+    assert asked == [None]  # no scheduler was named: one was asked for, once
 
 
 def test_a_request_nothing_answers_raises_and_stays_in_the_folder(monkeypatch):

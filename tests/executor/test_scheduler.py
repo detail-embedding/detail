@@ -62,6 +62,14 @@ worker.
   its entry, a process was started with the scheduler's own, which is that of
   whatever launch started the scheduler. It is not started at all now.
 
+- *A request that waits for the clock.* With a tick every half second alone, every
+  launch waited up to that long for the scheduler to look, and nothing was wrong at
+  any line. Between two ticks the scheduler lists its requests folder, and a request
+  that arrived starts a tick at once. The tests of that run the whole loop with a tick
+  of thirty seconds, so an answer that comes in time cannot have come from a tick. The
+  other half is a look that says "arrived" when nothing did: the loop would tick at
+  every look. So a request the last tick left in the folder does not count.
+
 Every wait on another process has a hang detector, and every process started here is
 stopped and reaped by the test that started it.
 """
@@ -212,12 +220,13 @@ def make(monkeypatch, tmp_path):
     monkeypatch.setattr(scheduler, "_start_process", starts)
     made = []
 
-    def _make(*, expect: int | None = None) -> scheduler.Scheduler:
+    def _make(*, expect: int | None = None, start: bool = True) -> scheduler.Scheduler:
         lines: list[str] = []
         new = scheduler.Scheduler(queue_store.queue_dir(), log=lines.append)
         new.starts, new.lines = starts, lines
         made.append(new)
-        assert new.start() == expect
+        if start:  # not for a test of the whole loop: ``run`` starts it itself
+            assert new.start() == expect
         return new
 
     yield _make
@@ -3102,6 +3111,202 @@ def test_an_exit_that_leaves_an_entry_it_does_not_act_on_is_followed_by_the_rest
     kept = _entry(theirs)
     assert (kept["paused"], kept["paused_reason"]) == (True, "restart")
     assert _states_of(theirs) == ["cut_off"] and ended == []
+
+
+# --------------------------------------------------------------------------- #
+# between two ticks: a request is applied when it arrives
+# --------------------------------------------------------------------------- #
+#: A tick so far off that nothing a test waits for can have come from one.
+_NO_TICK_S = 30.0
+#: How long a test gives what must happen within a few looks. Far below _NO_TICK_S.
+_AT_ONCE_S = 5.0
+
+
+class _Loop:
+    """A scheduler's whole loop (``run``) on a thread of the test's: when each tick
+    ended, what ``run`` returned, and a way to end it."""
+
+    def __init__(self, sched: scheduler.Scheduler, *, ticks: int | None = None) -> None:
+        self.sched = sched
+        self.ticked: list[float] = []
+        self.returned: list[int] = []
+        self._ticks = ticks
+        self._over = False
+        self._tick = sched.tick
+        sched.tick = self._counted
+        self._thread = threading.Thread(
+            target=lambda: self.returned.append(sched.run()), daemon=True
+        )
+        self._thread.start()
+
+    def _counted(self) -> bool:
+        if self._over:
+            return False  # the test is over: nothing more is read or written
+        going = self._tick()
+        self.ticked.append(time.monotonic())
+        return going and len(self.ticked) != self._ticks
+
+    def after_ticks(self, count: int) -> None:
+        """Wait until the loop has made ``count`` ticks: it is in its wait by then."""
+        code_stand_in.until(
+            lambda: len(self.ticked) >= count, f"tick {count} of the loop"
+        )
+
+    def ended(self, within: float) -> bool:
+        self._thread.join(within)
+        return not self._thread.is_alive()
+
+    def end(self) -> None:
+        """End the loop in place of its next tick, and wake it for that with a
+        request. A loop that no request wakes ends when its wait does, and does
+        nothing more."""
+        self._over = True
+        if self._thread.is_alive():
+            queue_store.send_request("hello", {"pid": os.getpid(), "kind": "app"})
+            self._thread.join(_AT_ONCE_S)
+
+
+def test_a_request_that_arrives_between_two_ticks_is_answered_at_once(
+    make, monkeypatch
+):
+    """The next tick is thirty seconds off. The scheduler finds the request in its
+    folder at one of its looks and ticks for it. With the tick alone, as before, the
+    sender's wait ends with no answer."""
+    monkeypatch.setattr(scheduler, "SCHEDULER_TICK_S", _NO_TICK_S)
+    loop = _Loop(make(start=False))
+    try:
+        loop.after_ticks(1)
+        sent = time.monotonic()
+        answer = queue_store.ask("pause_queue", timeout_s=_AT_ONCE_S)
+        assert answer["ok"] is True and time.monotonic() - sent < _AT_ONCE_S
+        assert _read()["paused"] is True
+        # Each request is its own tick: the second is not kept for the next full one.
+        assert queue_store.ask("resume_queue", timeout_s=_AT_ONCE_S)["ok"] is True
+        assert _read()["paused"] is False
+    finally:
+        loop.end()
+    assert loop.returned == [0]
+
+
+def test_with_no_request_a_tick_comes_every_tick_and_none_sooner(make, monkeypatch):
+    """The looks between two ticks start none by themselves: three ticks are each a
+    whole ``SCHEDULER_TICK_S`` after the one before, and each of them does come."""
+    monkeypatch.setattr(scheduler, "SCHEDULER_TICK_S", 0.2)
+    sched = make(start=False)
+    looks = []
+    arrived = sched._a_request_arrived
+
+    def look() -> bool:
+        looks.append(arrived())
+        return looks[-1]
+
+    sched._a_request_arrived = look
+    loop = _Loop(sched, ticks=3)
+    assert loop.ended(queue_stand_in.WAIT_S) and loop.returned == [0]
+    first, second, third = loop.ticked
+    assert second - first >= 0.2 and third - second >= 0.2
+    # It looked between the ticks, every REQUEST_LOOK_S, and found nothing.
+    assert scheduler.REQUEST_LOOK_S == queue_store.REQUEST_LOOK_S == 0.02
+    assert len(looks) >= 4 and not any(looks)
+
+
+def test_a_request_the_last_tick_left_in_the_folder_starts_no_tick_at_every_look(make):
+    """A request whose read the system refuses stays in the folder for up to
+    ``REQUEST_READ_TRY_S``, and its sender's later ones behind it. They are read again
+    at each full tick, as before. Counted as arrived, they would start a tick every
+    ``REQUEST_LOOK_S`` for as long as they stay. A new one does count, once."""
+    sched = make()
+    assert not sched._a_request_arrived()
+    queue_store.send_request("pause_queue")
+    queue_store.send_request("resume_queue")
+    assert sched._a_request_arrived()  # nothing was opened to say so
+    first, second = _request_files()
+    with read_refused(first):
+        assert sched._a_request_arrived()
+        assert sched.tick()
+        assert first.exists() and second.exists()
+        assert not sched._a_request_arrived()
+        queue_store.send_request("set", {"cpu_slots": 3})
+        assert sched._a_request_arrived()
+        assert sched.tick()
+        assert not sched._a_request_arrived()
+    assert sched.tick()
+    assert _request_files() == [] and not sched._a_request_arrived()
+
+
+def test_a_look_at_a_requests_folder_that_cannot_be_listed_starts_no_tick(
+    make, tmp_path
+):
+    """The full tick meets the folder next, as before: the look decides nothing. And
+    a file in the folder that is no request (the doorway's temporary file, anything
+    else) is none to the look either."""
+    sched = make()
+    folder = Path(sched._requests_dir)
+    assert folder == queue_store.queue_dir() / "requests"
+    (folder / "notes.txt").write_text("{}", encoding="utf-8")
+    (folder / f"{'1' * 20}_12_abcdef.json.tmp").write_text("{}", encoding="utf-8")
+    assert not sched._a_request_arrived()
+    queue_store.send_request("pause_queue")
+    assert sched._a_request_arrived()
+    no_folder = tmp_path / "a file, not a folder"
+    no_folder.write_text("", encoding="utf-8")
+    sched._requests_dir = str(no_folder)
+    assert not sched._a_request_arrived()
+    sched._requests_dir = str(tmp_path / "nothing here")
+    assert not sched._a_request_arrived()
+
+
+def test_the_loop_exits_once_idle_and_lets_go_of_the_folder(make, monkeypatch):
+    """The exit is decided at a tick, by the clock, and the looks between the ticks
+    neither start it early nor put it off: the loop ends by itself after the idle
+    time, with a clean exit in the file and the lock let go (``stop``)."""
+    monkeypatch.setattr(scheduler, "SCHEDULER_TICK_S", 0.05)
+    sched = make(start=False)
+    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "0.3")
+    began = time.monotonic()
+    loop = _Loop(sched)
+    assert loop.ended(queue_stand_in.WAIT_S) and loop.returned == [0]
+    assert time.monotonic() - began >= 0.3
+    assert isinstance(_read()["scheduler"]["exited_at"], str)
+    assert sched.lines[-1] == f"scheduler {os.getpid()} exits: the queue is empty"
+    assert not queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
+
+
+def test_a_request_that_finds_the_queue_taken_by_another_scheduler_ends_the_loop(
+    make, monkeypatch, tmp_path
+):
+    """The tick a request starts makes the same check before it writes as any tick.
+    The file names another live scheduler: this one writes nothing, leaves the request
+    for the other, and its loop ends and lets go of everything (``stop``), without
+    waiting for the next full tick."""
+    monkeypatch.setattr(scheduler, "SCHEDULER_TICK_S", _NO_TICK_S)
+    sched = make(start=False)
+    loop = _Loop(sched)
+    other = queue_stand_in.sleeper(tmp_path)
+    try:
+        loop.after_ticks(1)
+        taken = _read()
+        taken["scheduler"] = {
+            "pid": other.pid,
+            "create_time": processes.process_start(other.pid),
+            "started_at": "2026-12-15T09:42:03Z",
+            "code": None,
+            "code_key": None,
+        }
+        _queue_path().write_text(json.dumps(taken), encoding="utf-8")
+        queue_store.send_request("pause_queue")
+        (request,) = _request_files()
+        assert loop.ended(_AT_ONCE_S) and loop.returned == [0]
+        assert json.loads(_queue_path().read_text(encoding="utf-8-sig")) == taken
+        assert request.exists()
+        assert (
+            sched.lines[-1]
+            == f"another scheduler took this queue ({other.pid}); this one is stopping"
+        )
+        assert not queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
+    finally:
+        loop.end()
+        queue_stand_in.stop(other)
 
 
 # --------------------------------------------------------------------------- #
