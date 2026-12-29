@@ -15,9 +15,11 @@ from detail.api.authored_run import ReadOnlyRunError
 from detail.api.experiment import Experiment
 from detail.core.errors import UserInputError
 from detail.storage import analysis_runs as analysis_store
+from detail.storage import behavior_output
 from detail.storage import clip_review as review_store
 from detail.storage import query_runs
 from tests.api.test_query import _searched, _two_behaviors
+from tests.audit_seed import draw, judge
 
 
 @pytest.fixture(scope="module")
@@ -88,6 +90,48 @@ def test_finishing_a_recording_writes_one_answer_per_clip_and_an_exact_figure(ru
     }
     assert {r.clip.key for r in written if r.answer == "no"} == removed
     assert not removed & _artifact_keys(run), "a removed clip is still an instance"
+
+
+def test_a_review_figure_reads_the_artifact_once_not_once_per_recording(
+    run, monkeypatch
+):
+    """Each recording's figure asked which way the scores sort, and each ask read the whole
+    artifact: twice per searched recording, plus one (``tests/api/test_whole_study_reads.py``
+    has the class). A figure reads it once; a block that holds it, once in all."""
+    run.set_cutoff("q01", _cutoff_keeping(run, 6))
+    for recording in ("s1", "s2"):
+        run.finish_review("q01", recording)
+    # Below what was reviewed, the figure is asked a second time, at the reviewed floor.
+    run.set_cutoff("q01", _cutoff_keeping(run, 9))
+    reads = []
+    real = behavior_output.read_behavior_output
+    monkeypatch.setattr(
+        behavior_output,
+        "read_behavior_output",
+        lambda run_dir: reads.append(run_dir) or real(run_dir),
+    )
+    rows = run.review_by_recording("q01")
+    assert len(rows) == 2 and len(reads) == 1
+
+    reads.clear()
+    figure = run.review_precision("q01")
+    assert figure["at_floor"] is not None, "the fixture must ask at the floor too"
+    assert len(reads) == 2  # at the cutoff, and at the floor
+
+    reads.clear()
+    with run.artifact_held():
+        assert run.review_by_recording("q01") == rows
+        assert run.review_precision("q01") == figure
+        assert run.audit_precision(label="q01") is None
+    assert len(reads) == 1
+
+    # The earlier one-by-one audit's figure, on a run that has one: its rows and its manifest
+    # come from one read.
+    for row in draw(run, label="q01", budget=5):
+        judge(run, row.instance_id, True)
+    reads.clear()
+    assert run.audit_precision(label="q01")["n_decisions"] == 5
+    assert len(reads) == 1
 
 
 def test_raising_the_cutoff_keeps_the_figure_exact_and_lowering_it_reports_the_floor(
