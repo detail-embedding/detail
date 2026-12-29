@@ -1533,6 +1533,8 @@ class AttachedRun(RunHandle):
         self.id = run_id
         self._experiment = experiment
         self._poll = poll_interval
+        #: How many looks in a row found no live coordinator (:meth:`_ended`).
+        self._dead_reads = 0
 
     @property
     def owns_worker(self) -> bool:
@@ -1562,37 +1564,54 @@ class AttachedRun(RunHandle):
 
     def progress(self) -> Iterator[ProcessingProgress]:
         last = None
-        dead_strikes = 0
+        self._dead_reads = 0
         while True:
             record = runs_store.read_run(self._experiment.dir, self.id)
             data = runs_store.read_progress(self._experiment.dir, self.id)
             if data is not None and data != last:
                 yield processing_progress_from_dict(data)
                 last = data
-            if record.get("status") not in ACTIVE_STATUSES:
+            if self._ended(record):
                 return
-            # Cheap liveness on the hot path (no ps/PowerShell every poll); the
-            # authoritative PID-reuse-guarded check runs inside _reconcile_run only
-            # once the coordinator looks gone for two consecutive polls.
-            #
-            # No coordinator pid is a dead read too. A run that waits in the queue has
-            # none, and _reconcile_run leaves it alone while the queue lists it. One
-            # that no queue lists will never be started, and nothing else would end
-            # this loop (§6, rule 7: nothing waits for ever).
-            pid = runs_store.read_coordinator_pid(self._experiment.dir, self.id)
-            if pid is None or not pid_alive(pid):
-                dead_strikes += 1
-                if dead_strikes >= 2:
-                    self._experiment._reconcile_run(record)
-                    if (
-                        runs_store.read_run(self._experiment.dir, self.id).get("status")
-                        not in ACTIVE_STATUSES
-                    ):
-                        return
-                    dead_strikes = 0
-            else:
-                dead_strikes = 0
             time.sleep(self._poll)
+
+    def ended(self) -> bool:
+        """Whether the run has ended, by one look, for a caller that polls the run
+        itself and must not wait for ever.
+
+        The look is the one :meth:`progress` and :meth:`wait` make between two reads: a
+        run whose coordinator is gone, or that waits with none while no queue lists it,
+        is settled by reconcile's rules once two looks in a row have found it so
+        (§6 *Reconcile on open and the attach backstops*). A run the queue lists is
+        left to the queue, and is not ended.
+        """
+        return self._ended(runs_store.read_run(self._experiment.dir, self.id))
+
+    def _ended(self, record: dict) -> bool:
+        """:meth:`ended`, for the record the caller has just read."""
+        if record.get("status") not in ACTIVE_STATUSES:
+            return True
+        # Cheap liveness on the hot path (no ps/PowerShell every poll); the
+        # authoritative PID-reuse-guarded check runs inside _reconcile_run only
+        # once the coordinator looks gone for two consecutive polls.
+        #
+        # No coordinator pid is a dead read too. A run that waits in the queue has
+        # none, and _reconcile_run leaves it alone while the queue lists it. One
+        # that no queue lists will never be started, and nothing else would end
+        # a wait for it (§6, rule 7: nothing waits for ever).
+        pid = runs_store.read_coordinator_pid(self._experiment.dir, self.id)
+        if pid is not None and pid_alive(pid):
+            self._dead_reads = 0
+            return False
+        self._dead_reads += 1
+        if self._dead_reads < 2:
+            return False
+        self._dead_reads = 0
+        self._experiment._reconcile_run(record)
+        return (
+            runs_store.read_run(self._experiment.dir, self.id).get("status")
+            not in ACTIVE_STATUSES
+        )
 
     def wait(self) -> "AttachedRun":
         for _ in self.progress():

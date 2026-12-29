@@ -73,7 +73,6 @@ from detail.configs.training import UltralyticsYOLOConfig
 from detail.core import buildinfo
 from detail.core import codefiles
 from detail.core.dataclasses import (
-    ACTIVE_STATUSES,
     InstallProgress,
     LabelingClass,
     Prompt,
@@ -464,6 +463,11 @@ def _wait_in_queue(run, label: str) -> None:
     A one-recording run then says which run of the recording it became
     (``started: det_04``): its handle has that id only once the queue has started the
     recording. Nothing is printed for a run that ended before its recording started.
+    **That wait asks the handle whether the run has ended** (``RecordingRun.ended``),
+    never the record alone: a run that will not start (its entry left the queue with
+    the reason the queue kept, or no queue lists it any more) stays ``pending`` in its
+    record until something settles it, and the handle's look does. The command then
+    prints the run's failure as it prints any failed run's.
     """
     said = None
     while True:
@@ -476,7 +480,7 @@ def _wait_in_queue(run, label: str) -> None:
         time.sleep(WAITING_POLL_S)
     if not isinstance(run, RecordingRun):
         return
-    while run.id is None and run.status in ACTIVE_STATUSES:
+    while run.id is None and not run.ended():
         time.sleep(WAITING_POLL_S)
     if run.id is not None:
         click.echo(f"started: {run.id}")
