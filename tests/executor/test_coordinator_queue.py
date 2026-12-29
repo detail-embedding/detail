@@ -49,6 +49,16 @@ last test of that section asks the same of a single job, whose worker the schedu
 starts itself: on the harness of the combination test (``tests/queue_combinations.py``),
 which has the stand-in single jobs.
 
+**A piece taken at the coordinator's next tick, however long ago it was given** is the
+last section. The scheduler gives a piece its GPU in the tick that frees one, and a
+coordinator that read the queue's file only every half second started the worker up to
+that much later, for every recording of every run. Nothing was wrong at any line. A
+coordinator now looks at the file between two reads (``QueueLink.wait_for_change``)
+and reads it as soon as it was written again. Those tests drive an orchestrator in the
+test's own process with the real link, a tick of thirty seconds, and a queue file the
+test writes as the scheduler does: what is started in time cannot have waited for a
+tick.
+
 **A whole run cancelled just as its coordinator starts a worker** follows it. The
 class: **a cancel that reads who to stop, and then stops the one who starts them**. The
 cancel of a run reads the run's record for the recordings to cancel, and kills the
@@ -63,6 +73,7 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -81,8 +92,11 @@ from detail.core import processes
 from detail.core.dataclasses import ComputeTarget
 from detail.core.dataclasses import JobStatus
 from detail.executor import local
+from detail.executor import queue_link
 from detail.executor import rundir
+from detail.executor import scheduler
 from detail.executor.queue_link import NotInQueueError
+from detail.executor.queue_link import QueueLink
 from detail.storage import distill_runs as distill_store
 from detail.storage import queue_store
 from detail.storage import recording as recording_store
@@ -93,6 +107,7 @@ from tests import lock_stand_in as other
 from tests import queue_combinations as qc
 from tests import queue_files
 from tests import queue_stand_in
+from tests.module_clock import patch_module_time
 
 _MODULE_NAME = "queue_probe_module"
 _MODULE_ID = "queue_probe"
@@ -1697,6 +1712,9 @@ class _GoneFromTheQueue:
     def pieces(self) -> list[dict]:
         raise NotInQueueError(f"{self.entry_id} is not in the queue")
 
+    def wait_for_change(self, tick_s: float) -> None:
+        time.sleep(tick_s)
+
 
 def _keeps_a_reason(
     experiment: Experiment, step_kind: str, run_id: str, entry_id: str | None
@@ -1775,3 +1793,219 @@ def test_a_distill_whose_entry_left_the_queue_fails_with_the_reason_kept_for_its
     stored = distill_store.read_run(experiment.dir, "distill_001")
     assert stored["status"] == "failed"
     assert stored["error"] == said
+
+
+# --------------------------------------------------------------------------- #
+# a piece is taken when the queue's file says so, not at the coordinator's next tick
+# --------------------------------------------------------------------------- #
+#: A tick so far off that nothing a test waits for can have come from one.
+_NO_TICK_S = 30.0
+#: How long a test gives what must happen within a few looks. Far below _NO_TICK_S.
+_AT_ONCE_S = 5.0
+
+
+def _queue_says(**pieces: dict) -> None:
+    """The scheduler writes ``queue.json`` again, with its own writer (a new file,
+    moved into place): each named piece of the one entry gets these members."""
+    queue = queue_store.read_queue()
+    (entry,) = queue["entries"]
+    for piece in entry["steps"][0]["pieces"]:
+        piece.update(pieces.get(piece["key"], {}))
+    path = queue_store.queue_dir() / queue_store.QUEUE_FILENAME
+    scheduler.write_queue_file(path, queue)
+
+
+def _given(at: int) -> dict:
+    return {"state": "starting", "granted_at": f"2026-01-01T00:00:{at:02d}Z"}
+
+
+_DONE = {"state": "done", "status": "complete"}
+
+
+def _told_the_queue() -> list[tuple[str, str | None]]:
+    """What the coordinator has sent, in order: ``(kind, key)``."""
+    requests = [queue_store.read_request(path) for path in queue_store.request_paths()]
+    return [(request["kind"], request["body"].get("key")) for request in requests]
+
+
+class _Linked:
+    """An orchestrator's ``run`` on a thread of the test's, with the real link to a
+    queue file the test writes. No scheduler is started for what the link sends."""
+
+    def __init__(self, monkeypatch, entry: dict) -> None:
+        monkeypatch.setattr(queue_store, "ensure_scheduler", lambda code=None: None)
+        monkeypatch.setattr("detail.api.experiment.SCHEDULER_TICK_S", _NO_TICK_S)
+        queue_files.write_queue([queue_files.listed(entry)])
+        self.link = QueueLink(entry["id"], 1)
+        self.reads = 0
+        self._pieces = self.link.pieces
+        self.link.pieces = self._counted
+        self._thread: threading.Thread | None = None
+
+    def _counted(self) -> list[dict] | None:
+        found = self._pieces()
+        self.reads += 1
+        return found
+
+    def run(self, orchestrator) -> None:
+        self._thread = threading.Thread(target=orchestrator.run, daemon=True)
+        self._thread.start()
+        # It has read the queue, found nothing given, and is in its wait.
+        code_stand_in.until(lambda: self.reads, "the coordinator's first read")
+
+    def ended(self) -> bool:
+        self._thread.join(_AT_ONCE_S)
+        return not self._thread.is_alive()
+
+    def cut_loose(self) -> None:
+        """Whatever the thread still does once the test is over reaches no queue
+        folder: it finds its entry gone, and ends."""
+        gone = _GoneFromTheQueue()
+        self.link.pieces = gone.pieces
+        self.link.tell = gone.tell
+        self.link.flush = gone.flush
+        self.link.drain = gone.drain
+
+
+def test_a_recording_given_between_two_reads_is_started_within_a_few_looks(
+    tmp_path, monkeypatch
+):
+    """The coordinator's next read by the clock is thirty seconds off. The scheduler
+    gives the recording its slot right after a read: the coordinator sees that the
+    file was written again and starts the recording. Its end reaches it the same way."""
+    experiment = Experiment.create("p", tmp_path)
+    experiment.create_recording("recording_000")
+    entry = queue_stand_in.run_entry(experiment.dir, ("recording_000",), gpus_wanted=0)
+    started = threading.Event()
+
+    def start(self, module_id, config, grant, *, code):
+        started.set()
+        return _Job("det_01")
+
+    monkeypatch.setattr(Recording, "_start", start)
+    linked = _Linked(monkeypatch, entry)
+    orchestrator = RunOrchestrator(
+        experiment,
+        "run_001",
+        "detection",
+        ["recording_000"],
+        {},
+        lambda _progress: None,
+        "2026-01-01T00:00:00Z",
+        queue=linked.link,
+    )
+    try:
+        linked.run(orchestrator)
+        assert not started.is_set()
+        _queue_says(recording_000=_given(1))
+        assert started.wait(_AT_ONCE_S), "the recording waited for the next tick"
+        code_stand_in.until(
+            lambda: _told_the_queue() == [("finished", "recording_000")]
+            and not orchestrator._working(),
+            "the recording's end",
+        )
+        _queue_says(recording_000=_DONE)
+        assert linked.ended(), "the run's end waited for the next tick"
+    finally:
+        linked.cut_loose()
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["per_recording"]["recording_000"]["status"] == "complete"
+
+
+def test_a_distill_stage_given_between_two_reads_is_started_within_a_few_looks(
+    tmp_path, stages, monkeypatch
+):
+    experiment = Experiment.create("study", tmp_path)
+    record = _distill_record()
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        entry_kind="distill",
+        run_id="distill_001",
+        module_id="distill",
+        pieces=distill_pieces(record, None, None),
+    )
+    linked = _Linked(monkeypatch, entry)
+    orchestrator = DistillOrchestrator(
+        experiment, "distill_001", record, lambda _p: None, queue=linked.link
+    )
+    try:
+        linked.run(orchestrator)
+        assert stages == []
+        _queue_says(label=_given(1))
+        code_stand_in.until(
+            lambda: stages == [("label", "label")], "the label stage", _AT_ONCE_S
+        )
+        code_stand_in.until(
+            lambda: ("finished", "label") in _told_the_queue(), "the label stage's end"
+        )
+        _queue_says(label=_DONE, train=_given(2))
+        code_stand_in.until(lambda: len(stages) == 2, "the train stage", _AT_ONCE_S)
+        assert linked.ended()
+    finally:
+        linked.cut_loose()
+    assert stages[1] == ("train", "train", "dataset_001")
+    assert distill_store.read_run(experiment.dir, "distill_001")["status"] == "complete"
+
+
+def test_the_wait_between_two_reads_ends_once_the_queue_file_is_written_again(
+    tmp_path, monkeypatch
+):
+    """``QueueLink.wait_for_change`` by itself: the whole tick when nothing was
+    written; a few looks when the file was written during the wait, or since the last
+    read; and the whole tick again once that was read."""
+    experiment = Experiment.create("p", tmp_path)
+    entry = queue_stand_in.run_entry(experiment.dir, ("recording_000",), gpus_wanted=0)
+    queue_files.write_queue([queue_files.listed(entry)])
+    link = QueueLink(entry["id"], 1)
+
+    def waited(tick_s: float) -> float:
+        began = time.monotonic()
+        link.wait_for_change(tick_s)
+        return time.monotonic() - began
+
+    assert [piece["state"] for piece in link.pieces()] == ["waiting"]
+    assert waited(0.2) >= 0.2
+    writes = threading.Timer(0.05, lambda: _queue_says(recording_000=_given(1)))
+    writes.start()
+    try:
+        assert waited(_NO_TICK_S) < _AT_ONCE_S
+    finally:
+        writes.join(queue_stand_in.WAIT_S)
+    # Not read yet: the next wait ends at its first look too.
+    assert waited(_NO_TICK_S) < _AT_ONCE_S
+    assert [piece["state"] for piece in link.pieces()] == ["starting"]
+    assert waited(0.2) >= 0.2
+    # A file that is gone is a change as well, and is read at once: once.
+    atomic.unlink(queue_store.queue_dir() / queue_store.QUEUE_FILENAME)
+    assert waited(_NO_TICK_S) < _AT_ONCE_S
+    assert link.pieces() is None
+    assert waited(0.2) >= 0.2
+
+
+def test_a_wait_that_a_write_ended_does_not_put_the_next_read_by_the_clock_off(
+    monkeypatch,
+):
+    """What the coordinator's loop does by the clock keeps its pace: a stand-in clock
+    that only the waits move, and a queue file written again at the times given. Each
+    wait ends at a write, or when the read by the clock was already due."""
+    now_ms = [100_000]
+    writes = {100_200, 100_260}
+
+    def sleep(seconds: float) -> None:
+        now_ms[0] += max(1, round(seconds * 1000))
+
+    patch_module_time(
+        monkeypatch, queue_link, monotonic=lambda: now_ms[0] / 1000, sleep=sleep
+    )
+    monkeypatch.setattr(
+        queue_store,
+        "queue_file_stamp",
+        lambda path: (now_ms[0], 1, 1) if now_ms[0] in writes else None,
+    )
+    link = QueueLink("q3f9a1c", 1)
+    link._queue_file = "queue.json"  # as after its first read, of no file
+    ended = []
+    for _ in range(4):
+        link.wait_for_change(0.5)
+        ended.append(now_ms[0])
+    assert ended == [100_200, 100_260, 100_500, 101_000]

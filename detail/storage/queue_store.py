@@ -99,6 +99,12 @@ ANSWER_KEEP_S = 600  # how long the scheduler keeps an answer in queue.json
 #: (``not_started``, :func:`not_started`): long enough for the next reconcile of the
 #: run's experiment to copy the reason into the run's record.
 NOT_STARTED_KEEP_S = 7 * 24 * 3600
+#: A request is applied when it arrives, not at the scheduler's next tick. This is the
+#: pace of the three looks that make it so: the scheduler's at its requests folder
+#: between two ticks, a sender's for its answer in the first second of its wait
+#: (:func:`wait_answer`), and a coordinator's at ``queue.json`` between two reads
+#: (``executor/queue_link.py``).
+REQUEST_LOOK_S = 0.02
 REQUEST_PICKUP_S = 5  # a request this old with no scheduler alive was left behind
 SCHEDULER_START_WAIT_S = 10  # how long a new scheduler has to name itself
 #: How long a scheduler's lock that no live scheduler explains is given to come free,
@@ -145,6 +151,9 @@ _QUEUE_ID = re.compile(r"[0-9a-f]{16}")
 _PRIVATE_FOLDER = 0o700
 _PRIVATE_FILE = 0o600
 _ANSWER_POLL_S = 0.1
+#: For how long a sender looks for its answer every ``REQUEST_LOOK_S``, before it looks
+#: every ``_ANSWER_POLL_S``: a running scheduler answers within a few looks.
+_ANSWER_FAST_S = 1.0
 _LOCK_POLL_S = 0.02
 #: How far a process's start may be from the one ``queue.json`` gives for the scheduler.
 _START_SLACK_S = 1.0
@@ -194,6 +203,15 @@ def queue_dir(*, create: bool = True) -> Path:
 def scheduler_log_path() -> Path:
     """Where this process's queue keeps its scheduler's log. Creates nothing."""
     return queue_dir(create=False) / SCHEDULER_LOG_FILENAME
+
+
+def queue_file_path() -> Path:
+    """Where this process's ``queue.json`` is. Creates nothing.
+
+    Raises:
+        ComputerIdError: the queue folder cannot be named.
+    """
+    return queue_dir(create=False) / QUEUE_FILENAME
 
 
 def experiment_key(path: Path | str) -> str:
@@ -337,9 +355,32 @@ def read_queue() -> dict | None:
         ComputerIdError: the queue folder cannot be named.
     """
     try:
-        return _read_queue_file(queue_dir(create=False) / QUEUE_FILENAME)
+        return _read_queue_file(queue_file_path())
     except FileNotFoundError:
         return None
+
+
+def queue_file_stamp(path: Path | str) -> tuple[int, int, int] | None:
+    """What one look at the ``queue.json`` at ``path`` says of it without opening it:
+    its modification time, its size and its file number. ``None`` when there is no
+    file, or it cannot be looked at.
+
+    The scheduler moves a new file into place at every write, so the stamp of a file
+    that was written again differs from the one taken before. That is how a
+    coordinator learns between two reads that there is something new to read
+    (``executor/queue_link.py``). Two stamps that are equal do not prove that nothing
+    was written: a reader that relies on them still reads at its own pace.
+
+    Args:
+        path: :func:`queue_file_path`, which the caller asks for once: this is called
+            fifty times a second, and working the path out each time cost more than
+            the look (measured: 122 against 35 millionths of a second a look).
+    """
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return (found.st_mtime_ns, found.st_size, found.st_ino)
 
 
 def scheduler_alive() -> bool:
@@ -513,6 +554,11 @@ def wait_answer(
     """The scheduler's answer to a request, ``{ok, message, at}``, read from
     ``queue.json``.
 
+    **It looks every ``REQUEST_LOOK_S`` for its first second**, then every
+    ``_ANSWER_POLL_S``: a running scheduler applies a request when it arrives, so the
+    answer is there within a few looks, and a sender that waited a tenth of a second
+    for each look would be the slowest part of a launch.
+
     **While it waits, it makes sure a scheduler runs.** About once a second
     (``SCHEDULER_LOOK_S``), when ``queue.json`` names no live scheduler, it calls
     :func:`ensure_scheduler` again, with ``code`` when the sender has a copy (an
@@ -532,19 +578,21 @@ def wait_answer(
         QueueNotAnsweringError: no answer within ``timeout_s``. The request stays in
             the folder: the next scheduler applies it.
     """
-    deadline = time.monotonic() + timeout_s
-    look_at = time.monotonic() + SCHEDULER_LOOK_S
+    asked_at = time.monotonic()
+    deadline = asked_at + timeout_s
+    look_at = asked_at + SCHEDULER_LOOK_S
     while True:
         answer = _answer(request_id)
         if answer is not None:
             return answer
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if now >= deadline:
             raise QueueNotAnsweringError(not_answering_text())
-        if starts and time.monotonic() >= look_at:
+        if starts and now >= look_at:
             _start_a_missing_scheduler(code)
             look_at = time.monotonic() + SCHEDULER_LOOK_S
             continue  # the start may have taken a while: look for the answer first
-        _sleep(_ANSWER_POLL_S)
+        _sleep(REQUEST_LOOK_S if now - asked_at < _ANSWER_FAST_S else _ANSWER_POLL_S)
 
 
 def ask(

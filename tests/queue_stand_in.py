@@ -249,6 +249,9 @@ class GivesInTurn:
                 busy += 1
         return [dict(piece) for piece in self._pieces]
 
+    def wait_for_change(self, tick_s: float) -> None:
+        time.sleep(tick_s)
+
     def grant(self, piece: dict) -> local.Grant:
         return grant(piece["key"])
 
