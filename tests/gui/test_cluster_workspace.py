@@ -3726,3 +3726,38 @@ def test_removed_clips_are_counted_over_the_whole_cluster(qapp, fitted):
     interpret._taken = {interpret._clip_key(i): {} for i in (0, len(clips) - 1)}
     text = clip_count_text(interpret, clips, 1)
     assert text == f"{len(clips):,} clips, 1 shown · 2 removed"
+
+
+def test_a_label_that_gives_the_tree_a_row_sizes_the_tree_again(
+    qapp, fitted, monkeypatch
+):
+    """A labelled chain cluster keeps a block of its own (``NodeIcicle.shown_children``), so
+    the tree has a level more than before the label. The tree was sized only when the window
+    was: until the next resize, every row was squeezed into the height it had for fewer.
+    """
+    from detail.gui import node_icicle
+
+    monkeypatch.setattr(node_icicle, "SPLIT_SHARE", 0.6)  # every merge is a peel
+    _experiment, handle, workspace = _workspace(qapp, fitted)
+    workspace.resize(1440, 847)
+    workspace.show()
+    try:
+        interpret = workspace._interpret
+        pump_for(qapp, 100)
+        icicle, view = interpret._icicle, interpret._view
+        levels, height = icicle.whole_tree_levels(), interpret._tree_holder.height()
+        row = icicle._row_height()
+        chain = [
+            node
+            for node in range(view.tree.n_nodes)
+            if node != view.root and len(view.children(node)) == 2
+        ]
+        assert len(chain) >= 2, "the fixture's tree has no chain to label"
+        for i, node in enumerate(chain):
+            _label(qapp, interpret, node, f"label {i}", handle)
+        pump_for(qapp, 100)
+        assert icicle.whole_tree_levels() >= levels + 2, "the labels added no row"
+        assert interpret._tree_holder.height() > height, "the tree kept its old height"
+        assert icicle._row_height() >= row - 2, "the rows were squeezed"
+    finally:
+        workspace.close()

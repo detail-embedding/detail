@@ -1681,3 +1681,12 @@ def test_clips_shown_is_chosen_on_the_show_menu_and_kept(qapp):
     assert whole.clip_limit() is None and not whole.show_button.limit_actions
     with pytest.raises(ValueError, match="shows every clip"):
         whole.set_clip_limit(250)
+
+
+def test_a_kept_clips_shown_that_is_no_number_is_the_default(qapp):
+    """A page opens whatever its settings hold: read with ``type=int``, a kept value that is
+    no number raised ``TypeError`` while the montage was being built."""
+    from PyQt6.QtCore import QSettings
+
+    QSettings().setValue("interpret/test_limit", "not a number")
+    assert _page_montage().clip_limit() == lm.CLIPS_SHOWN

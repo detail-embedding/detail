@@ -649,7 +649,7 @@ class _CalibrateTab(QWidget):
     """Where a behavior's cutoff is chosen: the curve and its controls over every clip, playing.
 
     Laid out like clustering's INTERPRET — the map across the top (there the tree, here the
-    frequency curve) and every clip playing in a grid below it (``LiveMontage``), most confident
+    frequency curve) and every clip in a grid below it (``LiveMontage``), most confident
     first. The cutoff is a dashed rule across that grid (``LiveMontage.set_rule_headings``),
     labelled "▲ N kept · cutoff X · M dropped ▼", with the dropped clips starting on the row
     after it; nothing is faded. Scrolled past it, a bar pinned over the grid says so and goes

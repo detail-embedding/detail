@@ -794,7 +794,12 @@ class LiveMontage(QWidget):
         self._limit_key = limit_key
         self._limit: int | None = None
         if limit_key is not None:
-            limit = QSettings().value(limit_key, CLIPS_SHOWN, type=int)
+            # Read as the context is: a kept value that is no number is the default, not a
+            # page that cannot be built (``type=int`` raises on one).
+            try:
+                limit = int(QSettings().value(limit_key, CLIPS_SHOWN))
+            except (TypeError, ValueError):
+                limit = CLIPS_SHOWN
             self._limit = limit if limit in CLIPS_SHOWN_CHOICES else CLIPS_SHOWN
         #: Whether the tiles play. Never kept: a grid opens paused.
         self._playing = False

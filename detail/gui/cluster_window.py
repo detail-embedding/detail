@@ -2,7 +2,7 @@
 
 **Open in window** — on INTERPRET's label bar and on a cluster's right-click menu in the
 tree — opens the cluster in a **non-modal** window: on top, INTERPRET's own label bar for **its**
-cluster, and under it the clips playing in a live montage (``live_montage.LiveMontage``, the
+cluster, and under it the clips in a live montage (``live_montage.LiveMontage``, the
 page's own widget). INTERPRET stays fully usable beside it.
 
 **One window per cluster** (:class:`ClusterWindows`, owned by the page): opening a cluster that has

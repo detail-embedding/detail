@@ -1528,6 +1528,10 @@ class NodeInterpretTab(QWidget):
             if owner is not None:
                 fills[node] = (self._colour_of(node), owner == node)
         self._icicle.set_labels(fills, {int(k): v for k, v in self._names.items()})
+        # A label on a chain cluster gives it a row of its own, so the tree has a level more
+        # (or one fewer, taken off): sized only on a resize, it squeezed every row into the
+        # height it had before.
+        self._schedule_tree_fit()
         self._refresh_outlines()
         rows = label_rows(view, self._names)
         self._label_field.set_labels(rows, self._colour_of_root)
