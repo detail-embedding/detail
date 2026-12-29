@@ -1147,30 +1147,48 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
         code: The run's copy of Detail's code (``code_copies.for_launch``). It has no
             default: a launch path that takes no copy can add nothing.
 
+    **Whatever it raises says whether the run was added**, so that a caller can undo
+    its record for every error but one. When nothing was added, the entry's
+    environment file is deleted first, and the caller undoes its record.
+
     Raises:
+        QueueNotAnsweringError: **the run was added**, and has no answer yet, with the
+            text of an ``add``: it starts once a scheduler answers, and must not be
+            added again. The record stays ``pending`` and the request stays in the
+            folder. That is no answer in ``ANSWER_WAIT_S``, and also any error raised
+            once the request file was written (the scheduler could not be started, the
+            queue's file could not be read for the answer): the error is this one's
+            cause.
         QueueRefusedError: the scheduler refused the ``add`` (an older Detail's
-            scheduler is still finishing its work); the message is the scheduler's. The
-            entry's environment file is deleted first. The caller undoes its record.
-        QueueNotAnsweringError: no answer in ``ANSWER_WAIT_S``, with the text of an
-            ``add``: the run was added, and starts once a scheduler answers. The record
-            stays ``pending`` and the request stays in the folder.
+            scheduler is still finishing its work); the message is the scheduler's.
+            Nothing was added.
+        Exception: anything else was raised before the request file was written (the
+            libraries reference, the request itself), and is raised as it is. Nothing
+            was added.
     """
     run_dir = Path(run_dir)
     entry_id = entry["id"]
     env_file = queue_store.write_launch_env(entry_id)
-    run_facts.record_libraries(
-        run_dir / run_facts.LIBRARIES_FILENAME, entry=entry_id, copy_root=code.root
-    )
     try:
+        run_facts.record_libraries(
+            run_dir / run_facts.LIBRARIES_FILENAME, entry=entry_id, copy_root=code.root
+        )
         # The wait is read here, not bound as a default: a test shortens it.
         queue_store.ask("add", entry, code=code, timeout_s=queue_store.ANSWER_WAIT_S)
-    except QueueRefusedError:
-        atomic.unlink(env_file)  # nothing was added, so nothing will ever read it
-        raise
     except QueueNotAnsweringError:
         raise QueueNotAnsweringError(
             _added_not_answered(str(entry.get("label")))
         ) from None
+    except Exception as error:  # raised again, as it is or as "added, not answered"
+        refused = isinstance(error, QueueRefusedError)
+        if not refused and queue_store.add_is_queued(entry_id):
+            # The request was written before this was raised: the run is queued, and
+            # the raw error would invite a second launch of it.
+            raise QueueNotAnsweringError(
+                _added_not_answered(str(entry.get("label")))
+            ) from error
+        atomic.unlink(env_file)  # nothing was added, so nothing will ever read it
+        raise
     return entry_id
 
 
@@ -1237,7 +1255,11 @@ class LocalExecutor(Executor):
 
         Raises:
             ValueError: no runner is registered for the job's type.
-            QueueRefusedError, QueueNotAnsweringError: as :func:`add_run`.
+            QueueNotAnsweringError: the job was added, and has no answer yet, as
+                :func:`add_run` raises it.
+            QueueRefusedError, Exception: nothing was added, as :func:`add_run`
+                raises them; and whatever writing ``job.json`` or building the entry
+                raises. The caller undoes its record.
         """
         run_dir = self._run_dir(job)
         run_dir.mkdir(parents=True, exist_ok=True)

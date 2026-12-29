@@ -860,6 +860,22 @@ def listed_entries() -> tuple[list[dict], list[dict]]:
     return listed, [entry for entry in waiting if entry.get("id") not in known]
 
 
+def add_is_queued(entry_id: str) -> bool:
+    """Whether the ``add`` of the entry ``entry_id`` reached this computer's queue: its
+    request still waits in the requests folder, or ``queue.json`` holds the entry.
+
+    For a launch whose ``add`` raised: only this says whether the run was added. An
+    error raised once the request file is written (a scheduler that cannot be started,
+    a queue file that cannot be read for the answer) leaves a run that is queued and
+    will start, and must not be added again; one raised before leaves nothing. The
+    requests are read first, as :func:`listed_entries` reads them. A queue file that
+    cannot be read holds no entry that can be told, so only the request counts then.
+    """
+    if any(entry.get("id") == entry_id for entry in _waiting_adds()):
+        return True
+    return any(entry.get("id") == entry_id for entry in _unfinished_entries())
+
+
 def _steps_of(entry: Mapping) -> list[Mapping]:
     steps = entry.get("steps")
     if not isinstance(steps, list):

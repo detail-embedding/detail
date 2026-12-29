@@ -986,6 +986,324 @@ def test_a_refused_add_puts_a_resumed_training_back_as_it_was(
 
 
 # --------------------------------------------------------------------------- #
+# an add that fails: what the launch leaves says whether the run was added
+# --------------------------------------------------------------------------- #
+# The class: a launch that undoes its record for one error and for no other. Each
+# launch wrote its record `pending`, then built the entry and added it, and took its
+# record back only when the queue refused the add. Any other error on the way (the
+# entry could not be built, the entry's environment or the libraries reference could
+# not be written) left the record `pending` with nothing in the queue: failed a minute
+# later as `not in the queue`, and for a run queued again with what each recording had
+# ended with wiped. And an error raised once the request was written came out as it
+# was, though the run was queued, which invites a second launch of it.
+_DISK_FULL = "[Errno 28] No space left on device"
+
+
+def _disk_full(*_args, **_kwargs):
+    raise OSError(_DISK_FULL)
+
+
+#: What can fail before the `add` request is written, and where the launch reads it.
+_BEFORE_THE_REQUEST = {
+    "building the entry": (queue_store, "entry_for_run"),
+    "the entry's environment": (queue_store, "write_launch_env"),
+    "the libraries reference": (run_facts, "record_libraries"),
+    "the request": (queue_store, "send_request"),
+}
+
+
+class _Steps:
+    """What a launch's stand-ins write their steps to, for a test that reads none."""
+
+    def __init__(self) -> None:
+        self.steps: list[str] = []
+
+
+def _no_new_run(experiment) -> None:
+    assert runs_store.list_runs(experiment.dir) == []
+    assert not runs_store.run_dir(experiment.dir, "run_001").exists()
+
+
+def _no_new_model(experiment) -> None:
+    assert not models_store.model_dir(experiment.dir, "model_001").exists()
+
+
+def _no_new_dataset(experiment) -> None:
+    assert not datasets_store.dataset_dir(experiment.dir, "dataset_001").exists()
+
+
+def _no_new_distill(experiment) -> None:
+    assert distill_store.list_runs(experiment.dir) == []
+    assert not distill_store.run_dir(experiment.dir, "distill_001").exists()
+
+
+def _the_retried_run_is_back(experiment) -> None:
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert (record["status"], record["per_recording"]) == (
+        "failed",
+        {
+            "recording_000": {
+                "run_id": "probe_01",
+                "status": "failed",
+                "error": "it failed",
+            }
+        },
+    )
+    run_dir = runs_store.run_dir(experiment.dir, "run_001")
+    assert not (run_dir / run_facts.LIBRARIES_FILENAME).exists()
+
+
+def _the_resumed_model_is_back(experiment) -> None:
+    mdir = models_store.model_dir(experiment.dir, "model_001")
+    assert models_store.read_model_yaml(mdir)["status"] == "failed"
+    assert rundir.read_status(mdir) == JobStatus.FAILED
+    assert not (mdir / run_facts.LIBRARIES_FILENAME).exists()
+
+
+def _the_resumed_distill_is_back(experiment) -> None:
+    assert distill_store.read_run(experiment.dir, "distill_001")["status"] == "failed"
+    run_dir = distill_store.run_dir(experiment.dir, "distill_001")
+    assert not (run_dir / run_facts.LIBRARIES_FILENAME).exists()
+
+
+#: Each way a launch adds its run (``add_run`` from a new run and from a retry, a
+#: single job new and resumed, a distill new and resumed), with what must be true of
+#: the experiment once the launch has undone its record.
+_UNDONE = {
+    "run_processing": (_launch_run_processing, _no_new_run),
+    "retry_run": (_launch_retry_run, _the_retried_run_is_back),
+    "train_model": (_launch_train_model, _no_new_model),
+    "label_dataset": (_launch_label_dataset, _no_new_dataset),
+    "resume_training": (_launch_resume_training, _the_resumed_model_is_back),
+    "distill": (_launch_distill, _no_new_distill),
+    "resume_distill": (_launch_resume_distill, _the_resumed_distill_is_back),
+}
+
+
+@pytest.mark.parametrize("fails", sorted(_BEFORE_THE_REQUEST))
+@pytest.mark.parametrize("name", sorted(_UNDONE))
+def test_a_launch_that_fails_before_its_request_is_written_undoes_its_record(
+    experiment, monkeypatch, name, fails
+):
+    """The error is raised as it was, nothing is left in the queue's folder, and the
+    record is as a refused ``add`` leaves it: gone for a new run, put back for a run
+    queued again."""
+    launch, undone = _UNDONE[name]
+    owner, function = _BEFORE_THE_REQUEST[fails]
+    monkeypatch.setattr(owner, function, _disk_full)
+    monkeypatch.setattr(
+        queue_store,
+        "ensure_scheduler",
+        lambda code=None: pytest.fail("no request was written to start one for"),
+    )
+
+    with pytest.raises(OSError) as failed:
+        launch(experiment, _Steps(), monkeypatch)
+
+    assert type(failed.value) is OSError and str(failed.value) == _DISK_FULL
+    assert queue_store.request_paths() == []
+    env_folder = queue_store.queue_dir() / queue_store.ENV_DIRNAME
+    assert not env_folder.exists() or _env_files() == []
+    undone(experiment)
+
+
+@pytest.mark.parametrize("name", sorted(_UNDONE))
+def test_a_launch_whose_scheduler_cannot_be_started_says_it_was_added_and_keeps_its_record(
+    experiment, monkeypatch, name
+):
+    """The request is written, and then no scheduler can be started for it. The run is
+    queued and starts with the next scheduler, so the launch says what an unanswered
+    ``add`` says, with the error as its cause, and undoes nothing."""
+    launch, _undone = _UNDONE[name]
+
+    def cannot_start(folder, *, code):
+        raise OSError("[Errno 11] Resource temporarily unavailable")
+
+    monkeypatch.setattr(local, "start_scheduler", cannot_start)
+
+    with pytest.raises(QueueNotAnsweringError) as not_answered:
+        launch(experiment, _Steps(), monkeypatch)
+
+    said = str(not_answered.value)
+    assert (
+        " was added, but the queue on this computer has not answered yet. It " in said
+    )
+    assert said.endswith(
+        "starts once the queue answers: do not add it again. See "
+        f"{queue_store.scheduler_log_path()} for why."
+    )
+    assert type(not_answered.value.__cause__) is OSError
+    # Queued: one `add`, with its environment, and the record waits for it.
+    [request] = [queue_store.read_request(p) for p in queue_store.request_paths()]
+    assert request["kind"] == "add"
+    entry = request["body"]
+    assert _env_files() == [f"{entry['id']}.json"]
+    step = entry["steps"][0]
+    assert queue_store.find_entry(experiment.dir, step["kind"], step["run_id"]) == entry
+    records = {
+        "processing": lambda: runs_store.read_run(experiment.dir, step["run_id"]),
+        "distill": lambda: distill_store.read_run(experiment.dir, step["run_id"]),
+        "model": lambda: models_store.read_model_yaml(experiment.dir / step["run_dir"]),
+        "dataset": lambda: datasets_store.read_dataset_yaml(
+            experiment.dir / step["run_dir"]
+        ),
+    }
+    assert records[step["kind"]]()["status"] == "pending"
+    reference = run_facts.read_libraries(
+        experiment.dir / step["run_dir"] / run_facts.LIBRARIES_FILENAME
+    )
+    assert reference["entry"] == entry["id"]
+
+
+# --------------------------------------------------------------------------- #
+# a stage whose start raises ends its record failed, with the error
+# --------------------------------------------------------------------------- #
+# The class: a record written `pending` for a start that then raises. A distill's
+# coordinator starts its labeling and its training itself, through four start forms.
+# Each wrote the dataset's or the model's record `pending` and then started the
+# worker. When the start raised, the distill failed with the error and the stage's
+# record stayed `pending` with no worker, to be failed by reconcile later as `not in
+# the queue`, which says nothing of what happened.
+_NO_PROCESS = "[Errno 11] Resource temporarily unavailable"
+
+
+def _start_labeling(experiment, monkeypatch) -> None:
+    monkeypatch.setattr(
+        Experiment, "_check_label_dataset", lambda self, **settings: _labeling_plan()
+    )
+    experiment._start_label_dataset(
+        name="labels",
+        classes=[LabelingClass(0, "mouse", "a mouse")],
+        n_frames=2,
+        source_recording_ids=None,
+        logit_threshold=0.5,
+        min_contour_area=100,
+        val_split=0.15,
+        compute=None,
+        sampling="stratified",
+        model_id="sam3",
+        model_variant=None,
+        background_share=0.1,
+        negative_prompt=None,
+        grant=queue_stand_in.grant("label"),
+        code=code_stand_in.session_copy(),
+    )
+
+
+def _start_keypoint_dataset(experiment, monkeypatch) -> None:
+    from detail.api import keypoint_distill
+    from detail.configs.keypoint_dataset import KeypointDatasetConfig
+
+    teacher = {
+        "kind": "keypoint_detect",
+        "detect_runs": {"recording_000": "kd_01"},
+        "tracking_runs": {"recording_000": "track_01"},
+    }
+    planned = (
+        KeypointDatasetConfig.model_validate({"n_frames": 4}),
+        teacher,
+        0.4,
+        ComputeTarget.cpu(),
+    )
+    monkeypatch.setattr(
+        keypoint_distill, "plan_keypoint_dataset", lambda *args, **settings: planned
+    )
+    keypoint_distill._start_keypoint_dataset(
+        experiment,
+        "poses",
+        {"recording_000": "kd_01"},
+        4,
+        queue_stand_in.grant("label"),
+        code=code_stand_in.session_copy(),
+    )
+
+
+def _start_training(experiment, monkeypatch) -> None:
+    monkeypatch.setattr(
+        Experiment,
+        "_check_train_model",
+        lambda self, *settings: ({"epochs": 1}, ComputeTarget.cpu()),
+    )
+    experiment._start_train_model(
+        name="m",
+        dataset_id="dataset_001",
+        trainer_id="trainer",
+        base_model="base.pt",
+        hyperparams=None,
+        compute=None,
+        grant=queue_stand_in.grant("train"),
+        code=code_stand_in.session_copy(),
+    )
+
+
+def _start_resumed_training(experiment, monkeypatch) -> None:
+    mdir = _failed_model(experiment)
+    monkeypatch.setattr(
+        Experiment,
+        "_check_resume_training",
+        lambda self, model_id: (mdir, "failed", _training_job()),
+    )
+    experiment._start_resume_training(
+        "model_001", queue_stand_in.grant("train"), code=code_stand_in.session_copy()
+    )
+
+
+def _dataset_record(experiment) -> tuple[dict, Path]:
+    folder = datasets_store.dataset_dir(experiment.dir, "dataset_001")
+    return datasets_store.read_dataset_yaml(folder), folder
+
+
+def _model_record(experiment) -> tuple[dict, Path]:
+    folder = models_store.model_dir(experiment.dir, "model_001")
+    return models_store.read_model_yaml(folder), folder
+
+
+_START_FORMS = {
+    "labeling": (_start_labeling, _dataset_record),
+    "the keypoint dataset": (_start_keypoint_dataset, _dataset_record),
+    "training": (_start_training, _model_record),
+    "the resume of a training": (_start_resumed_training, _model_record),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_START_FORMS))
+@pytest.mark.parametrize("job_json_written", [False, True])
+def test_a_stage_whose_start_raises_ends_its_record_failed_with_the_error(
+    experiment, monkeypatch, form, job_json_written
+):
+    """The start raises before it writes ``job.json`` (no libraries reference is named
+    for the worker), or after (the worker's process cannot be started)."""
+    start, record_of = _START_FORMS[form]
+
+    def no_process(*_args, **_kwargs):
+        raise OSError(_NO_PROCESS)
+
+    if job_json_written:
+        monkeypatch.setattr(local, "start_detached", no_process)
+    else:
+        monkeypatch.setattr(local, "_run_libraries_file", no_process)
+
+    with pytest.raises(OSError) as failed:
+        start(experiment, monkeypatch)
+
+    assert str(failed.value) == _NO_PROCESS  # raised as it was, for the distill
+    record, folder = record_of(experiment)
+    assert (record["status"], record.get("error")) == (
+        "failed",
+        f"OSError: {_NO_PROCESS}",
+    )
+    # The job's own file says the same, where there is one: none is left `pending`.
+    if job_json_written or form == "the resume of a training":
+        envelope = rundir.read_envelope(folder)
+        assert (envelope["status"], envelope["error"]) == (
+            "failed",
+            f"OSError: {_NO_PROCESS}",
+        )
+    else:
+        assert not (folder / rundir.JOB_FILENAME).exists()
+
+
+# --------------------------------------------------------------------------- #
 # a single job, started by a real scheduler
 # --------------------------------------------------------------------------- #
 _ANALYSIS_MODULE = """

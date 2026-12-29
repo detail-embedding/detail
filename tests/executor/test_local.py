@@ -19,6 +19,7 @@ from detail.core.dataclasses import (
     PromptTarget,
     TextCue,
 )
+from detail.core.errors import NewerFormatError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
 from detail.executor import local as local_mod
@@ -878,6 +879,112 @@ def test_a_refused_add_raises_the_schedulers_words_and_leaves_no_environment_fil
         )
 
     assert str(refused.value) == message
+    assert list((queue_store.queue_dir() / "env").iterdir()) == []
+
+
+# The class: an error that does not say whether the run was added. `add_run` writes the
+# entry's environment, the libraries reference and the request, then makes sure a
+# scheduler runs and waits. An error raised once the request is written leaves a run
+# that is queued and will start: raised as it was, it read as a failed launch and
+# invited a second one. An error raised before leaves nothing, and the caller's record
+# must not stay `pending`. So what `add_run` raises says which of the two it is.
+def test_an_add_whose_scheduler_cannot_be_started_says_the_run_was_added(
+    queued, monkeypatch
+):
+    """The request is written, and then no scheduler can be started for it."""
+
+    def cannot_start(folder, *, code):
+        raise OSError("[Errno 11] Resource temporarily unavailable")
+
+    monkeypatch.setattr(local_mod, "start_scheduler", cannot_start)
+    ex = LocalExecutor(queued, runner_modules=("dummy_queued",), poll_interval=0.02)
+    log = queue_store.queue_dir(create=False) / "scheduler.log"
+
+    with pytest.raises(QueueNotAnsweringError) as refused:
+        ex.submit(
+            _detection_job(),
+            code=code_stand_in.session_copy(),
+            entry=_entry_spec(queued),
+        )
+
+    assert str(refused.value) == (
+        "stand-in analysis was added, but the queue on this computer has not answered "
+        "yet. It starts once the queue answers: do not add it again. See "
+        f"{log} for why."
+    )
+    # Why no scheduler answers is kept, for whoever reads the traceback.
+    cause = refused.value.__cause__
+    assert type(cause) is OSError
+    assert str(cause) == "[Errno 11] Resource temporarily unavailable"
+    # The run is queued: its request and its environment wait for the next scheduler.
+    run_dir = queued / "runs" / "det_01"
+    assert rundir.read_status(run_dir) == JobStatus.PENDING
+    (request,) = queue_store.request_paths()
+    entry = queue_store.read_request(request)["body"]
+    assert (queue_store.queue_dir() / "env" / f"{entry['id']}.json").is_file()
+    assert queue_store.entry_of_run_dir(run_dir) == entry
+
+
+def test_an_add_whose_answer_cannot_be_read_says_the_run_was_added(queued, monkeypatch):
+    """A queue file a newer Detail wrote stops the wait for the answer, after the
+    request was written: the same, with that refusal as the cause."""
+    monkeypatch.setattr(queue_store, "ensure_scheduler", lambda code=None: None)
+    (queue_store.queue_dir() / "queue.json").write_text(
+        json.dumps({"schema_version": 99, "entries": [], "answers": {}}),
+        encoding="utf-8",
+    )
+    entry = queue_stand_in.run_entry(queued, ("recording_001",))
+    run_dir = queue_stand_in.make_run_dirs(entry)
+
+    with pytest.raises(QueueNotAnsweringError, match="was added, but") as refused:
+        local_mod.add_run(run_dir, entry, code=code_stand_in.session_copy())
+
+    assert isinstance(refused.value.__cause__, NewerFormatError)
+    (request,) = queue_store.request_paths()
+    assert queue_store.read_request(request)["body"] == entry
+    assert (queue_store.queue_dir() / "env" / f"{entry['id']}.json").is_file()
+
+
+@pytest.mark.parametrize("fails", ["the reference", "the request"])
+def test_an_add_that_fails_before_its_request_is_written_leaves_nothing_and_says_so(
+    queued, monkeypatch, fails
+):
+    """Nothing was added: the error is raised as it was, and the entry's environment
+    file, which nothing will ever read, is deleted. The caller undoes its record."""
+
+    def disk_full(*_args, **_kwargs):
+        raise OSError("[Errno 28] No space left on device")
+
+    if fails == "the reference":
+        monkeypatch.setattr(run_facts, "record_libraries", disk_full)
+    else:
+        monkeypatch.setattr(queue_store, "send_request", disk_full)
+    monkeypatch.setattr(
+        queue_store,
+        "ensure_scheduler",
+        lambda code=None: pytest.fail("no request was written to start one for"),
+    )
+    code = code_stand_in.session_copy()
+    entry = queue_stand_in.run_entry(queued, ("recording_001",))
+    run_dir = queue_stand_in.make_run_dirs(entry)
+    env_written = []
+    write_launch_env = queue_store.write_launch_env
+
+    def write_and_note(entry_id):
+        path = write_launch_env(entry_id)
+        env_written.append(path.is_file())
+        return path
+
+    monkeypatch.setattr(queue_store, "write_launch_env", write_and_note)
+
+    with pytest.raises(OSError) as failed:
+        local_mod.add_run(run_dir, entry, code=code)
+
+    assert type(failed.value) is OSError
+    assert str(failed.value) == "[Errno 28] No space left on device"
+    assert queue_store.request_paths() == []
+    # The environment file was there, and is gone: nothing will ever read it.
+    assert env_written == [True]
     assert list((queue_store.queue_dir() / "env").iterdir()) == []
 
 
