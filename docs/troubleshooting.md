@@ -41,9 +41,9 @@ This happens mostly in a container or a stripped-down Linux system with no `/etc
 
 ## Detail was updated and will not start a run {#updated}
 
-Starting a run, or adding recordings with video, is refused with `Detail was updated. Restart Detail to start new runs.` The app also shows the sentence at the bottom of its main window. Detail's code on disk changed after this app, command or Python session started (a `git pull`, a reinstall), and a run started now would mix the old code with the new.
+Starting a run, or adding recordings with video, is refused with `Detail was updated. Restart Detail to start new runs.` The app also shows the sentence under the buttons at the top of its main window. Detail's code on disk changed after this app, command or Python session started (a `git pull`, a reinstall), and a run started now would mix the old code with the new.
 
-- Close Detail and open it again. Run a command again. Start a Python script or notebook again.
+- Click **Restart Detail** beside the sentence, or close Detail and open it again. Run a command again. Start a Python script or notebook again.
 - Runs that are going are not affected: each keeps the code it started with ([Launch and update](user-guides/launch-and-update.md#runs-that-are-going-during-an-update)).
 - Results, previews and the tools that run inside the app still work before the restart.
 - **Nothing was updated?** Until an app or script has started its first run, Detail goes by each code file's size and time, so a file rewritten with the same content (switching git branch and back, say) counts as an update. Restart Detail.

@@ -504,6 +504,14 @@ class MainWindow(QMainWindow):
         top_layout.addWidget(self._version_history)
         top_layout.addWidget(self._page_help)
         right_layout.addWidget(top_bar)
+        # News about the app itself (§15): Detail was updated under this window. In the
+        # window rather than on a page, so it stays on every page for as long as it is true.
+        self._code_notice = StatusNotice("Restart Detail")
+        self._code_notice.routed.connect(self._restart)
+        #: Whether this window closed to be opened again: `gui/__main__.py` reads it once
+        #: the app has closed, and starts Detail again.
+        self.restart_wanted = False
+        right_layout.addWidget(self._code_notice)
         right_layout.addWidget(self._export_notice)
         # The context bar stays put; only the page below it scrolls. A header that scrolled
         # away would take the "which run am I looking at" line with it.
@@ -567,11 +575,6 @@ class MainWindow(QMainWindow):
         self._preview_bar.setMaximumWidth(160)
         self._preview_bar.hide()
         self.statusBar().addPermanentWidget(self._preview_bar)
-        # News about the app itself (§15): Detail was updated under this window. Permanent
-        # for the bars' reason, and it stays for as long as it is true. No button: the
-        # user closes Detail and opens it again.
-        self._code_notice = StatusNotice()
-        self.statusBar().addPermanentWidget(self._code_notice)
         self._preview_queue: preview_jobs.PreviewQueue | None = None
         self._preview_failures: list[str] = []
 
@@ -2251,6 +2254,16 @@ class MainWindow(QMainWindow):
         self._let_go_of_experiment()
         event.accept()
 
+    def _restart(self) -> None:
+        """Close Detail and have it started again, from the update notice's button.
+
+        Closed as the window's own close button closes it, so every question that quitting
+        asks is asked here too, and an answer that keeps Detail open keeps it open.
+        """
+        self.restart_wanted = True
+        if not self.close():
+            self.restart_wanted = False
+
     def _let_go_of_experiment(self) -> None:
         """On quit: release the open experiment. A run left going keeps it held by itself
         (its coordinator and workers each hold it), so this never frees an experiment that
@@ -2272,7 +2285,10 @@ class MainWindow(QMainWindow):
             return True
         choice = self._confirm_unwritten(count)
         if choice == "wait":
-            run_writes.when_all_idle(self.close)
+            # The close that waits is still a restart if that is what was asked for.
+            run_writes.when_all_idle(
+                self._restart if self.restart_wanted else self.close
+            )
         return choice == "quit"
 
     def _confirm_unwritten(self, count: int) -> str:

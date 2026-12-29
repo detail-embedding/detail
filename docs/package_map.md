@@ -481,7 +481,7 @@ detail/
     ├── version_history.py   # Version History: which build is running, whether it is current, what changed
     ├── help_ui.py        # the in-app help popover + the ? button that opens it
     ├── import_queue.py   # the app-level, non-blocking recording-import queue
-    ├── status_notice.py  # StatusNotice: one line of news in the main window's status bar
+    ├── status_notice.py  # StatusNotice: one line of news about the app, under the main window's top buttons
     │                     # (§15: Detail was updated under the open window)
     ├── run_activity.py   # LiveRunPanel: a bar, a status line, and a row per unit of the run
     ├── run_units.py, unit_rows.py  # what a run is made of, one row per unit; the rows themselves

@@ -3150,7 +3150,7 @@ What the table of formats requires of these lines:
 | `write_copy_facts` writes both files through the doorway; `described()` in each kind of checkout; git only in the package's own checkout; `package_versions(names_from=)`, `dependency_problems()`, `libraries_changed` | `tests/core/test_buildinfo.py`, `tests/core/test_hostinfo.py` |
 | `record_build`, `record_libraries`, `read_libraries` and `check_libraries`, with both messages | `tests/storage/test_run_facts.py` |
 | through real processes: a reference changed under a run stops its next recording with *Libraries changed*, the finished recording is kept and a retry completes the rest; a single job's reference is written before its worker starts and is not rewritten; a changed, missing or unreadable reference fails the job before its runner, with `build.yaml` written and `running` never written; a coordinator names its own run's reference whatever its starter held; a launch inside a run writes no reference of its own | `tests/executor/test_libraries_check_processes.py` (slow tier) |
-| the update line in the main window's status bar, with an experiment open and with none; Add recordings and Import bundle show the refusal and create nothing; a batch queued before the update is reported as not imported | `tests/gui/test_status_notices.py` |
+| the update line under the main window's top buttons, with an experiment open and with none; its **Restart Detail** button, with runs going, with writes waiting, and with a new Detail that does not start; Add recordings and Import bundle show the refusal and create nothing; a batch queued before the update is reported as not imported | `tests/gui/test_status_notices.py` |
 | `read_state` uses `package_files` and `package_fingerprint` (by identity); `code_changed()` is false at the start and after a touch, true after a content change, an added file and a removed file, false again when the content is put back; a process running from a copy records no start | `tests/core/test_codefiles.py` |
 | a launch makes a copy with the source's fingerprint and the two facts files; a second launch of the same code reuses it, also when nothing held it in between; other code makes a second copy; a symbolic link arrives as a regular file | `tests/storage/test_code_copies.py` |
 | a damaged copy (a file edited, a file removed, facts that are not YAML) that nothing uses is replaced, and one a live process uses is refused with *Copy damaged* and left as it was; the edited copy's `build.yaml` still holds the right fingerprint, so comparing the recorded facts alone would pass | `tests/storage/test_code_copies.py`, `tests/storage/test_code_copies_processes.py` |
@@ -6956,7 +6956,7 @@ class CodeCopyMissingError(RuntimeError):
 | Python | `CodeChangedError("Detail was updated. Restart Detail to start new runs.")` from the launch method |
 | command line | `Error: Detail was updated. Restart Detail to start new runs.`, exit status 1. A command is one process, so this only happens when the code changed while the command ran |
 | the app, a launch window | the window's refusal box (`show_refusal`), as for any launch refusal, with that text. The Run button stays enabled: one refusal, in the API, in place of a greying rule in every window |
-| the app, the main window | the notice in the status bar (below) |
+| the app, the main window | the notice under the top buttons (below) |
 
 "Restart Detail" also reads right for a command run again and for a Python session started again.
 
@@ -6964,8 +6964,8 @@ class CodeCopyMissingError(RuntimeError):
 
 - The main window's one status check (`gui/app.py::_check_status`: every `STATUS_CHECK_S` and once at start, off the UI thread) gains the code fact. `_status_facts` asks `codefiles.code_changed()`, which costs one scan of the package's files when nothing changed.
 - **The notice shows with no experiment open too.** `_on_status_facts` drops the check's answer when no experiment is open, which is right for the lock's fact and wrong for this one: the code fact is acted on before that return.
-- When the check finds a change, a permanent widget in the status bar, beside the import and preview bars and styled as the app's other warnings, shows **Detail was updated. Restart Detail to start new runs.** It stays while the code differs from the app's start, and hides again if the code returns to exactly what the app started with.
-- There is no restart button: the user closes Detail and opens it again, as the update guide says. Closing asks about running work as today, and runs carry on after the app closes.
+- When the check finds a change, a strip under the main window's top buttons, in the app's warning ink (`status_color.warn_ink`, which reads on a dark theme too), shows **Detail was updated. Restart Detail to start new runs.** It stays while the code differs from the app's start, and hides again if the code returns to exactly what the app started with.
+- **Restart Detail**, the strip's one button, closes the window as its close button does (`gui/app.py::_restart`), so every question quitting asks is asked, and an answer that keeps Detail open cancels the restart. Once the app has closed, `gui/__main__.py` starts a new process with `child_python.module_command("detail.gui")` and `module_env()`: the same package, updated. The old process watches it for `RESTART_WATCH_S`, because an update that needs a library this environment lacks ends within its imports, and then shows a message: its window is gone, so nothing else would say so. Runs carry on, as after any close.
 - The app also sweeps the code copies once at its start, off the UI thread, after it has recorded its start (§6, *When a copy is removed*).
 
 **What else is refused after an update:**

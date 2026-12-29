@@ -163,10 +163,12 @@ A Detail that was open while you updated starts no new run and imports no video.
 Detail was updated. Restart Detail to start new runs.
 ```
 
-The app shows this at the bottom of its main window for as long as the code on disk differs
-from the code the app started with, and each window that starts a run refuses with the same
-sentence. Close Detail and [launch it](#launch-detail) again. Results, previews and the tools
-that run inside the app still work in the meantime.
+The app shows this under the buttons at the top of its main window for as long as the code on
+disk differs from the code the app started with, and each window that starts a run refuses with
+the same sentence. Once the update has finished, the reinstall included, click **Restart Detail**
+beside it. Detail closes and opens again, and asks first if something is running
+([Closing Detail while something runs](#closing-detail-while-something-runs)). Results, previews
+and the tools that run inside the app still work in the meantime.
 
 - **A command** prints the sentence as an error only when the code changed while it ran. Run
   it again.
