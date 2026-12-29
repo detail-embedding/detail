@@ -514,9 +514,10 @@ class Scene:
         was not found. Where the Python of a virtual environment is a launcher (uv's on
         Windows) one start is two processes with one command line: it is listed once,
         under the launcher's pid, the one its starter was given. What is asked of a
-        process is asked once: Windows reads the whole list of processes to say one
-        parent (18 ms with 900 of them), a scene looks many times, and a command line
-        that one look cannot read is still known from the look before."""
+        process is asked once, and the parents of all of them together: Windows reads
+        the whole list of processes to say one parent, and with four scenes at a time
+        asking for each, none got through its two minutes. A command line that one look
+        cannot read is still known from the look before."""
         mark = os.path.normcase(str(self.root))
         surfaces = {s.pid for s in self._surfaces if s.alive()}
         mine: dict[int, tuple[int, list[str]]] = {
@@ -524,6 +525,7 @@ class Scene:
             for (pid, start), known in self._seen.items()
             if core_processes.process_start(pid) == start
         }
+        parents: dict[int, int] | None = None
         for proc in psutil.process_iter(["pid", "cmdline"]):
             line = proc.info["cmdline"] or []
             if proc.pid == os.getpid() or proc.pid in mine:
@@ -533,7 +535,13 @@ class Scene:
             ):
                 start = core_processes.process_start(proc.pid)
                 with contextlib.suppress(psutil.NoSuchProcess):
-                    mine[proc.pid] = (proc.ppid(), line)
+                    if os.name != "nt":
+                        parent = proc.ppid()
+                    else:
+                        if parents is None or proc.pid not in parents:
+                            parents = psutil._ppid_map()
+                        parent = parents.get(proc.pid, 0)
+                    mine[proc.pid] = (parent, line)
                     if start is not None and line:
                         self._seen[proc.pid, start] = mine[proc.pid]
         found: dict[str, list[tuple[int, list[str]]]] = {}
@@ -1061,7 +1069,9 @@ def _holders(experiment: Path) -> list[str]:
             held = read_yaml(path)
         except (OSError, yaml.YAMLError):
             continue  # being written, or just removed
-        if isinstance(held, dict) and _alive(int(held.get("pid") or 0)):
+        # As the lock asks it: a pid alone may be another process's by now. Windows gives
+        # one out again within seconds, and a killed worker read as a live holder.
+        if isinstance(held, dict) and not experiment_lock._holder_gone(path):
             kinds.append(str(held.get("kind")))
     return sorted(kinds)
 
