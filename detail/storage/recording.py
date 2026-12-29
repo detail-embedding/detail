@@ -18,7 +18,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -52,6 +52,9 @@ _RECORDING_CACHE_LOCK = threading.Lock()
 
 #: The recordings whose :func:`recording_lock` this thread holds, by cache key.
 _HELD_LOCKS = threading.local()
+
+#: What ``TimestampMap.ends_of_csv`` reads of a map's end: many rows, and one disk request.
+_TAIL_BYTES = 4096
 
 
 def clear_recording_cache() -> None:
@@ -577,6 +580,14 @@ def _reorder_video_parts(recording_dir: Path, new_order: list[int]) -> None:
     update_recording(recording_dir, lambda held: held["video"].update(files=new_files))
 
 
+class MapEnds(NamedTuple):
+    """A timestamp map's first and last time, and how many frames it has."""
+
+    first_ns: int
+    last_ns: int
+    frames: int
+
+
 class TimestampMap:
     """Per-part ``frame_idx -> t_ns`` map (Section 3, Tenet 8).
 
@@ -614,6 +625,37 @@ class TimestampMap:
         if not np.array_equal(frames, np.arange(len(frames), dtype=np.int64)):
             raise ValueError(f"timestamp map {path} frame_idx is not contiguous from 0")
         return cls(t_ns.copy())
+
+    @staticmethod
+    def ends_of_csv(path: Path | str) -> "MapEnds | None":
+        """The first and last frame of a ``frame_idx,t_ns`` CSV, or ``None`` for one with no rows.
+
+        Reads the first and last few lines, whatever the file's length: a page that wants every
+        recording's length must not parse a row per frame of the study to get it. So it does not
+        check the rows between, as :meth:`from_csv` does.
+
+        Raises:
+            ValueError: If the first row is not frame 0, or either row is not two numbers.
+        """
+        with open(path, "rb") as f:
+            f.readline()  # header
+            first = b""
+            while not first.strip():
+                line = f.readline()
+                if not line:
+                    return None
+                first = line
+            start = f.tell() - len(first)
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(start, size - _TAIL_BYTES))
+            last = [line for line in f.read().splitlines() if line.strip()][-1]
+        (frame, first_ns), (last_frame, last_ns) = (
+            (int(cell.strip().strip(b'"')) for cell in line.split(b",")[:2])
+            for line in (first, last)
+        )
+        if frame != 0:
+            raise ValueError(f"timestamp map {path} does not start at frame_idx 0")
+        return MapEnds(first_ns, last_ns, last_frame + 1)
 
     def t_ns(self, frame_idx: int) -> int:
         if not 0 <= frame_idx < len(self._t_ns):
@@ -773,8 +815,8 @@ def session_span_ns(recording_dir: Path | str) -> tuple[int, int] | None:
 
     The whole recording, first part to last: ``t_ns`` runs from the start of the first part
     (Tenet 8), so the first part's first time and the last part's last time bound it. ``None``
-    when the recording has no video manifest, no map, or an empty one. Read through
-    :func:`load_active_timestamps_cached`.
+    when the recording has no video manifest, no map, or an empty one. Two short reads per map,
+    never the whole of it (``TimestampMap.ends_of_csv``).
     """
     try:
         data = read_recording(recording_dir)
@@ -784,13 +826,15 @@ def session_span_ns(recording_dir: Path | str) -> tuple[int, int] | None:
     if not files:
         return None
     try:
-        first = load_active_timestamps_cached(recording_dir, data, 0).values
-        last = load_active_timestamps_cached(recording_dir, data, len(files) - 1).values
+        first = TimestampMap.ends_of_csv(active_timestamp_csv(recording_dir, data, 0))
+        last = TimestampMap.ends_of_csv(
+            active_timestamp_csv(recording_dir, data, len(files) - 1)
+        )
     except (FileNotFoundError, ValueError):
         return None
-    if not len(first) or not len(last):
+    if first is None or last is None:
         return None
-    return int(first[0]), int(last[-1])
+    return first.first_ns, last.last_ns
 
 
 def part_start_frames(

@@ -2187,12 +2187,14 @@ class Experiment:
         the recording, part and build in hand."""
         from detail.api import previews
 
-        return previews.build_tasks(
-            self.dir,
-            self.missing_previews(recording_ids),
-            self.recording_names(),
-            progress,
-        )
+        tasks = self.missing_previews(recording_ids)
+        # Only the recordings with a build to do are named: the preview queue asks this once per
+        # recording, so naming them all made opening an experiment read every record that often.
+        names = {
+            recording_id: self.get_recording(recording_id).name
+            for recording_id in dict.fromkeys(task.recording_id for task in tasks)
+        }
+        return previews.build_tasks(self.dir, tasks, names, progress)
 
     def recording_names(self, *, strict: bool = False) -> dict[str, str]:
         """``{recording_id: name}`` for every recording — the display map.

@@ -52,6 +52,7 @@ from detail.core.errors import StoredFormatError
 from detail.storage import integrity
 from detail.storage import locations
 from detail.storage import read_cache
+from detail.storage import read_cache
 from detail.storage import records
 from detail.storage import zarr_store
 
@@ -171,6 +172,26 @@ def _read_index() -> dict:
         return {}
 
 
+def _known_videos() -> dict:
+    """The index as last read, read again only once the file has changed: a page asks for a key
+    per recording, and the file holds an entry for every video this machine has seen. Shared by
+    reference, so never edited: a writer takes its own from :func:`_read_index`."""
+    path = _index_path()
+    return read_cache.cached_read(("preview_index", str(path)), path, _read_index)
+
+
+def _known_key(index: dict, name: str, stat: os.stat_result) -> str | None:
+    """The key ``index`` holds for the file at ``name``, if it still has that size and mtime."""
+    known = index.get(name)
+    if (
+        known
+        and int(known.get("size", -1)) == stat.st_size
+        and int(known.get("mtime_ns", -1)) == stat.st_mtime_ns
+    ):
+        return str(known["key"])
+    return None
+
+
 def _write_index(index: dict) -> None:
     path = _index_path()
     records.write_record(path, "preview_index", dict(sorted(index.items())))
@@ -180,21 +201,22 @@ def key_for_video(video_path: Path | str, *, compute: bool = True) -> str | None
     """The proxy key of a source video file.
 
     One ``stat`` when the index already knows the file at this size and mtime; otherwise the
-    fingerprint is computed (two 1 MiB reads) and remembered. ``compute=False`` answers
+    fingerprint is computed (two 1 MiB reads) and remembered. The path is tried as given before
+    its links are resolved: resolving asks the disk about every folder on the way, which on a
+    share or a mounted drive costs far more than the ``stat``. ``compute=False`` answers
     ``None`` instead of reading the file. Machine-local, so the index holds absolute paths —
     it is never part of an experiment.
     """
     path = Path(video_path)
     stat = path.stat()
+    index = _known_videos()
+    known = _known_key(index, str(path), stat)
+    if known is not None:
+        return known
     name = str(path.resolve())
-    index = _read_index()
-    known = index.get(name)
-    if (
-        known
-        and int(known.get("size", -1)) == stat.st_size
-        and int(known.get("mtime_ns", -1)) == stat.st_mtime_ns
-    ):
-        return str(known["key"])
+    known = _known_key(index, name, stat)
+    if known is not None:
+        return known
     if not compute:
         return None
     key = proxy_key(integrity.file_fingerprint(path))

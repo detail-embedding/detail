@@ -24,6 +24,17 @@ audit reader takes its artifact from it (``_held_artifact``): a reader that call
 itself reads again inside a block that was meant to read once. A snapshot view never shares its
 run's block: it answers from its own frozen artifact.
 
+With those fixed it still took about two minutes from a cold disk, reading
+
+- the machine's index of every video it has seen, again for each video, and every folder above
+  each video to resolve its links (``storage.previews.key_for_video``);
+- every row of every recording's timestamp map, for its first and last time
+  (``recording.session_span_ns``, ``AuthoredRun._video_ns``);
+- the fit's columns of a row per frame, gigabytes, for the tree beside them
+  (``cluster_methods/_stored_columns.py``);
+- every recording's record, once per recording, in the preview queue behind the page
+  (``Experiment.build_previews``).
+
 What is counted here is **reads**, not seconds: a clock would pass on a small fixture and flake on
 a busy machine. The export menu's own count is in ``tests/gui/test_montage_export.py``, the
 query review's in ``tests/api/test_query_review.py``, and the two pages' in
@@ -40,6 +51,7 @@ from detail.api import previews
 from detail.storage import behavior_audit
 from detail.storage import behavior_output
 from detail.storage import node_cache as node_cache_store
+from detail.storage import previews as preview_store
 from detail.storage import recording as recording_store
 
 from tests.api.test_cluster_audit import _nested_artifact
@@ -121,6 +133,161 @@ def test_a_malformed_timestamp_map_is_refused(tmp_path, body):
     path.write_text("frame_idx,t_ns\n" + body, encoding="utf-8")
     with pytest.raises(ValueError):
         recording_store.TimestampMap.from_csv(path)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "0,0\n1,33333333\n",
+        "0,0\r\n1,9007199254740993\r\n",
+        "0,5",
+        '"0","7"\n"1","9"\n\n',
+        "\n0,3\n1,4\n",
+        "".join(f"{i},{i * 33_333_333}\n" for i in range(5_000)),
+    ],
+)
+def test_the_ends_of_a_map_are_its_first_and_last_row(tmp_path, body):
+    path = tmp_path / "part_001.csv"
+    path.write_bytes(("\ufeffframe_idx,t_ns\n" + body).encode("utf-8"))
+    values = recording_store.TimestampMap.from_csv(path).values
+    ends = recording_store.TimestampMap.ends_of_csv(path)
+    assert ends == (values[0], values[-1], len(values))
+
+
+def test_the_ends_of_a_long_map_are_a_short_read(tmp_path, monkeypatch):
+    path = tmp_path / "part_001.csv"
+    rows = "".join(f"{i},{i * 33_333_333}\n" for i in range(108_000))
+    path.write_text("frame_idx,t_ns\n" + rows, encoding="utf-8")
+    taken = []
+
+    class Counted:
+        def __init__(self, file):
+            self._file = file
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._file.close()
+
+        def __getattr__(self, name):
+            real = getattr(self._file, name)
+            if not name.startswith("read"):
+                return real
+
+            def read(*args):
+                out = real(*args)
+                taken.append(len(out))
+                return out
+
+            return read
+
+    monkeypatch.setattr(
+        recording_store,
+        "open",
+        lambda path, _mode: Counted(open(path, "rb")),
+        raising=False,
+    )
+    ends = recording_store.TimestampMap.ends_of_csv(path)
+    assert ends == (0, 107_999 * 33_333_333, 108_000)
+    assert 0 < sum(taken) < 10_000 < path.stat().st_size
+
+
+@pytest.mark.parametrize("body", ["", "\n\n"])
+def test_a_map_with_no_rows_has_no_ends(tmp_path, body):
+    path = tmp_path / "part_001.csv"
+    path.write_text("frame_idx,t_ns\n" + body, encoding="utf-8")
+    assert recording_store.TimestampMap.ends_of_csv(path) is None
+
+
+@pytest.mark.parametrize("body", ["1,0\n2,5\n", "0,0.5\n", "0,abc\n", "0\n"])
+def test_the_ends_of_a_malformed_map_are_refused(tmp_path, body):
+    path = tmp_path / "part_001.csv"
+    path.write_text("frame_idx,t_ns\n" + body, encoding="utf-8")
+    with pytest.raises(ValueError):
+        recording_store.TimestampMap.ends_of_csv(path)
+
+
+def test_a_recordings_length_is_read_without_its_rows(fitted_temporal, monkeypatch):
+    from detail.storage import experiment as experiment_store
+    from detail.storage import video as video_store
+
+    experiment, run_id = fitted_temporal
+    run = experiment.temporal_clustering_run(run_id)
+    recording_id = experiment.recording_ids[0]
+    folder = experiment_store.recording_path(experiment.dir, recording_id)
+    data = recording_store.read_recording(folder)
+    if not (data.get("video") or {}).get("files"):
+        stamps = folder / "video" / "part_001.csv"
+        stamps.parent.mkdir(parents=True, exist_ok=True)
+        rows = "".join(f"{i},{i * 40_000_000}\n" for i in range(50))
+        stamps.write_text("frame_idx,t_ns\n" + rows, encoding="utf-8")
+        part = {
+            "index": 0,
+            "timestamps": {"generated": "video/part_001.csv", "active": "generated"},
+        }
+        recording_store.update_recording(
+            folder, lambda held: held.update(video={"files": [part]})
+        )
+        data = recording_store.read_recording(folder)
+    values = recording_store.load_active_timestamps(folder, data, 0).values
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("read every row of a map for its length")
+
+    monkeypatch.setattr(recording_store.TimestampMap, "from_csv", refuse)
+    span = recording_store.session_span_ns(folder)
+    assert span == (values[0], values[-1])
+    length = int(values[0]) + video_store.part_duration_ns(values, 0.0)
+    assert run._video_ns(recording_id) == length
+
+
+# --- the preview cache's index ---------------------------------------------------------------
+
+
+def test_videos_this_machine_knows_are_looked_up_in_one_read_of_the_index(
+    tmp_path, monkeypatch
+):
+    videos = []
+    for i in range(6):
+        videos.append(tmp_path / f"day_{i}" / "clip.mp4")
+        videos[-1].parent.mkdir()
+        videos[-1].write_bytes(bytes([i]) * 4096)
+    keys = [preview_store.key_for_video(v) for v in videos]
+    assert len(set(keys)) == len(videos)
+
+    reads = _Counted(preview_store._read_index)
+    monkeypatch.setattr(preview_store, "_read_index", reads)
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("read or resolved a video the index knows")
+
+    monkeypatch.setattr(preview_store.integrity, "file_fingerprint", refuse)
+    with monkeypatch.context() as unresolved:
+        unresolved.setattr(type(tmp_path), "resolve", refuse)
+        assert [preview_store.key_for_video(v) for v in videos] == keys
+    assert reads.calls <= 1
+
+    # The negative case: a video that changed is not answered from what was read before.
+    monkeypatch.undo()
+    videos[0].write_bytes(b"another recording" * 512)
+    assert preview_store.key_for_video(videos[0], compute=False) is None
+    assert preview_store.key_for_video(videos[0]) not in keys
+    assert [preview_store.key_for_video(v) for v in videos[1:]] == keys[1:]
+
+
+def test_building_nothing_reads_no_other_recordings_record(tmp_path, monkeypatch):
+    from detail.api.experiment import Experiment
+
+    experiment = Experiment.create("p", tmp_path)
+    first = experiment.add_recording("first")
+    experiment.add_recording("second")
+
+    def refuse(_self):
+        raise AssertionError("named every recording to build one's previews")
+
+    monkeypatch.setattr(Experiment, "recording_names", refuse)
+    assert experiment.build_previews([first.id]).built == 0
 
 
 # --- the artifact ----------------------------------------------------------------------------
@@ -325,3 +492,30 @@ def test_two_threads_that_want_the_node_view_read_the_cache_once(
         thread.join()
     assert len(reads) == 1
     assert len(views) == 3 and all(view is views[0] for view in views)
+
+
+@pytest.mark.parametrize("fixture", ["fitted_codebook"])
+def test_a_page_reads_the_tree_and_leaves_the_rows_in_the_file(
+    request, fixture, monkeypatch
+):
+    """What the page shows of a fit needs none of its per-row columns; labelling does."""
+    from detail.cluster_methods import _stored_columns
+
+    experiment, run_id = request.getfixturevalue(fixture)
+    run = experiment.temporal_clustering_run(run_id)
+    columns = []
+    real = _stored_columns.StoredColumns.read
+
+    def counted(self, name):
+        columns.append(name)
+        return real(self, name)
+
+    monkeypatch.setattr(_stored_columns.StoredColumns, "read", counted)
+    view = run.node_view()
+    run.subsample_note()
+    assert view.tree.n_leaves > 1 and columns == []
+
+    # The negative case, and each column is read once however often it is asked for.
+    run.name_nodes({view.children(view.root)[0]: "climbing"})
+    assert "fine_labels" in columns
+    assert len(columns) == len(set(columns))
