@@ -484,8 +484,7 @@ def test_uuids_name_their_gpus_whatever_the_models_and_the_order(monkeypatch, tm
         ("1,,0", [1]),
         ("1,GPU-0000000,0", [1]),  # the start of all three: it fits no single GPU
         ("1,GPU-,0", [1]),
-        ("1,MIG-GPU-00000000/1/0,0", [1]),
-        ("2,2,0", [2]),  # a GPU named a second time ends the reading
+        ("1,MIG-GPU-00000000/1/0,0", [1]),  # a MIG device after a GPU ends the reading
         ("", []),
         ("none", []),
         ("7", []),
@@ -497,6 +496,53 @@ def test_entries_are_read_up_to_the_first_that_names_no_gpu(
     _three_of_one_model(monkeypatch, tmp_path)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", value)
     assert gpus.user_visible_gpus() == named
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["2,2,0", "2,0,2", f"1,{gpu_readings.uuid(1)}", "0,GPU-00000000"],
+)
+def test_a_gpu_named_twice_shows_no_gpu_as_under_cuda(value, monkeypatch, tmp_path):
+    """CUDA refuses a variable that names one GPU twice, wherever the second naming
+    is, and a process under it sees no GPU (measured: ``0,0``, ``1,1,0`` and ``0,1,0``
+    each give a device count of 0). So the variable names none here either: read up to
+    the repeat, a run would be queued for a GPU that its own process cannot see."""
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", value)
+    assert gpus.user_visible_gpus() == []
+    with pytest.raises(ValueError) as refused:
+        gpus.allowed_gpus(_cuda(any_free_gpu=True))
+    assert str(refused.value) == (
+        f"CUDA_VISIBLE_DEVICES ({value}) hides every GPU of this computer from "
+        "Detail. Start Detail without that variable, or choose the CPU."
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "MIG-GPU-00000001-d72c-4106-c12f-20bd9faed9f6/1/0",  # the older form
+        "MIG-41b44c58-d72c-4106-c12f-20bd9faed9f6",  # a MIG device's own UUID
+        " mig-41b44c58-d72c-4106-c12f-20bd9faed9f6 ,0",
+    ],
+)
+def test_a_mig_device_first_is_refused_in_its_own_words(value, monkeypatch, tmp_path):
+    """A MIG device is a slice of a GPU. The queue hands out whole GPUs, so it cannot
+    give that slice to a run, and "hides every GPU" would be the wrong sentence: the
+    user hid nothing."""
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", value)
+    for compute in (_cuda(any_free_gpu=True), _cuda([0]), _cuda(None)):
+        with pytest.raises(ValueError) as refused:
+            gpus.allowed_gpus(compute)
+        assert str(refused.value) == (
+            f"CUDA_VISIBLE_DEVICES ({value}) names a MIG device, which Detail's queue "
+            "cannot hand out. Start Detail without that variable, or choose the CPU."
+        )
+    with pytest.raises(ValueError, match="names a MIG device"):
+        gpus.user_visible_gpus()
+    # Work that needs no GPU is added all the same.
+    assert gpus.allowed_gpus(ComputeTarget("cpu", None, None, None)) == []
 
 
 def test_any_free_gpu_becomes_the_gpus_the_variable_names_in_its_order(

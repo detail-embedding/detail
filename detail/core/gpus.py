@@ -79,6 +79,9 @@ _MPS_GPU = {"index": 0, "uuid": _MPS_UUID, "name": "Apple GPU"}
 _DEVICE_ORDER_ENV = "CUDA_DEVICE_ORDER"
 _BUS_ORDER = "PCI_BUS_ID"
 _UUID_PREFIX = "gpu-"
+#: How an entry that names a MIG device starts: a slice of a GPU, which CUDA takes and
+#: the queue, which hands out whole GPUs, cannot give.
+_MIG_PREFIX = "mig-"
 
 _HIDDEN = (
     "GPU {number} is hidden from Detail by " + _VISIBLE_ENV + " ({value}). Choose one "
@@ -87,6 +90,10 @@ _HIDDEN = (
 _ALL_HIDDEN = (
     _VISIBLE_ENV + " ({value}) hides every GPU of this computer from Detail. Start "
     "Detail without that variable, or choose the CPU."
+)
+_MIG_DEVICE = (
+    _VISIBLE_ENV + " ({value}) names a MIG device, which Detail's queue cannot hand "
+    "out. Start Detail without that variable, or choose the CPU."
 )
 _DIFFERENT_MODELS = (
     _VISIBLE_ENV + " is {value} and this computer's GPUs are of different models, so "
@@ -224,8 +231,9 @@ def user_visible_gpus() -> list[int] | None:
     names the GPU ``nvidia-smi`` gives that number when ``CUDA_DEVICE_ORDER`` is
     ``PCI_BUS_ID``, or when every GPU of this computer is one model: CUDA's own
     numbering, which puts the fastest GPU first, agrees with ``nvidia-smi``'s then.
-    Entries are read up to the first that names no GPU, as CUDA reads them; a GPU named
-    a second time ends the reading too.
+    Entries are read up to the first that names no GPU, as CUDA reads them. **A
+    variable that names one GPU twice names none**: CUDA refuses it, and a process under
+    it sees no GPU at all (``0,0`` and ``0,1,0`` both give a device count of 0).
 
     Returns:
         The numbers, or ``None`` when there is no limit to apply: the variable is not
@@ -236,7 +244,10 @@ def user_visible_gpus() -> list[int] | None:
     Raises:
         ValueError: the variable holds a number, the computer's GPUs are of different
             models and ``CUDA_DEVICE_ORDER`` is not ``PCI_BUS_ID``. Only a process that
-            starts CUDA can say which GPUs such numbers mean, so none is guessed.
+            starts CUDA can say which GPUs such numbers mean, so none is guessed. Or
+            its first entry names a MIG device (``MIG-…``), a slice of a GPU: a process
+            under it can use that slice, and the queue has no whole GPU to hand out.
+            A MIG device after a GPU ends the reading, like any entry that names no GPU.
     """
     value = os.environ.get(_VISIBLE_ENV)
     if value is None or os.environ.get(_GIVEN_ENV):
@@ -258,8 +269,12 @@ def user_visible_gpus() -> list[int] | None:
             gpu = by_number.get(int(entry))
         else:
             gpu = _gpu_with_uuid(entry, reading.gpus)
-        if gpu is None or gpu.index in named:
+        if gpu is None:
+            if not named and entry.lower().startswith(_MIG_PREFIX):
+                raise ValueError(_MIG_DEVICE.format(value=value))
             break
+        if gpu.index in named:
+            return []
         named.append(gpu.index)
     return named
 
@@ -298,7 +313,8 @@ def allowed_gpus(compute: ComputeTarget | None) -> str | list[int] | list[str]:
 
     Raises:
         ValueError: a cuda target names a GPU the variable hides; the variable names no
-            GPU of this computer; or what :func:`user_visible_gpus` raises.
+            GPU of this computer; or what :func:`user_visible_gpus` raises (numbers on
+            GPUs of different models, a MIG device).
     """
     if compute is None:
         return []
