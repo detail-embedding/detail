@@ -1930,6 +1930,53 @@ def main(argv: list[str] | None = None) -> int:
         return _build(args, out)
 
 
+#: How long the build waits for its job queue to finish and its scheduler to exit. A
+#: scheduler exits 30 s after its queue is empty (``SCHEDULER_IDLE_EXIT_S``).
+QUEUE_SETTLE_S = 180.0
+
+
+def let_the_queue_settle(
+    timeout_s: float = QUEUE_SETTLE_S, poll_s: float = 0.5
+) -> None:
+    """Wait until the build's job queue holds no entry, no request and no saved
+    environment, and its scheduler has exited.
+
+    Every run of the build goes through the job queue, and the scheduler outlives the
+    run that started it: it deletes an entry's saved environment when the entry leaves,
+    and exits a while after the queue is empty. Until then the build's folder still
+    changes under whoever reads it: a file listed for the set was gone before it was
+    read, and the samples check failed for it in CI, where the scheduler was still
+    running when the build ended.
+
+    Raises:
+        RuntimeError: the queue has not settled after ``timeout_s``.
+    """
+    from detail.storage import queue_store
+
+    deadline = time.monotonic() + timeout_s
+    while True:
+        folder = queue_store.queue_dir(create=False)
+        if not folder.is_dir():
+            return  # nothing went through the queue
+        queue = queue_store.read_queue() or {}
+        env = folder / queue_store.ENV_DIRNAME
+        busy = (
+            bool(queue.get("entries"))
+            or bool(queue_store.request_paths())
+            or (env.is_dir() and any(env.iterdir()))
+            or queue_store.scheduler_alive()
+        )
+        if not busy:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"the build's job queue had not settled after {timeout_s:.0f} s: "
+                f"{len(queue.get('entries') or [])} entries, scheduler running: "
+                f"{queue_store.scheduler_alive()} ({folder})"
+            )
+        time.sleep(poll_s)
+
+
 def _build(args: argparse.Namespace, out: Path) -> int:
     """Run the plan in ``out`` and write what ``args`` asks for; the exit status."""
     build = Build(out=out, models=args.models)
@@ -1946,6 +1993,7 @@ def _build(args: argparse.Namespace, out: Path) -> int:
         for variant in OLDER_VARIANTS:
             print(f"[older: {variant.id}] {variant.stands_for}", flush=True)
             variant.make(build)
+    let_the_queue_settle()
     files = set_files(out)
     size = sum(path.stat().st_size for path in files)
     print(
