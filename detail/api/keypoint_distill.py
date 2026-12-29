@@ -34,6 +34,8 @@ import hashlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from detail.api.queue import EXAMPLE_SET_INPUT
+from detail.api.queue import RECORDING_INPUT
 from detail.configs.keypoint_dataset import KeypointDatasetConfig
 from detail.core import codefiles
 from detail.core import gpus
@@ -577,19 +579,36 @@ def plan_keypoint_dataset(
 
 
 def teacher_inputs(teacher: dict) -> list[dict]:
-    """The existing runs a keypoint dataset reads, as a queue step's ``inputs`` name
-    them (``DESIGN_PLAN.md`` §6 *What waits is protected from deletion*): each
-    recording's keypoint detect run, when the teacher is detect runs, and the tracking
-    run its poses are assigned to."""
+    """What a keypoint dataset reads, as a queue step's ``inputs`` name it
+    (``DESIGN_PLAN.md`` §6 *What waits is protected from deletion*): each recording's
+    keypoint detect run, when the teacher is detect runs; the tracking run its poses are
+    assigned to; the example set the patch method labels from, whose frames are read
+    from the set when the job starts; and each of those recordings itself, whose video
+    the dataset's frames are cut from."""
+    detect_runs = teacher.get("detect_runs") or {}
+    tracking_runs = teacher.get("tracking_runs") or {}
     reads = [
         {"recording_id": recording_id, "module_id": "keypoint_detect", "run_id": run_id}
-        for recording_id, run_id in (teacher.get("detect_runs") or {}).items()
+        for recording_id, run_id in detect_runs.items()
         if run_id
     ]
     reads += [
         {"recording_id": recording_id, "module_id": "tracking", "run_id": run_id}
-        for recording_id, run_id in (teacher.get("tracking_runs") or {}).items()
+        for recording_id, run_id in tracking_runs.items()
         if run_id
+    ]
+    set_id = (teacher.get("example_set") or {}).get("id")
+    if set_id:
+        reads.append(
+            {"recording_id": None, "module_id": EXAMPLE_SET_INPUT, "run_id": set_id}
+        )
+    reads += [
+        {
+            "recording_id": recording_id,
+            "module_id": RECORDING_INPUT,
+            "run_id": recording_id,
+        }
+        for recording_id in dict.fromkeys([*detect_runs, *tracking_runs])
     ]
     return reads
 

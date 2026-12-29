@@ -669,7 +669,7 @@ def test_resolve_device_rule_4_passes_this_process_and_its_children_as_its_own(
     gpu_readings.visible_to_pytorch(monkeypatch, 0, 1)
     asked = []
 
-    def _pick(own_pids):
+    def _pick(own_pids, *, among=None):
         asked.append(own_pids)
         return 1
 
@@ -677,6 +677,38 @@ def test_resolve_device_rule_4_passes_this_process_and_its_children_as_its_own(
     assert resolve_device(_cuda(any_free_gpu=True), ["cuda"]) == "1"
     (own_pids,) = asked
     assert isinstance(own_pids, frozenset) and os.getpid() in own_pids
+
+
+def test_resolve_device_rule_4_picks_among_the_gpus_the_user_left_visible(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    """**A tool the queue did not start keeps working under a ``CUDA_VISIBLE_DEVICES``
+    the user set.** Two idle GPUs and ``CUDA_VISIBLE_DEVICES=1``: picked among every
+    GPU the driver lists, GPU 0 was the pick, and the prompt test, the keypoint
+    preview, Quick segment and the command line's tools failed with "GPU 0 is not
+    visible to this process" from the day "any free GPU" became the default. The pick
+    is among the GPUs this process can use."""
+    _two_a6000s(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    gpu_readings.visible_to_pytorch(monkeypatch, 1)  # GPU 0 is hidden
+    assert resolve_device(_cuda(any_free_gpu=True), ["cuda"]) == "0"
+    assert gpus.shown_device("0") == "GPU 1"
+
+
+def test_resolve_device_rule_4_with_two_gpus_visible_picks_the_emptier_of_them(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0),
+        gpu_readings.gpu(1, used=6 * gib),
+        gpu_readings.gpu(2, used=2 * gib),
+    )
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", f"1,{gpu_readings.uuid(2)}")
+    gpu_readings.visible_to_pytorch(monkeypatch, 1, 2)
+    assert resolve_device(_cuda(any_free_gpu=True), ["cuda"]) == "1"  # GPU 2
 
 
 @pytest.mark.parametrize(
@@ -770,6 +802,39 @@ def test_pick_free_gpu_takes_the_lowest_number_on_a_tie(monkeypatch, tmp_path):
         gpu_readings.gpu(3),
     )
     assert utils.pick_free_gpu(frozenset()) == 1
+
+
+def test_pick_free_gpu_picks_only_among_the_gpus_it_is_given(monkeypatch, tmp_path):
+    """``among`` is the GPUs the caller's process can use. The emptiest GPU of the
+    computer is not one of them, and is not picked."""
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0),
+        gpu_readings.gpu(1, used=3 * gib),
+        gpu_readings.gpu(2, used=1 * gib),
+        gpu_readings.gpu(3, used=40 * gib),
+    )
+    assert utils.pick_free_gpu(frozenset()) == 0
+    assert utils.pick_free_gpu(frozenset(), among=None) == 0  # no limit
+    assert utils.pick_free_gpu(frozenset(), among=[1]) == 1
+    assert utils.pick_free_gpu(frozenset(), among=[1, 2]) == 2
+    assert (
+        utils.pick_free_gpu(frozenset(), among=[2, 1]) == 2
+    )  # its order is not a rank
+    # Every GPU it may use is in use by another program: the emptiest of those.
+    assert utils.pick_free_gpu(frozenset(), among=[3]) == 3
+    # A GPU in use by another program is passed over for a free one, as without a limit.
+    assert utils.pick_free_gpu(frozenset(), among=[3, 1]) == 1
+
+
+def test_pick_free_gpu_is_none_when_it_may_use_no_gpu_of_the_reading(
+    monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
+    assert utils.pick_free_gpu(frozenset(), among=[]) is None
+    assert utils.pick_free_gpu(frozenset(), among=[7]) is None
 
 
 @pytest.mark.parametrize("state", ["none", "unreadable", "skipped"])

@@ -23,6 +23,13 @@ Three kinds of test:
   again that reconcile leaves alone, and a single job started by a real scheduler with
   the runner module its launch named.
 
+**What a launch says its step reads** (the step's ``inputs``) is what keeps a delete
+from taking something away from under work that waits (``tests/api/test_queue_deletes.py``
+is the delete's side). A launch that leaves a thing out breaks nothing until someone
+deletes that thing while the run waits, and then the run fails when it starts. So every
+launch's list is checked here, each against a config that names everything the launch
+can read.
+
 That a launch writes nothing when a second computer has the experiment, or when the
 code changed since the process started, is held for every launch method by
 ``tests/api/test_experiment_open_lock.py`` and ``tests/api/test_launch_after_update.py``.
@@ -35,11 +42,14 @@ import contextlib
 import json
 import subprocess
 import textwrap
+import types
 from pathlib import Path
 
 import pytest
 
 from detail.api import experiment as api_experiment
+from detail.api import exporters
+from detail.api import keypoint_distill
 from detail.api.experiment import Experiment
 from detail.api.recording import Recording
 from detail.configs.labeling import LabelingConfig
@@ -58,6 +68,7 @@ from detail.executor.runners import ANALYSIS_MODULES
 from detail.executor.runners import PROCESSING_MODULES
 from detail.executor.runners import AnalysisModule
 from detail.executor.runners import ProcessingModule
+from detail.executor.runners import import_runner_modules
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import code_copies
 from detail.storage import datasets as datasets_store
@@ -625,7 +636,11 @@ def _launch_resume_distill(experiment, followed, monkeypatch):
             "status": "failed",
             "error": "labeling failed",
             "created_at": "2026-01-01T00:00:00Z",
-            "config": {"label_compute": cpu, "train_compute": cpu},
+            "config": {
+                "source_recording_ids": ["recording_000"],
+                "label_compute": cpu,
+                "train_compute": cpu,
+            },
             "stages": {
                 "label": {"status": "complete", "dataset_id": "dataset_001"},
                 "train": {"status": "failed", "model_id": "model_001"},
@@ -741,10 +756,11 @@ def test_each_launch_writes_its_record_pending_and_says_what_its_step_may_use(
     )
     assert record["status"] == "pending"
 
-    # Labeling on GPU 1, which reads no run.
+    # Labeling on GPU 1, which reads no run: it reads its source recordings' video.
     _launch_label_dataset(experiment, followed, monkeypatch)
     spec = followed.specs[-1]
-    assert (spec.gpus_wanted, spec.allowed_gpus, spec.inputs) == (1, [1], [])
+    assert (spec.gpus_wanted, spec.allowed_gpus) == (1, [1])
+    assert spec.inputs == [_read("recording_000", "recording", "recording_000")]
     record = datasets_store.read_dataset_yaml(
         datasets_store.dataset_dir(experiment.dir, spec.run_id)
     )
@@ -828,6 +844,353 @@ def test_a_launch_reports_adding_to_the_queue_after_its_other_stages(
     experiment.retry_run("run_001", progress=progress)
     assert stages[-1] == "Adding to the queue"
     assert "Validating" in stages[:-1]
+
+
+# --------------------------------------------------------------------------- #
+# what each launch says its step reads
+# --------------------------------------------------------------------------- #
+def _read(recording_id: str | None, module_id: str, run_id: str) -> dict:
+    """One member of a step's ``inputs``."""
+    return {"recording_id": recording_id, "module_id": module_id, "run_id": run_id}
+
+
+def _recording(recording_id: str) -> dict:
+    """A recording itself, as a step's ``inputs`` name it."""
+    return _read(recording_id, "recording", recording_id)
+
+
+class _ReadingProbe(_Probe):
+    """A stand-in stage that reads everything a stage can: the run it builds on, a run
+    beside it, a trained model and an example set."""
+
+    lineage_ref = ("detection", "detection_run_id")
+    aux_refs = (("keypoint_track", "keypoint_run_id"),)
+
+
+_STAGE_CONFIG = {
+    "detection_run_id": "det_02",
+    "keypoint_run_id": "kpt_01",
+    "weights_source": "trained",
+    "model_id": "model_004",
+    "example_set_id": "ex_01",
+}
+_STAGE_READS = [
+    _read("recording_000", "detection", "det_02"),
+    _read("recording_000", "keypoint_track", "kpt_01"),
+    _read(None, "model", "model_004"),
+    _read(None, "example_set", "ex_01"),
+]
+
+
+class _ReadingAnalysisProbe(_AnalysisProbe):
+    """A stand-in analysis that selects a tracking run in each recording and reads a
+    keypoint tracking run beside it, as the location export does."""
+
+    selects = ("tracking", "tracking_run_id")
+    aux_refs = (("keypoint_track", "keypoint_run_id"),)
+
+
+_ANALYSIS_CONFIG = {
+    "source_recording_ids": ["recording_000", "recording_001"],
+    "tracking_run_id": None,  # the recordings' runs differ
+    "tracking_run_ids": {"recording_000": "track_01", "recording_001": "track_03"},
+    "keypoint_run_ids": {"recording_001": "kpt_02"},
+}
+_ANALYSIS_READS = [
+    _read("recording_000", "tracking", "track_01"),
+    _read("recording_001", "tracking", "track_03"),
+    _read("recording_001", "keypoint_track", "kpt_02"),
+]
+
+
+def _reads_of_run_processing(experiment, followed, monkeypatch):
+    monkeypatch.setitem(
+        PROCESSING_MODULES, "launch_probe", _ReadingProbe(followed.steps)
+    )
+    _processing_run(experiment, "launch_probe", ["recording_000"], dict(_STAGE_CONFIG))
+
+
+def _reads_of_recording_run(experiment, followed, monkeypatch):
+    monkeypatch.setitem(
+        PROCESSING_MODULES, "launch_probe", _ReadingProbe(followed.steps)
+    )
+    Recording(experiment.dir, "recording_000").run("launch_probe", dict(_STAGE_CONFIG))
+
+
+def _reads_of_retry_run(experiment, followed, monkeypatch):
+    monkeypatch.setitem(
+        PROCESSING_MODULES, "launch_probe", _ReadingProbe(followed.steps)
+    )
+    _failed_run(experiment, "launch_probe")
+    record = runs_store.read_run(experiment.dir, "run_001")
+    runs_store.write_run(
+        experiment.dir, "run_001", {**record, "config": dict(_STAGE_CONFIG)}
+    )
+    experiment.retry_run("run_001")
+
+
+def _reads_of_run_analysis(experiment, followed, monkeypatch):
+    monkeypatch.setitem(
+        ANALYSIS_MODULES, "analysis_probe", _ReadingAnalysisProbe(followed.steps)
+    )
+    _analysis_run(experiment, "analysis_probe", dict(_ANALYSIS_CONFIG))
+
+
+def _reads_of_an_export(subject_kind: str, subject_id: str):
+    """An export of that subject, past checks that are stood in: what an export may
+    write is not this file's subject."""
+
+    def launch(experiment, followed, monkeypatch):
+        monkeypatch.setattr(
+            exporters,
+            "target",
+            lambda kind, target_id: types.SimpleNamespace(id=target_id, label="CSV"),
+        )
+        monkeypatch.setattr(exporters, "unavailable_reason", lambda target, of: None)
+        monkeypatch.setattr(exporters, "check_request", lambda *request: None)
+        monkeypatch.setattr(
+            Experiment, "_check_export_recordings", lambda self, subject, scope: None
+        )
+        experiment.run_export(
+            subject_kind, subject_id, ["csv"], experiment.dir.parent / "exported"
+        )
+
+    return launch
+
+
+#: Every launch that a stand-in takes to its add, with the ``inputs`` its step must
+#: hold: ``(the launch, where the list is, the list)``. A run a coordinator runs is
+#: added as an entry (``entries``); a single job through its spec (``specs``).
+_READS = {
+    "run_processing": (_reads_of_run_processing, "entries", _STAGE_READS),
+    "run": (_reads_of_recording_run, "entries", _STAGE_READS),
+    "retry_run": (_reads_of_retry_run, "entries", _STAGE_READS),
+    "run_analysis": (_reads_of_run_analysis, "specs", _ANALYSIS_READS),
+    "generate_dataset": (
+        _launch_generate_dataset,
+        "specs",
+        [_read(None, "processing", "run_001")],
+    ),
+    "label_dataset": (_launch_label_dataset, "specs", [_recording("recording_000")]),
+    "train_model": (
+        _launch_train_model,
+        "specs",
+        [_read(None, "dataset", "dataset_001")],
+    ),
+    "resume_training": (
+        _launch_resume_training,
+        "specs",
+        [_read(None, "dataset", "dataset_001"), _read(None, "model", "model_001")],
+    ),
+    "distill": (_launch_distill, "entries", [_recording("recording_001")]),
+    "resume_distill": (
+        _launch_resume_distill,
+        "entries",
+        [_recording("recording_000")],
+    ),
+    "run_export of a run": (
+        _reads_of_an_export("run", "run_007"),
+        "specs",
+        [_read(None, "processing", "run_007")],
+    ),
+    "run_export of an analysis run": (
+        _reads_of_an_export("analysis_run", "an_03"),
+        "specs",
+        [_read(None, "analysis", "an_03")],
+    ),
+    "run_export of a recording": (
+        _reads_of_an_export("recording", "recording_000"),
+        "specs",
+        [_recording("recording_000")],
+    ),
+    # Every unfinished entry keeps its experiment from deletion, so it names nothing.
+    "run_export of the experiment": (
+        _reads_of_an_export("experiment", ""),
+        "specs",
+        [],
+    ),
+}
+#: The launches whose list is read through the function that builds it, and from their
+#: source: a keypoint teacher cannot be stood in short of a real one.
+_READS_THROUGH_THE_TEACHER = {"keypoint_dataset", "distill_keypoints"}
+
+
+def test_the_inputs_of_every_launch_are_checked():
+    checked = {name.split(" ")[0] for name in _READS} | _READS_THROUGH_THE_TEACHER
+    assert checked == {name for _owner, name in QUEUED}
+
+
+@pytest.mark.parametrize("name", sorted(_READS))
+def test_a_launch_says_everything_its_step_reads(
+    experiment, followed, monkeypatch, name
+):
+    launch, where, reads = _READS[name]
+    launch(experiment, followed, monkeypatch)
+    if where == "specs":
+        [spec] = followed.specs
+        assert list(spec.inputs) == reads
+    else:
+        [entry] = followed.entries
+        [step] = entry["steps"]
+        assert step["inputs"] == reads
+
+
+def test_a_stage_reads_the_runs_it_builds_on_a_trained_model_and_an_example_set():
+    """Each real stage, by what it declares (``lineage_ref`` and ``aux_refs``) and the
+    two things a config names beside runs. What a config leaves empty is not read."""
+    import_runner_modules(api_experiment._PIPELINE_RUNNERS)
+    reads = api_experiment._processing_inputs
+    on = "recording_000"
+    assert reads(PROCESSING_MODULES["detection"], on, {"model_id": "sam3"}) == []
+    assert reads(
+        PROCESSING_MODULES["detection"],
+        on,
+        {"weights_source": "trained", "model_id": "model_004"},
+    ) == [_read(None, "model", "model_004")]
+    assert reads(
+        PROCESSING_MODULES["tracking"], on, {"detection_run_id": "det_02"}
+    ) == [_read(on, "detection", "det_02")]
+    assert reads(
+        PROCESSING_MODULES["embedding"],
+        on,
+        {"tracking_run_id": "track_01", "keypoint_run_id": "kpt_01"},
+    ) == [_read(on, "tracking", "track_01"), _read(on, "keypoint_track", "kpt_01")]
+    assert reads(
+        PROCESSING_MODULES["embedding"],
+        on,
+        {"tracking_run_id": "track_01", "keypoint_run_id": None},
+    ) == [_read(on, "tracking", "track_01")]
+    assert reads(
+        PROCESSING_MODULES["keypoint_track"],
+        on,
+        {"detect_run_id": "kd_01", "tracking_run_id": "track_01"},
+    ) == [_read(on, "keypoint_detect", "kd_01"), _read(on, "tracking", "track_01")]
+    # A keypoint run reads its example set's frames when it starts.
+    assert reads(
+        PROCESSING_MODULES["keypoint_detect"],
+        on,
+        {"detection_run_id": "det_02", "example_set_id": "ex_01"},
+    ) == [_read(on, "detection", "det_02"), _read(None, "example_set", "ex_01")]
+    assert reads(
+        PROCESSING_MODULES["keypoint_detect"],
+        on,
+        {"detection_run_id": "det_02", "example_set_id": None},
+    ) == [_read(on, "detection", "det_02")]
+    # A batch module's one piece is no recording's.
+    assert reads(
+        PROCESSING_MODULES["tracking"], None, {"detection_run_id": "det_02"}
+    ) == [_read(None, "detection", "det_02")]
+
+
+def test_an_analysis_reads_every_run_its_checked_config_names():
+    """The location export selects a tracking run in each recording and also reads the
+    keypoint tracking runs its checked config names. Listed by what it selects alone,
+    a keypoint run could be deleted from under an export that waits."""
+    import_runner_modules(api_experiment._PIPELINE_RUNNERS)
+    reads = api_experiment._analysis_inputs
+    location = ANALYSIS_MODULES["location_export"]
+    assert reads(location, _ANALYSIS_CONFIG) == _ANALYSIS_READS
+    without_keypoints = {**_ANALYSIS_CONFIG, "keypoint_run_ids": {}}
+    assert reads(location, without_keypoints) == _ANALYSIS_READS[:2]
+    # One run id for every recording, as a query names its embedding run.
+    assert reads(
+        ANALYSIS_MODULES["query"],
+        {
+            "source_recording_ids": ["recording_000", "recording_001"],
+            "embed_run_id": "emb_01",
+        },
+    ) == [
+        _read("recording_000", "embedding", "emb_01"),
+        _read("recording_001", "embedding", "emb_01"),
+    ]
+    clustering = ANALYSIS_MODULES["temporal_clustering"]
+    assert reads(
+        clustering,
+        {"embed_run_id": None, "embed_run_ids": {"recording_001": "emb_02"}},
+    ) == [_read("recording_001", "embedding", "emb_02")]
+
+
+def test_a_keypoint_teacher_reads_its_runs_its_example_set_and_their_recordings():
+    """What a keypoint dataset and a keypoint distill read, whichever the teacher."""
+    detect_runs = {
+        "kind": "keypoint_detect",
+        "detect_runs": {"recording_000": "kd_01", "recording_001": "kd_04"},
+        "tracking_runs": {"recording_000": "track_01", "recording_001": "track_02"},
+    }
+    assert keypoint_distill.teacher_inputs(detect_runs) == [
+        _read("recording_000", "keypoint_detect", "kd_01"),
+        _read("recording_001", "keypoint_detect", "kd_04"),
+        _read("recording_000", "tracking", "track_01"),
+        _read("recording_001", "tracking", "track_02"),
+        _recording("recording_000"),
+        _recording("recording_001"),
+    ]
+    # The patch method labels from an example set, whose frames it reads at its start.
+    patch_method = {
+        "kind": "model",
+        "model_id": "dinov3_match",
+        "example_set": {"id": "ex_01", "digest": "sha256:0"},
+        "tracking_runs": {"recording_001": "track_02"},
+    }
+    assert keypoint_distill.teacher_inputs(patch_method) == [
+        _read("recording_001", "tracking", "track_02"),
+        _read(None, "example_set", "ex_01"),
+        _recording("recording_001"),
+    ]
+    assert keypoint_distill.teacher_inputs({}) == []
+
+
+@pytest.mark.parametrize("name", sorted(_READS_THROUGH_THE_TEACHER))
+def test_a_keypoint_launch_hands_the_queue_what_its_teacher_reads(name):
+    """Read from the source: the launch's add is given ``teacher_inputs(teacher)``."""
+    source = (_REPO / _DELEGATED[name]).read_text(encoding="utf-8-sig")
+    handed = [
+        ast.unparse(keyword.value)
+        for call in ast.walk(_function(source, name, None))
+        if isinstance(call, ast.Call)
+        for keyword in call.keywords
+        if keyword.arg == "inputs"
+    ]
+    assert handed == ["teacher_inputs(teacher)"]
+
+
+def test_a_resumed_keypoint_distill_reads_what_its_teacher_reads(
+    experiment, followed, monkeypatch
+):
+    teacher = {
+        "kind": "model",
+        "example_set": {"id": "ex_01", "digest": "sha256:0"},
+        "tracking_runs": {"recording_000": "track_01"},
+        "compute": ComputeTarget.cpu().to_dict(),
+    }
+    distill_store.write_run(
+        experiment.dir,
+        "distill_001",
+        {
+            "id": "distill_001",
+            "name": "m",
+            "kind": "keypoints",
+            "status": "failed",
+            "created_at": "2026-01-01T00:00:00Z",
+            "config": {
+                "teacher": teacher,
+                "train_compute": ComputeTarget.cpu().to_dict(),
+            },
+            "stages": {
+                "label": {"status": "failed", "dataset_id": None},
+                "train": {"status": "pending", "model_id": None},
+                "register": {"status": "pending"},
+            },
+            "resume": False,
+        },
+    )
+    experiment.resume_distill("distill_001")
+    [entry] = followed.entries
+    assert entry["steps"][0]["inputs"] == [
+        _read("recording_000", "tracking", "track_01"),
+        _read(None, "example_set", "ex_01"),
+        _recording("recording_000"),
+    ]
 
 
 # --------------------------------------------------------------------------- #

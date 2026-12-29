@@ -56,6 +56,15 @@ STEP_KINDS = {
     "distill": "distill",
 }
 
+#: What a step's ``inputs`` name beside runs, each written like a run, as
+#: ``{recording_id, module_id, run_id}`` with one of these for its ``module_id``. A
+#: recording itself, for work that reads its video (labeling, a distill, an export of
+#: it): ``{recording_id: <id>, module_id: "recording", run_id: <id>}``. An example set,
+#: whose frames a keypoint run reads when it starts:
+#: ``{recording_id: null, module_id: "example_set", run_id: <set id>}``.
+RECORDING_INPUT = "recording"
+EXAMPLE_SET_INPUT = "example_set"
+
 #: A piece in one of these states has ended: nothing of it will run.
 _ENDED = ("done", "cancelled")
 
@@ -252,12 +261,16 @@ def _headline(*, paused: bool, running: int, waiting: int, cut_off: int) -> str:
 def _reads(raw: Mapping, recording_id: str | None, run: tuple[str, str] | None) -> bool:
     """Whether an unfinished entry reads the target: every entry for no target; for a
     run, a step whose ``inputs`` name it (on that recording, when one is given); for a
-    recording alone, a piece on it that has not ended."""
+    recording alone, a piece on it that has not ended, or a step whose ``inputs`` name
+    the recording itself (:data:`RECORDING_INPUT`). A step that reads one run on a
+    recording does not read the recording for this question: that run's own delete
+    asks about it."""
     if run is None and recording_id is None:
         return True
     for step in _mappings(raw.get("steps")):
+        reads = _mappings(step.get("inputs"))
         if run is not None:
-            for read in _mappings(step.get("inputs")):
+            for read in reads:
                 if (read.get("module_id"), read.get("run_id")) != tuple(run):
                     continue
                 if recording_id is None or read.get("recording_id") in (
@@ -266,6 +279,12 @@ def _reads(raw: Mapping, recording_id: str | None, run: tuple[str, str] | None) 
                 ):
                     return True
             continue
+        if any(
+            read.get("module_id") == RECORDING_INPUT
+            and read.get("recording_id") == recording_id
+            for read in reads
+        ):
+            return True
         for piece in _mappings(step.get("pieces")):
             if piece.get("recording_id") != recording_id:
                 continue
@@ -434,11 +453,14 @@ class Queue:
         Args:
             experiment_dir: The experiment, in any spelling of its folder.
             recording_id: A recording. Alone, every entry with a piece on it that has
-                not ended. With ``run``, the recording the run is on.
+                not ended, and every entry with a step that reads the recording itself
+                (labeling, a distill, a keypoint dataset, an export of it). With
+                ``run``, the recording the run is on.
             run: A run a step may read, ``(module_id, run_id)`` as a step's ``inputs``
                 name it: ``("detection", "det_04")`` with its ``recording_id``, or
                 ``("model", "model_002")``, ``("dataset", "dataset_004")``,
-                ``("processing", "run_014")``.
+                ``("processing", "run_014")``, ``("analysis", "an_03")``; and an
+                example set, ``("example_set", "ex_01")``.
 
         Returns:
             Those entries, in queue order. With neither ``recording_id`` nor ``run``,

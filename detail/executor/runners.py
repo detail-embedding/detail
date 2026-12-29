@@ -483,6 +483,13 @@ class AnalysisModule(ABC):
     # config_ref_field) this analysis selects per recording — explicit, since the ref
     # field is not always ``{module}_run_id`` (the clip modules use ``embed_run_id``).
     selects: tuple[str, str] | None = None
+    # The other runs this analysis reads in each recording, beside the one it selects:
+    # ``(upstream_module_id, config_ref_field)``, as a processing module's ``aux_refs``.
+    # The checked config holds the per-recording map ``<ref_field>s`` (the location
+    # export's ``keypoint_run_ids``). The launch lists them in its queue step's
+    # ``inputs`` (§6 *What waits is protected from deletion*), so a run named here
+    # cannot be deleted from under an analysis that waits.
+    aux_refs: tuple[tuple[str, str], ...] = ()
     # An **authored** run (§21): its compute finishes but the run stays open while a user
     # works on it, and it is edited in place rather than seeded into a new run. Declared here
     # rather than only on the GUI module UI so the API and CLI know it too — a surface that
