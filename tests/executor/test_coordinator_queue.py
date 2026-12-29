@@ -669,7 +669,7 @@ class _Job:
     def progress(self):
         if self._on_progress is not None:
             self._on_progress()
-            assert self._stopped.wait(queue_stand_in.WAIT_S), "it was never stopped"
+            assert self._stopped.wait(10.0), "it was never stopped"
         return iter(())
 
     def wait(self):
