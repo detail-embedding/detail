@@ -16,6 +16,7 @@ does, and :func:`start_coordinator` a stand-in coordinator as the scheduler does
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -218,6 +219,18 @@ def wait_for_coordinator(started: subprocess.Popen, timeout: float = WAIT_S) -> 
             local._kill_tree(started.pid, force=True)
             started.wait(timeout=timeout)
         _coordinators[:] = [proc for proc in _coordinators if proc is not started]
+
+
+def kill_alone(pid: int) -> None:
+    """Kill the process ``pid`` outright and nothing it started, as a crash of it does.
+    Where a process has a group of its own (POSIX) its group is killed. On Windows
+    ``local._kill_tree`` is ``taskkill /T``: used on a scheduler it would also end every
+    coordinator and worker below it, which a crash of the scheduler leaves running."""
+    if os.name != "nt":
+        local._kill_tree(pid, force=True)
+        return
+    with contextlib.suppress(psutil.NoSuchProcess):
+        psutil.Process(pid).kill()
 
 
 def is_process(reported: int, *, started: int) -> bool:

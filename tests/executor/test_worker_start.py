@@ -876,9 +876,10 @@ def test_a_worker_started_with_no_entry_has_its_gpus_and_none_of_the_queues_vari
     assert envelope["gpus"] == [
         {"index": 3, "uuid": gpu_readings.uuid(3), "name": "NVIDIA RTX A6000"}
     ]
-    assert code_stand_in.is_process(
-        envelope["pid"], started=executor._procs[job_id].pid
-    )
+    # The worker that ran wrote its own pid. It is the process that was started, or its
+    # child where the Python of a virtual environment is a launcher (uv's on Windows).
+    assert envelope["pid"] == told["pid"]
+    assert executor._procs[job_id].pid in (told["pid"], told["parent_pid"])
     assert queue_store.request_paths() == []
 
 

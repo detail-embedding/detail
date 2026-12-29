@@ -71,6 +71,7 @@ record the recording between the cancel's read and its kill.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
 import time
@@ -420,7 +421,7 @@ def _kill(*pids: int) -> None:
     """Kill each process outright, as a restart of the computer does, and wait for it
     to be gone."""
     for pid in pids:
-        local._kill_tree(pid, force=True)
+        code_stand_in.kill_alone(pid)
     # Gone, or dead and not yet waited for by whoever started it (a launcher that is
     # still running): a killed process another process started stays listed until then.
     for pid in pids:
@@ -461,11 +462,12 @@ def test_two_recordings_on_one_gpu_run_one_after_the_other(scene, monkeypatch):
     second = queue_stand_in.piece_of(queue, entry_id, "recording_001")
     # The coordinator wrote its own pid file, and it is the one the scheduler started.
     coordinator = runs_store.read_coordinator_pid(scene.dir, run_id)
-    assert coordinator == running["coordinator_pid"] and local.pid_alive(coordinator)
+    assert code_stand_in.is_process(coordinator, started=running["coordinator_pid"])
+    assert local.pid_alive(coordinator)
     assert local.coordinator_alive(runs_store.run_dir(scene.dir, run_id), coordinator)
     # `started` told the queue the worker, its per-recording id and its folder.
-    assert (running["pid"], running["stage_run_id"], running["gpus"]) == (
-        first["pid"],
+    assert code_stand_in.is_process(first["pid"], started=running["pid"])
+    assert (running["stage_run_id"], running["gpus"]) == (
         first["run_id"],
         [0],
     )
@@ -915,10 +917,16 @@ def test_a_worker_started_just_as_its_run_is_cancelled_runs_nothing(scene, monke
         code_stand_in.until(
             lambda: _gone(coordinator_pid), "the cancelled run's coordinator to end"
         )
-        # The cancel stopped no worker: it knew of none, and wrote no marker for it.
-        assert local.pid_alive(worker_pid)
+        # The cancel knew of no worker, and wrote no marker for it.
         job_dir = scene.dir / "recordings" / recording_id / _MODULE_ID / stage_run_id
         assert not rundir.cancel_requested(job_dir)
+        if os.name == "nt":
+            # The coordinator is stopped with `taskkill /T`, which ends what it started
+            # too: the worker went with it, and ran nothing.
+            code_stand_in.until(lambda: _gone(worker_pid), "the worker to end")
+            assert scene.told(recording_id) == []
+            return
+        assert local.pid_alive(worker_pid)
 
         scene.let_go_at("worker", recording_id)
         code_stand_in.until(
@@ -1352,8 +1360,8 @@ def test_a_distill_run_labels_then_trains_through_real_processes(scene):
         "the label piece's `started` to be applied",
     )
     piece = queue_stand_in.piece_of(queue, entry_id, "label")
-    assert (piece["pid"], piece["stage_run_id"], piece["run_dir"]) == (
-        label["pid"],
+    assert code_stand_in.is_process(label["pid"], started=piece["pid"])
+    assert (piece["stage_run_id"], piece["run_dir"]) == (
         "dataset_001",
         "datasets/dataset_001",
     )

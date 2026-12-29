@@ -164,7 +164,13 @@ def command(scene, monkeypatch):  # noqa: F811 — the fixture's value
                     str(scene.signals),
                     json.dumps(argv),
                 ],
-                env={**scene._env(), "PYTHONUNBUFFERED": "1"},
+                # What it prints is read as UTF-8 here; a Windows process writes its
+                # code page to a file unless it is told otherwise.
+                env={
+                    **scene._env(),
+                    "PYTHONUNBUFFERED": "1",
+                    "PYTHONIOENCODING": "utf-8",
+                },
                 stdout=out_file,
                 stderr=err_file,
                 **local.new_process_group_kwargs(),

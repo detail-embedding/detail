@@ -23,6 +23,7 @@ every step and state (``tests/executor/queue_combinations/test_cancel.py``).
 
 from __future__ import annotations
 
+from tests import code_stand_in
 from tests import queue_combinations as qc
 
 
@@ -42,7 +43,10 @@ def test_cancelling_one_recording_ends_it_and_the_others_go_on(tmp_path):
         case.check()
         running, waiting, last = case.recordings
         held = case.at["held"]
-        worker = held.job_of(running).pid
+        # The pid the queue has: the launcher's where the Python of a virtual
+        # environment is one (uv's on Windows), as every reading's `alive` lists it.
+        worker = held.piece(running)["pid"]
+        assert code_stand_in.is_process(held.job_of(running).pid, started=worker)
         (gpu,) = held.piece(running)["gpus"]
 
         # --- a waiting recording: cancelled in the queue, and never started ------- #

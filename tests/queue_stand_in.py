@@ -348,6 +348,7 @@ def run(job, run_dir, progress_cb, stop_event):
     run_dir = Path(run_dir)
     told = {
         "pid": os.getpid(),
+        "parent_pid": os.getppid(),
         "python": sys.executable,
         "argv": sys.argv,
         "env": dict(os.environ),

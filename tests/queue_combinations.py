@@ -73,6 +73,7 @@ from detail.executor import rundir
 from detail.storage import experiment_lock
 from detail.storage import queue_store
 from detail.storage import recording as recording_store
+from tests import code_stand_in
 from tests import gpu_readings
 
 #: The steps and the states of the design text, in its order.
@@ -502,18 +503,34 @@ class Scene:
     def processes(self) -> dict[str, list[tuple[int, list[str]]]]:
         """Every live process of this scene, by what it is (``scheduler``,
         ``coordinator``, ``worker``, ``surface``, ``other``), each with its command
-        line: every one of them has a folder of the scene on it."""
-        found: dict[str, list[tuple[int, list[str]]]] = {}
-        mark = str(self.root)
-        for proc in psutil.process_iter(["pid", "cmdline", "status"]):
+        line: every one of them has a folder of the scene on it.
+
+        The folder is looked for without letter case where the system folds it: the
+        queue spells an experiment in lower case on Windows, and a worker it started
+        was not found. Where the Python of a virtual environment is a launcher (uv's on
+        Windows) one start is two processes with one command line: it is listed once,
+        under the launcher's pid, the one its starter was given. The status and the
+        parent are asked of the scene's own processes only: Windows reads the whole
+        list of processes for each one asked, which took 11 and 18 seconds for the 880
+        processes of one computer, and a scene looks many times."""
+        mark = os.path.normcase(str(self.root))
+        surfaces = {s.pid for s in self._surfaces if s.alive()}
+        mine: dict[int, tuple[int, list[str]]] = {}
+        for proc in psutil.process_iter(["pid", "cmdline"]):
             line = proc.info["cmdline"] or []
-            if proc.info["status"] == psutil.STATUS_ZOMBIE or proc.pid == os.getpid():
+            if proc.pid == os.getpid():
                 continue
-            if not any(mark in argument for argument in line):
-                surfaces = [s.pid for s in self._surfaces if s.alive()]
-                if proc.pid not in surfaces:
-                    continue
-            found.setdefault(_kind_of(line), []).append((proc.pid, line))
+            if any(mark in os.path.normcase(argument) for argument in line) or (
+                proc.pid in surfaces
+            ):
+                with contextlib.suppress(psutil.NoSuchProcess):
+                    mine[proc.pid] = (proc.ppid(), line)
+        found: dict[str, list[tuple[int, list[str]]]] = {}
+        for pid, (parent, line) in mine.items():
+            if parent in mine and mine[parent][1][1:] == line[1:]:
+                continue  # the Python its launcher started
+            if _alive(pid):
+                found.setdefault(_kind_of(line), []).append((pid, line))
         return found
 
     def kill(self, *kinds: str) -> None:
@@ -1004,16 +1021,17 @@ def _alive(pid: int) -> bool:
 
 
 def _kill(pid: int) -> None:
-    """Kill one process of a scene outright, with what it started. Each is the root
-    of its own process group; one that is in this process's group is killed alone,
-    since killing its group would end the test run."""
+    """Kill one process of a scene outright, and nothing the queue would call another
+    process (``code_stand_in.kill_alone``). Each is the root of its own process group;
+    one that is in this process's group is killed alone, since killing its group would
+    end the test run."""
     try:
         if os.name != "nt" and os.getpgid(pid) == os.getpgid(0):
             psutil.Process(pid).kill()
             return
     except (ProcessLookupError, psutil.NoSuchProcess):
         return
-    local._kill_tree(pid, force=True)
+    code_stand_in.kill_alone(pid)
 
 
 def _holders(experiment: Path) -> list[str]:
