@@ -66,6 +66,8 @@ from detail.cluster_methods._common import (
     measured_frame_time,
     vector_node_separations,
 )
+from detail.cluster_methods._stored_columns import RowsOnDemand
+from detail.cluster_methods._stored_columns import StoredColumns
 from detail.configs.temporal_codebook import TemporalCodebookConfig
 from detail.core.dataclasses import (
     ClipScoring,
@@ -81,7 +83,18 @@ from detail.core.registries import register_temporal_cluster_method
 SEC_TO_NS = 1_000_000_000
 
 
-class _Fit:
+#: A stored fit's per-row columns and what each is read as.
+_COLUMNS = {
+    "fine_labels": np.int64,
+    "fine_distance": np.float32,
+    "recording_index": None,
+    "subjects": None,
+    "frame_idx": None,
+    "t_ns": None,
+}
+
+
+class _Fit(RowsOnDemand):
     """One fitted codebook plus the decoded labeling it produced. Opaque to the module (§22).
 
     Deliberately small on disk. The codebook is built from ``sample`` (a few thousand rows) and the
@@ -94,36 +107,40 @@ class _Fit:
         self,
         sample: np.ndarray,
         levels: list[np.ndarray],
-        fine_labels: np.ndarray,
-        fine_distance: np.ndarray,
+        fine_labels: np.ndarray | None,
+        fine_distance: np.ndarray | None,
         min_run_s: float,
         recording_ids: tuple[str, ...],
-        recording_index: np.ndarray,
-        subjects: np.ndarray,
-        frame_idx: np.ndarray,
-        t_ns: np.ndarray,
+        recording_index: np.ndarray | None,
+        subjects: np.ndarray | None,
+        frame_idx: np.ndarray | None,
+        t_ns: np.ndarray | None,
         dim: int,
         sample_rows: np.ndarray,
         seed: int = 0,
         tree: ClusterTree | None = None,
+        stored: StoredColumns | None = None,
     ) -> None:
         self.sample = sample  # (sampled, D) unit vectors the codebook was built on
         self.levels = levels  # nested partitions of `sample`, finest first
-        # (rows,) the decoded codeword of **every** row, at the finest rung. The one thing that
-        # had to be computed with the full trajectories in hand.
-        self.fine_labels = np.asarray(fine_labels, dtype=np.int64)
-        # (rows,) cosine distance from each row to the codeword it was decoded into. One float per
-        # row — the same order of storage as the labels — and it is what lets `rank_members`
-        # rank by how typical a run is rather than by how long it happens to be.
-        self.fine_distance = np.asarray(fine_distance, dtype=np.float32)
+        if stored is None:
+            # (rows,) the decoded codeword of **every** row, at the finest rung. The one thing
+            # that had to be computed with the full trajectories in hand.
+            self.fine_labels = np.asarray(fine_labels, dtype=np.int64)
+            # (rows,) cosine distance from each row to the codeword it was decoded into. One
+            # float per row — the same order of storage as the labels — and it is what lets
+            # `rank_members` rank by how typical a run is rather than by how long it is.
+            self.fine_distance = np.asarray(fine_distance, dtype=np.float32)
+            self.recording_index = recording_index  # (rows,)
+            self.subjects = subjects  # (rows,)
+            self.frame_idx = frame_idx  # (rows,)
+            self.t_ns = t_ns  # (rows,) int64
+        else:  # the columns above stay in the shard until one is asked for
+            self._stored = stored
         # The floor the fit resolved, carried so `rank_members` and `instances_at` cannot
         # disagree about which runs exist: the protocol hands params to one and not the other.
         self.min_run_s = float(min_run_s)
         self.recording_ids = recording_ids
-        self.recording_index = recording_index  # (rows,)
-        self.subjects = subjects  # (rows,)
-        self.frame_idx = frame_idx  # (rows,)
-        self.t_ns = t_ns  # (rows,) int64
         self.dim = dim
         self.seed = int(seed)
         # (sampled,) the row each sample member was taken from.
@@ -606,18 +623,19 @@ class CodebookViterbiMethod(TemporalClusterMethod):
             return _Fit(
                 sample=sample,
                 levels=[np.asarray(row) for row in data["levels"]],
-                fine_labels=data["fine_labels"],
-                fine_distance=data["fine_distance"],
+                fine_labels=None,
+                fine_distance=None,
                 min_run_s=float(data["min_run_s"]),
                 recording_ids=tuple(str(r) for r in data["recording_ids"]),
-                recording_index=data["recording_index"],
-                subjects=data["subjects"],
-                frame_idx=data["frame_idx"],
-                t_ns=data["t_ns"],
+                recording_index=None,
+                subjects=None,
+                frame_idx=None,
+                t_ns=None,
                 dim=sample.shape[1] if sample.size else 0,
                 seed=int(data["seed"]),
                 tree=segmentation.tree_from_arrays(data),
                 sample_rows=data["sample_rows"],
+                stored=StoredColumns(path, _COLUMNS),
             )
 
 

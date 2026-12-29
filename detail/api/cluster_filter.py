@@ -384,8 +384,8 @@ def session_spans(experiment_dir, recording_ids) -> dict[str, tuple[int, int]]:
     timestamp map (Tenet 8: the frame count and times come from the map, never from cv2). A
     recording with no map, or an empty one, is left out, and so matches no session range.
 
-    Reads only the first and last part's map (through the mtime-cached reader), since ``t_ns``
-    runs from the start of the first part. Does disk I/O: call it off the UI thread.
+    Reads only the ends of the first and last part's map (``recording.session_span_ns``), since
+    ``t_ns`` runs from the start of the first part. Does disk I/O: call it off the UI thread.
     """
     from detail.storage import experiment as experiment_store
     from detail.storage import recording as recording_store

@@ -1519,15 +1519,18 @@ class AuthoredRun(AnalysisRun):
         try:
             data = recording_store.read_recording(recording_dir)
             parts = data["video"]["files"]
-            last = recording_store.load_active_timestamps_cached(
-                recording_dir, data, len(parts) - 1
+            last = recording_store.TimestampMap.ends_of_csv(
+                recording_store.active_timestamp_csv(
+                    recording_dir, data, len(parts) - 1
+                )
             )
         except (FileNotFoundError, KeyError, IndexError, ValueError):
             return None
-        t_ns = last.values
-        if not len(t_ns):
+        if last is None:
             return None
-        return int(t_ns[0]) + video_store.part_duration_ns(t_ns, 0.0)
+        return last.first_ns + video_store.duration_from_ends_ns(
+            last.first_ns, last.last_ns, last.frames, 0.0
+        )
 
     @property
     def artifact_stale(self) -> bool:

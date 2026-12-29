@@ -108,6 +108,9 @@ def _workspace(qapp, fitted, terms=None, handle=None):
     assert _drain(
         qapp, lambda: workspace._interpret._clips is not None
     ), "the opening node's clips never arrived"
+    assert _drain(
+        qapp, lambda: workspace._interpret._preview_check is None
+    ), "the check for missing previews never answered"
     return experiment, handle, workspace
 
 
@@ -2336,6 +2339,54 @@ def test_missing_previews_block_the_montage_with_progress_and_the_tree_stays_usa
     assert montage.source() is not None
 
 
+def test_the_page_shows_before_the_check_for_missing_previews_answers(
+    qapp, fitted, monkeypatch
+):
+    """The check asks the disk about every recording's video: most of a minute on a study of
+    hundreds from a cold disk, all of it spent in front of an empty page."""
+    import threading
+
+    from detail.api import clip_tiles
+
+    experiment, run_id = fitted
+    queue = _missing_previews(monkeypatch, experiment)
+    answer, asked = threading.Event(), []
+
+    def missing(_experiment, _tracking, recording_ids):
+        asked.append(list(recording_ids))
+        assert answer.wait(30)
+        return {"proxy": list(recording_ids), "masks": []}
+
+    monkeypatch.setattr(clip_tiles, "missing", missing)
+    workspace = ClusterWorkspace(experiment, experiment.authored_run(run_id))
+    interpret = workspace._interpret
+    try:
+        assert _drain(qapp, lambda: asked and interpret._clips is not None)
+        assert interpret._selected == interpret._view.root
+        assert interpret._preview_check is not None and queue.asked == []
+        assert not interpret.montage().is_blocked()
+    finally:
+        answer.set()
+    assert _drain(qapp, lambda: interpret._preview_check is None)
+    assert queue.asked == [list(interpret._view.recording_ids)]
+    assert interpret.montage().is_blocked()
+
+
+def test_a_check_for_missing_previews_that_fails_says_so_on_the_page(
+    qapp, fitted, monkeypatch
+):
+    from detail.api import clip_tiles
+
+    def missing(*_args):
+        raise OSError("the drive went away")
+
+    monkeypatch.setattr(clip_tiles, "missing", missing)
+    _experiment, _handle, workspace = _workspace(qapp, fitted)
+    interpret = workspace._interpret
+    assert "the drive went away" in interpret._preview_text.text()
+    assert len(interpret._clips) > 0
+
+
 def test_cancel_stops_waiting_for_this_runs_previews_only(qapp, fitted, monkeypatch):
     experiment, _run_id = fitted
     queue = _missing_previews(monkeypatch, experiment)
@@ -2382,7 +2433,10 @@ def _open_interpret(qapp, window, fitted):
     window._show(page, run_id)
     page._cards["Interpret"].click()
     interpret = page._result._interpret
-    assert _drain(qapp, lambda: interpret._view is not None)
+    assert _drain(
+        qapp,
+        lambda: interpret._view is not None and interpret._preview_check is None,
+    )
     return page, interpret
 
 

@@ -223,11 +223,12 @@ class TileCatalog:
             data = recording_store.read_recording(recording.dir)
             parts = recording_store.video_files(data)
             firsts = []
-            for index in range(len(parts)):
-                values = recording_store.load_active_timestamps_cached(
-                    recording.dir, data, index
-                ).values
-                firsts.append(int(values[0]) if len(values) else 0)
+            if len(parts) > 1:  # one part holds every time, so its map is not asked
+                for index in range(len(parts)):
+                    ends = recording_store.TimestampMap.ends_of_csv(
+                        recording_store.active_timestamp_csv(recording.dir, data, index)
+                    )
+                    firsts.append(ends.first_ns if ends is not None else 0)
             starts = np.asarray(firsts or [0], dtype=np.int64)
             self._part_starts[recording_id] = starts
         index = int(np.searchsorted(starts, int(t_ns), side="right")) - 1

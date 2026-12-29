@@ -608,6 +608,8 @@ class NodeInterpretTab(QWidget):
         #: Labels used on this page, most recent first: the bar's quick buttons lead with them.
         self._recent: list[str] = []
         self._missing_previews: list[str] = []
+        #: The check for them while it runs (``_check_previews``).
+        self._preview_check: BackgroundCall | None = None
         self._missing_masks: list[str] = []
         self._mask_queue = None
         #: ``{recording_id: embed_run_id}``, and whether those embeddings' keypoints can be
@@ -883,8 +885,9 @@ class NodeInterpretTab(QWidget):
     # --- loading -------------------------------------------------------------------------
 
     def reload(self) -> None:
-        """Read the state, the node cache, the metadata and what previews are missing, off the
-        UI thread.
+        """Read the state, the node cache and the metadata, off the UI thread. What previews
+        are missing is read once the page shows (``_check_previews``): it asks the disk about
+        every recording's video, and the clusters and their clips do not wait for it.
 
         **A build in flight is checked first, synchronously** (a dict lookup). Checked only
         after the off-thread load, a page reopened mid-build showed the empty workspace under a
@@ -924,7 +927,6 @@ class NodeInterpretTab(QWidget):
                 "audited": {},
                 "taken": {},
                 "tracking": {},
-                "missing": {"proxy": [], "masks": []},
             }
             if view is None:
                 return loaded
@@ -939,9 +941,6 @@ class NodeInterpretTab(QWidget):
                 experiment.dir, embeds
             )
             loaded["tracking"] = tracking
-            loaded["missing"] = clip_tiles.missing(  # off-thread (run_busy)
-                experiment, tracking, view.recording_ids
-            )
             from detail.api.clip_views import pose_notes
 
             loaded["embeds"] = embeds
@@ -1091,7 +1090,7 @@ class NodeInterpretTab(QWidget):
         self._refresh_labels()
         self._on_selection(self._filters.selection(), reselect=False)
         self.select(self._selected if self._selected is not None else view.root)
-        self._sync_previews(loaded["missing"])
+        self._check_previews()
         self._reloaded_tree(view)
 
     def _reloaded_tree(self, view) -> None:
@@ -2188,6 +2187,35 @@ class NodeInterpretTab(QWidget):
         if self._local_queue is None:
             self._local_queue = preview_jobs.PreviewQueue(self._experiment)
         return self._local_queue
+
+    def _check_previews(self) -> None:
+        """Ask which of the run's previews are missing here, off the UI thread, then
+        :meth:`_sync_previews`. Until it answers the montage plays what there is."""
+        from detail.api import clip_tiles
+
+        experiment, tracking = self._experiment, self._tracking
+        recording_ids = self._view.recording_ids
+        generation = self._generation
+        check = BackgroundCall(
+            lambda: clip_tiles.missing(experiment, tracking, recording_ids),
+            receiver=self,
+        )
+        self._preview_check = check
+
+        def answered() -> bool:
+            """Whether this is still the check the page waits for, which it then no longer does."""
+            if self._preview_check is check:
+                self._preview_check = None
+            return generation == self._generation
+
+        def failed(exc) -> None:
+            if answered():
+                self._note_previews(f"Missing previews were not looked for: {exc}")
+
+        check.done.connect(lambda missing: answered() and self._sync_previews(missing))
+        check.failed.connect(failed)
+        check.finished.connect(check.deleteLater)
+        check.start()
 
     def _sync_previews(self, missing: dict) -> None:
         """Block the montage on the run's missing proxies; play footage where only masks are

@@ -99,9 +99,16 @@ def part_duration_ns(t_ns, fallback_fps: float) -> int:
     n = len(t_ns)
     if n == 0:
         return 0
+    return duration_from_ends_ns(int(t_ns[0]), int(t_ns[-1]), n, fallback_fps)
+
+
+def duration_from_ends_ns(
+    first_ns: int, last_ns: int, n: int, fallback_fps: float
+) -> int:
+    """:func:`part_duration_ns` for a part of ``n`` frames known by its first and last time."""
     if n == 1:
         return int(round(NS_PER_SECOND / fallback_fps)) if fallback_fps > 0 else 0
-    span = int(t_ns[-1]) - int(t_ns[0])
+    span = last_ns - first_ns
     return span + round(span / (n - 1))
 
 
