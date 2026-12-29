@@ -69,7 +69,7 @@ from detail.core.dataclasses import (
     processing_progress_to_dict,
     reconciled_status,
 )
-from detail.core.errors import QueueRefusedError
+from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
 from detail.core.ids import sorted_by_id
@@ -476,7 +476,9 @@ def distill_allowed_gpus(
     Any free GPU names no number, so it differs from nothing. When one stage says any
     free GPU and the other names numbers, the list is those numbers, which any free
     GPU includes; so one stage's GPUs can be named with the other left out. Two that
-    say any are ``"any"``. A stage that needs no GPU leaves the list to the other.
+    say any are ``"any"``. A stage that needs no GPU leaves the list to the other, and
+    so does a stage that is not run again: a resume passes ``None`` for the compute of
+    a stage that is complete (``resume_distill``).
 
     A ``CUDA_VISIBLE_DEVICES`` the user set limits each compute first, through
     ``gpus.allowed_gpus``: any free GPU is then the GPUs the variable names, and a
@@ -517,16 +519,34 @@ def distill_pieces(
     keeps a ``train`` piece that wants no GPU: an entry holds at least one piece, and
     the scheduler starts a run's coordinator when it gives one something.
     """
-    stages = record.get("stages") or {}
-    label = stages.get("label") or {}
-    train = stages.get("train") or {}
-    complete = JobStatus.COMPLETE.value
+    to_run = _distill_stages_to_run(record)
     pieces = []
-    if not (label.get("status") == complete and label.get("dataset_id")):
+    if "label" in to_run:
         pieces.append(("label", None, _gpus_wanted_by(label_compute)))
-    if not (train.get("status") == complete and train.get("model_id")):
+    if "train" in to_run:
         pieces.append(("train", None, _gpus_wanted_by(train_compute, several=True)))
     return tuple(pieces) or (("train", None, 0),)
+
+
+def _distill_stages_to_run(record: Mapping) -> tuple[str, ...]:
+    """Which of a distill run's two stages that start a job still have to: ``label``,
+    ``train``, both, or neither.
+
+    A stage that is complete and names what it made (its dataset, its model) is not
+    run again: a resume reuses it. It then has no piece (:func:`distill_pieces`), and
+    its compute says nothing of the GPUs the step may use (``resume_distill``).
+    """
+    stages = record.get("stages") or {}
+    complete = JobStatus.COMPLETE.value
+    made = {"label": "dataset_id", "train": "model_id"}
+    return tuple(
+        name
+        for name, id_field in made.items()
+        if not (
+            (stages.get(name) or {}).get("status") == complete
+            and (stages.get(name) or {}).get(id_field)
+        )
+    )
 
 
 def _stored_compute(stored: Mapping | None) -> ComputeTarget | None:
@@ -542,6 +562,66 @@ def _put_libraries_back(run_dir: Path, before: Mapping | None) -> None:
         atomic.unlink(path)
     else:
         run_facts.copy_libraries(path, before, entry=before.get("entry"))
+
+
+@contextlib.contextmanager
+def _undone_unless_added(undo: Callable[[], None]) -> Iterator[None]:
+    """Around the steps that add a launch's run to the queue, once its record is
+    written: when they raise and the run was not added, ``undo`` takes back what the
+    launch wrote in the experiment, and the error is raised as it was.
+
+    **The run was added only when the error is "added, not answered"**
+    (``QueueNotAnsweringError``, as ``local.add_run`` raises it): its record stays, and
+    it starts once the queue answers. Everything else was raised before the request
+    was written, or is the queue's refusal: building the entry, a single job's
+    ``job.json``, the entry's environment file, the libraries reference. A record left
+    ``pending`` by such a launch would be failed a minute later as ``not in the
+    queue``, and for a run queued again that would have wiped what each recording
+    ended with before.
+
+    Args:
+        undo: Deletes a record the launch created, or puts back one it set to
+            ``pending`` (from what it kept as the entry's ``record_before``).
+    """
+    try:
+        yield
+    except QueueNotAnsweringError:
+        raise
+    except Exception:
+        undo()
+        raise
+
+
+@contextlib.contextmanager
+def failed_unless_started(
+    run_dir: Path, set_record_status: Callable[..., None]
+) -> Iterator[None]:
+    """Around the start of the worker of a distill stage's job, whose record is written
+    ``pending``: in each of the four start forms (labeling, the keypoint dataset,
+    training, and the resume of a training).
+
+    **A start that raises ends the job's record** ``failed`` **with the error**, as a
+    recording's does (``Recording._start``), and the error is raised as it was. No
+    worker runs for the record, and its distill fails with this error, so nothing else
+    would end it: left ``pending``, it was failed by reconcile later as ``not in the
+    queue``, which says nothing of what happened.
+
+    Args:
+        run_dir: The job's run directory, where its record is (``datasets/<id>``,
+            ``models/<id>``).
+        set_record_status: The setter of the record there, called as
+            ``(run_dir, status, error)``.
+    """
+    try:
+        yield
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        # A job.json the start wrote before it failed (or, for a resume, the one of
+        # the earlier attempt) says the same as the record.
+        if (run_dir / rundir.JOB_FILENAME).is_file():
+            rundir.set_status(run_dir, JobStatus.FAILED, error=error)
+        set_record_status(run_dir, JobStatus.FAILED.value, error)
+        raise
 
 
 def roll_up_run_status(
@@ -1542,6 +1622,8 @@ class AttachedRun(RunHandle):
         self.id = run_id
         self._experiment = experiment
         self._poll = poll_interval
+        #: How many looks in a row found no live coordinator (:meth:`_ended`).
+        self._dead_reads = 0
 
     @property
     def owns_worker(self) -> bool:
@@ -1571,37 +1653,54 @@ class AttachedRun(RunHandle):
 
     def progress(self) -> Iterator[ProcessingProgress]:
         last = None
-        dead_strikes = 0
+        self._dead_reads = 0
         while True:
             record = runs_store.read_run(self._experiment.dir, self.id)
             data = runs_store.read_progress(self._experiment.dir, self.id)
             if data is not None and data != last:
                 yield processing_progress_from_dict(data)
                 last = data
-            if record.get("status") not in ACTIVE_STATUSES:
+            if self._ended(record):
                 return
-            # Cheap liveness on the hot path (no ps/PowerShell every poll); the
-            # authoritative PID-reuse-guarded check runs inside _reconcile_run only
-            # once the coordinator looks gone for two consecutive polls.
-            #
-            # No coordinator pid is a dead read too. A run that waits in the queue has
-            # none, and _reconcile_run leaves it alone while the queue lists it. One
-            # that no queue lists will never be started, and nothing else would end
-            # this loop (§6, rule 7: nothing waits for ever).
-            pid = runs_store.read_coordinator_pid(self._experiment.dir, self.id)
-            if pid is None or not pid_alive(pid):
-                dead_strikes += 1
-                if dead_strikes >= 2:
-                    self._experiment._reconcile_run(record)
-                    if (
-                        runs_store.read_run(self._experiment.dir, self.id).get("status")
-                        not in ACTIVE_STATUSES
-                    ):
-                        return
-                    dead_strikes = 0
-            else:
-                dead_strikes = 0
             time.sleep(self._poll)
+
+    def ended(self) -> bool:
+        """Whether the run has ended, by one look, for a caller that polls the run
+        itself and must not wait for ever.
+
+        The look is the one :meth:`progress` and :meth:`wait` make between two reads: a
+        run whose coordinator is gone, or that waits with none while no queue lists it,
+        is settled by reconcile's rules once two looks in a row have found it so
+        (§6 *Reconcile on open and the attach backstops*). A run the queue lists is
+        left to the queue, and is not ended.
+        """
+        return self._ended(runs_store.read_run(self._experiment.dir, self.id))
+
+    def _ended(self, record: dict) -> bool:
+        """:meth:`ended`, for the record the caller has just read."""
+        if record.get("status") not in ACTIVE_STATUSES:
+            return True
+        # Cheap liveness on the hot path (no ps/PowerShell every poll); the
+        # authoritative PID-reuse-guarded check runs inside _reconcile_run only
+        # once the coordinator looks gone for two consecutive polls.
+        #
+        # No coordinator pid is a dead read too. A run that waits in the queue has
+        # none, and _reconcile_run leaves it alone while the queue lists it. One
+        # that no queue lists will never be started, and nothing else would end
+        # a wait for it (§6, rule 7: nothing waits for ever).
+        pid = runs_store.read_coordinator_pid(self._experiment.dir, self.id)
+        if pid is not None and pid_alive(pid):
+            self._dead_reads = 0
+            return False
+        self._dead_reads += 1
+        if self._dead_reads < 2:
+            return False
+        self._dead_reads = 0
+        self._experiment._reconcile_run(record)
+        return (
+            runs_store.read_run(self._experiment.dir, self.id).get("status")
+            not in ACTIVE_STATUSES
+        )
 
     def wait(self) -> "AttachedRun":
         for _ in self.progress():
@@ -4482,31 +4581,28 @@ class Experiment:
                     },
                 )
             run_dir = runs_store.run_dir(self._dir, run_id)
-            entry = queue_store.entry_for_run(
-                self._dir,
-                "run",
-                [
-                    queue_store.StepSpec(
-                        kind="processing",
-                        module_id=module_id,
-                        run_id=run_id,
-                        run_dir=run_dir.relative_to(self._dir).as_posix(),
-                        allowed_gpus=allowed,
-                        pieces=pieces,
-                        inputs=inputs,
-                    )
-                ],
-                label=module_id,
-                launch=_launch_of(code),
-                added_from=local.added_from(),
-            )
-            try:
+            # When nothing was added, the record this launch created goes, with the
+            # libraries reference beside it.
+            with _undone_unless_added(lambda: runs_store.delete_run(self._dir, run_id)):
+                entry = queue_store.entry_for_run(
+                    self._dir,
+                    "run",
+                    [
+                        queue_store.StepSpec(
+                            kind="processing",
+                            module_id=module_id,
+                            run_id=run_id,
+                            run_dir=run_dir.relative_to(self._dir).as_posix(),
+                            allowed_gpus=allowed,
+                            pieces=pieces,
+                            inputs=inputs,
+                        )
+                    ],
+                    label=module_id,
+                    launch=_launch_of(code),
+                    added_from=local.added_from(),
+                )
                 local.add_run(run_dir, entry, code=code)
-            except QueueRefusedError:
-                # Nothing was added: the record this launch created goes, with the
-                # libraries reference beside it.
-                runs_store.delete_run(self._dir, run_id)
-                raise
         return self.attach_run(run_id)
 
     def _step_plan(
@@ -4667,30 +4763,27 @@ class Experiment:
                     )
                 ),
             )
-            entry = queue_store.entry_for_run(
-                self._dir,
-                "run",
-                [
-                    queue_store.StepSpec(
-                        kind="processing",
-                        module_id=module_id,
-                        run_id=run_id,
-                        run_dir=run_dir.relative_to(self._dir).as_posix(),
-                        allowed_gpus=allowed,
-                        pieces=pieces,
-                        inputs=inputs,
-                    )
-                ],
-                label=module_id,
-                launch=_launch_of(code),
-                added_from=local.added_from(),
-                record_before=before,
-            )
-            try:
+            with _undone_unless_added(lambda: self._put_run_back(run_id, before)):
+                entry = queue_store.entry_for_run(
+                    self._dir,
+                    "run",
+                    [
+                        queue_store.StepSpec(
+                            kind="processing",
+                            module_id=module_id,
+                            run_id=run_id,
+                            run_dir=run_dir.relative_to(self._dir).as_posix(),
+                            allowed_gpus=allowed,
+                            pieces=pieces,
+                            inputs=inputs,
+                        )
+                    ],
+                    label=module_id,
+                    launch=_launch_of(code),
+                    added_from=local.added_from(),
+                    record_before=before,
+                )
                 local.add_run(run_dir, entry, code=code)
-            except QueueRefusedError:
-                self._put_run_back(run_id, before)
-                raise
         return self.attach_run(run_id)
 
     def _put_run_back(self, run_id: str, before: Mapping) -> None:
@@ -4992,37 +5085,36 @@ class Experiment:
         kind ``distill`` with one step, its stages as the step's pieces. Starts nothing.
 
         Raises:
+            QueueNotAnsweringError: the run was added, and no scheduler has answered.
             QueueRefusedError: the queue refused the run. ``undo`` has run first: it
                 takes back what the launch wrote in the experiment.
-            QueueNotAnsweringError: the run was added, and no scheduler has answered.
+            Exception: whatever else stopped the add before its request was written,
+                as it was raised. ``undo`` has run first.
         """
         # Asked by every function that adds to the queue; the launch already has it.
         experiment_lock.require_experiment_lock(self.dir)
         run_dir = distill_store.run_dir(self._dir, run_id)
-        entry = queue_store.entry_for_run(
-            self._dir,
-            "distill",
-            [
-                queue_store.StepSpec(
-                    kind="distill",
-                    module_id="distill",
-                    run_id=run_id,
-                    run_dir=run_dir.relative_to(self._dir).as_posix(),
-                    allowed_gpus=allowed,
-                    pieces=pieces,
-                    inputs=tuple(inputs),
-                )
-            ],
-            label="distill",
-            launch=_launch_of(code),
-            added_from=local.added_from(),
-            record_before=record_before,
-        )
-        try:
+        with _undone_unless_added(undo):
+            entry = queue_store.entry_for_run(
+                self._dir,
+                "distill",
+                [
+                    queue_store.StepSpec(
+                        kind="distill",
+                        module_id="distill",
+                        run_id=run_id,
+                        run_dir=run_dir.relative_to(self._dir).as_posix(),
+                        allowed_gpus=allowed,
+                        pieces=pieces,
+                        inputs=tuple(inputs),
+                    )
+                ],
+                label="distill",
+                launch=_launch_of(code),
+                added_from=local.added_from(),
+                record_before=record_before,
+            )
             local.add_run(run_dir, entry, code=code)
-        except QueueRefusedError:
-            undo()
-            raise
 
     def resume_distill(self, run_id: str) -> "AttachedDistillRun":
         """Resume a terminal (failed / cancelled) distill run into the same record: reuse a
@@ -5075,7 +5167,15 @@ class Experiment:
             label_compute = _stored_compute(config.get("label_compute"))
             inputs = _reads_recordings(config.get("source_recording_ids") or [])
         train_compute = _stored_compute(config.get("train_compute"))
-        allowed = distill_allowed_gpus(label_compute, train_compute)
+        # Only the stages still to run say which GPUs the step may use. A labeling that
+        # is complete is not run again, whatever GPU it named: a run made before the
+        # queue could label on one GPU and train on another, and is resumed on the
+        # training's alone.
+        to_run = _distill_stages_to_run(record)
+        allowed = distill_allowed_gpus(
+            label_compute if "label" in to_run else None,
+            train_compute if "train" in to_run else None,
+        )
         pieces = distill_pieces(record, label_compute, train_compute)
         # The copy is taken once the launch has passed its checks, and before its first
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
@@ -5415,19 +5515,18 @@ class Experiment:
                 the launch created, or puts back one it set to ``pending``.
 
         Raises:
-            QueueRefusedError: the queue refused the job; ``undo`` has run first.
             QueueNotAnsweringError: the job was added, and no scheduler has answered.
+            QueueRefusedError: the queue refused the job; ``undo`` has run first.
+            Exception: whatever else stopped the add before its request was written,
+                as it was raised; ``undo`` has run first.
         """
         # Asked by every function that adds to the queue; the launch already has it.
         experiment_lock.require_experiment_lock(self.dir)
         executor = LocalExecutor(
             self._dir, runner_modules=launch_runner_modules(_PIPELINE_RUNNERS)
         )
-        try:
+        with _undone_unless_added(undo):
             executor.submit(job, code=code, entry=spec)
-        except QueueRefusedError:
-            undo()
-            raise
         return executor
 
     def generate_dataset(
@@ -5681,7 +5780,11 @@ class Experiment:
         executor = LocalExecutor(
             self._dir, runner_modules=launch_runner_modules(_PIPELINE_RUNNERS)
         )
-        executor.start(job, grant, code=code)
+        with failed_unless_started(
+            datasets_store.dataset_dir(self._dir, job.dataset_id),
+            datasets_store.set_dataset_status,
+        ):
+            executor.start(job, grant, code=code)
         return DatasetRun(
             ExecutorRunHandle(executor, job.dataset_id), self, job.dataset_id
         )
@@ -6116,7 +6219,11 @@ class Experiment:
         executor = LocalExecutor(
             self._dir, runner_modules=launch_runner_modules(_PIPELINE_RUNNERS)
         )
-        executor.start(job, grant, code=code)
+        with failed_unless_started(
+            models_store.model_dir(self._dir, job.model_id),
+            models_store.set_model_status,
+        ):
+            executor.start(job, grant, code=code)
         return ModelRun(ExecutorRunHandle(executor, job.model_id), self, job.model_id)
 
     def _check_train_model(
@@ -6304,7 +6411,8 @@ class Experiment:
         executor = LocalExecutor(
             self._dir, runner_modules=launch_runner_modules(_PIPELINE_RUNNERS)
         )
-        executor.start(job, grant, code=code)
+        with failed_unless_started(mdir, models_store.set_model_status):
+            executor.start(job, grant, code=code)
         return ModelRun(ExecutorRunHandle(executor, model_id), self, model_id)
 
     def _check_resume_training(self, model_id: str) -> tuple[Path, str, TrainingJob]:
@@ -6605,6 +6713,12 @@ class Experiment:
             runs_store.run_dir(self._dir, run_id),
             runs_store.read_coordinator_pid(self._dir, run_id),
         )
+        # Read again, now that nothing writes the record any more: a recording the
+        # coordinator started between the read above and its kill is in the record
+        # only now, and its worker is still running. One it started and had not
+        # recorded yet is not in it at all; that recording's worker finds the run's
+        # marker at its start and runs nothing (`executor/worker.py`).
+        record = runs_store.read_run(self._dir, run_id)
         module_id = record["module_id"]
         module = PROCESSING_MODULES.get(module_id)
         per_recording = record.get("per_recording", {})

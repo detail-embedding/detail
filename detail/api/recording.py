@@ -330,6 +330,7 @@ class RecordingRun(RunHandle):
         self.processing_run_id = processing_run_id
         self._poll = poll_interval
         self._id: str | None = None
+        self._attached = None  # the run's handle, kept between two looks of `ended`
 
     def _experiment(self):
         from detail.api.experiment import Experiment
@@ -382,6 +383,21 @@ class RecordingRun(RunHandle):
         for event in self._experiment().attach_run(self.processing_run_id).progress():
             if event.inner is not None:
                 yield event.inner
+
+    def ended(self) -> bool:
+        """Whether the run has ended, by one look: ``AttachedRun.ended`` of the
+        processing run.
+
+        For a caller that waits for ``id`` itself, as the one-recording commands do
+        before they say which run of the recording was started. ``id`` stays ``None``
+        for a run that never starts: its entry left the queue with the reason the
+        queue kept, no queue lists it any more, or its coordinator is gone. Such a run
+        is settled by reconcile's rules after two looks in a row, as :meth:`wait`
+        settles it, and this then says so; a plain read of ``status`` never would.
+        """
+        if self._attached is None:
+            self._attached = self._experiment().attach_run(self.processing_run_id)
+        return self._attached.ended()
 
     def wait(self) -> "RecordingRun":
         """Wait until the run has ended, through the queue. ``id`` is then the

@@ -19,14 +19,17 @@ import pytest
 from click.testing import CliRunner
 
 import detail.cli as cli_mod
+from detail.api._runner_modules import PIPELINE_RUNNERS
 from detail.api.experiment import Experiment
 from detail.api.recording import Recording
+from detail.api.recording import RecordingRun
 from detail.cli_queue import NO_WAIT_HELP
 from detail.core.dataclasses import DetectionProgressEvent
 from detail.core.dataclasses import DistillProgress
 from detail.core.dataclasses import LabelingProgressEvent
 from detail.core.dataclasses import ProcessingProgress
 from detail.core.dataclasses import TrainingProgressEvent
+from detail.executor.runners import import_runner_modules
 from detail.storage import queue_store
 from tests import queue_files
 from tests import queue_stand_in
@@ -561,3 +564,124 @@ def test_list_and_status_only_read_the_queue(a_waiting_and_a_finished_run):
     _process("status", "run_002", "--experiment", experiment_dir)
     assert queue_file.read_bytes() == before
     assert queue_files.requests() == []
+
+
+# --------------------------------------------------------------------------- #
+# a one-recording run that will never start ends the command's wait
+# --------------------------------------------------------------------------- #
+# The class: a wait that only reads. Once the queue no longer says why a run waits, a
+# one-recording command waits for the recording's own run id, to print `started: det_04`.
+# A run whose entry left the queue with nothing started (its coordinator could not be
+# started, the queue's file was put back from before the run, the coordinator died
+# before it started the recording) keeps `pending` or `running` in its record until
+# something settles it. Reading the record alone, the command waited for ever.
+_COULD_NOT_START = "the process could not be started: [Errno 12] Cannot allocate memory"
+
+
+class _GivesUp:
+    """Stands in for the ``time`` module where the drivers read it: a sleep returns at
+    once, and the wait is over after a few. A command that still waits then has waited
+    for ever, and the test fails in place of hanging."""
+
+    def __init__(self, limit: int = 20) -> None:
+        self.sleeps = 0
+        self._limit = limit
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps += 1
+        assert self.sleeps <= self._limit, "the command still waits for the run"
+
+
+def _left_with_a_reason(experiment: Experiment) -> None:
+    """The scheduler could not start the run's coordinator: the entry left the queue,
+    and the queue kept why."""
+    queue_files.processing_run(experiment, "run_001", ["recording_001"])
+    entry = queue_stand_in.run_entry(
+        experiment.dir, run_id="run_001", module_id="tracking"
+    )
+    queue_files.added_as(experiment.dir / "runs" / "run_001", entry)
+    row = queue_files.not_started_row(entry, _COULD_NOT_START)
+    queue_files.write_queue([], not_started=[row])
+
+
+def _no_queue_lists_it(experiment: Experiment) -> None:
+    """The queue's file was put back from before the run was added, more than a minute
+    ago."""
+    record = queue_files.processing_run(experiment, "run_001", ["recording_001"])
+    queue_files.age(record)
+    queue_files.write_queue([])
+
+
+def _its_coordinator_died_before_the_recording_started(experiment: Experiment) -> None:
+    queue_files.processing_run(
+        experiment,
+        "run_001",
+        ["recording_001"],
+        status="running",
+        coordinator_pid=queue_files.dead_pid(),
+    )
+    queue_files.write_queue([])
+
+
+@pytest.mark.parametrize(
+    "left, reason",
+    [
+        (_left_with_a_reason, _COULD_NOT_START),
+        (_no_queue_lists_it, "not in the queue"),
+        (
+            _its_coordinator_died_before_the_recording_started,
+            "interrupted: coordinator gone before launch",
+        ),
+    ],
+)
+def test_a_one_recording_run_that_will_never_start_ends_the_wait_and_says_why(
+    left, reason, tmp_path, monkeypatch, capsys
+):
+    """``detection run`` after its queued line: the driver, then the status line. The
+    run is settled by its handle's own look, as ``wait()`` settles it, and the command
+    prints the failure as it prints any failed run's."""
+    experiment = Experiment.create("open_field", tmp_path)  # held by this process
+    experiment.create_recording("recording_001")
+    # As in the command, whose launch imported them: reconcile reads a run's module.
+    import_runner_modules(PIPELINE_RUNNERS)
+    left(experiment)
+    run = RecordingRun(experiment.dir, "recording_001", "run_001")
+    clock = _GivesUp()
+    monkeypatch.setattr(cli_mod, "time", clock)
+
+    cli_mod._stream_progress(run, "detection")
+    with pytest.raises(click.ClickException) as failed:
+        cli_mod._check_status(run, "detection")
+
+    assert failed.value.message == (
+        f"detection run 'run_001' did not complete (status='failed'): {reason}"
+    )
+    assert 1 <= clock.sleeps <= 2  # two looks, half a second apart
+    printed = capsys.readouterr()
+    assert printed.out == ""  # no `started:` line: the recording never started
+    assert run.id is None
+
+
+def test_a_one_recording_run_the_queue_still_lists_keeps_being_waited_for(
+    tmp_path, monkeypatch
+):
+    """The other side: a run the queue lists is the queue's to settle. Its record is
+    not failed by the command's looks, however many, and the wait goes on."""
+    experiment = Experiment.create("open_field", tmp_path)
+    experiment.create_recording("recording_001")
+    import_runner_modules(PIPELINE_RUNNERS)
+    record = queue_files.processing_run(experiment, "run_001", ["recording_001"])
+    queue_files.age(record)
+    entry = queue_stand_in.run_entry(
+        experiment.dir, run_id="run_001", module_id="tracking"
+    )
+    # Listed, and given its GPU: the queue no longer says that it waits.
+    queue_files.write_queue([queue_files.listed(entry, state="running")])
+    run = RecordingRun(experiment.dir, "recording_001", "run_001")
+    assert run.waiting is None
+    monkeypatch.setattr(cli_mod, "time", _GivesUp(limit=5))
+
+    with pytest.raises(AssertionError, match="the command still waits for the run"):
+        cli_mod._wait_in_queue(run, "detection")
+
+    assert run.status == "pending" and run.id is None

@@ -55,6 +55,7 @@ from detail.core.dataclasses import TextCue
 from detail.core.dataclasses import job_to_dict
 from detail.core.errors import CodeCopyError
 from detail.core.errors import NewerFormatError
+from detail.core.errors import QueueNotAnsweringError
 from detail.core.protocols import DetectionModel
 from detail.core.registries import TRAINERS
 from detail.core.registries import register_model
@@ -460,8 +461,12 @@ def test_a_body_it_cannot_read_is_refused_and_nothing_is_raised(
 _GIB = 2**30
 
 
-class _Stopped(Exception):
-    """Raised by a stand-in where a launch would start its process."""
+class _Stopped(QueueNotAnsweringError):
+    """Raised by a stand-in where a launch would start its process.
+
+    As the error of an ``add`` that was made and has no answer yet, after which a
+    launch keeps its record: these tests read that record. Any other error from the
+    add says that nothing was added, and the launch takes its record back."""
 
 
 class _StandInDetector(DetectionModel):

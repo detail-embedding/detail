@@ -18,10 +18,13 @@ a stand-in for the thing under test.
 **The stand-ins.** One processing module, named only by ``DETAIL_EXTRA_RUNNER_MODULES``.
 Its runner writes down what its worker was given and waits while a file ``hold-<rid>``
 is in the signals folder; its check refuses a recording while ``refuse-<rid>`` is there.
-A coordinator can also be held at two points of a recording's start, each by a file
-``hold-<point>-<rid>``: ``check``, in the recording's check, and ``start``, between that
+A coordinator can also be held at three points of a recording's start, each by a file
+``hold-<point>-<rid>``: ``check``, in the recording's check; ``start``, between that
 check and the start of the worker (in ``build_job``, once the recording's run is
-reserved). It says it is there by writing ``at-<point>-<rid>``.
+reserved); and ``started``, right after the worker's process is started, before the
+coordinator has recorded the recording or told the queue. A recording's worker can be
+held too, before its own start steps (``worker``: where it imports this module). Each
+says it is there by writing ``at-<point>-<rid>``, which holds its pid.
 The GPUs are a reading the test writes (``tests/gpu_readings.py``). Each launch is made
 by a small launcher process, as an app or a script makes it, so no stand-in is
 registered in the test's own process.
@@ -45,6 +48,14 @@ the cancel, and read which piece has the GPU before they let the coordinator go.
 last test of that section asks the same of a single job, whose worker the scheduler
 starts itself: on the harness of the combination test (``tests/queue_combinations.py``),
 which has the stand-in single jobs.
+
+**A whole run cancelled just as its coordinator starts a worker** follows it. The
+class: **a cancel that reads who to stop, and then stops the one who starts them**. The
+cancel of a run reads the run's record for the recordings to cancel, and kills the
+coordinator. A worker the coordinator started in between is in no record the cancel
+read. So one test holds a real coordinator right after it has started a worker, cancels
+the run, and lets the worker go: it must run nothing. The other has the coordinator
+record the recording between the cancel's read and its kill.
 """
 
 from __future__ import annotations
@@ -93,11 +104,13 @@ _CUT_OFF = "cut off: the computer restarted or Detail stopped while it ran"
 _MODULE = """
 import json
 import os
+import sys
 import time
 from dataclasses import asdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from detail.executor.local import LocalExecutor
 from detail.executor.runners import ProcessingModule
 from detail.executor.runners import register_processing_module
 from detail.storage import experiment as experiment_store
@@ -118,6 +131,26 @@ def _held_at(point, name):
         if time.monotonic() > deadline:
             raise RuntimeError(f"{name} was never let go at {point}")
         time.sleep(0.02)
+
+
+if Path(sys.argv[0]).name == "worker.py" and len(sys.argv) > 1:
+    # A job's worker (`python -m detail.executor.worker <run_dir>`), before its own
+    # start steps: it imports its runner modules first. The run directory is
+    # recordings/<rid>/queue_probe/<run id>.
+    _held_at("worker", Path(sys.argv[1]).parent.parent.name)
+
+_start = LocalExecutor.start
+
+
+def _start_then_hold(self, job, grant, *, code):
+    # Right after the worker's process is started: before the coordinator records the
+    # recording or tells the queue.
+    job_id = _start(self, job, grant, code=code)
+    _held_at("started", getattr(job, "recording_id", ""))
+    return job_id
+
+
+LocalExecutor.start = _start_then_hold
 
 
 @dataclass
@@ -252,6 +285,12 @@ class _Scene:
 
     def let_go_at(self, point: str, recording_id: str) -> None:
         atomic.unlink(self.signals / f"hold-{point}-{recording_id}")
+
+    def held_pid(self, point: str, recording_id: str) -> int:
+        """The process that is held at ``point``, once it has got there."""
+        self.reached(point, recording_id)
+        said = self.signals / f"at-{point}-{recording_id}"
+        return int(said.read_text(encoding="utf-8-sig"))
 
     def _env(self) -> dict[str, str]:
         """What a launcher is started with now, and so what its run's processes get:
@@ -821,6 +860,121 @@ def test_a_single_job_cancelled_as_its_worker_starts_runs_nothing_and_keeps_its_
         ran = following.at["end"]
         qc.assert_run_complete(following, ran)
         assert ran.job_of(qc.JOB_KEY).gpus == piece["gpus"]
+
+
+# --------------------------------------------------------------------------- #
+# a whole run cancelled just as its coordinator starts a worker
+# --------------------------------------------------------------------------- #
+def test_a_worker_started_just_as_its_run_is_cancelled_runs_nothing(scene, monkeypatch):
+    """The coordinator has started the recording's worker and has not recorded the
+    recording yet. The run is cancelled now: the cancel reads a record that names no
+    job of the recording, kills the coordinator, and stops nothing else. Nobody is left
+    to stop the worker, so the worker must find the run's cancel marker itself."""
+    gpu_readings.use(monkeypatch, scene.tmp_path, gpu_readings.gpu(0))
+    recording_id = "recording_000"
+    scene.hold(recording_id)  # a runner that started would stay, and say so
+    scene.hold_at("started", recording_id)
+    scene.hold_at("worker", recording_id)
+    run_id = scene.run(0, recordings=[recording_id])
+    coordinator_pid = scene.held_pid("started", recording_id)
+    worker_pid = scene.held_pid("worker", recording_id)
+    try:
+        assert coordinator_pid != worker_pid
+        # What the cancel is about to read: the run is running, and names no job.
+        record = scene.record(run_id)
+        assert (record["status"], record["per_recording"]) == ("running", {})
+        ((stage_run_id, reserved),) = scene.recorded(recording_id)
+        assert reserved == "pending"
+
+        Experiment(scene.dir).cancel_run(run_id)
+
+        record = scene.record(run_id)
+        assert record["status"] == "cancelled"
+        assert record["per_recording"] == {
+            recording_id: {
+                "run_id": None,
+                "status": "cancelled",
+                "error": "not run: the run was cancelled first",
+            }
+        }
+        code_stand_in.until(
+            lambda: _gone(coordinator_pid), "the cancelled run's coordinator to end"
+        )
+        # The cancel stopped no worker: it knew of none, and wrote no marker for it.
+        assert local.pid_alive(worker_pid)
+        job_dir = scene.dir / "recordings" / recording_id / _MODULE_ID / stage_run_id
+        assert not rundir.cancel_requested(job_dir)
+
+        scene.let_go_at("worker", recording_id)
+        code_stand_in.until(
+            lambda: _gone(worker_pid) or scene.told(recording_id),
+            "the worker to end, or its runner to start",
+        )
+        # Its runner never started, and its job says why.
+        assert scene.told(recording_id) == []
+        job = scene.job(recording_id, stage_run_id)
+        assert (job["status"], job["error"]) == (
+            "cancelled",
+            "cancelled before it started",
+        )
+    finally:
+        for pid in (coordinator_pid, worker_pid):
+            if not _gone(pid):
+                local._kill_tree(pid, force=True)
+
+
+def test_a_recording_recorded_between_the_cancels_read_and_its_kill_is_cancelled_too(
+    tmp_path, monkeypatch
+):
+    """The cancel read the run's record, and the coordinator then recorded a recording
+    it had just started, before it was killed. The record is read again after the kill:
+    that recording's job is cancelled and recorded ``cancelled``, not written over
+    with ``not run`` while its job is left ``running``."""
+    experiment = Experiment.create("p", tmp_path)
+    for recording_id in ("recording_001", "recording_002"):
+        experiment.create_recording(recording_id)
+    queue_files.processing_run(
+        experiment, "run_001", ("recording_001", "recording_002"), status="running"
+    )
+    killed = []
+
+    def kill_after_its_last_write(run_dir, pid) -> None:
+        # The coordinator's last write before the kill reaches it.
+        job_dir = queue_files.recording_job(
+            experiment, "recording_001", "track_01", processing_run_id="run_001"
+        )
+        queue_files.processing_run(
+            experiment,
+            "run_001",
+            ("recording_001", "recording_002"),
+            status="running",
+            per_recording={
+                "recording_001": {"run_id": "track_01", "status": "running"}
+            },
+        )
+        killed.append(job_dir)
+
+    # Patched where the run's cancel reads it.
+    monkeypatch.setattr(
+        "detail.api.experiment.kill_coordinator", kill_after_its_last_write
+    )
+    experiment.cancel_run("run_001")
+
+    (job_dir,) = killed
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["status"] == "cancelled"
+    assert record["per_recording"] == {
+        "recording_001": {"run_id": "track_01", "status": "cancelled"},
+        "recording_002": {
+            "run_id": None,
+            "status": "cancelled",
+            "error": "not run: the run was cancelled first",
+        },
+    }
+    job = queue_files.read_job_json(job_dir)
+    assert (job["status"], job["error"]) == ("cancelled", "cancelled by user")
+    told = queue_files.recording_entry(experiment, "recording_001", "track_01")
+    assert told["status"] == "cancelled"
 
 
 # --------------------------------------------------------------------------- #

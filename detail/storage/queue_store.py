@@ -35,10 +35,12 @@ with nothing else (guard: ``tests/executor/test_spawn_seam.py``).
 
 **A scheduler is started when work is added, and is never missing while a request
 waits.** Every request but ``hello`` and ``bye`` is followed, right after its file is
-written, by :func:`ensure_scheduler`, the one place a scheduler is started from. Two
-more calls make up for what that cannot cover: :func:`pick_up_requests`, for a request
-whose sender was killed before it got that far, and :func:`wake`, after a restart of
-the computer.
+written, by :func:`ensure_scheduler`, the one place a scheduler is started from. Three
+more calls make up for what that cannot cover: a sender that waits for its answer
+looks about once a second whether a scheduler runs (:func:`wait_answer`), for a start
+that was skipped while a killed scheduler's lock was still taken;
+:func:`pick_up_requests`, for a request whose sender was killed before it got that
+far; and :func:`wake`, after a restart of the computer.
 """
 
 from __future__ import annotations
@@ -58,6 +60,7 @@ from detail.core import atomic
 from detail.core import gpus
 from detail.core import processes
 from detail.core.errors import CodeChangedError
+from detail.core.errors import CodeCopyError
 from detail.core.errors import CodeCopyMissingError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
@@ -94,6 +97,9 @@ SCHEDULER_START_WAIT_S = 10  # how long a new scheduler has to name itself
 #: How long a scheduler's lock that no live scheduler explains is given to come free,
 #: before a start is given up (:func:`_a_scheduler_has_the_folder`).
 SCHEDULER_LOCK_WAIT_S = 2
+#: How often a sender that waits for its answer looks whether a scheduler still runs,
+#: and starts one when none does (:func:`wait_answer`).
+SCHEDULER_LOOK_S = 1.0
 #: A ``pending`` record that no queue lists is failed as ``not in the queue`` only when
 #: its file was last written more than this long ago: a launch writes its record first
 #: and sends its ``add`` a moment later.
@@ -349,21 +355,70 @@ def _answer(request_id: str) -> dict | None:
     return dict(answer) if isinstance(answer, Mapping) else None
 
 
-def wait_answer(request_id: str, timeout_s: float = ANSWER_WAIT_S) -> dict:
+def _start_a_missing_scheduler(code: CodeCopy | None) -> None:
+    """Make sure a scheduler runs again when ``queue.json`` names no live one: what a
+    sender does while it waits for its answer. One read of the file when a scheduler
+    runs. It raises nothing: the wait goes on, and ends as it would have.
+
+    The start that follows a request is skipped when the scheduler's lock is taken and
+    stays taken for longer than ``SCHEDULER_LOCK_WAIT_S`` (a killed scheduler whose
+    lock the system is slow to let go of). Nothing else would start a scheduler until
+    the next request, and this sender would be told the queue did not answer.
+    """
+    try:
+        if not scheduler_alive():
+            ensure_scheduler(code)
+    except (
+        OSError,
+        CodeChangedError,
+        CodeCopyError,
+        CodeCopyMissingError,
+        experiment_lock.ComputerIdError,
+    ):
+        return  # the sender's wait says what it is told; scheduler.log says why
+
+
+def wait_answer(
+    request_id: str,
+    timeout_s: float = ANSWER_WAIT_S,
+    *,
+    code: CodeCopy | None = None,
+    starts: bool = True,
+) -> dict:
     """The scheduler's answer to a request, ``{ok, message, at}``, read from
     ``queue.json``.
+
+    **While it waits, it makes sure a scheduler runs.** About once a second
+    (``SCHEDULER_LOOK_S``), when ``queue.json`` names no live scheduler, it calls
+    :func:`ensure_scheduler` again, with ``code`` when the sender has a copy (an
+    ``add``). So a start that was skipped right after the request was written, for a
+    lock that took too long to come free, is made up for by the sender that waits, and
+    its one request is answered. An error of that start is not raised from here.
+
+    Args:
+        request_id: The request, as :func:`send_request` returned it.
+        timeout_s: How long to wait. A start made meanwhile can make the wait longer.
+        code: The copy a scheduler is started from when none runs, as for
+            :func:`send_request`.
+        starts: False for a request that never starts a scheduler (``hello``,
+            ``bye``): its wait starts none either.
 
     Raises:
         QueueNotAnsweringError: no answer within ``timeout_s``. The request stays in
             the folder: the next scheduler applies it.
     """
     deadline = time.monotonic() + timeout_s
+    look_at = time.monotonic() + SCHEDULER_LOOK_S
     while True:
         answer = _answer(request_id)
         if answer is not None:
             return answer
         if time.monotonic() >= deadline:
             raise QueueNotAnsweringError(not_answering_text())
+        if starts and time.monotonic() >= look_at:
+            _start_a_missing_scheduler(code)
+            look_at = time.monotonic() + SCHEDULER_LOOK_S
+            continue  # the start may have taken a while: look for the answer first
         _sleep(_ANSWER_POLL_S)
 
 
@@ -375,14 +430,21 @@ def ask(
     timeout_s: float = ANSWER_WAIT_S,
 ) -> dict:
     """Send a request, wait for its answer, and return it: the one copy of "send, wait,
-    raise" for a sender that needs the outcome.
+    raise" for a sender that needs the outcome. While it waits it makes sure a
+    scheduler runs, as :func:`wait_answer` does, but for ``hello`` and ``bye``, which
+    never start one.
 
     Raises:
         QueueRefusedError: the scheduler answered ``ok: false``; the message is the
             scheduler's.
         QueueNotAnsweringError: no answer within ``timeout_s``.
     """
-    answer = wait_answer(send_request(kind, body, code=code), timeout_s)
+    answer = wait_answer(
+        send_request(kind, body, code=code),
+        timeout_s,
+        code=code,
+        starts=kind not in KINDS_THAT_START_NOTHING,
+    )
     if not answer.get("ok"):
         raise QueueRefusedError(str(answer.get("message") or ""))
     return answer
@@ -796,6 +858,22 @@ def listed_entries() -> tuple[list[dict], list[dict]]:
     listed = [dict(entry) for entry in entries or [] if isinstance(entry, Mapping)]
     known = {entry.get("id") for entry in listed}
     return listed, [entry for entry in waiting if entry.get("id") not in known]
+
+
+def add_is_queued(entry_id: str) -> bool:
+    """Whether the ``add`` of the entry ``entry_id`` reached this computer's queue: its
+    request still waits in the requests folder, or ``queue.json`` holds the entry.
+
+    For a launch whose ``add`` raised: only this says whether the run was added. An
+    error raised once the request file is written (a scheduler that cannot be started,
+    a queue file that cannot be read for the answer) leaves a run that is queued and
+    will start, and must not be added again; one raised before leaves nothing. The
+    requests are read first, as :func:`listed_entries` reads them. A queue file that
+    cannot be read holds no entry that can be told, so only the request counts then.
+    """
+    if any(entry.get("id") == entry_id for entry in _waiting_adds()):
+        return True
+    return any(entry.get("id") == entry_id for entry in _unfinished_entries())
 
 
 def _steps_of(entry: Mapping) -> list[Mapping]:

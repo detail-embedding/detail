@@ -39,6 +39,7 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -58,15 +59,20 @@ from detail.executor import worker
 from detail.executor.runners import ANALYSIS_MODULES
 from detail.executor.runners import EXPERIMENT_DIR_ENV
 from detail.executor.runners import JOB_RUNNERS
+from detail.executor.runners import PROCESSING_MODULES
 from detail.executor.runners import AnalysisModule
 from detail.executor.runners import register_analysis_module
 from detail.executor.runners import register_runner
 from detail.storage import analysis_runs as analysis_store
+from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock as el
 from detail.storage import models as models_store
 from detail.storage import queue_store
+from detail.storage import recording as recording_store
 from detail.storage import run_facts
+from detail.storage import runs as runs_store
 from tests import code_stand_in
+from tests import experiments
 from tests import gpu_readings
 from tests import lock_stand_in as other
 from tests import queue_stand_in
@@ -303,6 +309,126 @@ def test_a_job_cancelled_while_it_waited_runs_nothing_and_ends_cancelled(
     )
     assert not (run_dir / run_facts.BUILD_FILENAME).exists()
     assert _requests() == [_finished("cancelled", "cancelled before it started")]
+
+
+# --------------------------------------------------------------------------- #
+# one recording of a run that was cancelled runs nothing
+# --------------------------------------------------------------------------- #
+# The class: a cancel that reads who to stop, and then stops the one who starts them. A
+# cancel of a whole run kills the run's coordinator and cancels each recording the
+# run's record names. A recording the coordinator started just before it was killed is
+# not in the record yet: nothing writes its job's own marker, its worker runs on, and
+# its GPU is given to the next run. The run's marker is written before the coordinator
+# is killed, so the worker looks at it too, at its start.
+def _a_recordings_job(root: Path, monkeypatch, *, of_run: str | None) -> Path:
+    """One recording's job as its run's coordinator leaves it just before it starts the
+    worker: the entry reserved in ``recording.yaml``, naming the processing run
+    ``of_run`` (none for ``None``), and ``job.json``, pending. Two processing runs have
+    records, ``run_001`` and ``run_002``. This process is then the recording's worker,
+    with its experiment named."""
+    for run_id in ("run_001", "run_002"):
+        runs_store.write_run(
+            root,
+            run_id,
+            {
+                "id": run_id,
+                "module_id": "detection",
+                "recording_ids": ["recording_001"],
+                "config": {},
+                "per_recording": {},
+                "status": "running",
+                "created_at": "2026-01-01T00:00:00Z",
+            },
+        )
+    recording_dir = experiments.build_recording_dir(root)
+    reserved = {
+        "id": "det_01",
+        "status": "pending",
+        "output": "detection/det_01/",
+        "created_at": "2026-01-01T00:00:00Z",
+    }
+    if of_run is not None:
+        reserved["processing_run_id"] = of_run
+
+    def reserve(recording: dict) -> None:
+        recording.setdefault("detection_runs", []).append(reserved)
+
+    recording_store.update_recording(recording_dir, reserve)
+    run_dir = recording_dir / "detection" / "det_01"
+    run_dir.mkdir(parents=True)
+    rundir.init_run_dir(run_dir, _detection_job())
+    code_stand_in.prepare_run(run_dir, monkeypatch)
+    # The worker finds its recording's list of runs through its job's module.
+    monkeypatch.setitem(
+        PROCESSING_MODULES, "detection", SimpleNamespace(runs_key="detection_runs")
+    )
+    monkeypatch.setenv(EXPERIMENT_DIR_ENV, str(root))
+    _started_by_the_queue(monkeypatch, piece="recording_001")
+    return run_dir
+
+
+def test_a_recording_whose_run_was_cancelled_runs_nothing_and_ends_cancelled(
+    tmp_path, monkeypatch, no_scheduler
+):
+    """The run's marker is set and the job's own is not: the cancel killed the
+    coordinator before the run's record named this recording's job."""
+    runner = _Runner()
+    root = queue_stand_in.experiment(tmp_path / "study")
+    run_dir = _a_recordings_job(root, monkeypatch, of_run="run_001")
+    runs_store.request_cancel(root, "run_001")
+    assert not rundir.cancel_requested(run_dir)
+
+    assert worker.main([str(run_dir)]) == 1
+
+    assert runner.calls == []
+    envelope = rundir.read_envelope(run_dir)
+    assert (envelope["status"], envelope["error"]) == (
+        "cancelled",
+        "cancelled before it started",
+    )
+    assert envelope["pid"] == os.getpid()  # a later cancel still finds the worker
+    assert "gpus" not in envelope
+    assert not (run_dir / run_facts.BUILD_FILENAME).exists()
+    assert _requests() == []  # a recording's worker tells the queue nothing
+
+
+def _no_cancel(root: Path, run_dir: Path) -> None:
+    pass
+
+
+def _another_run_was_cancelled(root: Path, run_dir: Path) -> None:
+    runs_store.request_cancel(root, "run_002")
+
+
+def _its_recording_cannot_be_read(root: Path, run_dir: Path) -> None:
+    runs_store.request_cancel(root, "run_001")
+    recording_dir = experiment_store.recording_path(root, "recording_001")
+    (recording_dir / recording_store.RECORDING_FILENAME).write_text(
+        "{cut sho", encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    "of_run, arrange",
+    [
+        ("run_001", _no_cancel),
+        ("run_001", _another_run_was_cancelled),
+        (None, _another_run_was_cancelled),  # an entry that names no run
+        ("run_001", _its_recording_cannot_be_read),  # says nothing: the job goes on
+    ],
+)
+def test_a_recording_whose_own_run_was_not_cancelled_runs(
+    of_run, arrange, tmp_path, monkeypatch, no_scheduler
+):
+    runner = _Runner()
+    root = queue_stand_in.experiment(tmp_path / "study")
+    run_dir = _a_recordings_job(root, monkeypatch, of_run=of_run)
+    arrange(root, run_dir)
+
+    assert worker.main([str(run_dir)]) == 0
+
+    assert len(runner.calls) == 1
+    assert rundir.read_status(run_dir) == JobStatus.COMPLETE
 
 
 # --------------------------------------------------------------------------- #

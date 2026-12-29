@@ -781,6 +781,121 @@ def test_ask_gives_up_when_nothing_answers(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
+# a sender that waits makes sure a scheduler runs
+# --------------------------------------------------------------------------- #
+# The class: a start that is skipped once, with nothing to make it again. The start
+# that follows a request is given up when the scheduler's lock stays taken for longer
+# than its wait (a killed scheduler whose lock the system is slow to let go of). The
+# request then sat in the folder with no scheduler until some later request, and its
+# sender was told the queue did not answer. The sender is the one process that knows a
+# request waits, so it looks again while it waits.
+def _a_scheduler_that_answers(monkeypatch) -> list:
+    """Stand in for the one call that starts a scheduler: the scheduler it "starts"
+    names this process in ``queue.json`` and answers the one request in the folder.
+    Each ``(folder, code)`` it was asked to start is written down."""
+    calls: list = []
+
+    def start_scheduler(folder, *, code):
+        calls.append((Path(folder), code))
+        (request,) = queue_store.request_paths()
+        answer = {"ok": True, "message": None, "at": "2026-12-15T09:43:10Z"}
+        _write_queue(_queue_body(answers={_read_json(request)["id"]: answer}))
+        return os.getpid()
+
+    monkeypatch.setattr(local, "start_scheduler", start_scheduler)
+    monkeypatch.setattr(queue_store, "ensure_scheduler", _ENSURE_SCHEDULER)
+    return calls
+
+
+def test_a_sender_whose_start_was_skipped_for_a_slow_lock_starts_one_while_it_waits(
+    monkeypatch,
+):
+    """The lock stays taken for the whole of the start that follows the request, so
+    that start is given up; then it is let go. The one request is answered all the
+    same, by the scheduler its own sender starts while it waits, from the sender's
+    copy. No second request is sent."""
+    started = _a_scheduler_that_answers(monkeypatch)
+    monkeypatch.setattr(queue_store, "SCHEDULER_LOCK_WAIT_S", 0.05)
+    monkeypatch.setattr(queue_store, "SCHEDULER_LOOK_S", 0.1)
+    folder = queue_store.queue_dir()
+    taken, let_go = threading.Event(), threading.Event()
+    started_by: list[int] = []  # how many were started, after each look
+
+    def dying_scheduler() -> None:
+        with atomic.file_lock(folder / "scheduler.lock"):
+            taken.set()
+            let_go.wait(queue_stand_in.WAIT_S)
+
+    def ensure_then_let_go(code=None) -> None:
+        _ENSURE_SCHEDULER(code)
+        started_by.append(len(started))
+        let_go.set()  # only once the start after the request has been given up
+
+    monkeypatch.setattr(queue_store, "ensure_scheduler", ensure_then_let_go)
+    holder = threading.Thread(target=dying_scheduler)
+    holder.start()
+    code = code_stand_in.session_copy()
+    try:
+        assert taken.wait(queue_stand_in.WAIT_S)
+        answer = queue_store.ask("add", {"id": "q3f9a1c"}, code=code, timeout_s=5)
+    finally:
+        let_go.set()
+        holder.join(queue_stand_in.WAIT_S)
+    assert answer["ok"] is True
+    assert started_by[0] == 0  # the start that followed the request started nothing
+    # One scheduler, from the sender's copy, and the one request it sent.
+    assert started == [(folder, code)]
+    assert len(_requests()) == 1
+
+
+def test_a_start_that_fails_while_a_sender_waits_is_not_raised_from_the_wait(
+    monkeypatch,
+):
+    looked: list = []
+
+    def cannot_start(code=None):
+        looked.append(code)
+        raise OSError("no more processes")
+
+    request_id = queue_store.send_request("pause_queue")
+    monkeypatch.setattr(queue_store, "ensure_scheduler", cannot_start)
+    monkeypatch.setattr(queue_store, "SCHEDULER_LOOK_S", 0.05)
+    with pytest.raises(QueueNotAnsweringError, match="did not answer"):
+        queue_store.wait_answer(request_id, timeout_s=0.3)
+    assert looked and set(looked) == {None}  # it tried, with no copy of its own
+    assert len(_requests()) == 1
+
+
+def test_a_sender_that_waits_starts_nothing_while_a_scheduler_runs(asked, monkeypatch):
+    """One read of ``queue.json`` each time it looks: the file names a live scheduler
+    (this process), so nothing is started, however long the answer takes."""
+    request_id = queue_store.send_request("pause_queue")
+    _write_queue(_queue_body())
+    monkeypatch.setattr(queue_store, "SCHEDULER_LOOK_S", 0.05)
+    asked.clear()
+    with pytest.raises(QueueNotAnsweringError):
+        queue_store.wait_answer(request_id, timeout_s=0.3)
+    assert asked == []
+    # With no live scheduler named, the same wait asks for one.
+    _write_queue(_queue_body(scheduler=None))
+    with pytest.raises(QueueNotAnsweringError):
+        queue_store.wait_answer(request_id, timeout_s=0.3)
+    assert asked and set(asked) == {None}
+
+
+def test_a_hello_that_waits_for_its_answer_still_starts_no_scheduler(
+    asked, monkeypatch
+):
+    monkeypatch.setattr(queue_store, "SCHEDULER_LOOK_S", 0.05)
+    with pytest.raises(QueueNotAnsweringError):
+        queue_store.ask("hello", {"pid": os.getpid(), "kind": "app"}, timeout_s=0.3)
+    assert asked == []
+    with pytest.raises(QueueNotAnsweringError):
+        queue_store.ask("pause_queue", timeout_s=0.3)
+    assert asked  # the same wait, for a request that does start one
+
+
+# --------------------------------------------------------------------------- #
 # is a scheduler running
 # --------------------------------------------------------------------------- #
 def test_the_scheduler_is_alive_while_its_process_runs_with_its_start():

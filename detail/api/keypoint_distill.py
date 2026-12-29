@@ -790,6 +790,7 @@ def _start_keypoint_dataset(
     """
     experiment_lock.require_experiment_lock(experiment.dir)
     from detail.api.experiment import DatasetRun, _PIPELINE_RUNNERS
+    from detail.api.experiment import failed_unless_started
     from detail.executor.handles import ExecutorRunHandle
     from detail.executor.local import LocalExecutor
     from detail.executor.runners import import_runner_modules
@@ -821,7 +822,12 @@ def _start_keypoint_dataset(
     executor = LocalExecutor(
         experiment.dir, runner_modules=launch_runner_modules(_PIPELINE_RUNNERS)
     )
-    executor.start(job, grant, code=code)
+    # A start that raises ends the dataset's record `failed` with the error.
+    with failed_unless_started(
+        datasets_store.dataset_dir(experiment.dir, job.dataset_id),
+        datasets_store.set_dataset_status,
+    ):
+        executor.start(job, grant, code=code)
     return DatasetRun(
         ExecutorRunHandle(executor, job.dataset_id), experiment, job.dataset_id
     )
