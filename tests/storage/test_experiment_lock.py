@@ -484,6 +484,26 @@ def test_the_keeper_refreshes_prunes_and_clears_a_release(exp):
     assert _lock(exp)["released"] is False
 
 
+def test_a_refresh_of_a_hold_that_was_let_go_of_writes_nothing(exp):
+    """The keeper lists the holds, then refreshes each. A hold let go of in between was
+    refreshed all the same: its holder file was put back and the lock marked held again,
+    so the experiment read as in use for as long as the process lived. The job queue's
+    scheduler lets go of an experiment whenever its last run ends, and lives on: under
+    load, 11 of 30 runs of a file of the queue's combination test ended with a lock that
+    said it was held, by nobody."""
+    el.hold(exp)
+    with el._state_lock:
+        listed = el._holds[el._key(exp)]  # what a pass of the keeper was handed
+    el.release(exp)
+    own = el._holder_path(exp, HERE, os.getpid())
+    assert not own.exists() and _lock(exp)["released"] is True
+
+    el.LockKeeper._refresh(el._key(exp), listed)
+
+    assert not own.exists(), "the holder file of a hold that was let go of came back"
+    assert _lock(exp)["released"] is True
+
+
 def test_the_keeper_lets_go_of_an_experiment_whose_folder_is_gone(exp):
     el.hold(exp)
     shutil.rmtree(exp)

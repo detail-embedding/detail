@@ -5086,6 +5086,8 @@ class ComputerIdError(RuntimeError)
 3. Rewrite `released: false` if its own computer released the lock.
 4. Delete the holder files of its own computer whose process is gone. Gone means the pid is not alive, or it is alive but `psutil.Process.create_time()` is more than 5 s after the holder file's `started` (the pid was reused).
 
+**A refresh and a release of one hold take turns** (found by the job queue, #285). The keeper lists the process's holds and then refreshes each, so a hold that `release()` took out in between was refreshed all the same: its holder file was written again and `released` set back to false, and the experiment read as in use, with a live holder, for as long as the process lived. Until the queue a process let go of an experiment only as it exited, or the app between two experiments; the queue's scheduler lets go whenever an experiment's last run ends, and lives on (seen as 11 of 30 runs of one file of the queue's combination test, ten at a time, ending with a lock that said it was held). Each hold has a lock of its own in the process (`_Hold.writing`): a refresh takes it, checks that the hold is still the process's, and only then writes; `release()` takes it around its clean stop.
+
 A hold whose experiment folder is gone is dropped without an error: the suite and scripts delete temporary experiments under a live keeper.
 
 **Clean stop** (`release`, and `atexit` for every hold left): delete the own holder file. If no holder file of a live process of this computer remains, set `released: true`. The experiment is then free to another computer after `LOCK_RELEASE_GRACE_S`. After a lost hold, write nothing.
