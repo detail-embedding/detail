@@ -891,13 +891,103 @@ def _entry_of(run_dir: Path) -> dict | None:
 def _queue_lists(run_dir: Path) -> bool:
     """Whether the queue lists the single job in ``run_dir`` as unfinished: it is then
     the queue's to settle, and no backstop fails it. A queue file that cannot be read
-    counts as listing it, since it cannot be told."""
+    counts as listing it, since it cannot be told. So does a job that waits in another
+    account's queue on this computer (:func:`another_accounts`): it is that account's
+    to settle."""
     try:
-        return queue_store.entry_of_run_dir(run_dir) is not None
+        listed = queue_store.entry_of_run_dir(run_dir) is not None
     except StoredFormatError:
         return True
     except experiment_lock.ComputerIdError:
         return False  # no queue folder can be named, so no queue lists it
+    return listed or another_accounts(run_dir)
+
+
+def _another_accounts_reference(run_dir: Path | str) -> dict | None:
+    """The libraries reference of the run in ``run_dir`` when the run is another
+    account's (:func:`another_accounts`), else ``None``. The one copy of the rule."""
+    try:
+        reference = run_facts.read_libraries(
+            Path(run_dir) / run_facts.LIBRARIES_FILENAME
+        )
+    except (OSError, StoredFormatError):
+        return None
+    if reference is None:
+        return None
+    computer, queue = reference.get("computer_id"), reference.get("queue")
+    if not isinstance(computer, str) or not isinstance(queue, str) or not queue:
+        return None  # written before a reference said where its run waits
+    try:
+        if computer != experiment_lock.computer_id():
+            return None  # another computer's queue: nothing here waits for it
+        own = queue_store.queue_id(create=False)
+    except experiment_lock.ComputerIdError:
+        return None  # no queue can be named here, so none can be told from another
+    except (OSError, StoredFormatError):
+        # This account's own id cannot be read, so the two cannot be compared. A run
+        # that may be another account's is left to that account.
+        return dict(reference)
+    return None if queue == own else dict(reference)
+
+
+def another_accounts(run_dir: Path | str) -> bool:
+    """Whether the run in ``run_dir`` waits in another account's queue on this
+    computer (``DESIGN_PLAN.md`` §6 *Two accounts on one computer*).
+
+    There is one queue per user account, and an account can ask only its own. A launch
+    writes which queue its run waits in into the run's libraries reference
+    (``queue_store.where_it_waits``). **True when that reference names this computer
+    and a queue that is not this process's.** Such a run is the other account's to
+    settle: no reconciler and no handle fails it, however long ago it was written, and
+    what it reads is not deleted (:func:`another_accounts_reads`).
+
+    False for a run folder with no reference, for a reference that cannot be read, for
+    one with none of the members (written before a reference said where its run waits:
+    this account's own, as before), and for one that names another computer: after a
+    take-over the old computer's waiting runs are failed here as ``not in the queue``,
+    as before.
+
+    It asks nothing about the run's status. A caller asks it of a run that has not
+    ended; the reference of a run that ended still names the queue it ran in.
+
+    Args:
+        run_dir: The folder of the run's record: ``runs/<id>``, ``distill/<id>``, or a
+            single job's run directory.
+    """
+    return _another_accounts_reference(run_dir) is not None
+
+
+def another_accounts_reads(run_dir: Path | str) -> dict | None:
+    """What the run in ``run_dir`` will read, when it waits in another account's queue
+    on this computer: the ``reads`` of its libraries reference. ``None`` when the run
+    is not another account's (:func:`another_accounts`).
+
+    A delete counts it as it counts an entry of its own queue (``DESIGN_PLAN.md`` §6
+    *What waits is protected from deletion*).
+
+    Returns:
+        ``{"inputs": [...], "recordings": [...]}``: the step's ``inputs`` as the run's
+        entry holds them, and the recordings its pieces are on. Either is empty when
+        the reference does not hold it as a list.
+    """
+    reference = _another_accounts_reference(run_dir)
+    if reference is None:
+        return None
+    reads = reference.get("reads")
+    reads = reads if isinstance(reads, Mapping) else {}
+    inputs, recordings = reads.get("inputs"), reads.get("recordings")
+    return {
+        "inputs": [
+            dict(read)
+            for read in (inputs if isinstance(inputs, list) else [])
+            if isinstance(read, Mapping)
+        ],
+        "recordings": [
+            each
+            for each in (recordings if isinstance(recordings, list) else [])
+            if isinstance(each, str)
+        ],
+    }
 
 
 #: What a ``pending`` run is failed with when no queue lists it, its process never ran,

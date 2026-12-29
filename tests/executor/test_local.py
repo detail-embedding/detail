@@ -1037,9 +1037,165 @@ def test_add_run_writes_the_environment_then_the_reference_and_returns_the_entry
         "queue": queue_store.queue_id(create=False),
         "reads": {"inputs": [], "recordings": ["recording_001", "recording_002"]},
     }
+    assert not local_mod.another_accounts(run_dir)  # this account added it
     (request,) = queue_store.request_paths()
     assert queue_store.read_request(request)["body"] == entry
     assert (queue_store.queue_dir() / "env" / f"{entry['id']}.json").is_file()
+
+
+# --------------------------------------------------------------------------- #
+# a run that waits in another account's queue on this computer
+# --------------------------------------------------------------------------- #
+def _reference(run_dir: Path, **members) -> Path:
+    """A libraries reference in ``run_dir`` with those members beside the libraries."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    path = run_dir / run_facts.LIBRARIES_FILENAME
+    run_facts.copy_libraries(
+        path, {"python": "3.12.0", "libraries": {}, **members}, entry="q3f9a1c"
+    )
+    return path
+
+
+_READS = {
+    "inputs": [{"recording_id": None, "module_id": "model", "run_id": "model_002"}],
+    "recordings": ["recording_001"],
+}
+_ELSEWHERE = "0a0b0c0d0e0f0a0b"
+
+
+def _waits_in(queue: str, computer_id: str | None = None) -> dict:
+    return {
+        "computer_id": el.computer_id() if computer_id is None else computer_id,
+        "queue": queue,
+        "reads": _READS,
+    }
+
+
+def test_a_run_whose_reference_names_another_queue_of_this_computer_is_another_accounts(
+    tmp_path,
+):
+    """The one rule every reconciler, every handle and every delete asks."""
+    own = queue_store.queue_id()
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    _reference(run_dir, **_waits_in(_ELSEWHERE))
+    assert local_mod.another_accounts(run_dir) is True
+    assert local_mod.another_accounts_reads(run_dir) == _READS
+    assert local_mod._queue_lists(run_dir) is True  # so no backstop fails it
+
+    _reference(run_dir, **_waits_in(own))  # this account's own queue
+    assert local_mod.another_accounts(run_dir) is False
+    assert local_mod.another_accounts_reads(run_dir) is None
+    assert local_mod._queue_lists(run_dir) is False
+
+
+def test_an_account_that_never_added_a_run_still_tells_another_accounts(tmp_path):
+    """It has no queue folder and so no id: every queue a reference names is another."""
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    _reference(run_dir, **_waits_in(_ELSEWHERE))
+    assert queue_store.queue_id(create=False) is None
+    assert local_mod.another_accounts(run_dir) is True
+    assert not queue_store.queue_dir(create=False).exists()  # and asking made nothing
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        {},
+        {"computer_id": "7e577e577e57"},
+        {"queue": _ELSEWHERE},
+        {"computer_id": "7e577e577e57", "queue": None, "reads": _READS},
+        {"computer_id": "7e577e577e57", "queue": "", "reads": _READS},
+        {"computer_id": None, "queue": _ELSEWHERE, "reads": _READS},
+    ],
+    ids=[
+        "none of the members",
+        "no queue",
+        "no computer",
+        "a null queue",
+        "an empty queue",
+        "a null computer",
+    ],
+)
+def test_a_reference_that_does_not_say_where_its_run_waits_is_this_accounts_own(
+    tmp_path, members
+):
+    """Written before a reference said it: read as before, as this account's."""
+    queue_store.queue_id()
+    run_dir = tmp_path / "experiment" / "analysis" / "an_01"
+    _reference(run_dir, **members)
+    assert local_mod.another_accounts(run_dir) is False
+    assert local_mod.another_accounts_reads(run_dir) is None
+
+
+def test_a_run_of_another_computers_queue_is_not_another_accounts(tmp_path):
+    """After a take-over the old computer's waiting runs are failed here as ``not in
+    the queue``, as before: nothing on this computer waits for them."""
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    _reference(run_dir, **_waits_in(_ELSEWHERE, computer_id="0ther0c0mput"))
+    assert local_mod.another_accounts(run_dir) is False
+    assert local_mod.another_accounts_reads(run_dir) is None
+
+
+def test_a_run_folder_with_no_reference_or_one_that_cannot_be_read_is_this_accounts_own(
+    tmp_path,
+):
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    assert local_mod.another_accounts(run_dir) is False  # no folder at all
+    run_dir.mkdir(parents=True)
+    assert local_mod.another_accounts(run_dir) is False  # no reference
+    (run_dir / run_facts.LIBRARIES_FILENAME).write_text(
+        "schema_version: 1\nqueue: [cut sho", encoding="utf-8"
+    )
+    assert local_mod.another_accounts(run_dir) is False
+    assert local_mod.another_accounts_reads(run_dir) is None
+
+
+def test_with_no_computer_id_no_run_is_another_accounts(tmp_path, monkeypatch):
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    _reference(run_dir, **_waits_in(_ELSEWHERE))
+
+    def no_id():
+        raise el.ComputerIdError("no machine id")
+
+    monkeypatch.setattr(el, "computer_id", no_id)
+    assert local_mod.another_accounts(run_dir) is False
+
+
+def test_when_this_queues_own_id_cannot_be_read_a_run_of_some_queue_is_left_alone(
+    tmp_path,
+):
+    """It cannot be told whether the queue the reference names is this one. As with a
+    queue file that cannot be read, nothing is failed while that lasts."""
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    _reference(run_dir, **_waits_in(_ELSEWHERE))
+    id_file = queue_store.queue_dir() / queue_store.QUEUE_ID_FILENAME
+    id_file.write_text("schema_version: 1\n", encoding="utf-8")
+    assert local_mod.another_accounts(run_dir) is True
+    assert id_file.read_text(encoding="utf-8-sig") == "schema_version: 1\n"
+
+
+@pytest.mark.parametrize(
+    "reads, read",
+    [
+        (None, {"inputs": [], "recordings": []}),
+        ({"inputs": "det_01", "recordings": None}, {"inputs": [], "recordings": []}),
+        (
+            {"inputs": [_READS["inputs"][0], "det_01"], "recordings": ["r1", 2]},
+            {"inputs": _READS["inputs"], "recordings": ["r1"]},
+        ),
+        ({"from_a_later_detail": 1}, {"inputs": [], "recordings": []}),
+    ],
+    ids=["no reads", "not lists", "mixed", "other keys"],
+)
+def test_what_another_accounts_run_reads_is_taken_by_name_and_by_type(
+    tmp_path, reads, read
+):
+    """A newer Detail may write more: what this one does not know is passed over."""
+    run_dir = tmp_path / "experiment" / "runs" / "run_001"
+    waits = {**_waits_in(_ELSEWHERE), "reads": reads}
+    _reference(run_dir, **waits)
+    assert local_mod.another_accounts(run_dir) is True
+    assert local_mod.another_accounts_reads(run_dir) == read
 
 
 @pytest.mark.parametrize(

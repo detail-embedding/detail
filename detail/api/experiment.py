@@ -30,6 +30,7 @@ from detail.api.queue import STEP_KINDS
 from detail.api.queue import Queue
 from detail.api.queue import queued_readers
 from detail.api.queue import refuse_if_read
+from detail.api.queue import run_folder
 from detail.api.queue import waiting_text
 from detail.api.recording import CancelledBeforeStartError
 from detail.api.recording import Recording
@@ -85,6 +86,7 @@ from detail.executor.handles import ExecutorRunHandle
 from detail.executor.local import CUT_OFF_THEN_CANCELLED
 from detail.executor.local import NOT_IN_THE_QUEUE
 from detail.executor.local import added_as
+from detail.executor.local import another_accounts
 from detail.executor.local import fail_unstarted_job
 from detail.executor.local import mark_cut_off_cancelled
 from detail.executor.local import not_started_reason
@@ -679,6 +681,13 @@ def _queue_lists(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
     **A queue file that cannot be read counts as listing everything**: it cannot be
     told which runs wait, so none is failed this time, and that is logged once.
 
+    **A run that waits in another account's queue on this computer counts as listed
+    too** (``local.another_accounts``; §6 *Two accounts on one computer*). This
+    account cannot read that queue, and the run's libraries reference says it waits
+    there: it is that account's to settle, at any age. Every reconciler and every
+    attach backstop asks here, or asks ``local._queue_lists`` for a single job's run
+    directory, which has the same rule.
+
     Args:
         experiment_dir: The run's experiment.
         kind: The run's kind in ``api/active.py::RUN_KINDS``.
@@ -697,7 +706,10 @@ def _queue_lists(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
         _queue_unreadable = True
         return True
     _queue_unreadable = False
-    return listed
+    if listed:
+        return True
+    folder = run_folder(experiment_dir, kind, run_id)
+    return folder is not None and another_accounts(folder)
 
 
 def _owner_listed(experiment_dir: Path | str, kind: str, run_id: str) -> bool:

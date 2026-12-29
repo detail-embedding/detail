@@ -32,6 +32,7 @@ from detail.configs.queue import default_cpu_slots
 from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.errors import QueueError
 from detail.core.errors import StoredFormatError
+from detail.executor import local
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import datasets as datasets_store
 from detail.storage import dirscan
@@ -80,6 +81,10 @@ _JOB_RECORDS = {
     "model": (models_store.model_dir, models_store.read_model_yaml),
     "export": (export_runs_store.export_dir, export_runs_store.read_export_yaml),
 }
+
+#: What a handle's ``waiting`` says of a run that waits in another account's queue on
+#: this computer, and how a delete's refusal names where such a run waits.
+ANOTHER_ACCOUNTS_QUEUE = "waiting in another account's queue on this computer"
 
 
 @dataclass(frozen=True)
@@ -326,6 +331,32 @@ def _run_has_ended(experiment_dir: Path | str, raw: Mapping) -> bool:
         _record_status(Path(experiment_dir), kind, run_id) in _ENDED_STATUSES
         for kind, run_id in named
     )
+
+
+def run_folder(experiment_dir: Path | str, kind: str, run_id: str) -> Path | None:
+    """The folder of a run's record, where its launch also wrote its libraries
+    reference: ``runs/<id>``, ``distill/<id>``, or a single job's run directory.
+
+    Args:
+        experiment_dir: The run's experiment.
+        kind: The run's kind in ``api/active.py::RUN_KINDS`` (:data:`STEP_KINDS`).
+        run_id: The run record's id.
+
+    Returns:
+        The folder, or ``None`` for a kind the queue does not list.
+    """
+    return _step_folder(Path(experiment_dir), STEP_KINDS.get(kind), run_id)
+
+
+def _step_folder(experiment_dir: Path, step_kind: object, run_id: str) -> Path | None:
+    """:func:`run_folder`, by the kind of the run's step in ``queue.json``."""
+    if step_kind == "processing":
+        return runs_store.run_dir(experiment_dir, run_id)
+    if step_kind == "distill":
+        return distill_store.run_dir(experiment_dir, run_id)
+    if step_kind in _JOB_RECORDS:
+        return _JOB_RECORDS[step_kind][0](experiment_dir, run_id)
+    return None
 
 
 class Queue:
@@ -673,11 +704,31 @@ def waiting_text(experiment_dir: Path | str, kind: str, run_id: str) -> str | No
 
     An entry whose state is ``running`` has started, also while others of its pieces
     still wait. Arguments are :meth:`Queue.find`'s.
+
+    **A run that waits in another account's queue on this computer** has a text of its
+    own, :data:`ANOTHER_ACCOUNTS_QUEUE`: this account cannot read why it waits there,
+    nor whether it is still wanted. It is said while the run's record says
+    ``pending``, which is what waiting is; once the record says ``running`` the run
+    has started.
     """
     try:
         entry = Queue.local().find(experiment_dir, kind, run_id)
     except (StoredFormatError, experiment_lock.ComputerIdError):
         return None
-    if entry is None or entry.waiting_for is None or entry.state == "running":
+    if entry is None:
+        return _waits_in_another_accounts_queue(experiment_dir, kind, run_id)
+    if entry.waiting_for is None or entry.state == "running":
         return None
     return entry.waiting_for[1]
+
+
+def _waits_in_another_accounts_queue(
+    experiment_dir: Path | str, kind: str, run_id: str
+) -> str | None:
+    """:data:`ANOTHER_ACCOUNTS_QUEUE` for a run this account's queue does not list,
+    whose record says ``pending`` and whose reference names another account's queue."""
+    folder = run_folder(experiment_dir, kind, run_id)
+    status = _record_status(Path(experiment_dir), STEP_KINDS[kind], run_id)
+    if folder is None or status != "pending" or not local.another_accounts(folder):
+        return None
+    return ANOTHER_ACCOUNTS_QUEUE
