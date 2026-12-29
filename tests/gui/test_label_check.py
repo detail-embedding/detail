@@ -37,6 +37,7 @@ from detail.gui.label_check import (
 )
 from detail.gui.label_clean import CLICK_HINT, SCROLL_FIRST
 from detail.storage import audit_figures
+from detail.storage import behavior_output
 from detail.storage import clip_review as review_store
 
 from tests.audit_seed import draw, judge
@@ -581,7 +582,7 @@ def test_a_finished_cluster_opened_later_shows_its_result_and_reopen_review(
     ), "the old figure, said as out of date until Finish"
 
 
-def test_the_earlier_one_by_one_audit_stays_in_the_tooltip(qapp, labelled):
+def test_the_earlier_one_by_one_audit_stays_in_the_tooltip(qapp, labelled, monkeypatch):
     experiment, handle, _nodes = labelled
     for row in draw(handle, path="climb", budget=10):
         judge(handle, row.instance_id, True)
@@ -590,6 +591,18 @@ def test_the_earlier_one_by_one_audit_stays_in_the_tooltip(qapp, labelled):
         tip = _rows(widget)[("label", "climb")].toolTip(0)
         assert "Earlier one-by-one audit: precision" in tip
         assert _look(widget, ("label", "climb"))["side"] == "", "never merged"
+        # The page asks that figure of every label, over one read of the artifact
+        # (``tests/api/test_whole_study_reads.py`` has the class).
+        reads = []
+        real = behavior_output.read_behavior_output
+        monkeypatch.setattr(
+            behavior_output,
+            "read_behavior_output",
+            lambda run_dir: reads.append(run_dir) or real(run_dir),
+        )
+        page = widget._compute()
+        assert len(page["labels"]) == 3 and page["labels"][0]["old"]
+        assert len(reads) == 1
     finally:
         widget.pane.montage._worker.stop()
         widget.deleteLater()

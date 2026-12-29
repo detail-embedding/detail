@@ -504,7 +504,7 @@ class QueryRun(QueryReviewOperations, AuthoredRun):
         """
         from detail.storage import behavior_audit as audit
 
-        direction = audit.score_direction(self.artifact().manifest)
+        direction = audit.score_direction(self._held_artifact().manifest)
         rows: list = []
         for behavior in self.state().behaviors:
             if label is not None and behavior.id != label:

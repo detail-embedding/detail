@@ -106,10 +106,23 @@ class QueryReviewOperations:
             )
         return float(behavior.cutoff)
 
-    def _kept(self, rows: list, cutoff: float) -> list:
+    def _score_direction(self) -> str:
+        """Which way this run's scores sort, as its artifact declares.
+
+        A read of the whole artifact, so it is asked once for a figure and handed to
+        :meth:`_kept`. Asked inside ``_kept``, a figure per recording read the artifact twice
+        per searched recording (``tests/api/test_whole_study_reads.py``).
+        """
         from detail.storage import behavior_audit as audit
 
-        direction = audit.score_direction(self.artifact().manifest)
+        return audit.score_direction(self._held_artifact().manifest)
+
+    @staticmethod
+    def _kept(rows: list, cutoff: float, direction: str) -> list:
+        """``rows`` that ``cutoff`` keeps, for scores sorting in ``direction``
+        (:meth:`_score_direction`)."""
+        from detail.storage import behavior_audit as audit
+
         return [row for row in rows if audit.retained(row.score, cutoff, direction)]
 
     def _review_answers(self, behavior_id: str) -> dict:
@@ -143,7 +156,11 @@ class QueryReviewOperations:
         state = self.state()
         b = self._review_behavior(state, behavior)
         rid = self._review_recording(state, recording)
-        rows = self._kept(self._review_candidates(b.id)[rid], self._cutoff_of(b, None))
+        rows = self._kept(
+            self._review_candidates(b.id)[rid],
+            self._cutoff_of(b, None),
+            self._score_direction(),
+        )
         clips = sorted(
             (
                 {
@@ -306,7 +323,11 @@ class QueryReviewOperations:
         state = self._read_state()
         b = self._review_behavior(state, behavior)
         rid = self._review_recording(state, recording)
-        rows = self._kept(self._review_candidates(b.id)[rid], self._cutoff_of(b, None))
+        rows = self._kept(
+            self._review_candidates(b.id)[rid],
+            self._cutoff_of(b, None),
+            self._score_direction(),
+        )
         removed = b.removed_keys()
         self._record("finish_review", {"behavior_id": b.id, "recording_id": rid})
         review_store.append_answers(
@@ -341,10 +362,12 @@ class QueryReviewOperations:
         ]
         return min(answered) if answered else None
 
-    def _recording_figure(self, rows: list, answers: dict, cutoff: float) -> dict:
+    def _recording_figure(
+        self, rows: list, answers: dict, cutoff: float, direction: str
+    ) -> dict:
         from detail.storage import behavior_audit as audit
 
-        kept = self._kept(rows, cutoff)
+        kept = self._kept(rows, cutoff, direction)
         judged = [
             answers[query_runs.clip_key(row)]
             for row in kept
@@ -383,12 +406,13 @@ class QueryReviewOperations:
         removed = b.removed_keys()
         pool = self._audit_pool(b.id)
         example_ids = self._audit_examples(pool)
+        direction = self._score_direction()
         examples = self._kept(
-            [row for row in pool if row.instance_id in example_ids], at
+            [row for row in pool if row.instance_id in example_ids], at, direction
         )
         out = []
         for rid, rows in self._review_candidates(b.id).items():
-            figure = self._recording_figure(rows, answers, at)
+            figure = self._recording_figure(rows, answers, at, direction)
             floor = self._floor(rows, answers)
             exact = figure["remaining"] == 0
             out.append(
@@ -398,7 +422,7 @@ class QueryReviewOperations:
                     "size": figure["size"],
                     "removed": sum(
                         1
-                        for row in self._kept(rows, at)
+                        for row in self._kept(rows, at, direction)
                         if query_runs.clip_key(row) in removed
                     ),
                     "examples": sum(1 for row in examples if row.recording_id == rid),
@@ -409,7 +433,7 @@ class QueryReviewOperations:
                     "at_floor": (
                         None
                         if exact or floor is None
-                        else self._recording_figure(rows, answers, floor)
+                        else self._recording_figure(rows, answers, floor, direction)
                     ),
                 }
             )
