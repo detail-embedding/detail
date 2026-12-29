@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import QAbstractButton, QLabel  # noqa: E402
 
 from detail.gui.query_review import FROZEN, QueryReviewTab  # noqa: E402
 from detail.storage import analysis_runs as analysis_store  # noqa: E402
+from detail.storage import behavior_output  # noqa: E402
 from tests.api.test_query import _searched  # noqa: E402
 from tests.gui.conftest import Pictures, drain_busy_calls  # noqa: E402
 from tests.gui.test_query_workspace import _drain  # noqa: E402
@@ -109,7 +110,9 @@ def test_the_review_pane_shows_no_score_anywhere(qapp, searched):
     ), "the scan cannot see a score"
 
 
-def test_remove_then_finish_writes_the_census_and_shows_the_result(qapp, searched):
+def test_remove_then_finish_writes_the_census_and_shows_the_result(
+    qapp, searched, monkeypatch
+):
     exp, run = searched
     tab = _tab(qapp, exp, run)
     _open(qapp, tab)
@@ -131,6 +134,18 @@ def test_remove_then_finish_writes_the_census_and_shows_the_result(qapp, searche
         "Removed (1)",
         "Kept as rearing (5)",
     ]
+    # The page's figures (per recording, at the cutoff and at the floor) come from one read of
+    # the artifact (``tests/api/test_whole_study_reads.py`` has the class).
+    reads = []
+    real = behavior_output.read_behavior_output
+    monkeypatch.setattr(
+        behavior_output,
+        "read_behavior_output",
+        lambda run_dir: reads.append(run_dir) or real(run_dir),
+    )
+    page = tab._compute()
+    assert len(page["rows"]) == 2 and page["estimate"] is not None
+    assert len(reads) == 1
 
 
 def test_a_snapshot_reads_the_review_and_writes_nothing(qapp, searched):

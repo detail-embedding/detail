@@ -18,6 +18,8 @@ is picked; the cluster window without its permanent rows; and the shell's Export
 entries. The run is the session's temporal fit with ``climb`` and ``rear`` on its tree.
 """
 
+import dataclasses
+
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
@@ -222,6 +224,33 @@ def test_export_writes_every_clip_in_grid_order_with_the_show_menus_look(
     assert seen["clips"] == job.clips and seen["layers"] == job.layers
     assert seen["labels"] == job.labels and seen["path"] == tmp_path / "all.mp4"
     assert "all.mp4" in exports.written.text() and exports.written.isVisibleTo(montage)
+
+
+def test_the_export_menu_lists_the_clips_once_per_update(qapp, workspace, monkeypatch):
+    """The menus and the pick bar say several things about the same clips. Listed for each one,
+    a large cluster's clips held the window for seconds at every click on another cluster
+    (``tests/api/test_whole_study_reads.py`` has the class)."""
+    interpret = workspace._interpret
+    listed, asked = [], []
+    exports = interpret.montage().exports
+    real = exports._source.clips
+    monkeypatch.setattr(
+        exports,
+        "_source",
+        dataclasses.replace(exports._source, clips=lambda: listed.append(1) or real()),
+    )
+    embed_run_for = type(interpret._state).embed_run_for
+    monkeypatch.setattr(
+        type(interpret._state),
+        "embed_run_for",
+        lambda self, rid: asked.append(rid) or embed_run_for(self, rid),
+    )
+    exports._grid_changed()
+    assert len(listed) == 1
+    assert len(asked) == len(set(asked)) == 1  # one recording, many clips
+    # Nothing is kept between updates: an export lists the clips as they are then.
+    exports.job()
+    assert len(listed) == 2
 
 
 def test_the_show_menus_context_widens_the_export_and_the_tiles(qapp, workspace):

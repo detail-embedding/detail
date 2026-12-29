@@ -310,6 +310,7 @@ class MontageExport(QObject):
         self._picked_from: frozenset = frozenset()
         #: ``(keys, {key: display index})`` of the grid as last read; ``None`` when stale.
         self._grid: tuple[list[tuple], dict[tuple, int]] | None = None
+        self._listed: list | None = None  # the clips, while `sync` runs
         #: ``(index, when, picks before)`` of the last plain click — what a double-click on
         #: the same clip takes back, so opening a clip does not pick or un-pick it.
         self._last_click: tuple[int, float, list] | None = None
@@ -354,6 +355,10 @@ class MontageExport(QObject):
 
     # -- what the grid holds --------------------------------------------------------------- #
     def _clips(self) -> list:
+        """The grid's clips, listed by the source; once per :meth:`sync`, which asks several
+        times what a large cluster takes tens of thousands of clips to answer."""
+        if self._listed is not None:
+            return self._listed
         clips = list(self._source.clips())
         # Asked between a page's new order and its new tiles, the two can disagree for a moment:
         # nothing is exported from a grid that is not the one on screen.
@@ -542,6 +547,14 @@ class MontageExport(QObject):
 
     def sync(self) -> None:
         """Both menus and the pick bar say what an export would write now."""
+        self._listed = None
+        self._listed = self._clips()
+        try:
+            self._sync()
+        finally:
+            self._listed = None  # an export lists the clips again, as they are then
+
+    def _sync(self) -> None:
         reason = self.reason()
         count = len(self._picks) if self._picking else len(self._clips())
         line = describe(

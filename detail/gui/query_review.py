@@ -245,6 +245,12 @@ class QueryReviewTab(QWidget):
         )
 
     def _compute(self) -> dict:
+        """Every read the page needs, off the UI thread, over one read of the artifact: each
+        figure asks for it (``AuthoredRun.artifact_held``)."""
+        with self._run.artifact_held():
+            return self._read_page()
+
+    def _read_page(self) -> dict:
         from detail.api import clip_tiles
 
         run, behavior_id = self._run, self._behavior

@@ -625,7 +625,8 @@ def test_building_the_clips_fills_audit_without_reopening_the_run(qapp, fitted):
     assert _drain(
         qapp, lambda: audit._pages.currentIndex() == audit.PAGE_REVIEW, 60_000
     ), "AUDIT never read the clips the build made"
-    assert interpret._view is not None
+    # The two views load on their own threads, so either may be first.
+    assert _drain(qapp, lambda: interpret._view is not None)
 
 
 def test_clips_removed_on_audit_leave_browse_without_reopening_the_run(qapp, fitted):

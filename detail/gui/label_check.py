@@ -511,7 +511,12 @@ class LabelCheckTab(ReadsWhenShown, QWidget):
         )
 
     def _compute(self) -> dict:
-        """Every read the page needs, in one off-thread pass."""
+        """Every read the page needs, in one off-thread pass, over one read of the artifact:
+        a figure per label asks for it each time (``AuthoredRun.artifact_held``)."""
+        with self._run.artifact_held():
+            return self._read_page()
+
+    def _read_page(self) -> dict:
         from detail.api import clip_tiles
         from detail.gui.label_panel import label_paths
 

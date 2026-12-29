@@ -2383,16 +2383,20 @@ class NodeInterpretTab(QWidget):
         if clips is None or not len(clips) or self._view is None:
             return []
         names = self._view.recording_names
+        # Asked once per recording: a cluster has far more clips than recordings.
+        embeds: dict[str, str] = {}
         out = []
         for rank, i in enumerate(self._order, start=1):
             rid = clips.recording_ids[int(clips.recording[i])]
+            if rid not in embeds:
+                embeds[rid] = self._state.embed_run_for(rid)
             out.append(
                 montage_api.MontageClip(
                     rank=rank,
                     recording_id=rid,
                     recording_name=names.get(rid, rid),
                     subject=int(clips.subject[i]),
-                    embed_run_id=self._state.embed_run_for(rid),
+                    embed_run_id=embeds[rid],
                     start_t_ns=int(clips.start_ns[i]),
                     end_t_ns=int(clips.end_ns[i]),
                 )

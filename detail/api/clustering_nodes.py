@@ -8,6 +8,8 @@ where the fit lives and how a ranked member is placed differ, and those two come
 
 from pathlib import Path
 
+from detail.storage import read_cache
+
 
 class NodeCacheMixin:
     """``node_view()`` and ``rebuild_node_cache()`` for a clustering run handle."""
@@ -34,28 +36,38 @@ class NodeCacheMixin:
     def node_view(self):
         """This run's nodes, read once from its node cache and kept on the handle.
 
+        The cache is read whole, and a page's views ask for it from their own threads as the
+        page opens. So whoever is first reads and the rest wait (``read_cache.computing``), as
+        for the fit (``TemporalClusteringRun._load_fit``): INTERPRET and AUDIT each read a
+        large study's cache.
+
         Raises ``FileNotFoundError`` for a run with no cache (one fitted before it existed);
         a surface offers :meth:`rebuild_node_cache` for that, rather than a blank screen.
         """
-        from detail.api.node_view import NodeView
-
         if self._node_view is None:
-            from detail.api.node_cache import fit_digest
-
-            view = NodeView.open(
-                self._run_dir(),
-                self._tree(),
-                recording_names=self._experiment.recording_names(),
-            )
-            # §22: a cache built from another fit is reported, never silently read as this one's.
-            try:
-                view.stale = view.stale_reason(fit_digest(self._fit_path()))
-            except FileNotFoundError:
-                view.stale = None
-            self._node_view = view
-            self._clip_edit_stamp = None
+            with read_cache.computing(("node_view", str(self._run_dir()))):
+                if self._node_view is None:
+                    self._open_node_view()
         self._sync_clip_edits(self._node_view)
         return self._node_view
+
+    def _open_node_view(self) -> None:
+        """Read the node cache onto the handle (:meth:`node_view`, under its lock)."""
+        from detail.api.node_cache import fit_digest
+        from detail.api.node_view import NodeView
+
+        view = NodeView.open(
+            self._run_dir(),
+            self._tree(),
+            recording_names=self._experiment.recording_names(),
+        )
+        # §22: a cache built from another fit is reported, never silently read as this one's.
+        try:
+            view.stale = view.stale_reason(fit_digest(self._fit_path()))
+        except FileNotFoundError:
+            view.stale = None
+        self._clip_edit_stamp = None
+        self._node_view = view
 
     def _state_file(self) -> Path | None:
         """The authored state file whose clip edits the view follows, or ``None`` for a run whose
