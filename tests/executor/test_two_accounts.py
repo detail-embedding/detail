@@ -330,12 +330,15 @@ def test_another_account_leaves_a_waiting_run_alone_and_can_cancel_it(
     # Every reconciler of the open, and a handle's looks, left the run as it was.
     assert opened["status"] == "pending"
     assert opened["ended"] == [False] * 4
-    assert opened["waiting"] == "waiting in another account's queue on this computer"
+    assert opened["waiting"] == (
+        "waiting in another queue on this computer, another account's or one that was "
+        "removed. Cancel it if it is not wanted."
+    )
     # B's delete of a recording the run is on was refused, in the words for that.
     assert deleted["refused"] == (
         f"recording recording_000 is used by {_MODULE_ID} {run_id} waiting in another "
-        f"account's queue on this computer ({_MODULE_ID}). Cancel that run, or let it "
-        "finish, first."
+        "queue on this computer, another account's or one that was removed "
+        f"({_MODULE_ID}). Cancel that run, or let it finish, first."
     )
     assert deleted["status"] == "pending"
     assert (scene.dir / "recordings" / "recording_000").is_dir()

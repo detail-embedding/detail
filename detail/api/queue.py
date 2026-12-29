@@ -17,8 +17,14 @@ cannot read that queue. It reads, in the experiment, the libraries reference of 
 run that has not ended, which says which queue the run waits in and what it will read
 (``executor/local.py::another_accounts``; §6 *Two accounts on one computer*). Such a
 run is left to its own account, its handle's ``waiting`` says so
-(:data:`ANOTHER_ACCOUNTS_QUEUE`), and a delete counts what it reads beside this
+(:data:`WAITS_IN_ANOTHER_QUEUE`), and a delete counts what it reads beside this
 queue's entries (:func:`queued_readers`).
+
+**A queue that was removed reads the same.** A queue's id is a random token and names
+no account, so a run whose reference names this account's own earlier queue (its
+folder was deleted, or Detail's settings folder was moved) cannot be told from another
+account's. Both texts therefore name both causes, and the way out of either is to
+cancel the run.
 
 **A run has three names for its kind**, one table in §6 *queue.json*: the kind in
 ``api/active.py::RUN_KINDS``, which :meth:`Queue.find` takes; the kind of the entry's
@@ -107,9 +113,15 @@ _JOB_RECORDS = {
     ),
 }
 
-#: What a handle's ``waiting`` says of a run that waits in another account's queue on
-#: this computer, and how a delete's refusal names where such a run waits.
-ANOTHER_ACCOUNTS_QUEUE = "waiting in another account's queue on this computer"
+#: How a delete's refusal names where a run waits when its reference names this
+#: computer and a queue that is not this account's. Detail cannot tell another
+#: account's queue from one of this account's that was removed, so it names both.
+ANOTHER_ACCOUNTS_QUEUE = (
+    "waiting in another queue on this computer, another account's or one that was "
+    "removed"
+)
+#: What a handle's ``waiting`` says of such a run: where it waits, and the way out.
+WAITS_IN_ANOTHER_QUEUE = f"{ANOTHER_ACCOUNTS_QUEUE}. Cancel it if it is not wanted."
 
 #: The kind of an entry's step → what a run of that kind is called where its record
 #: names no module: as the launch of that kind labels its entry.
@@ -927,8 +939,9 @@ def waiting_text(experiment_dir: Path | str, kind: str, run_id: str) -> str | No
     still wait. Arguments are :meth:`Queue.find`'s.
 
     **A run that waits in another account's queue on this computer** has a text of its
-    own, :data:`ANOTHER_ACCOUNTS_QUEUE`: this account cannot read why it waits there,
-    nor whether it is still wanted. It is said while the run's record says
+    own, :data:`WAITS_IN_ANOTHER_QUEUE`: this account cannot read why it waits there,
+    nor whether it is still wanted, nor whether that queue is still there. It is said
+    while the run's record says
     ``pending``, which is what waiting is; once the record says ``running`` the run
     has started.
     """
@@ -946,10 +959,10 @@ def waiting_text(experiment_dir: Path | str, kind: str, run_id: str) -> str | No
 def _waits_in_another_accounts_queue(
     experiment_dir: Path | str, kind: str, run_id: str
 ) -> str | None:
-    """:data:`ANOTHER_ACCOUNTS_QUEUE` for a run this account's queue does not list,
+    """:data:`WAITS_IN_ANOTHER_QUEUE` for a run this account's queue does not list,
     whose record says ``pending`` and whose reference names another account's queue."""
     folder = run_folder(experiment_dir, kind, run_id)
     status = _record_status(Path(experiment_dir), STEP_KINDS[kind], run_id)
     if folder is None or status != "pending" or not local.another_accounts(folder):
         return None
-    return ANOTHER_ACCOUNTS_QUEUE
+    return WAITS_IN_ANOTHER_QUEUE

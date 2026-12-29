@@ -981,7 +981,10 @@ def test_a_handle_waits_while_a_stage_job_of_a_listed_distill_run_starts(
 # a run that waits in another account's queue on this computer
 # --------------------------------------------------------------------------- #
 _A_YEAR_S = 365 * 24 * 3600.0
-_IN_ANOTHER_ACCOUNTS_QUEUE = "waiting in another account's queue on this computer"
+_IN_ANOTHER_ACCOUNTS_QUEUE = (
+    "waiting in another queue on this computer, another account's or one that was "
+    "removed. Cancel it if it is not wanted."
+)
 
 #: A libraries reference, by what it says of where its run waits → whether the run is
 #: then another account's, and left alone. Every other one is settled as before.
@@ -1125,10 +1128,32 @@ def test_a_handle_says_a_run_waits_in_another_accounts_queue(experiment, backsto
         backstop, experiment, "waiting", "another queue of this computer"
     )
     assert backstop.handle(experiment).waiting == _IN_ANOTHER_ACCOUNTS_QUEUE
-    assert api_queue.ANOTHER_ACCOUNTS_QUEUE == _IN_ANOTHER_ACCOUNTS_QUEUE
+    assert api_queue.WAITS_IN_ANOTHER_QUEUE == _IN_ANOTHER_ACCOUNTS_QUEUE
     # This account's own queue is asked first, and says why the run waits in it.
     queue_files.write_queue([queue_files.listed(entry)])
     assert backstop.handle(experiment).waiting == "waiting for a GPU"
+
+
+@_followed
+def test_a_run_whose_own_queue_was_removed_reads_as_one_in_another_queue(
+    experiment, backstop
+):
+    """A queue's id names no account, so a run added to this account's queue, whose
+    folder was then removed and made again, cannot be told from another account's.
+    It is left alone at any age, and its text names both causes and the way out."""
+    entry = _added_long_ago(backstop, experiment, "waiting", "this account's own queue")
+    made_in = queue_store.queue_id()
+    before = _files_of(_reference_folder(entry))
+
+    (queue_store.queue_dir() / queue_store.QUEUE_ID_FILENAME).unlink()
+    assert queue_store.queue_id() != made_in
+    backstop.reconcile(experiment)
+
+    assert backstop.status(experiment) == "pending"
+    assert _files_of(_reference_folder(entry)) == before
+    said = backstop.handle(experiment).waiting
+    assert said == _IN_ANOTHER_ACCOUNTS_QUEUE
+    assert "one that was removed" in said and "Cancel it" in said
 
 
 @_followed

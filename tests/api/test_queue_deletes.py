@@ -60,7 +60,10 @@ from tests import queue_stand_in
 _FIRST = " Remove that work from the queue, or let it finish, first."
 #: The same for work that waits in another account's queue on this computer.
 _IN_THE_QUEUE = "waiting in the queue"
-_IN_ANOTHER_ACCOUNTS = "waiting in another account's queue on this computer"
+_IN_ANOTHER_ACCOUNTS = (
+    "waiting in another queue on this computer, another account's or one that was "
+    "removed"
+)
 _CANCEL_FIRST = " Cancel that run, or let it finish, first."
 
 #: The statuses a run's record ends with.
