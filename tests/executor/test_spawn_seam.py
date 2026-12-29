@@ -1152,6 +1152,12 @@ def starts_with_the_callers_input(source: str) -> list[str]:
     question waits behind the read. So under a program that drives Detail through a
     pipe, a launch gave up after 30 seconds with no scheduler started. A Python and a
     ``git`` both hang so, and no test that starts from a terminal or a file shows it.
+
+    Two answers are strict on purpose. A start whose arguments come from ``**more`` is
+    found even when that dict holds ``stdin``: the scan cannot see inside it, and failing
+    is the safe mistake, so name ``stdin`` in the call. ``subprocess.getoutput`` and
+    ``getstatusoutput`` are found always, since they take no ``stdin``: use
+    ``subprocess.run``.
     """
     tree = ast.parse(source)
     names = _imported_names(tree)
