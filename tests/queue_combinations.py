@@ -67,6 +67,7 @@ from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
 from detail.core import gpu_state
+from detail.core import processes as core_processes
 from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.executor import local
 from detail.executor import rundir
@@ -430,6 +431,9 @@ class Scene:
         self.root = Path(os.path.realpath(root))
         self.keep_open = keep_open
         self._deadline = time.monotonic() + SCENE_BUDGET_S
+        #: Every process of the scene that was seen, by pid and start: its parent and
+        #: its command line, which do not change while it lives.
+        self._seen: dict[tuple[int, float], tuple[int, list[str]]] = {}
         self.cases: list[Case] = []
         self.surface: Surface | None = None
         self._surfaces: list[Surface] = []
@@ -509,22 +513,29 @@ class Scene:
         queue spells an experiment in lower case on Windows, and a worker it started
         was not found. Where the Python of a virtual environment is a launcher (uv's on
         Windows) one start is two processes with one command line: it is listed once,
-        under the launcher's pid, the one its starter was given. The status and the
-        parent are asked of the scene's own processes only: Windows reads the whole
-        list of processes for each one asked, which took 11 and 18 seconds for the 880
-        processes of one computer, and a scene looks many times."""
+        under the launcher's pid, the one its starter was given. What is asked of a
+        process is asked once: Windows reads the whole list of processes to say one
+        parent (18 ms with 900 of them), a scene looks many times, and a command line
+        that one look cannot read is still known from the look before."""
         mark = os.path.normcase(str(self.root))
         surfaces = {s.pid for s in self._surfaces if s.alive()}
-        mine: dict[int, tuple[int, list[str]]] = {}
+        mine: dict[int, tuple[int, list[str]]] = {
+            pid: known
+            for (pid, start), known in self._seen.items()
+            if core_processes.process_start(pid) == start
+        }
         for proc in psutil.process_iter(["pid", "cmdline"]):
             line = proc.info["cmdline"] or []
-            if proc.pid == os.getpid():
+            if proc.pid == os.getpid() or proc.pid in mine:
                 continue
             if any(mark in os.path.normcase(argument) for argument in line) or (
                 proc.pid in surfaces
             ):
+                start = core_processes.process_start(proc.pid)
                 with contextlib.suppress(psutil.NoSuchProcess):
                     mine[proc.pid] = (proc.ppid(), line)
+                    if start is not None and line:
+                        self._seen[proc.pid, start] = mine[proc.pid]
         found: dict[str, list[tuple[int, list[str]]]] = {}
         for pid, (parent, line) in mine.items():
             if parent in mine and mine[parent][1][1:] == line[1:]:
@@ -1011,13 +1022,12 @@ def _kind_of(command_line: list[str]) -> str:
 
 
 def _alive(pid: int) -> bool:
-    """Whether a process is alive: not gone, and not dead and waiting to be reaped."""
-    if pid <= 0:
-        return False
-    try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return False
+    """Whether a process is alive: not gone, and not dead and waiting to be reaped.
+
+    As the queue asks it. A look asks it of some 70 processes, and a ``status`` is read
+    off the whole list of processes on Windows: a second a look, and four scenes at a
+    time ran out of the two minutes a test has."""
+    return pid > 0 and core_processes.process_start(pid) is not None
 
 
 def _kill(pid: int) -> None:

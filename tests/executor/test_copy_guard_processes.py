@@ -434,9 +434,12 @@ def test_a_killed_coordinator_and_worker_keep_nothing_after_the_next_sweep(
         pids.append(rundir.read_pid(job_dir))
 
         # The launch's own hold went with the launch; each process has a file of its own.
-        assert sorted(int(path.name.split("-")[0]) for path in in_use.iterdir()) == (
-            sorted(pids)
-        )
+        # The worker's names the process that was started, and the worker reports its own
+        # pid: its child's, where the Python of a virtual environment is a launcher.
+        users = {int(path.name.split("-")[0]) for path in in_use.iterdir()}
+        assert len(users) == 2 and coordinator.pid in users
+        (started,) = users - {coordinator.pid}
+        assert code_stand_in.is_process(pids[-1], started=started)
         assert code_copies.sweep() == []
         assert code.root.is_dir()
     finally:
