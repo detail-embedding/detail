@@ -2531,22 +2531,45 @@ class Recording:
         read is deleted too: a delete never waits on the version that made it.
 
         **Refused while a queued step reads the run** (``DESIGN_PLAN.md`` §6 *What waits
-        is protected from deletion*); the queue is asked first.
+        is protected from deletion*); the queue is asked first. A step reads it by
+        naming it, or by naming, as a whole, the processing run it is part of (a
+        dataset from that run, an export of it): the run's entry in ``recording.yaml``
+        says which processing run that is (``processing_run_id``).
 
         Raises:
             ValueError: Queued work reads the run; nothing is deleted.
         """
-        refuse_if_read(
-            f"{module_id} run {run_id}",
-            queued_readers(
-                self._experiment_dir, recording_id=self.id, run=(module_id, run_id)
-            ),
-        )
         module = _module_owning_output(module_id)
+        # One read of the queue when nothing of this experiment waits.
+        if queued_readers(self._experiment_dir):
+            target = f"{module_id} run {run_id}"
+            refuse_if_read(
+                target,
+                queued_readers(
+                    self._experiment_dir, recording_id=self.id, run=(module_id, run_id)
+                ),
+            )
+            whole = self._processing_run_of(module.runs_key, run_id)
+            if whole is not None:
+                refuse_if_read(
+                    target,
+                    queued_readers(self._experiment_dir, run=("processing", whole)),
+                )
         out_dir = self.dir / module.output_path(run_id).rstrip("/")
         if out_dir.is_dir():
             shutil.rmtree(out_dir)
         recording_store.remove_run_entry(self.dir, module.runs_key, run_id)
+
+    def _processing_run_of(self, runs_key: str, run_id: str) -> str | None:
+        """The processing run one of this recording's runs is part of, as the run's
+        entry in ``recording.yaml`` names it; ``None`` for a run with no entry, and
+        for an entry that names none (a run made before processing runs were)."""
+        data = recording_store.read_recording(self.dir)
+        for entry in recording_store.every_entry(data, runs_key):
+            named = entry.get("processing_run_id")
+            if entry.get("id") == run_id and isinstance(named, str):
+                return named
+        return None
 
     def cancel_run(self, module_id: str, run_id: str) -> str:
         """Stop a per-recording run: kill its worker (graceful-then-force, via the

@@ -14,6 +14,15 @@ refused for about a second. So an entry protects what it reads only while its ru
 record is ``pending`` or ``running``; the record's status is read, and nothing is
 waited for.
 
+**What a delete removes is more than what it names.** A recording goes with every run
+on it, and a recording's own run is a part of the processing run that made it. So a
+queued step that reads a recording (labeling, a distill, an export of it), or a whole
+processing run (a dataset from it, an export of it), is asked about by the delete of
+each thing that would go from under it. The processing run is found where the delete
+asks (a recording's run names its ``processing_run_id``), not by listing every
+recording's run when the work is added. An example set is read by a keypoint run when
+it starts, which is after it has waited.
+
 One test for each row of the design text's table (:data:`ROWS`). Each writes
 ``queue.json`` by hand with the entry that reads the target, as its launch would have
 added it, and the record of that entry's run (``tests/queue_files.py``). No scheduler
@@ -31,6 +40,8 @@ import pytest
 from detail.api.experiment import Experiment
 from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.errors import UnreadableFileError
+from detail.core.skeleton import Skeleton
+from detail.storage import example_sets as example_store
 from detail.storage import queue_store
 from tests import queue_files
 from tests import queue_stand_in
@@ -123,6 +134,18 @@ def _distill_record(experiment: Experiment, status: str) -> None:
     queue_files.distill_run(experiment, "distill_001", status=status)
 
 
+def _keypoint_record(experiment: Experiment, status: str) -> None:
+    """The record of the queued keypoint detection of
+    :func:`_example_set_a_keypoint_run_reads`."""
+    queue_files.processing_run(
+        experiment,
+        "run_015",
+        ("recording_001",),
+        status=status,
+        module_id="keypoint_detect",
+    )
+
+
 def _run_read_as_a_whole(experiment: Experiment) -> tuple[dict, Path]:
     _finished_tracking_run(experiment)
     entry = _reading(
@@ -160,6 +183,75 @@ def _dataset_a_training_reads(experiment: Experiment) -> tuple[dict, Path]:
 def _model_a_detection_uses(experiment: Experiment) -> tuple[dict, Path]:
     run_dir = queue_files.job_run(experiment, "model", "model_001", "complete")
     return _a_queued_detection(experiment, (None, "model", "model_001")), run_dir
+
+
+def _recordings_run_in_a_run_read_as_a_whole(experiment: Experiment) -> tuple:
+    """A dataset from ``run_001`` waits; what would go is one recording's own run of
+    that processing run."""
+    job_dir = _finished_tracking_run(experiment)
+    entry, _run_dir = _run_read_as_a_whole_entry(experiment)
+    return entry, job_dir
+
+
+def _run_read_as_a_whole_entry(experiment: Experiment) -> tuple[dict, Path]:
+    entry = _reading(
+        queue_files.job_entry(experiment, "dataset", "dataset_005"),
+        (None, "processing", "run_001"),
+    )
+    return entry, experiment.dir / "runs" / "run_001"
+
+
+def _recording_in_a_run_read_as_a_whole(experiment: Experiment) -> tuple[dict, Path]:
+    """An export of ``run_001`` waits; what would go is a recording of that run."""
+    _finished_tracking_run(experiment)
+    entry = _reading(
+        queue_files.job_entry(experiment, "export", "export_01", label="export"),
+        (None, "processing", "run_001"),
+    )
+    return entry, experiment.get_recording("recording_001").dir
+
+
+def _recording_read_by(kind: str, run_id: str, label: str):
+    """A single job that reads the recording itself waits: labeling, or an export of
+    the recording."""
+
+    def make(experiment: Experiment) -> tuple[dict, Path]:
+        entry = _reading(
+            queue_files.job_entry(experiment, kind, run_id, label=label),
+            ("recording_001", "recording", "recording_001"),
+        )
+        return entry, experiment.get_recording("recording_001").dir
+
+    return make
+
+
+def _recording_a_distill_reads(experiment: Experiment) -> tuple[dict, Path]:
+    entry = _reading(
+        queue_stand_in.run_entry(
+            experiment.dir,
+            run_id="distill_001",
+            module_id="distill",
+            entry_kind="distill",
+            pieces=(("label", None, 1), ("train", None, 1)),
+        ),
+        ("recording_001", "recording", "recording_001"),
+    )
+    return entry, experiment.get_recording("recording_001").dir
+
+
+def _example_set_a_keypoint_run_reads(experiment: Experiment) -> tuple[dict, Path]:
+    made = experiment.create_example_set(
+        "rats", Skeleton(names=("nose", "tail_base"), edges=(("nose", "tail_base"),))
+    )
+    assert made.id == "ex_01"
+    entry = _reading(
+        queue_stand_in.run_entry(
+            experiment.dir, run_id="run_015", module_id="keypoint_detect"
+        ),
+        ("recording_001", "detection", "det_01"),
+        (None, "example_set", "ex_01"),
+    )
+    return entry, example_store.set_dir(experiment.dir, "ex_01")
 
 
 def _own_entry(kind: str, run_id: str, label: str):
@@ -220,6 +312,56 @@ ROWS = [
         delete=lambda e: e.delete_recording("recording_001"),
         refusal="recording recording_001 is used by detection run_015 waiting in the "
         "queue (detection).",
+    ),
+    Row(
+        name="Recording.delete_run, a run of a processing run read as a whole",
+        make=_recordings_run_in_a_run_read_as_a_whole,
+        reader=_job_record("dataset", "dataset_005"),
+        delete=lambda e: e.get_recording("recording_001").delete_run(
+            "tracking", "track_01"
+        ),
+        refusal="tracking run track_01 is used by dataset dataset_005 waiting in the "
+        "queue (dataset).",
+    ),
+    Row(
+        name="Experiment.delete_recording, a recording of a run read as a whole",
+        make=_recording_in_a_run_read_as_a_whole,
+        reader=_job_record("export", "export_01"),
+        delete=lambda e: e.delete_recording("recording_001"),
+        refusal="recording recording_001 is used by export export_01 waiting in the "
+        "queue (export).",
+    ),
+    Row(
+        name="Experiment.delete_recording, a recording labeling reads",
+        make=_recording_read_by("dataset", "dataset_005", "labeling"),
+        reader=_job_record("dataset", "dataset_005"),
+        delete=lambda e: e.delete_recording("recording_001"),
+        refusal="recording recording_001 is used by labeling dataset_005 waiting in "
+        "the queue (labeling).",
+    ),
+    Row(
+        name="Experiment.delete_recording, a recording an export reads",
+        make=_recording_read_by("export", "export_01", "export"),
+        reader=_job_record("export", "export_01"),
+        delete=lambda e: e.delete_recording("recording_001"),
+        refusal="recording recording_001 is used by export export_01 waiting in the "
+        "queue (export).",
+    ),
+    Row(
+        name="Experiment.delete_recording, a recording a distill reads",
+        make=_recording_a_distill_reads,
+        reader=_distill_record,
+        delete=lambda e: e.delete_recording("recording_001"),
+        refusal="recording recording_001 is used by distill distill_001 waiting in "
+        "the queue (distill).",
+    ),
+    Row(
+        name="Experiment.delete_example_set",
+        make=_example_set_a_keypoint_run_reads,
+        reader=_keypoint_record,
+        delete=lambda e: e.delete_example_set("ex_01"),
+        refusal="example set ex_01 is used by keypoint_detect run_015 waiting in the "
+        "queue (keypoint_detect).",
     ),
     Row(
         name="Experiment.delete_dataset",
@@ -430,6 +572,35 @@ def test_a_run_that_itself_waits_is_refused_in_todays_words(experiment):
     assert str(refused.value) == "model 'model_001' is still training — wait for it"
     assert dataset_dir.exists() and model_dir.exists()
     assert (experiment.dir / "runs" / "run_001").exists()
+
+
+def test_a_run_on_a_recording_is_no_reading_of_the_recording_itself(experiment):
+    """The queue is asked about a recording for the pieces on it and for the steps
+    that name the recording itself. A step that reads one run on it has, here, ended
+    its piece on that recording: the recording is not the queue's to keep."""
+    entry = _a_queued_detection(experiment, ("recording_001", "tracking", "track_01"))
+    done = {"recording_001": {"state": "done", "status": "complete"}}
+    queue_files.write_queue([queue_files.listed(entry, state="running", pieces=done)])
+    experiment.delete_recording("recording_001")
+    assert not (experiment.dir / "recordings" / "recording_001").exists()
+
+
+def test_a_recordings_run_that_names_no_processing_run_asks_for_itself_alone(
+    experiment,
+):
+    """An older run's entry names no ``processing_run_id``: nothing to look up, and a
+    dataset that reads some processing run does not keep it."""
+    job_dir = queue_files.recording_job(
+        experiment,
+        "recording_001",
+        "track_07",
+        processing_run_id=None,
+        status="complete",
+    )
+    entry, _run_dir = _run_read_as_a_whole_entry(experiment)
+    queue_files.write_queue([queue_files.listed(entry)])
+    experiment.get_recording("recording_001").delete_run("tracking", "track_07")
+    assert not job_dir.exists()
 
 
 def test_a_piece_that_has_ended_no_longer_protects_its_recording(experiment):

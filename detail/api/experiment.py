@@ -24,6 +24,8 @@ from detail.api import models as api_models
 from detail.api import spatial_categories
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
 from detail.api.models import ImportedModelRef  # re-exported; machine-global (§5)
+from detail.api.queue import EXAMPLE_SET_INPUT
+from detail.api.queue import RECORDING_INPUT
 from detail.api.queue import STEP_KINDS
 from detail.api.queue import Queue
 from detail.api.queue import queued_readers
@@ -368,11 +370,19 @@ def _reads(recording_id: str | None, module_id: str, run_id: str) -> dict:
     return {"recording_id": recording_id, "module_id": module_id, "run_id": run_id}
 
 
+def _reads_recordings(recording_ids: Iterable[str]) -> list[dict]:
+    """The members of a step's ``inputs`` for recordings the step reads themselves,
+    their video and not a run on them (``api/queue.py::RECORDING_INPUT``): what keeps
+    ``delete_recording`` from removing one while the step waits."""
+    return [_reads(each, RECORDING_INPUT, each) for each in recording_ids]
+
+
 def _processing_inputs(module, recording_id: str | None, checked: Mapping) -> list:
     """What one recording's job of a processing run reads, off its checked config: the
     run of each stage the module builds on (its ``lineage_ref`` and ``aux_refs``, the
-    one declaration ``api/run_spec.py`` resolves a run's inputs through), and a trained
-    model the config names."""
+    one declaration ``api/run_spec.py`` resolves a run's inputs through), a trained
+    model the config names, and an example set it names (a keypoint run keeps a copy
+    of the set's marks, and reads its frames from the set when it starts)."""
     refs = [] if module.lineage_ref is None else [module.lineage_ref]
     refs.extend(getattr(module, "aux_refs", ()) or ())
     reads = [
@@ -382,29 +392,48 @@ def _processing_inputs(module, recording_id: str | None, checked: Mapping) -> li
     ]
     if checked.get("weights_source") == "trained" and checked.get("model_id"):
         reads.append(_reads(None, "model", checked["model_id"]))
+    if checked.get("example_set_id"):
+        reads.append(_reads(None, EXAMPLE_SET_INPUT, checked["example_set_id"]))
     return reads
 
 
 def _analysis_inputs(module, checked: Mapping) -> list:
     """What an analysis run reads, off its checked config: in each recording, the run of
-    the stage the module selects (``AnalysisModule.selects``)."""
-    if module.selects is None:
-        return []
-    upstream, ref_field = module.selects
-    by_recording = checked.get(f"{ref_field}s")
-    if isinstance(by_recording, Mapping):
-        return [
-            _reads(recording_id, upstream, run_id)
-            for recording_id, run_id in by_recording.items()
-            if run_id
-        ]
-    run_id = checked.get(ref_field)
-    if not run_id:
-        return []
-    return [
-        _reads(recording_id, upstream, run_id)
-        for recording_id in checked.get("source_recording_ids") or []
-    ]
+    the stage the module selects (``AnalysisModule.selects``), then the run of each
+    stage it reads beside that one (``AnalysisModule.aux_refs``: the location export's
+    keypoint tracking runs).
+
+    For each, the checked config holds the per-recording map ``<ref>s``, or one id
+    ``<ref>`` for every source recording. A recording the map leaves out, or gives no
+    run, reads none.
+    """
+    refs = [] if module.selects is None else [module.selects]
+    refs.extend(module.aux_refs)
+    reads = []
+    for upstream, ref_field in refs:
+        by_recording = checked.get(f"{ref_field}s")
+        if isinstance(by_recording, Mapping):
+            reads.extend(
+                _reads(recording_id, upstream, run_id)
+                for recording_id, run_id in by_recording.items()
+                if run_id
+            )
+        elif checked.get(ref_field):
+            reads.extend(
+                _reads(recording_id, upstream, checked[ref_field])
+                for recording_id in checked.get("source_recording_ids") or []
+            )
+    return reads
+
+
+def _export_inputs(subject_kind: str, subject_id: str) -> list[dict]:
+    """What an export reads, as its step's ``inputs``: the run or the analysis run it
+    exports from, or the recording. An export of the whole experiment names nothing:
+    every unfinished entry already keeps its experiment from deletion."""
+    if subject_kind == "recording":
+        return _reads_recordings([subject_id])
+    reads = {"run": "processing", "analysis_run": "analysis"}.get(subject_kind)
+    return [] if reads is None else [_reads(None, reads, subject_id)]
 
 
 def _unique(reads: Iterable[dict]) -> list[dict]:
@@ -4162,9 +4191,12 @@ class Experiment:
         ``recording_ids`` (finding 10): a deleted id left in the plan made ``process retry``
         fail reading its ``recording.yaml`` and ``process list`` count it.
 
-        **Refused while queued work is on the recording** (§6 *What waits is protected
-        from deletion*): a piece of an unfinished queue entry that has not ended. The
-        queue is asked first.
+        **Refused while queued work is on the recording, or reads it** (§6 *What waits
+        is protected from deletion*): a piece of an unfinished queue entry that has not
+        ended; a step that reads the recording itself (labeling, a distill, a keypoint
+        dataset, an export of it); or a step that reads, as a whole, a processing run
+        the recording is part of (a dataset from the run, an export of it). The queue
+        is asked first.
 
         Raises:
             FileNotFoundError: If no such recording exists.
@@ -4174,7 +4206,7 @@ class Experiment:
         sdir = experiment_store.recording_path(self._dir, recording_id)
         if not sdir.is_dir():
             raise FileNotFoundError(f"recording {recording_id!r} not found")
-        readers = queued_readers(self.dir, recording_id=recording_id)
+        readers = self._queued_readers_of_recording(recording_id)
         if readers:
             # Its name, read only to refuse: a recording whose file cannot be read is
             # named by its id, and is still deleted when nothing waits for it.
@@ -4202,6 +4234,32 @@ class Experiment:
                 runs_store.write_run(self._dir, record["id"], record)
             else:
                 runs_store.delete_run(self._dir, record["id"])
+
+    def _queued_readers_of_recording(self, recording_id: str) -> list:
+        """The unfinished queue entries a delete of ``recording_id`` would take
+        something from: those with a piece on it or a step that reads the recording
+        itself, else those that read, as a whole, a processing run the recording is
+        part of.
+
+        A dataset from a run and an export of a run name the processing run, not each
+        recording's run of it. Which processing runs hold the recording is looked up
+        here, in the run records, and only while something of this experiment waits.
+
+        Raises:
+            StoredFormatError: ``queue.json`` cannot be read.
+        """
+        readers = queued_readers(self.dir, recording_id=recording_id)
+        if readers or not queued_readers(self.dir):
+            return readers
+        for record in runs_store.list_runs(self._dir):
+            if recording_id not in (
+                record.get("recording_ids") or []
+            ) and recording_id not in (record.get("per_recording") or {}):
+                continue
+            readers = queued_readers(self.dir, run=("processing", record["id"]))
+            if readers:
+                return readers
+        return []
 
     def _active_runs_reading(self, recording_id: str) -> list[str]:
         """One line per run still using ``recording_id`` — empty when it may be deleted.
@@ -4913,6 +4971,7 @@ class Experiment:
                 run_id,
                 distill_pieces(record, label_compute, train_compute),
                 allowed,
+                inputs=_reads_recordings(recording_ids),
                 code=code,
                 undo=lambda: distill_store.delete_run(self._dir, run_id),
             )
@@ -5014,7 +5073,7 @@ class Experiment:
             inputs = keypoint_distill.teacher_inputs(teacher)
         else:
             label_compute = _stored_compute(config.get("label_compute"))
-            inputs = []
+            inputs = _reads_recordings(config.get("source_recording_ids") or [])
         train_compute = _stored_compute(config.get("train_compute"))
         allowed = distill_allowed_gpus(label_compute, train_compute)
         pieces = distill_pieces(record, label_compute, train_compute)
@@ -5560,7 +5619,7 @@ class Experiment:
                     label="labeling",
                     gpus_wanted=_gpus_wanted_by(plan["compute"]),
                     allowed_gpus=allowed,
-                    inputs=[],
+                    inputs=_reads_recordings(plan["recording_ids"]),
                 ),
                 code=code,
                 undo=lambda: datasets_store.delete_dataset(self._dir, dataset_id),
@@ -5880,7 +5939,16 @@ class Experiment:
         return _keypoints.import_example_set(self, yaml_path)
 
     def delete_example_set(self, set_id: str) -> None:
-        """Delete an example set no keypoint run lists."""
+        """Delete an example set no keypoint run lists.
+
+        **Refused while queued work reads the set** (§6 *What waits is protected from
+        deletion*): a keypoint detection run, a keypoint dataset or a keypoint distill
+        that waits reads the set's frames when it starts. The queue is asked first.
+
+        Raises:
+            FileNotFoundError: No such set.
+            ValueError: Queued work reads the set, or a keypoint run lists it.
+        """
         from detail.api import keypoints as _keypoints
 
         _keypoints.delete_example_set(self, set_id)
@@ -7038,9 +7106,9 @@ class Experiment:
             roots.root(EXPORT_ROOTS_KEY, alias).resolve()
         )
 
-        # What the run will read: the run, or the analysis run, it exports from.
-        reads = {"run": "processing", "analysis_run": "analysis"}.get(subject_kind)
-        inputs = [] if reads is None else [_reads(None, reads, subject_id)]
+        # What the run will read: the run, the analysis run or the recording it
+        # exports from.
+        inputs = _export_inputs(subject_kind, subject_id)
         # The copy is taken once the launch has passed its checks, and before its first
         # write in the experiment: a refused launch makes none (§6 *A run keeps its
         # code*).

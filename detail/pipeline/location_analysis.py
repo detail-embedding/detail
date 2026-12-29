@@ -109,6 +109,9 @@ class LocationExportModule(AnalysisModule):
     id_prefix = "an"
     requires = ["tracking"]
     selects = ("tracking", "tracking_run_id")
+    # The keypoint tracking run each recording's export also reads, when it has one
+    # (``keypoint_run_ids`` in the checked config).
+    aux_refs = (("keypoint_track", "keypoint_run_id"),)
     job_class = LocationAnalysisJob
     # One phase: this module has no distinct steps, only the same computation once per
     # recording — unlike a multi-phase module, "the plan" here is just the recording it names in

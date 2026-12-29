@@ -206,11 +206,15 @@ def test_distill_writes_its_record_pending_then_adds_the_run_to_the_queue(
         ("label", 0),
         ("train", 0),
     ]
-    assert (step["allowed_gpus"], step["inputs"], entry["record_before"]) == (
-        [],
-        [],
-        None,
-    )
+    assert (step["allowed_gpus"], entry["record_before"]) == ([], None)
+    # It reads its source recordings' video, so none can be deleted while it waits.
+    assert step["inputs"] == [
+        {
+            "recording_id": "recording_001",
+            "module_id": "recording",
+            "run_id": "recording_001",
+        }
+    ]
     # The launch started nothing: the record waits, and no coordinator has a pid.
     rec = distill_store.read_run(proj.dir, "distill_001")
     assert rec["status"] == "pending"

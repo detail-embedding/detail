@@ -15,6 +15,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from detail.api.queue import EXAMPLE_SET_INPUT
+from detail.api.queue import queued_readers
+from detail.api.queue import refuse_if_read
 from detail.core.errors import UserInputError
 from detail.core.examples import ExampleFrame, ExampleMark, ExampleSet
 from detail.core.skeleton import Skeleton
@@ -516,7 +519,22 @@ def export_example_set(
 
 
 def delete_example_set(experiment: "Experiment", set_id: str) -> None:
-    """Delete a set no ``keypoint_detect`` run lists (``storage.example_sets.delete_set``)."""
+    """Delete a set no ``keypoint_detect`` run lists (``storage.example_sets.delete_set``).
+
+    **Refused while queued work reads the set** (``DESIGN_PLAN.md`` §6 *What waits is
+    protected from deletion*). A keypoint run keeps a copy of the set's marks and reads
+    its frames from the set when it starts, which is after it has waited: a keypoint
+    detection run, a keypoint dataset, a keypoint distill. Such a run is listed by no
+    ``detect.yaml`` yet, so the storage check cannot see it. The queue is asked first.
+
+    Raises:
+        FileNotFoundError: No such set.
+        ValueError: Queued work reads the set, or a keypoint run lists it.
+    """
+    refuse_if_read(
+        f"example set {set_id}",
+        queued_readers(experiment.dir, run=(EXAMPLE_SET_INPUT, set_id)),
+    )
     example_store.delete_set(experiment.dir, set_id)
 
 
