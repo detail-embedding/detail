@@ -7058,6 +7058,13 @@ class Experiment:
             # mid-projection.
             if record_status not in ACTIVE_STATUSES + AUTHORED_STATUSES:
                 return False
+        if adopted is not None and another_accounts(run_dir):
+            # The job has ended: its worker wrote its last status. Whose queue it waited
+            # in no longer matters, and that queue cannot be asked from here, where its
+            # entry would never be seen to leave. (A copy of an experiment carries the
+            # references of the queue its runs were made in, too.)
+            set_status(run_dir, adopted, rundir.read_envelope(run_dir).get("error"))
+            return True
         # From here on something may be written. A job the queue lists is the queue's to
         # settle, so it is asked first, and only here: not once for every finished run.
         if self._queue_lists(_listing_kind(kind), run_id):

@@ -1064,6 +1064,30 @@ def test_another_accounts_run_is_left_alone_at_any_age(experiment, backstop, sta
     assert _files_of(_reference_folder(entry)) == before
 
 
+@pytest.mark.parametrize(
+    "backstop",
+    [b for b in BACKSTOPS if b.name.startswith("_reconcile_job_run(")],
+    ids=lambda b: b.name,
+)
+@pytest.mark.parametrize("ended_as", ["failed", "complete", "cancelled"])
+def test_a_job_that_has_ended_is_adopted_whoever_queued_it(
+    experiment, backstop, ended_as
+):
+    """Its worker wrote its last status into ``job.json``. Whose queue it waited in no
+    longer matters, and that queue cannot be asked from here, where its entry would never
+    be seen to leave: left alone, a job that failed in another account's queue went on
+    reading as waiting, and a copy of an experiment, which carries the references of the
+    queue its runs were made in, showed a failed run as it was before it failed."""
+    entry = _added_long_ago(
+        backstop, experiment, "waiting", "another queue of this computer"
+    )
+    queue_files.write_job_json(_reference_folder(entry), ended_as)
+
+    backstop.reconcile(experiment)
+
+    assert backstop.status(experiment) == ended_as
+
+
 @_each
 @pytest.mark.parametrize("state", ["waiting", "cut_off"])
 @pytest.mark.parametrize("reference", _NOT_ANOTHER_ACCOUNTS)
