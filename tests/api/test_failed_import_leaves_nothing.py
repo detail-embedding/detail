@@ -24,7 +24,8 @@ placed on a validation error): check everything before the first write, or build
 move into place only once the last check has passed (``core.atomic.staged_dir``), or remove
 what was made on any failure, Ctrl-C included. **This guard** snapshots the tree an import
 writes into, makes the import fail at its last step, and asserts the tree is byte-for-byte
-what it was.
+what it was. One thing is meant to change: a stream that does not go in is said on its
+recording, in ``import_status`` (#302), which ``_recording_tree`` reads apart from the rest.
 """
 
 from pathlib import Path
@@ -42,6 +43,7 @@ from detail.models import distilled
 from detail.models import imported as imported_store
 from detail.storage import experiment as experiment_store
 from detail.storage import models as models_store
+from detail.storage import recording as recording_store
 
 #: An id spent on a failed import stays spent (ids are never reused, #27), so the mark that
 #: records it may move; it is bookkeeping about ids, not a piece of the import.
@@ -55,6 +57,24 @@ def _tree(root: Path) -> dict[str, bytes | None]:
         for p in sorted(Path(root).rglob("*"))
         if p.name not in _ID_BOOKKEEPING
     }
+
+
+def _recording_tree(recording) -> dict[str, object]:
+    """A recording's tree, with its record read apart from how the last add went.
+
+    A stream that does not go in says so on the recording: ``import_status`` in
+    ``recording.yaml``, written under the record's lock (#302,
+    ``tests/api/test_import_doors.py``). That is the statement that nothing went in, not a
+    piece of the import, so the record is compared by what it holds besides that key, and
+    each test asserts the status by itself. Everything else is still byte for byte.
+    """
+    tree: dict[str, object] = dict(_tree(recording.dir))
+    tree.pop("recording.yaml.lock", None)
+    record = recording_store.read_recording(recording.dir)
+    tree["recording.yaml"] = {
+        key: value for key, value in record.items() if key != "import_status"
+    }
+    return tree
 
 
 def test_the_tree_snapshot_would_catch_an_empty_leftover_folder(tmp_path):
@@ -141,7 +161,7 @@ def test_a_stream_refused_at_its_last_check_leaves_no_folder(tmp_path):
     """
     exp = Experiment.create("proj", tmp_path)
     rec = exp.create_recording("r1")
-    before = _tree(rec.dir)
+    before = _recording_tree(rec)
 
     with pytest.raises(ValueError, match="covered_behaviors only applies"):
         rec.add_stream(
@@ -152,7 +172,8 @@ def test_a_stream_refused_at_its_last_check_leaves_no_folder(tmp_path):
             covered_behaviors=["a"],
         )
 
-    assert _tree(rec.dir) == before
+    assert _recording_tree(rec) == before
+    assert rec.import_status == "failed"
 
 
 class _InterruptedImporter(StreamImporter):
@@ -178,12 +199,13 @@ def test_a_stream_import_stopped_mid_parse_leaves_no_folder(tmp_path, monkeypatc
     monkeypatch.setitem(STREAM_IMPORTERS, "interrupted", _InterruptedImporter)
     exp = Experiment.create("proj", tmp_path)
     rec = exp.create_recording("r1")
-    before = _tree(rec.dir)
+    before = _recording_tree(rec)
 
     with pytest.raises(KeyboardInterrupt):
         rec.add_stream("pose", _pose_csv(tmp_path), "interrupted")
 
-    assert _tree(rec.dir) == before
+    assert _recording_tree(rec) == before
+    assert rec.import_status == "cancelled"
 
 
 def test_a_folder_left_by_an_older_failed_import_does_not_mix_into_the_retry(tmp_path):
