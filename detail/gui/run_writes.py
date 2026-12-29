@@ -15,12 +15,19 @@ own writes, and only while it is alive: ``done`` and ``failed`` callbacks of a p
 are dropped, and the writes themselves carry on. Quitting the app is the one exit that can still
 lose them, so the shell asks first (:func:`pending`, ``app.py::closeEvent``).
 
+Writes that wait together may land together. A label's own write is a small file, and what follows
+it is a rebuild the size of the study, so writes queued with the same ``together`` run one after
+another inside it, on one worker, and share what it does at its end
+(``AuthoredRun.one_projection``). They land, or fail, as one.
+
 A page that opens while a run's writes are still landing reads the run as it stands, then reads it
 again once the queue is idle (:meth:`RunWriteQueue.when_idle`) — or it would show the run without
 the writes that were still in flight.
 """
 
+import contextlib
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +45,7 @@ class _Write:
     done: Callable[[object], None] | None
     failed: Callable[[Exception], None] | None
     title: str
+    together: Callable[[], AbstractContextManager] | None
 
 
 class RunWriteQueue(QObject):
@@ -52,12 +60,13 @@ class RunWriteQueue(QObject):
         self.key = key
         self._writes: list[_Write] = []
         self._writer: BackgroundCall | None = None
-        self._current: _Write | None = None
+        #: The writes the worker is running, then those of them whose page has yet to hear.
+        self._current: list[_Write] = []
         self._when_idle: list[tuple[QObject | None, Callable[[], None]]] = []
 
     def count(self) -> int:
-        """Writes not yet on disk: the one running and every one queued behind it."""
-        return len(self._writes) + (1 if self._writer is not None else 0)
+        """Writes not yet on disk: those running and every one queued behind them."""
+        return len(self._writes) + len(self._current)
 
     def busy(self) -> bool:
         return self.count() > 0
@@ -70,14 +79,16 @@ class RunWriteQueue(QObject):
         done: Callable[[object], None] | None = None,
         failed: Callable[[Exception], None] | None = None,
         title: str = "Not saved",
+        together: Callable[[], AbstractContextManager] | None = None,
     ) -> None:
         """Queue ``work`` behind every write already queued for this run.
 
         ``done(result)`` / ``failed(exc)`` run on the UI thread, and only while ``owner`` is
         alive; ``work`` runs whatever happens to ``owner``. ``title`` heads the message shown
-        when a write fails after its page has gone.
+        when a write fails after its page has gone. Neighbors in the queue with an equal
+        ``together`` run inside one ``with together():`` (module docstring).
         """
-        self._writes.append(_Write(work, owner, done, failed, title))
+        self._writes.append(_Write(work, owner, done, failed, title, together))
         self._next()
 
     def when_idle(self, then: Callable[[], None], *, owner: QObject | None) -> None:
@@ -88,7 +99,7 @@ class RunWriteQueue(QObject):
         self._when_idle.append((owner, then))
 
     def _next(self) -> None:
-        if self._writer is not None:
+        if self._current:
             return
         if not self._writes:
             waiting, self._when_idle = self._when_idle, []
@@ -98,37 +109,47 @@ class RunWriteQueue(QObject):
             self.idle.emit()
             hub().changed.emit()
             return
-        write = self._writes.pop(0)
-        writer = BackgroundCall(write.work, receiver=self)
-        self._writer, self._current = writer, write
+        batch = [self._writes.pop(0)]
+        together = batch[0].together
+        while together is not None and self._writes:
+            if self._writes[0].together != together:
+                break
+            batch.append(self._writes.pop(0))
+
+        def work() -> list:
+            with together() if together is not None else contextlib.nullcontext():
+                return [write.work() for write in batch]
+
+        writer = BackgroundCall(work, receiver=self)
+        self._writer, self._current = writer, batch
         writer.done.connect(self._on_done)
         writer.failed.connect(self._on_failed)
         writer.finished.connect(writer.deleteLater)
         writer.start()
 
-    def _on_done(self, result) -> None:
-        write = self._current
-        self._writer = self._current = None
-        if write is not None and write.done is not None and _owner_alive(write):
-            write.done(result)
+    def _on_done(self, results: list) -> None:
+        self._writer = None
+        for result in results:
+            write = self._current.pop(0)
+            if write.done is not None and _owner_alive(write):
+                write.done(result)
         self._next()
 
     def _on_failed(self, exc) -> None:
         """Every write queued behind a failed one was made assuming it: drop them all, and tell
         each page still open once. A failure nobody is left to hear is shown on its own.
         """
-        write = self._current
-        dropped = [write, *self._writes] if write is not None else list(self._writes)
-        self._writer = self._current = None
-        self._writes = []
+        dropped = [*self._current, *self._writes]
+        self._writer = None
+        self._current, self._writes = [], []
         told: set[int] = set()
         for each in dropped:
             if each.failed is None or not _owner_alive(each) or id(each.owner) in told:
                 continue
             told.add(id(each.owner))
             each.failed(exc)
-        if write is not None and id(write.owner) not in told:
-            report_orphan_failure(write.title, exc)
+        if dropped and id(dropped[0].owner) not in told:
+            report_orphan_failure(dropped[0].title, exc)
         self._next()
 
 

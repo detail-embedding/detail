@@ -1163,6 +1163,37 @@ def _settle(qapp, interpret):
     assert _drain(qapp, lambda: not interpret.writes_pending())
 
 
+def test_labels_typed_while_one_is_written_share_one_rebuild(qapp, fitted, monkeypatch):
+    """Each waited for a rebuild of its own, tens of seconds apiece over a large study. The undo
+    of a label still waiting has to find what that label's write did."""
+    import threading
+
+    _experiment, handle, workspace = _workspace(qapp, fitted)
+    interpret = workspace._interpret
+    a, b = interpret._view.children(interpret._view.root)
+    started, release = threading.Event(), threading.Event()
+    rebuilt = []
+    real = type(handle)._project
+
+    def held(self, **kwargs):
+        rebuilt.append(1)
+        started.set()
+        assert release.wait(20)
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(type(handle), "_project", held)
+    interpret._label(a, "first")
+    assert started.wait(20)
+    interpret._label(b, "second")
+    interpret._label(b, "third")
+    interpret.undo()
+    assert interpret._writes.count() == 4, "the one held and the three behind it"
+    release.set()
+    _settle(qapp, interpret)
+    assert handle.state().node_names == {str(a): "first", str(b): "second"}
+    assert len(rebuilt) == 2 and not handle.artifact_stale
+
+
 def test_typing_an_existing_name_says_it_adds_to_that_label(qapp, fitted):
     """Two clusters given one name are one label (§22), and the box says so before the click:
     the button reads "Add to ‘moving’", not "Label"."""

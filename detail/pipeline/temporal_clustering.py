@@ -30,8 +30,12 @@ Three things differ from the removed pose module, and none of them is cosmetic:
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import numpy as np
+import psutil
 
 from detail.core import run_selection
 from detail.core.installed import is_importable
@@ -43,6 +47,7 @@ from detail.executor.runners import (
     register_analysis_module,
 )
 from detail.pipeline.behavior_artifact import (
+    UNIT_READERS,
     UnitFrames,
     bring_frame_views_current,
     coverage_for,
@@ -183,8 +188,50 @@ def load_timeline(experiment_root, embed_run_id: str, recording_id: str, subject
     return load_track_timeline(recording_dir, embed_run_id, subject)
 
 
+#: The most of the free memory a run's kept timelines may take (``project_artifact``'s
+#: ``timelines``): 16 bytes a frame, so 500 one-hour recordings are about 860 MB.
+_TIMELINES_SHARE = 0.1
+
+
+def _free_memory_bytes() -> int:
+    return int(psutil.virtual_memory().available)
+
+
+def _timelines(experiment_root, state, recording_ids: list[str], kept: dict | None):
+    """Each recording's :func:`load_timeline`, in order, a few read at a time.
+
+    ``kept`` is filled for the next call, and emptied again if it would take more than
+    ``_TIMELINES_SHARE`` of the memory that is free: a study too large to keep is read each time.
+    """
+    kept = {} if kept is None else kept
+
+    def read(recording_id: str):
+        unit = (recording_id, state.embed_run_for(recording_id), state.track_id)
+        found = kept.get(unit)
+        return unit, found or load_timeline(
+            experiment_root, unit[1], recording_id, state.track_id
+        )
+
+    room = None if kept else _TIMELINES_SHARE * _free_memory_bytes()
+    with ThreadPoolExecutor(max_workers=UNIT_READERS) as pool:
+        for unit, timeline in pool.map(read, recording_ids):
+            if room is not None:
+                kept[unit] = timeline
+                room -= sum(column.nbytes for column in timeline)
+                if room < 0:
+                    kept.clear()
+                    room = None
+            yield timeline
+
+
 def project_artifact(
-    experiment_root, run_dir, *, progress=None, fit=None, reuse: bool = False
+    experiment_root,
+    run_dir,
+    *,
+    progress=None,
+    fit=None,
+    reuse: bool = False,
+    timelines: dict | None = None,
 ) -> Path:
     """Rebuild the §19 behavior artifact from this run's stored fit.
 
@@ -194,6 +241,9 @@ def project_artifact(
     **With no granularity chosen the artifact is still written**, with real coverage and an empty
     vocabulary — §21 requires it: an ``open`` run *has* an artifact, because the statistics are
     what the user is deciding against.
+
+    ``timelines`` is the caller's to keep between edits: each recording's timeline is read into it
+    once, since an edit changes no embedding (``_timelines``).
     """
     run_dir = Path(run_dir)
     state = temporal_runs.read_temporal_state(run_dir)
@@ -207,19 +257,15 @@ def project_artifact(
 
     loaded = fit if fit is not None else _load_fit(run_dir, method)
 
-    instances: list = []
     coverage: list = []
     analyzed: dict[tuple, object] = {}
     frames_of: dict[str, UnitFrames] = {}
     recordings = list(state.source_recording_ids)
-    for index, recording_id in enumerate(recordings):
+    timelines = _timelines(experiment_root, state, recordings, timelines)
+    for index, (recording_id, (frame_idx, t_ns)) in enumerate(
+        zip(recordings, timelines)
+    ):
         report("projecting", index / max(len(recordings), 1), recording_id)
-        frame_idx, t_ns = load_timeline(
-            experiment_root,
-            state.embed_run_for(recording_id),
-            recording_id,
-            state.track_id,
-        )
         # Coverage is built from these rows, so the frame view must be too, or the windowed
         # denominator disagrees with the observed time it is supposed to refine.
         analyzed[(recording_id, state.track_id)] = t_ns
@@ -231,10 +277,13 @@ def project_artifact(
     # has instances, labelled or not.
     from detail.api import authored_run
 
-    for instance in authored_run.labelled_instances(loaded, method, state):
-        row = _row_for(method, loaded, instance, state, frames_of)
-        if row is not None:
-            instances.append(row)
+    instances = _rows_for(
+        method,
+        loaded,
+        authored_run.labelled_instances(loaded, method, state),
+        state,
+        frames_of,
+    )
 
     report("writing", 0.0, "behavior output")
     # Every unit of this run reads the same embedding run, which is what the fit was given.
@@ -293,32 +342,68 @@ def member_resolver(method, fit):
     return resolve
 
 
-def _row_for(method, fit, instance, state, frames_of):
-    """One ``BehaviorInstance`` from a method instance, resolved back to a recording and time.
+def _rows_for(method, fit, instances: list, state, frames_of: dict) -> list:
+    """One ``BehaviorInstance`` per method instance, resolved back to a recording and time.
 
     **Asked of the method, not read off the fit.** §22: "the module never looks inside a fit".
     Indexing the fit's own arrays here worked for exactly as long as there was one method — the
     second one stores rows rather than bouts, and the module raised deep inside a reprojection.
     An instance the method cannot place is dropped rather than written, because a row claiming a
     span across two recordings is worse than a missing one.
+
+    What is the same for every instance is asked once: the labels' order, a recording's frames.
+    A large study has millions of instances, and asking per instance was most of an edit.
     """
     from detail.api import authored_run
     from detail.storage import behavior_output
 
-    where = method.resolve(fit, instance)
-    if not where:
-        return None
+    label_of = authored_run.source_labels(state)
+    placed: list[tuple[str, int, int, int, str]] = []
+    at: dict[str, list[int]] = {}
+    for instance in instances:
+        where = method.resolve(fit, instance)
+        if not where:
+            continue
+        recording_id = where["recording_id"]
+        at.setdefault(recording_id, []).append(len(placed))
+        placed.append(
+            (
+                recording_id,
+                int(where["t_ns"]),
+                int(where["end_t_ns"]),
+                int(where["subject"]),
+                label_of(instance.cluster_id),
+            )
+        )
     # The method's own frame fields are trajectory positions; the video frame comes from time.
-    frames = frames_of[where["recording_id"]]
-    return behavior_output.BehaviorInstance(
-        recording_id=where["recording_id"],
-        subject=int(where["subject"]),
-        t_ns=int(where["t_ns"]),
-        end_t_ns=int(where["end_t_ns"]),
-        start_frame=frames.frame_at(where["t_ns"]),
-        end_frame=frames.frame_at(where["end_t_ns"]),
-        source_label=authored_run.source_label_of(instance.cluster_id, state),
-    )
+    frames = np.zeros((len(placed), 2), dtype=np.int64)
+    for recording_id, rows in at.items():
+        spans = np.array([placed[row][1:3] for row in rows], dtype=np.int64)
+        frames[rows] = frames_of[recording_id].frames_at(spans)
+    # Named here as the writer would name them (``behavior_output._expand``), which then keeps
+    # each row rather than copying it.
+    names = {source: name or "" for source, name in state.names.items()}
+    paths = {
+        source: state.resolved_paths.get(source) or name
+        for source, name in names.items()
+    }
+    return [
+        behavior_output.BehaviorInstance(
+            recording_id=recording_id,
+            subject=subject,
+            t_ns=t_ns,
+            end_t_ns=end_t_ns,
+            start_frame=start_frame,
+            end_frame=end_frame,
+            source_label=source_label,
+            label=names.get(source_label, ""),
+            label_path=paths.get(source_label, ""),
+        )
+        for (recording_id, t_ns, end_t_ns, subject, source_label), (
+            start_frame,
+            end_frame,
+        ) in zip(placed, frames.tolist())
+    ]
 
 
 def _manifest(run_id: str, record: dict, state, method, fit=None) -> dict:

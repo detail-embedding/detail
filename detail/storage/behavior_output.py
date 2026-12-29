@@ -33,6 +33,9 @@ Three contracts, each enforced here rather than remembered by producers:
 
 import csv
 import hashlib
+import operator
+from collections.abc import Iterable
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -536,16 +539,22 @@ def _expand(
         labels = names.get(row.source_label)
         here = paths.get(row.source_label) or []
         if labels:
-            expanded_rows = [
-                replace(
-                    row,
-                    label=label,
-                    label_path=(here[i] if i < len(here) else "") or label,
-                )
+            wanted = [
+                (label, (here[i] if i < len(here) else "") or label)
                 for i, label in enumerate(labels)
             ]
         else:
-            expanded_rows = [replace(row, label_path=row.label_path or row.label)]
+            wanted = [(row.label, row.label_path or row.label)]
+        # A row that already reads as it should is kept, not copied: unlabelled time, and every
+        # row of an artifact being written again.
+        expanded_rows = [
+            (
+                row
+                if (row.label, row.label_path) == names_it
+                else replace(row, label=names_it[0], label_path=names_it[1])
+            )
+            for names_it in wanted
+        ]
         for expanded in expanded_rows:
             key = (expanded.instance_id, expanded.label)
             if key in emitted:
@@ -555,9 +564,13 @@ def _expand(
     return out
 
 
-def _write_csv(path: Path, columns: list[str], rows: list[list]) -> None:
+def _write_csv(path: Path, columns: list[str], rows: Iterable) -> None:
     """Write one CSV atomically. ``csv.writer``, never manual joins — a behavior label may
-    contain a comma (§3)."""
+    contain a comma (§3).
+
+    ``rows`` is read once, a row at a time: a large study has millions. ``None`` is an empty
+    cell, which is what every nullable column here means by "not known", never a fabricated 0.
+    """
     tmp = path.parent / (path.name + ".tmp")
     with open(tmp, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -585,21 +598,21 @@ def write_instance_features(
     byte-identical file (§18.5's re-export rule, one artifact over).
     """
     run_dir = Path(run_dir)
-    rows = []
-    for instance_id in sorted(positions):
-        cx, cy = positions[instance_id]
-        finite = cx == cx and cy == cy  # NaN is the only value unequal to itself
-        row = [
-            instance_id,
-            _cell(cx if finite else None),
-            _cell(cy if finite else None),
-        ]
-        if example_ids is not None:
-            row.append("true" if instance_id in example_ids else "false")
-        rows.append(row)
+
+    def rows() -> Iterator[tuple]:
+        for instance_id in sorted(positions):
+            cx, cy = positions[instance_id]
+            if not (cx == cx and cy == cy):  # NaN is the only value unequal to itself
+                cx = cy = None
+            if example_ids is None:
+                yield instance_id, cx, cy
+            else:
+                example = "true" if instance_id in example_ids else "false"
+                yield instance_id, cx, cy, example
+
     path = run_dir / FEATURES_FILENAME
     columns = FEATURE_COLUMNS + ([EXAMPLE_COLUMN] if example_ids is not None else [])
-    _write_csv(path, columns, rows)
+    _write_csv(path, columns, rows())
     return path
 
 
@@ -650,26 +663,19 @@ def read_instance_features(run_dir: Path | str) -> dict | None:
     return out
 
 
-def _cell(value) -> str:
-    """A nullable value as a CSV cell — ``None`` is an empty cell, never a fabricated 0."""
-    return "" if value is None else str(value)
-
-
-def _instance_values(row: BehaviorInstance) -> list:
-    """One CSV row, **derived from ``INSTANCE_COLUMNS``** rather than hand-listed beside it.
-
-    The hand-written version was complete on the day it was written and silently incomplete the
-    moment a field was added: the header would carry ``label_path`` and every row would be one
-    cell short, which `csv.writer` writes without complaint. Same class as a hand-written
-    ``record["params"]`` — the list and the thing it describes have to be one object.
-    """
-    return [_cell(getattr(row, column)) for column in INSTANCE_COLUMNS]
+#: One CSV row, **derived from ``INSTANCE_COLUMNS``** rather than hand-listed beside it.
+#:
+#: The hand-written version was complete on the day it was written and silently incomplete the
+#: moment a field was added: the header would carry ``label_path`` and every row would be one
+#: cell short, which `csv.writer` writes without complaint. Same class as a hand-written
+#: ``record["params"]`` — the list and the thing it describes have to be one object.
+_instance_values = operator.attrgetter(*INSTANCE_COLUMNS)
 
 
 def _coverage_values(row: CoverageRow) -> list:
     return [
         row.recording_id,
-        _cell(row.subject),
+        row.subject,
         row.start_t_ns,
         row.end_t_ns,
         row.observed_ns,
@@ -708,7 +714,7 @@ def write_behavior_output(
     _write_csv(
         run_dir / INSTANCES_FILENAME,
         INSTANCE_COLUMNS,
-        [_instance_values(row) for row in rows],
+        map(_instance_values, rows),
     )
     _write_csv(
         run_dir / COVERAGE_FILENAME,
@@ -841,9 +847,7 @@ def write_stream_csv(
     for row in source:
         label = row.label or (row.source_label if keep_unnamed else "")
         if row.recording_id == recording_id and label:
-            rows.append(
-                [row.start_frame, row.end_frame, label, _cell(row.subject), origin]
-            )
+            rows.append([row.start_frame, row.end_frame, label, row.subject, origin])
     _write_csv(path, STREAM_COLUMNS, rows)
     return path
 

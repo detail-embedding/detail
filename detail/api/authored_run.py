@@ -17,6 +17,7 @@ rebuild its artifact — and inherits the rest.
 import contextlib
 import dataclasses
 import threading
+from collections.abc import Callable
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Self
@@ -107,19 +108,21 @@ def name_path(tree, node: int, node_names: dict) -> list[str]:
 UNLABELLED = "unlabelled"
 
 
-def source_label_of(group: int, state) -> str:
-    """The artifact's ``source_label`` for an ``instances_for`` group: the **label id** (§22).
+def source_labels(state) -> Callable[[int], str]:
+    """The artifact's ``source_label`` for each ``instances_for`` group: the **label id** (§22).
 
     ``labelled_instances`` hands the method one group per label, numbered in label order, so the
     group is an index into ``run_labels.order(state.labels)``. Keyed by label rather than by node so
     the clusters of one label are one behavior in the output — and so a rename, which changes no
     id, moves no instance.
+
+    A look-up over the state rather than a question per instance: the order was sorted again for
+    each of a study's millions of instances.
     """
     from detail.storage import run_labels
 
-    if int(group) < 0:
-        return UNLABELLED
-    return run_labels.order(state.labels)[int(group)]
+    order = run_labels.order(state.labels)
+    return lambda group: UNLABELLED if int(group) < 0 else order[int(group)]
 
 
 def ancestors(tree, node: int) -> list[int]:
@@ -1113,6 +1116,20 @@ def _as_label(source_label: str) -> int | str:
         return source_label
 
 
+@contextlib.contextmanager
+def _rebuild_of_saved_edits(run_id: str) -> Iterator[None]:
+    """Around the rebuild of an artifact whose edits are already on disk."""
+    try:
+        yield
+    except OperationCancelled:
+        raise
+    except Exception as exc:
+        # Re-raised, not handled: the state is already written and the stale mark stays down, so
+        # the error has to say the change was saved (#24) — the bare cause ("no embedded rows
+        # for track 0") read as the edit having failed.
+        raise analysis_store.RebuildFailedError(run_id, exc) from exc
+
+
 class AuthoredRun(AnalysisRun):
     """An analysis run whose result is authored in place after its compute finishes (§21).
 
@@ -1624,17 +1641,62 @@ class AuthoredRun(AnalysisRun):
             self._write_state(state)
             self._log({"op": op, **(entry or {})})
             if reproject:
-                try:
-                    self._project(progress=progress, reuse=reuse)
-                except OperationCancelled:
-                    raise
-                except Exception as exc:
-                    # Re-raised, not handled: the state is already written and the stale mark
-                    # stays down, so the error has to say the change was saved (#24) — the bare
-                    # cause ("no embedded rows for track 0") read as the edit having failed.
-                    raise analysis_store.RebuildFailedError(self.id, exc) from exc
-                self._set_stale(False)
+                block = self._projection_block()
+                if block is None:
+                    with _rebuild_of_saved_edits(self.id):
+                        self._project(progress=progress, reuse=reuse)
+                    self._set_stale(False)
+                elif block.reuse is None:
+                    block.reuse = reuse
         return self
+
+    def _projection_block(self) -> threading.local | None:
+        """The :meth:`one_projection` block this thread is in, or ``None``."""
+        block = self.__dict__.get("_block")
+        return block if getattr(block, "open", False) else None
+
+    def one_projection(
+        self, *, progress=None
+    ) -> contextlib.AbstractContextManager[None]:
+        """Within this block, on this thread, edits share one rebuild of the artifact, at its end.
+
+        An edit's own part is a small file; the rebuild after it is a row per bout of the study.
+        Edits that wait for each other therefore rebuilt the artifact once each, and only the last
+        rebuild was ever read. Each edit still checks, writes its state and logs itself as it is
+        made. The run stays marked stale until the rebuild lands, as during any edit, so nothing
+        in the block may read the artifact, and a kill leaves what a killed edit does.
+
+        An edit that raises ends the block; the ones before it stand, and are rebuilt for. Its
+        error is the one the caller gets, even if that rebuild fails too: the run is then still
+        marked stale, and ``RebuildFailedError`` would say the edit was saved.
+        """
+        self._refuse_if_read_only("one_projection")
+        block = self.__dict__.setdefault("_block", threading.local())
+
+        @contextlib.contextmanager
+        def edits() -> Iterator[None]:
+            if getattr(block, "open", False):
+                yield  # an outer block rebuilds for this one
+                return
+            block.open, block.reuse = True, None
+
+            def rebuild() -> None:
+                block.open = False
+                if block.reuse is not None:
+                    with _edit_lock(self._run_dir()):
+                        with _rebuild_of_saved_edits(self.id):
+                            self._project(progress=progress, reuse=block.reuse)
+                        self._set_stale(False)
+
+            try:
+                yield
+            except BaseException:
+                with contextlib.suppress(analysis_store.RebuildFailedError):
+                    rebuild()
+                raise
+            rebuild()
+
+        return edits()
 
     #: Every method on this class that writes to the run directory.
     #:
@@ -1645,6 +1707,7 @@ class AuthoredRun(AnalysisRun):
     #: unguarded ``finalize()`` on a view would finish the run somebody was only looking at.
     _WRITE_METHODS = (
         "_edit",
+        "one_projection",
         "reproject",
         "bring_frame_views_current",
         "pin",
@@ -2132,8 +2195,16 @@ class SnapshotViewMixin:
     #: (``NodeCacheMixin._sync_clip_edits``), so sharing the run's would show one's edits on the
     #: other.
     #: ``_held`` too (:meth:`AuthoredRun.artifact_held`): shared, a view asked inside its run's
-    #: block would answer from the run's artifact, not from its own frozen one.
-    _NOT_INHERITED = ("editable", "_node_view", "_clip_edit_stamp", "_held", *_CACHES)
+    #: block would answer from the run's artifact, not from its own frozen one. ``_block``
+    #: (:meth:`AuthoredRun.one_projection`) is the run's own in the same way.
+    _NOT_INHERITED = (
+        "editable",
+        "_node_view",
+        "_clip_edit_stamp",
+        "_held",
+        "_block",
+        *_CACHES,
+    )
 
     def __init__(self, run, snapshot_id: str, record: dict) -> None:
         self.__dict__.update(run.__dict__)

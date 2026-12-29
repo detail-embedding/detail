@@ -108,3 +108,27 @@ def test_unsorted_kinematics_are_sorted_before_the_binary_search():
     assert got["a"] == pytest.approx(
         (0.3, 0.3)
     )  # the rows at 0 and 100, not the first two
+
+
+def test_every_position_is_exactly_the_mean_of_the_usable_rows():
+    """To the last digit: a position is kept in a file across edits, so two ways of adding the
+    same rows would rewrite it."""
+    rng = np.random.default_rng(3)
+    t_ns = np.arange(3000) * 33_333_333
+    cx, cy = rng.random(3000), rng.random(3000)
+    cx[rng.integers(0, 3000, 40)] = np.nan
+    edges = np.sort(rng.integers(0, 3000, (400, 2)), axis=1)
+    rows = [
+        _instance(f"i{n}", int(t_ns[a]), int(t_ns[b])) for n, (a, b) in enumerate(edges)
+    ]
+    rows.append(_instance("between rows", 1, 2))
+    got = positions.instance_positions(rows, {UNIT: _kin(t_ns, cx, cy)})
+    clean = 0
+    for n, (a, b) in enumerate(edges):
+        ok = np.isfinite(cx[a : b + 1])
+        clean += bool(ok.all())
+        if ok.any():
+            want = (float(cx[a : b + 1][ok].mean()), float(cy[a : b + 1][ok].mean()))
+            assert got[f"i{n}"] == want
+    assert 0 < clean < len(edges), "both ways of adding must be reached"
+    assert np.isnan(got["between rows"]).all()

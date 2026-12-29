@@ -1541,19 +1541,32 @@ class Recording:
             self._experiment_dir, tasks, {self.id: self.name}, progress
         )
 
-    def kinematics(self, embed_run_id: str, track_id: int = 0) -> dict | None:
+    def kinematics(
+        self,
+        embed_run_id: str,
+        track_id: int = 0,
+        *,
+        columns: Sequence[str] | None = None,
+    ) -> dict | None:
         """Where the subject was on each embedded frame (§14), or ``None`` if none was written.
 
         ``{frame_idx, t_ns, cx_norm, cy_norm, mask_area_norm, bbox_norm}``, all normalized to the
         frame so two recordings of different resolutions are comparable. The same rows, in the
         same order, as the embedding run's own — without reading the embedding column beside it.
+        ``columns`` names the ones to read; every one of them by default.
 
         ``None`` when the run embedded no frame of this track: an empty track, or a run that
         stopped before it wrote one.
         """
+        from detail.api.run_preview import KINEMATICS_COLUMNS
         from detail.api.run_preview import load_track_kinematics
 
-        return load_track_kinematics(self.dir, embed_run_id, track_id)
+        return load_track_kinematics(
+            self.dir,
+            embed_run_id,
+            track_id,
+            columns=tuple(columns or KINEMATICS_COLUMNS),
+        )
 
     # --- streams (Section 3) ------------------------------------------------ #
     def add_stream(

@@ -19,6 +19,7 @@ test_labels_queued_when_the_page_is_left_still_reach_the_run`` (INTERPRET) and
 (AUDIT). This file holds the queue's own contract and the quit prompt.
 """
 
+import contextlib
 import threading
 
 import pytest
@@ -74,6 +75,84 @@ def test_writes_queued_by_a_page_that_has_gone_still_run_in_order(qapp, tmp_path
     assert drain_until(qapp, lambda: not queue.busy(), 10_000)
     assert written == [0, 1, 2], "a write was lost or run out of order"
     assert heard == [], "a page that has gone was called back"
+
+
+def _batches(log: list):
+    """A ``together`` that logs where each batch starts and ends."""
+
+    @contextlib.contextmanager
+    def together():
+        log.append("open")
+        try:
+            yield
+        finally:
+            log.append("close")
+
+    return together
+
+
+def test_writes_that_wait_together_land_together_and_in_order(qapp, tmp_path):
+    """The first is written alone, since nothing waited with it; a write that shares nothing
+    keeps its place between two that do."""
+    queue = run_writes.queue_for(_Run(tmp_path))
+    page = QWidget()
+    gate = threading.Event()
+    log: list = []
+    left: list[int] = []
+    together = _batches(log)
+
+    def submit(name, together):
+        def work():
+            if name == "a":
+                assert gate.wait(10)
+            log.append(name)
+            return name
+
+        def done(result):
+            assert result == name
+            left.append(queue.count())
+
+        queue.submit(work, owner=page, done=done, together=together)
+
+    submit("a", together)
+    for name in "bc":
+        submit(name, together)
+    submit("alone", None)
+    for name in "de":
+        submit(name, together)
+    assert queue.count() == 6
+    gate.set()
+    assert drain_until(qapp, lambda: not queue.busy(), 10_000)
+    assert log == (
+        ["open", "a", "close", "open", "b", "c", "close", "alone"]
+        + ["open", "d", "e", "close"]
+    )
+    # Each page is told of each write, and only the last finds the queue empty.
+    assert left == [5, 4, 3, 2, 1, 0]
+
+
+def test_a_failure_in_a_batch_is_told_once_and_drops_the_rest(qapp, tmp_path):
+    queue = run_writes.queue_for(_Run(tmp_path))
+    page = QWidget()
+    gate = threading.Event()
+    log: list = []
+    failed: list = []
+    together = _batches(log)
+
+    def boom():
+        raise OSError("disk full")
+
+    for work in (lambda: gate.wait(10), boom, lambda: log.append("after")):
+        queue.submit(
+            work,
+            owner=page,
+            failed=lambda exc: failed.append(str(exc)),
+            together=together,
+        )
+    gate.set()
+    assert drain_until(qapp, lambda: not queue.busy(), 10_000)
+    assert failed == ["disk full"] and "after" not in log
+    assert log == ["open", "close", "open", "close"]
 
 
 def test_one_queue_per_run_directory(qapp, tmp_path):
