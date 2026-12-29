@@ -105,6 +105,14 @@ def derive_set(root: Path) -> dict[str, dict[str, dict]]:
 #: still matches the new shape, which only adds: ``gpus`` is optional, and so is every
 #: setting a one-recording run brings. The set #287 builds holds them, and takes the two
 #: lines out.
+#:
+#: Two more come with what a waiting run says of its queue (#285, *Two accounts on one
+#: computer*). The queue's id file is one more file of the queue's folder, and waits for
+#: its saved shape like the queue's others. A run's libraries reference has a new
+#: revision with the three members that say where the run waits; its saved shape is
+#: written from a fresh build, and the three are optional in it, since the build also
+#: holds a reference as it was written before them (the older shape
+#: ``libraries_before_the_queue_reference``), which is what every committed set holds.
 _NO_QUEUE_SET = (
     "no set has been built since the job queue was added (#281); the set that holds "
     "one, and its saved shape, come with #287"
@@ -118,7 +126,9 @@ NO_SAMPLE_YET: dict[tuple[str, int, int], str] = {
     ("job_envelope", 1, 3): _NO_QUEUED_RUN_SET,
     ("processing_run", 1, 2): _NO_QUEUED_RUN_SET,
     ("queue_file", 1, 1): _NO_QUEUE_SET,
+    ("queue_id", 1, 1): _NO_QUEUE_SET,
     ("queue_request", 1, 1): _NO_QUEUE_SET,
+    ("run_libraries", 1, 2): _NO_QUEUED_RUN_SET,
     ("queue_env", 1, 1): (
         "the environment of the process that launched a queued run is the user's own "
         "(private paths and names), so no sample set holds one"

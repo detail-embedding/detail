@@ -95,6 +95,81 @@ def test_the_reference_holds_the_launchers_python_and_libraries(tmp_path):
     assert run_facts.read_libraries(path) == record
 
 
+_WAITS = {
+    "computer_id": "7e577e577e57",
+    "queue": "0123456789abcdef",
+    "reads": {
+        "inputs": [
+            {"recording_id": "recording_001", "module_id": "detection", "run_id": "d1"},
+            {"recording_id": None, "module_id": "model", "run_id": "model_002"},
+        ],
+        "recordings": ["recording_001"],
+    },
+}
+
+
+def test_the_reference_says_where_its_run_waits(tmp_path):
+    """A launch writes which queue the run waits in and what the run will read, for
+    another account of the computer, which cannot read that queue (#285). The queue is
+    named by a random token: nothing says who someone is."""
+    copy = code_stand_in.session_copy()
+    path = tmp_path / "run" / "libraries.yaml"
+    written = run_facts.record_libraries(
+        path, entry="q3f9a1c", copy_root=copy.root, waits=_WAITS
+    )
+    record = _on_disk(path)
+    assert list(record) == [
+        "schema_version",
+        "entry",
+        "computer_id",
+        "queue",
+        "reads",
+        "python",
+        "libraries",
+    ]
+    assert run_facts.WAITS_MEMBERS == ("computer_id", "queue", "reads")
+    assert {name: record[name] for name in run_facts.WAITS_MEMBERS} == _WAITS
+    assert written == {
+        key: value for key, value in record.items() if key != "schema_version"
+    }
+    assert run_facts.read_libraries(path) == record
+    # A worker compares the python and the libraries, as before.
+    run_facts.check_libraries(path)
+
+
+@pytest.mark.parametrize("missing", run_facts.WAITS_MEMBERS)
+def test_where_a_run_waits_is_written_whole_or_not_at_all(tmp_path, missing):
+    """The three members are read together: a reference with two of them would be
+    read as one from before they existed."""
+    copy = code_stand_in.session_copy()
+    path = tmp_path / "libraries.yaml"
+    waits = {name: value for name, value in _WAITS.items() if name != missing}
+    with pytest.raises(KeyError) as refused:
+        run_facts.record_libraries(path, entry="q1", copy_root=copy.root, waits=waits)
+    assert refused.value.args == (missing,)
+    assert not path.exists()
+
+
+def test_a_copied_reference_keeps_where_its_run_waits(tmp_path):
+    """The new run of a cut-off single job waits in the queue of the run it replaces,
+    and a reference put back is put back as it was: the three members are kept."""
+    recorded = {
+        "schema_version": 1,
+        "entry": "q3f9a1c",
+        **_WAITS,
+        "python": "3.0.1",
+        "libraries": {"numpy": "0.0.1"},
+    }
+    path = tmp_path / "libraries.yaml"
+    run_facts.copy_libraries(path, recorded, entry="q0000aa")
+    assert _on_disk(path) == {**recorded, "entry": "q0000aa"}
+    # One written before a reference said where its run waits gains none of them.
+    before = {key: value for key, value in recorded.items() if key not in _WAITS}
+    run_facts.copy_libraries(path, before, entry="q3f9a1c")
+    assert _on_disk(path) == before
+    assert not set(run_facts.WAITS_MEMBERS) & set(_on_disk(path))
+
+
 def test_a_new_start_replaces_the_reference(tmp_path):
     copy = code_stand_in.session_copy()
     path = tmp_path / "libraries.yaml"

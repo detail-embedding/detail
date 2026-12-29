@@ -1586,6 +1586,17 @@ def older_audit_with_bins(build: Build) -> None:
     )
 
 
+def older_libraries_before_the_queue_reference(build: Build) -> None:
+    from detail.storage import run_facts
+
+    folder = copy_analysis_run(build, "locations")
+    path = folder / run_facts.LIBRARIES_FILENAME
+    reference = _read_yaml(path)
+    for member in run_facts.WAITS_MEMBERS:
+        del reference[member]
+    _write_yaml(path, reference)
+
+
 #: The hand-made older shapes a set also holds (``--older-variants``). Each is its own
 #: item, so the current shape stays in the set beside it.
 OLDER_VARIANTS: tuple[OlderVariant, ...] = (
@@ -1669,6 +1680,13 @@ OLDER_VARIANTS: tuple[OlderVariant, ...] = (
         "audit clips with their label's score bins (audit.csv and audit.yaml, which "
         "today's code reads and no longer writes)",
         older_audit_with_bins,
+    ),
+    OlderVariant(
+        "libraries_before_the_queue_reference",
+        "locations",
+        "a run's libraries reference from before it said where the run waits (no "
+        "computer_id, queue or reads)",
+        older_libraries_before_the_queue_reference,
     ),
 )
 

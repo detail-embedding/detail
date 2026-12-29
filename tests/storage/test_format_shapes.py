@@ -83,6 +83,7 @@ def test_a_revision_waiting_for_its_set_leaves_the_sets_to_the_one_before(monkey
 
     assert held("job_envelope") == (1, 2)
     assert held("processing_run") == (1, 1)
+    assert held("run_libraries") == (1, 1)
     # A format with nothing waiting: the newest shape is the one the sets hold.
     assert shapes.in_a_set(formats.get("track_record")) == shapes.newest(
         formats.get("track_record")

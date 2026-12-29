@@ -1136,8 +1136,9 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
 
     In this order: the entry's environment file (``queue_store.write_launch_env``, so
     the run's processes get this process's environment); the run's libraries reference
-    in ``run_dir``, naming the entry; the ``add`` request, which also makes sure a
-    scheduler runs, started from ``code`` when none does; then the wait for the
+    in ``run_dir``, naming the entry, this computer, this queue's id and what the run
+    will read (``queue_store.where_it_waits``); the ``add`` request, which also makes
+    sure a scheduler runs, started from ``code`` when none does; then the wait for the
     scheduler's answer. Every launch adds its run here or through
     ``LocalExecutor.submit``, so none can leave the reference out.
 
@@ -1171,7 +1172,12 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
     env_file = queue_store.write_launch_env(entry_id)
     try:
         run_facts.record_libraries(
-            run_dir / run_facts.LIBRARIES_FILENAME, entry=entry_id, copy_root=code.root
+            run_dir / run_facts.LIBRARIES_FILENAME,
+            entry=entry_id,
+            copy_root=code.root,
+            # Which queue the run waits in and what it will read, for another account
+            # of this computer, which cannot read this queue.
+            waits=queue_store.where_it_waits(entry),
         )
         # The wait is read here, not bound as a default: a test shortens it.
         queue_store.ask("add", entry, code=code, timeout_s=queue_store.ANSWER_WAIT_S)

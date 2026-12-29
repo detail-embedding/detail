@@ -722,11 +722,20 @@ def test_submit_adds_the_job_to_the_queue_and_starts_nothing(queued, monkeypatch
     assert add["env_file"]
     assert add["libraries"]["entry"] == entry["id"]
     assert sorted(add["libraries"]) == [
+        "computer_id",
         "entry",
         "libraries",
         "python",
+        "queue",
+        "reads",
         "schema_version",
     ]
+    # A single job is on no recording; what it reads is the entry's inputs.
+    assert add["libraries"]["queue"] == queue_store.queue_id(create=False)
+    assert add["libraries"]["reads"] == {
+        "inputs": entry["steps"][0]["inputs"],
+        "recordings": [],
+    }
     # The entry: a single job, one step of the record's kind, one piece.
     assert (entry["kind"], entry["label"], entry["added_from"]) == (
         "job",
@@ -1021,6 +1030,13 @@ def test_add_run_writes_the_environment_then_the_reference_and_returns_the_entry
     assert order == ["environment", "reference", "add"]
     reference = run_facts.read_libraries(run_dir / run_facts.LIBRARIES_FILENAME)
     assert reference["entry"] == entry["id"]
+    # Where the run waits, for another account of this computer: this computer, this
+    # queue's id and what the run will read. No name of a person or an account.
+    assert {name: reference[name] for name in run_facts.WAITS_MEMBERS} == {
+        "computer_id": el.computer_id(),
+        "queue": queue_store.queue_id(create=False),
+        "reads": {"inputs": [], "recordings": ["recording_001", "recording_002"]},
+    }
     (request,) = queue_store.request_paths()
     assert queue_store.read_request(request)["body"] == entry
     assert (queue_store.queue_dir() / "env" / f"{entry['id']}.json").is_file()
