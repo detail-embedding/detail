@@ -3614,7 +3614,8 @@ So its command is `[code.python, "-P", "-m", "detail.executor.scheduler", <queue
 ```python
 # executor/scheduler.py
 
-SCHEDULER_TICK_S = 0.5          # one pass of the loop
+SCHEDULER_TICK_S = 0.5          # one pass of the loop, whatever arrives
+REQUEST_LOOK_S = 0.02           # between passes, how often the requests folder is looked at; a request starts a pass at once
 GPU_READ_S = 2                  # how often the GPUs are read
 GPU_READ_TIMEOUT_S = gpu_state.GPU_READ_TIMEOUT_S   # 10; a read that has not returned by then: the reading is UNREADABLE
 SCHEDULER_LOCK_TRY_S = 2        # how long a starting scheduler tries scheduler.lock
@@ -3662,6 +3663,8 @@ REQUEST_READ_TRY_S = 30         # how long a request whose read is refused is tr
 3. when no unfinished entry has such a copy: a copy of the sender's own code, taken with `code_copies.for_launch()` inside `ensure_scheduler` and held until `ensure_scheduler` returns. By then `start_detached` has written the scheduler's own in-use file, which keeps the copy for the scheduler's life, so the sender's hold need not last until the answer. In a process that runs from a copy (a coordinator) that is its own copy. When `for_launch` refuses because the sender's code changed since it started (`CodeChangedError`), `send_request` deletes the request file it has just written and raises the error: no request is left for a later scheduler to apply.
 
 **It is never restarted for new code.** It keeps the code it started with, exits when the queue is empty, and the next start uses the code of the run that starts it.
+
+**A request is applied when it arrives, not at the next tick.** With a tick every `SCHEDULER_TICK_S` alone, every launch waited for the scheduler's next look: measured, a request to a running scheduler was answered in 411 ms at the least and 511 ms at the median, where a launch used to return as soon as its process was started. So between ticks the scheduler looks at its requests folder every `REQUEST_LOOK_S` (20 ms: one look at the folder, no file is read) and runs a tick at once when a request is there. A sender looks for its answer at the same pace for its first second (`wait_answer`), then every `_ANSWER_POLL_S` as before, and a run's coordinator looks for what its pieces were given whenever `queue.json` has changed, not only every `SCHEDULER_TICK_S`. A tick still runs every `SCHEDULER_TICK_S` whatever arrives, so nothing here can make an answer later than it was: where the folder's changes cannot be seen (a file system that does not date them finely), the pace is the old one. The looks cost one `stat` each: measured cost and the times after are in the pull request that built this (#285).
 
 **Each tick** (`SCHEDULER_TICK_S`), in this order:
 
