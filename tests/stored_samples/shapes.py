@@ -92,11 +92,31 @@ def derive_set(root: Path) -> dict[str, dict[str, dict]]:
 #: have no saved shape either. An entry's environment file is a user's own environment
 #: (private paths and names), so no set ever holds one and its line stays: its probe
 #: reads a file a test writes (``tests/storage/test_queue_store.py``).
+#:
+#: A line with no saved shape has nothing a fresh build could be compared with, so
+#: :func:`differences` passes its files over (:func:`waits_for_its_shape`), and
+#: ``tests/storage/test_formats.py`` names the only lines that may be in that state.
+#:
+#: Sending every launch through the queue (#285) also changed two files that sets hold:
+#: a worker's ``gpus`` in ``job.json``, and the ``run.yaml`` a one-recording run now has.
+#: Each is a new revision of its number, with its saved shape written from a fresh build
+#: (``--save-shapes`` with no ``--set``), so the samples check still holds both files.
+#: The committed sets hold the revision before it (:func:`in_a_set`), and what they hold
+#: still matches the new shape, which only adds: ``gpus`` is optional, and so is every
+#: setting a one-recording run brings. The set #287 builds holds them, and takes the two
+#: lines out.
 _NO_QUEUE_SET = (
     "no set has been built since the job queue was added (#281); the set that holds "
     "one, and its saved shape, come with #287"
 )
+_NO_QUEUED_RUN_SET = (
+    "no set has been built since every launch went through the job queue (#285); the "
+    "committed sets hold the revision before this one, and the set that holds this one "
+    "comes with #287"
+)
 NO_SAMPLE_YET: dict[tuple[str, int, int], str] = {
+    ("job_envelope", 1, 3): _NO_QUEUED_RUN_SET,
+    ("processing_run", 1, 2): _NO_QUEUED_RUN_SET,
     ("queue_file", 1, 1): _NO_QUEUE_SET,
     ("queue_request", 1, 1): _NO_QUEUE_SET,
     ("queue_env", 1, 1): (
@@ -119,8 +139,39 @@ def newest(row: formats.Format) -> formats.ShapeChange:
     )
 
 
+def in_a_set(row: formats.Format) -> formats.ShapeChange:
+    """The newest shape a committed set holds files of.
+
+    It is :func:`newest`, unless that one is a new revision still waiting for its set
+    (``NO_SAMPLE_YET``): the sets then hold the revision before it. The first shape of
+    a number has none before it, and is its own answer (the experiment's number 2,
+    whose file has the shape it had at 1).
+    """
+    changes = sorted(
+        (change for change in row.shapes if change.number == row.current),
+        key=lambda change: change.revision,
+        reverse=True,
+    )
+    for change in changes[:-1]:
+        if (row.name, change.number, change.revision) not in NO_SAMPLE_YET:
+            return change
+    return changes[-1]
+
+
 def shape_path(name: str, change: formats.ShapeChange) -> Path:
     return SHAPES_DIR / name / f"{change.number}.{change.revision}.json"
+
+
+def waits_for_its_shape(row: formats.Format) -> bool:
+    """Whether the line's newest shape has no saved shape yet, and says why.
+
+    Such a line is named in ``NO_SAMPLE_YET``: no set holds a file of it, and its saved
+    shape is written from the first set that does. A line that is not named there and
+    has no saved shape is a change nobody recorded, which :func:`differences` reports.
+    """
+    change = newest(row)
+    named = (row.name, change.number, change.revision) in NO_SAMPLE_YET
+    return named and not shape_path(row.name, change).is_file()
 
 
 def _text(name: str, change: formats.ShapeChange, shapes: dict) -> str:
@@ -171,7 +222,9 @@ def differences(root: Path) -> dict[str, list[str]]:
 
     Every shaped unit is compared, one at a time, with the saved shape of its format's
     newest ``ShapeChange``. A file the table does not place exactly once is reported
-    under ``""``.
+    under ``""``. A file of a line that still waits for its saved shape
+    (:func:`waits_for_its_shape`) is placed and not compared: the job queue's own files,
+    which a build leaves in its config folder from the first run it queues.
     """
     found, unplaced = units(root)
     out: dict[str, list[str]] = {}
@@ -181,6 +234,8 @@ def differences(root: Path) -> dict[str, list[str]]:
     for unit, match in sorted(found.items()):
         row = match.format
         if not row.shapes or not format_shapes.has_shape(root / unit, row):
+            continue
+        if waits_for_its_shape(row):
             continue
         if row.name not in saved:
             path = shape_path(row.name, newest(row))

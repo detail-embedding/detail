@@ -1678,6 +1678,29 @@ def test_every_part_of_the_queues_files_is_open_in_a_file_its_writer_wrote(
         assert (name, 1, 1) in shapes.NO_SAMPLE_YET
 
 
+def test_the_samples_check_passes_over_the_queues_files_until_their_shapes_are_saved(
+    tmp_path, monkeypatch
+):
+    """Every launch goes through the queue (#285), so a fresh build of the samples
+    leaves the queue's files in its config folder, and their saved shapes are written
+    only from the set #287 builds. Until then the samples check places them and has
+    nothing to compare them with. That holds for a line named as waiting and for no
+    other: one that is not named is reported as a change nobody recorded."""
+    root = tmp_path / "set"
+    _a_queue_folder_in_a_set(root, monkeypatch)
+    for name in ("queue_file", "queue_request", "queue_env"):
+        assert shapes.waits_for_its_shape(formats.get(name))
+    assert shapes.differences(root) == {}
+    monkeypatch.delitem(shapes.NO_SAMPLE_YET, ("queue_file", 1, 1))
+    assert not shapes.waits_for_its_shape(formats.get("queue_file"))
+    assert shapes.differences(root) == {
+        "queue_file": [
+            "'queue.json' has no saved shape",
+            "'queue.prev.json' has no saved shape",
+        ]
+    }
+
+
 @pytest.mark.parametrize(
     ("cores", "slots"),
     [(1, 1), (2, 1), (3, 1), (4, 2), (6, 3), (15, 7), (16, 8), (32, 8), (128, 8)],
