@@ -6565,6 +6565,12 @@ class Experiment:
             runs_store.run_dir(self._dir, run_id),
             runs_store.read_coordinator_pid(self._dir, run_id),
         )
+        # Read again, now that nothing writes the record any more: a recording the
+        # coordinator started between the read above and its kill is in the record
+        # only now, and its worker is still running. One it started and had not
+        # recorded yet is not in it at all; that recording's worker finds the run's
+        # marker at its start and runs nothing (`executor/worker.py`).
+        record = runs_store.read_run(self._dir, run_id)
         module_id = record["module_id"]
         module = PROCESSING_MODULES.get(module_id)
         per_recording = record.get("per_recording", {})

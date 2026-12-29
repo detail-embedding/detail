@@ -8,9 +8,9 @@ all runner exceptions and records them as a ``failed`` status before exiting.
 ``DESIGN_PLAN.md`` §6 *What a worker does when it starts*, and never :func:`run_job`'s,
 which tests call directly. A worker is started by the job queue's scheduler (a single
 job) or by a run's coordinator (one recording of the run), so it writes its own pid and
-the GPUs it was given, runs nothing when its job was cancelled while it waited, and,
-when it is a single job's worker, tells the queue of its own end (``finished``), which
-frees its GPUs.
+the GPUs it was given, runs nothing when its job, or the processing run its job is one
+recording of, was cancelled before it started, and, when it is a single job's worker,
+tells the queue of its own end (``finished``), which frees its GPUs.
 
 ``--restarted`` after the run directory says that a restart of the computer cut the job
 off and its queue entry was resumed. A job that cannot resume in its own folder then
@@ -31,12 +31,16 @@ from detail.core.dataclasses import JobStatus
 from detail.core.errors import LibrariesChangedError
 from detail.executor import rundir
 from detail.storage import activity
+from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
 from detail.storage import queue_store
+from detail.storage import recording as recording_store
 from detail.storage import run_facts
+from detail.storage import runs as runs_store
 from detail.executor.runners import (
     EXPERIMENT_DIR_ENV,
     JOB_RUNNERS,
+    PROCESSING_MODULES,
     RunnerSpec,
     start_run_process,
 )
@@ -324,6 +328,42 @@ def _backend(run_dir) -> str | None:
     return compute.get("backend") if isinstance(compute, Mapping) else None
 
 
+def _its_run_was_cancelled(run_dir, experiment_dir: str | None) -> bool:
+    """Whether this job is one recording of a processing run whose cancel marker is set.
+
+    A cancel of a whole run writes the run's marker, kills the run's coordinator, and
+    cancels each recording the run's record names. A recording the coordinator started
+    a moment before it was killed may not be in the record yet: nothing writes its
+    job's own marker, and its GPU goes to the next run. So the worker looks itself,
+    which no cancel can come too early or too late for: the marker is written before
+    the coordinator is killed.
+
+    The job's entry in ``recording.yaml`` names its run (``processing_run_id``); its
+    coordinator reserved it before it started this worker. A single job has no such
+    entry, and a recording that cannot be read says nothing here: the job's own
+    checks follow.
+    """
+    if not experiment_dir:
+        return False
+    job = rundir.read_envelope(run_dir)["job"]
+    module = PROCESSING_MODULES.get(job.get("type"))
+    recording_id = job.get("recording_id")
+    if module is None or not recording_id:
+        return False
+    recording_dir = experiment_store.recording_path(experiment_dir, recording_id)
+    try:
+        entries = recording_store.run_entries(
+            recording_store.read_recording(recording_dir), module.runs_key
+        )
+    except (OSError, ValueError, KeyError):
+        return False
+    for entry in entries:
+        run_id = entry.get("processing_run_id")
+        if entry.get("id") == job.get("job_id") and run_id:
+            return runs_store.cancel_requested(experiment_dir, run_id)
+    return False
+
+
 def _start_and_run(run_dir, experiment_dir: str | None, restarted: bool):
     """Steps 4 to 10 of a worker's start, for a worker that holds its experiment and
     runs its run's copy of the code. Returns the run directory that holds the job's
@@ -332,11 +372,15 @@ def _start_and_run(run_dir, experiment_dir: str | None, restarted: bool):
     # 4. Its own pid: a later cancel finds this worker by it, and the scheduler, which
     # may have started it, writes no file of an experiment.
     rundir.set_pid(run_dir, os.getpid())
-    # 5. A job already cancelled runs nothing. A terminal status stays as it is.
+    # 5. A job already cancelled runs nothing. A terminal status stays as it is. One
+    # recording of a run that was cancelled is cancelled with it, whether or not the
+    # cancel got as far as this job's own marker.
     status = rundir.read_status(run_dir)
     if status in _TERMINAL:
         return run_dir, status
-    if rundir.cancel_requested(run_dir):
+    if rundir.cancel_requested(run_dir) or _its_run_was_cancelled(
+        run_dir, experiment_dir
+    ):
         rundir.set_status(run_dir, JobStatus.CANCELLED, error=CANCELLED_BEFORE_START)
         return run_dir, JobStatus.CANCELLED
     # 6. What this job ran with, written before its runner so a job that fails still says.
