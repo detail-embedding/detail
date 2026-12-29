@@ -3,6 +3,7 @@
 Each command is driven through the real root group, so its options parse and its errors reach
 the user as a clean message rather than a traceback."""
 
+import click
 import pytest
 import yaml
 from click.testing import CliRunner
@@ -427,3 +428,28 @@ def test_an_audit_set_left_on_disk_still_lists_and_deletes(tmp_path):
     _fails("examples", "list", "--purpose", "audit", *exp)  # no longer a choice
     _ok("examples", "delete", audit.id, *exp)
     assert audit.id not in _ok("examples", "list", "--purpose", "all", *exp)
+
+
+def test_method_params_say_which_transition_they_mean():
+    """A typed fixed scale is a fixed run and typed dynamic scales are a dynamic one, neither
+    ignored; settings that contradict each other are refused before anything runs."""
+    from detail.cli_keypoints import _method_params
+    from detail.configs.keypoint_track import TemporalDecodeConfig
+
+    method = "temporal_decode"
+    typed = _method_params(method, ("transition_sigma_body=3",))
+    assert typed == {"transition_sigma_body": 3.0}
+    assert TemporalDecodeConfig.model_validate(typed).dynamic is False
+    typed = _method_params(method, ("transition_sigma_moving_body=0.4",))
+    assert typed == {"transition_sigma_moving_body": 0.4}
+    assert TemporalDecodeConfig.model_validate(typed).dynamic is True
+    assert _method_params(method, ("dynamic=true",)) == {"dynamic": True}
+    for pairs, message in (
+        (("transition_sigma_moving_body=0.05",), "at least transition_sigma_rest"),
+        (
+            ("transition_sigma_body=3", "transition_sigma_moving_body=0.4"),
+            "set dynamic to true or false",
+        ),
+    ):
+        with pytest.raises(click.ClickException, match=message):
+            _method_params(method, pairs)

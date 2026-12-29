@@ -492,3 +492,69 @@ def test_a_next_step_from_a_tracking_run_opens_the_tracking_picker_on_it(
     assert form.covered_recording_ids() == {recording.id}
     form._tracking.setCurrentIndex(0)  # back to automatic: nothing sent
     assert "tracking_spec" not in form.config()
+
+
+# --------------------------------------------------------------------------- #
+# Dynamic tracking: the form shows the transition settings that apply
+# --------------------------------------------------------------------------- #
+_FIXED = ("transition_sigma_body",)
+_DYNAMIC = (
+    "transition_sigma_rest_body",
+    "transition_sigma_moving_body",
+    "moving_speed_body",
+    "moving_window_s",
+)
+
+
+def _shown(form, names) -> set[bool]:
+    """Whether each setting's row (its field and its label) is offered."""
+    found = set()
+    for name in names:
+        widget = form._knobs[name]
+        label = form._config_form._layout_of(widget).labelForField(widget)
+        assert widget.isHidden() == label.isHidden()
+        found.add(not widget.isHidden())
+    return found
+
+
+def _temporal(form):
+    form._method.setCurrentIndex(form._method.findData("temporal_decode"))
+    return form
+
+
+def test_the_form_shows_only_the_transition_settings_that_apply(form):
+    _temporal(form)
+    assert not form._knobs["dynamic"].isChecked()  # the default
+    assert _shown(form, _DYNAMIC) == {False} and _shown(form, _FIXED) == {True}
+    form._knobs["dynamic"].setChecked(True)
+    assert _shown(form, _DYNAMIC) == {True} and _shown(form, _FIXED) == {False}
+    assert form.config()["config"]["dynamic"] is True
+
+
+def test_a_run_from_before_dynamic_tracking_loads_as_the_fixed_run_it_was(form):
+    """*Start from* an old run: its record has the scale and no ``dynamic``, so a form that
+    only fills in what it finds would leave a tick made before it and launch another run.
+    """
+    _temporal(form)
+    form._knobs["dynamic"].setChecked(True)
+    old = TemporalDecodeConfig(dynamic=False).model_dump()
+    old = {k: v for k, v in old.items() if k != "dynamic" and k not in _DYNAMIC}
+    old["transition_sigma_body"] = 0.4
+    form.load_config({"method": "temporal_decode", "config": old})
+    config = form.config()["config"]
+    assert config["dynamic"] is False
+    assert config["transition_sigma_body"] == pytest.approx(0.4)
+    assert _shown(form, _FIXED) == {True}
+    # and a run with it on brings it back, whatever the form held
+    on = TemporalDecodeConfig(dynamic=True).model_dump()
+    form.load_config({"method": "temporal_decode", "config": on})
+    assert form.config()["config"] == on
+
+
+def test_contradicting_scales_are_named_before_a_launch(form, monkeypatch):
+    _temporal(form)
+    monkeypatch.setattr(form._picker, "spec", lambda: {"identity": {}})
+    form._knobs["transition_sigma_rest_body"].setValue(0.5)
+    assert form.validation_error() is None  # not used while dynamic tracking is off
+    form._knobs["dynamic"].setChecked(True)
+    assert "at least transition_sigma_rest_body (0.5)" in form.validation_error()

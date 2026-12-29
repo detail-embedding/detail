@@ -658,7 +658,13 @@ names them, so pick one from the list. **Match: share inside mask** (0.5) and **
 values, not measured ones. The method list opens on the detect run's own method, marked
 *(default)*: `temporal_decode` for `dinov3_match`, `despike_smooth` for a trained student. Pick
 the other and the form keeps your choice. The chosen method's settings appear under Advanced,
-*Method settings*, and every one of them is part of the run's identity. It runs on the CPU in
+*Method settings*, and every one of them is part of the run's identity. For `temporal_decode`,
+tick **Dynamic tracking** to let a point move only a little from one frame to the next while the
+animal rests (**Resting transition scale**), so jumps are rejected, and more while it moves
+(**Moving transition scale**), so tracking keeps up. The animal counts as moving when its median
+point is faster than **Moving speed**, so one point jumping alone does not count. Unticked, one
+fixed **Transition scale** applies throughout; only the settings that apply are shown. Dynamic
+tracking needs a skeleton of at least three points. It runs on the CPU in
 seconds, so another tracking run, window or cutoff is a new run over the same detect run. Its
 viewer is the tracking viewer with each animal's final points, a line per video part
 saying how many poses were given to an animal and how many were not, a line per animal saying

@@ -16,11 +16,18 @@ typed into this file. Every knob is identity for the run (§26 "Identity").
 
 from __future__ import annotations
 
+from pydantic import ValidationError
 from PyQt6.QtWidgets import QComboBox, QWidget
 
 from detail.api._runner_modules import PIPELINE_RUNNERS
 from detail.configs.describe import describe_config
-from detail.configs.keypoint_track import METHOD_CONFIGS, KeypointTrackConfig
+from detail.configs.keypoint_track import (
+    DYNAMIC_TRANSITION_FIELDS,
+    FIXED_TRANSITION_FIELDS,
+    METHOD_CONFIGS,
+    KeypointTrackConfig,
+    state_dynamic,
+)
 from detail.core.registries import KEYPOINT_TRACK_METHODS
 from detail.executor.runners import import_runner_modules
 from detail.gui._pydantic_form import (
@@ -158,10 +165,36 @@ class _KeypointTrackConfig(ConfigWidget):
                     widget,
                     advanced=_KNOBS,
                 )
+        if "dynamic" in self._knobs:
+            self._knobs["dynamic"].toggled.connect(self._sync_dynamic)
+        self._sync_dynamic()
         # The section was hidden at construction (no method, no rows) and finish() is what
         # shows or hides it, so a rebuild must call it again or the settings stay unreachable
         # behind a hidden Advanced (reported from the app).
         self._config_form.finish()
+
+    def _sync_dynamic(self, *_args) -> None:
+        """Show the transition settings that apply: dynamic tracking's, or the fixed scale."""
+        box = self._knobs.get("dynamic")
+        if box is None:
+            return
+        for fields, shown in (
+            (FIXED_TRANSITION_FIELDS, not box.isChecked()),
+            (DYNAMIC_TRANSITION_FIELDS, box.isChecked()),
+        ):
+            for name in fields:
+                self._config_form.set_row_visible(self._knobs[name], shown)
+
+    def _settings_problem(self) -> str | None:
+        """What the chosen method's own model refuses in its settings, or None."""
+        method = self._method.currentData()
+        if method is None:
+            return None
+        try:
+            METHOD_CONFIGS[method].model_validate(self.config()["config"])
+        except ValidationError as exc:
+            return exc.errors()[0]["msg"].removeprefix("Value error, ")
+        return None
 
     # -- the launch dialog's hooks --------------------------------------------- #
     def on_experiment_set(self, experiment) -> None:
@@ -217,7 +250,10 @@ class _KeypointTrackConfig(ConfigWidget):
         if method is None:
             return
         model = METHOD_CONFIGS[method]
-        for name, value in (config.get("config") or {}).items():
+        settings = config.get("config") or {}
+        if "dynamic" in model.model_fields:
+            settings = state_dynamic(settings)  # a record from before it: fixed
+        for name, value in settings.items():
             widget = self._knobs.get(name)
             if widget is not None:
                 set_any_field_value(model, name, widget, value)
@@ -259,7 +295,7 @@ class _KeypointTrackConfig(ConfigWidget):
                 "No keypoint detect run in the selected recordings — run keypoint detect "
                 "first."
             )
-        return None
+        return self._settings_problem()
 
 
 @register_module_ui

@@ -16,7 +16,7 @@ The transition and penalty defaults are **policy**, not measured (§26 *Open que
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 #: The method a detect run gets when nobody picks one is the *detect* method's own
 #: ``default_track_method`` (dinov3_match: temporal_decode; the student: despike_smooth), so
@@ -109,19 +109,116 @@ class _Filters(BaseModel):
     )
 
 
-class TemporalDecodeConfig(_Filters):
-    """``temporal_decode``: a path through the detect run's candidates, then the filters."""
+#: The one setting a fixed transition uses, and those dynamic tracking uses in its place.
+FIXED_TRANSITION_FIELDS = ("transition_sigma_body",)
+DYNAMIC_TRANSITION_FIELDS = (
+    "transition_sigma_rest_body",
+    "transition_sigma_moving_body",
+    "moving_speed_body",
+    "moving_window_s",
+)
 
+
+def state_dynamic(settings: dict) -> dict:
+    """``settings`` with ``dynamic`` stated when they set a transition but do not say which
+    kind: a fixed scale means off, a dynamic setting means on. Settings that name neither are
+    returned as they are.
+
+    Without this a config that only sets dynamic settings would have its numbers silently
+    ignored, since ``dynamic`` is off by default; the fixed half keeps every config written
+    before dynamic tracking existed a fixed one whatever the default is.
+
+    Raises:
+        ValueError: Both kinds are set and ``dynamic`` is not, so which was meant is a guess.
+    """
+    if "dynamic" in settings:
+        return settings
+    fixed = [n for n in FIXED_TRANSITION_FIELDS if n in settings]
+    dynamic = [n for n in DYNAMIC_TRANSITION_FIELDS if n in settings]
+    if fixed and dynamic:
+        raise ValueError(
+            f"{', '.join(fixed)} is for a fixed transition and {', '.join(dynamic)} for "
+            "dynamic tracking: set dynamic to true or false to say which to use"
+        )
+    if not fixed and not dynamic:
+        return settings
+    return {**settings, "dynamic": bool(dynamic)}
+
+
+class TemporalDecodeConfig(_Filters):
+    """``temporal_decode``: a path through the detect run's candidates, then the filters.
+
+    How far the path lets a point move is either **fixed** (the default,
+    ``transition_sigma_body``) or **dynamic** (one scale while the animal rests, a wider one
+    while it moves).
+    ``dynamic`` decides; the other kind's settings are then not used, as the despike's are not
+    with despike off. A config that sets one kind without saying ``dynamic`` gets that kind
+    (:func:`state_dynamic`)."""
+
+    dynamic: bool = Field(
+        False,
+        description=(
+            "Let the transition scale follow the animal: a small one while it rests, which "
+            "rejects jumps, and a wider one while it moves, which keeps up. Moving is read "
+            "from the detected points, as the median move over the whole skeleton, so one "
+            "point jumping alone does not count. Off: one fixed transition scale throughout. "
+            "Setting only dynamic tracking's own scales turns this on. Needs a skeleton of "
+            "at least three points."
+        ),
+        json_schema_extra={"label": "Dynamic tracking"},
+    )
     transition_sigma_body: float = Field(
         0.15,
         gt=0,
         le=5.0,
         description=(
-            "Expected per-row move of a point, as a fraction of the subject's body scale; the "
-            "transition cost is a Gaussian on the move at that scale, widened by the square "
-            "root of the time elapsed, so a gap costs what its duration earns."
+            "With dynamic tracking off: expected per-row move of a point, as a fraction of "
+            "the subject's body scale; the transition cost is a Gaussian on the move at that "
+            "scale, widened by the square root of the time elapsed, so a gap costs what its "
+            "duration earns."
         ),
         json_schema_extra={"label": "Transition scale (body fraction)"},
+    )
+    transition_sigma_rest_body: float = Field(
+        0.1,
+        gt=0,
+        le=5.0,
+        description=(
+            "With dynamic tracking: the transition scale while the animal rests, in the same "
+            "unit as the fixed one."
+        ),
+        json_schema_extra={"label": "Resting transition scale (body fraction)"},
+    )
+    transition_sigma_moving_body: float = Field(
+        0.2,
+        gt=0,
+        le=5.0,
+        description=(
+            "With dynamic tracking: the transition scale while the animal moves; at least "
+            "the resting one."
+        ),
+        json_schema_extra={"label": "Moving transition scale (body fraction)"},
+    )
+    moving_speed_body: float = Field(
+        0.9,
+        gt=0,
+        le=100.0,
+        description=(
+            "With dynamic tracking: the speed above which the animal counts as moving, as "
+            "body sizes a second. A speed rather than a move from one frame to the next, so "
+            "it means the same at every frame rate; at 30 fps the default is 0.03 per frame."
+        ),
+        json_schema_extra={"label": "Moving speed (body sizes/s)"},
+    )
+    moving_window_s: float = Field(
+        0.067,
+        gt=0,
+        le=5.0,
+        description=(
+            "With dynamic tracking: how long before and after a fast moment still counts as "
+            "moving, in seconds; resolved to rows at the recording's cadence."
+        ),
+        json_schema_extra={"label": "Moving window (s)", "unit": "s"},
     )
     missing_penalty: float = Field(
         2.0,
@@ -153,6 +250,26 @@ class TemporalDecodeConfig(_Filters):
         ),
         json_schema_extra={"label": "Decode cut-off"},
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _state_dynamic(cls, data):
+        """A config that sets only the fixed transition scale runs fixed (``state_dynamic``)."""
+        return state_dynamic(data) if isinstance(data, dict) else data
+
+    @model_validator(mode="after")
+    def _check_moving_is_wider(self) -> "TemporalDecodeConfig":
+        """The reverse would hold a moving animal tighter than a resting one."""
+        if self.dynamic and self.transition_sigma_moving_body < (
+            self.transition_sigma_rest_body
+        ):
+            raise ValueError(
+                "dynamic tracking needs transition_sigma_moving_body "
+                f"({self.transition_sigma_moving_body:g}) to be at least "
+                f"transition_sigma_rest_body ({self.transition_sigma_rest_body:g}): raise "
+                "the moving scale, lower the resting one, or set dynamic to false"
+            )
+        return self
 
 
 class DespikeSmoothConfig(_Filters):

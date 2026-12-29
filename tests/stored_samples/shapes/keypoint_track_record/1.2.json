@@ -1,0 +1,116 @@
+{
+  "format": "keypoint_track_record",
+  "number": 1,
+  "revision": 2,
+  "shapes": {
+    "track.yaml": {
+      "members": {
+        "assignment": {
+          "map": {
+            "members": {
+              "assigned": "int",
+              "instances": "int",
+              "unassigned": "int"
+            },
+            "optional": []
+          }
+        },
+        "config": {
+          "members": {
+            "decode_cutoff": "null",
+            "despike": "bool",
+            "despike_floor": "float",
+            "despike_k": "float",
+            "despike_window_s": "float",
+            "dynamic": "bool",
+            "mirror_weight": "float",
+            "missing_penalty": "float",
+            "moving_speed_body": "float",
+            "moving_window_s": "float",
+            "smooth": "bool",
+            "smooth_kernel": "str",
+            "smooth_min_points": "int",
+            "smooth_truncate": "float",
+            "smooth_window_s": "float",
+            "transition_sigma_body": "float",
+            "transition_sigma_moving_body": "float",
+            "transition_sigma_rest_body": "float"
+          },
+          "optional": [
+            "decode_cutoff",
+            "dynamic",
+            "mirror_weight",
+            "missing_penalty",
+            "moving_speed_body",
+            "moving_window_s",
+            "transition_sigma_body",
+            "transition_sigma_moving_body",
+            "transition_sigma_rest_body"
+          ]
+        },
+        "coverage": {
+          "map": {
+            "map": {
+              "members": {
+                "placed": "int",
+                "total": "int"
+              },
+              "optional": []
+            }
+          }
+        },
+        "created_at": "str",
+        "detect_run_id": "str",
+        "id": "str",
+        "match": {
+          "members": {
+            "mask_grow": "float",
+            "min_inside": "float"
+          },
+          "optional": []
+        },
+        "method": "str",
+        "schema_version": "int",
+        "skeleton": {
+          "members": {
+            "edges": {
+              "list": {
+                "list": "str"
+              }
+            },
+            "layout": {
+              "list": {
+                "list": "float"
+              }
+            },
+            "names": {
+              "list": "str"
+            },
+            "pairs": {
+              "list": "empty"
+            }
+          },
+          "optional": []
+        },
+        "skeleton_digest": "str",
+        "skeleton_ref": {
+          "members": {
+            "digest": "str",
+            "id": "str",
+            "name": "str"
+          },
+          "optional": []
+        },
+        "timing": {
+          "members": {
+            "frames": "int",
+            "seconds": "float"
+          },
+          "optional": []
+        },
+        "tracking_run_id": "str"
+      },
+      "optional": []
+    }
+  }
+}
