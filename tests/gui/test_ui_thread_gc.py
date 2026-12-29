@@ -186,12 +186,17 @@ def test_collect_now_counts_as_the_full_collection_it_is(qapp, monkeypatch):
     assert ran == [], "a full collection ran again inside the spacing window"
 
 
-def test_the_app_collects_on_the_ui_thread_only(qapp, monkeypatch):
+@pytest.mark.parametrize("restart", [False, True], ids=["quit", "restart"])
+def test_the_app_collects_on_the_ui_thread_only(qapp, monkeypatch, restart):
+    """And the app's entry point starts Detail again only when its window closed for that."""
     from detail.gui import __main__ as entry
 
     installed = []
+    started_again = []
 
     class _Window:
+        restart_wanted = restart
+
         def show(self):
             pass
 
@@ -208,7 +213,9 @@ def test_the_app_collects_on_the_ui_thread_only(qapp, monkeypatch):
     monkeypatch.setattr(entry, "install_excepthook", lambda: None)
     monkeypatch.setattr(entry, "_set_macos_menu_name", lambda name: None)
     monkeypatch.setattr(ui_thread_gc, "install", lambda app: installed.append(app))
+    monkeypatch.setattr(entry, "_start_again", lambda: started_again.append(True))
     assert entry.main() == 0
+    assert started_again == ([True] if restart else [])
     assert len(installed) == 1 and isinstance(installed[0], _App)
 
 

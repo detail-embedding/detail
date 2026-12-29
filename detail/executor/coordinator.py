@@ -22,8 +22,10 @@ from pathlib import Path
 
 from detail.api.experiment import Experiment, RunOrchestrator
 from detail.core.dataclasses import ACTIVE_STATUSES, processing_progress_to_dict
-from detail.executor.runners import RUNNER_MODULES_ENV, import_runner_modules
+from detail.executor import rundir
+from detail.executor.runners import start_run_process
 from detail.storage import experiment_lock
+from detail.storage import run_facts
 from detail.storage import runs as runs_store
 
 
@@ -56,8 +58,9 @@ def main(argv: list[str] | None = None) -> int:
     run_dir = Path(argv[0])
     run_id = run_dir.name
     experiment_root = run_dir.parents[1]  # <experiment>/runs/<run_id> -> <experiment>
-    modules = [m for m in os.environ.get(RUNNER_MODULES_ENV, "").split(",") if m]
-    import_runner_modules(modules)
+    # Before any runner module is imported: is this the run's copy of the code? The check
+    # writes nothing, and its answer is acted on only once the experiment is held.
+    not_the_copy = start_run_process()
     # A coordinator holds its experiment through `Experiment.open` below and keeps it fresh
     # after the app that launched it has gone (§6). If another computer takes the experiment
     # over, the run is cancelled, so the orchestrator stops its live pieces.
@@ -80,6 +83,14 @@ def main(argv: list[str] | None = None) -> int:
             # Refused at start: the experiment is another computer's. Write nothing; that
             # computer's reconcile settles this run's record.
             return 1
+        if not_the_copy is not None:
+            _mark_terminal(experiment_root, run_id, "failed", not_the_copy)
+            return 1
+        # Every worker this run starts compares its libraries with the run's record,
+        # which the launch wrote. `LocalExecutor.submit` passes this on by name.
+        os.environ[rundir.LIBRARIES_FILE_ENV] = str(
+            run_dir.resolve() / run_facts.LIBRARIES_FILENAME
+        )
 
         def emit(p) -> None:
             runs_store.write_progress(

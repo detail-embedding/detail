@@ -10,7 +10,7 @@ class FakeExecutor(Executor):
         self._error = error
         self.cancelled = []
 
-    def submit(self, job):
+    def submit(self, job, *, code):
         return "job_1"
 
     def status(self, job_id):

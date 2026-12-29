@@ -152,7 +152,7 @@ def test_train_model_records_the_resolved_hyperparams_at_submit(tmp_path, monkey
         def __init__(self, *args, **kwargs):
             pass
 
-        def submit(self, job):
+        def submit(self, job, *, code):
             pass
 
     monkeypatch.setattr(api_experiment, "LocalExecutor", _NoSubmit)
@@ -546,7 +546,7 @@ def test_resume_training_resets_status_and_resubmits(tmp_path, monkeypatch):
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job: submitted.append(job) or job.model_id,
+        lambda self, job, code: submitted.append(job) or job.model_id,
     )
     with _registered_stub():
         run = Experiment(proj).resume_training("model_001")
@@ -596,7 +596,7 @@ def test_train_model_defaults_to_cuda_when_available(tmp_path, monkeypatch):
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job: submitted.append(job) or job.model_id,
+        lambda self, job, code: submitted.append(job) or job.model_id,
     )
     with _registered("cuda_stub", CudaStubTrainer):
         Experiment(proj).train_model("m", "dataset_001", "cuda_stub", "yolo11s-seg.pt")
@@ -613,7 +613,7 @@ def test_train_model_defaults_to_mps_when_only_mps(tmp_path, monkeypatch):
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job: submitted.append(job) or job.model_id,
+        lambda self, job, code: submitted.append(job) or job.model_id,
     )
     with _registered("mps_stub", MpsStubTrainer):
         Experiment(proj).train_model("m", "dataset_001", "mps_stub", "yolo11s-seg.pt")
@@ -628,7 +628,7 @@ def test_train_model_defaults_to_cpu_without_accelerator(tmp_path, monkeypatch):
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job: submitted.append(job) or job.model_id,
+        lambda self, job, code: submitted.append(job) or job.model_id,
     )
     # a cuda-capable trainer with no accelerator present must still fall back to cpu
     with _registered("cuda_stub", CudaStubTrainer):
@@ -686,7 +686,8 @@ def test_resume_training_clears_stale_cancel_marker(tmp_path, monkeypatch):
     rundir.request_cancel(mdir)  # the marker a cancelled run leaves behind
     assert rundir.cancel_requested(mdir)  # precondition
     monkeypatch.setattr(
-        "detail.api.experiment.LocalExecutor.submit", lambda self, job: job.model_id
+        "detail.api.experiment.LocalExecutor.submit",
+        lambda self, job, code: job.model_id,
     )
     with _registered_stub():
         Experiment(proj).resume_training("model_001")

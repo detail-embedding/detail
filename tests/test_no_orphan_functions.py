@@ -55,6 +55,9 @@ _NUMBER = (
 )
 
 _ORPHANS_WITH_REASONS = {
+    "started_code": "reads back what a process recorded of its starting code (§6 *A run "
+    "keeps its code*); the tests of the start record and of each entry point read it. "
+    "Nothing in detail/ needs to: a launch asks started_fingerprint() and code_changed()",
     "job_features": _NUMBER,
     "require_number": _NUMBER,
     "merge_shapes": _SHAPES,

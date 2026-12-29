@@ -105,6 +105,12 @@ FILE_TIER = {
     # Real second processes: computers racing for one experiment, a killed holder, and a
     # holder taken by force (#189): ~40s.
     "tests/storage/test_experiment_lock_processes.py": "slow",
+    # Real second processes: one killed, a zombie, launches racing for one copy of
+    # Detail's code (#274).
+    "tests/storage/test_code_copies_processes.py": "slow",
+    # A fresh interpreter started from a real copy of the package, inside a git
+    # repository made for it (#275).
+    "tests/core/test_buildinfo_copy_process.py": "slow",
     # --- a real LocalExecutor run: worker subprocess, job.json, poll loop ----------- #
     "tests/api/test_experiment.py": "slow",
     "tests/pipeline/test_tracking.py": "slow",
@@ -195,6 +201,8 @@ FILE_TIER = {
     "tests/executor/test_analysis_modules.py": "unit",
     "tests/executor/test_processing_modules.py": "unit",
     "tests/executor/test_batch_module.py": "unit",
+    # A source scan of `detail/executor/` and four signatures: it starts no process.
+    "tests/executor/test_spawn_seam.py": "unit",
     # Lives under tests/gui because the package it scans is `detail/gui`, but it parses
     # source and builds no widget — so it belongs in the tier that runs on every PR, not
     # the one a GUI-only paths filter skips.
@@ -427,6 +435,9 @@ GUARD_FILES = frozenset(
         "tests/executor/test_liveness_guard.py",
         "tests/executor/test_coordinator_reap.py",
         "tests/executor/test_process_liveness.py",
+        # Every process of a run is started by `start_detached` from the run's copy of
+        # the code, and asks first whether the copy is what it runs.
+        "tests/executor/test_spawn_seam.py",
         "tests/gui/test_scroll.py",
         "tests/gui/test_dialog_close_scan.py",
         "tests/gui/test_menu_once_scan.py",
@@ -561,6 +572,8 @@ UNIT_EXEMPTIONS = {
     "tests/api/test_export_estimates.py": "cv2.VideoWriter writes one 30-frame 64x64 stub "
     "clip so the video estimate times real frames — 6.3 s for the 34-test file on the macOS "
     "box, the rest of which is no-video estimates",
+    "tests/core/test_processes.py": "a `python -c pass` stand-in that has exited: the only "
+    "way to have a zombie, and a pid that is certainly gone; no workload, ~0.1 s",
     "tests/core/test_resource_peaks.py": "two `python -c` stand-ins: one holds a 200 MB block "
     "so the sampler must count a child's memory, one proves nothing imports torch — no "
     "workload, ~1 s for the file",

@@ -68,6 +68,7 @@ from detail.configs.tracking import TrackingConfig
 from detail.configs.windows import WindowSpec
 from detail.configs.training import UltralyticsYOLOConfig
 from detail.core import buildinfo
+from detail.core import codefiles
 from detail.core.dataclasses import (
     InstallProgress,
     LabelingClass,
@@ -976,6 +977,9 @@ class _ConsoleSafeGroup(click.Group):
     """
 
     def main(self, *args: Any, **kwargs: Any) -> Any:
+        # Before a command runs: the code this process started with, so a launch made
+        # after an update is refused (§6 *A run keeps its code*).
+        codefiles.note_started_code()
         console.configure_output_streams()
         return super().main(*args, **kwargs)
 
@@ -4953,8 +4957,9 @@ def distill_attach(run_id: str, experiment_dir: Path) -> None:
 @click.argument("run_id")
 @_EXPERIMENT_OPT
 def distill_resume(run_id: str, experiment_dir: Path) -> None:
-    """Resume a failed / cancelled distill run — reuse a complete dataset, resume a partial
-    model — into the same record."""
+    """Resume a failed / cancelled distill run into the same record. A complete dataset is
+    reused; a stopped training continues from its checkpoint, or starts again without one.
+    """
     proj = _open_experiment(experiment_dir)
     try:
         run = proj.resume_distill(run_id)

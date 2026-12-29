@@ -425,7 +425,7 @@ def test_a_dead_coordinator_with_unlaunched_recordings_reconciles_failed(
     from detail.storage import runs as runs_store
 
     proj, ids = _three_recording_run(tmp_path, module_id)
-    runs_store.set_coordinator_pid(proj.dir, "run_001", _dead_pid())
+    runs_store.set_coordinator_pid(runs_store.run_dir(proj.dir, "run_001"), _dead_pid())
     proj._reconcile_run(runs_store.read_run(proj.dir, "run_001"))
 
     record = runs_store.read_run(proj.dir, "run_001")

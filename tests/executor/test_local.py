@@ -24,6 +24,7 @@ from detail.executor.worker import run_job
 from detail.storage import experiment_lock as el
 from tests import lock_stand_in as other
 from tests.concurrency import join_all
+from tests import code_stand_in
 
 _TERMINAL = {JobStatus.COMPLETE, JobStatus.FAILED, JobStatus.PARTIAL}
 
@@ -191,7 +192,7 @@ def test_local_executor_runs_job_to_completion(tmp_path, monkeypatch):
     body = "progress_cb(DetectionProgressEvent(1, 1, 10, 10, 0.1, 0.0))"
     with _runner_module(tmp_path, monkeypatch, "dummy_ok", body):
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_ok",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job())
+        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
         events = list(ex.stream_progress(job_id))
         assert ex.status(job_id) == JobStatus.COMPLETE
         assert events[-1].parts_done == 1
@@ -201,7 +202,7 @@ def test_local_executor_cancel_marks_partial(tmp_path, monkeypatch):
     body = "stop_event.wait(30)"  # block until cancelled
     with _runner_module(tmp_path, monkeypatch, "dummy_wait", body):
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_wait",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job())
+        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
         ex.cancel(job_id)
         assert _wait_terminal(ex, job_id) == JobStatus.PARTIAL
 
@@ -211,7 +212,7 @@ def test_local_executor_submit_without_runner_raises(tmp_path):
         JOB_RUNNERS.pop("detection", None)
         ex = LocalExecutor(tmp_path, poll_interval=0.02)
         with pytest.raises(ValueError, match="no runner registered"):
-            ex.submit(_detection_job())
+            ex.submit(_detection_job(), code=code_stand_in.session_copy())
 
 
 def test_stream_progress_ends_when_a_reattached_worker_dies(tmp_path, monkeypatch):
@@ -237,7 +238,7 @@ def test_stream_progress_ends_when_a_reattached_worker_dies(tmp_path, monkeypatc
         stack.callback(el.release, tmp_path)
         stack.enter_context(_runner_module(tmp_path, monkeypatch, "dummy_wait", body))
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_wait",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job())
+        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
         run_dir = ex._runs[job_id]
         for _ in range(
             200
@@ -277,7 +278,7 @@ def test_stream_progress_keeps_waiting_on_a_reattached_worker_that_is_alive(
     body = "progress_cb(DetectionProgressEvent(1, 1, 10, 10, 0.1, 0.0))"
     with _runner_module(tmp_path, monkeypatch, "dummy_ok", body):
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_ok",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job())
+        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
         # Reattach: no handle on a worker that is running fine. Hold the Popen so this
         # test reaps what it took away from the executor — dropping it unreaped raises a
         # ResourceWarning, which `filterwarnings = error` turns into a failure.
@@ -307,7 +308,7 @@ def test_worker_stdout_and_stderr_land_in_the_run_dir_log(tmp_path, monkeypatch)
     )
     with _runner_module(tmp_path, monkeypatch, "dummy_log", body):
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_log",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job())
+        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
         assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
 
     log = (tmp_path / "runs" / job_id / "worker.log").read_text(encoding="utf-8-sig")
@@ -322,7 +323,7 @@ def test_a_crashing_worker_leaves_its_traceback_in_the_log(tmp_path, monkeypatch
     body = "raise RuntimeError('boom-in-the-worker')"
     with _runner_module(tmp_path, monkeypatch, "dummy_boom", body):
         ex = LocalExecutor(tmp_path, runner_modules=("dummy_boom",), poll_interval=0.02)
-        job_id = ex.submit(_detection_job())
+        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
         assert _wait_terminal(ex, job_id) == JobStatus.FAILED
 
     log = (tmp_path / "runs" / job_id / "worker.log").read_text(encoding="utf-8-sig")
@@ -389,7 +390,7 @@ def test_a_job_reads_its_own_build_when_started_from_a_folder_holding_a_detail_f
         ex = LocalExecutor(
             tmp_path, runner_modules=("dummy_elsewhere",), poll_interval=0.02
         )
-        job_id = ex.submit(_detection_job())
+        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
         assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
 
 
@@ -435,6 +436,7 @@ def test_start_detached_tells_the_child_its_experiment_and_returns_its_handle(
     proc = local.start_detached(
         "env_probe",
         [str(out)],
+        code=code_stand_in.session_copy(),
         experiment_dir=experiment_dir,
         runner_modules=("mod_a", "mod_b"),
         log_path=log,
@@ -458,6 +460,7 @@ def test_start_detached_tells_the_child_its_experiment_and_returns_its_handle(
     proc = local.start_detached(
         "env_probe",
         [str(out2)],
+        code=code_stand_in.session_copy(),
         experiment_dir=experiment_dir,
         runner_modules=(),
         log_path=log,
@@ -484,7 +487,9 @@ def test_a_coordinator_and_a_worker_both_start_through_start_detached(
 
     run_dir = tmp_path / "experiment" / "runs" / "run_001"
     run_dir.mkdir(parents=True)
-    pid = local.spawn_coordinator(run_dir, ("mod_a",), entrypoint="this")
+    pid = local.spawn_coordinator(
+        run_dir, ("mod_a",), entrypoint="this", code=code_stand_in.session_copy()
+    )
     [(module, experiment_dir, proc)] = started
     assert (module, experiment_dir, proc.pid) == ("this", tmp_path / "experiment", pid)
     assert (
@@ -498,7 +503,7 @@ def test_a_coordinator_and_a_worker_both_start_through_start_detached(
         ex = LocalExecutor(
             tmp_path, runner_modules=("dummy_detached",), poll_interval=0.02
         )
-        job_id = ex.submit(_detection_job())
+        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
         assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
     [(module, experiment_dir, proc)] = started
     assert (module, experiment_dir) == ("detail.executor.worker", tmp_path)
@@ -534,7 +539,7 @@ def test_a_detached_job_is_told_its_experiment_and_holds_it_until_it_ends(
             ex = LocalExecutor(
                 experiment.dir, runner_modules=("lock_wait",), poll_interval=0.02
             )
-            job_id = ex.submit(_detection_job())
+            job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
             _until(seen.exists, "the job to start")
             assert seen.read_text(encoding="utf-8-sig") == str(experiment.dir)
 
@@ -567,7 +572,7 @@ def test_a_worker_refused_at_start_is_not_failed_by_its_launcher(tmp_path, monke
             tmp_path, runner_modules=("dummy_refused",), poll_interval=0.02
         )
         other.other_holds(tmp_path)  # another computer has the experiment
-        job_id = ex.submit(_detection_job())
+        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
         assert ex._procs[job_id].wait(timeout=60) == 1
         before = other.tree_bytes(tmp_path / "runs")
 
@@ -597,7 +602,7 @@ def test_a_worker_whose_job_ignores_its_lost_hold_exits_without_writing_more(
         ex = LocalExecutor(
             tmp_path, runner_modules=("dummy_stubborn",), poll_interval=0.02
         )
-        job_id = ex.submit(_detection_job())
+        job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
         run_dir = ex._runs[job_id]
         proc = ex._procs[job_id]
         try:

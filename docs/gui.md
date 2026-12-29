@@ -72,7 +72,10 @@ Inside a project (rail on the left):
 
 The right end of the mode banner shows the build you are running, such as `v1.0.0 · 2026-12-18 · 99a0378`:
 the date of the commit your copy is at, and that commit. The date is the quick answer to "is my copy
-current?". A trailing `+` means the copy has local edits on top of that commit.
+current?". When your copy is past the release its number names, the name says by how much:
+`v1.0.0 plus 14 changes · 2026-12-18 · 99a0378`. A trailing `+` means Detail's code has local edits on top of that commit: a file
+changed or added in the `detail` folder inside the Detail folder, or a changed `pyproject.toml`.
+Edits elsewhere in the Detail folder (the docs, the tests) are not marked, because no run uses them.
 
 **Version History** opens a panel with the full build (commit, branch, date) and the list of what
 changed, newest first, on `main`, one line per merged change, with its date. Nothing in it is kept
@@ -83,6 +86,33 @@ a git clone shows the version number alone.
 many changes you are behind. It is the only part that uses the network, and only when you click it.
 To update, follow *Update Detail* on [Launch and update](user-guides/launch-and-update.md#update-detail). The same
 facts are on the command line as [`detail version`](cli.md#version).
+
+### After Detail is updated {#after-an-update}
+
+If Detail's code changes while the app is open (you updated it, or switched to another branch),
+a line under the top buttons says so within about 10 seconds:
+
+*Detail was updated. Restart Detail to start new runs.*
+
+The line shows on every screen, with an experiment open or with none. **Restart Detail**, at its
+right end, closes Detail and opens it again, on the list of experiments. If something is running it
+first asks what to do with it, as closing the window does
+([Closing Detail while something runs](user-guides/launch-and-update.md#closing-detail-while-something-runs)):
+to restart and leave your runs going, choose **Leave running & quit**. A video import does not
+survive a restart. If the updated Detail cannot start, a message says so.
+The line goes away by itself only when the code is back exactly as it was when the app started.
+
+Until you restart:
+
+- **Starting a run** is refused with the same sentence, in the window you start it from.
+- **Importing video** is refused with the same sentence. In **Add recordings**, **Create** shows
+  it, creates nothing and leaves the window open with your rows. **Import bundle** shows it
+  and creates nothing. Recordings that were waiting
+  to import when Detail was updated are not imported: they stay in the experiment without
+  video, marked *cancelled* as **Cancel imports** leaves them, and the notice under
+  **Export…** says how many failed, names the first three, and gives the sentence as the
+  reason. A recording without video is still created.
+- Everything else works as before: results, previews, the interactive tools, installing models.
 
 ### Active processes {#active-processes}
 
@@ -350,7 +380,7 @@ Edit the experiment name and description, then **Save**.
 
 Lists the experiment's recordings and adds new ones.
 
-- **Add recordings**: one row per recording, a name and an optional video file (a metadata-only recording is valid). A **Reference the video in place (don't copy it into the experiment)** checkbox uses the videos where they live instead of importing copies, for large libraries you can't duplicate ([Concepts](concepts.md#video-part)); the tool remembers each file's location automatically (nothing to configure). Imports run in the background; recordings appear at once and fill in as video imports. While they run, the status bar at the bottom of the window shows a progress bar, the recording importing now and its step (reading timestamps, copying), how many are done, and the estimated time left.
+- **Add recordings**: one row per recording, a name and an optional video file (a metadata-only recording is valid). A **Reference the video in place (don't copy it into the experiment)** checkbox uses the videos where they live instead of importing copies, for large libraries you can't duplicate ([Concepts](concepts.md#video-part)); the tool remembers each file's location automatically (nothing to configure). Imports run in the background; recordings appear at once and fill in as video imports. While they run, the status bar at the bottom of the window shows a progress bar, the recording importing now and its step (reading timestamps, copying), how many are done, and the estimated time left. If Detail was updated while the app is open, a video import is refused: see [After Detail is updated](#after-an-update).
 - **Import bundle**: bulk-import recordings (video + streams + grouping variables) from a manifest folder, the GUI form of [`recording import --bundle`](cli.md#bulk-importing-recordings). See the [Manifest reference](reference/manifest.md).
 - **Import behavior labels**: batch-import ground-truth labels from a labels manifest, the GUI form of [`recording import-labels`](cli.md#importing-behavior-labels-ground-truth). Pick the manifest and importer (interval CSV or BORIS).
 
@@ -505,10 +535,10 @@ place in the selection, for example `Rat 12 (3/48)`. An embedding run reads each
 more beforehand for the settings the whole selection shares, such as its background color
 (**Resolving shared settings**).
 
-While it checks, **Cancel** reads **Stop**. **Stop**, Esc or closing the window stops the check
-before the run starts, and the window closes once it has. If the run had already been started,
-it cannot be stopped from here: the window closes and the run's page opens, where **Cancel run**
-stops it.
+While it checks, the form is grayed and **Cancel** reads **Stop**. **Stop**, Esc or closing the
+window stops the check before the run starts, and the window closes once it has. If the run had
+already been started, it cannot be stopped from here: the window closes and the run's page opens,
+where **Cancel run** stops it.
 
 **Advanced Settings.** Every config form shows the parameters you are likely to change and
 keeps the rest behind one **▶ Advanced Settings** toggle at the bottom, under a divider and
@@ -828,13 +858,15 @@ Or do both at once: **＋ Distill new model** (on the **Models** page or the Mod
 returns them) and the held-out check; **Cancel** stops it. **Another sample** draws different
 frames; **Use this cut-off** writes the value into the field. Whenever **Distill** is grayed, the line beside it says why: an example set, a tracking run, a ticked detect run, a detect run with no single tracking run to give its poses to, or the cutoff. The training settings mirror **Train from dataset…**, with the **Student** a `-pose` checkpoint. The run has three stage rows, Label frames, Train model and **Register student**, the last filing the model under `role: keypoints` as `<name> distill_NNN` so **Keypoint detect** can offer it. A run that failed at register keeps its trained student; **Resume distill** only registers it. The **Distill runs** and **Models** tables' **Kind** column says `detector` or `keypoints`.
 
-A trained model's detail page lists its lineage, classes, weights, and metrics (best-epoch and final mAP50), above them. A model trained with a negative prompt shows it as **Negative prompt**, and says under its metrics that the mAP50 averages that class in with yours. **Trained with** says the Ultralytics version and the settings it was asked for (epochs, batch size, image size, patience); every other setting Ultralytics resolved is kept in the model's `model.yaml`. While a run is training (or after one has finished) a **Training curve** band plots mAP50 against epoch, marks the best epoch, and says so underneath: *Best so far: 0.832 mAP50 at epoch 31: no improvement in 7 epochs (of 60)*. The x axis spans the whole run from the first epoch, so the shape does not rescale under you as it fills in. A model imported from elsewhere has no curve, because it has no epochs here. Training runs on the best backend present (CUDA, else MPS, else CPU) unless you choose one. A training that was canceled or crashed shows a **Resume training** button that continues from the last checkpoint.
+**While a run starts.** **Generate**, **Label**, **Train** and **Distill** set the run up before the window closes, which can take a few seconds. Meanwhile the form is grayed and the line under it says **Starting…**. A run that is being started cannot be stopped part-way, so **Cancel** is grayed too; point at it to see why. If you press Esc or close the window, it stays open and the line says **Still starting the run. It cannot be stopped part-way; it opens on its own page in a moment.** The window closes once the run has started, and the run's page opens, where you can cancel it. If the run cannot start, a message says why and the form is as you left it.
+
+A trained model's detail page lists its lineage, classes, weights, and metrics (best-epoch and final mAP50), above them. A model trained with a negative prompt shows it as **Negative prompt**, and says under its metrics that the mAP50 averages that class in with yours. **Trained with** says the Ultralytics version and the settings it was asked for (epochs, batch size, image size, patience); every other setting Ultralytics resolved is kept in the model's `model.yaml`. While a run is training (or after one has finished) a **Training curve** band plots mAP50 against epoch, marks the best epoch, and says so underneath: *Best so far: 0.832 mAP50 at epoch 31: no improvement in 7 epochs (of 60)*. The x axis spans the whole run from the first epoch, so the shape does not rescale under you as it fills in. A model imported from elsewhere has no curve, because it has no epochs here. Training runs on the best backend present (CUDA, else MPS, else CPU) unless you choose one. A training that was canceled or crashed shows a **Resume training** button that continues from the last checkpoint. The page says **Starting…** while the run is set up, then shows its progress; if it cannot be resumed, a message says why. **Resume distill** on a distill run's page does the same.
 
 **Stopping training early.** A run in progress shows two buttons, and they do different things. **Stop and keep** finishes the epoch in progress and then saves the best weights so far, use it when the curve has flattened and the model is good enough. The weights kept are the **best** epoch's, not the last one's, which is why the band marks the peak. It is not instant: training checks between epochs, so on real data expect a few minutes. The model then counts as **complete**, you chose to finish it, and its page says **Stopped early: at epoch N**. It has no **Resume training**: the run is finished, so there is nothing to resume; train a new model to train further. **Cancel model** stops the worker now and discards the run. A failed dataset or training run shows its recorded error. **Promote to global** copies a completed model into the machine-global catalog with its provenance (source experiment, dataset, base model, metrics), so any experiment can select it.
 
 ## Analysis
 
-Experiment-level runs that turn derived data into analysis outputs under `analysis/<an_NN>/`. **New analysis** opens a launch dialog like a processing run: pick a **module**, check the eligible **recording(s)**, fill its config, and run. Each module's parameters are on its own page (linked below).
+Experiment-level runs that turn derived data into analysis outputs under `analysis/<an_NN>/`. **New analysis** opens a launch dialog like a processing run: pick a **module**, check the eligible **recording(s)**, fill its config, and run. Unlike a processing run, an analysis run is set up in one step that cannot be stopped part-way, so while it starts **Cancel** is grayed (point at it to see why) and Esc leaves the window open until the run's page opens, where you can cancel it. Each module's parameters are on its own page (linked below).
 
 ### An analysis run's page
 
