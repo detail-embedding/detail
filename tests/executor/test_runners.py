@@ -178,33 +178,6 @@ def test_a_job_with_no_record_beside_it_is_skipped(job_type, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_a_cancelled_job_is_partial_only_when_its_runner_can_resume():
-    """``partial`` means "interrupted, and it can be resumed". A runner that returned
-    after a cancel was recorded ``partial`` for every single job, an analysis among
-    them, which can only be run again as a new run. Data-driven over the registrations,
-    so a new job type is covered the day it is registered."""
-    after_cancel = {
-        job_type: worker._status_after_cancel(JOB_RUNNERS[job_type])
-        for job_type in _single_jobs()
-    }
-    assert {t for t, status in after_cancel.items() if status is JobStatus.PARTIAL} == {
-        t for t in _single_jobs() if JOB_RUNNERS[t].run_again is None
-    }
-    assert after_cancel["training"] is JobStatus.PARTIAL  # it resumes in its folder
-    assert set(after_cancel.values()) == {JobStatus.PARTIAL, JobStatus.CANCELLED}
-    for module_id in runners.ANALYSIS_MODULES:
-        assert after_cancel[module_id] is JobStatus.CANCELLED, module_id
-    # A processing module says which it is, and that stands.
-    for module_id, module in runners.PROCESSING_MODULES.items():
-        spec = JOB_RUNNERS[module_id]
-        assert worker._status_after_cancel(spec) is spec.cancel_status, module_id
-    # A job type with neither (a stand-in a test registers) keeps today's answer.
-    assert (
-        worker._status_after_cancel(RunnerSpec(run=None, run_dir_for=None))
-        is JobStatus.PARTIAL
-    )
-
-
 def test_a_job_type_with_no_record_sets_nothing(tmp_path):
     worker._set_record_status(
         RunnerSpec(run=None, run_dir_for=None), tmp_path, JobStatus.RUNNING

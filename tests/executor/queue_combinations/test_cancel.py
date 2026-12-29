@@ -135,9 +135,12 @@ def test_the_copy_of_the_code_is_kept_until_nothing_names_it(scene):
 
 
 def _cancelled_as(case: qc.Case) -> str:
-    """What a cancelled run of the step is recorded as: ``partial`` only for a runner
-    that resumes."""
-    return "partial" if case.said["resumes"] else "cancelled"
+    """What a run whose runner returned after a cancel is recorded as, by the real
+    registration: a processing module says ``cancelled`` unless it resumes
+    (``RunnerSpec.cancel_status``); a single job says nothing and is ``partial``, as
+    before the queue. Readers go by that: a search that was cancelled is ``partial``
+    and cannot be finalized, where one recorded ``cancelled`` could."""
+    return case.said["cancel_status"] or "partial"
 
 
 def _recorded_status(case: qc.Case, reading: qc.Reading) -> str | None:

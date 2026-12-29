@@ -170,20 +170,6 @@ def _set_record_status(
         pass  # no record beside this job.json: a run folder built by hand
 
 
-def _status_after_cancel(spec: RunnerSpec) -> JobStatus:
-    """What a job whose runner returned after a cancel is recorded as.
-
-    ``partial`` means "interrupted, and it can be resumed", so it is only for a runner
-    that resumes. A processing module says which it is (``cancel_status``). A single job
-    that cannot resume in its own folder, which is one that has ``run_again`` (an
-    analysis, a dataset, labeling, an export), is ``cancelled``; one that resumes there
-    (training) is ``partial``.
-    """
-    if spec.cancel_status is not None:
-        return spec.cancel_status
-    return JobStatus.CANCELLED if spec.run_again is not None else JobStatus.PARTIAL
-
-
 def run_job(run_dir, experiment_dir: str | None = None) -> JobStatus:
     """Run the job described by ``run_dir/job.json`` and return its terminal status.
 
@@ -277,7 +263,7 @@ def run_job(run_dir, experiment_dir: str | None = None) -> JobStatus:
         )
         return JobStatus.CANCELLED
     status = (
-        _status_after_cancel(spec)
+        (spec.cancel_status or JobStatus.PARTIAL)
         if rundir.cancel_requested(run_dir)
         else JobStatus.COMPLETE
     )
