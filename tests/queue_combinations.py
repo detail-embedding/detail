@@ -777,10 +777,15 @@ class Scene:
                 case.blocker = case.rival.blocker
         self.cpu_slots = max(1, slots)
         surface.call("ask", kind="set", body={"cpu_slots": self.cpu_slots})
-        # In the queue's order: the runs that take what they need; then the one whose
-        # second piece finds no slot left; then the runs that find none at all.
+        # In the queue's order: the runs that take what they need; then the runs that
+        # want another case's GPUs, each behind the case it wants them of; then the one
+        # whose second piece finds no slot left; then the runs that find none at all.
+        # The runs of one group are added at once, in no order: a run that must be
+        # behind another is in a later group.
         last = split + waits_for_a_slot
-        for group in ([c for c in cases if c not in last], split, waits_for_a_slot):
+        behind = [c for c in cases if c.rival is not None and c not in last]
+        first = [c for c in cases if c not in last and c not in behind]
+        for group in (first, behind, split, waits_for_a_slot):
             added = self.gather(
                 {
                     case: surface.send(
