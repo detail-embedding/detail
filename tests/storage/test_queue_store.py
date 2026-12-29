@@ -501,11 +501,64 @@ def test_a_scheduler_for_an_add_starts_from_the_added_entrys_copy(started):
     assert started == [(queue_store.queue_dir(), code)]
 
 
-def test_no_scheduler_is_started_while_one_has_the_folder(started):
-    with atomic.file_lock(queue_store.queue_dir() / "scheduler.lock"):
+def test_no_scheduler_is_started_while_one_has_the_folder(started, monkeypatch):
+    """A live scheduler that ``queue.json`` names is believed at once: no start, and no
+    wait for its lock."""
+    folder = queue_store.queue_dir()
+    named = {"pid": os.getpid(), "create_time": processes.process_start(os.getpid())}
+    (folder / "queue.json").write_text(
+        json.dumps({"schema_version": 1, "scheduler": named, "entries": []}),
+        encoding="utf-8",
+    )
+    waits = []
+    monkeypatch.setattr(queue_store, "_sleep", waits.append)
+    with atomic.file_lock(folder / "scheduler.lock"):
         _ENSURE_SCHEDULER(code_stand_in.session_copy())
         _ENSURE_SCHEDULER()
+    assert started == [] and waits == []
+
+
+def test_a_lock_nobody_lets_go_of_stops_the_start_after_its_wait(started, monkeypatch):
+    """A scheduler that is starting has the lock and has not named itself yet: the
+    start is given up after the wait, and the sender is told by its answer's wait."""
+    monkeypatch.setattr(queue_store, "SCHEDULER_LOCK_WAIT_S", 0.1)
+    with atomic.file_lock(queue_store.queue_dir() / "scheduler.lock"):
+        _ENSURE_SCHEDULER(code_stand_in.session_copy())
     assert started == []
+
+
+def test_the_lock_of_a_scheduler_that_was_killed_is_waited_for_and_one_is_started(
+    started,
+):
+    """A killed scheduler's lock is let go of a moment after the process stops being
+    listed as running: its last thread has to end first. A start that took "the lock
+    is taken" for "a scheduler runs" started none, and nothing else would: the queue
+    sat with no scheduler until the next request (8 of 60 runs of the restart test on
+    a busy computer). The lock is tried again until it comes free."""
+    folder = queue_store.queue_dir()
+    gone = {"pid": _free_pid(), "create_time": 1.0}
+    (folder / "queue.json").write_text(
+        json.dumps({"schema_version": 1, "scheduler": gone, "entries": []}),
+        encoding="utf-8",
+    )
+    taken, let_go = threading.Event(), threading.Event()
+
+    def dying_scheduler() -> None:
+        with atomic.file_lock(folder / "scheduler.lock"):
+            taken.set()
+            let_go.wait(queue_stand_in.WAIT_S)
+
+    holder = threading.Thread(target=dying_scheduler)
+    holder.start()
+    try:
+        assert taken.wait(queue_stand_in.WAIT_S)
+        threading.Timer(0.3, let_go.set).start()
+        code = code_stand_in.session_copy()
+        _ENSURE_SCHEDULER(code)
+    finally:
+        let_go.set()
+        holder.join(queue_stand_in.WAIT_S)
+    assert started == [(folder, code)]
 
 
 def test_for_another_request_it_starts_from_the_copy_of_the_entry_added_last(

@@ -170,6 +170,9 @@ def no_scheduler_answers(monkeypatch) -> Iterator[None]:
     the test has ``scheduler.lock``, as a live scheduler would, and a sender gives up
     after a twentieth of a second. The request's file stays in the folder."""
     monkeypatch.setattr(queue_store, "ANSWER_WAIT_S", 0.05)
+    # The lock is the test's and names no scheduler: a sender would give it two seconds
+    # to come free, as it gives the lock of a scheduler that was killed.
+    monkeypatch.setattr(queue_store, "SCHEDULER_LOCK_WAIT_S", 0.05)
     lock = queue_store.queue_dir() / queue_store.SCHEDULER_LOCK_FILENAME
     with atomic.file_lock(lock):
         yield

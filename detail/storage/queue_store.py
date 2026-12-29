@@ -91,6 +91,9 @@ ANSWER_KEEP_S = 600  # how long the scheduler keeps an answer in queue.json
 NOT_STARTED_KEEP_S = 7 * 24 * 3600
 REQUEST_PICKUP_S = 5  # a request this old with no scheduler alive was left behind
 SCHEDULER_START_WAIT_S = 10  # how long a new scheduler has to name itself
+#: How long a scheduler's lock that no live scheduler explains is given to come free,
+#: before a start is given up (:func:`_a_scheduler_has_the_folder`).
+SCHEDULER_LOCK_WAIT_S = 2
 #: A ``pending`` record that no queue lists is failed as ``not in the queue`` only when
 #: its file was last written more than this long ago: a launch writes its record first
 #: and sends its ``add`` a moment later.
@@ -121,6 +124,7 @@ _ENV_FORMAT = "queue_env"
 _PRIVATE_FOLDER = 0o700
 _PRIVATE_FILE = 0o600
 _ANSWER_POLL_S = 0.1
+_LOCK_POLL_S = 0.02
 #: How far a process's start may be from the one ``queue.json`` gives for the scheduler.
 _START_SLACK_S = 1.0
 #: What a read of a queue file raises when the file cannot be read: it is damaged or a
@@ -405,6 +409,28 @@ def _lock_taken(path: Path) -> bool:
         return True
 
 
+def _a_scheduler_has_the_folder(folder: Path) -> bool:
+    """Whether a scheduler runs for ``folder``, or is starting: its lock is taken.
+
+    A lock that is taken while ``queue.json`` names no live scheduler is one of two
+    things. A scheduler that is starting has the lock and has not named itself yet. Or
+    a scheduler was killed, and the system has not let go of its lock yet: a process's
+    locks go when its last thread has ended, which on a busy computer is a moment after
+    the process stops being listed as running. A start skipped for the second would
+    leave the queue with no scheduler and nothing to start one (:func:`wake` runs once,
+    when Detail is opened). So the lock is tried again, for up to
+    :data:`SCHEDULER_LOCK_WAIT_S`: it comes free and a scheduler is started, or a live
+    scheduler names itself and none is needed.
+    """
+    lock = folder / SCHEDULER_LOCK_FILENAME
+    deadline = time.monotonic() + SCHEDULER_LOCK_WAIT_S
+    while _lock_taken(lock):
+        if scheduler_alive() or time.monotonic() >= deadline:
+            return True
+        _sleep(_LOCK_POLL_S)
+    return False
+
+
 def _unfinished_entries() -> list[Mapping]:
     """The entries of ``queue.json``; none when there is no file or it cannot be read."""
     try:
@@ -485,8 +511,8 @@ def ensure_scheduler(code: CodeCopy | None = None) -> None:
 
     folder = queue_dir()
     with atomic.file_lock(folder / START_LOCK_FILENAME):
-        if _lock_taken(folder / SCHEDULER_LOCK_FILENAME):
-            return  # a scheduler runs
+        if _a_scheduler_has_the_folder(folder):
+            return
         with contextlib.ExitStack() as held:
             if code is None:
                 code = _copy_the_queue_names()
