@@ -34,6 +34,14 @@ branch of each function here.
 :func:`allowed_gpus`, from the run's compute choice. A ``CUDA_VISIBLE_DEVICES`` the user
 set limits it (:func:`user_visible_gpus`): a user who hides a GPU from programs means
 Detail's runs too, and the scheduler reads every GPU the driver lists.
+
+**A process the queue did not start picks among the GPUs it can use.** Asked for any free
+GPU, it picks one itself (:func:`devices_for`), and the computer's reading lists every
+GPU, also one the user hid from this process. So the pick is made among the GPUs
+:func:`user_visible_gpus` gives. Where those cannot be worked out, or the variable names
+none, the process uses its own device 0, the first GPU it can see: a launch is refused
+there, since it can say what to set, and an interactive tool keeps working as it did
+before any free GPU was the default.
 """
 
 from __future__ import annotations
@@ -166,11 +174,16 @@ def devices_for(compute: ComputeTarget) -> list[int]:
       process's own numbering decides: a run that names no GPU must keep working under
       a ``CUDA_VISIBLE_DEVICES`` the user, or a cluster's scheduler, set to hide GPU 0.
     - Nothing given, ``any_free_gpu``, in a process the queue did not start: the one GPU
-      ``utils.pick_free_gpu`` names, taking this process and its children as its own;
-      device 0 when the computer's GPUs cannot be read.
+      ``utils.pick_free_gpu`` names, taking this process and its children as its own. It
+      picks among the GPUs a ``CUDA_VISIBLE_DEVICES`` the user set lets this process use
+      (:func:`user_visible_gpus`), and among every GPU with none set. Device 0 when the
+      computer's GPUs cannot be read, when the GPUs that variable names cannot be worked
+      out (numbers on GPUs of different models, a MIG device), and when it names none.
+      Such a process is never refused for the variable: a launch is, which can say what
+      to set.
 
     **"Device 0" has one meaning here**: this process's own device 0, for a run that names
-    no GPU and for a run asked for any free GPU on a computer whose GPUs cannot be read.
+    no GPU and for a run asked for any free GPU where no GPU can be picked by number.
 
     Raises:
         ValueError: ``any_free_gpu``, nothing given, in a process the queue started; and
@@ -187,7 +200,15 @@ def devices_for(compute: ComputeTarget) -> list[int]:
         return [_OWN_FIRST_DEVICE]
     if os.environ.get(QUEUE_ENTRY_ENV):
         raise ValueError(_GIVEN_NONE)
-    picked = utils.pick_free_gpu(_own_pids())
+    try:
+        usable = user_visible_gpus()
+    except ValueError:
+        # Which GPUs the user's variable names cannot be told here. That refuses a
+        # launch, not a tool: it runs on the first GPU it can see.
+        return [_OWN_FIRST_DEVICE]
+    if usable is not None and not usable:
+        return [_OWN_FIRST_DEVICE]  # the variable names no GPU to pick among
+    picked = utils.pick_free_gpu(_own_pids(), among=usable)
     if picked is None:
         return [_OWN_FIRST_DEVICE]
     return utils.cuda_ordinals([picked])
@@ -222,8 +243,9 @@ def user_visible_gpus() -> list[int] | None:
     """The GPUs a ``CUDA_VISIBLE_DEVICES`` the user set lets Detail use: the numbers
     ``nvidia-smi`` shows for the GPUs the variable names, in its order.
 
-    The limit is read by the process the user started, when a run is added to the queue
-    (:func:`allowed_gpus`). An empty list means the variable names no GPU of this
+    The limit is read by the process the user started: when a run is added to the queue
+    (:func:`allowed_gpus`), and when a tool the queue did not start picks a free GPU
+    (:func:`devices_for`). An empty list means the variable names no GPU of this
     computer (an empty variable, too).
 
     **How an entry is read.** A UUID as ``nvidia-smi -L`` prints it, or the start of one

@@ -185,8 +185,10 @@ def resolve_device(compute: ComputeTarget, supported_backends: list[str]) -> str
        unless the user hid it (``CUDA_VISIBLE_DEVICES``), and what every target made
        before ``any_free_gpu`` existed ran on. Only a number a person named is converted.
     4. Nothing given, ``any_free_gpu``, in a process the queue did not start (an interactive
-       tool, a script that calls a runner): the GPU ``pick_free_gpu`` names, or PyTorch's
-       device 0 when the computer's GPUs cannot be read.
+       tool, a script that calls a runner): the GPU ``pick_free_gpu`` names among the GPUs
+       this process can use (a ``CUDA_VISIBLE_DEVICES`` the user set hides the others), or
+       this process's own device 0 when the computer's GPUs cannot be read or the GPUs that
+       variable names cannot be worked out.
     5. Nothing given, ``any_free_gpu``, in a process the queue started: an error.
 
     The "0,1" multi-GPU string is Ultralytics-compatible. PyTorch-native trainers
@@ -381,7 +383,9 @@ def shown_gpu_number(device: int) -> int | None:
     return shown.get(_uuid_key(visible[device]))
 
 
-def pick_free_gpu(own_pids: frozenset[int]) -> int | None:
+def pick_free_gpu(
+    own_pids: frozenset[int], *, among: Sequence[int] | None = None
+) -> int | None:
     """The ``nvidia-smi`` number of the GPU a process picks when it is asked for any free
     GPU and the queue did not start it (:func:`resolve_device`, rule 4).
 
@@ -390,21 +394,32 @@ def pick_free_gpu(own_pids: frozenset[int]) -> int | None:
     (``gpu_state.in_use_by_others``). When every GPU is in use by another program, the one
     with the most free memory. The lowest number on a tie.
 
+    **The pick is one of the GPUs the caller's process can use.** NVML lists every GPU of
+    the computer, also one a ``CUDA_VISIBLE_DEVICES`` the user set hides from this
+    process, and a hidden GPU that is picked is refused when the model loads ("GPU 0 is
+    not visible to this process"). The caller says which GPUs it can use (``among``); this
+    module cannot work that out itself, since ``core/gpus.py``, which reads the variable,
+    imports it.
+
     Args:
         own_pids: The processes whose GPU memory is the caller's own: this process and its
             children.
+        among: The numbers of the GPUs the pick is made among
+            (``gpus.user_visible_gpus()``); ``None`` for every GPU of the reading. Their
+            order is no rank.
 
     Returns:
-        The number, or ``None`` when the reading is not ``READ`` or has no GPU.
+        The number, or ``None`` when the reading is not ``READ`` or has none of those GPUs.
     """
     reading = gpu_state.read_gpus()
-    if reading.state is not gpu_state.GpuReadingState.READ or not reading.gpus:
+    if reading.state is not gpu_state.GpuReadingState.READ:
         return None
-    free = [
-        gpu for gpu in reading.gpus if not gpu_state.in_use_by_others(gpu, own_pids)
-    ]
+    usable = [gpu for gpu in reading.gpus if among is None or gpu.index in among]
+    if not usable:
+        return None
+    free = [gpu for gpu in usable if not gpu_state.in_use_by_others(gpu, own_pids)]
     best = max(
-        free or reading.gpus,
+        free or usable,
         key=lambda gpu: (gpu.memory_total_bytes - gpu.memory_used_bytes, -gpu.index),
     )
     return best.index
