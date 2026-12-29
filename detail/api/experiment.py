@@ -447,7 +447,9 @@ def distill_allowed_gpus(
     Any free GPU names no number, so it differs from nothing. When one stage says any
     free GPU and the other names numbers, the list is those numbers, which any free
     GPU includes; so one stage's GPUs can be named with the other left out. Two that
-    say any are ``"any"``. A stage that needs no GPU leaves the list to the other.
+    say any are ``"any"``. A stage that needs no GPU leaves the list to the other, and
+    so does a stage that is not run again: a resume passes ``None`` for the compute of
+    a stage that is complete (``resume_distill``).
 
     A ``CUDA_VISIBLE_DEVICES`` the user set limits each compute first, through
     ``gpus.allowed_gpus``: any free GPU is then the GPUs the variable names, and a
@@ -488,16 +490,34 @@ def distill_pieces(
     keeps a ``train`` piece that wants no GPU: an entry holds at least one piece, and
     the scheduler starts a run's coordinator when it gives one something.
     """
-    stages = record.get("stages") or {}
-    label = stages.get("label") or {}
-    train = stages.get("train") or {}
-    complete = JobStatus.COMPLETE.value
+    to_run = _distill_stages_to_run(record)
     pieces = []
-    if not (label.get("status") == complete and label.get("dataset_id")):
+    if "label" in to_run:
         pieces.append(("label", None, _gpus_wanted_by(label_compute)))
-    if not (train.get("status") == complete and train.get("model_id")):
+    if "train" in to_run:
         pieces.append(("train", None, _gpus_wanted_by(train_compute, several=True)))
     return tuple(pieces) or (("train", None, 0),)
+
+
+def _distill_stages_to_run(record: Mapping) -> tuple[str, ...]:
+    """Which of a distill run's two stages that start a job still have to: ``label``,
+    ``train``, both, or neither.
+
+    A stage that is complete and names what it made (its dataset, its model) is not
+    run again: a resume reuses it. It then has no piece (:func:`distill_pieces`), and
+    its compute says nothing of the GPUs the step may use (``resume_distill``).
+    """
+    stages = record.get("stages") or {}
+    complete = JobStatus.COMPLETE.value
+    made = {"label": "dataset_id", "train": "model_id"}
+    return tuple(
+        name
+        for name, id_field in made.items()
+        if not (
+            (stages.get(name) or {}).get("status") == complete
+            and (stages.get(name) or {}).get(id_field)
+        )
+    )
 
 
 def _stored_compute(stored: Mapping | None) -> ComputeTarget | None:
@@ -5016,7 +5036,15 @@ class Experiment:
             label_compute = _stored_compute(config.get("label_compute"))
             inputs = []
         train_compute = _stored_compute(config.get("train_compute"))
-        allowed = distill_allowed_gpus(label_compute, train_compute)
+        # Only the stages still to run say which GPUs the step may use. A labeling that
+        # is complete is not run again, whatever GPU it named: a run made before the
+        # queue could label on one GPU and train on another, and is resumed on the
+        # training's alone.
+        to_run = _distill_stages_to_run(record)
+        allowed = distill_allowed_gpus(
+            label_compute if "label" in to_run else None,
+            train_compute if "train" in to_run else None,
+        )
         pieces = distill_pieces(record, label_compute, train_compute)
         # The copy is taken once the launch has passed its checks, and before its first
         # write in the experiment: a refused launch makes none (§6 *A run keeps its

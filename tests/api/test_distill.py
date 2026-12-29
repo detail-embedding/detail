@@ -779,3 +779,117 @@ def test_a_cuda_visible_devices_the_user_set_still_limits_a_distill(
         ValueError, match="these differ: labeling GPU 2, training GPU 0"
     ):
         distill_allowed_gpus(_cuda([2]), _cuda([0]))
+
+
+# --- a resume counts only the stages that still have to run ------------------- #
+# The class: a rule about a run's two stages, asked of a stage that is done. A distill
+# made before the queue could label on one GPU and train on another. Its step in the
+# queue has one list of GPUs, so two that differ are refused at a launch. A resume
+# whose labeling is complete runs the training alone: asked about both, it could never
+# be resumed, whatever the user chose.
+def _resumed_step(
+    experiment, monkeypatch, *, labeling, training, stages, keypoints=False
+) -> dict:
+    """Resume a failed distill whose record names those two computes, with its stages
+    as given, and return the one step of the entry the resume adds. A keypoint
+    distill's labeling compute is its teacher's."""
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    record = _reserve(experiment, status="failed", stages=stages)
+    record["config"].update(
+        label_compute=labeling.to_dict(), train_compute=training.to_dict()
+    )
+    if keypoints:
+        record["kind"] = "keypoints"
+        record["config"]["teacher"] = {"kind": "model", "compute": labeling.to_dict()}
+    distill_store.write_run(experiment.dir, "distill_001", record)
+    added = queue_stand_in.adds_nothing(monkeypatch)
+    experiment.resume_distill("distill_001")
+    [entry] = added
+    [step] = entry["steps"]
+    return step
+
+
+_LABELED = {"status": "complete", "dataset_id": "dataset_001"}
+
+
+@pytest.mark.parametrize(
+    "labeling, training, allowed",
+    [
+        (_cuda([0]), _cuda([1]), [1]),  # --label-device 0 --train-device 1, before
+        (_cuda([0, 1]), _cuda([2]), [2]),
+        (_cuda([0]), _ANY, "any"),  # not held to the GPU the labeling ran on
+        (_cuda(None), _cuda([1]), [1]),  # an old record names no GPU for labeling
+    ],
+)
+def test_a_distill_whose_labeling_is_done_resumes_on_the_training_compute_alone(
+    tmp_path, monkeypatch, labeling, training, allowed
+):
+    experiment = Experiment.create("p", tmp_path)
+    step = _resumed_step(
+        experiment,
+        monkeypatch,
+        labeling=labeling,
+        training=training,
+        stages={
+            "label": dict(_LABELED),
+            "train": {"status": "failed", "model_id": "model_001"},
+        },
+    )
+    assert step["allowed_gpus"] == allowed
+    assert [(piece["key"], piece["gpus_wanted"]) for piece in step["pieces"]] == [
+        ("train", 1)
+    ]
+    assert distill_store.read_run(experiment.dir, "distill_001")["status"] == "pending"
+
+
+def test_a_distill_with_nothing_left_to_train_resumes_on_no_gpu(tmp_path, monkeypatch):
+    """A keypoint distill that failed at its register stage has no job left to start:
+    neither compute counts, and two that differ refuse nothing."""
+    experiment = Experiment.create("p", tmp_path)
+    step = _resumed_step(
+        experiment,
+        monkeypatch,
+        labeling=_cuda([0]),
+        training=_cuda([1]),
+        stages={
+            "label": dict(_LABELED),
+            "train": {"status": "complete", "model_id": "model_001"},
+            "register": {"status": "failed"},
+        },
+        keypoints=True,
+    )
+    assert step["allowed_gpus"] == []
+    assert [(piece["key"], piece["gpus_wanted"]) for piece in step["pieces"]] == [
+        ("train", 0)
+    ]
+
+
+@pytest.mark.parametrize(
+    "label_stage",
+    [
+        {"status": "failed", "dataset_id": "dataset_001"},
+        {"status": "pending", "dataset_id": None},
+        {"status": "complete", "dataset_id": None},  # complete, and names no dataset
+    ],
+)
+def test_a_distill_whose_labeling_still_has_to_run_is_refused_for_two_gpu_numbers(
+    tmp_path, monkeypatch, label_stage
+):
+    experiment = Experiment.create("p", tmp_path)
+    with pytest.raises(ValueError) as refused:
+        _resumed_step(
+            experiment,
+            monkeypatch,
+            labeling=_cuda([0]),
+            training=_cuda([1]),
+            stages={
+                "label": label_stage,
+                "train": {"status": "pending", "model_id": None},
+            },
+        )
+    assert str(refused.value) == (
+        "A distill's labeling and its training use the same GPUs, and these differ: "
+        "labeling GPU 0, training GPU 1. Choose the same for both."
+    )
+    # Refused with its check: nothing was written, and nothing was added.
+    assert distill_store.read_run(experiment.dir, "distill_001")["status"] == "failed"
