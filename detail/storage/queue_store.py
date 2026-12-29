@@ -258,10 +258,13 @@ def queue_id(*, create: bool = True) -> str | None:
     ``DETAIL_QUEUE_DIR`` names, which is its scheduler's.
 
     **Two processes that make it at once agree on one id.** The file is created only
-    when it is missing, by an exclusive create that the file system grants to one
-    process, and it is never rewritten. Every caller returns what the file holds,
-    whoever wrote it. A process that finds the file made and not yet written waits for
-    the writer, up to :data:`QUEUE_ID_WAIT_S`.
+    when it is missing, whole (``records.create_record_whole``: written beside its
+    name and given the name by a hard link, which the file system grants to one
+    process), and it is never rewritten. So a process that stops while it makes the id
+    leaves no empty file to fail every later launch. Every caller returns what the
+    file holds, whoever wrote it. Where the file system has no hard links the file is
+    made and then written, and a process that finds it made and not yet written waits
+    for the writer, up to :data:`QUEUE_ID_WAIT_S`.
 
     Args:
         create: Make the folder and the id when they are missing. With ``False``
@@ -292,9 +295,7 @@ def queue_id(*, create: bool = True) -> str | None:
             return found
         # Whoever loses this create reads the winner's id at the next turn.
         with contextlib.suppress(FileExistsError):
-            records.create_record_exclusive(
-                path, _ID_FORMAT, {"id": secrets.token_hex(8)}
-            )
+            records.create_record_whole(path, _ID_FORMAT, {"id": secrets.token_hex(8)})
 
 
 def where_it_waits(entry: Mapping) -> dict:

@@ -1049,12 +1049,15 @@ class LockKeeper(threading.Thread):
         if outcome == "gone":
             if not experiment_dir.exists():
                 raise FileNotFoundError(experiment_dir)
-            # Nothing holds the experiment (its lock folder was removed): take it again.
-            with _state_lock:
-                if _holds.get(experiment_dir) is hold_:
+            # Nothing holds the experiment (its lock folder was removed): take it again,
+            # unless this process let go of it since this pass listed it.
+            with hold_.writing:
+                with _state_lock:
+                    if _holds.get(experiment_dir) is not hold_:
+                        return
                     del _holds[experiment_dir]
-            with contextlib.suppress(ExperimentInUseError):
-                hold(experiment_dir)
+                with contextlib.suppress(ExperimentInUseError):
+                    hold(experiment_dir)
             return
         with hold_.writing:
             with _state_lock:

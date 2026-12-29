@@ -19,7 +19,9 @@ library.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import errno
 import json
 import os
 import re
@@ -436,6 +438,50 @@ def create_record_exclusive(path: Path | str, format: str, body: Mapping) -> Non
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def create_record_whole(path: Path | str, format: str, body: Mapping) -> None:
+    """Create the record at ``path`` as ``format``, only if no file is there, and never
+    part-written: no reader finds the file before its text is in it.
+
+    :func:`create_record_exclusive` makes the file and then writes it, so a process
+    that stops between the two (a crash, a full disk, the power) leaves an empty file
+    that no later create replaces. This one writes a sibling file, flushes it, and
+    gives it the name with a hard link, which the file system grants to exactly one
+    process and only when the name is free. For a record nothing ever rewrites and
+    every later launch needs (the job queue's ``queue_id.yaml``).
+
+    On a file system with no hard links it is :func:`create_record_exclusive`.
+
+    Raises:
+        FileExistsError: a file is already at ``path``.
+        ValueError: ``format`` is not a YAML record.
+        yaml.representer.RepresenterError: ``body`` holds a value that is not plain data.
+    """
+    path = Path(path)
+    if formats.get(format).kind != "yaml":
+        raise ValueError(f"{format} is not a YAML record")
+    data = yaml.safe_dump(_numbered(body, format), sort_keys=False).encode("utf-8")
+    staged = temporary_path(path)
+    try:
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(staged, flags), "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(staged, path)
+        except FileExistsError:
+            raise
+        except (OSError, NotImplementedError):  # no hard links on this file system
+            if path.exists():
+                raise FileExistsError(
+                    errno.EEXIST, os.strerror(errno.EEXIST), str(path)
+                ) from None
+            create_record_exclusive(path, format, body)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(staged)
 
 
 def record_text(format: str, body: Mapping) -> str:
