@@ -92,6 +92,7 @@ from detail.core import processes
 from detail.core.dataclasses import ComputeTarget
 from detail.core.dataclasses import JobStatus
 from detail.executor import local
+from detail.executor import queue_link
 from detail.executor import rundir
 from detail.executor import scheduler
 from detail.executor.queue_link import NotInQueueError
@@ -106,6 +107,7 @@ from tests import lock_stand_in as other
 from tests import queue_combinations as qc
 from tests import queue_files
 from tests import queue_stand_in
+from tests.module_clock import patch_module_time
 
 _MODULE_NAME = "queue_probe_module"
 _MODULE_ID = "queue_probe"
@@ -1978,3 +1980,32 @@ def test_the_wait_between_two_reads_ends_once_the_queue_file_is_written_again(
     assert waited(_NO_TICK_S) < _AT_ONCE_S
     assert link.pieces() is None
     assert waited(0.2) >= 0.2
+
+
+def test_a_wait_that_a_write_ended_does_not_put_the_next_read_by_the_clock_off(
+    monkeypatch,
+):
+    """What the coordinator's loop does by the clock keeps its pace: a stand-in clock
+    that only the waits move, and a queue file written again at the times given. Each
+    wait ends at a write, or when the read by the clock was already due."""
+    now_ms = [100_000]
+    writes = {100_200, 100_260}
+
+    def sleep(seconds: float) -> None:
+        now_ms[0] += max(1, round(seconds * 1000))
+
+    patch_module_time(
+        monkeypatch, queue_link, monotonic=lambda: now_ms[0] / 1000, sleep=sleep
+    )
+    monkeypatch.setattr(
+        queue_store,
+        "queue_file_stamp",
+        lambda path: (now_ms[0], 1, 1) if now_ms[0] in writes else None,
+    )
+    link = QueueLink("q3f9a1c", 1)
+    link._queue_file = "queue.json"  # as after its first read, of no file
+    ended = []
+    for _ in range(4):
+        link.wait_for_change(0.5)
+        ended.append(now_ms[0])
+    assert ended == [100_200, 100_260, 100_500, 101_000]

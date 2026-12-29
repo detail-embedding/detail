@@ -107,6 +107,7 @@ from tests import lock_stand_in
 from tests import queue_stand_in
 from tests.file_handles import link_folder
 from tests.file_handles import read_refused
+from tests.module_clock import patch_module_time
 
 GIB = gpu_readings.GIB
 _OLDER = (
@@ -3208,6 +3209,37 @@ def test_with_no_request_a_tick_comes_every_tick_and_none_sooner(make, monkeypat
     # It looked between the ticks, every REQUEST_LOOK_S, and found nothing.
     assert scheduler.REQUEST_LOOK_S == queue_store.REQUEST_LOOK_S == 0.02
     assert len(looks) >= 4 and not any(looks)
+
+
+def test_a_tick_that_a_request_started_does_not_put_the_next_full_tick_off(
+    make, monkeypatch
+):
+    """The full ticks keep their pace, and a request's tick is one more. A stand-in
+    clock that only the waits move, and a look that finds a request at the times
+    given: each wait ends at a request, or when the full tick was already due.
+
+    Counted again from every request's tick, the half second would make whatever a
+    tick does by the clock later than it was: the GPU of a job that said ``finished``
+    is given on at the first tick that finds its process gone."""
+    sched = make()
+    now_ms = [100_000]
+    arrivals = {100_200, 100_260, 101_340}
+
+    def sleep(seconds: float) -> None:
+        now_ms[0] += max(1, round(seconds * 1000))
+
+    patch_module_time(
+        monkeypatch, scheduler, monotonic=lambda: now_ms[0] / 1000, sleep=sleep
+    )
+    sched._a_request_arrived = lambda: now_ms[0] in arrivals
+    assert scheduler.SCHEDULER_TICK_S == 0.5
+    ended = []
+    for _ in range(6):
+        sched._wait_for_the_next_tick()
+        ended.append(now_ms[0])
+    # Two requests, the full tick that was due at 100.5 all the same, the next full
+    # tick half a second after it, a request, and the full tick due at 101.5.
+    assert ended == [100_200, 100_260, 100_500, 101_000, 101_340, 101_500]
 
 
 def test_a_request_the_last_tick_left_in_the_folder_starts_no_tick_at_every_look(make):

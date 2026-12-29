@@ -545,6 +545,8 @@ class Scheduler:
         self._listed_requests: frozenset[str] = frozenset()
         # As text, worked out once: the look is made fifty times a second.
         self._requests_dir = os.fspath(self.dir / queue_store.REQUESTS_DIRNAME)
+        # When the next full tick is due, whatever arrives before it (monotonic).
+        self._tick_due = 0.0
         # The name of a request file whose read the system refuses -> since when.
         self._refused_reads: dict[str, float] = {}
         # Kept between ticks, and lost with the process: nothing depends on them after
@@ -789,15 +791,26 @@ class Scheduler:
         return 0
 
     def _wait_for_the_next_tick(self) -> None:
-        """Sleep until the next tick: ``SCHEDULER_TICK_S`` from now, or as soon as a
-        request arrives (``DESIGN_PLAN.md`` §6 *The scheduler process*, a request is
-        applied when it arrives).
+        """Sleep until the next tick: the full tick, ``SCHEDULER_TICK_S`` after the
+        last full one, or sooner, as soon as a request arrives (``DESIGN_PLAN.md`` §6
+        *The scheduler process*, a request is applied when it arrives).
 
         Every ``REQUEST_LOOK_S`` the requests folder is listed, and no file is opened.
-        A tick still comes after ``SCHEDULER_TICK_S`` whatever the looks find, so a
-        look that sees nothing makes nothing later than it was.
+
+        **A tick that a request started does not put the next full tick off.** The
+        full ticks keep the pace they had, and a request's tick is one more. Were the
+        half second counted again from every request's tick, whatever a tick does by
+        the clock would come later than it did: a worker says ``finished`` and then
+        ends, its GPU is given on at the first tick that finds its process gone, and
+        that tick would always be a whole half second after the one its ``finished``
+        started (measured: 0.63 to 0.67 s from one job's end to the next one's start,
+        where it had been 0.28 to 0.55 s).
         """
-        due = time.monotonic() + SCHEDULER_TICK_S
+        now = time.monotonic()
+        due = now + SCHEDULER_TICK_S
+        if now < self._tick_due < due:
+            due = self._tick_due  # the tick that just ran was a request's
+        self._tick_due = due
         while True:
             left = due - time.monotonic()
             if left <= 0:

@@ -58,6 +58,8 @@ class QueueLink:
         # what one look said of the file right before the last read.
         self._queue_file: str | None = None
         self._read_stamp: tuple[int, int, int] | None = None
+        # When the coordinator's next read by the clock is due (monotonic).
+        self._read_due = 0.0
 
     @classmethod
     def from_environment(cls) -> QueueLink:
@@ -181,8 +183,16 @@ class QueueLink:
         (``queue_store.queue_file_stamp``). So a piece the scheduler has just given
         something is started within a few looks, not at the coordinator's next tick.
         Where a write cannot be seen this way, the wait is ``tick_s``, as it was.
+
+        A wait that a write ended does not put the next read by the clock off: the
+        wait that follows ends when that read was due, so what the loop does by the
+        clock (a look at the run's cancel, a request sent again) keeps its pace.
         """
-        due = time.monotonic() + tick_s
+        now = time.monotonic()
+        due = now + tick_s
+        if now < self._read_due < due:
+            due = self._read_due  # the last wait was ended by a write
+        self._read_due = due
         while True:
             left = due - time.monotonic()
             if left <= 0:
