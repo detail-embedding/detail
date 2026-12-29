@@ -2,8 +2,8 @@
 
 **The class: a study-sized read or sort repeated inside an edit** — once per instance, or once
 per edit that waits. One label over several hundred one-hour recordings and two million instances
-took minutes, and the page writes labels one after another, so naming twelve clusters could take
-half an hour to save. It
+took one to two minutes, and the page writes labels one after another, so naming twelve clusters
+took about a quarter of an hour to save. It
 
 - sorted the run's labels again for every instance (``authored_run.source_labels``);
 - read every recording's timeline again for every edit, though no edit changes one;
