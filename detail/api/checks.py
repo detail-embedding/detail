@@ -219,6 +219,7 @@ def _run_in_subprocess(check_ids: list[str]) -> dict[str, CheckResult]:
         proc = subprocess.run(
             child_python.module_command("detail.checks._probe"),
             env=child_python.module_env(),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             # The probe's own JSON is ASCII (`json.dumps` escapes), but backend import

@@ -49,6 +49,31 @@ def test_a_zombie_is_gone():
         child.wait(_TIMEOUT_S)
 
 
+def test_a_killed_process_is_gone_as_soon_as_its_liveness_says_so():
+    """Two checks of one process must not disagree. On Windows a killed process stays
+    listed for about 15 ms after its exit code is there: ``pid_alive`` said gone and
+    ``process_start`` gave a start, so a scheduler that was just killed read as alive
+    and nothing started another."""
+    for _ in range(3):
+        child = subprocess.Popen(
+            [child_python.interpreter(), "-c", "import time; time.sleep(60)"],
+            stdin=subprocess.DEVNULL,
+            **local.new_process_group_kwargs(),
+        )
+        pid = child.pid
+        try:
+            assert processes.process_start(pid) is not None
+        finally:
+            child.kill()
+        deadline = time.monotonic() + _TIMEOUT_S
+        while local.pid_alive(pid):
+            assert time.monotonic() < deadline
+        if os.name == "nt":  # elsewhere `pid_alive` reaps nothing it did not start
+            assert processes.process_start(pid) is None
+        child.wait(timeout=_TIMEOUT_S)
+        assert processes.process_start(pid) is None
+
+
 def test_a_pid_with_no_process_is_gone():
     child = _exited_child()
     child.wait(_TIMEOUT_S)

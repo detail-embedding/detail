@@ -12,8 +12,6 @@ job's worker, or the run's coordinator, when it gives the work its GPUs or its s
 calls it.
 """
 
-import base64
-import binascii
 import os
 import signal
 import subprocess
@@ -30,6 +28,7 @@ from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
 from detail.core import gpus
+from detail.core import processes
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
@@ -63,12 +62,6 @@ _TERMINAL = {
 _REAP_TIMEOUT_S = 10.0
 
 
-#: PROCESS_QUERY_LIMITED_INFORMATION — enough access to read exit status, nothing more.
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-#: The sentinel GetExitCodeProcess returns for a process that has not yet terminated.
-_STILL_ACTIVE = 259
-
-
 def _alive(pid: int) -> bool:
     """True if ``pid`` is a running process, queried without side effects.
 
@@ -92,18 +85,7 @@ def _alive(pid: int) -> bool:
     if exited is not None:
         return not exited
     if os.name == "nt":
-        import _winapi
-
-        try:
-            handle = _winapi.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        except PermissionError:
-            return True  # exists, just not queryable by us
-        except OSError:
-            return False  # no such process
-        try:
-            return _winapi.GetExitCodeProcess(handle) == _STILL_ACTIVE
-        finally:
-            _winapi.CloseHandle(handle)
+        return processes.windows_process_running(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -146,7 +128,11 @@ def _kill_tree(pid: int, *, force: bool) -> None:
     POSIX branch."""
     if os.name == "nt":
         flag = ["/F"] if force else []
-        subprocess.run(["taskkill", *flag, "/T", "/PID", str(pid)], capture_output=True)
+        subprocess.run(
+            ["taskkill", *flag, "/T", "/PID", str(pid)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
         return
     try:
         os.killpg(os.getpgid(pid), signal.SIGKILL if force else signal.SIGTERM)
@@ -193,6 +179,69 @@ def is_argument(mark: str, arguments: list[str]) -> bool:
     return any(_fold_path(argument) == wanted for argument in arguments)
 
 
+def _windows_command_line(pid: int) -> str | None:
+    """The command line of process ``pid`` on Windows, or ``None`` when it cannot be
+    read: the process ended a moment ago, or this user may not look at it.
+
+    Read in this process (``psutil``), in about a millisecond. It was read by starting a
+    PowerShell, which took 0.6 s at the least and longer on a busy computer. The job
+    queue's scheduler asks once for every process it follows, in its one loop: with a
+    dozen runs starting it answered no request for more than ten seconds, and every
+    launch meanwhile was told the queue did not answer.
+    """
+    import psutil
+
+    try:
+        arguments = psutil.Process(pid).cmdline()
+    except (psutil.Error, OSError):
+        return None
+    return " ".join(arguments) or None  # empty: the system would not show it
+
+
+def _ps_command_line(pid: int) -> str | None:
+    """The command line of process ``pid`` by ``ps``, or ``None`` when ``ps`` gave no
+    answer.
+
+    Every way of *failing to get an answer* has to give the same answer, and it has to be
+    the conservative one. This used to treat "ps could not be launched" as "assume it is
+    ours" and "ps ran and failed" as "not ours": the same situation, opposite conclusions,
+    and the second is the dangerous direction. Callers ask this to decide whether a worker
+    is still working (`live_process_pid`), so a False there says a live process is finished
+    and lets a re-submit stack a second one on the same weights and the same device. That
+    is #280's incident, reachable from a transient `ps` failure on a loaded box.
+
+    The timeout is the same rule for the same reason: unbounded, a wedged `ps` hangs
+    whoever asked, and the callers are reconcile and re-submit paths.
+    """
+    try:
+        out = subprocess.run(
+            # -ww: unlimited width. Without it, ps truncates the command column at
+            # the (tty-less) default ~80 cols, dropping the run-dir path at the end
+            # of a long command line so the guard never matches (Linux CI).
+            ["ps", "-ww", "-p", str(pid), "-o", "command="],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_PS_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        # `ps -p` also exits non-zero for "no such process", which sounds like it would now
+        # call a dead pid alive. It cannot: both callers are `_alive(pid) and
+        # _is_our_worker(...)`, so a pid that is already gone never reaches here. What is
+        # left is the gap between those two calls, where "assume still ours" is the
+        # conservative answer and the next poll corrects it.
+        return None
+    return out.stdout
+
+
+def _command_line(pid: int) -> str | None:
+    """The command line of process ``pid``, or ``None`` when it cannot be read."""
+    return _windows_command_line(pid) if os.name == "nt" else _ps_command_line(pid)
+
+
 def process_is_ours(pid: int, mark: str) -> bool:
     """Whether ``mark`` is on the command line of process ``pid``.
 
@@ -209,59 +258,9 @@ def process_is_ours(pid: int, mark: str) -> bool:
         ``True``: the caller has already found the pid alive, and taking a live process
         for a finished one is the dangerous mistake.
     """
-    if os.name == "nt":
-        # Windows has no ``ps``; read the command line via CIM. PowerShell 5.1
-        # (powershell.exe) ships with every Windows install. Base64 of the UTF-8 bytes,
-        # because PowerShell writes a pipe in the console codepage — neither UTF-8 nor
-        # knowable from here — so a run dir under `C:\Users\José` never matched (a live
-        # worker read as "not ours") and a `”` in it left `stdout` None.
-        cmd = [
-            "powershell",
-            "-NoProfile",
-            "-Command",
-            f"$c = [string](Get-CimInstance Win32_Process -Filter 'ProcessId={pid}')"
-            ".CommandLine; [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($c))",
-        ]
-    else:
-        # -ww: unlimited width. Without it, ps truncates the command column at
-        # the (tty-less) default ~80 cols, dropping the run-dir path at the end
-        # of a long command line so the guard never matches (Linux CI).
-        cmd = ["ps", "-ww", "-p", str(pid), "-o", "command="]
-    # Every way of *failing to get an answer* has to give the same answer, and it has to be
-    # the conservative one. This used to treat "ps could not be launched" as "assume it is ours"
-    # and "ps ran and failed" as "not ours" — the same situation, opposite conclusions, and the
-    # second is the dangerous direction: callers ask this to decide whether a worker is still
-    # working (`live_process_pid`), so a False there says a live process is finished and lets a
-    # re-submit stack a second one on the same weights and the same device. That is #280's
-    # incident, reachable from a transient `ps` failure on a loaded box.
-    #
-    # The timeout is the same rule for the same reason: unbounded, a wedged `ps` hangs whoever
-    # asked, and the callers are reconcile and re-submit paths.
-    try:
-        out = subprocess.run(
-            cmd,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_PS_TIMEOUT_S,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return True  # can't check → defer to the active-status guard
-    if out.returncode != 0:
-        # `ps -p` also exits non-zero for "no such process", which sounds like it would now
-        # call a dead pid alive. It cannot: both callers are `_alive(pid) and
-        # _is_our_worker(...)`, so a pid that is already gone never reaches here. What is
-        # left is the gap between those two calls, where "assume still ours" is the
-        # conservative answer and the next poll corrects it.
-        return True  # ps ran and refused to answer — "can't check", not "not ours"
-    command_line = out.stdout
-    if os.name == "nt":
-        try:
-            command_line = base64.b64decode(command_line.strip(), validate=True).decode(
-                "utf-8", errors="replace"
-            )
-        except binascii.Error:
-            return True  # an unreadable answer is "can't check", not "not ours"
+    command_line = _command_line(pid)
+    if command_line is None:
+        return True  # can't check, not "not ours": the active-status guard decides
     return on_command_line(mark, command_line)
 
 
@@ -598,6 +597,9 @@ def start_detached(
         proc = subprocess.Popen(
             command,
             env=child_env,
+            # Never this process's own input: on Windows a child that inherits a pipe
+            # this process is waiting to read does not start until that read returns.
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE if through_launcher else log,
             stderr=log if through_launcher else subprocess.STDOUT,
             **_group_kwargs(
@@ -710,8 +712,8 @@ def _stop_unreturned(proc: subprocess.Popen) -> None:
 def coordinator_alive(run_dir: Path | str, pid: int | None) -> bool:
     """True if the run's recorded coordinator pid is a live process still running
     our coordinator (PID-reuse guarded via the run-dir path in its command line) —
-    the **authoritative** liveness check for reconcile. It shells out to ``ps`` /
-    PowerShell, so hot poll loops should trigger on the cheap :func:`pid_alive` and
+    the **authoritative** liveness check for reconcile. It shells out to ``ps`` on
+    POSIX, so hot poll loops should trigger on the cheap :func:`pid_alive` and
     only fall back to this to confirm a *dead*-looking coordinator."""
     return pid is not None and _alive(pid) and _is_our_worker(pid, Path(run_dir))
 

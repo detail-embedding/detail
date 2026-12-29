@@ -1695,7 +1695,7 @@ class AttachedRun(RunHandle):
         """:meth:`ended`, for the record the caller has just read."""
         if record.get("status") not in ACTIVE_STATUSES:
             return True
-        # Cheap liveness on the hot path (no ps/PowerShell every poll); the
+        # Cheap liveness on the hot path (no ps every poll); the
         # authoritative PID-reuse-guarded check runs inside _reconcile_run only
         # once the coordinator looks gone for two consecutive polls.
         #

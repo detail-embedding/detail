@@ -36,6 +36,10 @@ to break the same thing:
   pass. So those two are called only in ``executor/local.py``, in the scheduler, and in
   the start forms a coordinator calls (:data:`_STARTS_A_WORKER`).
 
+One more rule covers every process ``detail/`` starts, a run's or not: **it is given an
+input of its own** (:func:`starts_with_the_callers_input`). On Windows a child that
+inherits a pipe its starter is reading does not start.
+
 What the scan reads as "starts a process", and as "names a Python", is in
 :func:`process_starts` and :func:`python_references`. Nothing is started here, so the
 file runs in the guard tier; the behaviour is in
@@ -88,8 +92,8 @@ _OS_FAMILIES = ("spawn", "exec", "posix_spawn")
 _OTHER_STARTS = {
     # `taskkill /T /PID`, Windows' way to stop a process and its children.
     (_LOCAL, "_kill_tree", "subprocess.run"): 1,
-    # `ps`, or PowerShell on Windows: reads one process's command line.
-    (_LOCAL, "process_is_ours", "subprocess.run"): 1,
+    # `ps`: reads one process's command line, where the system is not Windows.
+    (_LOCAL, "_ps_command_line", "subprocess.run"): 1,
 }
 
 #: The three modules a run's processes are, by the function each starts in.
@@ -1127,3 +1131,76 @@ def test_the_launch_scan_passes_the_two_writers_and_every_reader():
         "    return entry_for_run(experiment_dir, kind, steps, launch=launch)\n"
     )
     assert launch_mappings(readers) == []
+
+
+# --------------------------------------------------------------------------- #
+# no process Detail starts reads its starter's input
+# --------------------------------------------------------------------------- #
+#: The starts that pass this process's own input on, by ``(file, function)``, and why.
+_SHARES_ITS_INPUT = {
+    ("detail/cli.py", "docs_cmd"): "`detail docs --serve` runs in the user's terminal",
+    ("detail/gui/pages.py", "_open_terminal"): "a terminal for the user to type in",
+}
+
+
+def starts_with_the_callers_input(source: str) -> list[str]:
+    """The functions of ``source`` that start a process with ``subprocess`` and do not
+    say what its standard input is.
+
+    On Windows a program that inherits a pipe its starter is waiting to read does not
+    start until that read returns: its C runtime asks about the handle first, and the
+    question waits behind the read. So under a program that drives Detail through a
+    pipe, a launch gave up after 30 seconds with no scheduler started. A Python and a
+    ``git`` both hang so, and no test that starts from a terminal or a file shows it.
+    """
+    tree = ast.parse(source)
+    names = _imported_names(tree)
+    found = []
+    for function, scope in _functions(tree):
+        for node in _own_nodes(scope):
+            if not isinstance(node, ast.Call):
+                continue
+            dotted = _dotted(node.func)
+            if dotted is None:
+                continue
+            first, _, rest = dotted.partition(".")
+            real = ".".join(part for part in (names.get(first, first), rest) if part)
+            if not real.startswith("subprocess.") or not _starts_a_process(real):
+                continue
+            if not {"stdin", "input"} & {keyword.arg for keyword in node.keywords}:
+                found.append(function)
+    return found
+
+
+def test_every_process_is_started_with_an_input_of_its_own():
+    found = {
+        (path, function)
+        for path, source in _package_sources().items()
+        for function in starts_with_the_callers_input(source)
+    }
+    assert found == set(_SHARES_ITS_INPUT), (
+        "a process is started with this process's own input: pass "
+        "`stdin=subprocess.DEVNULL`, or it may never start on Windows"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import subprocess\ndef f():\n    subprocess.run(['git'], capture_output=True)\n",
+        "import subprocess as sp\ndef f():\n    sp.Popen(['x'], env={}, **more)\n",
+        "from subprocess import check_output\ndef f():\n    check_output(['x'])\n",
+    ],
+)
+def test_the_input_scan_would_catch_a_start_that_does_not_say(source):
+    assert starts_with_the_callers_input(source) == ["f"]
+
+
+def test_the_input_scan_passes_a_start_that_says():
+    source = (
+        "import subprocess\n"
+        "def f():\n"
+        "    subprocess.run(['x'], stdin=subprocess.DEVNULL)\n"
+        "    subprocess.run(['x'], input=b'')\n"
+    )
+    assert starts_with_the_callers_input(source) == []

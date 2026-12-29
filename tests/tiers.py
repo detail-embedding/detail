@@ -593,8 +593,7 @@ UNIT_EXEMPTIONS = {
     "workload, ~1 s for the file",
     "tests/executor/test_process_liveness.py": "a `python -c sleep` stand-in per test — "
     "the liveness probe is only wrong against a real process, so nothing smaller tests it; "
-    "no workload. 4.7 s for the file on Windows (three PowerShell CIM lookups ~0.6 s each, "
-    "two repo-wide AST scans ~1 s each)",
+    "no workload. Most of its time is two repo-wide AST scans, ~1 s each on Windows",
     "tests/executor/test_scheduler_seam.py": "two `python -c` stand-ins that import a "
     "module and print what was loaded: only a fresh interpreter can show that importing "
     "the scheduler loads no pipeline module (#284). No workload; about 1 s for the file "

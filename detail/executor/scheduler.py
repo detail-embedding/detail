@@ -1889,28 +1889,31 @@ class Scheduler:
     def _own_pids(self) -> frozenset[int]:
         """Detail's own processes, whose GPU memory is not "another program's": this
         scheduler, the worker and the coordinator of every starting or running piece,
-        all their descendants, and every interactive tool."""
+        all their descendants, and every interactive tool.
+
+        The descendants of one process are found in one look at the computer's
+        processes (``Process.children``). Asking each process for its parent takes a
+        look per process on Windows: 18 seconds for 880 of them, in one tick."""
         import psutil
 
-        roots = {os.getpid()}
+        roots = [os.getpid()]
         for entry in self._acted():
             for _step, piece in _all_pieces(entry):
                 if piece.get("state") in _ACTIVE:
-                    roots.update(
+                    roots.extend(
                         pid
                         for pid in (piece.get("pid"), piece.get("coordinator_pid"))
                         if _whole(pid)
                     )
-        children: dict[int, list[int]] = {}
-        for process in psutil.process_iter(["pid", "ppid"]):
-            children.setdefault(process.info["ppid"], []).append(process.info["pid"])
-        own = set()
-        stack = list(roots)
-        while stack:
-            pid = stack.pop()
-            if pid not in own:
-                own.add(pid)
-                stack.extend(children.get(pid, ()))
+        own: set[int] = set()
+        for pid in roots:
+            if pid in own:
+                continue  # below one that was looked at: most are the scheduler's own
+            own.add(pid)
+            with contextlib.suppress(psutil.Error):
+                own.update(
+                    child.pid for child in psutil.Process(pid).children(recursive=True)
+                )
         own.update(row["pid"] for row in self._interactive() if _whole(row.get("pid")))
         return frozenset(own)
 

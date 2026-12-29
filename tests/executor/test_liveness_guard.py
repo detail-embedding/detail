@@ -26,13 +26,16 @@ This was found while chasing intermittent ``retry_run`` failures. Those turned o
 environmental (leftover processes from killed profiling scripts) and are not reproducible from
 the code; this is the latent bug the search turned up, and it is exactly the shape that would
 produce them.
+
+Windows has no ``ps``: the command line is read with ``psutil``, in this process, and the
+same rule holds for it. The two readers are asked by name here, so both are tested on every
+system.
 """
 
-import base64
-import os
 import pathlib
 import subprocess
 
+import psutil
 import pytest
 
 from detail.executor import local
@@ -47,27 +50,47 @@ class _Result:
         self.stderr = ""
 
 
-def _command_line(text: str) -> str:
-    """``text`` as the platform's lookup prints it: base64 of UTF-8 from PowerShell."""
-    if os.name == "nt":
-        return base64.b64encode(text.encode("utf-8")).decode("ascii") + "\n"
-    return text + "\n"
+@pytest.fixture
+def by_ps(monkeypatch):
+    """The command line is read by ``ps``, on any system."""
+    monkeypatch.setattr(local, "_command_line", local._ps_command_line)
 
 
-def test_a_real_answer_is_believed(monkeypatch):
+@pytest.fixture
+def by_psutil(monkeypatch):
+    """The command line is read as on Windows, on any system; returns how a test says
+    what the process's is, or how reading it fails."""
+    monkeypatch.setattr(local, "_command_line", local._windows_command_line)
+
+    def answer(given) -> None:
+        class Process:
+            def __init__(self, pid: int) -> None:
+                pass
+
+            def cmdline(self) -> list[str]:
+                if isinstance(given, Exception):
+                    raise given
+                return given
+
+        monkeypatch.setattr(psutil, "Process", Process)
+
+    return answer
+
+
+def test_a_real_answer_is_believed(monkeypatch, by_ps):
     """The negative case: when ``ps`` does answer, the answer stands. Without this the guard
     could be "always True" and every test above would still pass."""
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda *a, **k: _Result(0, _command_line(f"python -m worker {RUN_DIR}")),
+        lambda *a, **k: _Result(0, f"python -m worker {RUN_DIR}" + "\n"),
     )
     assert local._is_our_worker(1, RUN_DIR)
 
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda *a, **k: _Result(0, _command_line("python -m something_else")),
+        lambda *a, **k: _Result(0, "python -m something_else" + "\n"),
     )
     assert not local._is_our_worker(1, RUN_DIR)
 
@@ -79,7 +102,7 @@ def test_a_real_answer_is_believed(monkeypatch):
         pytest.param(subprocess.TimeoutExpired("ps", 10), id="ps-hangs"),
     ],
 )
-def test_an_unanswerable_check_assumes_the_process_is_ours(monkeypatch, failure):
+def test_an_unanswerable_check_assumes_the_process_is_ours(monkeypatch, by_ps, failure):
     """Conservative, because the cost of the two mistakes is not symmetric: guessing "ours"
     refuses a retry somebody can repeat, guessing "not ours" starts a second process on a
     device the first one is still holding."""
@@ -91,7 +114,7 @@ def test_an_unanswerable_check_assumes_the_process_is_ours(monkeypatch, failure)
     assert local._is_our_worker(1, RUN_DIR)
 
 
-def test_a_failed_ps_is_unanswerable_too_not_a_no(monkeypatch):
+def test_a_failed_ps_is_unanswerable_too_not_a_no(monkeypatch, by_ps):
     """The bug. ``ps`` exiting non-zero was read as "the path is not in its command line",
     which is a claim it never made — its stdout was empty because it failed."""
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Result(1, ""))
@@ -101,15 +124,43 @@ def test_a_failed_ps_is_unanswerable_too_not_a_no(monkeypatch):
     )
 
 
-@pytest.mark.skipif(os.name != "nt", reason="the base64 envelope is the Windows lookup")
-def test_an_unreadable_windows_answer_is_unanswerable_too(monkeypatch):
-    """PowerShell answering with something that is not the base64 it was asked for is the
-    same "can't check" as it failing outright — not a "no"."""
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Result(0, "not base64!\n"))
+def test_a_real_windows_answer_is_believed(by_psutil):
+    by_psutil(["python", "-m", "worker", str(RUN_DIR)])
+    assert local._is_our_worker(1, RUN_DIR)
+    by_psutil(["python", "-m", "something_else"])
+    assert not local._is_our_worker(1, RUN_DIR)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(psutil.NoSuchProcess(1), id="it-ended-a-moment-ago"),
+        pytest.param(psutil.AccessDenied(1), id="this-user-may-not-look"),
+        pytest.param(OSError("refused"), id="the-system-refused"),
+        pytest.param([], id="the-system-shows-nothing"),
+    ],
+)
+def test_an_unreadable_windows_answer_is_unanswerable_too(by_psutil, answer):
+    by_psutil(answer)
     assert local._is_our_worker(1, RUN_DIR)
 
 
-def test_the_check_is_bounded(monkeypatch):
+def test_on_windows_no_process_is_started_to_read_a_command_line(
+    monkeypatch, by_psutil
+):
+    """The queue's scheduler asks for every process it follows, in its one loop. A
+    PowerShell a time, it answered nobody for more than ten seconds."""
+
+    def _started(*_args, **_kwargs):
+        raise AssertionError("a process was started")
+
+    monkeypatch.setattr(subprocess, "run", _started)
+    monkeypatch.setattr(subprocess, "Popen", _started)
+    by_psutil(["python", str(RUN_DIR)])
+    assert local._is_our_worker(1, RUN_DIR)
+
+
+def test_the_check_is_bounded(monkeypatch, by_ps):
     """A wedged ``ps`` must not hang reconcile. Asserted on the call, because the only other
     way to test it is to wait for the hang."""
     seen = {}

@@ -12,6 +12,31 @@ such pid, or a zombie.
 
 from __future__ import annotations
 
+import os
+
+#: ``OpenProcess`` access that a process of another user or a higher integrity still grants.
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+#: The exit code Windows reports for a process that has not exited.
+_STILL_ACTIVE = 259
+
+
+def windows_process_running(pid: int) -> bool:
+    """Whether ``pid`` is a process that has not exited, on Windows: its exit code, which
+    is there the moment it is killed. The list of processes ``psutil`` reads still holds
+    a killed process for about 15 ms (measured, 8 of 8 kills)."""
+    import _winapi
+
+    try:
+        handle = _winapi.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    except PermissionError:
+        return True  # exists, just not queryable by us
+    except OSError:
+        return False  # no such process
+    try:
+        return _winapi.GetExitCodeProcess(handle) == _STILL_ACTIVE
+    finally:
+        _winapi.CloseHandle(handle)
+
 
 def process_start(pid: int) -> float | None:
     """When process ``pid`` started, in seconds since the epoch.
@@ -25,7 +50,14 @@ def process_start(pid: int) -> float | None:
 
     try:
         process = psutil.Process(pid)
-        if process.status() == psutil.STATUS_ZOMBIE:
+        if os.name == "nt":
+            # No zombies here, and a status is read off the whole list of processes:
+            # 10 ms on a busy computer, for each pid a tick of the queue asks of. What
+            # there is, is a killed process that is listed a moment longer. Taken for
+            # alive, a scheduler killed just before Detail opened was not replaced.
+            if not windows_process_running(pid):
+                return None
+        elif process.status() == psutil.STATUS_ZOMBIE:
             return None
         return process.create_time()
     except psutil.NoSuchProcess:

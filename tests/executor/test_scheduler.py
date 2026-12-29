@@ -81,6 +81,7 @@ import json
 import ntpath
 import os
 import posixpath
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -90,6 +91,7 @@ import pytest
 import yaml
 
 from detail.core import atomic
+from detail.core import child_python
 from detail.core import gpu_state
 from detail.core import processes
 from detail.core.errors import QueueNotAnsweringError
@@ -1701,6 +1703,30 @@ def test_details_own_processes_are_looked_up_only_where_a_listed_one_has_a_figur
     _reread_gpus(sched)
     assert sched.tick()
     assert looks == [1] and _read()["gpus"][0]["use"] == "other"
+
+
+def test_details_own_processes_are_found_without_asking_each_one_for_its_parent(
+    make, monkeypatch
+):
+    """On Windows the parent of one process is read off the whole list of processes, so
+    asking each of 880 took one tick 18 seconds. One look finds every descendant."""
+    sched = make()
+    child = subprocess.Popen(
+        [child_python.interpreter(), "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.DEVNULL,
+        **local.new_process_group_kwargs(),
+    )
+    asked = []
+    ppid = psutil.Process.ppid
+    monkeypatch.setattr(
+        psutil.Process, "ppid", lambda self: asked.append(self.pid) or ppid(self)
+    )
+    try:
+        assert {os.getpid(), child.pid} <= sched._own_pids()
+    finally:
+        local._kill_tree(child.pid, force=True)
+        child.wait(timeout=60)
+    assert asked == []
 
 
 def test_a_gpu_another_program_uses_is_not_given_until_the_user_says_start_anyway(
