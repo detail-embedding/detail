@@ -15601,7 +15601,10 @@ run folder, uses the app without editing anything (opens the experiment, runs ev
 listing, reads every run's outputs, writes one note, exports everything that can be exported to a
 folder outside the experiment, builds previews, runs the CLI's read commands; the GUI half opens
 the experiment window and every run page), and records the hashes again. Every changed, added or
-removed file must match an entry of the list of files the app may write into a run folder:
+removed file must match an entry of the list of files the app may write into a run folder. The
+exports are the long step (84 for a set, a minute of it), so each set is used by three tests, each
+doing every other step and every third export; a test shows the three shares are every export once.
+The list:
 
 | Pattern | How | Why |
 |---|---|---|
