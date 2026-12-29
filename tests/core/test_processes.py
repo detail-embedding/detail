@@ -103,7 +103,7 @@ def test_processes_below_several_roots_are_found_without_a_look_for_each(monkeyp
             [child_python.interpreter(), "-c", _PARENT],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
             **local.new_process_group_kwargs(),
         )
         for _ in range(4)
