@@ -3475,7 +3475,7 @@ def from_launch(cls, launch: Mapping) -> "CodeCopy":
 | `module_id` | str | the module, the trainer job or the runner type |
 | `run_id` | str or null | the run record's id: `run_014`, `an_03`, `model_002`, `dataset_004`. A per-recording id (`det_04`) is never here |
 | `run_dir` | str or null | the run's directory, as a POSIX path from the experiment folder |
-| `inputs` | list | the existing runs the step reads, resolved when the entry is added: `{recording_id, module_id, run_id}`. The deletion refusals read it (*What waits is protected from deletion*) |
+| `inputs` | list | the existing runs the step reads, resolved when the entry is added: `{recording_id, module_id, run_id}`; and two things that are no run: a recording itself, `{recording_id: id, module_id: "recording", run_id: id}`, and an example set, `{recording_id: null, module_id: "example_set", run_id: set id}`. The deletion refusals read it (*What waits is protected from deletion*) |
 | `allowed_gpus` | `"any"`, a list of int, `[]`, or `["mps"]` | from the step's compute choice: `"any"` for any free GPU; GPU numbers; `[]` for work that needs no GPU; `["mps"]` for work on a Mac's GPU |
 | `state` | str | *States* |
 | `pieces[]` | list | one per recording (a processing run), one piece `job` (a single job), one per stage (a distill) |
@@ -3869,8 +3869,10 @@ The launch calls the hook on each recording's checked config and writes the answ
 - `gpus.user_visible_gpus() -> list[int] | None` gives the `nvidia-smi` numbers that this process's `CUDA_VISIBLE_DEVICES` names, in its order; `None` when the variable is not set, when it is a grant (`DETAIL_GPUS` is set), on macOS, and when the computer's GPUs cannot be read (no GPU work runs then anyway). `gpus.allowed_gpus(compute)` applies it, and a launch works out every step's `allowed_gpus` with its full check, before it takes the copy, so a refusal here writes nothing.
 - **Any free GPU:** `allowed_gpus` is that list of numbers, in place of `"any"`. **A run that names no GPU** (an old record): the first GPU the variable names, in place of GPU 0. **A named GPU the variable leaves out** is refused, a `ValueError`: `GPU {n} is hidden from Detail by CUDA_VISIBLE_DEVICES ({value}). Choose one of GPU {list}, or start Detail without that variable.`
 - **A variable that names no GPU of this computer** (an empty one, too) refuses every launch of a step that needs a GPU: `CUDA_VISIBLE_DEVICES ({value}) hides every GPU of this computer from Detail. Start Detail without that variable, or choose the CPU.`
-- **How an entry of the variable is read.** A UUID as `nvidia-smi -L` prints it, or the start of one that fits a single GPU, with or without `GPU-` in front, names that GPU. A number names the GPU `nvidia-smi` gives that number when `CUDA_DEVICE_ORDER` is `PCI_BUS_ID`, or when every GPU of the reading is one model: the two numberings agree then (*One GPU numbering*, older forms). Entries are read up to the first that names no GPU, as CUDA reads them.
+- **A variable whose first entry names a MIG device** (`MIG-...`) refuses every launch of a step that needs a GPU: `CUDA_VISIBLE_DEVICES ({value}) names a MIG device, which Detail's queue cannot hand out. Start Detail without that variable, or choose the CPU.` A MIG device after a GPU ends the reading.
+- **How an entry of the variable is read.** A UUID as `nvidia-smi -L` prints it, or the start of one that fits a single GPU, with or without `GPU-` in front, names that GPU. A number names the GPU `nvidia-smi` gives that number when `CUDA_DEVICE_ORDER` is `PCI_BUS_ID`, or when every GPU of the reading is one model: the two numberings agree then (*One GPU numbering*, older forms). Entries are read up to the first that names no GPU, as CUDA reads them. A variable that names one GPU twice names none, as under CUDA (which then shows no device at all), and gets the *hides every GPU* refusal.
 - **Numbers on a computer with GPUs of different models, without `CUDA_DEVICE_ORDER=PCI_BUS_ID`,** are CUDA's own (the fastest first), and only a process that starts CUDA can say which GPUs they mean. A launch of a step that needs a GPU is refused, never guessed: `CUDA_VISIBLE_DEVICES is {value} and this computer's GPUs are of different models, so Detail cannot tell which GPUs those numbers mean. Set CUDA_DEVICE_ORDER=PCI_BUS_ID as well, or name the GPUs by UUID (nvidia-smi -L).`
+- **A process the queue did not start picks among the same GPUs.** Test prompts, a preview, Quick segment and the command line's tools pick a free GPU themselves (*The compute choice*, rule 4): among the GPUs `user_visible_gpus()` gives, so never one the user hid. Where the limit cannot be worked out (it raises: numbers on GPUs of different models, a MIG device) or names no GPU, such a process uses its own device 0, the first GPU it can see, and is not refused: a refusal is for a launch, which can say what to set, and an interactive tool keeps working.
 - The scheduler and `queue.json` do not change: a limited step is a step with a list. A process given GPUs still gets the grant's own `CUDA_VISIBLE_DEVICES` in place of the user's (*How a piece gets its GPUs*). A run queued again takes the limit of the process that queues it again.
 - Tests (`tests/core/test_gpus.py`): each rule above over a stand-in reading, with every message; a grant is no limit.
 
@@ -4046,12 +4048,13 @@ def match_uuids(wanted: list[str], visible: list[str]) -> list[int]:
     """The positions in ``visible`` of each UUID in ``wanted``: the pure core of
     cuda_ordinals, tested without a GPU."""
 
-def pick_free_gpu(own_pids: frozenset[int]) -> int | None:
+def pick_free_gpu(own_pids: frozenset[int], *, among: Sequence[int] | None = None) -> int | None:
     """The number of the GPU with the most free memory (memory_total_bytes -
-    memory_used_bytes) among the GPUs read_gpus() reads that are not in use by another
-    program (in_use_by_others, own_pids being this process and its children); when every
-    GPU is in use by another program, the one with the most free memory; the lowest number
-    on a tie. None when the reading is not READ."""
+    memory_used_bytes) among the GPUs read_gpus() reads, of those in `among` (every GPU
+    when None: the GPUs a CUDA_VISIBLE_DEVICES the user set names), that are not in use
+    by another program (in_use_by_others, own_pids being this process and its children);
+    when every such GPU is in use by another program, the one with the most free memory;
+    the lowest number on a tie. None when the reading is not READ or has none of them."""
 ```
 
 - There is no second conversion from `nvidia-smi`'s numbers to CUDA's: `core/gpus.py::devices_for` and `pin_child` use `cuda_ordinals` in their branch for a process that was given nothing.
@@ -4092,7 +4095,7 @@ class ComputeTarget:
 
 | backend | rule |
 |---|---|
-| `cuda` | (1) The process was given GPUs (`core/gpus.given_devices()` is not `None`): those devices, `"0"` or `"0,1"`. `resolve_device` reads them itself, so no caller passes them and none can forget to. (2) Nothing given, `device_indices` listed: `cuda_ordinals(device_indices)`, joined the same way. (3) Nothing given, `device_indices` `None` (or empty), `any_free_gpu` false: this process's CUDA device 0, with no conversion: the first GPU the process can see, which is GPU 0 unless the user hid it. Neither the reading nor PyTorch is asked (*One GPU numbering*, a run that names no GPU). (4) Nothing given, `any_free_gpu` true. In a process the queue started (`DETAIL_QUEUE_ENTRY` is set): `ValueError("this job asks for any free GPU but was given none; it must be started through the queue")`, which is a bug, never a user's path. In any other process (an interactive tool, a script that calls a runner): the GPU `pick_free_gpu(own_pids)` picks, `own_pids` being this process and its children, as `cuda_ordinals([n])`; and PyTorch's device 0 when it returns `None` (the reading is not `READ`). The picking is inside `resolve_device`, so no caller has to remember it |
+| `cuda` | (1) The process was given GPUs (`core/gpus.given_devices()` is not `None`): those devices, `"0"` or `"0,1"`. `resolve_device` reads them itself, so no caller passes them and none can forget to. (2) Nothing given, `device_indices` listed: `cuda_ordinals(device_indices)`, joined the same way. (3) Nothing given, `device_indices` `None` (or empty), `any_free_gpu` false: this process's CUDA device 0, with no conversion: the first GPU the process can see, which is GPU 0 unless the user hid it. Neither the reading nor PyTorch is asked (*One GPU numbering*, a run that names no GPU). (4) Nothing given, `any_free_gpu` true. In a process the queue started (`DETAIL_QUEUE_ENTRY` is set): `ValueError("this job asks for any free GPU but was given none; it must be started through the queue")`, which is a bug, never a user's path. In any other process (an interactive tool, a script that calls a runner): the GPU `pick_free_gpu(own_pids, among=gpus.user_visible_gpus())` picks, `own_pids` being this process and its children, as `cuda_ordinals([n])`; and the process's own device 0 when it returns `None` (the reading is not `READ`), when the variable names no GPU, and when `user_visible_gpus()` raises. The picking is inside `resolve_device`, so no caller has to remember it |
 | `mps`, `cpu` | unchanged |
 
 A job that can use several GPUs (detection and embedding, one per part or unit; training with several GPU numbers named, in the `"0,1"` form Ultralytics takes) uses every GPU it was given. With any free GPU, training takes one.
@@ -4569,7 +4572,7 @@ Reconcile on open runs on two surfaces, each after it took the experiment:
 
 | surface | reconcile on open | the queue adds, first |
 |---|---|---|
-| the app, an experiment becoming active (`gui/app.py::_activate_experiment`, once its hold succeeded) | `reconcile_imports`, `reconcile_runs`, `reconcile_job_runs`, `reconcile_recording_runs`, each asking the queue as above | `queue_store.pick_up_requests()`, then `queue_store.wake()`, which the app also calls once when it starts, off the UI thread |
+| the app, an experiment becoming active (`gui/app.py::_activate_experiment`, once its hold succeeded) | `reconcile_imports`, `reconcile_runs`, `reconcile_job_runs`, `reconcile_recording_runs`, each asking the queue as above | `queue_store.pick_up_requests()`, then `queue_store.wake()`, both in one worker thread (either can wait on a lock or for a scheduler to start, and the window must not stand still). The reconcilers do not wait for them: a listed run is left alone whether or not a scheduler runs. An error of either is logged, and the experiment opens. The app also calls `wake()` once when it starts, off the UI thread |
 | a command that writes or launches (`cli.py::_open_experiment`) | `reconcile_recording_runs`, asking the queue as above | `queue_store.pick_up_requests()`, then `queue_store.wake()`. Every `detail queue` command calls `wake()` too |
 
 The read-only commands reconcile nothing. A later feature that adds a step to reconcile on open adds it on both surfaces and says where in this order.
@@ -4580,8 +4583,9 @@ The read-only commands reconcile nothing. A later feature that adds a step to re
 
 | delete | refused while |
 |---|---|
-| `Experiment.delete_run`, `Recording.delete_run` | a queued step reads the run |
-| `Experiment.delete_recording` | any unfinished queued piece is on the recording |
+| `Experiment.delete_run`, `Recording.delete_run` | a queued step reads the run, or reads, as a whole, the processing run it is part of (its `processing_run_id`) |
+| `Experiment.delete_recording` | any unfinished queued piece is on the recording; a queued step reads the recording itself (labeling, a distill, a keypoint dataset or distill, an export of it); or a queued step reads, as a whole, a processing run the recording is part of |
+| `Experiment.delete_example_set` | a queued keypoint detection run, keypoint dataset or keypoint distill reads the set |
 | `Experiment.delete_dataset` | a queued training reads it |
 | `Experiment.delete_model` | a queued detection, training resume or keypoint run uses it |
 | `Experiment.delete_analysis`, `delete_export`, `delete_distill` | their own entry is unfinished (cancel or remove it first) |
