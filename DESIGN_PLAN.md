@@ -4080,7 +4080,7 @@ class ComputeTarget:
 
 - **"Any free GPU" is its own field**, not a new meaning of `device_indices: null`, because null already means "no GPU named" (GPU 0, unless it is hidden) in every record on disk.
 - **Serialization.** `to_dict` writes today's four keys in today's order, then `any_free_gpu` only when it is true. So a job that does not use it keeps today's shape. `from_dict` reads as today (`records.known_keys`).
-- **The default becomes any free GPU.** `core/utils.py::default_compute` returns, for cuda, `any_free_gpu=True, device_indices=None`. Until the queue starts every run it returns `device_indices=None` with `any_free_gpu` false: no GPU named, never `[0]`, which could not be told from a typed `--device 0` once stored (*One GPU numbering*, a run that names no GPU). The command line builds the same when `--device` is left out; the app's compute row names a number the user sees and can change, which is a named number. It starts on the GPU a run that names none would use (`core/gpus.py::recorded_number(0)`), not on 0, so a user who changes nothing gets the same GPU from the app as from the command line. Only the scheduler can choose a free GPU, which is why the default changes with this feature and not before.
+- **The default becomes any free GPU.** `core/utils.py::default_compute` returns, for cuda, `any_free_gpu=True, device_indices=None`. Until the queue starts every run it returns `device_indices=None` with `any_free_gpu` false: no GPU named, never `[0]`, which could not be told from a typed `--device 0` once stored (*One GPU numbering*, a run that names no GPU). The command line builds the same when `--device` is left out; the app's compute row starts on **Any free GPU** too (the lowest value of its device box, from `ComputeChoice`'s default), so a user who changes nothing gets the same from the app, the command line and the API. Stepping the box up names one GPU number, which is a named number. The control with a tick box for each GPU is the app part's (§15). Only the scheduler can choose a free GPU, which is why the default changes with this feature and not before.
 - **Older forms.** A record from before has no `any_free_gpu`, so `device_indices: null` reads as no GPU named (GPU 0 under the queue; in a process the queue did not start, its own device 0) and `[n, …]` as those GPUs. A retry, or a script built from an old record's stored config, keeps that meaning. Only a new choice made on a surface defaults to any free GPU. The app's **Start from** has never restored where a run runs, so it shows the form's own choice, Any free GPU.
 - **`any_free_gpu` is an experiment feature**, the first row of `EXPERIMENT_FEATURES` (§2 *Stored formats*; §3 *The experiment's number*): id `compute_field`, a stored `ComputeTarget` that holds `any_free_gpu`, in any record that stores one. A copy older than `v1.1.0` builds the class with `cls(**d)` and stops with a `TypeError` on every read of the job. It is raised by the launch, inside its copy block and just before its record (*Adding work*, step 5). `core/stored_features.py::job_features` gains its case: `compute_field` for a compute block that holds `any_free_gpu`. So **the first GPU run started with the default choice raises the experiment's number**; an experiment used only on the CPU, or only with GPU numbers named, stays at 1. A copy from `v1.1.0` up to this feature reads past the key: a retry made there runs on GPU 0, at once, with no queue.
 - **On macOS** a job with backend `mps` carries `device_indices: None` and `any_free_gpu: False`. GPU numbers and any free GPU are for cuda only.
@@ -5540,11 +5540,10 @@ Results are written to zarr incrementally using buffer-flush, so a worker that c
 | Prompt fits the model: none for a closed-set model, at least one target and only supported cue types otherwise | Error — list accepted cue types |
 | Model `readiness().ready` — weights present / token / access (Section 5) | Error — raise `ModelNotReadyError` with the actionable message and `action_url` |
 | The recording has video parts and every part is present and unchanged (`video_integrity`) | Error — list missing or changed files |
-| No active detection run already on this recording | Error — prevent duplicate concurrent runs |
 | Estimated VRAM fits on each assigned GPU | **Not built** |
 | Estimated output size vs available disk space | **Not built** |
 
-*Being built (#281):* the job queue removes the check "No active detection run already on this recording": a second run is accepted and waits while the first runs on that recording (§6 *Handing out GPUs*). "Requested CUDA indices exist" checks the numbers `nvidia-smi` shows, against `read_gpus()` (§6 *The compute choice*).
+*Being built (#281):* the job queue removed the check "No active detection run already on this recording" from this table: a second run is accepted and waits while the first runs on that recording (§6 *Handing out GPUs*). "Requested CUDA indices exist" checks the numbers `nvidia-smi` shows, against `read_gpus()` (§6 *The compute choice*).
 
 **During a part** (`_detection_worker.run_part`):
 
@@ -7190,9 +7189,8 @@ Tracking runs are the authoritative and exclusive source of identity. The detect
 | A field of view chosen by name exists in the recording (a bare arena id is accepted too) | Error — lists the recording's names |
 | At most one arena id | Error |
 | Arena IDs exist in recording arenas | Error |
-| No active tracking run already running on this detection run | Error |
 
-*Being built (#281):* the job queue removes the last check: a second tracking run is accepted and waits while the first runs on that recording (§6 *Handing out GPUs*). The new rule is per recording, so it is wider than this check was: two tracking runs on one recording wait on each other whatever detection run each reads.
+*Being built (#281):* the job queue removed the check "No active tracking run already running on this detection run" from this table: a second tracking run is accepted and waits while the first runs on that recording (§6 *Handing out GPUs*). The new rule is per recording, so it is wider than this check was: two tracking runs on one recording wait on each other whatever detection run each reads.
 
 **Per-part:**
 
