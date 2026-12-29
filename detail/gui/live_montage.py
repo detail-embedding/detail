@@ -1,8 +1,10 @@
-"""Every clip of a cluster, all playing: the montage under the cluster tree.
+"""A cluster's clips, played side by side: the montage under the cluster tree.
 
 A grid of tiles, one per clip, in the order the page hands them (most typical, least typical or
-random — the order switch here only *asks*; the page sorts). Every tile plays its own clip on its
-own clock, looping from the clip's start; hovering a tile pauses every other one so the eye can
+random — the order switch here only *asks*; the page sorts). **The grid opens paused**, each tile
+on its clip's first picture, and plays when **Play** is pressed (:meth:`LiveMontage.set_playing`);
+from then on it plays whatever clips it is given until **Pause**. Playing, every tile plays its own
+clip on its own clock, looping from the clip's start; hovering a tile pauses every other one so the eye can
 stay on it. A thin line under the hovered tile's picture shows how far through its loop it is.
 
 **Only the hovered tile draws its loop line.** A line under every tile was thirty small bars all
@@ -33,6 +35,14 @@ visible tile's offset by the real time since the last tick, modulo that clip's o
 **Virtualised.** The grid paints and asks for pictures only for the tiles inside the viewport
 (:meth:`LiveMontage.visible_indices`); a cluster of two thousand clips costs what its visible
 thirty cost.
+
+**How many clips a grid holds is limited** (*Clips shown* on **Show ▾**; :data:`CLIPS_SHOWN`
+until changed). Painting is virtualised, but a page still makes several objects per clip it puts
+on the grid, and the root of a run over hundreds of recordings holds millions: the page froze
+for as long as they took to make. The page cuts its order with :func:`first_shown` before it
+makes anything, so what the grid holds, what **Export ▾** writes and what the clip window steps
+through are the same clips, and it says how many it left out. AUDIT has no limit
+(``limit_key=None``): its review is finished only once every clip has been on screen.
 
 **Pictures come from a** :class:`TileSource`, **off the UI thread.** ``frame`` is called on one
 worker (a ``GuiWorker``), which serves the newest request per tile and drops the ones a later
@@ -111,8 +121,8 @@ seconds of footage either side of each clip (:meth:`LiveMontage.context_s`, also
 kept under the page's ``context_key``). The page widens its clips by it (:func:`context_span`):
 the montage only says what was chosen.
 
-**One toolbar on every clip grid** (2026-11-09, option A): **Most typical ▾ · Show ▾ · Size ·
-Export ▾**, built here, so INTERPRET, the pop-out cluster window and AUDIT cannot differ — a page
+**One toolbar on every clip grid** (2026-11-09, option A): **Play · Most typical ▾ · Show ▾ ·
+Size · Export ▾**, built here, so INTERPRET, the pop-out cluster window and AUDIT cannot differ — a page
 hides what does not apply to it (AUDIT's fixed order) but adds nothing of its own. **Export ▾** and
 its pick mode are ``montage_export.MontageExport``; the page hands the montage an
 ``ExportSource`` (required: what a grid exports is a fact about the page, never a default).
@@ -232,6 +242,12 @@ ORDERS = (
     ("atypical", "Least typical"),
     ("random", "Random"),
 )
+#: How many clips a grid holds until *Clips shown* is changed, and what it offers. Not "all": the
+#: cost of a clip on the grid is small and a run's clips are not few.
+CLIPS_SHOWN = 1000
+CLIPS_SHOWN_CHOICES = (250, 1000, 5000, 20000)
+PLAY_TIP = "Play every clip in view, each looping on its own"
+PAUSE_TIP = "Hold every clip where it is"
 #: Rows past the view, in the direction it last scrolled, whose first picture is asked for
 #: once every tile in view has one — so the next row of a slow scroll is already drawn.
 LOOKAHEAD_ROWS = 1
@@ -305,6 +321,25 @@ def context_span(start_ns: int, end_ns: int, context_s: float) -> tuple[int, int
     writes (``api.clip_montage.with_context``'s widening, for one clip)."""
     pad = int(round(max(float(context_s), 0.0) * 1e9))
     return max(int(start_ns) - pad, 0), int(end_ns) + pad
+
+
+def first_shown(order, limit: int | None, matching=None) -> np.ndarray:
+    """The clips a grid holds: the first ``limit`` of ``order`` (``None``: every one).
+
+    ``matching`` (a flag per clip, by clip index) puts the clips that meet the page's filters
+    first in line when there are more than ``limit``: cut on the order alone, a filter could
+    leave a grid of misses while its matches sat just past the cut. The kept clips stay in
+    ``order``.
+    """
+    order = np.asarray(order, dtype=np.int64)
+    if limit is None or len(order) <= limit:
+        return order
+    if matching is None:
+        return order[:limit]
+    flags = np.asarray(matching, dtype=bool)[order]
+    hits = np.flatnonzero(flags)[:limit]
+    rest = np.flatnonzero(~flags)[: limit - len(hits)]
+    return order[np.sort(np.concatenate((hits, rest)))]
 
 
 @dataclass(frozen=True)
@@ -695,6 +730,8 @@ class LiveMontage(QWidget):
     aligned_changed = pyqtSignal(bool)
     #: **Show ▾**'s context was changed: seconds either side of each clip.
     context_changed = pyqtSignal(float)
+    #: **Show ▾**'s *Clips shown* was changed: how many clips the page should hand over.
+    limit_changed = pyqtSignal(int)
     #: The tiles were replaced or re-marked (:meth:`set_clips`).
     clips_changed = pyqtSignal()
     #: A tile got its first picture, or its picture could not be made, or the pictures were
@@ -708,12 +745,15 @@ class LiveMontage(QWidget):
         aligned_key: str,
         look_key: str | None,
         context_key: str,
+        limit_key: str | None,
         export,
     ) -> None:
         """``aligned_key`` is the ``QSettings`` key this montage keeps its orientation under —
         the page's, so Interpret, AUDIT and the pop-out window each remember their own.
         ``look_key`` is where **Show ▾**'s layers are kept, or ``None`` to keep them for this
-        montage only. ``context_key`` is where **Show ▾**'s context is kept. ``export`` is the
+        montage only. ``context_key`` is where **Show ▾**'s context is kept. ``limit_key`` is
+        where *Clips shown* is kept, or ``None`` for a page that must show every clip.
+        ``export`` is the
         page's ``montage_export.ExportSource``: the clips **Export ▾** writes, in grid order.
         """
         super().__init__(parent)
@@ -751,6 +791,18 @@ class LiveMontage(QWidget):
         except (TypeError, ValueError):
             context = 0.0
         self._context_s = context if context in CONTEXT_CHOICES_S else 0.0
+        self._limit_key = limit_key
+        self._limit: int | None = None
+        if limit_key is not None:
+            # Read as the context is: a kept value that is no number is the default, not a
+            # page that cannot be built (``type=int`` raises on one).
+            try:
+                limit = int(QSettings().value(limit_key, CLIPS_SHOWN))
+            except (TypeError, ValueError):
+                limit = CLIPS_SHOWN
+            self._limit = limit if limit in CLIPS_SHOWN_CHOICES else CLIPS_SHOWN
+        #: Whether the tiles play. Never kept: a grid opens paused.
+        self._playing = False
         #: The mode that has the grid's clicks (pick mode), or ``None`` for the page's own.
         self._layer: ClickLayer | None = None
         self._hovered: int | None = None
@@ -810,6 +862,15 @@ class LiveMontage(QWidget):
         self.match_key.setVisible(False)
         header.addWidget(self.match_key)
         header.addSpacing(12)
+        #: **Play** / **Pause** for every tile.
+        self.play_button = QPushButton("Pause")
+        self.play_button.setObjectName("montage_play")
+        # As wide as the wider word, so the row does not shift when it is pressed.
+        self.play_button.setFixedWidth(self.play_button.sizeHint().width())
+        self.play_button.clicked.connect(lambda: self.set_playing(not self._playing))
+        self._sync_play_button()
+        header.addWidget(self.play_button)
+        header.addSpacing(8)
         # One button opening the three orders, not three buttons: on the label bar's first row
         # the three took 260px of a 790px bar on a laptop, and the figures beside them had
         # none left (laptop layout, 2026-11-09).
@@ -845,7 +906,8 @@ class LiveMontage(QWidget):
         # As recorded ▾ menu beside it took the label bar's first row from the figures.
         from detail.gui.show_menu import ShowButton
 
-        self.show_button = ShowButton()
+        self.show_button = ShowButton(limits=self._limit is not None)
+        self.show_button.limit_wanted.connect(self.set_clip_limit)
         self.show_button.layer_toggled.connect(self._layer_toggled)
         self.show_button.aligned_wanted.connect(self.set_aligned)
         self.show_button.context_wanted.connect(self.set_context_s)
@@ -1427,7 +1489,46 @@ class LiveMontage(QWidget):
             align_tip=ALIGN_TIP,
             points_note=self._points_note,
             context_s=self._context_s,
+            clip_limit=self._limit,
         )
+
+    # -- how many ------------------------------------------------------------ #
+    def clip_limit(self) -> int | None:
+        """The most clips the page should hand over (:func:`first_shown`); ``None``: all."""
+        return self._limit
+
+    def set_clip_limit(self, limit: int) -> None:
+        """Choose *Clips shown* (kept under the page's key); the page hands its clips over
+        again on ``limit_changed``.
+
+        Raises:
+            ValueError: this grid shows every clip.
+        """
+        if self._limit is None:
+            raise ValueError("this grid shows every clip: it has no limit to set")
+        limit = int(limit)
+        if limit in CLIPS_SHOWN_CHOICES and limit != self._limit:
+            self._limit = limit
+            QSettings().setValue(self._limit_key, limit)
+            self._sync_orientation()
+            self.limit_changed.emit(limit)
+            return
+        self._sync_orientation()
+
+    # -- playing ------------------------------------------------------------- #
+    def is_playing(self) -> bool:
+        """Whether **Play** is on (the clock still stops while nobody can see the grid)."""
+        return self._playing
+
+    def set_playing(self, on: bool) -> None:
+        """Play every tile in view, or hold each where it is."""
+        self._playing = bool(on)
+        self._sync_play_button()
+        self._sync_clock()
+
+    def _sync_play_button(self) -> None:
+        self.play_button.setText("Pause" if self._playing else "Play")
+        self.play_button.setToolTip(PAUSE_TIP if self._playing else PLAY_TIP)
 
     def is_off(self, index: int) -> bool:
         """Whether clip ``index`` is in the state a click takes it out of — removed (``faded``)
@@ -1646,7 +1747,8 @@ class LiveMontage(QWidget):
             # window going, in a teardown): there is no clock left to stop.
             return
         playing = (
-            bool(self._clips)
+            self._playing
+            and bool(self._clips)
             and self._overlay is None
             and self.isVisible()
             and self.is_on_screen()

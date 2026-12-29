@@ -364,7 +364,9 @@ def a_clustering_workspace(experiment_dir, fit_template, qapp):
     shutil.copytree(template, experiment_dir, dirs_exist_ok=True)
     experiment = Experiment(experiment_dir)
     handle = experiment.authored_run(run_id)
-    workspace = ClusterWorkspace(experiment, handle)
+    from tests.gui.conftest import read_hidden_tabs
+
+    workspace = read_hidden_tabs(ClusterWorkspace(experiment, handle))
     interpret = workspace._interpret
     drain_until(qapp, lambda: interpret._clips is not None, 20_000)
     view = interpret._view

@@ -241,7 +241,8 @@ or isometric recording](keypoints.md#work-with-a-side-view-or-isometric-recordin
 decides which matches count as the behavior.<br>
 **Where:** **Analysis** › the scan's run › **Calibrate**
 
-Every match plays at once, in a grid, most confident first. The cutoff is a dashed line
+Every match is in a grid, most confident first. The grid opens paused, on each match's
+first picture: press **Play** to play them all at once. The cutoff is a dashed line
 across the grid, labeled with how many are kept and dropped: the clips above it are kept,
 the ones below it dropped. Scroll past the line and a bar over the grid says the clips in view
 are dropped, with **↑ Back to the cutoff**. The first clips are usually your own examples,
@@ -380,8 +381,8 @@ that are not the behavior. Audit needs a cutoff: until a behavior has one, Audit
 that it has no cutoff yet, and a **Go to Calibrate** button.
 
 1. Open the scan: on **Analysis**, double-click its row, then click **Audit ›**.
-2. Click a recording in the list on the left. Its matches play side by side, in a random
-   order and **without** their confidence.
+2. Click a recording in the list on the left. Its matches are side by side, in a random
+   order and **without** their confidence. Press **Play** to play them.
 3. **Click a match that is not the behavior** to take it out. Drag across several, or hold
    ++shift++, to take out a run of them. ++ctrl+z++ undoes.
 4. When you have scrolled to the last match, click **✓ Finish review**.
