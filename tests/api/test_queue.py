@@ -49,6 +49,7 @@ from detail.api.queue import QueueEntry
 from detail.api.queue import QueuePiece
 from detail.api.queue import QueueState
 from detail.api.queue import QueueStep
+from detail.api.recording import RecordingRun
 from detail.core import processes
 from detail.core.errors import QueueError
 from detail.core.errors import QueueNotAnsweringError
@@ -635,6 +636,11 @@ def _handles(experiment) -> dict[str, tuple]:
     is asked, and the handle."""
     out = {
         "AttachedRun": ("run", "run_014", AttachedRun(experiment, "run_014")),
+        "RecordingRun": (
+            "run",
+            "run_014",
+            RecordingRun(experiment.dir, "recording_001", "run_014"),
+        ),
         "AttachedDistillRun": (
             "distill",
             "distill_002",
@@ -669,6 +675,7 @@ def _handles(experiment) -> dict[str, tuple]:
 
 _HANDLES = [
     "AttachedRun",
+    "RecordingRun",
     "AttachedDistillRun",
     "DatasetRun",
     "ModelRun",

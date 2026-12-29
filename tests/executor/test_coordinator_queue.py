@@ -18,6 +18,10 @@ a stand-in for the thing under test.
 **The stand-ins.** One processing module, named only by ``DETAIL_EXTRA_RUNNER_MODULES``.
 Its runner writes down what its worker was given and waits while a file ``hold-<rid>``
 is in the signals folder; its check refuses a recording while ``refuse-<rid>`` is there.
+A coordinator can also be held at two points of a recording's start, each by a file
+``hold-<point>-<rid>``: ``check``, in the recording's check, and ``start``, between that
+check and the start of the worker (in ``build_job``, once the recording's run is
+reserved). It says it is there by writing ``at-<point>-<rid>``.
 The GPUs are a reading the test writes (``tests/gpu_readings.py``). Each launch is made
 by a small launcher process, as an app or a script makes it, so no stand-in is
 registered in the test's own process.
@@ -30,6 +34,17 @@ test's own process, with stand-ins for the start forms
 (``queue_stand_in.GivesInTurn``): among them a distill run that a restart cut off while
 a stage was active, which the next coordinator settles before it starts anything, and a
 coordinator whose entry is gone from the queue.
+
+**A recording cancelled while it is starting** has a section of its own: the cancel of
+one recording that comes after the queue gave the recording its GPU and before its
+worker runs. The class there: **a cancel that ends the piece in the queue's file while
+its coordinator is still about to start the worker**. The GPU would go to the next
+piece, and the worker would come up on it beside that piece's. So the tests hold a
+real coordinator in the recording's check, and between the check and the start, apply
+the cancel, and read which piece has the GPU before they let the coordinator go. The
+last test of that section asks the same of a single job, whose worker the scheduler
+starts itself: on the harness of the combination test (``tests/queue_combinations.py``),
+which has the stand-in single jobs.
 """
 
 from __future__ import annotations
@@ -46,6 +61,8 @@ from detail.api.experiment import DistillOrchestrator
 from detail.api.experiment import Experiment
 from detail.api.experiment import RunOrchestrator
 from detail.api.experiment import distill_pieces
+from detail.api.queue import Queue
+from detail.api.recording import Recording
 from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
@@ -62,6 +79,7 @@ from detail.storage import runs as runs_store
 from tests import code_stand_in
 from tests import gpu_readings
 from tests import lock_stand_in as other
+from tests import queue_combinations as qc
 from tests import queue_files
 from tests import queue_stand_in
 
@@ -85,6 +103,21 @@ from detail.executor.runners import register_processing_module
 from detail.storage import experiment as experiment_store
 
 _SIGNALS = Path(os.environ["QUEUE_PROBE_SIGNALS"])
+
+
+def _held_at(point, name):
+    # Wait while the test holds the recording `name` at `point`, and say so.
+    hold = _SIGNALS / f"hold-{point}-{name}"
+    if not hold.exists():
+        return
+    part = _SIGNALS / f"at-{point}-{name}.part"
+    part.write_text(str(os.getpid()), encoding="utf-8")
+    os.replace(part, _SIGNALS / f"at-{point}-{name}")
+    deadline = time.monotonic() + 120
+    while hold.exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"{name} was never let go at {point}")
+        time.sleep(0.02)
 
 
 @dataclass
@@ -114,9 +147,12 @@ class QueueProbe(ProcessingModule):
         name = Path(recording_dir).name
         if (_SIGNALS / f"refuse-{name}").exists():
             raise ValueError(f"{name} is refused by its check")
+        _held_at("check", name)
         return config
 
     def build_job(self, recording_id, run_id, config):
+        # After the check and the reserving of the run, right before the worker starts.
+        _held_at("start", recording_id)
         return ProbeJob(job_id=run_id, recording_id=recording_id)
 
     def runner(self, job, run_dir, progress_cb, stop_event):
@@ -199,6 +235,23 @@ class _Scene:
 
     def refuse(self, recording_id: str) -> None:
         (self.signals / f"refuse-{recording_id}").write_text("", encoding="utf-8")
+
+    def hold_at(self, point: str, recording_id: str) -> None:
+        """Hold the recording's coordinator at ``point`` of the recording's start:
+        ``check``, or ``start`` (after the check, before the worker). Set once the run
+        is added: the launch makes the same check."""
+        held = self.signals / f"hold-{point}-{recording_id}"
+        held.write_text("", encoding="utf-8")
+
+    def reached(self, point: str, recording_id: str) -> None:
+        """Wait until the recording's coordinator is held at ``point``."""
+        code_stand_in.until(
+            (self.signals / f"at-{point}-{recording_id}").exists,
+            f"the coordinator to reach the {point} of {recording_id}",
+        )
+
+    def let_go_at(self, point: str, recording_id: str) -> None:
+        atomic.unlink(self.signals / f"hold-{point}-{recording_id}")
 
     def _env(self) -> dict[str, str]:
         """What a launcher is started with now, and so what its run's processes get:
@@ -465,6 +518,309 @@ def test_a_recording_whose_check_fails_at_its_start_fails_and_the_next_runs(
     assert scene.told("recording_000") == [], "a worker was started for it"
     assert record["per_recording"]["recording_001"]["status"] == "complete"
     assert len(scene.told("recording_001")) == 1
+
+
+# --------------------------------------------------------------------------- #
+# a recording cancelled while it is starting
+# --------------------------------------------------------------------------- #
+_CANCELLED_BEFORE_START = "not run: cancelled before it started"
+
+
+def _pieces_of(entry_id: str) -> tuple[dict, dict]:
+    queue = queue_store.read_queue()
+    return tuple(
+        queue_stand_in.piece_of(queue, entry_id, recording_id)
+        for recording_id in _RECORDINGS
+    )
+
+
+def _a_whole_tick() -> None:
+    """Wait until the scheduler has made one more whole tick, its hand-out included:
+    it answers a request only in the write that follows the hand-out."""
+    queue_store.ask("set", {"cpu_slots": 2})
+
+
+def _gone(pid: int) -> bool:
+    return not local.pid_alive(pid) or processes.process_start(pid) is None
+
+
+def test_a_recording_cancelled_while_its_check_runs_starts_no_worker(
+    scene, monkeypatch
+):
+    """The queue gave the recording the GPU, and its coordinator is checking it. The
+    cancel cannot end the piece in the queue's file, so the queue writes it on the
+    piece; the coordinator reads it when the check is over, reserves nothing and
+    starts no worker."""
+    gpu_readings.use(monkeypatch, scene.tmp_path, gpu_readings.gpu(0))
+    _paused()
+    run_id = scene.run(0)
+    entry_id = scene.entry_id(run_id)
+    scene.hold_at("check", "recording_000")
+    _resumed()
+    scene.reached("check", "recording_000")
+    first, second = _pieces_of(entry_id)
+    assert (first["state"], first["gpus"], second["state"]) == (
+        "starting",
+        [0],
+        "waiting",
+    )
+
+    Queue.local().cancel(entry_id, recording_id="recording_000")
+
+    # The queue has seen the cancel, and the piece still has its GPU: the other
+    # recording, which waits for that GPU, is given nothing.
+    _a_whole_tick()
+    first, second = _pieces_of(entry_id)
+    assert (first["state"], first["gpus"], first.get("cancel_requested")) == (
+        "starting",
+        [0],
+        True,
+    )
+    assert (second["state"], second["gpus"]) == ("waiting", [])
+    assert "cancel_requested" not in second
+
+    scene.let_go_at("check", "recording_000")
+    record = scene.ended(run_id)
+    # Never started: no run of the recording was reserved, and no worker ran.
+    assert record["per_recording"]["recording_000"] == {
+        "run_id": None,
+        "status": "cancelled",
+        "error": _CANCELLED_BEFORE_START,
+    }
+    assert scene.recorded("recording_000") == []
+    assert not (scene.dir / "recordings" / "recording_000" / _MODULE_ID).exists()
+    # The other recording went on, on the GPU the cancelled one had.
+    assert record["per_recording"]["recording_001"]["status"] == "complete"
+    (told,) = scene.told("recording_001")
+    assert told["gpus"] == "0"
+    # One recording of two completed, and nobody cancelled the run.
+    assert record["status"] == "failed"
+
+
+def test_a_recording_cancelled_as_its_worker_is_started_keeps_its_gpu_until_that_worker_is_gone(
+    scene, monkeypatch
+):
+    """The window: the coordinator has checked the recording, has seen no cancel, and
+    is about to start the worker. The cancel is applied now. The worker is started all
+    the same, so the GPU must stay the piece's until that worker is gone: given to the
+    next recording at the cancel, two workers would be on one GPU."""
+    gpu_readings.use(monkeypatch, scene.tmp_path, gpu_readings.gpu(0))
+    # A runner that started would wait here, and say that it had started.
+    scene.hold(*_RECORDINGS)
+    _paused()
+    run_id = scene.run(0)
+    entry_id = scene.entry_id(run_id)
+    scene.hold_at("start", "recording_000")
+    _resumed()
+    scene.reached("start", "recording_000")
+    # The check is over and the recording's run is reserved; no worker is started yet.
+    ((stage_run_id, reserved),) = scene.recorded("recording_000")
+    assert reserved == "pending"
+
+    Queue.local().cancel(entry_id, recording_id="recording_000")
+
+    _a_whole_tick()
+    first, second = _pieces_of(entry_id)
+    assert (first["state"], first["gpus"], first["pid"]) == ("starting", [0], None)
+    assert first.get("cancel_requested") is True
+    assert (second["state"], second["gpus"]) == ("waiting", [])
+    assert scene.told("recording_001") == []
+
+    scene.let_go_at("start", "recording_000")
+    # The coordinator starts the worker, as it was about to, tells the queue, and
+    # stops the worker at once. Only then does the next recording get the GPU: by the
+    # time its runner has started, the cancelled recording's worker is gone.
+    after = scene.started("recording_001")
+    queue_stand_in.wait_queue(
+        lambda q: queue_stand_in.piece_of(q, entry_id, "recording_001")["state"]
+        == "running",
+        "the next recording's `started` to be applied",
+    )
+    first, second = _pieces_of(entry_id)
+    assert (first["state"], first["status"]) == ("done", "cancelled")
+    assert first["stage_run_id"] == stage_run_id
+    assert first["pid"] is not None and _gone(first["pid"])
+    assert (second["state"], second["gpus"], after["gpus"]) == ("running", [0], "0")
+    assert first["ended_at"] <= second["granted_at"]
+
+    scene.let_go(*_RECORDINGS)
+    record = scene.ended(run_id)
+    cancelled = record["per_recording"]["recording_000"]
+    assert (cancelled["run_id"], cancelled["status"]) == (stage_run_id, "cancelled")
+    assert scene.recorded("recording_000") == [(stage_run_id, "cancelled")]
+    assert scene.job("recording_000", stage_run_id)["status"] == "cancelled"
+    # Its runner never started.
+    assert scene.told("recording_000") == []
+    assert record["per_recording"]["recording_001"]["status"] == "complete"
+
+
+class _Job:
+    """A stand-in for the handle ``Recording._start`` returns: a job that runs until
+    it is cancelled, or one that has ended."""
+
+    def __init__(self, run_id: str, *, on_progress=None) -> None:
+        self.id = run_id
+        self.status = "running" if on_progress else "complete"
+        self.error = None
+        self.cancels = 0
+        self._on_progress = on_progress
+        self._stopped = threading.Event()
+
+    def progress(self):
+        if self._on_progress is not None:
+            self._on_progress()
+            assert self._stopped.wait(10.0), "it was never stopped"
+        return iter(())
+
+    def wait(self):
+        return self
+
+    def cancel(self) -> None:
+        self.cancels += 1
+        self.status, self.error = "cancelled", "cancelled by user"
+        self._stopped.set()
+
+
+def _two_recordings(tmp_path, monkeypatch, jobs: dict) -> tuple:
+    """A run over two recordings driven in this process, with stand-ins for the
+    queue and for the start of a recording: ``jobs`` gives each recording's job."""
+    experiment = Experiment.create("p", tmp_path)
+    for recording_id in _RECORDINGS:
+        experiment.create_recording(recording_id)
+    started: list[str] = []
+
+    def start(self, module_id, config, grant, *, code):
+        started.append(self.id)
+        return jobs[self.id]
+
+    monkeypatch.setattr(Recording, "_start", start)
+    monkeypatch.setattr("detail.api.experiment.SCHEDULER_TICK_S", 0.01)
+    queue = queue_stand_in.GivesInTurn(*_RECORDINGS)
+    orchestrator = RunOrchestrator(
+        experiment,
+        "run_001",
+        "detection",
+        list(_RECORDINGS),
+        {},
+        lambda _progress: None,
+        "2026-01-01T00:00:00Z",
+        queue=queue,
+    )
+    return experiment, orchestrator, queue, started
+
+
+def test_a_recording_cancelled_before_its_coordinator_took_it_is_never_started(
+    tmp_path, monkeypatch
+):
+    """The cancel is on the piece when the coordinator first reads it: the piece was
+    given its GPU while the coordinator was still starting."""
+    jobs = {recording_id: _Job("det_01") for recording_id in _RECORDINGS}
+    experiment, orchestrator, queue, started = _two_recordings(
+        tmp_path, monkeypatch, jobs
+    )
+    queue.ask_cancel("recording_000")
+
+    orchestrator.run()
+
+    assert started == ["recording_001"]
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["per_recording"]["recording_000"] == {
+        "run_id": None,
+        "status": "cancelled",
+        "error": _CANCELLED_BEFORE_START,
+    }
+    assert record["per_recording"]["recording_001"]["status"] == "complete"
+    # Its `finished` is what ends the piece in the queue, and it is said once.
+    told = [body for kind, body in queue.told if body.get("key") == "recording_000"]
+    assert queue.kinds("recording_000") == ["finished"]
+    assert (told[0]["status"], told[0]["error"]) == (
+        "cancelled",
+        _CANCELLED_BEFORE_START,
+    )
+
+
+def test_a_cancel_that_comes_once_the_worker_is_followed_stops_it(
+    tmp_path, monkeypatch
+):
+    """The cancel is written on the piece after the recording's own two looks: its
+    worker is started and followed. The run's loop sees the cancel at its next read
+    of the queue and stops the job, once."""
+    queue_box: list = []
+    running = _Job(
+        "det_01", on_progress=lambda: queue_box[0].ask_cancel(_RECORDINGS[0])
+    )
+    jobs = {"recording_000": running, "recording_001": _Job("det_01")}
+    experiment, orchestrator, queue, started = _two_recordings(
+        tmp_path, monkeypatch, jobs
+    )
+    queue_box.append(queue)
+
+    orchestrator.run()
+
+    assert started == list(_RECORDINGS)
+    assert running.cancels == 1
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["per_recording"]["recording_000"] == {
+        "run_id": "det_01",
+        "status": "cancelled",
+        "error": "cancelled by user",
+    }
+    assert record["per_recording"]["recording_001"]["status"] == "complete"
+    assert queue.kinds("recording_000") == ["finished"]
+
+
+def test_a_single_job_cancelled_as_its_worker_starts_runs_nothing_and_keeps_its_gpu(
+    tmp_path,
+):
+    """A single job's worker is started by the scheduler, so no coordinator stands
+    between the grant and the start. Held before it has written its pid, the worker
+    cannot be stopped by the cancel, which finds no pid to stop. What must hold all
+    the same: the job ends cancelled, the worker runs nothing once it goes on, and
+    the GPU it was given goes to the next job only once that worker is gone."""
+    with qc.Scene(tmp_path) as scene:
+        case = scene.case("training", "starting")
+        following = scene.case("training", "waiting", name="next", gpus_of=case)
+        scene.hold()
+        case.check()
+        following.check()
+        held = case.at["held"]
+        piece = held.piece(qc.JOB_KEY)
+        worker = piece["pid"]
+        # The scheduler has started the worker; the worker has written nothing yet.
+        assert held.alive["worker"] == [worker]
+        job = held.job_of(qc.JOB_KEY)
+        assert (job.status, job.pid, job.told) == ("pending", None, [])
+
+        scene.surface.call("queue", method="cancel", args=[case.entry_id])
+
+        scene.wait_for_a_tick()
+        cancelled = case.read("cancelled")
+        assert cancelled.entry is None
+        job = cancelled.job_of(qc.JOB_KEY)
+        assert (job.status, job.pid, job.told) == ("cancelled", None, [])
+        assert cancelled.record["status"] == "cancelled"
+        # Its worker is still there, so its GPU is given to nothing: the next job
+        # waits, and says for which process.
+        assert cancelled.alive.get("worker") == [worker]
+        waits = following.read()
+        assert waits.piece(qc.JOB_KEY)["state"] == "waiting"
+        assert waits.entry["waiting_for"]["code"] == "gpu_leaving"
+        assert str(worker) in waits.entry["waiting_for"]["text"]
+
+        # The worker goes on, finds its job cancelled, and runs nothing.
+        case.let_go("starting")
+        scene.settle([case, following])
+        case.check()
+        following.check()
+        end = case.at["end"]
+        job = end.job_of(qc.JOB_KEY)
+        assert (job.status, job.told, job.outputs) == ("cancelled", [], [])
+        assert end.record["status"] == "cancelled"
+        qc.assert_nothing_left(case, end)
+        # And the next job ran on that GPU.
+        ran = following.at["end"]
+        qc.assert_run_complete(following, ran)
+        assert ran.job_of(qc.JOB_KEY).gpus == piece["gpus"]
 
 
 # --------------------------------------------------------------------------- #

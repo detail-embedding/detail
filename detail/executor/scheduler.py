@@ -116,6 +116,9 @@ ENV_MISSING_TEXT = "this run's saved environment is missing. Start the run again
 #: waits again after a resume, and is how the scheduler knows to start a single job's
 #: worker with ``--restarted``.
 CUT_OFF_REASON = queue_store.CUT_OFF_REASON
+#: A piece's member that carries a cancel of one recording that came while the piece
+#: was ``starting`` (``_apply_cancel``).
+CANCEL_REQUESTED = queue_store.CANCEL_REQUESTED
 
 #: The one call that starts a process of a run, and the one that starts the scheduler
 #: that takes over at an exit. Names of this module's own, so a test can stand in.
@@ -1198,13 +1201,21 @@ class Scheduler:
             return False, OLDER_QUEUE_TEXT
         now = utc_timestamp()
         for _step, piece in _all_pieces(entry):
-            if piece.get("state") != "waiting":
-                continue
             if recording_id is not None and piece.get("recording_id") != recording_id:
                 continue
-            piece["state"] = "cancelled"
-            piece["status"] = "cancelled"
-            piece["ended_at"] = now
+            state = piece.get("state")
+            if state == "waiting":
+                piece["state"] = "cancelled"
+                piece["status"] = "cancelled"
+                piece["ended_at"] = now
+            elif state == "starting" and recording_id is not None:
+                # Given, and its coordinator may be starting its worker at this
+                # moment. Ended here, its GPUs would go to the next piece while that
+                # worker may still come up on them. So the piece keeps its state and
+                # its GPUs, and carries the cancel for its coordinator to read: the
+                # coordinator starts no worker for it, or stops the one it started,
+                # and ends the piece with its `finished`.
+                piece[CANCEL_REQUESTED] = True
         if recording_id is None:
             # At once, as the design text says: a piece of it that still runs is the
             # caller's to stop, and its GPUs stay taken until its process is gone

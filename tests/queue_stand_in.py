@@ -231,6 +231,12 @@ class GivesInTurn:
         """Cancel a piece that still waits, as a cancel of one recording does."""
         self._piece(key)["state"] = "cancelled"
 
+    def ask_cancel(self, key: str) -> None:
+        """Write a cancel on a piece, as the scheduler does for a cancel of one
+        recording that comes once the piece was given something: the piece keeps its
+        state until the orchestrator says ``finished``."""
+        self._piece(key)[queue_store.CANCEL_REQUESTED] = True
+
     def pieces(self) -> list[dict]:
         busy = sum(p["state"] in ("starting", "running") for p in self._pieces)
         for piece in self._pieces:

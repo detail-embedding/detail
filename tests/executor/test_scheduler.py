@@ -761,6 +761,95 @@ def test_an_entry_whose_every_recording_was_cancelled_before_it_started_leaves(
     assert _entry(entry) is None
 
 
+def test_cancel_of_a_recording_that_is_starting_keeps_its_gpu_until_its_coordinator_ends_it(
+    make, exp, monkeypatch, tmp_path
+):
+    """A piece that was given its GPU may have a worker at any moment: its coordinator
+    is starting it. Ended at the cancel, its GPU would go to the next piece while that
+    worker may still come up on it. So the cancel is written on the piece, which keeps
+    its state and its GPU, and the coordinator's ``finished`` is what ends it."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    sched = make()
+    run = queue_stand_in.run_entry(exp, ("recording_001", "recording_002"))
+    job = queue_stand_in.job_entry(exp, gpus_wanted=1)
+    first, second = _pieces(_add(sched, run))
+    assert (first["state"], first["gpus"], second["state"]) == (
+        "starting",
+        [0],
+        "waiting",
+    )
+    assert "cancel_requested" not in first
+    _add(sched, job)
+    body = {"entry_id": run["id"], "recording_id": "recording_001"}
+    assert _send(sched, "cancel", body)["ok"]
+    first, second = _pieces(_entry(run))
+    assert (first["state"], first["gpus"], first["status"], first["ended_at"]) == (
+        "starting",
+        [0],
+        None,
+        None,
+    )
+    assert first["cancel_requested"] is True
+    # Only the piece of that recording, and nothing is given meanwhile, tick after
+    # tick: not to the run's other recording, not to the job behind it.
+    assert second["state"] == "waiting" and "cancel_requested" not in second
+    assert sched.tick() and _states_of(run) == ["starting", "waiting"]
+    assert _states_of(job) == ["waiting"]
+    # The coordinator started no worker for it, and says so: the piece ends, and its
+    # GPU goes to the next piece in the queue's order.
+    finished = {
+        "entry_id": run["id"],
+        "step": 1,
+        "key": "recording_001",
+        "status": "cancelled",
+        "error": "not run: cancelled before it started",
+    }
+    assert _send(sched, "finished", finished)["ok"]
+    first, second = _pieces(_entry(run))
+    assert (first["state"], first["status"], first["reason"]) == (
+        "done",
+        "cancelled",
+        "not run: cancelled before it started",
+    )
+    assert (second["state"], second["gpus"]) == ("starting", [0])
+    assert _states_of(job) == ["waiting"]
+
+
+def test_a_cancelled_starting_recording_whose_worker_was_started_keeps_its_gpu_for_it(
+    make, exp, monkeypatch, tmp_path
+):
+    """The coordinator had started the worker before it read the cancel. Its
+    ``started`` names the worker, the cancel stays on the piece, and after its
+    ``finished`` the GPU still waits for that worker to be gone."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    sched = make()
+    run = queue_stand_in.run_entry(exp, ("recording_001", "recording_002"))
+    _add(sched, run)
+    piece = {"entry_id": run["id"], "step": 1, "key": "recording_001"}
+    body = {"entry_id": run["id"], "recording_id": "recording_001"}
+    assert _send(sched, "cancel", body)["ok"]
+    worker = queue_stand_in.sleeper(tmp_path)
+    try:
+        assert _send(sched, "started", {**piece, "pid": worker.pid})["ok"]
+        first, second = _pieces(_entry(run))
+        assert (first["state"], first["gpus"], first["pid"]) == (
+            "running",
+            [0],
+            worker.pid,
+        )
+        assert first["cancel_requested"] is True
+        assert second["state"] == "waiting"
+        done = {**piece, "status": "cancelled", "error": "cancelled before it started"}
+        assert _send(sched, "finished", done)["ok"]
+        assert _states_of(run) == ["done", "waiting"]
+        assert sched.tick() and _states_of(run) == ["done", "waiting"]
+        assert _waiting_for(run) == _leaving(0, worker.pid)
+    finally:
+        queue_stand_in.stop(worker)
+    assert sched.tick() and _gpus_of(run) == [[0], [0]]
+    assert _states_of(run) == ["done", "starting"]
+
+
 def test_set_changes_the_setting_and_refuses_what_the_model_refuses(make):
     sched = make()
     assert _send(sched, "set", {"cpu_slots": 5})["ok"]

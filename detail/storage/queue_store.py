@@ -899,7 +899,10 @@ def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
     Every cancel calls it first, so that a run cancelled while it waits is never
     started afterwards. With no ``recording_id`` the entry's waiting pieces become
     ``cancelled`` and the entry leaves the queue; with one, that recording's waiting
-    piece does, and the entry stays for the others.
+    piece does, and the entry stays for the others. A piece of that recording that
+    was already given its GPUs or its slot (``starting``) keeps them and carries
+    ``cancel_requested`` from then on, for its run's coordinator to act on
+    (:func:`piece_cancel_requested`).
 
     **A scheduler that does not answer does not stop a cancel.** The caller still
     writes the run's cancel marker, and a worker or a coordinator started later finds it
@@ -958,6 +961,53 @@ def cancelled_pieces(entry: Mapping | None) -> frozenset[str]:
     """The keys of an entry's pieces that were cancelled one by one before they
     started (the state ``cancelled``). None for no entry."""
     return _piece_keys(entry, lambda piece: piece.get("state") == "cancelled")
+
+
+#: A piece's member, in ``queue.json``, that says the queue was asked to cancel the
+#: piece's recording after the piece was given its GPUs or its slot (``starting``).
+#: True, or absent: absent means false. The scheduler sets it and gives the piece's
+#: GPUs to nothing else; the run's coordinator reads it and ends the piece.
+CANCEL_REQUESTED = "cancel_requested"
+
+
+def piece_cancel_requested(entry_id: str | None, step: int | str, key: str) -> bool:
+    """Whether the queue was asked to cancel one piece after the piece was given its
+    GPUs or its slot: the piece's ``cancel_requested`` in ``queue.json``, read now.
+
+    A run's coordinator asks, for the piece it is starting: before it reserves the
+    recording's run, and again once it has started the worker. A cancel of one
+    recording whose piece is ``starting`` cannot end the piece in the queue's file,
+    since the coordinator may be starting its worker at that moment, so the scheduler
+    writes the cancel on the piece and the coordinator acts on it.
+
+    Args:
+        entry_id: The piece's entry; ``None`` for a piece no queue gave anything.
+        step: The step's number in the entry, or its digits as text.
+        key: The piece's key.
+
+    Returns:
+        False when that cannot be told: no entry is named, there is no queue file or
+        it cannot be read, or it lists no such piece. Nothing is raised: the coordinator
+        asks again at its next look at the queue.
+    """
+    if entry_id is None:
+        return False
+    try:
+        queue = read_queue()
+    except (*_CANNOT_READ, experiment_lock.ComputerIdError):
+        return False
+    entries = (queue or {}).get("entries")
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, Mapping) or entry.get("id") != entry_id:
+            continue
+        for each in _steps_of(entry):
+            if str(each.get("index")) != str(step):
+                continue
+            pieces = each.get("pieces")
+            for piece in pieces if isinstance(pieces, list) else []:
+                if isinstance(piece, Mapping) and piece.get("key") == key:
+                    return piece.get(CANCEL_REQUESTED) is True
+    return False
 
 
 # --------------------------------------------------------------------------- #
