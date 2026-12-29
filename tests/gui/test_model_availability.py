@@ -19,6 +19,7 @@ from detail.api._runner_modules import PIPELINE_RUNNERS  # noqa: E402
 from detail.core.utils import available_backends  # noqa: E402
 from detail.executor.runners import import_runner_modules  # noqa: E402
 from detail.gui import modules as _gui_modules  # noqa: E402,F401 (registers UIs)
+from detail.gui.compute_target import ANY_FREE_GPU_TEXT  # noqa: E402
 from detail.gui.compute_target import ComputeTargetRow  # noqa: E402
 from detail.gui.model_availability import (  # noqa: E402
     apply_availability,
@@ -93,24 +94,32 @@ def test_the_backend_row_never_offers_a_device_this_machine_lacks(qapp, mac):
     assert row.compute_target().device_indices is None
 
 
-def test_the_device_box_starts_on_the_gpu_a_run_that_names_none_uses(
+def test_the_device_box_starts_on_any_free_gpu_and_names_no_number(
     qapp, gpu_box, monkeypatch, tmp_path
 ):
-    """The box always names a GPU, so where it starts is what a user who chose nothing
-    runs on. On 0 it named ``nvidia-smi``'s GPU 0: refused when the model loaded where
-    ``CUDA_VISIBLE_DEVICES`` hides that GPU, and the small display card where PyTorch puts
-    the other one first (#283)."""
+    """Where the box starts is what a user who chose nothing runs on. On 0 it named
+    ``nvidia-smi``'s GPU 0: refused when the model loaded where ``CUDA_VISIBLE_DEVICES``
+    hides that GPU, and the small display card where PyTorch puts the other one first
+    (#283). It then started on the first GPU the app can see. Since the job queue hands
+    out GPUs (#285) it starts on "Any free GPU" and names no number at all, so nothing
+    about which GPUs this process sees can make the default a wrong one."""
     two = (gpu_readings.gpu(0, name="NVIDIA T400"), gpu_readings.gpu(1))
     gpu_readings.use(monkeypatch, tmp_path, *two)
-    gpu_readings.visible_to_pytorch(monkeypatch, 1, 0)  # the faster card is GPU 1
-    assert ComputeTargetRow().compute_target().device_indices == [1]
-    gpu_readings.visible_to_pytorch(monkeypatch, 1)  # GPU 0 is hidden
-    assert ComputeTargetRow().compute_target().device_indices == [1]
+    for visible in ((1, 0), (1,)):  # the faster card first; then GPU 0 hidden
+        gpu_readings.visible_to_pytorch(monkeypatch, *visible)
+        row = ComputeTargetRow()
+        assert row.device.text() == ANY_FREE_GPU_TEXT
+        target = row.compute_target()
+        assert (target.any_free_gpu, target.device_indices) == (True, None)
 
 
-def test_the_device_box_asks_for_no_gpu_where_there_is_no_cuda(qapp, mac, monkeypatch):
+def test_the_device_box_asks_pytorch_for_no_gpu_where_there_is_no_cuda(
+    qapp, mac, monkeypatch
+):
     gpu_readings.pytorch_must_not_be_asked(monkeypatch)
-    assert ComputeTargetRow().device.value() == 0
+    row = ComputeTargetRow()
+    assert row.device.text() == ANY_FREE_GPU_TEXT
+    assert row.compute_target().device_indices is None
 
 
 # --------------------------------------------------------------------------- #

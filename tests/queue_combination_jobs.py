@@ -154,6 +154,13 @@ def _wait_at(entry_dir: Path, point: str, key: str, stop_event=None, **said) -> 
     return False
 
 
+def _hold_at(entry_dir: Path, point: str, key: str, stop_event=None, **said) -> None:
+    """:func:`_wait_at`, for a point where the caller does the same whether the wait
+    ended by being let go or by a stop."""
+    if _wait_at(entry_dir, point, key, stop_event, **said):
+        return
+
+
 def _tell(run_dir: Path) -> None:
     """Append what this worker was given to ``told.json`` in its run directory: one
     row for each worker that ran the job there."""
@@ -227,14 +234,14 @@ def _run(job: _Job, run_dir, progress_cb, stop_event) -> None:
         JOB_RUNNERS[module_id(job.step)].set_record_status(
             run_dir, JobStatus.COMPLETE.value
         )
-    _wait_at(entry_dir, "finishing", key, run_dir=where)
+    _hold_at(entry_dir, "finishing", key, run_dir=where)
 
 
 def _block(job: _Job, run_dir, progress_cb, stop_event) -> None:
     """The blocker's runner: it holds what it was given until it is let go."""
     run_dir = Path(run_dir)
     _tell(run_dir)
-    _wait_at(run_dir, "running", JOB_KEY, stop_event)
+    _hold_at(run_dir, "running", JOB_KEY, stop_event)
 
 
 # --------------------------------------------------------------------------- #
@@ -284,7 +291,7 @@ def _processing_stand_in(step: str) -> type:
             run_id = config.get("processing_run_id")
             if run_id is not None:
                 entry_dir = runs_store.run_dir(recording_dir.parents[1], run_id)
-                _wait_at(entry_dir, "starting", recording_dir.name)
+                _hold_at(entry_dir, "starting", recording_dir.name)
             return config
 
         def build_job(self, recording_id, run_id, config):
@@ -490,7 +497,7 @@ def _hold_a_starting_worker() -> None:
         return
     run_dir = Path(sys.argv[1])
     if run_dir.is_dir():
-        _wait_at(run_dir, "starting", JOB_KEY)
+        _hold_at(run_dir, "starting", JOB_KEY)
 
 
 for _step in STEPS:
