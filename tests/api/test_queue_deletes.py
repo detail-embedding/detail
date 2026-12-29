@@ -23,6 +23,15 @@ asks (a recording's run names its ``processing_run_id``), not by listing every
 recording's run when the work is added. An example set is read by a keypoint run when
 it starts, which is after it has waited.
 
+**What another account's waiting run reads is protected too** (§6 *Two accounts on
+one computer*). There is one queue per user account, and this account cannot read
+another's. A run the other account added says, in its libraries reference in the
+experiment, which queue it waits in and what it will read. So each delete also counts
+the experiment's own unfinished runs that wait in another account's queue, as it
+counts an entry's inputs and pieces, and says so in words of its own: only a cancel
+of that run ends it from here. Those records are looked at once for a delete, and only
+when this account's queue would let the delete go ahead.
+
 One test for each row of the design text's table (:data:`ROWS`). Each writes
 ``queue.json`` by hand with the entry that reads the target, as its launch would have
 added it, and the record of that entry's run (``tests/queue_files.py``). No scheduler
@@ -37,16 +46,22 @@ from pathlib import Path
 
 import pytest
 
+from detail.api import queue as api_queue
 from detail.api.experiment import Experiment
 from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.errors import UnreadableFileError
 from detail.core.skeleton import Skeleton
 from detail.storage import example_sets as example_store
+from detail.executor import local
 from detail.storage import queue_store
 from tests import queue_files
 from tests import queue_stand_in
 
 _FIRST = " Remove that work from the queue, or let it finish, first."
+#: The same for work that waits in another account's queue on this computer.
+_IN_THE_QUEUE = "waiting in the queue"
+_IN_ANOTHER_ACCOUNTS = "waiting in another account's queue on this computer"
+_CANCEL_FIRST = " Cancel that run, or let it finish, first."
 
 #: The statuses a run's record ends with.
 _ENDED = ("complete", "failed", "cancelled")
@@ -106,6 +121,11 @@ class Row:
     path that is gone once the delete went through. ``reader(experiment, status)``
     writes the record of that entry's run with that status. ``own`` says the entry is
     the target's own: the run that would be deleted is the one that waits.
+
+    ``elsewhere`` is what the reader is called when it waits in another account's
+    queue, where that is not the label its launch gave its entry: this account has no
+    entry to read a label from, so the run is called by the module its record names,
+    or by its kind. A labeling's record is a dataset's.
     """
 
     name: str
@@ -114,13 +134,31 @@ class Row:
     delete: Callable[[Experiment], object]
     refusal: str
     own: bool = False
+    elsewhere: tuple[str, str] | None = None
+
+    def refusal_elsewhere(self) -> str:
+        """The refusal when the reader waits in another account's queue."""
+        said = self.refusal.replace(_IN_THE_QUEUE, _IN_ANOTHER_ACCOUNTS)
+        assert said != self.refusal
+        if self.elsewhere is not None:
+            label, called = self.elsewhere
+            assert label in said
+            said = said.replace(label, called)
+        return said + _CANCEL_FIRST
 
 
-def _job_record(kind: str, run_id: str) -> Callable[[Experiment, str], object]:
+def _job_record(
+    kind: str, run_id: str, **record
+) -> Callable[[Experiment, str], object]:
     """The writer of a single job's record (and its ``job.json``) with a status."""
     return lambda experiment, status: queue_files.job_run(
-        experiment, kind, run_id, status
+        experiment, kind, run_id, status, **record
     )
+
+
+#: The module the stand-in analysis runs name, as an analysis run's record does: its
+#: launch labels its queue entry with it.
+_LOCATION = {"module_id": "location"}
 
 
 def _detection_record(experiment: Experiment, status: str) -> None:
@@ -254,9 +292,9 @@ def _example_set_a_keypoint_run_reads(experiment: Experiment) -> tuple[dict, Pat
     return entry, example_store.set_dir(experiment.dir, "ex_01")
 
 
-def _own_entry(kind: str, run_id: str, label: str):
+def _own_entry(kind: str, run_id: str, label: str, **record):
     def make(experiment: Experiment) -> tuple[dict, Path]:
-        run_dir = queue_files.job_run(experiment, kind, run_id, "pending")
+        run_dir = queue_files.job_run(experiment, kind, run_id, "pending", **record)
         return queue_files.job_entry(experiment, kind, run_id, label=label), run_dir
 
     return make
@@ -290,7 +328,7 @@ ROWS = [
     Row(
         name="Experiment.delete_run, one of its recordings' runs",
         make=_run_read_on_a_recording,
-        reader=_job_record("analysis", "an_03"),
+        reader=_job_record("analysis", "an_03", **_LOCATION),
         delete=lambda e: e.delete_run("run_001"),
         refusal="tracking run track_01 is used by location an_03 waiting in the queue "
         "(location).",
@@ -298,7 +336,7 @@ ROWS = [
     Row(
         name="Recording.delete_run",
         make=_run_read_on_a_recording,
-        reader=_job_record("analysis", "an_03"),
+        reader=_job_record("analysis", "an_03", **_LOCATION),
         delete=lambda e: e.get_recording("recording_001").delete_run(
             "tracking", "track_01"
         ),
@@ -338,6 +376,7 @@ ROWS = [
         delete=lambda e: e.delete_recording("recording_001"),
         refusal="recording recording_001 is used by labeling dataset_005 waiting in "
         "the queue (labeling).",
+        elsewhere=("labeling", "dataset"),
     ),
     Row(
         name="Experiment.delete_recording, a recording an export reads",
@@ -381,8 +420,8 @@ ROWS = [
     ),
     Row(
         name="Experiment.delete_analysis",
-        make=_own_entry("analysis", "an_01", "location"),
-        reader=_job_record("analysis", "an_01"),
+        make=_own_entry("analysis", "an_01", "location", **_LOCATION),
+        reader=_job_record("analysis", "an_01", **_LOCATION),
         delete=lambda e: e.delete_analysis("an_01"),
         refusal="analysis run an_01 is used by location an_01 waiting in the queue "
         "(location).",
@@ -534,6 +573,281 @@ def test_a_delete_asks_the_queue_by_any_spelling_of_the_experiment(
     with pytest.raises(ValueError, match="waiting in the queue"):
         Experiment(experiment.dir.name).delete_dataset("dataset_001")
     assert target.exists()
+
+
+# --------------------------------------------------------------------------- #
+# what another account's waiting run reads
+# --------------------------------------------------------------------------- #
+def _waits_elsewhere(experiment: Experiment, row: Row, status: str, **where) -> Path:
+    """The row's reader as another account of this computer added it: its record with
+    ``status``, and its libraries reference, which names that account's queue and what
+    the run reads. Both were last written an hour ago, and this account's queue lists
+    nothing. Returns what the delete would remove."""
+    entry, target = row.make(experiment)
+    row.reader(experiment, status)
+    reference = queue_files.waits_in(entry, **where)
+    queue_files.age(*(path for path in reference.parent.iterdir() if path.is_file()))
+    queue_files.write_queue([])
+    return target
+
+
+@_rows
+@pytest.mark.parametrize("status", ACTIVE_STATUSES)
+def test_a_delete_is_refused_while_another_accounts_run_reads_its_target(
+    experiment, row, status
+):
+    """Every row of the table: the run waits in a queue this account cannot read, and
+    its reference says what it reads. The refusal says where it waits, and that a
+    cancel is the way out. Nothing is deleted, and nothing of the run is written: a
+    delete that reconciles first must not fail the run on its way."""
+    target = _waits_elsewhere(experiment, row, status)
+    before = _files(experiment)
+    with pytest.raises(ValueError) as refused:
+        row.delete(experiment)
+    assert str(refused.value) == row.refusal_elsewhere()
+    assert _IN_THE_QUEUE not in str(refused.value)
+    assert _files(experiment) == before  # nothing was deleted, nothing was failed
+    assert target.exists()
+
+
+@_rows
+@pytest.mark.parametrize("ended", ["complete", "cancelled"])
+def test_the_delete_goes_through_once_another_accounts_run_has_ended_or_is_cancelled(
+    experiment, row, ended
+):
+    """The reference of a run that ended still names the other queue and what the run
+    read. Only a record that says ``pending`` or ``running`` is counted."""
+    target = _waits_elsewhere(experiment, row, "pending")
+    with pytest.raises(ValueError, match=_IN_ANOTHER_ACCOUNTS):
+        row.delete(experiment)
+    row.reader(experiment, ended)
+    row.delete(experiment)
+    assert not target.exists()
+
+
+_NOT_ELSEWHERE = {
+    "this account's own queue": {"queue": None},
+    "a queue of another computer": {"computer_id": queue_files.ANOTHER_COMPUTER},
+}
+
+
+@_rows
+@pytest.mark.parametrize("where", sorted(_NOT_ELSEWHERE))
+def test_a_run_that_is_not_another_accounts_is_counted_by_the_queue_alone(
+    experiment, row, where
+):
+    """A run this account added is protected by its entry in this account's queue,
+    and one of another computer's queue (after a take-over) by nothing here: only a
+    reference that names this computer and another queue is counted."""
+    _waits_elsewhere(experiment, row, "pending", **_NOT_ELSEWHERE[where])
+    assert api_queue.queued_readers(experiment.dir) == []
+
+
+@_rows
+def test_a_run_with_a_reference_from_before_is_counted_by_the_queue_alone(
+    experiment, row
+):
+    """Written before a reference said where its run waits: this account's own."""
+    entry, _target = row.make(experiment)
+    row.reader(experiment, "pending")
+    queue_files.added_as(experiment.dir / entry["steps"][0]["run_dir"], entry)
+    queue_files.write_queue([])
+    assert api_queue.queued_readers(experiment.dir) == []
+
+
+def _counted(monkeypatch) -> list[Path]:
+    """Every look at the experiment's records for another account's runs, as the
+    experiment each was made of."""
+    looks: list[Path] = []
+    look = api_queue._other_accounts_runs
+
+    def counted(experiment_dir: Path) -> list[dict]:
+        looks.append(experiment_dir)
+        return look(experiment_dir)
+
+    monkeypatch.setattr(api_queue, "_other_accounts_runs", counted)
+    return looks
+
+
+@_rows
+def test_this_accounts_queue_is_asked_first_and_answers_in_its_own_words(
+    experiment, row, monkeypatch
+):
+    """A question this account's own queue answers is asked of nothing else: no record
+    of the experiment is read for another account's runs. And the refusal is this
+    queue's, whatever a reference says."""
+    entry, target = row.make(experiment)
+    row.reader(experiment, "pending")
+    queue_files.waits_in(entry)  # a reference that names another queue all the same
+    queue_files.write_queue([queue_files.listed(entry)])
+    looks = _counted(monkeypatch)
+    assert [e.id for e in api_queue.queued_readers(experiment.dir)] == [entry["id"]]
+    assert looks == []
+    with pytest.raises(ValueError) as refused:
+        row.delete(experiment)
+    assert str(refused.value) == row.refusal + _FIRST
+    assert len(looks) <= 1  # at most the one look of a delete that asks several times
+    assert target.exists()
+
+
+def _a_run_over_three_recordings(experiment: Experiment) -> None:
+    """A finished tracking run over three recordings, each with its own run."""
+    per_recording = {}
+    for number in (1, 2, 3):
+        recording_id = f"recording_{number:03d}"
+        if number > 1:
+            experiment.create_recording(recording_id)
+        queue_files.recording_job(
+            experiment,
+            recording_id,
+            f"track_{number:02d}",
+            processing_run_id="run_001",
+            status="complete",
+        )
+        per_recording[recording_id] = {
+            "run_id": f"track_{number:02d}",
+            "status": "complete",
+        }
+    queue_files.processing_run(
+        experiment,
+        "run_001",
+        tuple(per_recording),
+        status="complete",
+        per_recording=per_recording,
+    )
+
+
+@pytest.mark.parametrize("own_queue", ["empty", "holds other work"])
+def test_a_delete_looks_at_the_other_accounts_runs_once(
+    experiment, monkeypatch, own_queue
+):
+    """A delete of a run asks about the run and about each of its recordings' runs.
+    The experiment's records are read once for all of those questions, not once for
+    each: whether this account's queue holds nothing of the experiment, or holds work
+    that reads none of what is asked about."""
+    _a_run_over_three_recordings(experiment)
+    unrelated = _a_queued_detection(experiment)
+    if own_queue == "holds other work":
+        _detection_record(experiment, "pending")
+        queue_files.write_queue([queue_files.listed(unrelated)])
+    else:
+        queue_files.write_queue([])
+    looks = _counted(monkeypatch)
+    experiment.delete_run("run_001")
+    assert len(looks) == 1
+    assert not (experiment.dir / "runs" / "run_001").exists()
+
+
+def test_the_same_holds_for_a_recordings_own_run_and_for_a_recording(
+    experiment, monkeypatch
+):
+    _a_run_over_three_recordings(experiment)
+    _detection_record(experiment, "pending")
+    unrelated = _a_queued_detection(experiment)
+    unrelated["steps"][0]["pieces"] = []  # on no recording, and it reads nothing
+    queue_files.write_queue([queue_files.listed(unrelated)])
+    looks = _counted(monkeypatch)
+    experiment.get_recording("recording_002").delete_run("tracking", "track_02")
+    assert len(looks) == 1
+    del looks[:]
+    assert experiment._queued_readers_of_recording("recording_003") == []
+    assert len(looks) == 1
+
+
+def test_only_the_reference_of_a_run_that_has_not_ended_is_read(
+    experiment, monkeypatch
+):
+    """One small file for each record that says ``pending`` or ``running``, and none
+    for a run that ended, whatever its reference says."""
+    asked: list[str] = []
+    reads = local.another_accounts_reads
+
+    def noted(run_dir):
+        asked.append(Path(run_dir).name)
+        return reads(run_dir)
+
+    monkeypatch.setattr(local, "another_accounts_reads", noted)
+    for run_id, status in (
+        ("an_01", "complete"),
+        ("an_02", "failed"),
+        ("an_03", "pending"),
+        ("an_04", "cancelled"),
+        ("an_05", "running"),
+    ):
+        queue_files.job_run(experiment, "analysis", run_id, status)
+        queue_files.waits_in(queue_files.job_entry(experiment, "analysis", run_id))
+    queue_files.processing_run(
+        experiment, "run_001", ("recording_001",), status="failed"
+    )
+    queue_files.waits_in(queue_stand_in.run_entry(experiment.dir, run_id="run_001"))
+    queue_files.write_queue([])
+
+    found = api_queue.queued_readers(experiment.dir)
+
+    assert sorted(asked) == ["an_03", "an_05"]
+    assert [(type(entry), entry.run_id) for entry in found] == [
+        (api_queue.OtherAccountsRun, "an_03"),
+        (api_queue.OtherAccountsRun, "an_05"),
+    ]
+
+
+def test_another_accounts_run_is_counted_as_an_entry_is(experiment):
+    """Its ``reads`` are the step's inputs and the recordings its pieces are on: a run
+    it reads on a recording, something of the experiment as a whole, and the recordings
+    it is on. A run it reads on a recording is no reading of the recording itself."""
+    experiment.create_recording("recording_002")
+    entry = _reading(
+        queue_stand_in.run_entry(
+            experiment.dir, ("recording_002",), run_id="run_015", module_id="tracking"
+        ),
+        ("recording_001", "detection", "det_01"),
+        (None, "model", "model_001"),
+    )
+    queue_files.processing_run(
+        experiment, "run_015", ("recording_002",), module_id="tracking"
+    )
+    queue_files.waits_in(entry)
+    queue_files.write_queue([])
+
+    def readers(**target) -> list[str]:
+        return [e.run_id for e in api_queue.queued_readers(experiment.dir, **target)]
+
+    assert readers() == ["run_015"]
+    assert readers(recording_id="recording_002") == ["run_015"]  # a piece is on it
+    assert readers(recording_id="recording_001") == []
+    assert readers(recording_id="recording_001", run=("detection", "det_01")) == [
+        "run_015"
+    ]
+    assert readers(recording_id="recording_002", run=("detection", "det_01")) == []
+    assert readers(run=("model", "model_001")) == ["run_015"]
+    assert readers(run=("model", "model_002")) == []
+    assert readers(run=("model", "model_001"), but="run_015") == []
+    (found,) = api_queue.queued_readers(experiment.dir)
+    assert (found.label, found.kind, found.id, found.position) == (
+        "tracking",
+        "run",
+        entry["id"],
+        0,
+    )
+    assert found.experiment_dir == Path(queue_store.experiment_key(experiment.dir))
+
+
+def test_a_run_of_another_account_that_itself_waits_is_refused_in_todays_words(
+    experiment,
+):
+    """As for this account's queue: a run that would be deleted is no reader of
+    itself, whatever its reference names. Its own record refuses its delete."""
+    model_dir = queue_files.job_run(experiment, "model", "model_001")
+    resume = _reading(
+        queue_files.job_entry(experiment, "model", "model_001", label="training"),
+        (None, "model", "model_001"),
+    )
+    queue_files.waits_in(resume)
+    queue_files.write_queue([])
+    with pytest.raises(ValueError) as refused:
+        experiment.delete_model("model_001")
+    assert str(refused.value) == "model 'model_001' is still training — wait for it"
+    assert model_dir.exists()
 
 
 # --------------------------------------------------------------------------- #

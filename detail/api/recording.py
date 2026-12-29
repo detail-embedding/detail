@@ -19,6 +19,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
+from detail.api.queue import OtherAccountsRuns
 from detail.api.queue import queued_readers
 from detail.api.queue import refuse_if_read
 from detail.api.queue import waiting_text
@@ -2552,24 +2553,44 @@ class Recording:
         dataset from that run, an export of it): the run's entry in ``recording.yaml``
         says which processing run that is (``processing_run_id``).
 
+        A run that waits in another account's queue on this computer and reads the
+        run refuses the delete too, in the words for that (§6 *Two accounts on one
+        computer*).
+
         Raises:
             ValueError: Queued work reads the run; nothing is deleted.
         """
+        self._delete_run(module_id, run_id, OtherAccountsRuns(self._experiment_dir))
+
+    def _delete_run(
+        self, module_id: str, run_id: str, others: OtherAccountsRuns
+    ) -> None:
+        """:meth:`delete_run`, with the caller's look at the runs that wait in another
+        account's queue: the delete of a processing run removes each of its
+        recordings' runs through here, and looks at the experiment's records once for
+        all of them."""
         module = _module_owning_output(module_id)
         # One read of the queue when nothing of this experiment waits.
-        if queued_readers(self._experiment_dir):
+        if queued_readers(self._experiment_dir, others=others):
             target = f"{module_id} run {run_id}"
             refuse_if_read(
                 target,
                 queued_readers(
-                    self._experiment_dir, recording_id=self.id, run=(module_id, run_id)
+                    self._experiment_dir,
+                    recording_id=self.id,
+                    run=(module_id, run_id),
+                    others=others,
                 ),
             )
             whole = self._processing_run_of(module.runs_key, run_id)
             if whole is not None:
                 refuse_if_read(
                     target,
-                    queued_readers(self._experiment_dir, run=("processing", whole)),
+                    queued_readers(
+                        self._experiment_dir,
+                        run=("processing", whole),
+                        others=others,
+                    ),
                 )
         out_dir = self.dir / module.output_path(run_id).rstrip("/")
         if out_dir.is_dir():
