@@ -344,14 +344,20 @@ def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
     Two lines are a new revision of a number the sets do hold: a worker's ``gpus`` in
     ``job.json`` and the ``run.yaml`` of a one-recording run, both written from #285
     on. A set holds such a file at its number, so what is checked for them is the
-    shape: no set's files of the format add up to the revision that waits."""
+    shape: no set's files of the format add up to the revision that waits.
+
+    What a waiting run says of its queue (#285) adds one of each: the queue's id file,
+    one more file of the queue's folder, and a new revision of a run's libraries
+    reference, with the members that say where the run waits."""
     assert sorted(shapes.NO_SAMPLE_YET) == [
         ("experiment_config", 2, 1),
         ("job_envelope", 1, 3),
         ("processing_run", 1, 2),
         ("queue_env", 1, 1),
         ("queue_file", 1, 1),
+        ("queue_id", 1, 1),
         ("queue_request", 1, 1),
+        ("run_libraries", 1, 2),
     ]
     found = shapes.units(placed)[0]
     derived = shapes.derive_set(placed)

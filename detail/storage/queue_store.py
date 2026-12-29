@@ -6,6 +6,7 @@ There is one queue per user account on each computer. Its folder::
     <CONFIG_DIR>/queue/<computer_id>/     DETAIL_QUEUE_DIR names it in a process the
                                           scheduler started
       queue.json                    the queue; only the scheduler writes it
+      queue_id.yaml                 the queue's id: made once, never rewritten
       requests/                     one file per request: <sent_ns:020d>_<pid>_<rand6>.json
       env/<entry_id>.json           the environment of the process that launched an entry
       scheduler.lock                locked by the live scheduler
@@ -28,6 +29,12 @@ computer's own and never part of an experiment, so its files may hold absolute p
 **Both files change only by adding.** They pass between processes that run different
 copies of Detail, so a reader here takes the keys it knows by name and ignores the rest,
 at every level.
+
+**A queue has an id** (:func:`queue_id`): a random token, made once with the folder and
+kept in it. A run's libraries reference records it, so that another account of this
+computer, which has a queue of its own and cannot read this one, can tell that the run
+waits somewhere and leaves it alone (§6 *Two accounts on one computer*). It is no name
+of a person or of an account.
 
 **An entry's shape has one writer besides the scheduler:** :func:`entry_for_run`, with
 :func:`step_entry`. A launch builds the entry its ``add`` request carries with them and
@@ -105,7 +112,12 @@ SCHEDULER_LOOK_S = 1.0
 #: and sends its ``add`` a moment later.
 NOT_LISTED_AFTER_S = 60
 
+#: How long a process that finds the queue's id file made, and no id in it yet, gives
+#: the process that is writing it (:func:`queue_id`).
+QUEUE_ID_WAIT_S = 2
+
 QUEUE_FILENAME = "queue.json"
+QUEUE_ID_FILENAME = "queue_id.yaml"
 QUEUE_PREV_FILENAME = "queue.prev.json"
 REQUESTS_DIRNAME = "requests"
 ENV_DIRNAME = "env"
@@ -127,6 +139,9 @@ KINDS_THAT_START_NOTHING = frozenset({"hello", "bye"})
 _QUEUE_FORMAT = "queue_file"
 _REQUEST_FORMAT = "queue_request"
 _ENV_FORMAT = "queue_env"
+_ID_FORMAT = "queue_id"
+#: A queue's id: 16 hexadecimal characters.
+_QUEUE_ID = re.compile(r"[0-9a-f]{16}")
 _PRIVATE_FOLDER = 0o700
 _PRIVATE_FILE = 0o600
 _ANSWER_POLL_S = 0.1
@@ -190,6 +205,116 @@ def experiment_key(path: Path | str) -> str:
     one experiment.
     """
     return os.path.normcase(os.path.realpath(path))
+
+
+# --------------------------------------------------------------------------- #
+# the queue's id
+# --------------------------------------------------------------------------- #
+def _read_queue_id(path: Path) -> str | None:
+    """The id in the queue id file at ``path``, or ``None`` when there is no file.
+
+    Raises:
+        StoredFormatError: the file is there and cannot be read, or holds no id.
+        OSError: the system refused the read.
+    """
+    try:
+        found = records.read_record(path, _ID_FORMAT).get("id")
+    except FileNotFoundError:
+        return None
+    if not isinstance(found, str) or not _QUEUE_ID.fullmatch(found):
+        raise UnreadableFileError(
+            f"{path} cannot be read: it holds no queue id. Delete the file: the "
+            "queue is given a new id when a run is next added.",
+            path=str(path),
+            format=_ID_FORMAT,
+        )
+    return found
+
+
+def queue_id(*, create: bool = True) -> str | None:
+    """The id of this process's queue: a random token, made once with the queue's
+    folder and kept in it (``queue_id.yaml``).
+
+    It says which queue a run waits in, and nothing else: it is no name of a person or
+    of an account. A process the scheduler started reads the id of the folder
+    ``DETAIL_QUEUE_DIR`` names, which is its scheduler's.
+
+    **Two processes that make it at once agree on one id.** The file is created only
+    when it is missing, by an exclusive create that the file system grants to one
+    process, and it is never rewritten. Every caller returns what the file holds,
+    whoever wrote it. A process that finds the file made and not yet written waits for
+    the writer, up to :data:`QUEUE_ID_WAIT_S`.
+
+    Args:
+        create: Make the folder and the id when they are missing. With ``False``
+            nothing is created and nothing is waited for.
+
+    Returns:
+        The id; ``None`` only with ``create`` false, for a queue that has none yet.
+
+    Raises:
+        StoredFormatError: the id's file is there and cannot be read, or holds no id.
+        OSError: the system refused the read.
+        ComputerIdError: the queue folder cannot be named.
+    """
+    path = queue_dir(create=create) / QUEUE_ID_FILENAME
+    if not create:
+        return _read_queue_id(path)
+    deadline = time.monotonic() + QUEUE_ID_WAIT_S
+    while True:
+        try:
+            found = _read_queue_id(path)
+        except _CANNOT_READ:
+            # Made a moment ago by another process, which has not written it yet.
+            if time.monotonic() >= deadline:
+                raise
+            _sleep(_LOCK_POLL_S)
+            continue
+        if found is not None:
+            return found
+        # Whoever loses this create reads the winner's id at the next turn.
+        with contextlib.suppress(FileExistsError):
+            records.create_record_exclusive(
+                path, _ID_FORMAT, {"id": secrets.token_hex(8)}
+            )
+
+
+def where_it_waits(entry: Mapping) -> dict:
+    """What a run's libraries reference says of the queue its run waits in, for the
+    entry a launch is about to add (``DESIGN_PLAN.md`` §6 *Two accounts on one
+    computer*).
+
+    Another account of this computer has a queue of its own and cannot read this one.
+    It reads this in the experiment instead: that the run waits in a queue, and what
+    it will read.
+
+    Returns:
+        ``computer_id``: this computer's, as the experiment lock writes it. ``queue``:
+        this process's queue's id (:func:`queue_id`), made now when the queue has none.
+        ``reads``: ``{inputs, recordings}``, the ``inputs`` of the entry's steps as the
+        entry holds them, and the recordings its pieces are on.
+
+    Raises:
+        ComputerIdError: this computer's id cannot be read.
+        StoredFormatError, OSError: the queue's id cannot be read.
+    """
+    inputs: list[dict] = []
+    recordings: list[str] = []
+    for step in _steps_of(entry):
+        reads = step.get("inputs")
+        for read in reads if isinstance(reads, list) else []:
+            if isinstance(read, Mapping):
+                inputs.append(dict(read))
+        pieces = step.get("pieces")
+        for piece in pieces if isinstance(pieces, list) else []:
+            on = piece.get("recording_id") if isinstance(piece, Mapping) else None
+            if isinstance(on, str) and on not in recordings:
+                recordings.append(on)
+    return {
+        "computer_id": experiment_lock.computer_id(),
+        "queue": queue_id(),
+        "reads": {"inputs": inputs, "recordings": recordings},
+    }
 
 
 # --------------------------------------------------------------------------- #

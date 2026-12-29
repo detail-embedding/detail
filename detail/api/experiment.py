@@ -28,8 +28,11 @@ from detail.api.queue import EXAMPLE_SET_INPUT
 from detail.api.queue import RECORDING_INPUT
 from detail.api.queue import STEP_KINDS
 from detail.api.queue import Queue
+from detail.api.queue import OtherAccountsRuns
+from detail.api.queue import own_readers
 from detail.api.queue import queued_readers
 from detail.api.queue import refuse_if_read
+from detail.api.queue import run_folder
 from detail.api.queue import waiting_text
 from detail.api.recording import CancelledBeforeStartError
 from detail.api.recording import Recording
@@ -85,6 +88,7 @@ from detail.executor.handles import ExecutorRunHandle
 from detail.executor.local import CUT_OFF_THEN_CANCELLED
 from detail.executor.local import NOT_IN_THE_QUEUE
 from detail.executor.local import added_as
+from detail.executor.local import another_accounts
 from detail.executor.local import fail_unstarted_job
 from detail.executor.local import mark_cut_off_cancelled
 from detail.executor.local import not_started_reason
@@ -679,6 +683,13 @@ def _queue_lists(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
     **A queue file that cannot be read counts as listing everything**: it cannot be
     told which runs wait, so none is failed this time, and that is logged once.
 
+    **A run that waits in another account's queue on this computer counts as listed
+    too** (``local.another_accounts``; §6 *Two accounts on one computer*). This
+    account cannot read that queue, and the run's libraries reference says it waits
+    there: it is that account's to settle, at any age. Every reconciler and every
+    attach backstop asks here, or asks ``local._queue_lists`` for a single job's run
+    directory, which has the same rule.
+
     Args:
         experiment_dir: The run's experiment.
         kind: The run's kind in ``api/active.py::RUN_KINDS``.
@@ -697,7 +708,10 @@ def _queue_lists(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
         _queue_unreadable = True
         return True
     _queue_unreadable = False
-    return listed
+    if listed:
+        return True
+    folder = run_folder(experiment_dir, kind, run_id)
+    return folder is not None and another_accounts(folder)
 
 
 def _owner_listed(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
@@ -4040,16 +4054,16 @@ class Experiment:
         queue; in that moment the entry is still listed, and a run that has ended
         refuses no delete.
 
+        **A run that waits in another account's queue on this computer is refused
+        the same way**, in the words for that (§6 *Two accounts on one computer*): only
+        a cancel ends it from here.
+
         Raises:
-            ValueError: The queue lists the run.
+            ValueError: The queue lists the run, or it waits in another account's.
         """
         words = {"analysis_run": "analysis run", "export": "export run"}
         target = f"{words.get(kind, f'{kind} run')} {run_id}"
-        try:
-            entry = Queue.local().find(self.dir, kind, run_id)
-        except experiment_lock.ComputerIdError:
-            return  # no queue folder can be named here, so nothing is queued
-        refuse_if_read(target, [] if entry is None else [entry])
+        refuse_if_read(target, own_readers(self.dir, kind, run_id))
 
     def _queue_lists(self, kind: str, run_id: str) -> bool:
         """Whether this computer's queue lists the run as unfinished: the one question
@@ -4344,18 +4358,25 @@ class Experiment:
         recording's run of it. Which processing runs hold the recording is looked up
         here, in the run records, and only while something of this experiment waits.
 
+        The runs that wait in another account's queue on this computer are counted
+        the same way, when this account's queue gives none; the experiment's records
+        are looked at once for that, whatever the number of questions.
+
         Raises:
             StoredFormatError: ``queue.json`` cannot be read.
         """
-        readers = queued_readers(self.dir, recording_id=recording_id)
-        if readers or not queued_readers(self.dir):
+        others = OtherAccountsRuns(self.dir)
+        readers = queued_readers(self.dir, recording_id=recording_id, others=others)
+        if readers or not queued_readers(self.dir, others=others):
             return readers
         for record in runs_store.list_runs(self._dir):
             if recording_id not in (
                 record.get("recording_ids") or []
             ) and recording_id not in (record.get("per_recording") or {}):
                 continue
-            readers = queued_readers(self.dir, run=("processing", record["id"]))
+            readers = queued_readers(
+                self.dir, run=("processing", record["id"]), others=others
+            )
             if readers:
                 return readers
         return []
@@ -6560,11 +6581,15 @@ class Experiment:
         module_id = record["module_id"]
         per_recording = record.get("per_recording", {})
         # The queue first. One read when nothing of this experiment waits, however many
-        # recordings the run has.
-        if queued_readers(self.dir):
+        # recordings the run has; and one look at the runs that wait in another
+        # account's queue, whatever the number of questions.
+        others = OtherAccountsRuns(self.dir)
+        if queued_readers(self.dir, others=others):
             refuse_if_read(
                 f"{module_id} run {run_id}",
-                queued_readers(self.dir, run=("processing", run_id), but=run_id),
+                queued_readers(
+                    self.dir, run=("processing", run_id), but=run_id, others=others
+                ),
             )
             for recording_id, info in per_recording.items():
                 if info.get("run_id") is None:
@@ -6576,6 +6601,7 @@ class Experiment:
                         recording_id=recording_id,
                         run=(module_id, info["run_id"]),
                         but=run_id,
+                        others=others,
                     ),
                 )
         if record.get("status") in ACTIVE_STATUSES:
@@ -6610,7 +6636,11 @@ class Experiment:
         for recording_id, info in per_recording.items():
             stage_run_id = info.get("run_id")
             if stage_run_id is not None:
-                self.get_recording(recording_id).delete_run(module_id, stage_run_id)
+                # With this delete's own look at the other accounts' runs: not one
+                # more look for each recording.
+                self.get_recording(recording_id)._delete_run(
+                    module_id, stage_run_id, others
+                )
         runs_store.delete_run(self._dir, run_id)
 
     def _active_analysis_blockers(

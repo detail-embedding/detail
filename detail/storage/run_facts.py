@@ -16,6 +16,13 @@ run has one ``libraries.yaml``, written by the launch that started it: the refer
 of its workers compares the installed libraries with before it does any work
 (:func:`check_libraries`). The libraries are one shared environment and are not copied
 with the code, so a reinstall under a running run is caught there instead.
+
+**The reference also says where its run waits** (§6 *Two accounts on one computer*):
+the computer, the id of the job queue the launch added the run to, and what the run
+will read (:data:`WAITS_MEMBERS`). A queue belongs to one user account, and another
+account of the same computer cannot read it. It reads these instead, so it leaves the
+run alone and does not delete what the run reads. A reference written before this has
+none of them, and is read as the reader's own account's.
 """
 
 from __future__ import annotations
@@ -37,6 +44,12 @@ MACHINE_FILENAME = "machine.yaml"
 RESOURCES_FILENAME = "resources.yaml"
 BUILD_FILENAME = "build.yaml"
 LIBRARIES_FILENAME = "libraries.yaml"
+
+#: The members of a libraries reference that say where its run waits: this computer's
+#: id, as the experiment lock writes it; the id of the queue the run was added to (a
+#: random token, no name of a person or an account); and what the run will read,
+#: ``{inputs, recordings}``.
+WAITS_MEMBERS = ("computer_id", "queue", "reads")
 
 LIBRARIES_CHANGED = (
     "The libraries changed while this run was going. Start the rest again."
@@ -117,7 +130,11 @@ def record_build(run_dir: Path | str) -> None:
 
 
 def record_libraries(
-    path: Path | str, *, entry: str | None, copy_root: Path | str
+    path: Path | str,
+    *,
+    entry: str | None,
+    copy_root: Path | str,
+    waits: Mapping | None = None,
 ) -> dict:
     """Write a run's libraries reference at ``path`` and return what was written.
 
@@ -130,12 +147,19 @@ def record_libraries(
         entry: The id of the queue entry the reference belongs to: the one its launch
             adds. ``None`` for a run no queue entry names (one a test builds by hand).
         copy_root: The root of the run's copy of Detail's code.
+        waits: Where the run waits, as ``queue_store.where_it_waits`` gives it for the
+            entry: ``computer_id``, ``queue`` and ``reads`` (:data:`WAITS_MEMBERS`).
+            Every launch passes it. ``None`` writes none of the three, which is how a
+            reference from before they existed reads.
+
+    Raises:
+        KeyError: ``waits`` lacks one of the three members. Nothing is written.
     """
-    body = {
-        "entry": entry,
-        "python": platform.python_version(),
-        "libraries": dict(hostinfo.package_versions(names_from=Path(copy_root))),
-    }
+    body: dict = {"entry": entry}
+    if waits is not None:
+        body.update({name: waits[name] for name in WAITS_MEMBERS})
+    body["python"] = platform.python_version()
+    body["libraries"] = dict(hostinfo.package_versions(names_from=Path(copy_root)))
     records.write_record(Path(path), "run_libraries", body)
     return body
 
@@ -150,6 +174,9 @@ def copy_libraries(path: Path, recorded: Mapping, *, entry: str | None) -> None:
     reference back when a retry's or a resume's queue entry is removed, or its ``add`` is
     refused (``DESIGN_PLAN.md`` §6 *Adding work*). :func:`record_libraries` is for a new
     click: it reads what is installed.
+
+    Where the run waits (:data:`WAITS_MEMBERS`) is kept as ``recorded`` holds it, like
+    everything but ``entry``: both uses stay in the queue the reference names.
 
     Args:
         path: Where the reference is written. A file already there is replaced.

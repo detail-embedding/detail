@@ -22,6 +22,16 @@ as.
 training are a dataset and a model with jobs of their own, which no entry names. While
 the queue lists their distill run they are left alone like it.
 
+**A run that waits in another account's queue is that account's to settle** (§6 *Two
+accounts on one computer*). There is one queue per user account, and two accounts of
+a computer can open one experiment. Neither can read the other's queue, so a run the
+other account added is listed by no queue this process can ask: without more, it is
+failed as ``not in the queue`` a minute after it was written, by whoever opens the
+experiment. The run's libraries reference says which queue it waits in, and a run of
+another queue of this computer is left alone by every backstop, at any age. A
+reference that names another computer changes nothing: after a take-over that
+computer's waiting runs are failed here, as before.
+
 The cases are driven over one table of the backstops (:data:`BACKSTOPS`), so a new
 kind of run comes with its case. No scheduler runs here: each test writes
 ``queue.json`` and the run's record by hand (``tests/queue_files.py``).
@@ -43,7 +53,9 @@ import pytest
 
 from detail import cli
 from detail.api import experiment as api_experiment
+from detail.api import queue as api_queue
 from detail.api.experiment import Experiment
+from detail.api.recording import RecordingRun
 from detail.core.dataclasses import JobStatus
 from detail.executor import local
 from detail.executor import rundir
@@ -91,6 +103,10 @@ class Backstop:
     error: Callable[[Experiment], str | None]
     #: What the backstop says of the cut-off run once the queue no longer lists it.
     gone: str
+    #: The handle a person follows the run with, for what its ``waiting`` says; and
+    #: ``None`` for one recording's job, which has none of its own and is followed
+    #: through its run. It has no default: a new reconciler says which it is.
+    handle: Callable[[Experiment], object] | None
     #: What it says of the waiting run then. ``not in the queue``, and only for a
     #: record written more than a minute ago, but for one recording's run: that one is
     #: a job its coordinator started, and is failed as any job whose worker is gone.
@@ -203,6 +219,7 @@ BACKSTOPS = [
             "recording_001"
         ]["error"],
         gone="interrupted: coordinator gone before launch",
+        handle=lambda e: e.attach_run("run_001"),
     ),
     Backstop(
         name="_reconcile_distill_run",
@@ -214,6 +231,7 @@ BACKSTOPS = [
             or distill_store.read_run(e.dir, "distill_001")["stages"]["label"]["error"]
         ),
         gone="interrupted: coordinator gone (reconciled on open)",
+        handle=lambda e: e.attach_distill_run("distill_001"),
     ),
     *(
         Backstop(
@@ -223,6 +241,7 @@ BACKSTOPS = [
             status=_job_status(kind),
             error=_job_error(kind),
             gone=_WORKER_GONE,
+            handle=lambda e, kind=kind: e.attach_job_run(kind, "x_01"),
         )
         for kind in sorted(queue_files.JOB_KINDS)
     ),
@@ -235,6 +254,7 @@ BACKSTOPS = [
         ],
         error=lambda e: queue_files.read_job_json(_recording_job_dir(e))["error"],
         gone=f"{_WORKER_GONE} (reconciled on open)",
+        handle=None,
         unlisted=f"{_WORKER_GONE} (reconciled on open)",
     ),
 ]
@@ -948,6 +968,231 @@ def test_a_handle_waits_while_a_stage_job_of_a_listed_distill_run_starts(
     entry, path = _stage_job(experiment, kind, "waiting")
     queue_files.age(path)
     queue_files.write_queue([queue_files.listed(entry, state="running")])
+    ends = threading.Timer(0.3, _finish_job(kind), args=(experiment,))
+    ends.start()
+    try:
+        _follow_job(kind)(experiment)()
+        assert _job_status(kind)(experiment) == "complete"
+    finally:
+        ends.join()
+
+
+# --------------------------------------------------------------------------- #
+# a run that waits in another account's queue on this computer
+# --------------------------------------------------------------------------- #
+_A_YEAR_S = 365 * 24 * 3600.0
+_IN_ANOTHER_ACCOUNTS_QUEUE = "waiting in another account's queue on this computer"
+
+#: A libraries reference, by what it says of where its run waits → whether the run is
+#: then another account's, and left alone. Every other one is settled as before.
+_REFERENCES = {
+    "another queue of this computer": (
+        lambda entry: queue_files.waits_in(entry),
+        True,
+    ),
+    "this account's own queue": (
+        lambda entry: queue_files.waits_in(entry, queue=None),
+        False,
+    ),
+    "a queue of another computer": (
+        lambda entry: queue_files.waits_in(
+            entry, computer_id=queue_files.ANOTHER_COMPUTER
+        ),
+        False,
+    ),
+    "none of the members": (
+        lambda entry: queue_files.added_as(_reference_folder(entry), entry),
+        False,
+    ),
+    "one that cannot be read": (
+        lambda entry: _spoiled_reference(entry),
+        False,
+    ),
+}
+_NOT_ANOTHER_ACCOUNTS = sorted(
+    name for name, (_write, elsewhere) in _REFERENCES.items() if not elsewhere
+)
+
+
+def _reference_folder(entry: dict) -> Path:
+    """The folder of the run's record, where its launch writes the reference."""
+    folder = Path(entry["experiment_dir"]) / entry["steps"][0]["run_dir"]
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _spoiled_reference(entry: dict) -> Path:
+    path = _reference_folder(entry) / "libraries.yaml"
+    path.write_text("schema_version: 1\nqueue: [cut sho", encoding="utf-8")
+    return path
+
+
+def _files_of(folder: Path) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
+
+
+def _added_long_ago(backstop: Backstop, experiment, state: str, reference: str):
+    """The run, as it is while it waits or after a restart cut it off, with that
+    reference, both last written a year ago; and this account's queue, which lists
+    nothing. Returns the run's entry."""
+    entry, path = backstop.make(experiment, state)
+    queue_files.age(path, _REFERENCES[reference][0](entry), by_s=_A_YEAR_S)
+    queue_files.write_queue([])
+    return entry
+
+
+def test_the_table_of_references_has_both_answers():
+    assert _REFERENCES["another queue of this computer"][1] is True
+    assert len(_NOT_ANOTHER_ACCOUNTS) == len(_REFERENCES) - 1
+
+
+@_each
+@pytest.mark.parametrize("state", ["waiting", "cut_off"])
+def test_another_accounts_run_is_left_alone_at_any_age(experiment, backstop, state):
+    """Listed by no queue this account can ask, and written a year ago: it is the
+    other account's to settle, whether it still waits there or a restart cut it off
+    there. Nothing of it is written."""
+    entry = _added_long_ago(
+        backstop, experiment, state, "another queue of this computer"
+    )
+    before = _files_of(_reference_folder(entry))
+
+    for _ in range(2):
+        backstop.reconcile(experiment)
+
+    assert backstop.status(experiment) == _ACTIVE[state]
+    assert _files_of(_reference_folder(entry)) == before
+
+
+@_each
+@pytest.mark.parametrize("state", ["waiting", "cut_off"])
+@pytest.mark.parametrize("reference", _NOT_ANOTHER_ACCOUNTS)
+def test_a_run_that_is_not_another_accounts_is_settled_as_before(
+    experiment, backstop, state, reference
+):
+    """The rule is the reference naming this computer and another queue, and nothing
+    wider: a run of another computer's queue (after a take-over), one this account
+    added, one whose reference says nothing of a queue (written before it did) and
+    one whose reference cannot be read are failed as they were."""
+    _added_long_ago(backstop, experiment, state, reference)
+    backstop.reconcile(experiment)
+    assert backstop.status(experiment) == "failed"
+    assert backstop.error(experiment) == (
+        backstop.unlisted if state == "waiting" else backstop.gone
+    )
+
+
+_followed = pytest.mark.parametrize(
+    "backstop", [b for b in BACKSTOPS if b.handle is not None], ids=lambda b: b.name
+)
+
+
+def test_only_one_recordings_job_has_no_handle_of_its_own():
+    assert [b.name for b in BACKSTOPS if b.handle is None] == [
+        "_reconcile_one_recording"
+    ]
+
+
+@_followed
+def test_a_handle_says_a_run_waits_in_another_accounts_queue(experiment, backstop):
+    """This account cannot read why the run waits there, nor whether it is still
+    wanted. So the run has a text of its own, while its record says it waits."""
+    entry = _added_long_ago(
+        backstop, experiment, "waiting", "another queue of this computer"
+    )
+    assert backstop.handle(experiment).waiting == _IN_ANOTHER_ACCOUNTS_QUEUE
+    assert api_queue.ANOTHER_ACCOUNTS_QUEUE == _IN_ANOTHER_ACCOUNTS_QUEUE
+    # This account's own queue is asked first, and says why the run waits in it.
+    queue_files.write_queue([queue_files.listed(entry)])
+    assert backstop.handle(experiment).waiting == "waiting for a GPU"
+
+
+@_followed
+def test_a_run_that_has_started_in_another_accounts_queue_does_not_wait(
+    experiment, backstop
+):
+    """``waiting`` is ``None`` once a run has started, in whichever queue: the
+    record says ``running``."""
+    _added_long_ago(backstop, experiment, "cut_off", "another queue of this computer")
+    assert backstop.handle(experiment).waiting is None
+
+
+@_followed
+@pytest.mark.parametrize("reference", _NOT_ANOTHER_ACCOUNTS)
+def test_a_handle_says_nothing_of_a_run_that_no_queue_lists(
+    experiment, backstop, reference
+):
+    entry, _path = backstop.make(experiment, "waiting")
+    _REFERENCES[reference][0](entry)
+    queue_files.write_queue([])
+    assert backstop.handle(experiment).waiting is None
+
+
+def test_one_recordings_handle_says_its_run_waits_in_another_accounts_queue(
+    experiment,
+):
+    """``Recording.run``'s handle is a handle on its processing run."""
+    _added_long_ago(
+        _BY_NAME["_reconcile_run"],
+        experiment,
+        "waiting",
+        "another queue of this computer",
+    )
+    experiment.reconcile_runs()
+    handle = RecordingRun(experiment.dir, "recording_001", "run_001")
+    assert handle.waiting == _IN_ANOTHER_ACCOUNTS_QUEUE
+    # A command that waits for the recording's id asks this, again and again.
+    assert [handle.ended() for _ in range(4)] == [False] * 4
+    assert handle.status == "pending"
+
+
+@_attached
+@pytest.mark.parametrize("state", ["waiting", "cut_off"])
+def test_a_handle_on_another_accounts_run_keeps_following_it(
+    experiment, attached, state
+):
+    """Every attach backstop: the run has no process this account's queue explains,
+    and its record is a year old. The handle fails nothing, however often it looks,
+    and follows the run to the end its own account gives it."""
+    status = attached.status or attached.run.status
+    _added_long_ago(attached.run, experiment, state, "another queue of this computer")
+    ends = threading.Timer(0.4, attached.finish, args=(experiment,))
+    ends.start()
+    try:
+        attached.follow(experiment)()
+        # Had the handle settled the run, it would have ended `failed`, at once.
+        assert status(experiment) == "complete"
+    finally:
+        ends.join()
+
+
+@_attached
+def test_a_handle_on_a_run_of_another_computers_queue_settles_it_as_before(
+    experiment, attached
+):
+    status = attached.status or attached.run.status
+    error = attached.error or attached.run.error
+    _added_long_ago(attached.run, experiment, "waiting", "a queue of another computer")
+    _ends(attached.follow(experiment), lambda: attached.finish(experiment))
+    assert status(experiment) == "failed"
+    assert error(experiment) == _NOT_LISTED
+
+
+@_stage
+@pytest.mark.parametrize("state", ["waiting", "cut_off"])
+def test_a_stage_job_of_another_accounts_distill_run_is_left_alone(
+    experiment, kind, state
+):
+    """A distill's labeling and training have no reference of their own: their
+    distill run's says which queue they wait in."""
+    entry, path = _stage_job(experiment, kind, state)
+    queue_files.age(path, queue_files.waits_in(entry), by_s=_A_YEAR_S)
+    queue_files.write_queue([])
+    experiment.reconcile_job_runs()
+    experiment.reconcile_distill_runs()
+    assert _job_status(kind)(experiment) == _ACTIVE[state]
+    assert distill_store.read_run(experiment.dir, "distill_001")["status"] == "running"
+    # The handle of the stage's job follows it, and fails nothing.
     ends = threading.Timer(0.3, _finish_job(kind), args=(experiment,))
     ends.start()
     try:

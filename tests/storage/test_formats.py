@@ -467,13 +467,14 @@ def test_only_a_line_no_set_holds_yet_may_lack_its_saved_shape():
         for row in formats.FORMATS.values()
         if row.shapes and _no_saved_shape_yet(row)
     )
-    assert waiting == ["queue_env", "queue_file", "queue_request"]
+    assert waiting == ["queue_env", "queue_file", "queue_id", "queue_request"]
     assert not _no_saved_shape_yet(formats.get("experiment_config"))
     assert not _no_saved_shape_yet(formats.get("track_record"))
     # A revision recorded ahead of its set has its saved shape, written from a fresh
     # build, so the samples check still compares every file of it.
     assert not _no_saved_shape_yet(formats.get("job_envelope"))
     assert not _no_saved_shape_yet(formats.get("processing_run"))
+    assert not _no_saved_shape_yet(formats.get("run_libraries"))
 
 
 @pytest.mark.parametrize(

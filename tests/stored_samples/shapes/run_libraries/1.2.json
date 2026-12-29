@@ -1,0 +1,52 @@
+{
+  "format": "run_libraries",
+  "number": 1,
+  "revision": 2,
+  "shapes": {
+    "libraries.yaml": {
+      "members": {
+        "computer_id": "str",
+        "entry": {
+          "any_of": [
+            "null",
+            "str"
+          ]
+        },
+        "libraries": {
+          "map": "str"
+        },
+        "python": "str",
+        "queue": "str",
+        "reads": {
+          "members": {
+            "inputs": {
+              "list": {
+                "members": {
+                  "module_id": "str",
+                  "recording_id": {
+                    "any_of": [
+                      "null",
+                      "str"
+                    ]
+                  },
+                  "run_id": "str"
+                },
+                "optional": []
+              }
+            },
+            "recordings": {
+              "list": "str"
+            }
+          },
+          "optional": []
+        },
+        "schema_version": "int"
+      },
+      "optional": [
+        "computer_id",
+        "queue",
+        "reads"
+      ]
+    }
+  }
+}

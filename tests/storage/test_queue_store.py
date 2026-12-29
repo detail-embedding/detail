@@ -28,6 +28,11 @@ test has its own config folder (``conftest._isolate_machine_storage``).
   only, and an ``OSError`` (on Windows, a program that has the file open) went to
   whoever asked: a sender whose request was already in the folder got an error in place
   of its answer.
+- *A run failed by an account that cannot see its queue.* There is one queue per user
+  account, and two accounts of a computer can open one experiment. A queue has an id,
+  made once and never rewritten, so that a waiting run can say which queue it is in.
+  Two processes that make the id at once must end with one id, or each account would
+  take the other's runs for runs of a queue that is gone.
 - *A secret left readable.* An environment file holds no variable whose name says it
   is a secret, so no token is written to disk. It is still a user's own environment,
   so the folder is the user's alone and the file is written for its owner only. It
@@ -281,9 +286,174 @@ def test_with_no_computer_id_the_folder_cannot_be_named(monkeypatch):
     assert not (locations.CONFIG_DIR / "queue").exists()
 
 
+# --------------------------------------------------------------------------- #
+# the queue's id
+# --------------------------------------------------------------------------- #
+def _id_file() -> Path:
+    return queue_store.queue_dir(create=False) / "queue_id.yaml"
+
+
+def test_a_queues_id_is_made_once_and_kept_in_its_folder():
+    """A random token, in a file of the queue's folder that is never rewritten."""
+    assert queue_store.queue_id(create=False) is None
+    assert not queue_store.queue_dir(create=False).exists()  # asking made nothing
+
+    made = queue_store.queue_id()
+
+    assert re.fullmatch(r"[0-9a-f]{16}", made)
+    written = _id_file().read_bytes()
+    assert written.decode("utf-8").splitlines() == [
+        "schema_version: 1",
+        f"id: {made}",
+    ]
+    before = _id_file().stat().st_mtime_ns
+    assert queue_store.queue_id() == made
+    assert queue_store.queue_id(create=False) == made
+    assert (_id_file().read_bytes(), _id_file().stat().st_mtime_ns) == (written, before)
+
+
+def test_two_queues_have_two_ids(tmp_path, monkeypatch):
+    """The id is the folder's: a process the scheduler started reads the id of the
+    folder it was given (``DETAIL_QUEUE_DIR``), which is its scheduler's."""
+    own = queue_store.queue_id()
+    given = tmp_path / "another account's" / "queue"
+    monkeypatch.setenv(queue_store.QUEUE_DIR_ENV, str(given))
+    assert queue_store.queue_id(create=False) is None
+    another = queue_store.queue_id()
+    assert another != own
+    assert f"id: {another}" in (given / "queue_id.yaml").read_text(encoding="utf-8-sig")
+    monkeypatch.delenv(queue_store.QUEUE_DIR_ENV)
+    assert queue_store.queue_id() == own
+
+
+def test_a_process_that_loses_the_race_to_make_the_id_takes_the_winners(monkeypatch):
+    """Two processes find no id at the same moment. The file system gives the create
+    to one of them; the other must return that one's id, not its own."""
+    read = queue_store._read_queue_id
+    winner = "00112233445566ff"
+    looks = []
+
+    def another_process_wins_after_the_first_look(path):
+        found = read(path)
+        if not looks:
+            assert found is None
+            records.create_record_exclusive(path, "queue_id", {"id": winner})
+        looks.append(found)
+        return found
+
+    monkeypatch.setattr(
+        queue_store, "_read_queue_id", another_process_wins_after_the_first_look
+    )
+    assert queue_store.queue_id() == winner
+    assert looks == [None, winner]
+    assert f"id: {winner}" in _id_file().read_text(encoding="utf-8-sig")
+
+
+def test_many_threads_that_make_the_id_at_once_agree_on_one():
+    queue_store.queue_dir()
+    start = threading.Barrier(8)
+    found = []
+
+    def make() -> None:
+        start.wait()
+        found.append(queue_store.queue_id())
+
+    threads = [threading.Thread(target=make) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(found) == 8 and len(set(found)) == 1
+    assert queue_store.queue_id(create=False) == found[0]
+
+
+def test_an_id_file_made_and_not_yet_written_is_waited_for():
+    """The exclusive create makes the file before its text is in it. A process that
+    reads it in between waits for the writer, and takes its id."""
+    _id_file().parent.mkdir(parents=True)
+    _id_file().write_bytes(b"")
+    writer = threading.Timer(
+        0.2,
+        lambda: _id_file().write_text(
+            "schema_version: 1\nid: 0123456789abcdef\n", encoding="utf-8"
+        ),
+    )
+    writer.start()
+    try:
+        assert queue_store.queue_id() == "0123456789abcdef"
+    finally:
+        writer.join()
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "schema_version: 1\n", "schema_version: 1\nid: someone\n", "id: [1, 2]\n"],
+    ids=["empty", "no id", "not a token", "not text"],
+)
+def test_an_id_file_that_holds_no_id_is_refused_and_never_replaced(monkeypatch, text):
+    """The id is never rewritten: a second id for one queue would make this account's
+    own waiting runs another account's. So a file that holds none is said, with what
+    to do, and left as it is."""
+    monkeypatch.setattr(queue_store, "QUEUE_ID_WAIT_S", 0.05)
+    _id_file().parent.mkdir(parents=True)
+    _id_file().write_text(text, encoding="utf-8")
+    for create in (False, True):
+        with pytest.raises(UnreadableFileError) as refused:
+            queue_store.queue_id(create=create)
+        assert "queue_id.yaml cannot be read" in str(refused.value)
+    assert _id_file().read_text(encoding="utf-8-sig") == text
+    if "id:" in text or text == "schema_version: 1\n":
+        assert str(refused.value) == (
+            f"{_id_file()} cannot be read: it holds no queue id. Delete the file: "
+            "the queue is given a new id when a run is next added."
+        )
+
+
+def test_a_newer_details_id_file_is_read_by_the_key_this_detail_knows():
+    """The file changes only by adding, like the queue's others."""
+    _id_file().parent.mkdir(parents=True)
+    _id_file().write_text(
+        "schema_version: 1\nid: 0123456789abcdef\nfrom_a_later_detail: true\n",
+        encoding="utf-8",
+    )
+    assert queue_store.queue_id() == "0123456789abcdef"
+
+
+def test_where_a_run_waits_is_this_computer_this_queue_and_what_its_entry_reads(
+    tmp_path,
+):
+    """What a launch writes into its run's libraries reference (``local.add_run``)."""
+    experiment_dir = queue_stand_in.experiment(tmp_path / "experiment")
+    entry = queue_stand_in.run_entry(
+        experiment_dir, ("recording_001", "recording_002"), module_id="tracking"
+    )
+    reads = [
+        {"recording_id": "recording_001", "module_id": "detection", "run_id": "det_01"},
+        {"recording_id": None, "module_id": "model", "run_id": "model_002"},
+    ]
+    entry["steps"][0]["inputs"] = reads
+    assert queue_store.queue_id(create=False) is None
+
+    waits = queue_store.where_it_waits(entry)
+
+    assert waits == {
+        "computer_id": experiment_lock.computer_id(),
+        "queue": queue_store.queue_id(create=False),
+        "reads": {
+            "inputs": reads,
+            "recordings": ["recording_001", "recording_002"],
+        },
+    }
+    assert re.fullmatch(r"[0-9a-f]{16}", waits["queue"])
+    # A single job is on no recording, and one that reads nothing says so.
+    job = queue_stand_in.job_entry(experiment_dir)
+    assert queue_store.where_it_waits(job)["reads"] == {"inputs": [], "recordings": []}
+
+
 def test_reading_creates_nothing():
     folder = queue_store.queue_dir(create=False)
     assert queue_store.read_queue() is None
+    assert queue_store.queue_id(create=False) is None
     assert queue_store.scheduler_alive() is False
     assert queue_store.request_paths() == []
     assert queue_store.read_launch_env("q3f9a1c") is None
@@ -1699,6 +1869,7 @@ def _a_queue_folder_in_a_set(root: Path, monkeypatch) -> Path:
     shutil.copyfile(_write_queue(_queue_body()), folder / "queue.prev.json")
     queue_store.send_request("pause_queue")
     queue_store.write_launch_env("q3f9a1c")
+    queue_store.queue_id()
     for name in (
         "scheduler.lock",
         "start.lock",
@@ -1721,6 +1892,7 @@ def test_the_queues_files_are_lines_of_the_table_each_with_its_probe(
         "queue_file": 2,
         "queue_request": 1,
         "queue_env": 1,
+        "queue_id": 1,
         "queue_set_aside": 1,
         "markers": 2,
         "run_logs": 2,
@@ -1731,6 +1903,7 @@ def test_the_queues_files_are_lines_of_the_table_each_with_its_probe(
         "markers": 2,
         "queue_env": 1,
         "queue_file": 2,
+        "queue_id": 1,
         "queue_request": 1,
     }
 
@@ -1742,6 +1915,7 @@ def test_the_queues_files_are_lines_of_the_table_each_with_its_probe(
         ("queue.prev.json", "queue_file"),
         ("requests", "queue_request"),
         ("env", "queue_env"),
+        ("queue_id.yaml", "queue_id"),
     ],
 )
 def test_a_probe_fails_on_a_file_its_reader_refuses(
@@ -1774,9 +1948,17 @@ def test_every_part_of_the_queues_files_is_open_in_a_file_its_writer_wrote(
     assert sorted(derived) == [
         "queue.json",
         "queue.prev.json",
+        "queue_id.yaml",
         "{entry}.json",
         "{name}.json",
     ]
+    # The id file is the one that is not open: it holds its number and the id.
+    assert derived["queue_id.yaml"] == {
+        "members": {"id": "str", "schema_version": "int"},
+        "optional": [],
+    }
+    assert not formats.get("queue_id").open
+    assert ("queue_id", 1, 1) in shapes.NO_SAMPLE_YET
     assert derived["{name}.json"] == {
         "map": {"any_of": ["int", {"map": "empty"}, "str"]}
     }
@@ -1803,7 +1985,7 @@ def test_the_samples_check_passes_over_the_queues_files_until_their_shapes_are_s
     other: one that is not named is reported as a change nobody recorded."""
     root = tmp_path / "set"
     _a_queue_folder_in_a_set(root, monkeypatch)
-    for name in ("queue_file", "queue_request", "queue_env"):
+    for name in ("queue_file", "queue_request", "queue_env", "queue_id"):
         assert shapes.waits_for_its_shape(formats.get(name))
     assert shapes.differences(root) == {}
     monkeypatch.delitem(shapes.NO_SAMPLE_YET, ("queue_file", 1, 1))

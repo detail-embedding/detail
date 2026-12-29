@@ -263,6 +263,13 @@ def _read_queue_request(unit: Path, root: Path) -> None:
         raise ValueError(f"{unit} names no request")
 
 
+def _read_queue_id(unit: Path, root: Path) -> None:
+    from detail.storage import queue_store
+
+    if queue_store._read_queue_id(unit) is None:
+        raise ValueError(f"{unit} holds no id")
+
+
 def _read_queue_env(unit: Path, root: Path) -> None:
     from detail.storage import queue_store
 
@@ -739,6 +746,7 @@ PROBES: tuple[Probe, ...] = (
         _read_queue_file,
     ),
     Probe("queue_request", (QUEUE + "/requests/*.json",), _read_queue_request),
+    Probe("queue_id", (QUEUE + "/queue_id.yaml",), _read_queue_id),
     Probe("queue_env", (QUEUE + "/env/*.json",), _read_queue_env),
     # Nothing in Detail reads a run's build.yaml yet: it is for a person who opens the
     # run folder. So it is read through the doorway, as the first screen to show it will.

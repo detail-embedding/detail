@@ -71,6 +71,7 @@ from detail.executor.runners import register_runner
 from detail.storage import code_copies
 from detail.storage import distill_runs as distill_store
 from detail.storage import experiment as experiment_store
+from detail.storage import experiment_lock
 from detail.storage import queue_store
 from detail.storage import recording as recording_store
 from detail.storage import records
@@ -325,10 +326,20 @@ def _as_a_launch_writes_it(entry: str | None = None) -> dict:
 
 
 def _of_an_entry(reference: dict) -> dict:
-    """``reference`` after a look at its ``entry``: a launch names the queue entry it
-    adds, ``q`` and six hexadecimal characters."""
+    """``reference`` after a look at what a launch writes into it for the queue, and
+    without the second of these. Its ``entry``: the queue entry the launch adds, ``q``
+    and six hexadecimal characters. And where the run waits (#285): this computer's
+    id, the queue's id (a random token) and what the run reads."""
     assert re.fullmatch(r"q[0-9a-f]{6}", reference["entry"]), reference["entry"]
-    return reference
+    waits = {name: reference[name] for name in run_facts.WAITS_MEMBERS}
+    assert waits["computer_id"] == experiment_lock.computer_id()
+    assert re.fullmatch(r"[0-9a-f]{16}", waits["queue"]), waits["queue"]
+    assert sorted(waits["reads"]) == ["inputs", "recordings"]
+    return {
+        name: value
+        for name, value in reference.items()
+        if name not in run_facts.WAITS_MEMBERS
+    }
 
 
 def _logged(log: Path) -> list[str]:
@@ -587,8 +598,18 @@ def test_one_recordings_run_launched_through_the_api_checks_its_runs_reference(
     folder = _job_dir(launched, _SINGLE, run_id)
 
     reference = code_stand_in.read_yaml(launched["single_reference"])
-    assert list(reference) == ["schema_version", "entry", "python", "libraries"]
-    assert reference == _as_a_launch_writes_it(_of_an_entry(reference)["entry"])
+    assert list(reference) == [
+        "schema_version",
+        "entry",
+        "computer_id",
+        "queue",
+        "reads",
+        "python",
+        "libraries",
+    ]
+    assert reference["reads"]["recordings"] == [_SINGLE]
+    reference = _of_an_entry(reference)
+    assert reference == _as_a_launch_writes_it(reference["entry"])
     done = code_stand_in.read_json(folder / "done.json")
     assert done["recording"] == _SINGLE
     assert code_stand_in.same(done["libraries_file"]) == code_stand_in.same(

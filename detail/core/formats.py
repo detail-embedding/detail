@@ -387,6 +387,26 @@ _ONE_RECORDING_RUN = ShapeChange(
 )
 
 
+#: A run's libraries reference says which queue its run waits in and what the run will
+#: read (#285; §6 *Two accounts on one computer*). A queue belongs to one user account,
+#: and another account of the same computer cannot read it, so it reads this instead.
+#: An older Detail reads past the three members: it compares ``python`` and
+#: ``libraries`` only, so nothing it computes changes, and the number stays. What it
+#: does not do is leave another account's waiting run alone, which no Detail did before
+#: this. The set the queue's last part builds (#287) is the first to hold one.
+_WAITS_IN_A_QUEUE = ShapeChange(
+    1,
+    2,
+    "A run's libraries reference says where the run waits: this computer's id "
+    "(`computer_id`), the id of the job queue the run was added to (`queue`), and "
+    "what the run will read (`reads`: its `inputs` and the `recordings` it is on).",
+    raises=False,
+    old_meaning="none of the three: written before a reference said where its run "
+    "waits; the run is read as waiting in the reader's own queue",
+    sample_set=_SET_V140,
+)
+
+
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
     """Places under an experiment."""
     return tuple(("experiment", pattern) for pattern in patterns)
@@ -658,6 +678,19 @@ _ROWS: tuple[Format, ...] = (
         ),
     ),
     Format(
+        "queue_id",
+        "the id of this computer's job queue",
+        "queue id",
+        "yaml",
+        _at("config_dir", _QUEUE_DIR + "/queue_id.yaml"),
+        writer="detail.storage.queue_store:queue_id",
+        readers=("detail.storage.queue_store:queue_id",),
+        spec="6",
+        # Made once with the queue's folder and never rewritten. A random token, and no
+        # name of a person or an account.
+        shapes=_QUEUE_FIRST,
+    ),
+    Format(
         "queue_set_aside",
         "a job queue file that could not be read, set aside",
         "file",
@@ -864,9 +897,14 @@ _ROWS: tuple[Format, ...] = (
         spec="6",
         in_run_folder=True,
         open={"libraries": "the names of installed packages"},
-        # The queue entry the reference belongs to; null in everything written today.
-        column_types={"entry": "null|str"},
-        shapes=_CODE_FIRST,
+        column_types={
+            # The queue entry the reference belongs to; null for a run no entry names.
+            "entry": "null|str",
+            # What the run reads: a run on a recording, or something of the experiment
+            # as a whole (a model, a dataset, an example set), which names none.
+            "reads.inputs[].recording_id": "null|str",
+        },
+        shapes=_CODE_FIRST + (_WAITS_IN_A_QUEUE,),
     ),
     Format(
         "run_machine",

@@ -12,6 +12,14 @@ backstops, a handle's ``waiting``. It also finds a run whose ``add`` no schedule
 answered yet, and it compares experiments by ``queue_store.experiment_key``, so any
 spelling of an experiment's folder finds it.
 
+**A run can also wait in another account's queue on this computer.** This account
+cannot read that queue. It reads, in the experiment, the libraries reference of each
+run that has not ended, which says which queue the run waits in and what it will read
+(``executor/local.py::another_accounts``; §6 *Two accounts on one computer*). Such a
+run is left to its own account, its handle's ``waiting`` says so
+(:data:`ANOTHER_ACCOUNTS_QUEUE`), and a delete counts what it reads beside this
+queue's entries (:func:`queued_readers`).
+
 **A run has three names for its kind**, one table in §6 *queue.json*: the kind in
 ``api/active.py::RUN_KINDS``, which :meth:`Queue.find` takes; the kind of the entry's
 step; and the kind of the entry. :data:`STEP_KINDS` maps the first to the second.
@@ -20,6 +28,7 @@ step; and the kind of the entry. :data:`STEP_KINDS` maps the first to the second
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -32,6 +41,7 @@ from detail.configs.queue import default_cpu_slots
 from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.errors import QueueError
 from detail.core.errors import StoredFormatError
+from detail.executor import local
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import datasets as datasets_store
 from detail.storage import dirscan
@@ -72,13 +82,44 @@ _ENDED = ("done", "cancelled")
 #: as the scheduler knows them.
 _ENDED_STATUSES = ("complete", "failed", "cancelled", "partial")
 
-#: The kind of an entry's step → where a single job of that kind keeps its record, and
-#: the reader of that record.
+#: The kind of an entry's step → where a single job of that kind keeps its record, the
+#: reader of that record, and the lister of the experiment's ids of that kind.
 _JOB_RECORDS = {
-    "analysis": (analysis_store.analysis_dir, analysis_store.read_analysis_yaml),
-    "dataset": (datasets_store.dataset_dir, datasets_store.read_dataset_yaml),
-    "model": (models_store.model_dir, models_store.read_model_yaml),
-    "export": (export_runs_store.export_dir, export_runs_store.read_export_yaml),
+    "analysis": (
+        analysis_store.analysis_dir,
+        analysis_store.read_analysis_yaml,
+        analysis_store.discover_analyses,
+    ),
+    "dataset": (
+        datasets_store.dataset_dir,
+        datasets_store.read_dataset_yaml,
+        datasets_store.discover_datasets,
+    ),
+    "model": (
+        models_store.model_dir,
+        models_store.read_model_yaml,
+        models_store.discover_models,
+    ),
+    "export": (
+        export_runs_store.export_dir,
+        export_runs_store.read_export_yaml,
+        export_runs_store.discover_exports,
+    ),
+}
+
+#: What a handle's ``waiting`` says of a run that waits in another account's queue on
+#: this computer, and how a delete's refusal names where such a run waits.
+ANOTHER_ACCOUNTS_QUEUE = "waiting in another account's queue on this computer"
+
+#: The kind of an entry's step → what a run of that kind is called where its record
+#: names no module: as the launch of that kind labels its entry.
+_KIND_LABELS = {
+    "processing": "run",
+    "analysis": "analysis",
+    "distill": "distill",
+    "dataset": "dataset",
+    "model": "training",
+    "export": "export",
 }
 
 
@@ -131,6 +172,15 @@ class QueueEntry:
     added_at: str
     started_at: str | None  # the earliest start among its pieces
     steps: tuple[QueueStep, ...]
+
+
+@dataclass(frozen=True)
+class OtherAccountsRun(QueueEntry):
+    """A run of an experiment that waits in another account's queue on this computer,
+    as a delete meets it (:func:`queued_readers`): its ``label``, its ``run_id`` and
+    what it reads, taken from the run's record and its libraries reference. It is no
+    entry of this account's queue: its ``id`` is the id it has in the other one, its
+    ``position`` is 0, and nothing of it can be changed through :class:`Queue`."""
 
 
 @dataclass(frozen=True)
@@ -293,20 +343,29 @@ def _reads(raw: Mapping, recording_id: str | None, run: tuple[str, str] | None) 
     return False
 
 
-def _record_status(experiment_dir: Path, step_kind: object, run_id: str) -> object:
-    """The status in the record of the run a step names, or ``None`` when that cannot
-    be told: no record, one that cannot be read, or a kind this Detail does not know."""
+def _read_record(
+    experiment_dir: Path, step_kind: object, run_id: str
+) -> Mapping | None:
+    """The record of the run a step names, or ``None`` when there is none to go by: no
+    record, one that cannot be read, or a kind this Detail does not know."""
     try:
         if step_kind == "processing":
-            return runs_store.read_run(experiment_dir, run_id).get("status")
+            return runs_store.read_run(experiment_dir, run_id)
         if step_kind == "distill":
-            return distill_store.read_run(experiment_dir, run_id).get("status")
+            return distill_store.read_run(experiment_dir, run_id)
         if step_kind in _JOB_RECORDS:
-            run_dir, read = _JOB_RECORDS[step_kind]
-            return read(run_dir(experiment_dir, run_id)).get("status")
+            run_dir, read, _discover = _JOB_RECORDS[step_kind]
+            return read(run_dir(experiment_dir, run_id))
     except dirscan.REPORTED_RECORD_ERRORS:
         return None
     return None
+
+
+def _record_status(experiment_dir: Path, step_kind: object, run_id: str) -> object:
+    """The status in the record of the run a step names, or ``None`` when that cannot
+    be told: no record, one that cannot be read, or a kind this Detail does not know."""
+    record = _read_record(experiment_dir, step_kind, run_id)
+    return None if record is None else record.get("status")
 
 
 def _run_has_ended(experiment_dir: Path | str, raw: Mapping) -> bool:
@@ -325,6 +384,141 @@ def _run_has_ended(experiment_dir: Path | str, raw: Mapping) -> bool:
     return bool(named) and all(
         _record_status(Path(experiment_dir), kind, run_id) in _ENDED_STATUSES
         for kind, run_id in named
+    )
+
+
+def run_folder(experiment_dir: Path | str, kind: str, run_id: str) -> Path | None:
+    """The folder of a run's record, where its launch also wrote its libraries
+    reference: ``runs/<id>``, ``distill/<id>``, or a single job's run directory.
+
+    Args:
+        experiment_dir: The run's experiment.
+        kind: The run's kind in ``api/active.py::RUN_KINDS`` (:data:`STEP_KINDS`).
+        run_id: The run record's id.
+
+    Returns:
+        The folder, or ``None`` for a kind the queue does not list.
+    """
+    return _step_folder(Path(experiment_dir), STEP_KINDS.get(kind), run_id)
+
+
+def _step_folder(experiment_dir: Path, step_kind: object, run_id: str) -> Path | None:
+    """:func:`run_folder`, by the kind of the run's step in ``queue.json``."""
+    if step_kind == "processing":
+        return runs_store.run_dir(experiment_dir, run_id)
+    if step_kind == "distill":
+        return distill_store.run_dir(experiment_dir, run_id)
+    if step_kind in _JOB_RECORDS:
+        return _JOB_RECORDS[step_kind][0](experiment_dir, run_id)
+    return None
+
+
+def _unfinished_records(experiment_dir: Path) -> Iterator[tuple[str, dict]]:
+    """Every run record of the experiment that says ``pending`` or ``running``, with
+    the kind of its step in ``queue.json``. A record that cannot be read is left out:
+    nothing can be told from it."""
+    listed = [
+        ("processing", runs_store.list_runs(experiment_dir, skipped=[])),
+        ("distill", distill_store.list_runs(experiment_dir, skipped=[])),
+    ]
+    for step_kind, (run_dir, read, discover) in _JOB_RECORDS.items():
+        records = dirscan.read_each(
+            discover(experiment_dir),
+            lambda run_id, d=run_dir, r=read: r(d(experiment_dir, run_id)),
+            skipped=[],
+            kind=step_kind,
+        )
+        listed.append((step_kind, records))
+    for step_kind, records in listed:
+        for record in records:
+            if record.get("status") in ACTIVE_STATUSES and _text(record.get("id")):
+                yield step_kind, record
+
+
+def _other_accounts_raw(
+    experiment_dir: Path, step_kind: str, record: Mapping
+) -> dict | None:
+    """A run that waits in another account's queue on this computer, written as an
+    entry of ``queue.json`` is, so that what it reads is counted by the one rule that
+    counts an entry's (:func:`_reads`): a step whose ``inputs`` are the run's, and one
+    waiting piece for each recording it is on. ``None`` when the run is not another
+    account's (``local.another_accounts``). Reads one small file: the run's libraries
+    reference."""
+    run_id = _text(record.get("id"))
+    folder = None if run_id is None else _step_folder(experiment_dir, step_kind, run_id)
+    reads = None if folder is None else local.another_accounts_reads(folder)
+    if reads is None:
+        return None
+    return {
+        "id": local.added_as(folder),
+        "kind": {"processing": "run", "distill": "distill"}.get(step_kind, "job"),
+        "experiment_dir": queue_store.experiment_key(experiment_dir),
+        "label": _text(record.get("module_id")) or _KIND_LABELS[step_kind],
+        "steps": [
+            {
+                "index": 1,
+                "kind": step_kind,
+                "module_id": record.get("module_id") or step_kind,
+                "run_id": run_id,
+                "inputs": reads["inputs"],
+                "pieces": [
+                    {"key": on, "recording_id": on, "state": "waiting"}
+                    for on in reads["recordings"]
+                ],
+            }
+        ],
+    }
+
+
+def _other_accounts_runs(experiment_dir: Path) -> list[dict]:
+    """The experiment's unfinished runs that wait in another account's queue on this
+    computer, each as :func:`_other_accounts_raw` writes it.
+
+    **The cost:** the experiment's run records are listed once, and one small file is
+    read for each that says ``pending`` or ``running``: its libraries reference.
+    """
+    found = []
+    for step_kind, record in _unfinished_records(experiment_dir):
+        raw = _other_accounts_raw(experiment_dir, step_kind, record)
+        if raw is not None:
+            found.append(raw)
+    return found
+
+
+class OtherAccountsRuns:
+    """One look at the unfinished runs of an experiment that wait in another account's
+    queue on this computer, for a delete that asks about several targets
+    (:func:`queued_readers`): the experiment's records are read at most once, and not
+    at all while this account's queue answers every question."""
+
+    def __init__(self, experiment_dir: Path | str) -> None:
+        self._experiment_dir = Path(experiment_dir)
+        self._found: list[dict] | None = None
+
+    def readers_of(
+        self,
+        *,
+        recording_id: str | None = None,
+        run: tuple[str, str] | None = None,
+    ) -> list[QueueEntry]:
+        """Those of the runs that read a target, as :meth:`Queue.readers_of` counts an
+        entry's ``inputs`` and pieces; every one of them with no target."""
+        if self._found is None:
+            self._found = _other_accounts_runs(self._experiment_dir)
+        return [
+            _other_accounts_run(raw)
+            for raw in self._found
+            if _reads(raw, recording_id, run)
+        ]
+
+
+def _other_accounts_run(raw: Mapping) -> OtherAccountsRun:
+    entry = _entry(raw, 0)
+    return OtherAccountsRun(
+        **{
+            field.name: getattr(entry, field.name)
+            for field in dataclasses.fields(entry)
+        }
     )
 
 
@@ -604,17 +798,29 @@ def queued_readers(
     recording_id: str | None = None,
     run: tuple[str, str] | None = None,
     but: str | None = None,
+    others: OtherAccountsRuns | None = None,
 ) -> list[QueueEntry]:
-    """:meth:`Queue.readers_of` on this computer's queue, as a delete asks it.
+    """What waits and reads a target, as a delete asks it: :meth:`Queue.readers_of` on
+    this computer's queue, and, when that gives none, the experiment's unfinished runs
+    that wait in another account's queue on this computer (``DESIGN_PLAN.md`` §6 *Two
+    accounts on one computer*).
+
+    **The other accounts' runs are looked at only when this account's queue would let
+    the delete go ahead.** That look reads the experiment's run records, and one small
+    file for each that has not ended. A delete that asks about several targets passes
+    one ``others`` to every call, so that it looks once.
 
     Args:
         experiment_dir, recording_id, run: :meth:`Queue.readers_of`'s.
         but: A run id whose own entry is left out: a run that itself still waits is
             refused by its delete's own check, in that check's words.
+        others: The look at the other accounts' runs to use, and to share with the
+            delete's other calls. ``None`` makes one for this call.
 
     Returns:
-        The entries. None on a computer whose queue folder cannot be named (it has no
-        readable id): every launch needs that id, so nothing is queued there.
+        The entries; those of another account's queue are :class:`OtherAccountsRun`.
+        None on a computer whose queue folder cannot be named (it has no readable
+        id): every launch needs that id, so nothing is queued there.
 
     Raises:
         StoredFormatError: ``queue.json`` cannot be read.
@@ -625,7 +831,46 @@ def queued_readers(
         )
     except experiment_lock.ComputerIdError:
         return []
-    return [entry for entry in readers if but is None or entry.run_id != but]
+    if not _but(readers, but):
+        if others is None:
+            others = OtherAccountsRuns(experiment_dir)
+        readers = others.readers_of(recording_id=recording_id, run=run)
+    return _but(readers, but)
+
+
+def _but(readers: Sequence[QueueEntry], run_id: str | None) -> list[QueueEntry]:
+    return [entry for entry in readers if run_id is None or entry.run_id != run_id]
+
+
+def own_readers(experiment_dir: Path | str, kind: str, run_id: str) -> list[QueueEntry]:
+    """What a delete of a run that has not ended is refused by, for the run itself:
+    its own entry in this computer's queue, or the run when it waits in another
+    account's queue on this computer (an :class:`OtherAccountsRun`). Empty when
+    neither lists it.
+
+    Asked only of a run whose record still says ``pending`` or ``running``: a run
+    that has ended reads nothing more, and its reference still names the queue it
+    ran in.
+
+    Args:
+        experiment_dir, kind, run_id: :meth:`Queue.find`'s.
+
+    Raises:
+        ValueError: ``kind`` is no kind of run the queue lists.
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    try:
+        entry = Queue.local().find(experiment_dir, kind, run_id)
+    except experiment_lock.ComputerIdError:
+        return []  # no queue folder can be named here, so nothing is queued
+    if entry is not None:
+        return [entry]
+    step_kind = STEP_KINDS[kind]
+    record = _read_record(Path(experiment_dir), step_kind, run_id)
+    if record is None:
+        return []
+    raw = _other_accounts_raw(Path(experiment_dir), step_kind, record)
+    return [] if raw is None else [_other_accounts_run(raw)]
 
 
 def refuse_if_read(target: str, readers: Sequence[QueueEntry]) -> None:
@@ -638,12 +883,19 @@ def refuse_if_read(target: str, readers: Sequence[QueueEntry]) -> None:
         readers: The unfinished entries that read it. With none, nothing is raised.
 
     Raises:
-        ValueError: ``readers`` is not empty. The message names the first.
+        ValueError: ``readers`` is not empty. The message names the first, and says
+            which queue it waits in: this account's, or another account's on this
+            computer (:class:`OtherAccountsRun`), which only a cancel of the run ends.
     """
     if not readers:
         return
     entry = readers[0]
     what = f"{entry.label} {entry.run_id}" if entry.run_id else entry.label
+    if isinstance(entry, OtherAccountsRun):
+        raise ValueError(
+            f"{target} is used by {what} {ANOTHER_ACCOUNTS_QUEUE} ({entry.label}). "
+            "Cancel that run, or let it finish, first."
+        )
     raise ValueError(
         f"{target} is used by {what} waiting in the queue ({entry.label}). Remove "
         "that work from the queue, or let it finish, first."
@@ -673,11 +925,31 @@ def waiting_text(experiment_dir: Path | str, kind: str, run_id: str) -> str | No
 
     An entry whose state is ``running`` has started, also while others of its pieces
     still wait. Arguments are :meth:`Queue.find`'s.
+
+    **A run that waits in another account's queue on this computer** has a text of its
+    own, :data:`ANOTHER_ACCOUNTS_QUEUE`: this account cannot read why it waits there,
+    nor whether it is still wanted. It is said while the run's record says
+    ``pending``, which is what waiting is; once the record says ``running`` the run
+    has started.
     """
     try:
         entry = Queue.local().find(experiment_dir, kind, run_id)
     except (StoredFormatError, experiment_lock.ComputerIdError):
         return None
-    if entry is None or entry.waiting_for is None or entry.state == "running":
+    if entry is None:
+        return _waits_in_another_accounts_queue(experiment_dir, kind, run_id)
+    if entry.waiting_for is None or entry.state == "running":
         return None
     return entry.waiting_for[1]
+
+
+def _waits_in_another_accounts_queue(
+    experiment_dir: Path | str, kind: str, run_id: str
+) -> str | None:
+    """:data:`ANOTHER_ACCOUNTS_QUEUE` for a run this account's queue does not list,
+    whose record says ``pending`` and whose reference names another account's queue."""
+    folder = run_folder(experiment_dir, kind, run_id)
+    status = _record_status(Path(experiment_dir), STEP_KINDS[kind], run_id)
+    if folder is None or status != "pending" or not local.another_accounts(folder):
+        return None
+    return ANOTHER_ACCOUNTS_QUEUE

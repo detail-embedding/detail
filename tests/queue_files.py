@@ -7,7 +7,9 @@ A test here writes ``queue.json`` as a scheduler would have left it
 (``tests/queue_stand_in.py``) and what the scheduler writes of them beside
 (:func:`listed`). It writes a run's record and its ``job.json`` as a launch would have
 (:func:`job_run`, :func:`processing_run`, :func:`recording_job`), and the run's
-libraries reference, which names the entry the run was added as (:func:`added_as`).
+libraries reference, which names the entry the run was added as (:func:`added_as`), or
+that and the queue the run waits in, for a run another account of the computer added
+(:func:`waits_in`).
 What the scheduler keeps of an entry whose process it could not start is
 :func:`not_started_row`. **No scheduler is
 started**: a test whose code sends a request holds ``scheduler.lock`` itself, so none is
@@ -198,6 +200,47 @@ def added_as(run_dir: Path, entry: dict | str) -> Path:
         path,
         {"python": platform.python_version(), "libraries": {}},
         entry=entry if isinstance(entry, str) else entry["id"],
+    )
+    return path
+
+
+#: The id of a queue that is not this test's own: another account's, on this computer.
+ANOTHER_QUEUE = "0a0b0c0d0e0f0a0b"
+#: The id of a computer that is not the suite's stand-in computer.
+ANOTHER_COMPUTER = "0ther0c0mput"
+
+
+def waits_in(
+    entry: dict,
+    *,
+    queue: str | None = ANOTHER_QUEUE,
+    computer_id: str | None = None,
+    reads: dict | None = None,
+) -> Path:
+    """The libraries reference of an entry's run, in the run's folder (made), as the
+    launch that added the entry writes it: it names the entry, the computer, the queue
+    the run waits in, and what the run reads (``DESIGN_PLAN.md`` §6 *Two accounts on
+    one computer*). Returns the file.
+
+    By default the queue is :data:`ANOTHER_QUEUE`, so the run is one another account of
+    this computer added. ``queue=None`` is this test's own queue, whose id is made as
+    a launch makes it. ``computer_id`` stands in another computer, and ``reads``
+    replaces what the entry says it reads.
+    """
+    waits = queue_store.where_it_waits(entry)
+    if queue is not None:
+        waits["queue"] = queue
+    if computer_id is not None:
+        waits["computer_id"] = computer_id
+    if reads is not None:
+        waits["reads"] = reads
+    run_dir = Path(entry["experiment_dir"]) / entry["steps"][0]["run_dir"]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    path = run_dir / run_facts.LIBRARIES_FILENAME
+    run_facts.copy_libraries(
+        path,
+        {"python": platform.python_version(), "libraries": {}, **waits},
+        entry=entry["id"],
     )
     return path
 
