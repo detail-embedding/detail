@@ -1185,7 +1185,11 @@ def experiment_status(experiment_dir: Path) -> None:
             f"track={len(sess.tracking_runs)}, "
             f"emb={len(sess.embedding_runs)}"
         )
-        click.echo(f"  {sess.name}  ({runs})")  # the name is the handle (§11)
+        # Said only when the last video part or stream added did not go in, or has not yet:
+        # the recording may hold less than it was given (§3).
+        status = sess.import_status
+        note = "" if status == "ready" else f"  import {status}"
+        click.echo(f"  {sess.name}  ({runs}){note}")  # the name is the handle (§11)
     # Everything else that cannot be read (a run, a dataset, a file beside a run's
     # outputs), one line each; the recordings are already in the list above.
     others = [entry for entry in _read_unreadable(proj) if entry.kind != "recording"]
@@ -2621,6 +2625,9 @@ def recording_status(experiment_dir: Path, recording_id: str) -> None:
     data = recording_store.read_recording(sess.dir)
     video = data.get("video", {})
     click.echo(f"recording: {sess.name}  (id {sess.id})")
+    if sess.import_status != "ready":
+        why = data.get("import_error")
+        click.echo(f"  import: {sess.import_status}" + (f" ({why})" if why else ""))
     for source in (src for src in sess.video_sources if src):
         click.echo(f"  source: {source}")
     click.echo(f"  video parts: {len(video.get('files', []))}")

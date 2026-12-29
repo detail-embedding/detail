@@ -277,6 +277,9 @@ be read and changes nothing.
 - `create <name> --dir <parent>`: create `<parent>/<name>/`. Use
   `--dir ~/Documents/DetailExperiments` to put it in the GUI's managed workspace.
 - `status --experiment <dir>`: identity + recording list + per-recording run counts. A
+  recording whose last video or stream did not go in, or is still going in, is marked after
+  its counts: `import failed`, `import cancelled`, `import importing` or `import queued`
+  (see `recording add-video` below). A
   recording whose `recording.yaml` cannot be read (a hand edit, a sync conflict, a file you
   may not read) is listed by its id, `<id>  <file> cannot be read: <why>`, and the rest are
   still shown. So is anything else that cannot be read (a run, a dataset, a file beside a
@@ -356,6 +359,17 @@ be read and changes nothing.
   bar; add `--no-preview` to skip that and build it later with `cache previews build`. If
   the preview fails, the video is still added: the command prints what failed and a
   warning with the `cache previews build` command to run, and exits 0.
+
+  **If the video does not go in, the recording says so.** While a video is added the
+  recording's import status is `importing`; when it is in, `ready`. If the command stops
+  with an error, the recording reads `failed`; after Ctrl-C, `cancelled`; if the command was
+  closed by force, `cancelled` once the next `detail` command or the app opens the
+  experiment. `experiment status` and `recording status` print a status that is not
+  `ready`, and the app's Recordings table shows it. Run the command again: the status
+  returns to `ready` when a video or a stream next goes in. `add-stream` sets it the same
+  way. In a script, `Recording.import_status` is the test: a recording made by
+  `recording create` whose video did not go in has a name and no video, and only its
+  status tells it from one that is complete.
 - `verify --experiment <dir> --recording <id>`: check every video part is present and (for
   referenced parts) unchanged since it was added: a moved/renamed file reports missing
   (relink it), a content change reports changed (remove and re-add). Exits non-zero if
@@ -441,7 +455,9 @@ be read and changes nothing.
 - `set-calibration --experiment <dir> --recording <id> --pixels-per-mm <value>`: set the
   recording's distance calibration from a pixels-per-mm scalar (the interactive two-point
   pick is GUI-only). `clear-calibration` removes it.
-- `status --experiment <dir> --recording <id>`: name and id, the source video files, video
+- `status --experiment <dir> --recording <id>`: name and id, `import: <status>` when the
+  last video or stream added did not go in (with the reason, for an import whose process
+  was closed by force), the source video files, video
   parts, resolution/fps, spatial definitions (arenas / ROIs / points), the distance
   calibration, streams, and the recording's detection, tracking and embedding runs. A
   calibration on a recording with no video yet is shown at the resolution it was measured on
@@ -2185,6 +2201,8 @@ For a script that must run the same way on every machine, pass `--backend`.
   `queued` or `importing`. The next `detail` command, or the app when it opens the
   experiment, marks them `cancelled`; an import still going in another terminal is left
   alone. An import does not resume: delete the recording in the app and import it again.
+  After `recording add-video` or `recording add-stream`, run the same command again
+  instead: the recording keeps what it already held.
 - Outputs live beside the inputs in the experiment tree
   (`detections/det_01/`, `tracking/track_01/`, `embeddings/emb_01/`); they are
   zarr stores read by the GUI and the Python API.

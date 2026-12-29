@@ -26,9 +26,11 @@ import detail
 _ROOT = Path(detail.__file__).parent
 
 #: The allowed writers, by file and the function they sit in. Each calls the clock gate.
+#: ``_add_stream`` is the body of ``Recording.add_stream``, which runs it inside the
+#: recording's import status (``tests/api/test_import_doors.py`` holds it to that one caller).
 ALLOWED = {
     ("storage/streams.py", "set_stream_offset"),
-    ("api/recording.py", "add_stream"),
+    ("api/recording.py", "_add_stream"),
 }
 
 # Writing the block: an assignment into it, a setdefault of it, or a dict literal carrying it.

@@ -210,19 +210,19 @@ def import_data(
     progress_cb: Callable[[float, str], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
 ) -> None:
-    """Slow + deferrable: mark the recording ``importing``, import the video parts
-    **in order** (Tenet 8 offsets each by the cumulative duration before it), then
-    attach the streams, then set the terminal ``import_status``. Assumes the shell
-    exists (:func:`create_shell`). ``should_stop`` cancels mid-file → status
-    ``cancelled``; other failures → ``failed`` (never stuck at ``importing``)."""
+    """Slow + deferrable: import the video parts **in order** (Tenet 8 offsets each by the
+    cumulative duration before it), then attach the streams, all as one import
+    (``recording_store.importing``): ``importing`` while it goes, then the terminal
+    ``import_status``. Assumes the shell exists (:func:`create_shell`). ``should_stop``
+    cancels mid-file → status ``cancelled``; other failures → ``failed`` (never stuck at
+    ``importing``)."""
     recording = experiment.get_recording(spec.id)
     part_kwargs = part_kwargs or {}
     n = len(spec.video_parts)
     part_spans = _part_spans(spec.video_parts)
     phases = _phase_spans(part_kwargs.get("storage") == "reference")
     report = _RecordingProgress(progress_cb)
-    recording_store.set_import_status(recording.dir, "importing")
-    try:
+    with recording_store.importing(recording.dir):
         _require_one_shape(spec.video_parts)
         for i, video in enumerate(spec.video_parts):
             part_start, part_end = part_spans[i]
@@ -261,20 +261,6 @@ def import_data(
                 config=stream.config or None,
                 offset_ns=stream.offset_ns,
             )
-    except (video_store.ImportStopped, KeyboardInterrupt):
-        # A Ctrl-C is the user stopping the import, like Cancel. `except Exception` never saw
-        # it, so the recording read `importing` until a GUI next opened the experiment.
-        recording_store.set_import_status(recording.dir, "cancelled")
-        raise
-    except Exception:
-        recording_store.set_import_status(recording.dir, "failed")
-        raise
-    # Outside the `try` on purpose: `ready` is a statement *about* a finished import, so the
-    # handler that stamps `failed` must not span it. Inside, a transient error writing this one
-    # status marked a recording whose video and streams had all imported as `failed` — and
-    # `recording.yaml` is precisely the contended file, the one the GUI thread reads while the
-    # import worker rewrites it.
-    recording_store.set_import_status(recording.dir, "ready")
 
 
 def _require_one_shape(video_parts) -> None:

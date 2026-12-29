@@ -11,6 +11,13 @@ recorded which process owns it. Two such records were left after #40:
   tell it from a live import in another terminal, so it failed every one it found, the live
   ones included.
 
+A third wrote no record at all (#302): ``Recording.add_video_part`` called directly (a script,
+``detail recording add-video``, the app's Add video part window) left a recording that read
+``ready`` with no video when its process was killed, which is what the out-of-memory killer
+does. It now enters the same bracket a queued import does
+(``storage/recording.py::importing``; ``tests/api/test_import_doors.py`` holds every door to
+it), so it is the second import case below.
+
 **The mechanism** is ``storage/owner_file.py``: the owner writes its process id and start time
 beside the record before the record says the work is going, and removes it after the record says
 the work ended. A reader settles a going record only when that process is gone.
@@ -101,6 +108,19 @@ def block(fraction, status):
 import_data(experiment, spec, progress_cb=block)
 """
 
+_ADD_VIDEO_CHILD = """
+import sys, time
+from pathlib import Path
+from detail.api.experiment import Experiment
+
+def block(stage, fraction, detail):
+    Path(sys.argv[2]).touch()
+    time.sleep(600)
+
+recording = Experiment.open(sys.argv[1]).add_recording("clip")
+recording.add_video_part(Path(sys.argv[3]), progress=block)
+"""
+
 
 def _start(script: str, where: str, *rest: str, started: Path) -> subprocess.Popen:
     """Run ``script`` with ``argv[1:] == [where, started, *rest]`` in a fresh interpreter, and
@@ -156,13 +176,16 @@ def test_a_killed_tool_run_is_failed_at_the_next_read_and_a_live_one_is_not(tmp_
     assert [r["status"] for r in api_tools.list_tool_runs("blocking")] == ["failed"]
 
 
+@pytest.mark.parametrize(
+    "child", [_IMPORT_CHILD, _ADD_VIDEO_CHILD], ids=["queued import", "add_video_part"]
+)
 def test_a_killed_import_is_cancelled_by_reconcile_and_a_live_one_is_not(
-    tmp_path, write_vfr_video
+    child, tmp_path, write_vfr_video
 ):
     experiment = Experiment.create("p", tmp_path / "experiments")
     video = write_vfr_video(tmp_path / "clip.mp4")
     proc = _start(
-        _IMPORT_CHILD,
+        child,
         str(experiment.dir),
         str(video),
         started=tmp_path / "started",

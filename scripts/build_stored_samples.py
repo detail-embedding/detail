@@ -28,9 +28,11 @@ call). That is why every ``detail`` import in this file sits inside a function.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import socket
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -76,7 +78,8 @@ SAMPLE_PLAN: tuple[Step, ...] = (
         "recordings",
         {},
         "a two-part copied recording, a referenced one, one with streams only, "
-        "one with metadata only",
+        "one with metadata only, one whose video failed to go in, one whose import was "
+        "killed",
     ),
     Step(
         "metadata", {}, "the recordings table with two columns; one recording renamed"
@@ -401,6 +404,17 @@ def cut_clip(source: Path, dest: Path, frames: int) -> None:
         capture.release()
 
 
+#: Run in a process of its own: an import that ends with no handler run, as a killed one
+#: does. It stops at the first tick, before anything is copied.
+KILLED_IMPORT = """
+import os, sys
+from detail.api.experiment import Experiment
+
+recording = Experiment.open(sys.argv[1]).add_recording("killed_import")
+recording.add_video_part(sys.argv[2], progress=lambda *tick: os._exit(0))
+"""
+
+
 # --------------------------------------------------------------------------- #
 # The steps
 # --------------------------------------------------------------------------- #
@@ -433,6 +447,19 @@ def build_recordings(build: Build) -> None:
     )
     experiment.add_recording("streams_only")
     experiment.add_recording("metadata_only", metadata={"treatment": "saline"})
+    # The two ways a recording says its video did not go in (§3): an add that raised leaves
+    # it `failed`, and one whose process was killed is `cancelled`, with the reason, once
+    # the experiment is next opened.
+    failed = experiment.add_recording("failed_import")
+    with contextlib.suppress(FileNotFoundError):
+        failed.add_video_part(build.videos / "not_there.mp4")
+    subprocess.run(
+        [sys.executable, "-c", KILLED_IMPORT, str(experiment.dir)]
+        + [str(build.videos / "boxB.mp4")],
+        cwd=REPO,
+        check=True,
+    )
+    experiment.reconcile_imports()
     build.made.update(box_a=box_a.id, box_b=box_b.id, box_c=box_c.id, box_d=box_d.id)
     build.made["cohort"] = [box_a.id, box_b.id, box_c.id, box_d.id]
 
