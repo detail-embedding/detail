@@ -424,7 +424,7 @@ The `default` alias's optional `preview_cache` key is where this machine keeps i
 
 *Being built (#281).* The machine folder also holds **the job queue** (§6 *The job queue*): `<CONFIG_DIR>/queue/<computer_id>/`, one folder per computer for the reason the code copies have one, with `queue.json`, the requests folder, one file per waiting run with the environment of the process that launched it, the scheduler's two lock files and its log. It is the user's alone (mode `0o700` on POSIX), since an environment holds private paths and names (a variable whose name says it holds a secret is left out of the file). No environment variable moves it apart from `DETAIL_CONFIG_DIR`; a process the scheduler started is told the folder in `DETAIL_QUEUE_DIR`. Like the copies it is neither a cache nor experiment data, so its files may hold absolute paths.
 
-**`storage.yaml` has one reader, and it parses the file once.** `locations.read_storage()` is what every lookup above goes through (the experiments root, the model cache, the preview cache, a `video_roots` / `export_roots` alias). It is cached on the file's `(mtime, size)` (`read_cache.cached_document`), so a lookup costs one `stat` and the file is parsed again only when it changes on disk — an edit by hand or by another process is seen by the next call, with no restart. The one writer (`roots.register_root`) reads the file fresh under its lock (`read_storage_fresh`), because a merge into a cached copy can drop another process's entry, and drops the cached entry after its replace (`read_cache.forget_document`). The resolved *location* is still never cached: the environment variable is read on every call. A lookup sits under per-item paths — a montage tile asks for the preview cache location at least twice — so a parse per lookup made a tile's cost grow with the file's size (two 82 ms parses per tile on a 227 KB file). Guard: `tests/storage/test_machine_config_reads.py`.
+**`storage.yaml` has one reader, and it parses the file once.** `locations.read_storage()` is what every lookup above goes through (the experiments root, the model cache, the preview cache, a `video_roots` / `export_roots` alias). It is cached on the file's `(mtime, size)` (`read_cache.cached_document`), so a lookup costs one `stat` and the file is parsed again only when it changes on disk — an edit by hand or by another process is seen by the next call, with no restart. The one writer (`roots._editing`, the step every registration goes through: `register_root`, `register_root_if_free`, `resolve_or_register`) reads the file fresh under its lock (`read_storage_fresh`), because a merge into a cached copy can drop another process's entry, and drops the cached entry after its replace (`read_cache.forget_document`). **What a registration decides from the registry, it decides under that lock, from that read**: that a folder has no alias yet (`resolve_or_register`, after its cached look-up found none), or that an alias is free (`register_root_if_free`). A look taken before the lock may save taking it; it never decides what is written, or parallel import workers each give one folder an alias of its own (`videos`, `videos_2`) and an alias found free is re-pointed after another process took it. `register_root` alone re-points an alias in use: that is `video-root set`, where a user typed the alias. The resolved *location* is still never cached: the environment variable is read on every call. A lookup sits under per-item paths — a montage tile asks for the preview cache location at least twice — so a parse per lookup made a tile's cost grow with the file's size (two 82 ms parses per tile on a 227 KB file). Guard: `tests/storage/test_machine_config_reads.py`.
 
 ### `StorageLocation` abstraction (not built)
 
@@ -6809,7 +6809,7 @@ resume / attach and the run page; only the stage bodies differ.
   other isn't"). The dialog asks which (the patch method first: it needs no keypoint runs); the
   record carries `teacher: {kind: "model" | "keypoint_detect", …}`. The model teacher differs from the
   detect-run teacher only in where the label stage reads its points. **The score cut-off is the
-  user's choice, made in Test cut-off…** before launch (below), and the label stage keeps the
+  user's choice, checked in Test cut-off…** before launch (below), with a default, and the label stage keeps the
   teacher's raw output (`teacher.npz` beside `dataset.yaml`: per used frame and track, the points,
   their scores, the candidates and their scores, aligned with `frames`) so a cut-off can later be
   re-applied without the GPU; **no re-cut surface yet**. **As built:** the model teacher
@@ -6826,8 +6826,19 @@ resume / attach and the run page; only the stage bodies differ.
   alone is the label. A subject no instance was assigned to is still taught with its box and no
   visible points. A frame
   that cannot be decoded exactly is counted (`excluded.undecodable`) and the dataset says
-  `n_requested` and `n_from_teacher`. `dinov3_match` sets no default cut-off, so the cut-off is
-  required. No teacher window (a proposed `teacher_window_s`, declined). Either teacher's placements
+  `n_requested` and `n_from_teacher`. `dinov3_match` sets no default cut-off for display, but a distill
+  teaches at its `score_spec.distill_cutoff`, **0.6** (added 2026-12-22, measured on overhead mouse video
+  against JABS, issue #291): with 1-3 example frames the teacher's
+  scores are low even where its placements are right, and at 0.8 most placements were taught
+  as not visible although they were nearly as accurate as the kept ones; the student's error
+  against JABS doubled, and 0.6 or 0 brought it to the teacher's. `ScoreSpec.distill_default()`
+  is the one reader (`distill_cutoff`, else `default_cutoff`); a method with neither still
+  makes the cut-off required. **Several detect-run teachers share a default only when their
+  methods agree** (`core.keypoints.shared_distill_default`, the one rule the plan, the form,
+  *Test cut-off…* and `keypoints test` read): a method that sets none, or two methods whose
+  defaults differ (the patch method's 0.6, a student's 0.5), makes the cut-off required and
+  names them. Never the first run's (Tenet 9): a score is not comparable across methods, and
+  the first run changes with the order the recordings are named in. No teacher window (a proposed `teacher_window_s`, declined). Either teacher's placements
   join the example set's own clicks, the hand labels the teacher was built from. Both are the
   user's input; neither is an audit label.
 - **Test cut-off…** (built 2026-10-09; the user chose a pre-launch sample "for continuity with how
@@ -6858,7 +6869,7 @@ resume / attach and the run page; only the stage bodies differ.
   that frame's point. A frame is used only when **every** detection in it is assigned to a track,
   so no animal in a training image goes unlabelled. One label line per tracked animal: the
   tracking box, then each skeleton point as `x y v` with `v = 2` only where the point was placed
-  with a score at or above the method's cut-off (`score_spec.default_cutoff`, resolved and
+  with a score at or above the method's cut-off (`score_spec.distill_default()`, resolved and
   recorded) and `v = 0` otherwise — the box is still taught. `flip_idx` in `data.yaml` comes from
   the skeleton's symmetry pairs, so Ultralytics' flip augmentation does not teach left/right
   swaps. **Audit frames, and every frame within `exclude_audit_s` of one, are never used**

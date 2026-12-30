@@ -53,6 +53,40 @@ class ScoreSpec:
     default_cutoff: (
         float | None
     )  # below this a point reads as not visible; None = none set
+    #: The cut-off a keypoint distill teaches at when none is given, where it differs from
+    #: ``default_cutoff`` (which is how a point is shown, exported and decoded). ``None`` =
+    #: the distill uses ``default_cutoff``. Read through :meth:`distill_default`.
+    distill_cutoff: float | None = None
+
+    def distill_default(self) -> float | None:
+        """The cut-off a distill teaches at when the caller sets none, or ``None``."""
+        if self.distill_cutoff is not None:
+            return self.distill_cutoff
+        return self.default_cutoff
+
+
+def shared_distill_default(
+    defaults: dict[str, float | None],
+) -> tuple[float | None, str | None]:
+    """The one cut-off a distill teaches several teachers' placements at when none is given.
+
+    ``defaults`` is ``{method id: its ScoreSpec.distill_default()}``, one entry per method
+    among the teachers (at least one). Returns ``(cutoff, None)`` when every method sets one
+    and they agree, else ``(None, why)``: a method that sets none, or methods whose defaults
+    differ. ``why`` is the phrase every surface shows. Never the first teacher's (Tenet 9): a
+    score is not comparable across methods, and which teacher is first changes with the
+    order the recordings are named in.
+    """
+    missing = sorted(method for method, cutoff in defaults.items() if cutoff is None)
+    if missing:
+        return None, f"{', '.join(missing)} has no default"
+    values = {float(cutoff) for cutoff in defaults.values()}
+    if len(values) > 1:
+        each = ", ".join(
+            f"{method} {defaults[method]:g}" for method in sorted(defaults)
+        )
+        return None, f"the teachers' defaults differ ({each})"
+    return values.pop(), None
 
 
 # -- keypoints (§26): PR 4 -- the detect stage's job, and both stages' progress event ---- #

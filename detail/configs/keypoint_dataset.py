@@ -38,8 +38,8 @@ class KeypointDatasetConfig(BaseModel):
         ge=0.0,
         description=(
             "A point placed with a score below this is taught as not visible (v = 0); the box "
-            "is still taught. Omit for the teacher method's own default cut-off, recorded on "
-            "the dataset."
+            "is still taught. Omit for the teacher method's default for a distill (0.6 for the "
+            "patch method), recorded on the dataset."
         ),
         json_schema_extra={"label": "Score cut-off"},
     )

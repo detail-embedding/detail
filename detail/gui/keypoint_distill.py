@@ -43,6 +43,7 @@ from detail.api._runner_modules import PIPELINE_RUNNERS
 from detail.api.keypoint_distill import DEFAULT_POSE_BASE
 from detail.configs.distill import DEFAULT_N_FRAMES
 from detail.configs.keypoint_dataset import KeypointDatasetConfig
+from detail.core.keypoints import shared_distill_default
 from detail.core.registries import KEYPOINT_MODELS, TRAINERS
 from detail.executor.runners import import_runner_modules
 from detail.gui import sizing
@@ -433,6 +434,7 @@ class KeypointDistillForm(QWidget):
             {
                 "method": self._method.currentData(),
                 "default_cutoff": spec.default_cutoff,
+                "distill_cutoff": spec.distill_default(),
                 "meaning": spec.meaning,
                 "low": spec.low,
                 "high": spec.high,
@@ -500,9 +502,10 @@ class KeypointDistillForm(QWidget):
 
     def _sync(self) -> None:
         """Hold Distill, with the reason, until the chosen teacher is complete; then say what
-        the cut-off means for it, and hold Distill until one is set when the teacher's method
-        has no default (Tenet 9: never guess it). *Test cut-off…* follows the teacher alone:
-        it is how a cut-off gets chosen."""
+        the cut-off means for it, and hold Distill until one is set when a teacher's method
+        has no default or the ticked runs' methods have different ones (Tenet 9: never guess
+        it, never the first row's). *Test cut-off…* follows the teacher alone: it is how a
+        cut-off gets chosen."""
         if self._experiment is None:
             return
         reason, teachers = self._teacher_state()
@@ -519,25 +522,30 @@ class KeypointDistillForm(QWidget):
             if first.get("meaning")
             else "the teacher's score"
         )
-        undefaulted = sorted(
-            {t["method"] for t in teachers if t.get("default_cutoff") is None}
-        )
+        default, why = self._default_cutoff(teachers)
         chosen = optional_value(self._score_cutoff)
         self._score_cutoff.setSpecialValueText(
             "required: set a value"
-            if undefaulted
-            else f"the teacher's default ({first['default_cutoff']:g})"
+            if default is None
+            else f"the teacher's default ({default:g})"
         )
         note = f"{scale}. A point scored below the cut-off is taught as not visible."
-        if undefaulted and chosen is None:
-            methods = ", ".join(undefaulted)
-            self._cutoff_note.setText(f"{note} {methods} has no default, so set one.")
-            self._set_blocker(f"Set a score cut-off: {methods} has no default")
+        if default is None and chosen is None:
+            self._cutoff_note.setText(f"{note} Set one: {why}.")
+            self._set_blocker(f"Set a score cut-off: {why}")
             return
         if chosen is None:
-            note += f" Left as the teacher's default: {first['default_cutoff']:g}."
+            note += f" Left as the teacher's default: {default:g}."
         self._cutoff_note.setText(note)
         self._set_blocker(None)
+
+    @staticmethod
+    def _default_cutoff(teachers: list[dict]) -> tuple[float | None, str | None]:
+        """The cut-off the distill would resolve for these teachers, or why it has none:
+        the rule ``plan_keypoint_dataset`` applies, so the form and the run agree."""
+        return shared_distill_default(
+            {t["method"]: t.get("distill_cutoff") for t in teachers}
+        )
 
     def selected_tracking_runs(self) -> dict[str, str]:
         """``{recording_id: tracking run id}`` for every recording the chosen tracking
@@ -655,7 +663,7 @@ class KeypointDistillForm(QWidget):
         _reason, teachers = self._teacher_state()
         cutoff = optional_value(self._score_cutoff)
         if cutoff is None and teachers:
-            cutoff = teachers[0].get("default_cutoff")
+            cutoff, _why = self._default_cutoff(teachers)
         dialog = KeypointTestDialog(
             self._experiment, teacher, cutoff=cutoff, parent=self
         )
