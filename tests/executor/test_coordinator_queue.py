@@ -80,6 +80,7 @@ the rest of the cancel.
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import subprocess
@@ -87,6 +88,7 @@ import threading
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 from detail.api._runner_modules import EXTRA_RUNNER_MODULES_ENV
@@ -130,6 +132,7 @@ _LAUNCH_TIMEOUT_S = 90.0
 _CUT_OFF = "cut off: the computer restarted or Detail stopped while it ran"
 
 _MODULE = """
+import datetime
 import json
 import os
 import sys
@@ -247,6 +250,7 @@ class QueueProbe(ProcessingModule):
 #: argv: the experiment's folder, the file to write the run's id to, and what to launch
 #: (JSON). One launch, then the launcher lets go of the experiment and ends.
 _LAUNCHER = """
+import datetime
 import json
 import sys
 from pathlib import Path
@@ -662,6 +666,17 @@ def _gone(pid: int) -> bool:
     return not local.pid_alive(pid) or processes.process_start(pid) is None
 
 
+def _what_has(pid: int) -> str:
+    """What process ``pid`` is now, for the message of a test that found it alive: the
+    one that was to be gone, or another the system has given its number to since."""
+    try:
+        process = psutil.Process(pid)
+        started = datetime.datetime.fromtimestamp(process.create_time(), datetime.UTC)
+        return f"pid {pid}, started {started:%H:%M:%S.%f}: {process.cmdline()}"
+    except psutil.Error as error:
+        return f"pid {pid}: {error!r}"
+
+
 def test_a_recording_cancelled_while_its_check_runs_starts_no_worker(
     scene, monkeypatch
 ):
@@ -757,7 +772,8 @@ def test_a_recording_cancelled_as_its_worker_is_started_keeps_its_gpu_until_that
     first, second = _pieces_of(entry_id)
     assert (first["state"], first["status"]) == ("done", "cancelled")
     assert first["stage_run_id"] == stage_run_id
-    assert first["pid"] is not None and _gone(first["pid"])
+    assert first["pid"] is not None
+    assert _gone(first["pid"]), f"{_what_has(first['pid'])}; the piece: {first}"
     assert (second["state"], second["gpus"], after["gpus"]) == ("running", [0], "0")
     assert first["ended_at"] <= second["granted_at"]
 
@@ -1323,6 +1339,7 @@ _DISTILL_MODULE_NAME = "queue_probe_distill_module"
 #: answer. The two runners are stood in too: each writes down what its worker was given,
 #: and labeling waits while a file ``hold-label`` is in the signals folder.
 _DISTILL_MODULE = """
+import datetime
 import json
 import os
 import time

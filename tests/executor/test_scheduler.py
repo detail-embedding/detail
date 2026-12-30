@@ -4527,9 +4527,12 @@ def test_an_experiment_whose_folder_cannot_be_reached_says_so_with_its_path(
     away.rename(tmp_path / "moved")
     sched = make()
     _add(sched, entry)
+    # In the system's own words, which are not ``os.strerror``'s on Windows.
+    with pytest.raises(FileNotFoundError) as missing:
+        os.listdir(away)
     text = (
         f"waiting: Detail cannot reach the experiment's folder {entry['experiment_dir']}"
-        f" ({os.strerror(errno.ENOENT)})"
+        f" ({missing.value.strerror})"
     )
     assert _states_of(entry) == ["waiting"] and sched.starts.calls == []
     assert _waiting_for(entry) == ("experiment_unreachable", text)

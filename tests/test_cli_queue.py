@@ -439,10 +439,17 @@ def test_a_run_id_finds_its_entry_under_any_spelling_of_the_experiments_folder(
     a_queue_of_two, experiment, tmp_path, monkeypatch
 ):
     running, _waiting = a_queue_of_two
-    link = tmp_path / "linked"
-    link.symlink_to(experiment.dir, target_is_directory=True)
     monkeypatch.chdir(tmp_path)
-    for spelling in (link, Path(experiment.dir.name)):
+    spellings = [Path(experiment.dir.name)]
+    link = tmp_path / "linked"
+    try:
+        link.symlink_to(experiment.dir, target_is_directory=True)
+    except OSError:
+        # Windows lets only some users make one: the relative spelling is still asked.
+        assert os.name == "nt"
+    else:
+        spellings.append(link)
+    for spelling in spellings:
         shown = _ok("queue", "show", "run_001", "--experiment", spelling)
         assert shown.splitlines()[0] == f"entry: {running['id']}"
 
@@ -719,7 +726,8 @@ _NOT_SENT = {
     # A number the root group has a sentence for.
     "no_space": (
         OSError(errno.ENOSPC, "No space left on device", "/queue/requests/r.tmp"),
-        "Error: no space left on the disk while writing /queue/requests. Free some "
+        f"Error: no space left on the disk while writing {Path('/queue/requests')}. "
+        "Free some "
         "space, then try again\n",
     ),
     # One it has none for: the error's own text, not a traceback.
