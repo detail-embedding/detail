@@ -811,16 +811,30 @@ def _hold(
     progress: Callable[[float, str], None] | None,
     wait: bool = True,
 ) -> None:
-    with _state_lock:
-        existing = _holds.get(experiment_dir)
-    if existing is not None and not existing.lost:
-        if _check_hold(experiment_dir, existing, cid) == "ok":
+    while True:
+        with _state_lock:
+            existing = _holds.get(experiment_dir)
+        if (
+            existing is not None
+            and not existing.lost
+            and _check_hold(experiment_dir, existing, cid) == "ok"
+        ):
+            # The look above read ``lock.yaml`` outside the state lock. This call has
+            # the hold only once it is counted on it: a hold that was let go of during
+            # the look (``release_unless_asked_again``, which still saw nobody else)
+            # is no hold, and returning here left the caller holding nothing.
             with _state_lock:
                 if _holds.get(experiment_dir) is existing:
                     existing.asked += 1
-            return
-    with _state_lock:
-        _holds.pop(experiment_dir, None)
+                    return
+            continue  # let go of, or replaced, during the look: look again
+        # No hold of this process, or one that is lost or gone: forget it and take the
+        # experiment below. Only the hold this call looked at is forgotten, never one
+        # another thread took meanwhile: that one is looked at in its turn.
+        with _state_lock:
+            if _holds.get(experiment_dir) is existing:
+                _holds.pop(experiment_dir, None)
+                break
 
     path = _lock_path(experiment_dir)
     unreadable_until = time.monotonic() + (UNREADABLE_WAIT_S if wait else 0.0)
