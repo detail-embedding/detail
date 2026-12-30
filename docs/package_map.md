@@ -449,7 +449,7 @@ detail/
 ├── __main__.py           # `python -m detail` dispatcher
 └── gui/                  # PyQt6 GUI (docs/gui_design.md): app.py is the shell (mode banner,
     │                     # both rails, navigation); pages.py the content-area pages + `_table`;
-    │                     # launch.py the one launch dialog; preview.py (prompt-test /
+    │                     # launch.py the one launch window; preview.py (prompt-test /
     │                     # render-preview); arena.py (scene geometry); streams.py (add-stream);
     │                     # run_preview.py (detection/tracking viewers, input-image scrubber,
     │                     # embedding PCA); readiness_guide.py + cuda_doctor.py (§1 onboarding);
@@ -508,19 +508,33 @@ detail/
     ├── sections.py       # EXPERIMENT_SECTIONS — the rail's one declaration
     ├── start_from.py     # defaults / a shipped baseline / a previous run
     ├── model_availability.py  # apply_availability + selected_model_id
-    ├── compute_target.py # ComputeTargetRow
+    ├── compute_target.py # ComputeTargetRow: the Backend row and the GPUs row (GpuChoice: Any
+    │                     # free GPU, or a tick box per GPU of the reading); share_gpu_reading:
+    │                     # one reading of the computer's GPUs per window, off the UI thread
     ├── grip_splitter.py  # GripSplitter: visible painted grips, remembered splits (no QSS)
     ├── keypoint_run_preview.py  # §26: KeypointDetectRunPreview — the detection viewer with every pose
     │                     # drawn; KeypointTrackRunPreview — the tracking viewer with each subject's
     │                     # points, the assignment counts, loss rows and alerts
     │
     │  # feature surfaces:
-    ├── active_processes.py  # the Active processes banner mode: everything in flight, every experiment
+    ├── active_processes.py  # the Active processes banner mode: everything in flight, every experiment.
+    │                     # Its Runs section is the job queue's screen (§15 *In the app*): QueueBar
+    │                     # (the queue's line and buttons), row_buttons (what the buttons under the
+    │                     # table offer for a row), QueueSettingsDialog
+    ├── run_queue.py      # QueueRunRow: the queue's line on a run's page while the run waits (why,
+    │                     # and its place), with Remove from queue and Pause; it greys the page's
+    │                     # own cancel button (govern_cancel). QUEUE_POLL_S, also the queue screen's
+    ├── launch.py         # LaunchWindow: THE one launch window (LaunchRunDialog and
+    │                     # LaunchAnalysisDialog state only what differs by family);
+    │                     # launch_in_background, how every window that closes on its run starts it
+    ├── launch_body.py    # LaunchBody: Start from and one module's form, shared by every launch
+    │                     # window; it holds no recording list and no buttons
     ├── version_history.py   # Version History: which build is running, whether it is current, what changed
     ├── help_ui.py        # the in-app help popover + the ? button that opens it
     ├── import_queue.py   # the app-level, non-blocking recording-import queue
     ├── status_notice.py  # StatusNotice: one line of news about the app, under the main window's top buttons
-    │                     # (§15: Detail was updated under the open window)
+    │                     # (§15: Detail was updated under the open window; the job queue's notice,
+    │                     # with its button to Active processes)
     ├── run_activity.py   # LiveRunPanel: a bar, a status line, and a row per unit of the run
     ├── run_units.py, unit_rows.py  # what a run is made of, one row per unit; the rows themselves
     ├── fit.py            # §12 launch dialogs: generate a dataset, train a model

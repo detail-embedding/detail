@@ -244,6 +244,12 @@ only confirms and calls it.
 | **Dataset** | its export is active, or a model is *training* from it | the dataset dir (images + labels) | — |
 | **Model** | its training is active, or an *active* detection run uses it | the model dir (weights + run) | — |
 | **Experiment** | (nothing — top of the hierarchy) | the whole experiment dir | — |
+| **A waiting run** (in the job queue, nothing of it started) | anything of it has started, a run a restart cut off included, or one of its recordings was cancelled while it waited: **Cancel run** is the way out of those | its entry in the queue; and the run's record, when the launch that queued it created the record | — (a retry's or a resume's entry: the record is put back as it was, and nothing is deleted) |
+
+A waiting run follows principle 6: **Remove from queue** deletes a record, so it is on the
+run's own page (4.19) and not under the queue's table in Active processes (4.18), which a
+double-click on the row leaves for that page. It is `Queue.remove`, and the question it asks
+first is the API's (`api.queue.remove_question`).
 
 Dataset/Model follow principle 2 strictly: a *completed* model copies its weights
 and a *completed* run's masks are already written, so neither blocks its dataset/
@@ -360,8 +366,11 @@ Banner:  [ Experiments ] [ Active processes ] [ Configuration ] [ Model manager 
          [ Keypoints manager ] [ Quick tools ] [ Docs ]               <running build>
 
 Experiments        full-width — one card per experiment (double-click a card → that project)
-Active processes   full-width — three sections across every experiment: Runs (running and failed),
-                     Exports and Imports (each also keeps its 10 most recent finished)
+Active processes   full-width — three sections across every experiment: Runs (the job queue of
+                     this computer: what runs and what waits, in queue order, with the queue's
+                     line and buttons, then what failed or was cancelled; 4.18), Exports and
+                     Imports (each also keeps its 10 most recent finished; a waiting export is
+                     listed under Exports)
 Configuration      full-width — the setup checklist; each step drills in:
                      GPU / CUDA                          accelerator status + CUDA doctor (§1)
                      Hugging Face access                 token for gated downloads (§1)
@@ -1107,11 +1116,82 @@ settings are built the same way, from the chosen tracker's `config_model`
 Two tests hold the line: a source scan for bare constructions, and a walk over every built
 config form asserting its spin boxes are the shared ones (`tests/gui/test_spin_widgets.py`).
 
-**The compute target is one widget.** `ComputeTargetRow` (`detail/gui/compute_target.py`)
-owns the backend combo, the CUDA device number, and the greying that ties them together;
-`add_to(form, prefix)` places its two rows, `set_backends` narrows it to what a chosen model
-supports, `compute_target()` reads it. Nine copies had drifted apart before it existed, one
-of which had lost the greying entirely.
+**The launch body is Start from and one module's form, for every launch window.**
+`LaunchBody` (`detail/gui/launch_body.py`) is a `QObject`, not a widget: it gives the window
+that hosts it two widgets to place, `head` (the Start from row and its note) and
+`config_area` ("Configuration:" and the module's form), and holds no recording list and no
+buttons. The two launch windows each built their own copy of all of it before, and the
+copies had drifted: only the processing window greyed the recordings its chosen upstream run
+does not cover.
+
+| member | what it is |
+|---|---|
+| `LaunchBody(experiment, family, module_id, *, parent=None)` | `family` is `"processing"` or `"analysis"`: which registry the form comes from and which runs Start from lists |
+| `head`, `config_area`, `form` | the two widgets the host places, and the module's `ConfigWidget` |
+| `set_module(module_id)` | rebuild the form at that module's defaults, and list its starting points |
+| `load(config)` | set the form **to** a starting point: its defaults, then `config`'s settings, then the note of what could not be restored. What a Start from pick does, and what a window does with a run it was seeded with |
+| `set_recordings(recordings)` | hand the form the checked recordings; a form that reads disk for each is given them off the UI thread (`resolve_recordings` in a `BackgroundCall`, with the generation guard) |
+| `covered_recording_ids()` | the recordings handed over that the form's chosen upstream run covers, `None` for all. One still being resolved counts as covered |
+| `validation_error()` | why the form cannot be launched as it stands: the recordings could not be read, or the form's own error |
+| `launch_config()` | the form's `config()`. A form with a compute row puts its `ComputeTarget` there itself; a form without one sends no `compute` key |
+| `set_busy(busy)` | grey Start from and the form while a launch runs |
+| `coverage_changed` | the form's chosen upstream run changed: the host marks its recordings again. The body says it itself once a selection is installed, since not every form does |
+| `changed` | any setting changed, a Start from pick was made, or a resolution of the recordings landed: the host reads `validation_error()` again |
+
+`changed` is fed by `ConfigWidget.changed`, which no form connects by hand:
+`ConfigForm.finish()` calls `forms.watch_inputs(host)`, which connects every input below the
+form through `forms.connect_change`, once per widget. A form emits it itself only where what
+it validates changes with no input changing (the querying form's behaviors, set in a dialog).
+Guard: `tests/gui/test_config_changed.py`, over every registered module form, with a
+stand-in form that never calls `finish()` as its negative case.
+
+**The compute target is one widget, and its GPUs are the computer's, ticked.**
+`ComputeTargetRow` (`detail/gui/compute_target.py`) owns the Backend combo, the GPUs row and
+the greying that ties them together; `add_to(form, prefix)` places its two rows,
+`set_backends` narrows it to what a chosen model supports, `compute_target()` reads it. Nine
+copies had drifted apart before it existed, one of which had lost the greying entirely. It
+is a `QObject` parented to its Backend combo, so a window finds every row it holds with
+`findChildren(ComputeTargetRow)`.
+
+- **`GpuChoice`** is the GPUs row: one tick box `Any free GPU`, then one for each GPU of a
+  reading of the computer's GPUs (`core/gpu_state.read_gpus`), labelled
+  `GPU {index} · {name}`, in a `FlowLayout`. Ticking a GPU unticks `Any free GPU`; ticking
+  `Any free GPU` unticks the GPUs; unticking the last GPU ticks `Any free GPU` again. It
+  starts on `ComputeChoice`'s default. It was a number box from 0 to 8 before, which offered
+  GPUs the computer does not have and named none of them. A row that wraps asks for the
+  height its tick boxes need (`_fit_height`): a form inside a window's scroll is sized from
+  hints, and a wrapped row is taller than its hint.
+- **One reading for each window, off the UI thread** (`share_gpu_reading`): asking the
+  driver can take a while and can hang, so no row asks. `Dialog` asks for the window's
+  reading when it is shown, and a GPUs row asks when it is shown with none, which covers a
+  form that is not in a dialog (Quick segment) and a form built after its window was shown
+  (a launch window's form, when the module changes). The reading is taken once, in a
+  `BackgroundCall` whose receiver is a child of the window, and handed to every row the
+  window holds. One that could not be read (`UNREADABLE`) is taken again when a row without
+  a reading asks.
+- **No GPU listed by number.** Until the reading lands, and for a reading that is `NONE` or
+  `UNREADABLE`, only `Any free GPU` is offered, with the reading's reason beside it in
+  `MUTED` (the reading's error; for `NONE`, `gpu_state.NO_DRIVER_LIBRARY`).
+- **Greyed, or hidden.** While the backend is not cuda the row is greyed with the tooltip
+  `GPUs apply to the cuda backend.`: greyed, not hidden, because the Backend combo is one
+  click away. On a Mac (the reading is `SKIPPED`) the row is hidden, since cuda is never
+  offered there, and the Advanced Settings header that counts its rows is told
+  (`AdvancedSection.rows_changed`). A Mac's reading asks no driver and reads no file, so the
+  row takes it when it is built and is never shown first.
+- **Labels and help are `ComputeChoice`'s** (`configs/compute.py`, fields `backend` and
+  `gpus`), read through `_pydantic_form.field_meta`: none is written in the widget. With a
+  `prefix` the labels read `{prefix} backend:` and `{prefix} GPUs:`. The help is the
+  tooltip of the label and of the control; the rows have no `?` button.
+- **`compute_target()`** builds `ComputeChoice(backend=…, gpus=…)` and returns its
+  `to_target(supported_backends)`: `Any free GPU` gives `any_free_gpu=True,
+  device_indices=None`, ticked GPUs give `device_indices=[…]`, by the reading's numbers,
+  the ones `nvidia-smi` shows. A widget never builds a `ComputeTarget` by hand.
+- **Start from does not restore it**: where a run runs belongs to the computer the user
+  sits at, so a pick leaves the row on any free GPU.
+- **Every embedder shows it**, found by a scan of `detail/gui/` for `ComputeTargetRow()`,
+  not by a list (`tests/gui/test_compute_target.py`): detection, embedding, keypoint
+  detect, Label a dataset, Train model, Distill's two rows, the keypoint distill form's two
+  rows and Quick segment.
 
 `set_backends` offers only what the model **and this machine** have in common
 (`core/utils.available_backends`). Passing a component's own list straight through put
@@ -1206,8 +1286,26 @@ are `_EXPERIMENT_NODE_KINDS` and `_EXPERIMENT_ITEM_KINDS`.
 
 **The status check.** One `QTimer` every `STATUS_CHECK_S` (10 s), and once at start. Each tick
 runs `_status_facts` in a `BackgroundCall`, unless the last is still running. `StatusFacts` is
-Qt-free and has one fact today, `held`; later facts join that class and that timer, never a
-second timer. `held is False` for the experiment still active calls `_on_lock_lost`, which
+Qt-free and holds three facts, each read through its own API in its own `try`, so one that
+cannot be read stays `None`, is logged, and hides no other: `held` (the active experiment's
+hold), `code_changed` (Detail's code differs from what this app started with) and
+`queue_notice` (below). Later facts join that class and that timer, never a second timer.
+
+**The queue's notice.** `queue_notice` is what the job queue of this computer has to say:
+`Queue.restart_notice()` while a restart has paused entries, then `Queue.rebuilt_notice()`
+while the queue's file was put back, joined by a space when both hold (`app._queue_notice`);
+`""` when the queue was read and has nothing to say; `None` when it could not be read. It is
+shown by a second `StatusNotice` (`gui/status_notice.py`), built with the route text
+`Show Active processes →`, in the strip under the top buttons, after the code notice
+(*Detail was updated*) and before the export notice. Its `routed` signal switches to Active
+processes (`_switch_mode("runs")`). A strip of the window, not the status bar: at the bottom
+right corner nobody saw such a line (the module's docstring). Like the code fact it is about
+the computer, not about an experiment, so `_on_status_facts` acts on it before its return
+for "no experiment open". With `""` the notice hides; with `None` (a read that failed) it
+stays as it was. A user's own pause is not announced. A computer whose id cannot be read has
+no queue folder and nothing queued: that reads as `""`, and is not logged at every check.
+
+`held is False` for the experiment still active calls `_on_lock_lost`, which
 checks with `Experiment.lock_holder` that another computer really has it (no lock, this
 computer's lock and an unreadable one are not a take-over), cancels the import queue, stops
 the preview queue and closes the experiment (which writes nothing after a lost hold), and
@@ -1217,6 +1315,22 @@ experiments list **without** asking about unsaved edits, whose save would be ref
 
 **Quit** closes the active experiment on both quitting paths. Home, Active processes and the
 export window read through a bare `Experiment(dir)` and take nothing.
+
+**The quit prompt counts the runs that wait.** `app._quit_message(active, waiting)` is pure
+and module-level. `waiting` is `api.active.waiting_ids(experiment)`: those of the open
+experiment's active runs that wait in the job queue, imports left out. Nothing of them runs,
+so they are counted in a line of their own (`_waiting_line`: `1 run is waiting in the queue.
+It starts when a GPU is free, with Detail closed.`, or `{n} runs are waiting in the queue.
+They start when a GPU is free, with Detail closed.`) and in no other sentence. **Leave
+running & quit** leaves them in the queue; **Cancel runs & quit** cancels them with the rest,
+through each kind's cancel, which tells the queue first.
+
+**The app tells the queue it is open.** An interactive tool in the app may load a model on a
+GPU without being in the queue. So that the queue does not take that memory for another
+program's, `gui/__main__.py::main` sends `Queue.local().hello("app")` once the window is
+built, off the UI thread, and `Queue.local().bye()` when the app stops. Neither starts a
+scheduler and neither waits for an answer. The window's own start also calls
+`queue_store.wake()` in a `BackgroundCall`, so runs that waited before a restart carry on.
 
 **Launch refusals.** `gui/refusals.py::show_refusal(parent, title, exc)` is the one function a
 window that starts a run shows a refusal through: the exception's text alone for
@@ -1244,6 +1358,18 @@ moment.*), as the export window answers while it submits. A button on a page (th
 distill pages' **Resume**) starts it through `gui/busy.py::run_busy`, which covers the page,
 and greys the button. `tests/gui/test_ui_thread_blocking.py` has every launch method among its
 seams; `tests/gui/test_launch_windows.py` drives the six windows.
+
+**A queue that does not answer is the one refusal that closes the window.** A launch adds
+its run to the job queue (the last stage its status line shows is `Adding to the queue`).
+When the queue does not answer in time the launch raises `QueueNotAnsweringError`, with a
+text of its own: the run **was** added, its record exists as `pending`, and the next
+scheduler starts it. A second click on Run would add a second run. So
+`launch_in_background` shows the message through `show_refusal` and then accepts the window
+with `run_handle` left `None`. What opened the window treats that as "queued, nothing to
+open": the shell's `_on_run_launched(None)` and its siblings call
+`_refresh_lists_after_queued`, which refreshes the rail and the list on screen and opens no
+run page. The fit windows launch through the same function, so the pages that open them do
+the same. Every other refusal leaves the window open with its form given back.
 
 ### 4.2 New-experiment dialog *(modal)*
 - **Purpose:** create an experiment.
@@ -1357,18 +1483,53 @@ cross-references above do not silently renumber.
   `workers.create_recordings`. That function and `workers.BulkCreateRecordingsWorker` had no
   caller, and were removed in #509: a second import → render mapping, the shape §6 forbids.
 
-### 4.13 Launch-run dialog *(modal — the new experiment-level run path)*
-- **Purpose:** configure + launch a processing run over a recording selection.
+### 4.13 The launch window *(modal; one class for every launch)*
+- **Purpose:** configure and launch a run over a recording selection: a processing run or an
+  analysis run.
+- **One class, `LaunchWindow`** (`gui/launch.py`), a `Dialog` with `fits_content = True`. A
+  family's subclass states what differs and nothing else: `LaunchRunDialog`
+  (`family = "processing"`) and `LaunchAnalysisDialog` (`family = "analysis"`), the names
+  their callers already use. What differs is a fact of the family: which modules are listed
+  and in what order (`_listed_modules`, `_module_text`), what makes a recording eligible
+  (`_requires`: the module's `upstream` for processing, every `requires` entry for analysis),
+  the call that launches (`_work`: `Experiment.run_processing` or `Experiment.run_analysis`),
+  the window's titles, and whether a launch can be stopped part-way (`stoppable`).
+  Everything a user sees is built once.
+- **Order, top to bottom:** Module; the body's `head` (Start from and its note); the
+  recordings list with **Select all** and **Clear**; the body's `config_area`; the status
+  line; **Run** and **Cancel**. Start from and the module's form are the window's
+  `LaunchBody` (§3.2 *The launch body*).
 - **→ API:**
-  - module picker ← `PROCESSING_MODULES` (registry, §6.5) paired with its `ModuleUI` (§3.2)
-  - recording multi-select ← `Experiment.recordings`, each annotated with **eligibility** (is `module.upstream` complete for it? derived from per-recording run status) — ineligible recordings disabled with a reason
-  - config ← the module's `config_widget()`, which embeds its iteration tool (prompt-test F5 / render-preview F6) and pre-fills the settled config
-  - compute target (backend / devices): not a row of the dialog, but a row in the Advanced
-    Settings of each form that has one (`ComputeTargetRow`; detection, embedding and keypoint
-    detect — the tracking, keypoint track and analysis forms have none)
-  - `[Run]` → `Experiment.run_processing(module_id, recording_ids, config)` `(new)` → fans out to per-recording `Recording.run` (§6.5)
-- **States:** validation (no/zero-eligible recordings, invalid config → the form's
-  `validation_error()` shown in a message box when Run is clicked).
+  - module picker ← `PROCESSING_MODULES` or `ANALYSIS_MODULES` (registry, §6.5) paired with
+    its `ModuleUI` (§3.2)
+  - recording multi-select ← `Experiment.recording_listing()`, each annotated with
+    **eligibility**: ineligible recordings are disabled with what they need. **Both
+    families grey the checked recordings the form's chosen upstream run does not cover**
+    (`_mark_uncovered`, on the body's `coverage_changed`), with `(not in the selected run)`:
+    the row keeps its tick, and `_selected_recordings` skips a greyed row
+  - config ← the module's `config_widget()`, which embeds its iteration tool (prompt-test
+    F5 / render-preview F6) and pre-fills the settled config
+  - compute target: not a row of the window, but the Backend and GPUs rows in the Advanced
+    Settings of each form that has them (`ComputeTargetRow`; detection, embedding and
+    keypoint detect: the tracking, keypoint track and analysis forms have none)
+  - `[Run]` → the family's call, through `launch_in_background` (4.1a), with the body's
+    `launch_config()`
+- **Seeds.** A next-step seed (`{"module_id", "recording_ids", "upstream_specs"}`) selects
+  the module, pre-checks the recordings and hands the upstream specs to the form. A run seed
+  (`seed_config(record)`) selects the module and loads the run's settings through the body's
+  `load`; it does not pre-check recordings.
+- **Run is greyed, with its reason, while the window cannot launch.** Run is enabled only
+  when at least one available recording is checked and the body's `validation_error()` is
+  `None`. Greyed, its tooltip and the status line give the first reason: `Select at least
+  one recording.`, or the form's error. It is evaluated again on the body's `changed`, on
+  each selection change, when a resolution of the recordings lands, and when the window
+  becomes the active one again (a dialog a form opened has closed). The check at the click
+  stays, in a message box, because a resolution may land between the last evaluation and
+  the click. It used to be only that message box.
+- **States:** the status line shows each stage the launch reports (`Validating` with the
+  recording it is on, `Resolving shared settings`, `Copying Detail's code`), ending with
+  `Adding to the queue`. The window then closes and the run's page opens while the run still
+  waits (4.19). A queue that does not answer closes the window with no page (4.1a).
 
 ### 4.14 Run detail — summary / management *(content-area detail)*
 - **Purpose:** progress + results + manage one run.
@@ -1425,6 +1586,118 @@ on the UI thread (§1.1). Seeding a fresh run remains the right shape for the **
 - **→ API:** a whole-recording frame scrubber + an anchor-event picker; `[Set offset]` → `offset_ns = frame_t_ns(frame) − anchor_t_ns` → `set_stream_offset`. Needs a video part.
 - **Reached only for an external-clock stream** (`clocks.needs_alignment`); a video-anchored stream never opens this dialog (its `[Sync to video]` is disabled). The anchor picker reads `t_ns` + `label` by index, so it tolerates either row shape (events / interval).
 
+
+### 4.18 Active processes — the job queue's screen *(banner mode; `gui/active_processes.py`)*
+- **Purpose:** see and manage this computer's job queue, across every experiment
+  (`DESIGN_PLAN.md` §6 *Managing the queue*, §15 *In the app*). The page keeps its three
+  sections; the Runs section is the queue.
+
+```
+Runs
+Queue: running. 1 running, 4 waiting.          [Pause queue] [Resume cut-off runs] [Queue settings…]
+1 running · 4 waiting · 1 failed — double-click a row to open it
+  order | experiment | what      | run     | status                | GPU | started
+  1     | …          | detection | run_021 | detection · 14 of 50  | 0   | …
+  2     | …          | tracking  | run_022 | waiting for a GPU     |     | …
+        | …          | detection | run_017 | failed                |     | …
+[Move up] [Move down] [Pause] [Start anyway] [Cancel run]
+Exports …
+Imports …        (and one row for the open experiment's preview builds)
+```
+
+- **The queue's line** (`QueueBar`) shows `QueueState.headline`. Then **Pause queue** or
+  **Resume queue**, by `QueueState.paused_reason`; **Resume cut-off runs**, shown while
+  `QueueState.cut_off` is above 0, which sends `resume_entry` for each entry a restart
+  paused, in queue order, in one `run_busy` call, and ends no pause the user made; and
+  **Queue settings…**. While `Queue.rebuilt_notice()` is not `None` its text is under the
+  line, in `MUTED`. A queue file that cannot be read shows `The queue file could not be read
+  ({error}).` in `ERROR` and greys the line's buttons with that text as their reason; the
+  rows stay. The bar reads nothing and sends nothing: the page hands it each reading. It is
+  hidden until the first one.
+- **Columns** (`_COLUMNS`, the columns of `detail queue list`): order, experiment, what, run,
+  status, GPU, started, from the fields the queue put on `ActiveRun`. order is `position`, a
+  numeric cell, blank for a row that is not in the queue and sorted after every place;
+  status is the entry's `status_text` for a row in the queue, else the record's status; GPU
+  is `gpus` joined with `, `; started is the record's `created_at`. Rows come in queue
+  order, then the rows not in the queue, newest first. The table sorts by any header.
+- **The caption** counts through `SUMMARY_BUCKET`: `pending` is the bucket `waiting`, named
+  after `running` (`1 running · 4 waiting · 1 failed`). A video import that waits in the
+  app's own import queue also reads `pending`; `_bucket` counts it as running, read off
+  `RunKind.survives_quit`, never off the import kind.
+- **The buttons under the table act on the selected row** (`row_buttons`, pure). With no
+  row selected each is greyed with `Select a run in the list first.` For the selected row,
+  with `E` its entry in the last reading of the queue:
+
+  | button | enabled when | greyed with | does |
+  |---|---|---|---|
+  | **Move up** / **Move down** | `E` exists and is not first / last | `Only work in the queue can be moved.` · `Already first in the queue.` / `Already last in the queue.` | `Queue.move(E.id, by=-1)` / `by=1` |
+  | **Pause** / **Resume** (one button; its text follows `E.paused`) | `E` exists | `Only work in the queue can be paused.` | `Queue.pause_entry` / `Queue.resume_entry` |
+  | **Start anyway** | the code of `E.waiting_for` is `gpu_other` (the app goes by the code, never by the sentence) | `{label} is not waiting for a GPU that another program is using.` | the question below, then `Queue.start_anyway(E.id)` |
+  | **Cancel run** | anything of `E` ever left `waiting` (`_has_started`); or the row is an active run that is not in the queue | `Nothing has started yet; Remove from queue takes it out.` · `This run has ended.` | `pages._confirm_and_cancel` with the question that run's own page asks (`pages.CANCEL_QUESTIONS`), then `Queue.cancel(E.id)`; for a row not in the queue, the cancel its kind names in `api.active.RUN_KINDS` |
+
+- **Start anyway asks first**, with `api.queue.start_anyway_question` and the three figures
+  of `api.queue.start_anyway_figures`, read off the UI thread before the question is shown.
+  The question is declared in `requirements._CONFIRMATIONS`.
+- **Remove from queue is not under the table** (§1.1): it is on the run's page (4.19).
+- **Every change is a request another process answers**, within up to ten seconds, so each
+  goes through `run_busy`, with every button of the queue greyed (`Waiting for the queue…`)
+  until the answer. A refusal (`QueueRefusedError`, `QueueNotAnsweringError`, any
+  `QueueError`) is shown in a box titled `Queue`, with its message alone (`show_refusal`).
+- **Queue settings…** opens `QueueSettingsDialog`: one row built from
+  `configs/queue.py::QueueSettings.cpu_slots` with `_pydantic_form.field_widget`, so its
+  label, bounds and help are the model's. It opens on `QueueState.cpu_slots`; OK sends
+  `Queue.set_cpu_slots(n)` through `run_busy`, and the window is held open until the answer.
+- **Two reads, both off the UI thread.** While the page is shown (`showEvent` /
+  `hideEvent`) a `QTimer` every `QUEUE_POLL_S` (2 s) starts a
+  `BackgroundCall(_read_the_queue, receiver=self)`, unless the last still runs. Its answer
+  updates the line, the order, status and GPU cells of the rows in the queue, where they
+  are, and the buttons. The record scan (`api.active.list_active`) runs again only when the
+  entries, their order or their states differ from what the last scan saw (`_signature`).
+- **A row's identity is its queue entry**, or `(kind, experiment_dir, run_id)` when the
+  queue does not list it (`_row_key`), never its place in the list: the selection and the
+  scroll survive a refill.
+- **Preview builds are listed.** While the open experiment's preview queue builds, the
+  Imports section has one more row that opens nothing: the experiment in its experiment
+  cell and `building previews · {k} of {n}` in its status cell. The page takes the counts
+  as a callable from the shell (`PreviewQueue.counts`), so it reads no file for the row.
+
+### 4.19 A run's page while the run waits *(`gui/run_queue.py::QueueRunRow`)*
+- **Purpose:** say why a run waits and where it is in the queue, on the run's own page, and
+  hold the two actions that belong there.
+- **Where:** on every run page, under the page's heading and above its `LiveRunPanel`:
+  `RunDetailPage` and the pages built on `_FitDetailPage` (`DatasetDetailPage`,
+  `ExportRunDetailPage`, `ModelDetailPage`, `DistillRunDetail`, `AnalysisRunDetailPage`).
+  Both scaffolds build theirs through `pages._queue_row`.
+- **Shown** while `Queue.local().find(experiment.dir, kind, run_id)` names an unfinished
+  entry that a scheduler has listed (`position` above 0); hidden otherwise, so the page of a
+  run that is not in the queue is the page it was. A run whose `add` no scheduler has
+  answered yet has no place and no waiting text, and the row stays hidden for it.
+- **The line** (`queue_line`) is the entry's waiting text, then its place: `waiting for a
+  GPU · number 3 in the queue`; for a paused entry `paused · number 3 in the queue`; for an
+  entry that waits for nothing, its place alone. It is one line that never widens the page:
+  cut with an ellipsis where it does not fit, with the whole line as its tooltip. The page
+  draws no second bar for the wait.
+- **Remove from queue:** enabled while no piece of the entry ever left `waiting`. Greyed
+  with the scheduler's own refusal (`remove_refusal`): `{label} has started, so it cannot be
+  removed. Cancel it instead.`, or `{label} has a cancelled recording, so it cannot be
+  removed. Cancel the run instead.` It asks first with `api.queue.remove_question`, read off
+  the UI thread, which has two texts (a run whose record the launch created; a retry or a
+  resume), declared in `requirements._CONFIRMATIONS`. Then `Queue.remove` through
+  `run_busy`. When the record went with the entry, `removed` takes the shell to the run's
+  index, as `on_deleted` does after **Delete run**; for a retry's or a resume's entry the
+  record was put back, and the page reads it again and stays.
+- **Pause** / **Resume:** `Queue.pause_entry` / `Queue.resume_entry`, as under the table in
+  4.18.
+- **The page's own cancel button is the row's to grey** (`govern_cancel`): for an entry
+  with nothing started it is greyed with `Nothing has started yet; Remove from queue takes
+  it out.` That is Cancel run, Cancel dataset, Cancel export, Cancel model, Cancel distill
+  and Cancel analysis. Only the app greys it: the API and the command line still cancel a
+  run that has not started. For an entry a restart cut off it stays enabled.
+- **Reading:** the row reads no file when it is built. While the page that holds it is
+  shown, a `QTimer` every `QUEUE_POLL_S` starts one `Queue.find` in a `BackgroundCall`,
+  unless the last still runs. When the entry starts, changes or leaves, `changed` makes the
+  page read its record again and attach its live progress (`pages._queue_changed`). A read
+  that fails leaves the row as it was and is logged once for each reason.
 
 ### API additions §4 needed (status)
 All **built**:
@@ -1500,13 +1773,17 @@ detail/gui/
 ├── requirements.py      # the checked structural requirements; generates its own doc page
 │
 │  # --- feature surfaces ---------------------------------------------------------
-├── launch.py            # 4.13 launch dialog; hosts ModuleUI.config_widget
+├── launch.py            # 4.13 the launch window: one class, a subclass per family
+├── launch_body.py       # Start from + one module's form, shared by every launch window
+├── compute_target.py    # the Backend row and the GPUs row (GpuChoice), one reading per window
 ├── start_from.py        # the Start from row: defaults / baselines / previous runs
 ├── run_activity.py      # LiveRunPanel — the live run page
 ├── run_units.py         # one row per unit, a unit per run kind, GROUP_ABOVE
 ├── unit_rows.py         # the rows themselves: name, bar, status
 ├── result_views.py      # ResultView / MultiViewWorkspace — an analysis run's cards and views
-├── active_processes.py  # the Active processes banner mode
+├── active_processes.py  # the Active processes banner mode: the job queue's screen (4.18)
+├── run_queue.py         # QueueRunRow: a run's page while the run waits (4.19)
+├── status_notice.py     # one line of news under the top buttons: Detail updated, the queue
 ├── import_queue.py      # the non-blocking recording-import queue (§1.3)
 ├── preview_jobs.py      # video preview builds, queued in the background (§3)
 ├── node_cache_jobs.py   # node-cache builds that outlive the page that started them (§22)
