@@ -85,6 +85,7 @@ from detail.gui.active_processes import (  # noqa: E402
 )
 from detail.gui.app import _quit_message  # noqa: E402
 from detail.storage import experiment_lock  # noqa: E402
+from detail.storage import queue_store  # noqa: E402
 from detail.storage import recording as recording_store  # noqa: E402
 from tests import queue_files  # noqa: E402
 from tests.gui import queue_rows  # noqa: E402
@@ -639,9 +640,16 @@ def workspace(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def queue(workspace) -> queue_rows.FullQueue:
+def queue(workspace, monkeypatch) -> queue_rows.FullQueue:
     """Five runs in the queue, one of each thing a row can be, and one failed run the
-    queue does not list (`tests/gui/queue_rows.py::full_queue`)."""
+    queue does not list (`tests/gui/queue_rows.py::full_queue`).
+
+    **No scheduler is started on it.** The app wakes the queue once when it starts
+    (`MainWindow.__init__`), and a queue file that holds work with no scheduler running
+    is exactly what a wake starts one for: a real scheduler would then act on these
+    hand-written entries under the test. That wake is not these tests' subject
+    (`tests/gui/test_queue_on_open.py` has it), so it is stood in for."""
+    queue_rows.no_wake(monkeypatch)
     return queue_rows.full_queue(workspace)
 
 
@@ -1720,6 +1728,9 @@ def test_the_queues_screen_fits_a_laptop_window_with_a_full_queue(
     ), "the longest waiting text is cut"
     assert view.horizontalScrollBar().maximum() == 0, "the Runs table scrolls sideways"
     assert _cells(page, page._imports)[-1][3] == "building previews · 2 of 5"
+    assert (
+        not queue_store.scheduler_alive()
+    ), "the app started a scheduler on this queue"
     if _RENDER_DIR:
         window.grab().save(str(pathlib.Path(_RENDER_DIR) / "active_processes_full.png"))
         queue_files.spoil_queue()

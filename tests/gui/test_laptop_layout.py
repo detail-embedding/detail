@@ -499,6 +499,9 @@ def test_active_processes_fits_a_laptop_window_with_a_full_queue(
     from tests.gui.conftest import drain_until
 
     monkeypatch.setattr(locations, "experiments_root", lambda: tmp_path)
+    queue_rows.no_wake(
+        monkeypatch
+    )  # the app's wake at its start would start a scheduler
     queue_rows.full_queue(tmp_path)
     window = MainWindow()
     window.resize(*LAPTOP)

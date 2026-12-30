@@ -6,7 +6,9 @@ it, with the helper every reader of the queue is tested against
 (``tests/queue_files.py``), from entries the one builder of an entry made
 (``tests/queue_stand_in.py``). The run records are written as a launch leaves them. So a
 screen built over this workspace reads what it would read beside a real queue, and a test
-that clicks a button spies the ``Queue`` method the button calls.
+that clicks a button spies the ``Queue`` method the button calls. A test that builds the
+whole app over it calls :func:`no_wake` first: the app wakes the queue when it starts, and
+a wake of a queue that holds work starts a scheduler.
 
 :func:`full_queue` is the one shape the screen's tests share: five runs in the queue, one
 of each thing a row can be (running on a GPU, waiting for a GPU, waiting for a GPU another
@@ -20,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from detail.api.experiment import Experiment
+from detail.storage import queue_store
 from detail.storage import runs as runs_store
 from tests import queue_files
 from tests import queue_stand_in
@@ -51,6 +54,16 @@ GPUS = [
         "other_pids": [4242],
     },
 ]
+
+
+def no_wake(monkeypatch) -> list[int]:
+    """Stand in for the wake of the queue (``queue_store.wake``), which the app calls
+    once when it starts: with a hand-written queue file that holds work and no
+    scheduler, a wake would start a real one, which would then act on the entries a
+    test wrote. Returns the calls made, one item each."""
+    woken: list[int] = []
+    monkeypatch.setattr(queue_store, "wake", lambda: woken.append(1))
+    return woken
 
 
 def write_run(
