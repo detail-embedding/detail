@@ -535,6 +535,23 @@ def test_a_command_opens_its_experiment_when_the_queue_cannot_be_woken(
     opened.close()
 
 
+def test_the_queue_that_cannot_be_woken_is_said_once_for_a_command(
+    experiment, monkeypatch
+):
+    """``detail queue cancel`` wakes the queue at its start, and again when it opens the
+    run's experiment. The warning was printed for each."""
+    entry = queue_files.listed(_run_entry(experiment, "run_001", "detection"))
+    queue_files.write_queue([entry])
+    error = OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(queue_store, "wake", _raises_it(error))
+
+    with queue_files.no_scheduler_answers(monkeypatch):
+        result = _detail("queue", "cancel", entry["id"])
+
+    line = cli.COULD_NOT_WAKE_QUEUE.format(reason=error)
+    assert result.stderr.splitlines().count(line) == 1, result.stderr
+
+
 def test_any_other_error_of_waking_the_queue_still_stops_the_command(monkeypatch):
     """The negative case: only "the scheduler could not be started" is passed over.
     A fault in Detail is not."""
