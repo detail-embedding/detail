@@ -1307,12 +1307,14 @@ def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
 
     Returns:
         ``GPU {n} ran out of memory. It is also being used by {module} {run_id} in
-        {experiment}. Pause the queue, or choose another GPU.``, ``{module}`` being
-        the module of the entry's active step, ``{run_id}`` its run and
-        ``{experiment}`` its experiment's name. With no ``holder`` the second
-        sentence is left out.
+        {experiment}. Pause the queue, or choose another GPU. The GPU is free once the
+        running work finishes.``, ``{module}`` being the module of the entry's active
+        step, ``{run_id}`` its run and ``{experiment}`` its experiment's name. The last
+        sentence is there because a pause stops nothing midway. With no ``holder`` the
+        second and the last sentence are left out.
     """
     text = f"GPU {gpu_index} ran out of memory."
+    after = ""
     if holder is not None:
         steps = [step for step in holder.steps if step.state != "done"]
         step = steps[0] if steps else (holder.steps[0] if holder.steps else None)
@@ -1321,7 +1323,8 @@ def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
             f" It is also being used by {module} {holder.run_id} in "
             f"{holder.experiment_name}."
         )
-    return f"{text} Pause the queue, or choose another GPU."
+        after = " The GPU is free once the running work finishes."
+    return f"{text} Pause the queue, or choose another GPU.{after}"
 
 
 def gpu_memory_holder(gpu_index: int) -> QueueEntry | None:
