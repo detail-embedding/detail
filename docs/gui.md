@@ -204,6 +204,7 @@ stays selected.
 | `paused` | You paused this run. **Resume** lets it start. |
 | `cut off by a restart; resume it to run it again` | The computer restarted, or Detail stopped, while the run was going. **Resume**, **Resume cut-off runs** or **Cancel run**. |
 | `paused: this experiment is now open on LAB-PC-2` | Another computer has the run's experiment open ([One computer at a time](#one-computer)). The run waits until this computer has it again. |
+| `waiting: Detail cannot reach the experiment's folder /data/study (No such file or directory)` | The folder was moved or renamed, or its drive is not connected. The run starts once the folder is there again. If it is gone for good, `detail queue cancel` takes the run out of the queue ([CLI reference](cli.md#queue)). |
 | `waiting: Detail cannot read this computer's GPUs (…)` | See [Troubleshooting](troubleshooting.md#gpus-cannot-be-read). |
 | `waiting for a newer Detail: …` | See [Troubleshooting](troubleshooting.md#waiting-for-a-newer-detail). |
 

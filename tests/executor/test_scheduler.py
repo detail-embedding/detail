@@ -118,6 +118,7 @@ from __future__ import annotations
 
 import calendar
 import itertools
+import errno
 import json
 import ntpath
 import os
@@ -4502,6 +4503,31 @@ def test_an_experiment_that_cannot_be_taken_at_once_keeps_no_tick_waiting(
     assert sched.tick()
     assert _states_of(theirs[0]) == ["running"] and experiment_lock.held_here(stuck[0])
     assert _states_of(theirs[1]) == ["waiting"] and sum(slept) == 0
+
+
+def test_an_experiment_whose_folder_cannot_be_reached_says_so_with_its_path(
+    make, exp, tmp_path
+):
+    """The class: **every reason a thing failed for, told as the one that was thought
+    of**. A folder that was moved, or is on a drive that is not connected, was shown as
+    open on another computer, which sent its user to look for one."""
+    away = queue_stand_in.experiment(tmp_path / "away")
+    entry = queue_stand_in.job_entry(away)
+    away.rename(tmp_path / "moved")
+    sched = make()
+    _add(sched, entry)
+    text = (
+        f"waiting: Detail cannot reach the experiment's folder {entry['experiment_dir']}"
+        f" ({os.strerror(errno.ENOENT)})"
+    )
+    assert _states_of(entry) == ["waiting"] and sched.starts.calls == []
+    assert _waiting_for(entry) == ("experiment_unreachable", text)
+    assert _entry(entry)["status_text"] == text
+    # The look made no folder where the experiment was, and is made again at each tick.
+    assert not away.exists()
+    (tmp_path / "moved").rename(away)
+    assert sched.tick()
+    assert _states_of(entry) == ["running"] and experiment_lock.held_here(away)
 
 
 def test_a_hold_that_is_lost_stops_the_giving(make, exp):

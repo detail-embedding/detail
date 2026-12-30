@@ -430,6 +430,14 @@ def _reason(code: str, text: str) -> dict:
     return {"code": code, "text": text}
 
 
+def _open_on(computer: str | None) -> dict:
+    """The waiting reason for an experiment that another computer has open."""
+    return _reason(
+        "other_computer",
+        f"paused: this experiment is now open on {computer or 'another computer'}",
+    )
+
+
 # --------------------------------------------------------------------------- #
 # the GPUs, read off the tick
 # --------------------------------------------------------------------------- #
@@ -581,10 +589,10 @@ class Scheduler:
         self._rebuilt = False
         self._watch: _GpuWatch | None = None
         self._reading = gpu_state.READ_TOO_LONG
-        # Experiments: those this scheduler holds, those another computer has (with
-        # that computer's name), and those whose hold the keeper found lost.
+        # Experiments: those this scheduler holds, those it could not take (with the
+        # reason their entries wait for), and those whose hold the keeper found lost.
         self._held: set[str] = set()
-        self._elsewhere: dict[str, str] = {}
+        self._not_taken: dict[str, dict] = {}
         self._lost: set[str] = set()
         self._lost_lock = threading.Lock()
         # What one tick decides and the next steps of the same tick read.
@@ -2122,19 +2130,24 @@ class Scheduler:
                 experiment_lock.hold(key, wait=False)
             except experiment_lock.ExperimentInUseError as refused:
                 holder = refused.holder or self._holder(key)
-                self._elsewhere[key] = (
-                    holder.computer if holder is not None else "another computer"
-                )
-            except (OSError, experiment_lock.ComputerIdError) as failed:
+                self._not_taken[key] = _open_on(holder.computer if holder else None)
+            except experiment_lock.ComputerIdError as failed:
                 self._once(f"could not hold the experiment {key}: {failed}")
-                self._elsewhere[key] = "another computer"
+                self._not_taken[key] = _open_on(None)
+            except OSError as failed:
+                self._once(f"could not hold the experiment {key}: {failed}")
+                self._not_taken[key] = _reason(
+                    "experiment_unreachable",
+                    f"waiting: Detail cannot reach the experiment's folder {key} "
+                    f"({failed.strerror or failed})",
+                )
             else:
                 self._held.add(key)
-                self._elsewhere.pop(key, None)
+                self._not_taken.pop(key, None)
         for key in sorted(self._held - wanted):
             self._release(key)
-        for key in set(self._elsewhere) - wanted:
-            del self._elsewhere[key]
+        for key in set(self._not_taken) - wanted:
+            del self._not_taken[key]
 
     @staticmethod
     def _holder(key: str) -> experiment_lock.LockHolder | None:
@@ -2378,11 +2391,7 @@ class Scheduler:
             experiment = str(entry.get("experiment_dir"))
             reason = None
             if experiment not in self._held and (waiting or cut_off):
-                computer = self._elsewhere.get(experiment, "another computer")
-                reason = _reason(
-                    "other_computer",
-                    f"paused: this experiment is now open on {computer}",
-                )
+                reason = self._not_taken.get(experiment) or _open_on(None)
             elif cut_off:
                 reason = _reason(
                     "cut_off", "cut off by a restart; resume it to run it again"
