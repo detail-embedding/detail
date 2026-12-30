@@ -4834,8 +4834,10 @@ class Experiment:
         if errors:
             detail = "; ".join(f"{sid}: {err}" for sid, err in errors.items())
             raise ValueError(f"cannot retry run {run_id!r} — {detail}")
-        # What this retry replaces in the record, so that a refused `add`, or removing
-        # the entry from the queue, can put it back.
+        # The record as it is, for a launch that adds nothing to put back whole.
+        earlier = dict(record)
+        # What this retry replaces in the record, so that removing the entry from the
+        # queue can put it back.
         before = {
             "status": record.get("status"),
             "per_recording": {
@@ -4863,7 +4865,8 @@ class Experiment:
             )
             # It waits with no process: not with the pid of its earlier attempt.
             runs_store.clear_coordinator_pid(self._dir, run_id)
-            with _undone_unless_added(lambda: self._put_run_back(run_id, before)):
+            undo = functools.partial(self._put_run_back, run_id, before, earlier)
+            with _undone_unless_added(undo):
                 runs_store.write_run(self._dir, run_id, record)
                 # A cancelled run's sentinel outlives its coordinator; leave it and the fresh one
                 # stops on its first recording and re-records cancelled (cf. resume_training).
@@ -4906,24 +4909,32 @@ class Experiment:
                 local.add_run(run_dir, entry, code=code)
         return self.attach_run(run_id)
 
-    def _put_run_back(self, run_id: str, before: Mapping) -> None:
+    def _put_run_back(
+        self, run_id: str, before: Mapping, record: Mapping | None = None
+    ) -> None:
         """Put a processing run's record back as it was before a retry queued the run
-        again, from what the retry kept of it (an entry's ``record_before``): the
-        run's status, each reset recording's entry, and the run's libraries reference.
-        For a retry whose ``add`` the queue refused, and for one whose entry is removed
-        from the queue before anything of it started (``Queue.remove``)."""
-        record = runs_store.read_run(self._dir, run_id)
-        per_recording = dict(record.get("per_recording") or {})
-        earlier = before.get("per_recording") or {}
-        for sid, entry in list(per_recording.items()):
-            if sid in earlier:
-                per_recording[sid] = dict(earlier[sid])
-            elif entry.get("run_id") is None and (
-                entry.get("status") == JobStatus.PENDING.value
-            ):
-                del per_recording[sid]  # the retry gave it an entry; it had none
-        record["per_recording"] = per_recording
-        record["status"] = before.get("status")
+        again.
+
+        For a retry that added nothing (the queue refused its ``add``, or it failed
+        before), ``record`` is the whole record as the retry read it, and is written
+        as it is: the run's error text is in no other place. For a retry whose entry is
+        removed from the queue before anything of it started (``Queue.remove``) there
+        is only what the retry kept in the entry (its ``record_before``): the run's
+        status and each reset recording's entry. Both put the run's libraries reference
+        back."""
+        if record is None:
+            record = runs_store.read_run(self._dir, run_id)
+            per_recording = dict(record.get("per_recording") or {})
+            earlier = before.get("per_recording") or {}
+            for sid, entry in list(per_recording.items()):
+                if sid in earlier:
+                    per_recording[sid] = dict(earlier[sid])
+                elif entry.get("run_id") is None and (
+                    entry.get("status") == JobStatus.PENDING.value
+                ):
+                    del per_recording[sid]  # the retry gave it an entry; it had none
+            record["per_recording"] = per_recording
+            record["status"] = before.get("status")
         runs_store.write_run(self._dir, run_id, record)
         _put_libraries_back(
             runs_store.run_dir(self._dir, run_id), before.get("libraries")
@@ -5272,8 +5283,10 @@ class Experiment:
             raise ValueError(
                 f"distill run {run_id!r} is already complete — nothing to resume"
             )
-        # What this resume replaces in the record, so that a refused `add`, or removing
-        # the entry from the queue, can put it back.
+        # The record as it is, for a launch that adds nothing to put back whole.
+        earlier = dict(record)
+        # What this resume replaces in the record, so that removing the entry from the
+        # queue can put it back.
         before = {"status": record.get("status")}
         record["status"] = JobStatus.PENDING.value
         record["resume"] = True
@@ -5309,7 +5322,7 @@ class Experiment:
             )
             # It waits with no process: not with the pid of its earlier attempt.
             distill_store.clear_coordinator_pid(self._dir, run_id)
-            undo = functools.partial(self._put_distill_back, run_id, before)
+            undo = functools.partial(self._put_distill_back, run_id, before, earlier)
             with _undone_unless_added(undo):
                 distill_store.write_run(self._dir, run_id, record)
                 # A cancelled run's sentinel outlives its coordinator; clear it so the
@@ -5327,14 +5340,17 @@ class Experiment:
             )
         return self.attach_distill_run(run_id)
 
-    def _put_distill_back(self, run_id: str, before: Mapping) -> None:
+    def _put_distill_back(
+        self, run_id: str, before: Mapping, record: Mapping | None = None
+    ) -> None:
         """Put a distill run's record back as it was before a resume queued the run
-        again, from what the resume kept of it (an entry's ``record_before``): the
-        run's status and its libraries reference. For a resume whose ``add`` the queue
-        refused, and for one whose entry is removed from the queue before anything of
-        it started (``Queue.remove``)."""
-        record = distill_store.read_run(self._dir, run_id)
-        record["status"] = before.get("status")
+        again: whole, from ``record``, for a resume that added nothing; its status
+        alone, from the entry's ``record_before``, for one whose entry is removed from
+        the queue before anything of it started (``Queue.remove``), as
+        :meth:`_put_run_back` does. Both put the libraries reference back."""
+        if record is None:
+            record = distill_store.read_run(self._dir, run_id)
+            record["status"] = before.get("status")
         distill_store.write_run(self._dir, run_id, record)
         _put_libraries_back(
             distill_store.run_dir(self._dir, run_id), before.get("libraries")

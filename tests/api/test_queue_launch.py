@@ -446,26 +446,29 @@ def experiment(tmp_path):
     return made
 
 
-def _failed_run(experiment, module_id: str) -> None:
-    runs_store.write_run(
-        experiment.dir,
-        "run_001",
-        {
-            "id": "run_001",
-            "module_id": module_id,
-            "recording_ids": ["recording_000"],
-            "config": {},
-            "per_recording": {
-                "recording_000": {
-                    "run_id": "probe_01",
-                    "status": "failed",
-                    "error": "it failed",
-                }
-            },
-            "status": "failed",
-            "created_at": "2026-01-01T00:00:00Z",
+def _failed_run_record(module_id: str) -> dict:
+    """A run whose coordinator ended it: it has an error of its own beside its
+    recording's (``coordinator._mark_terminal``)."""
+    return {
+        "id": "run_001",
+        "module_id": module_id,
+        "recording_ids": ["recording_000"],
+        "config": {},
+        "per_recording": {
+            "recording_000": {
+                "run_id": "probe_01",
+                "status": "failed",
+                "error": "it failed",
+            }
         },
-    )
+        "status": "failed",
+        "error": "coordinator error: OSError: it stopped",
+        "created_at": "2026-01-01T00:00:00Z",
+    }
+
+
+def _failed_run(experiment, module_id: str) -> None:
+    runs_store.write_run(experiment.dir, "run_001", _failed_run_record(module_id))
 
 
 def _training_job(model_id: str = "model_001") -> TrainingJob:
@@ -486,7 +489,8 @@ def _failed_model(experiment) -> Path:
     mdir = models_store.model_dir(experiment.dir, "model_001")
     mdir.mkdir(parents=True)
     models_store.write_model_yaml(
-        mdir, {"id": "model_001", "name": "m", "status": "failed"}
+        mdir,
+        {"id": "model_001", "name": "m", "status": "failed", "error": "it failed"},
     )
     rundir.init_run_dir(mdir, _training_job())
     rundir.set_pid(mdir, 999_999)
@@ -625,29 +629,29 @@ def _launch_distill(experiment, followed, monkeypatch):
     )
 
 
-def _launch_resume_distill(experiment, followed, monkeypatch):
+def _failed_distill_record() -> dict:
     cpu = ComputeTarget.cpu().to_dict()
-    distill_store.write_run(
-        experiment.dir,
-        "distill_001",
-        {
-            "id": "distill_001",
-            "name": "m",
-            "status": "failed",
-            "error": "labeling failed",
-            "created_at": "2026-01-01T00:00:00Z",
-            "config": {
-                "source_recording_ids": ["recording_000"],
-                "label_compute": cpu,
-                "train_compute": cpu,
-            },
-            "stages": {
-                "label": {"status": "complete", "dataset_id": "dataset_001"},
-                "train": {"status": "failed", "model_id": "model_001"},
-            },
-            "resume": False,
+    return {
+        "id": "distill_001",
+        "name": "m",
+        "status": "failed",
+        "error": "training failed",
+        "created_at": "2026-01-01T00:00:00Z",
+        "config": {
+            "source_recording_ids": ["recording_000"],
+            "label_compute": cpu,
+            "train_compute": cpu,
         },
-    )
+        "stages": {
+            "label": {"status": "complete", "dataset_id": "dataset_001"},
+            "train": {"status": "failed", "model_id": "model_001"},
+        },
+        "resume": False,
+    }
+
+
+def _launch_resume_distill(experiment, followed, monkeypatch):
+    distill_store.write_run(experiment.dir, "distill_001", _failed_distill_record())
     followed.steps.clear()
     _noting_the_last_check(followed, monkeypatch)
     return experiment.resume_distill("distill_001")
@@ -1330,10 +1334,7 @@ def test_a_refused_add_puts_a_retried_run_back_as_it_was(
         experiment.retry_run("run_001")
 
     record = runs_store.read_run(experiment.dir, "run_001")
-    assert (record["status"], record["per_recording"]) == (
-        before[0]["status"],
-        before[0]["per_recording"],
-    )
+    assert record == before[0]
     # The reference the retry replaced is back, as the earlier start wrote it: the
     # retry's own named another entry.
     assert run_facts.read_libraries(earlier) == before[1]
@@ -1434,31 +1435,33 @@ def _no_new_distill(experiment) -> None:
     assert not distill_store.run_dir(experiment.dir, "distill_001").exists()
 
 
+def _said(record: dict) -> dict:
+    """A record as its launch or its test wrote it: without the format's number."""
+    return {key: value for key, value in record.items() if key != "schema_version"}
+
+
 def _the_retried_run_is_back(experiment) -> None:
     record = runs_store.read_run(experiment.dir, "run_001")
-    assert (record["status"], record["per_recording"]) == (
-        "failed",
-        {
-            "recording_000": {
-                "run_id": "probe_01",
-                "status": "failed",
-                "error": "it failed",
-            }
-        },
-    )
+    # The whole record, not the members a removed entry can put back: the run's own
+    # error was dropped by the retry, and lost by an undo that did not know of it.
+    assert _said(record) == _failed_run_record("launch_probe")
     run_dir = runs_store.run_dir(experiment.dir, "run_001")
     assert not (run_dir / run_facts.LIBRARIES_FILENAME).exists()
 
 
 def _the_resumed_model_is_back(experiment) -> None:
     mdir = models_store.model_dir(experiment.dir, "model_001")
-    assert models_store.read_model_yaml(mdir)["status"] == "failed"
-    assert rundir.read_status(mdir) == JobStatus.FAILED
+    model = models_store.read_model_yaml(mdir)
+    assert (model["status"], model["error"]) == ("failed", "it failed")
+    envelope = rundir.read_envelope(mdir)
+    assert (envelope["status"], envelope["error"]) == ("failed", "it failed")
     assert not (mdir / run_facts.LIBRARIES_FILENAME).exists()
 
 
 def _the_resumed_distill_is_back(experiment) -> None:
-    assert distill_store.read_run(experiment.dir, "distill_001")["status"] == "failed"
+    record = distill_store.read_run(experiment.dir, "distill_001")
+    # Its error and its ``resume`` too, which the resume replaced.
+    assert _said(record) == _failed_distill_record()
     run_dir = distill_store.run_dir(experiment.dir, "distill_001")
     assert not (run_dir / run_facts.LIBRARIES_FILENAME).exists()
 
