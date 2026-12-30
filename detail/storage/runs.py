@@ -174,10 +174,11 @@ def read_progress(experiment_dir: Path | str, run_id: str) -> dict | None:
         return None
 
 
-def set_coordinator_pid(experiment_dir: Path | str, run_id: str, pid: int) -> None:
-    """Record the detached coordinator's pid (the parent writes this right after
-    spawn) so reconcile/attach can tell a live coordinator from a dead one."""
-    rdir = run_dir(experiment_dir, run_id)
+def set_coordinator_pid(coordinator_run_dir: Path | str, pid: int) -> None:
+    """Record a detached coordinator's pid in its run folder, a processing run's or a
+    distill run's, so reconcile/attach can tell a live coordinator from a dead one and a
+    cancel can kill it. ``local.spawn_coordinator`` writes it right after the start."""
+    rdir = Path(coordinator_run_dir)
     rdir.mkdir(parents=True, exist_ok=True)
     path = rdir / COORDINATOR_PID_FILENAME
     tmp = path.parent / (path.name + ".tmp")

@@ -25,6 +25,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from detail.api import recording as recording_api
+from detail.core import codefiles
+from detail.core.errors import CodeChangedError
 from detail.core.errors import UserInputError
 from detail.core.progress import ThrottledProgress, remaining_seconds
 from detail.core.utils import transcode_parallelism
@@ -139,7 +141,16 @@ def create_shell(experiment, spec: RecordingImportSpec):
 def create_shells(experiment, specs: list[RecordingImportSpec]) -> None:
     """Create every recording up front (so the whole bout is visible at once):
     metadata-only → ``ready``, video/stream → ``queued``. Fast (filesystem only) —
-    safe to call on the UI thread; the slow import is :func:`import_pending`."""
+    safe to call on the UI thread; the slow import is :func:`import_pending`.
+
+    Raises:
+        CodeChangedError: a spec has video or streams to import and Detail's code
+            changed since this process started. No recording is created.
+    """
+    if any(spec.has_deferred_work for spec in specs):
+        # An import's helper processes start from the checkout: after an update they
+        # would run new code under this process's old code, as a run would (§15).
+        codefiles.require_unchanged()
     for spec in specs:
         create_shell(experiment, spec)
 
@@ -356,8 +367,21 @@ def import_pending(
     CPU transcode is parallelized across recordings when
     :func:`~detail.core.utils.transcode_parallelism` is > 1 and more than one
     recording has deferred work; otherwise it runs sequentially (which also keeps the
-    strict cancel-before-each-spec semantics)."""
+    strict cancel-before-each-spec semantics).
+
+    Raises:
+        CodeChangedError: Detail's code changed since this process started. Checked
+            once, before any recording of the batch is imported; the batch's recordings
+            are marked ``cancelled``, as a Cancel marks them, so they can be imported
+            again once Detail has been restarted.
+    """
     deferred = [s for s in specs if s.has_deferred_work]  # empty ones already ready
+    if deferred:
+        try:
+            codefiles.require_unchanged()
+        except CodeChangedError:
+            _mark_cancelled(experiment, deferred)
+            raise
     try:
         return _import_pending(
             experiment,
@@ -373,13 +397,18 @@ def import_pending(
         # not reached would read `queued` (and the one mid-file `importing`) until the next
         # open found their owner gone and called them killed (issue #28, finding 14; #54).
         # Mark them the way a Cancel does, on the way out.
-        for spec in deferred:
-            with contextlib.suppress(Exception):
-                rdir = experiment.get_recording(spec.id).dir
-                status = recording_store.read_recording(rdir).get("import_status")
-                if status in recording_store.ACTIVE_IMPORT_STATUSES:
-                    recording_store.set_import_status(rdir, "cancelled")
+        _mark_cancelled(experiment, deferred)
         raise
+
+
+def _mark_cancelled(experiment, specs: list[RecordingImportSpec]) -> None:
+    """Mark each of ``specs`` whose import has not ended the way a Cancel marks it."""
+    for spec in specs:
+        with contextlib.suppress(Exception):
+            rdir = experiment.get_recording(spec.id).dir
+            status = recording_store.read_recording(rdir).get("import_status")
+            if status in recording_store.ACTIVE_IMPORT_STATUSES:
+                recording_store.set_import_status(rdir, "cancelled")
 
 
 def _import_pending(

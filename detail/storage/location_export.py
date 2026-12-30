@@ -13,6 +13,7 @@ import csv
 from pathlib import Path
 
 
+from detail.core import atomic
 from detail.core.ids import sorted_by_id
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
@@ -97,7 +98,7 @@ def discover_location_exports(experiment_dir: Path | str) -> list[str]:
 
 def read_location_csv(path: Path | str) -> tuple[list[str], list[tuple]]:
     """Read one location CSV into ``(columns, rows-of-strings)`` — for re-load / tests."""
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    with atomic.open_text(path) as f:
         reader = csv.reader(f)
         columns = next(reader)
         rows = [tuple(row) for row in reader]

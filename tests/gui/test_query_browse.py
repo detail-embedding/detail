@@ -118,8 +118,8 @@ def test_a_cut_behavior_fills_the_list_the_ethogram_and_the_filters_and_plays(
         ) == ["s1", "s2"]
 
         # The ethogram: a strip per searched recording, a band per kept match.
-        assert len(tab._band_rows) == 2
-        assert sum(len(rows) for rows in tab._band_rows) == len(kept)
+        assert len(tab._bands) == 2
+        assert sum(len(rows) for rows in tab._bands) == len(kept)
         assert (
             tab._ethogram_band._title
             == "Ethogram — kept time, click a match to play it"

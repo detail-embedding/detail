@@ -1,0 +1,28 @@
+schema_version: 1
+set: v1.3.0
+built_with: v1.3.0 · 2026-12-22 · acc0e7c
+commit: acc0e7c3940f0c3ede39636c258b665309b5db8f
+models: stand-in
+placeholder: <samples>
+plan:
+- recordings
+- metadata
+- streams
+- spatial
+- detection
+- tracking
+- archives
+- saved_setups
+- keypoints
+- embedding
+- analysis
+- comparison
+- fitting
+- exports
+- tools
+- previews
+- notes
+- settings
+files: 2925
+bytes: 6031549
+sha256: 7a2c77d58f01d6dab454badf716aeda71061c928b2cf5cb6eab8dace7cbdae5c

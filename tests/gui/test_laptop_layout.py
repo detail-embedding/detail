@@ -104,7 +104,7 @@ def _pump(qapp, ms: int) -> None:
 def laptop_run(qapp, fitted):
     """The real shell at 1440×847 with the fitted run's page open."""
     from detail.gui.app import MainWindow
-    from tests.gui.conftest import drain_busy_calls, drain_until
+    from tests.gui.conftest import drain_busy_calls, drain_until, read_hidden_tabs
 
     experiment, run_id = fitted
     window = MainWindow()
@@ -114,6 +114,7 @@ def laptop_run(qapp, fitted):
     window._open_analysis_run(run_id)
     page = window._content.widget(0)
     workspace = page.findChildren(ClusterWorkspace)[0]
+    read_hidden_tabs(workspace)
     assert drain_until(
         qapp,
         lambda: workspace._interpret._view is not None

@@ -1,3 +1,15 @@
+"""``core.atomic``: a file one process replaces, deletes or reads while another has it open.
+
+**The class: an operation Windows refuses for an instant, tried once.** Windows will not open,
+replace or delete a file at the moment another process is moving a new one into its place or
+holds it open; Linux and macOS never refuse, so nothing fails there. Every such operation goes
+through this module's retry: ``replace``, ``read_text``, ``open_text`` for a table, ``unlink``.
+``tests/pipeline/test_atomic_write_seam.py`` finds code that goes round it; these tests hold the
+retry itself, with refusals made on purpose so that they fail on every platform.
+"""
+
+import csv
+
 import pytest
 
 from detail.core import atomic
@@ -64,3 +76,24 @@ def test_replace_moves_file(tmp_path):
     atomic.replace(src, dst)
     assert dst.read_text(encoding="utf-8-sig") == "hello"
     assert not src.exists()
+
+
+def test_open_text_waits_out_an_open_refused_for_an_instant(tmp_path, monkeypatch):
+    """A table being replaced refuses an open on Windows for a moment (``instances.csv``)."""
+    path = tmp_path / "instances.csv"
+    path.write_text(
+        '\ufefflabel,note\ngroom\u00e9,"a\nb"\n', encoding="utf-8", newline=""
+    )
+    patch_module_time(monkeypatch, atomic, sleep=lambda _s: None)
+    refusals = [PermissionError(13, "Permission denied")] * 2
+
+    def refused_twice(path, *, newline, encoding):
+        if refusals:
+            raise refusals.pop()
+        return open(path, newline=newline, encoding=encoding)
+
+    monkeypatch.setattr(atomic, "open", refused_twice, raising=False)
+    with atomic.open_text(path) as handle:
+        rows = list(csv.reader(handle))
+    assert refusals == []
+    assert rows == [["label", "note"], ["groom\u00e9", "a\nb"]]

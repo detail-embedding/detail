@@ -142,17 +142,6 @@ def read_progress(experiment_dir: Path | str, run_id: str) -> dict | None:
         return None
 
 
-def set_coordinator_pid(experiment_dir: Path | str, run_id: str, pid: int) -> None:
-    """Record the detached coordinator's pid (the parent writes this right after spawn)
-    so reconcile/attach can tell a live coordinator from a dead one."""
-    rdir = run_dir(experiment_dir, run_id)
-    rdir.mkdir(parents=True, exist_ok=True)
-    path = rdir / COORDINATOR_PID_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    tmp.write_text(str(pid), encoding="utf-8")
-    atomic.replace(tmp, path)
-
-
 def read_coordinator_pid(experiment_dir: Path | str, run_id: str) -> int | None:
     """The recorded coordinator pid, or ``None`` if absent/unreadable."""
     path = run_dir(experiment_dir, run_id) / COORDINATOR_PID_FILENAME

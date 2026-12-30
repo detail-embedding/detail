@@ -14,13 +14,16 @@ A subclass supplies four things — where its state lives, how to write it, how 
 rebuild its artifact — and inherits the rest.
 """
 
+import contextlib
 import dataclasses
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Self
 
 from detail.analysis import provenance
 from detail.api.experiment import AnalysisRun, Experiment
+from detail.core import atomic
 from detail.core import run_selection
 from detail.core.dataclasses import reconciled_status
 from detail.core.errors import UserInputError
@@ -1063,18 +1066,38 @@ class ReadOnlyRunError(RuntimeError):
 #:
 #: A lock rather than a refusal: the second edit is a real thing the user asked for, and making it
 #: wait costs nothing (it is already off the UI thread) where raising would surface as an error box
-#: for an ordinary double-click. Keyed by directory rather than held on the instance because a
-#: handle is rebuilt per call — ``experiment.temporal_clustering_run(id)`` returns a new object each
-#: time, so an instance attribute would lock nothing.
-_EDIT_LOCKS: dict[str, threading.Lock] = {}
-_EDIT_LOCKS_GUARD = threading.Lock()
+#: for an ordinary double-click.
+#:
+#: A lock **file** in the run directory, not a lock of this process: the app and a command
+#: (``analysis query-calibrate``, ``temporal-interpret``, ``rebuild``) reach one run from two
+#: processes, and a lock object kept two edits apart only inside each (#306). The run
+#: directory's and not the handle's, because a handle is rebuilt per call:
+#: ``experiment.temporal_clustering_run(id)`` returns a new object each time, so an instance
+#: attribute would lock nothing.
+EDIT_LOCK_FILENAME = "edit.lock"
+
+#: The stage an edit reports while another edit of its run holds the lock.
+STAGE_WAITING = "waiting"
 
 
-def _edit_lock(run_dir) -> threading.Lock:
-    """The lock for one run directory, created on first use."""
-    key = str(run_dir)
-    with _EDIT_LOCKS_GUARD:
-        return _EDIT_LOCKS.setdefault(key, threading.Lock())
+@contextlib.contextmanager
+def _edit_lock(run_dir, progress=None) -> Iterator[None]:
+    """Hold ``run_dir``'s edit lock for the block, across threads and processes.
+
+    An edit holds it through its reprojection, which can take minutes. So the one waiting
+    says so through ``progress`` every ``atomic.WAIT_POLL_S``, and a cancel raised from
+    ``progress`` ends the wait with nothing written: a thread parked in a blocking lock can
+    neither report nor be stopped. With no ``progress`` there is nobody to tell, and it waits.
+    """
+
+    def waiting() -> None:
+        progress(STAGE_WAITING, 0.0, "another change to this run is being saved")
+
+    with atomic.file_lock(
+        Path(run_dir) / EDIT_LOCK_FILENAME,
+        waiting=waiting if progress is not None else None,
+    ):
+        yield
 
 
 def _as_label(source_label: str) -> int | str:
@@ -1534,7 +1557,7 @@ class AuthoredRun(AnalysisRun):
         analyzed unit), so it reports through ``progress(stage, fraction, detail)``.
         """
         self._refuse_if_read_only("reproject")
-        with _edit_lock(self._run_dir()):
+        with _edit_lock(self._run_dir(), progress):
             self._set_stale(True)
             self._project(progress=progress)
             self._set_stale(False)
@@ -1567,7 +1590,7 @@ class AuthoredRun(AnalysisRun):
         # reader can call this unconditionally, whatever state the run is otherwise in.
         if not frame_view.is_pending(self._run_dir()):
             return 0
-        with _edit_lock(self._run_dir()):
+        with _edit_lock(self._run_dir(), progress):
             return self._project_frames(progress=progress)
 
     # — the operation --------------------------------------------------------------------
@@ -1577,12 +1600,12 @@ class AuthoredRun(AnalysisRun):
         instances are.
 
         Every edit funnels through here so the finalize check, the history entry and the
-        reprojection cannot be forgotten by one of them — and, now, so that two of them cannot
-        run at once (see :data:`_EDIT_LOCKS`). The read-modify-write and the reprojection are
-        both inside the lock, because both break when they interleave.
+        reprojection cannot be forgotten by one of them — and so that two of them cannot run at
+        once, in this process or in two (see :func:`_edit_lock`). The read-modify-write and the
+        reprojection are both inside the lock, because both break when they interleave.
         """
         self._refuse_if_read_only(op)
-        with _edit_lock(self._run_dir()):
+        with _edit_lock(self._run_dir(), progress):
             self._refuse_if_finalized(op)
             state = self._read_state()
             entry = mutate(state)
@@ -1667,6 +1690,38 @@ class AuthoredRun(AnalysisRun):
 
     # -- the reliability audit (§19) ------------------------------------------------------
 
+    @contextlib.contextmanager
+    def artifact_held(self) -> Iterator[None]:
+        """Within this block, on this thread, every audit question is answered from one read of
+        the artifact (:meth:`_held_artifact`).
+
+        The artifact is a row per bout: hundreds of thousands in a large study, about 10 s to
+        read. An estimate asks for it three times and the Labels page asks for an estimate per
+        label, so 30 labels were 90 reads, and the interpreter they held slowed everything else
+        on the page. Held for the block and then let go, not cached: the rows are large, and a
+        later question must see a later write. Nested blocks share the outer one's read.
+        """
+        held = self.__dict__.setdefault("_held", threading.local())
+        if getattr(held, "depth", 0) == 0:
+            held.artifact = None
+        held.depth = getattr(held, "depth", 0) + 1
+        try:
+            yield
+        finally:
+            held.depth -= 1
+            if held.depth == 0:
+                held.artifact = None
+
+    def _held_artifact(self):
+        """The artifact, read once per :meth:`artifact_held` block; a plain read outside one.
+        Shared by reference: a caller filters it, and never changes it."""
+        held = self.__dict__.get("_held")
+        if held is None or getattr(held, "depth", 0) == 0:
+            return self.artifact()
+        if held.artifact is None:
+            held.artifact = self.artifact()
+        return held.artifact
+
     def _audit_pool(self, label: str | None):
         """The instances an audit may sample from — the artifact's, by default.
 
@@ -1675,7 +1730,7 @@ class AuthoredRun(AnalysisRun):
         sampling it would make the sample a function of a decision the user is still making,
         and every adjustment would invalidate part of the evidence.
         """
-        rows = list(self.artifact().instances)
+        rows = self._held_artifact().instances
         return [r for r in rows if label is None or r.source_label == label]
 
     def _audit_examples(self, rows) -> set[str]:
@@ -1704,7 +1759,7 @@ class AuthoredRun(AnalysisRun):
         """
         rows = [
             row
-            for row in self.artifact().instances
+            for row in self._held_artifact().instances
             if label is None or row.source_label == label
         ]
         return rows, cutoff
@@ -1736,7 +1791,7 @@ class AuthoredRun(AnalysisRun):
         from detail.storage import behavior_output as bo
 
         paths: set[str] = set()
-        for row in self.artifact().instances:
+        for row in self._held_artifact().instances:
             if not row.label:
                 continue
             parts = (row.label_path or row.label).split(bo.PATH_SEPARATOR)
@@ -1775,7 +1830,22 @@ class AuthoredRun(AnalysisRun):
         """
         from detail.storage import behavior_audit as audit
 
-        artifact = self.artifact()
+        audit_dir = self._audit_dir()
+        # Two stats, where the answer below costs a read of the artifact.
+        if behavior_output.has_behavior_output(audit_dir) and not audit.has_audit(
+            audit_dir
+        ):
+            return None
+        with self.artifact_held():
+            return self._audit_precision(label, path, cutoff, own_only)
+
+    def _audit_precision(
+        self, label: str | None, path: str | None, cutoff: float | None, own_only: bool
+    ) -> dict | None:
+        """:meth:`audit_precision` of an audited run, inside one held read."""
+        from detail.storage import behavior_audit as audit
+
+        artifact = self._held_artifact()
         rows, storage_cutoff = self._audit_rows(label, cutoff)
         if own_only and path:
             # The label's own clusters only — its "other": instances reporting as plain *path*.
@@ -1862,7 +1932,7 @@ class AuthoredRun(AnalysisRun):
         from detail.storage import behavior_audit as audit
         from detail.storage import run_labels
 
-        rows = [row for row in self.artifact().instances if row.label]
+        rows = [row for row in self._held_artifact().instances if row.label]
         if path:
             rows = self._audit_scope(rows, path, own_only=own_only)
         clusters = self._audit_clusters(rows)
@@ -1934,24 +2004,25 @@ class AuthoredRun(AnalysisRun):
         different animals, which an overall figure hides completely (§20)."""
         from detail.storage import behavior_audit as audit
 
-        artifact = self.artifact()
-        rows, storage_cutoff = self._audit_rows(label, cutoff)
-        examples = self._audit_examples(rows)
-        rows = [
-            row
-            for row in rows
-            if row.instance_id not in examples
-            and (not (own_only and path) or (row.label_path or row.label) == path)
-        ]
-        return audit.precision_by_recording(
-            self._audit_dir(),
-            rows,
-            cutoff=storage_cutoff,
-            manifest=artifact.manifest,
-            universe=self._audit_pool(None),
-            target_path=path,
-            edges=self._audit_edges({str(row.source_label) for row in rows}),
-        )
+        with self.artifact_held():  # its rows, its manifest and its universe: one read
+            artifact = self._held_artifact()
+            rows, storage_cutoff = self._audit_rows(label, cutoff)
+            examples = self._audit_examples(rows)
+            rows = [
+                row
+                for row in rows
+                if row.instance_id not in examples
+                and (not (own_only and path) or (row.label_path or row.label) == path)
+            ]
+            return audit.precision_by_recording(
+                self._audit_dir(),
+                rows,
+                cutoff=storage_cutoff,
+                manifest=artifact.manifest,
+                universe=self._audit_pool(None),
+                target_path=path,
+                edges=self._audit_edges({str(row.source_label) for row in rows}),
+            )
 
     def audit_decisions(self) -> list:
         """Every standing decision — one row per instance, the most recent judgment about it.
@@ -2060,7 +2131,9 @@ class SnapshotViewMixin:
     #: ``_node_view`` too: a view takes its own state's clip edits into it
     #: (``NodeCacheMixin._sync_clip_edits``), so sharing the run's would show one's edits on the
     #: other.
-    _NOT_INHERITED = ("editable", "_node_view", "_clip_edit_stamp", *_CACHES)
+    #: ``_held`` too (:meth:`AuthoredRun.artifact_held`): shared, a view asked inside its run's
+    #: block would answer from the run's artifact, not from its own frozen one.
+    _NOT_INHERITED = ("editable", "_node_view", "_clip_edit_stamp", "_held", *_CACHES)
 
     def __init__(self, run, snapshot_id: str, record: dict) -> None:
         self.__dict__.update(run.__dict__)

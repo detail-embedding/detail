@@ -72,6 +72,12 @@ embedding run as background processes that persist when the app is closed and re
 progress and estimated run time. A run cannot be deleted while another step of the pipeline
 depends on its data.
 
+A run keeps the code it started with: Detail copies its own code when the run starts, so
+updating Detail while the run is going does not change it
+([Launch and update](user-guides/launch-and-update.md#runs-that-are-going-during-an-update)).
+Each run also records the build of Detail, the Python version and the version of every
+library it ran with (`build.yaml` in the run's folder).
+
 ### Processing run
 
 An experiment-level run of one processing stage across a selection of recordings (`run_001`). It

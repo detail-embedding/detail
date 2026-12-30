@@ -21,6 +21,8 @@ from detail.core.records import newer_sentence
 from detail.core.records import parse_record
 from detail.core.records import record_number
 from detail.core.records import record_text
+from detail.core.records import temporary_path
+from detail.core.records import temporary_writer
 from detail.storage import read_cache
 
 __all__ = [
@@ -34,6 +36,8 @@ __all__ = [
     "record_number",
     "record_text",
     "save_record",
+    "temporary_path",
+    "temporary_writer",
     "update_record",
     "write_record",
 ]

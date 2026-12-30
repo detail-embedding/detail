@@ -85,6 +85,7 @@ from detail.gui.label_clean import (
     tiles_for,
 )
 from detail.gui.live_montage import ALIGN_CHECKING, context_span
+from detail.gui.result_views import ReadsWhenShown
 from detail.gui.review_marks import ReviewMarks, apply_change
 from detail.gui.sizing import emphasis_font, lines
 from detail.gui.workers import BackgroundCall
@@ -346,7 +347,7 @@ class ReviewListDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-class LabelCheckTab(QWidget):
+class LabelCheckTab(ReadsWhenShown, QWidget):
     """The label-centred audit of a clustering run: the list, and one cluster's review."""
 
     changed = pyqtSignal()
@@ -355,7 +356,7 @@ class LabelCheckTab(QWidget):
 
     PAGE_EMPTY, PAGE_REVIEW = range(2)
 
-    def __init__(self, experiment, run) -> None:
+    def __init__(self, experiment, run, *, read_when_shown: bool = False) -> None:
         super().__init__()
         self._experiment = experiment
         self._run = run
@@ -390,7 +391,7 @@ class LabelCheckTab(QWidget):
         self._pages.addWidget(self._build_review())
         root.addWidget(self._pages, 1)
         self._pages.setCurrentIndex(self.PAGE_EMPTY)
-        self.reload()
+        self._init_read(read_when_shown)
         # Marks queued on a page since left are still landing: read the run again once they
         # have, or this page shows it without them.
         if self._marks.busy():
@@ -443,6 +444,7 @@ class LabelCheckTab(QWidget):
         self.pane = ReviewPane(
             export=ExportSource(
                 clips=self.export_clips,
+                total=lambda: len(self.pane.montage.clips()),
                 experiment_dir=lambda: self._experiment.dir,
                 origin=self._origin,
                 name=self._export_stem,
@@ -479,7 +481,11 @@ class LabelCheckTab(QWidget):
         return page
 
     # -- reading (off the UI thread) ------------------------------------------------------
-    def reload(self) -> None:
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt virtual
+        super().showEvent(event)
+        self.read_owed()
+
+    def _read_now(self) -> None:
         landed = self._marks.landed
         run_busy(
             self,
@@ -505,7 +511,12 @@ class LabelCheckTab(QWidget):
         )
 
     def _compute(self) -> dict:
-        """Every read the page needs, in one off-thread pass."""
+        """Every read the page needs, in one off-thread pass, over one read of the artifact:
+        a figure per label asks for it each time (``AuthoredRun.artifact_held``)."""
+        with self._run.artifact_held():
+            return self._read_page()
+
+    def _read_page(self) -> dict:
         from detail.api import clip_tiles
         from detail.gui.label_panel import label_paths
 

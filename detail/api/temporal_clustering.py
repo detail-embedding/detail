@@ -27,7 +27,7 @@ from detail.api.clustering_nodes import NodeCacheMixin
 from detail.api.experiment import Experiment
 from detail.configs.temporal_clustering import TemporalClusteringConfig
 from detail.pipeline import temporal_clustering as temporal_pipeline
-from detail.storage import behavior_output, temporal_runs
+from detail.storage import behavior_output, read_cache, temporal_runs
 from detail.storage import snapshots as snapshots_store
 
 
@@ -221,14 +221,21 @@ class TemporalClusteringRun(
         return temporal_pipeline.resolve_method(self.state().method)
 
     def _load_fit(self):
-        if self._fit is None:
-            method = temporal_pipeline.resolve_method(
-                temporal_runs.read_temporal_state(self._run_dir()).method
-            )
-            self._fit = method.load(
-                temporal_runs.fit_path(self._run_dir(), method.shard_suffix)
-            )
-        return self._fit
+        """This run's fit, loaded once. A page asks for it from several threads as it opens, so
+        whoever is first loads and the rest wait (``read_cache.computing``): each loading its own
+        read a large study's fit twice over."""
+        if self._fit is not None:
+            # Loaded: never wait for another handle of this run to load its own.
+            return self._fit
+        with read_cache.computing(("temporal_fit", str(self._run_dir()))):
+            if self._fit is None:
+                method = temporal_pipeline.resolve_method(
+                    temporal_runs.read_temporal_state(self._run_dir()).method
+                )
+                self._fit = method.load(
+                    temporal_runs.fit_path(self._run_dir(), method.shard_suffix)
+                )
+            return self._fit
 
 
 class TemporalClusteringSnapshotView(SnapshotViewMixin, TemporalClusteringRun):

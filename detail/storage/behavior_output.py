@@ -613,7 +613,7 @@ def read_example_ids(run_dir: Path | str) -> set[str] | None:
     path = Path(run_dir) / FEATURES_FILENAME
     if not path.is_file():
         return None
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    with atomic.open_text(path) as f:
         reader = csv.DictReader(f)
         if EXAMPLE_COLUMN not in (reader.fieldnames or []):
             return None
@@ -641,7 +641,7 @@ def read_instance_features(run_dir: Path | str) -> dict | None:
     if not path.is_file():
         return None
     out: dict[str, tuple[float | None, float | None]] = {}
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    with atomic.open_text(path) as f:
         for row in csv.DictReader(f):
             out[row["instance_id"]] = (
                 _opt_float(row.get("cx_norm")),
@@ -745,7 +745,7 @@ def _read_rows(path: Path, columns: list[str]) -> list[dict]:
     """
     if not path.is_file():
         return []
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    with atomic.open_text(path) as f:
         reader = csv.DictReader(f)
         missing = set(columns) - set(reader.fieldnames or [])
         if missing:

@@ -1,0 +1,16 @@
+{
+  "format": "code_in_use",
+  "number": 1,
+  "revision": 1,
+  "shapes": {
+    "{name}.json": {
+      "map": {
+        "any_of": [
+          "float",
+          "int",
+          "str"
+        ]
+      }
+    }
+  }
+}

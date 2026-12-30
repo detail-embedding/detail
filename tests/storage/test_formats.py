@@ -310,7 +310,11 @@ def test_a_path_two_lines_claim_is_reported():
 
 def test_an_entry_that_describes_a_start_is_marked():
     at_start = [e for e in formats.MAY_WRITE_IN_RUN if e.how.startswith("at start")]
-    assert [entry.pattern for entry in at_start] == ["run.yaml"]
+    assert [entry.pattern for entry in at_start] == [
+        "run.yaml",
+        "libraries.yaml",
+        "build.yaml",
+    ]
     assert all(entry.why for entry in formats.MAY_WRITE_IN_RUN)
 
 

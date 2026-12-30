@@ -44,6 +44,37 @@ class ResultView:
             return f"(could not read: {exc})"
 
 
+class ReadsWhenShown:
+    """Mixin for a view that reads its run: while hidden, it waits for its tab to be opened.
+
+    The run page builds every view at once. Each read the whole run as it was built, and again
+    after every label written, so INTERPRET on a large run competed with reads (and held the
+    results) for tabs nobody had opened. A workspace passes ``read_when_shown=True``; a tab on
+    its own reads at once.
+
+    The view names its read ``_read_now`` and calls :meth:`_init_read` once built.
+    """
+
+    def _init_read(self, read_when_shown: bool) -> None:
+        self._read_when_shown = bool(read_when_shown)
+        #: A read was asked for while hidden, and is still owed.
+        self._read_owed = False
+        self.reload()
+
+    def reload(self) -> None:
+        """Read the run again: now, or when the view is next shown."""
+        if self._read_when_shown and not self.isVisible():
+            self._read_owed = True
+            return
+        self.read_owed(force=True)
+
+    def read_owed(self, *, force: bool = False) -> None:
+        """Do the read a hidden view put off, if there is one (always, with ``force``)."""
+        if force or self._read_owed:
+            self._read_owed = False
+            self._read_now()
+
+
 def result_views(widget: QWidget | None, purpose: str = "") -> list[ResultView]:
     """The views ``widget`` offers: its own list if it declares ``views()``, else one "Results".
 

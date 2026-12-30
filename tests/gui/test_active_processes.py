@@ -366,6 +366,21 @@ def test_a_failure_is_named_with_its_reason():
     )
 
 
+def test_recordings_that_failed_for_one_reason_say_it_once():
+    """A batch refused after an update fails as one: forty names, one sentence. Another
+    recording's own reason still stands beside its own name."""
+    from detail.gui.app import _import_notice_text
+
+    refused = "Detail was updated. Restart Detail to start new runs."
+    results = [(f"cam_{i}", False, refused) for i in range(40)]
+    results.insert(1, ("cam_x", False, "OSError: disk full"))
+    assert _import_notice_text(results) == (
+        "41 failed: cam_0, cam_1, cam_2 and 37 more — Detail was updated. Restart Detail "
+        "to start new runs; cam_x — OSError: disk full. "
+        "See them under Active processes."
+    )
+
+
 def test_an_empty_batch_says_nothing():
     from detail.gui.app import _import_notice_text
 
@@ -448,12 +463,8 @@ def test_listing_imports_costs_one_read_per_recording(tmp_path, monkeypatch):
     round trip. The threshold sits between them rather than on either: at 3.0 it would go red on
     an incidental stat, and at 5.0 it would not notice a field being re-read.
     """
-    import collections
-    import io
-    import os
-    from unittest.mock import patch
-
     from detail.storage import locations
+    from tests.round_trips import counting
 
     def round_trips(count):
         root = tmp_path / f"ws{count}"
@@ -464,21 +475,7 @@ def test_listing_imports_costs_one_read_per_recording(tmp_path, monkeypatch):
             recording = experiment.create_recording(f"rec_{index:03d}")
             recording_store.set_import_status(recording.dir, "queued")
 
-        seen = collections.Counter()
-        real_stat, real_open, real_scandir = os.stat, io.open, os.scandir
-
-        def spy(func, tag):
-            def wrapped(*args, **kwargs):
-                seen[tag] += 1
-                return func(*args, **kwargs)
-
-            return wrapped
-
-        with (
-            patch("os.stat", side_effect=spy(real_stat, "stat")),
-            patch("io.open", side_effect=spy(real_open, "open")),
-            patch("os.scandir", side_effect=spy(real_scandir, "scandir")),
-        ):
+        with counting(root) as seen:
             assert len(experiment.import_runs) == count
         return sum(seen.values())
 
