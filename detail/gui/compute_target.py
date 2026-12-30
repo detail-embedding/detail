@@ -34,6 +34,7 @@ be read.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Literal
 
 from PyQt6.QtCore import QObject
@@ -82,14 +83,21 @@ class GpuChoice(QWidget):
 
     With no reading yet, and with one that lists no GPU by number (``NONE``,
     ``UNREADABLE``), only ``Any free GPU`` is offered; the reading's reason is beside it.
+
+    ``leave_out`` names GPUs that are never offered, whatever a reading lists: the
+    window an interactive tool opens when it runs out of memory on a GPU offers the
+    others (``gui/gpu_memory.py``). Every form's row leaves none out.
     """
 
     #: The choice changed: by a click, by :meth:`set_value`, or because a reading took
     #: away a GPU that was ticked.
     changed = pyqtSignal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, *, leave_out: Iterable[int] = ()
+    ) -> None:
         super().__init__(parent)
+        self._left_out = frozenset(leave_out)
         self._flow = FlowLayout(self)
         self._flow.setContentsMargins(0, 0, 0, 0)
         self._any = QCheckBox(ANY_FREE_GPU_TEXT)
@@ -132,9 +140,10 @@ class GpuChoice(QWidget):
     # -- the reading -------------------------------------------------------- #
     def set_reading(self, reading: GpuReading) -> None:
         """Offer the GPUs of ``reading``: a tick box for each GPU of a ``READ`` reading,
-        labelled ``GPU {index} · {name}``. Any other reading lists no GPU by number; for
-        ``NONE`` and ``UNREADABLE`` its reason is shown beside ``Any free GPU``. A GPU
-        that was ticked and is still listed stays ticked."""
+        labelled ``GPU {index} · {name}``, but those this control leaves out. Any other
+        reading lists no GPU by number; for ``NONE`` and ``UNREADABLE`` its reason is
+        shown beside ``Any free GPU``. A GPU that was ticked and is still listed stays
+        ticked."""
         self._has_reading = True
         before = self.value()
         ticked = set() if before == "any" else set(before)
@@ -149,6 +158,8 @@ class GpuChoice(QWidget):
         self._syncing = True
         if reading.state is GpuReadingState.READ:
             for gpu in reading.gpus:
+                if gpu.index in self._left_out:
+                    continue
                 box = QCheckBox(gpu_label(gpu.index, gpu.name))
                 box.setChecked(gpu.index in ticked)
                 box.toggled.connect(self._on_gpu_toggled)
@@ -355,6 +366,14 @@ class ComputeTargetRow(QObject):
             return ComputeTarget("", None, None, None)
         gpus = self.gpus.value() if backend == "cuda" else "any"
         return ComputeChoice(backend=backend, gpus=gpus).to_target(self._supported)
+
+    def choose_gpu(self, gpu_index: int) -> None:
+        """Tick one GPU of the GPUs row, and no other: what *Choose another GPU* does
+        to the form of the tool that ran out of GPU memory (``gui/gpu_memory.py``), so
+        the form shows where the tool runs now. A GPU the row does not list leaves the
+        row as it was."""
+        if gpu_index in self.gpus.gpu_numbers():
+            self.gpus.set_value([gpu_index])
 
     def set_reading(self, reading: GpuReading) -> None:
         """Show ``reading``'s GPUs in the GPUs row. On a Mac (``SKIPPED``) the row is

@@ -82,6 +82,7 @@ from detail.storage import code_copies
 from detail.storage import experiment_lock
 from detail.storage import queue_store
 from detail.storage import records
+from detail.storage import runs as runs_store
 from detail.storage.code_copies import CodeCopy
 
 SCHEDULER_TICK_S = 0.5  # one pass of the loop, whatever arrives
@@ -1637,8 +1638,32 @@ class Scheduler:
         wrote = self._terminal(self._job_dir(entry, step, piece))
         if wrote is None:
             self._end_piece(piece, "failed", STOPPED_TEXT)
+            if entry.get("kind") == "job" and self._left_no_pid(entry, step):
+                self._keep_not_started(entry, STOPPED_TEXT)
         else:
             self._end_piece(piece, *wrote)
+
+    def _left_no_pid(self, entry: Mapping, step: Mapping) -> bool:
+        """Whether the first process of ``entry`` ended before it wrote its pid into
+        the run's files: a single job's worker into its ``job.json``, a run's or a
+        distill's coordinator into ``coordinator.pid``.
+
+        Such a run's record says ``pending`` with no pid, which is what a run that was
+        never added looks like: reconcile failed it as ``not in the queue``, where the
+        queue had started its process and seen it end. So the scheduler keeps the
+        reason for it (:meth:`_keep_not_started`), as for a process it could not
+        start. With a pid in the files reconcile sees a process that is gone, and
+        says so itself. A ``job.json`` that cannot be read says nothing either way.
+        """
+        run_dir = self._run_dir(entry, step.get("run_dir"))
+        if run_dir is None:
+            return False
+        if entry.get("kind") == "job":
+            try:
+                return rundir.read_pid(run_dir) is None
+            except (OSError, StoredFormatError):
+                return False
+        return not (run_dir / runs_store.COORDINATOR_PID_FILENAME).is_file()
 
     def _note_ended_children(self) -> None:
         """Forget each process this scheduler started that has ended, and say in the
@@ -1682,6 +1707,7 @@ class Scheduler:
         if self._coordinator_alive(entry):
             return
         died = self._coordinator_pid(entry) is not None
+        not_run = False
         for step, piece in _all_pieces(entry):
             state = piece.get("state")
             if state == "running":
@@ -1690,6 +1716,11 @@ class Scheduler:
                     self._settle_gone(entry, step, piece)
             elif died and state in ("waiting", "starting"):
                 self._end_piece(piece, "failed", COORDINATOR_STOPPED_TEXT)
+                not_run = True
+        steps = _steps(entry)
+        if not_run and steps and self._left_no_pid(entry, steps[0]):
+            # It ended before it wrote its pid: the run's record reads as never added.
+            self._keep_not_started(entry, STOPPED_TEXT)
 
     def _leave_if_ended(self, entry: dict) -> None:
         """An entry with nothing left to run leaves the queue: a single job when its

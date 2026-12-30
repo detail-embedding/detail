@@ -180,3 +180,14 @@ The line goes away by itself once the queue has finished its work.
 A run's status reads `waiting for a newer Detail: this work was added by …, and the queue is run by an older one`. You updated Detail while runs were going. The queue's background process is still the one the older Detail started, and it does not start work that a newer Detail added. There is nothing to do: when the runs that were going before the update are done, that process stops, a new one starts from the updated Detail, and the run starts.
 
 Until then, starting some runs can be refused with `The queue on this computer is run by an older Detail that is still finishing its work. Add this again when that work is done.` Start them again once the earlier runs have finished.
+
+## A tool ran out of GPU memory {#tool-out-of-gpu-memory}
+
+A window titled **Out of GPU memory** says `GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue, or choose another GPU.`, with the GPU's number as `nvidia-smi` shows it and the run's own name. A prompt test, a keypoint test and Quick segment run at once, beside the runs in the queue, and the tool's model did not fit on a GPU that one of those runs is using. From a terminal, the same sentence is the command's `Error:` line, followed by `Run "detail queue pause" to pause the queue.`
+
+- **Choose another GPU.** Click **Choose another GPU**: the computer's other GPUs are listed, with a free one ticked. **OK** runs the tool again there. From a terminal, run the command again with `--device` and another GPU's number (`--label-device` for `detail keypoints test`).
+- **Pause the queue.** Click **Pause queue**, or run `detail queue pause`. A pause stops nothing midway: the GPU is free once what is running on it has finished. Run the tool again then, and resume the queue in **Active processes**, or with `detail queue resume`, when you are done.
+
+**The sentence names no run** when the memory is another program's: `GPU 1 ran out of memory. Pause the queue, or choose another GPU.` **Pause queue** is grayed then, because pausing would free nothing. `nvidia-smi`, in a terminal, lists the programs on each GPU.
+
+On a computer with one GPU, **Choose another GPU** is grayed. The message is for NVIDIA GPUs: on a Mac the tool shows the model's own error.

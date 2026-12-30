@@ -429,6 +429,8 @@ def keypoint_test(
 
     Raises:
         ValueError: What :func:`resolve_teacher` refuses, or no frame to test on.
+        GpuMemoryError: The teacher's model ran out of memory on an NVIDIA GPU; it
+            carries the GPU's number, as ``nvidia-smi`` shows it.
     """
     from detail.pipeline.keypoint_preview import run_teacher_test
 

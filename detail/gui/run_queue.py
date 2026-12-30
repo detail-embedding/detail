@@ -82,6 +82,13 @@ NOT_PAUSABLE = "Only work in the queue can be paused."
 NOTHING_STARTED = "Nothing has started yet; Remove from queue takes it out."
 #: Why both buttons are greyed between a click and the scheduler's answer.
 ASKING = "Waiting for the queue to answer."
+#: While a request of a window or of Active processes waits for the queue's answer: the
+#: busy label, and why the button that sent it is greyed meanwhile.
+WAITING_FOR_QUEUE = "Waiting for the queue…"
+#: What a window says when it is closed while its request still waits.
+STILL_WAITING = (
+    "Still waiting for the queue to answer. This window closes when it does."
+)
 
 #: A piece in one of these states has not started and was not cancelled: it waits.
 _WAITING = "waiting"
