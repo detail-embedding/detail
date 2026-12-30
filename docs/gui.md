@@ -990,7 +990,7 @@ Under the bar, while a run is going, is a row per **recording**: a bar each, the
 
 Every run also writes `activity.csv` beside itself: a timestamped line per update, with both ETAs. Nothing in the app shows it; it is what the **Performance report** export reads and what to attach to a bug report.
 
-**Retry.** A finished run with incomplete recordings shows **Retry N incomplete recordings**. It re-runs only those (failed, canceled, or never started) into the same run, leaving completed recordings alone; the bar resumes where the run stands. A recording re-runs from the start. If a recording can no longer run (say its detection run was deleted), the retry stops and names each one. While it re-checks them, the status line names the recording it is on.
+**Retry.** A finished run with incomplete recordings shows **Retry N incomplete recordings**. It re-runs only those (failed, canceled, or never started) into the same run, leaving completed recordings alone; the bar resumes where the run stands. A recording re-runs from the start, on the same detection or tracking run it was launched with. If a recording can no longer run (say its detection run was deleted), the retry stops and names each one. While it re-checks them, the status line names the recording it is on.
 
 **Cancel.** An active run's page shows **Cancel run**. It stops the workers and marks the run `cancelled`, even a run left over from a previous session. While nothing of the run has started it is grayed: use **Remove from queue** (above).
 

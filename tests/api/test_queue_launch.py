@@ -770,7 +770,8 @@ def test_each_launch_writes_its_record_pending_and_says_what_its_step_may_use(
 def test_a_run_queued_again_says_what_it_replaced(experiment, followed, monkeypatch):
     _launch_retry_run(experiment, followed, monkeypatch)
     [entry] = followed.entries
-    # The record's status, and each reset recording's entry as it was.
+    # The record's status, each reset recording's entry as it was, and the runs the
+    # record said its recordings read.
     assert entry["record_before"] == {
         "status": "failed",
         "per_recording": {
@@ -780,6 +781,7 @@ def test_a_run_queued_again_says_what_it_replaced(experiment, followed, monkeypa
                 "error": "it failed",
             }
         },
+        "upstream_runs": None,  # it names nothing it reads by its settings
         "libraries": None,  # the run had no reference before this click
     }
     # Its pieces are the recordings that were not complete, reset in the record.

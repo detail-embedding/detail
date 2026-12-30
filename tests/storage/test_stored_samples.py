@@ -348,11 +348,14 @@ def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
 
     What a waiting run says of its queue (#285) adds one of each: the queue's id file,
     one more file of the queue's folder, and a new revision of a run's libraries
-    reference, with the members that say where the run waits."""
+    reference, with the members that say where the run waits. And ``run.yaml`` has a
+    second one, with the runs each recording was launched with: both of its revisions
+    are after the one the sets hold."""
     assert sorted(shapes.NO_SAMPLE_YET) == [
         ("experiment_config", 2, 1),
         ("job_envelope", 1, 3),
         ("processing_run", 1, 2),
+        ("processing_run", 1, 3),
         ("queue_env", 1, 1),
         ("queue_file", 1, 1),
         ("queue_id", 1, 1),
@@ -364,9 +367,15 @@ def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
     for name, number, revision in shapes.NO_SAMPLE_YET:
         row = formats.get(name)
         assert row.current == number
-        waiting = shapes.newest(row)
-        assert (waiting.number, waiting.revision) == (number, revision)
-        if shapes.in_a_set(row) != waiting:
+        (waiting,) = [
+            change
+            for change in row.shapes
+            if (change.number, change.revision) == (number, revision)
+        ]
+        in_a_set = shapes.in_a_set(row)
+        # Every revision after the one the sets hold waits, up to the newest.
+        assert waiting.revision >= in_a_set.revision
+        if in_a_set != waiting:
             assert shapes.load(name, waiting) != derived.get(name), (
                 f"a set holds {name} at {number}.{revision}: name the set on its "
                 "ShapeChange and remove the line from NO_SAMPLE_YET"

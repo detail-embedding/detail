@@ -2742,7 +2742,7 @@ class Recording:
         queue*).
 
         The recording's start path: the lock call, which returns at once in a process
-        that has the experiment; the upstream spec resolved; the full ``validate``; a
+        that has the experiment; the full ``validate``; a
         look at whether the queue was asked to cancel the recording while that check
         ran; the experiment's number for the checked config (nothing to do: the run's
         launch raised it); the ``recording.yaml`` entry reserved ``pending`` under a
@@ -2751,7 +2751,10 @@ class Recording:
 
         Args:
             module_id: The processing module.
-            config: The run's config, with its ``processing_run_id``.
+            config: The run's config, with its ``processing_run_id``, naming each run it
+                reads by id: the runs the launch chose for this recording
+                (``run_spec.with_upstream_runs``). Nothing is looked up by settings here:
+                the recording may have waited, and hold a newer match by now.
             grant: What the queue gave the recording's piece.
             code: The copy of Detail's code the coordinator runs from
                 (``code_copies.current_copy()``): the worker starts from it.
@@ -2773,10 +2776,6 @@ class Recording:
                 f"{sorted(PROCESSING_MODULES)}"
             )
         data = recording_store.read_recording(self.dir)
-        # Resolve a batch <upstream>_spec to this recording's own run id before validate
-        # (§6.5). A no-op for the explicit-id path (CLI/typed wrappers) or a module
-        # with no lineage parent.
-        config = module.resolve_upstream_spec(self.dir, data, config)
         config = module.validate(self.dir, data, config)
         # A cancel of this one recording that came while the check ran: the queue's
         # file says so on the recording's piece. Asked here, after the check and

@@ -386,6 +386,25 @@ _ONE_RECORDING_RUN = ShapeChange(
     sample_set=_SET_V140,
 )
 
+#: A run over several recordings names what it reads by its settings, and its launch
+#: looks up each recording's own run with them. The record keeps what was found, so a run
+#: that waited in the queue, a retry and a recording that runs again after a restart read
+#: the run that was launched with (§6 *What a waiting run reads is decided at its
+#: launch*). An older Detail reads past it: its retry looks the runs up again, as it does
+#: for its own runs, and each stage run's own entry names the run it read. So the number
+#: stays.
+_LAUNCHED_WITH = ShapeChange(
+    1,
+    3,
+    "A run whose `config` names what it reads by a spec says which run each recording "
+    "was launched with: `upstream_runs`, by recording id, then by the setting that "
+    "names the run (`detection_run_id`, `tracking_run_id`, ...).",
+    raises=False,
+    old_meaning="no `upstream_runs`: the run was made before its record kept them, or "
+    "its `config` names the runs by id",
+    sample_set=_SET_V140,
+)
+
 
 #: A run's libraries reference says which queue its run waits in and what the run will
 #: read (#285; §6 *Two accounts on one computer*). A queue belongs to one user account,
@@ -1210,8 +1229,11 @@ _ROWS: tuple[Format, ...] = (
         spec="15",
         rewritten=True,
         in_run_folder=True,
-        open={"per_recording": "keyed by recording id"},
-        shapes=(*_FIRST, _ONE_RECORDING_RUN),
+        open={
+            "per_recording": "keyed by recording id",
+            "upstream_runs": "keyed by recording id",
+        },
+        shapes=(*_FIRST, _ONE_RECORDING_RUN, _LAUNCHED_WITH),
     ),
     Format(
         "run_progress",
@@ -1917,8 +1939,9 @@ MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
         "at start: keys",
         "a retry or a resume sets the status back and resets each rerun"
         " recording's entry; so does a run's coordinator, started again after a"
-        " restart, for each recording the restart cut off",
-        ("status", "per_recording.*"),
+        " restart, for each recording the restart cut off; a retry of a record that"
+        " does not say which runs it reads adds them",
+        ("status", "per_recording.*", "upstream_runs"),
     ),
     MayWrite(
         "libraries.yaml",
