@@ -91,6 +91,12 @@ worker.
   only then, a waiting piece is looked for as a ``starting`` piece with no pid is: a
   live worker or coordinator is taken, and a job that has ended since ends with what
   its ``job.json`` says.
+- *A file taken for abandoned by its age alone, while its writer is alive and slow.*
+  A starting scheduler deletes an environment file that no entry and no waiting
+  ``add`` names once it is five seconds old: a killed launch left it. A launch wrote
+  its libraries reference between that file and its ``add``, which can take longer,
+  and a scheduler that started meanwhile deleted the file under it. The environment
+  file is the last thing a launch writes before its request.
 
 Every wait on another process has a hang detector, and every process started here is
 stopped and reaped by the test that started it.
@@ -3844,6 +3850,54 @@ def test_a_starting_scheduler_deletes_an_environment_file_a_killed_launch_left(
     assert sorted(path.stem for path in folder.iterdir()) == sorted(
         [listed["id"], waiting_add["id"], "q1a1b1c"]
     )
+
+
+def test_a_launch_that_is_slow_before_its_add_does_not_lose_its_environment_file(
+    make, exp, monkeypatch
+):
+    """A starting scheduler deletes an environment file that neither an entry nor a
+    waiting ``add`` names once it is older than ``REQUEST_PICKUP_S``: a killed
+    launch left it. A launch that lives saved its environment, then wrote its
+    libraries reference (which lists every installed package), then sent its
+    ``add``. When the reference took longer than that and a scheduler started
+    meanwhile, the file was deleted under the launch, and its run ended ``failed``
+    with *this run's saved environment is missing*. So the environment file is the
+    last thing a launch writes before its request, and nothing slow comes between.
+
+    Driven through the launch's own ``add_run`` and a scheduler's whole loop. The
+    time that passes is the files' own: every environment file in the folder is made
+    older while the reference is written, and a scheduler starts then.
+    """
+    monkeypatch.setattr(scheduler, "SCHEDULER_TICK_S", 0.05)
+    entry = queue_stand_in.job_entry(exp)
+    queue_stand_in.env_file(entry).unlink()  # the launch below saves its own
+    run_dir = queue_stand_in.make_run_dirs(entry)
+    sched = make(start=False)
+    loops = []
+    record_libraries = local.run_facts.record_libraries
+
+    def slow_reference(path, **kwargs):
+        written = record_libraries(path, **kwargs)
+        old = time.time() - queue_store.REQUEST_PICKUP_S - 1
+        for saved in (queue_store.queue_dir() / "env").glob("*.json"):
+            os.utime(saved, (old, old))
+        loops.append(_Loop(sched))  # a scheduler starts: another launch's, or a wake
+        loops[0].after_ticks(1)
+        return written
+
+    monkeypatch.setattr(local.run_facts, "record_libraries", slow_reference)
+    try:
+        local.add_run(run_dir, entry, code=code_stand_in.session_copy())
+        code_stand_in.until(
+            lambda: sched.starts.calls or _read()["not_started"],
+            "the run to be started, or to be refused a start",
+        )
+        assert [row["reason"] for row in _read()["not_started"]] == []
+        (start,) = sched.starts.calls
+        assert start.args == [str(run_dir)] and queue_stand_in.env_file(entry).is_file()
+    finally:
+        for loop in loops:
+            loop.end()
 
 
 def test_no_environment_file_is_deleted_while_a_waiting_requests_read_is_refused(

@@ -1310,13 +1310,21 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
     """Add a run that a coordinator runs (a processing run, a distill) to the queue,
     and return the entry's id. Starts nothing.
 
-    In this order: the entry's environment file (``queue_store.write_launch_env``, so
-    the run's processes get this process's environment); the run's libraries reference
-    in ``run_dir``, naming the entry, this computer, this queue's id and what the run
-    will read (``queue_store.where_it_waits``); the ``add`` request, which also makes
-    sure a scheduler runs, started from ``code`` when none does; then the wait for the
-    scheduler's answer. Every launch adds its run here or through
-    ``LocalExecutor.submit``, so none can leave the reference out.
+    In this order: the run's libraries reference in ``run_dir``, naming the entry, this
+    computer, this queue's id and what the run will read
+    (``queue_store.where_it_waits``); the entry's environment file
+    (``queue_store.write_launch_env``, so the run's processes get this process's
+    environment); the ``add`` request, which also makes sure a scheduler runs, started
+    from ``code`` when none does; then the wait for the scheduler's answer. Every launch
+    adds its run here or through ``LocalExecutor.submit``, so none can leave the
+    reference out.
+
+    **The environment file is the last thing written before the request.** A scheduler
+    that starts deletes an environment file that neither an entry nor a waiting ``add``
+    names once it is older than ``REQUEST_PICKUP_S``, as one a killed launch left. The
+    reference lists every installed package and can take that long; written between
+    the two, it let a scheduler that started meanwhile delete the file under a launch
+    that was alive, whose run then ended ``failed`` for a missing environment.
 
     Args:
         run_dir: The run's directory, where its record is.
@@ -1345,7 +1353,7 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
     """
     run_dir = Path(run_dir)
     entry_id = entry["id"]
-    env_file = queue_store.write_launch_env(entry_id)
+    env_file: Path | None = None
     try:
         run_facts.record_libraries(
             run_dir / run_facts.LIBRARIES_FILENAME,
@@ -1355,6 +1363,7 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
             # of this computer, which cannot read this queue.
             waits=queue_store.where_it_waits(entry),
         )
+        env_file = queue_store.write_launch_env(entry_id)
         # The wait is read here, not bound as a default: a test shortens it.
         queue_store.ask("add", entry, code=code, timeout_s=queue_store.ANSWER_WAIT_S)
     except QueueNotAnsweringError:
@@ -1369,7 +1378,8 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
             raise QueueNotAnsweringError(
                 _added_not_answered(str(entry.get("label")))
             ) from error
-        atomic.unlink(env_file)  # nothing was added, so nothing will ever read it
+        if env_file is not None:
+            atomic.unlink(env_file)  # nothing was added, so nothing will ever read it
         raise
     return entry_id
 
@@ -1425,8 +1435,8 @@ class LocalExecutor(Executor):
         The entry is of kind ``job``: one step of the record's kind, one piece
         (``queue_store.JOB_PIECE``), its ``launch`` from
         ``code.to_launch(runner_modules=...)`` with this executor's runner modules.
-        :func:`add_run` then writes the entry's environment file and the libraries
-        reference, sends the ``add`` and waits.
+        :func:`add_run` then writes the libraries reference and the entry's
+        environment file, sends the ``add`` and waits.
 
         Args:
             job: The job. Its run directory is its runner's.
