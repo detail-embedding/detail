@@ -1484,6 +1484,64 @@ def test_a_launch_that_fails_before_its_request_is_written_undoes_its_record(
     undone(experiment)
 
 
+#: What a launch that queues an existing run again writes before its add, in order, and
+#: where the launch reads it. Its undo was opened only around the add, so an error at
+#: any of these but the first left the record `pending` with nothing in the queue, and
+#: for a retry with what each recording had ended with wiped.
+_WRITES_OF_A_RUN_QUEUED_AGAIN = {
+    "retry_run": {
+        "its record": (runs_store, "write_run"),
+        "its cancel marker": (runs_store, "clear_cancel"),
+        "its progress": (runs_store, "write_progress"),
+    },
+    "resume_training": {
+        "its record": (models_store, "set_model_status"),
+        "its cancel marker": (rundir, "clear_cancel"),
+    },
+    "resume_distill": {
+        "its record": (distill_store, "write_run"),
+        "its cancel marker": (distill_store, "clear_cancel"),
+    },
+}
+
+
+def _fails_for_a_pending_record(write):
+    """``write`` with a disk that is full only for a record that says ``pending``: the
+    launch's own write. The test's of the earlier attempt, and the undo's, are made."""
+
+    def guarded(*args, **kwargs):
+        said = args[-1]["status"] if isinstance(args[-1], dict) else args[-1]
+        return (_disk_full if said == "pending" else write)(*args, **kwargs)
+
+    return guarded
+
+
+@pytest.mark.parametrize(
+    "name, fails",
+    [
+        (name, fails)
+        for name, writes in _WRITES_OF_A_RUN_QUEUED_AGAIN.items()
+        for fails in writes
+    ],
+)
+def test_a_run_queued_again_is_put_back_when_a_write_before_its_add_fails(
+    experiment, monkeypatch, name, fails
+):
+    launch, put_back = _UNDONE[name]
+    owner, function = _WRITES_OF_A_RUN_QUEUED_AGAIN[name][fails]
+    fake = _disk_full
+    if fails == "its record":
+        fake = _fails_for_a_pending_record(getattr(owner, function))
+    monkeypatch.setattr(owner, function, fake)
+
+    with pytest.raises(OSError) as failed:
+        launch(experiment, _Steps(), monkeypatch)
+
+    assert type(failed.value) is OSError and str(failed.value) == _DISK_FULL
+    assert queue_store.request_paths() == []
+    put_back(experiment)
+
+
 @pytest.mark.parametrize("name", sorted(_UNDONE))
 def test_a_launch_whose_scheduler_cannot_be_started_says_it_was_added_and_keeps_its_record(
     experiment, monkeypatch, name
