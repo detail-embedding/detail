@@ -148,7 +148,7 @@ Three sections, because they answer different questions:
   finished ones. An export's files land outside the experiment, so this is the only place that
   remembers where they went. An export waits in the queue like any run. While it waits it is
   listed here, with the status `pending`; its own page has the queue's line and buttons
-  ([While it runs](#while-it-runs)).
+  ([While it runs](#while-it-runs)), and shows each target as *queued*.
 - **Imports** is video being copied in, plus your ten most recent finished imports. On a local
   disk an import is usually done before you get here. Imports are not queued.
 

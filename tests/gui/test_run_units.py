@@ -1211,6 +1211,22 @@ def test_the_target_after_the_last_recorded_one_is_the_one_running():
     assert units[0].status == "2 file(s)"
 
 
+def test_an_export_that_waits_has_nothing_running():
+    """An export waits in the job queue with its record ``pending``, which is one of the
+    active statuses: its first target read "writing" while nothing had started. Its rows
+    say what a waiting run's rows say; the page's queue line says why it waits."""
+    from detail.gui.run_units import export_units
+
+    waiting = export_units(_export_record(status="pending"))
+    assert [(u.state, u.status) for u in waiting] == [("queued", "queued")] * 2
+    recordings = processing_units(
+        {"status": "pending", "recording_ids": ["recording_001"], "per_recording": {}}
+    )
+    assert {(u.state, u.status) for u in recordings} == {("queued", "queued")}
+    started = export_units(_export_record(status="running"))
+    assert [u.status for u in started] == ["writing", "queued"]
+
+
 def test_a_failed_target_row_carries_its_reason():
     """A `partial` export's whole point: which one failed, and why, on the row itself."""
     from detail.gui.run_units import export_units
