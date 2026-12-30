@@ -1,6 +1,8 @@
 """GPU / CUDA + Hugging Face Configuration pages (§1)."""
 
 import dataclasses
+import os
+import pathlib
 
 import pytest
 
@@ -15,6 +17,10 @@ from detail.gui import cuda_doctor, pages  # noqa: E402
 from detail.gui.cuda_doctor import ProbeResult  # noqa: E402
 from detail.gui.workers import BackgroundCall  # noqa: E402
 from tests import gpu_readings  # noqa: E402
+from tests.gui.conftest import drain_until  # noqa: E402
+
+#: Where the rendered page goes, when the author asks for it.
+_RENDER_DIR = os.environ.get("DETAIL_GPU_PAGE_RENDER_DIR")
 
 
 class _SyncBackgroundCall(BackgroundCall):
@@ -134,6 +140,51 @@ def test_gpu_page_list_is_replaced_not_added_to_by_a_second_probe(
         "GPU 0: NVIDIA RTX A6000 (48 GB)",
         "PyTorch can use CUDA",
     ]
+
+
+def test_the_gpu_list_is_on_screen_where_a_user_opens_the_page(
+    qapp, monkeypatch, tmp_path
+):
+    """Reached as a user reaches it: Configuration, then GPU / CUDA, with the page's own
+    off-thread probe reading a stand-in computer with two GPUs. Shown and laid out, the
+    list is visible and nothing of it is cut. With ``DETAIL_GPU_PAGE_RENDER_DIR`` set the
+    picture is saved there, for the author to read."""
+    from detail.gui.app import MainWindow
+    from detail.storage import locations
+
+    monkeypatch.setattr(locations, "experiments_root", lambda: tmp_path)
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, name="NVIDIA RTX A6000"),
+        gpu_readings.gpu(
+            1, name="NVIDIA GeForce RTX 2080 Ti", total=11 * gpu_readings.GIB
+        ),
+    )
+    window = MainWindow()
+    window.resize(1440, 810)
+    window.show()
+    window._banner.button("config").click()
+    window._go_to_node("gpu_cuda")
+    page = window._content.currentWidget()
+    assert isinstance(page, pages.GpuCudaPage)
+    drain_until(qapp, lambda: not page._gpus.isHidden())
+    qapp.processEvents()
+    shown = [
+        label for label in page._gpus.findChildren(QLabel) if label.isVisible()
+    ]  # fmt: skip
+    assert [label.text() for label in shown][:3] == [
+        "GPUs",
+        "GPU 0: NVIDIA RTX A6000 (48 GB)",
+        "GPU 1: NVIDIA GeForce RTX 2080 Ti (11 GB)",
+    ]
+    assert shown[3].text() in ("PyTorch can use CUDA", "PyTorch cannot use CUDA")
+    for label in shown:  # each line fits the page: none is cut short
+        assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
+        assert page.rect().contains(label.geometry().translated(page._gpus.pos()))
+    if _RENDER_DIR:
+        window.grab().save(str(pathlib.Path(_RENDER_DIR) / "gpu_cuda_page.png"))
+    window.close()
 
 
 def test_gpu_page_greys_doctor_without_nvidia(qapp):
