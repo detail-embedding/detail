@@ -28,7 +28,7 @@ from detail.storage import queue_store
 _log = logging.getLogger(__name__)
 
 #: The states of a piece that has ended: nothing more is started for it.
-ENDED_STATES = ("done", "cancelled")
+ENDED_STATES = queue_store.ENDED_STATES
 
 
 class NotInQueueError(LookupError):

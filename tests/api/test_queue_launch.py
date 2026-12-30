@@ -1645,6 +1645,137 @@ def test_a_launch_stopped_once_its_request_is_written_says_it_was_added_and_keep
 
 
 # --------------------------------------------------------------------------- #
+# one run queued again by two launches at once
+# --------------------------------------------------------------------------- #
+# The class: a check and the write it allows, with room for somebody else between them.
+# A retry reads that the run has ended, checks it, takes its copy of the code (seconds),
+# and then writes the record `pending`. The experiment lock is one for each computer, so
+# the app and a command both have it, and both pass. Both were queued: two coordinators
+# in one run folder. The scheduler, which every add goes through, refuses the second.
+# And the second's undo must not put the record back over the first's.
+def _a_failed_training(experiment, monkeypatch) -> None:
+    mdir = _failed_model(experiment)
+    monkeypatch.setattr(
+        Experiment,
+        "_check_resume_training",
+        lambda self, model_id: (mdir, "failed", _training_job()),
+    )
+
+
+#: Each launch that queues an existing run again: what makes the run, the launch, its
+#: step's kind, the run's folder, and the label its entry carries.
+_QUEUED_AGAIN = {
+    "retry_run": (
+        lambda experiment, monkeypatch: _failed_run(experiment, "launch_probe"),
+        lambda experiment: experiment.retry_run("run_001"),
+        ("processing", "run_001", "runs/run_001"),
+        "launch_probe",
+    ),
+    "resume_training": (
+        _a_failed_training,
+        lambda experiment: experiment.resume_training("model_001"),
+        ("model", "model_001", "models/model_001"),
+        "training",
+    ),
+    "resume_distill": (
+        lambda experiment, monkeypatch: distill_store.write_run(
+            experiment.dir, "distill_001", _failed_distill_record()
+        ),
+        lambda experiment: experiment.resume_distill("distill_001"),
+        ("distill", "distill_001", "distill/distill_001"),
+        "distill",
+    ),
+}
+
+
+def _another_launch_at(monkeypatch, owner, name: str, launch) -> None:
+    """The next call of ``owner.name`` is made, and then ``launch`` is, whole, before
+    the call returns: the other process, at that point of this one's launch."""
+    real = getattr(owner, name)
+
+    def call(*args, **kwargs):
+        monkeypatch.setattr(owner, name, real)
+        result = real(*args, **kwargs)
+        launch()
+        return result
+
+    monkeypatch.setattr(owner, name, call)
+
+
+def _files_of(folder: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("name", sorted(_QUEUED_AGAIN))
+def test_a_run_another_launch_has_just_queued_is_refused_and_stays_that_launchs(
+    experiment, probe_module, monkeypatch, name
+):
+    """The other launch comes at the worst moment: this one has made its last look at
+    the record and is about to write it. This one's ``add`` is refused, and the run
+    stays as the other launch left it: ``pending``, with a libraries reference that
+    names the entry that is listed. Undone, the record would say ``failed`` while the
+    run waits, and the coordinator that starts for it would run nothing."""
+    make_run, launch, (kind, run_id, folder), label = _QUEUED_AGAIN[name]
+    make_run(experiment, monkeypatch)
+    _paused()  # a real scheduler, which gives nothing
+    run_dir = experiment.dir / folder
+    left = {}
+
+    def the_other_launch() -> None:
+        launch(experiment)
+        left.update(_files_of(run_dir))
+
+    _another_launch_at(
+        monkeypatch, api_experiment, "_refuse_if_queued_meanwhile", the_other_launch
+    )
+
+    with pytest.raises(QueueRefusedError) as refused:
+        launch(experiment)
+
+    assert str(refused.value) == f"{label} is already in the queue."
+    (entry,) = queue_store.read_queue()["entries"]
+    assert queue_store.find_entry(experiment.dir, kind, run_id)["id"] == entry["id"]
+    assert _env_files() == [f"{entry['id']}.json"]
+    assert _files_of(run_dir) == left
+    reference = run_facts.read_libraries(run_dir / run_facts.LIBRARIES_FILENAME)
+    assert reference["entry"] == entry["id"]
+
+
+@pytest.mark.parametrize("name", sorted(_QUEUED_AGAIN))
+def test_a_run_another_launch_queued_while_this_one_checked_it_is_not_written_at_all(
+    experiment, probe_module, monkeypatch, name
+):
+    """The checks and the copy take seconds, in which the other launch's run may be at
+    work already. Written then, the record of a run that runs would say ``pending``,
+    with what its coordinator had recorded wiped and its pid file gone."""
+    make_run, launch, (_kind, _run_id, folder), label = _QUEUED_AGAIN[name]
+    make_run(experiment, monkeypatch)
+    _paused()
+    run_dir = experiment.dir / folder
+    left = {}
+
+    def the_other_launch() -> None:
+        launch(experiment)
+        (run_dir / "coordinator.pid").write_text("999999", encoding="utf-8")
+        left.update(_files_of(run_dir))
+
+    _another_launch_at(
+        monkeypatch, experiment_store, "require_features", the_other_launch
+    )
+
+    with pytest.raises(QueueRefusedError) as refused:
+        launch(experiment)
+
+    assert str(refused.value) == f"{label} is already in the queue."
+    assert len(queue_store.read_queue()["entries"]) == 1
+    assert _files_of(run_dir) == left
+
+
+# --------------------------------------------------------------------------- #
 # a stage whose start raises ends its record failed, with the error
 # --------------------------------------------------------------------------- #
 # The class: a record written `pending` for a start that then raises. A distill's

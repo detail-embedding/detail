@@ -156,7 +156,7 @@ _PIECE_STATES = ("waiting", "starting", "running", "done", "cut_off", "cancelled
 _LATER_KINDS = ("reserved", "checked", "replace_step")
 
 _ACTIVE = ("starting", "running")
-_ENDED = ("done", "cancelled")
+_ENDED = queue_store.ENDED_STATES
 #: The states in which a piece is at work on nothing. In any other state, one this
 #: scheduler does not know included, it may be at work on its recording.
 _NOT_AT_WORK = ("waiting", "cut_off", *_ENDED)
@@ -1199,6 +1199,10 @@ class Scheduler:
             return True, None  # added before: an add is applied at most once
         if not knows(entry):
             return False, OLDER_QUEUE_TEXT
+        if queue_store.listed_already(entry, self._entries()) is not None:
+            # Two processes queued one run again at the same moment. Here is the one
+            # place every add passes, in one process: no lock is needed.
+            return False, queue_store.already_queued_text(entry.get("label"))
         entry.setdefault("paused", False)
         entry.setdefault("paused_reason", None)
         entry.setdefault("record_before", None)

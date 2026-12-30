@@ -112,6 +112,7 @@ from detail.executor.queue_link import QueueLink
 from detail.storage import distill_runs as distill_store
 from detail.storage import queue_store
 from detail.storage import recording as recording_store
+from detail.storage import run_facts
 from detail.storage import runs as runs_store
 from tests import code_stand_in
 from tests import gpu_readings
@@ -336,11 +337,12 @@ class _Scene:
         )
         return env
 
-    def launch(self, **what) -> str:
-        """Make one launch in a launcher process, and return the run's id."""
+    def launcher(self, **what) -> tuple[subprocess.Popen, Path]:
+        """Start one launch in a launcher process: the process, and the file it writes
+        the run's id to."""
         self._launches += 1
         out = self.tmp_path / f"launch_{self._launches}.json"
-        done = subprocess.run(
+        started = subprocess.Popen(
             [
                 child_python.interpreter(),
                 "-P",
@@ -351,13 +353,21 @@ class _Scene:
                 json.dumps(what),
             ],
             env=self._env(),
-            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             encoding="utf-8",
             errors="replace",
-            timeout=_LAUNCH_TIMEOUT_S,
             **local.new_process_group_kwargs(),
         )
-        assert done.returncode == 0, done.stdout + done.stderr
+        return started, out
+
+    def launch(self, **what) -> str:
+        """Make one launch in a launcher process, and return the run's id."""
+        started, out = self.launcher(**what)
+        with started:
+            said, _ = started.communicate(timeout=_LAUNCH_TIMEOUT_S)
+        assert started.returncode == 0, said
         return code_stand_in.read_json(out)["run_id"]
 
     def run(self, *gpus: int, recordings=_RECORDINGS) -> str:
@@ -563,6 +573,47 @@ def test_a_run_cancelled_before_its_coordinator_starts_runs_nothing(scene, monke
     assert runs_store.read_coordinator_pid(scene.dir, run_id) is not None
     assert [scene.told(recording_id) for recording_id in _RECORDINGS] == [[], []]
     assert [scene.recorded(recording_id) for recording_id in _RECORDINGS] == [[], []]
+
+
+def test_one_run_retried_by_two_processes_at_once_is_queued_once(scene):
+    """The app and a command retry one failed run at the same moment. Each is held in
+    the check of its launch, which comes after it has read that the run has ended; both
+    are let go, and whichever is second is refused. (The experiment lock does not keep
+    them apart: it is one for each computer.)"""
+    queue_files.processing_run(
+        Experiment.open(scene.dir, read_only=True),
+        "run_001",
+        ("recording_000",),
+        status="failed",
+        module_id=_MODULE_ID,
+        per_recording={"recording_000": {"run_id": "probe_01", "status": "failed"}},
+    )
+    _paused()
+    scene.hold_at("check", "recording_000")
+    launchers = []
+    for _ in range(2):
+        launchers.append(scene.launcher(do="retry", run_id="run_001")[0])
+        scene.reached("check", "recording_000")
+        atomic.unlink(scene.signals / "at-check-recording_000")
+    scene.let_go_at("check", "recording_000")
+    said = []
+    for each in launchers:
+        with each:
+            said.append(each.communicate(timeout=_LAUNCH_TIMEOUT_S)[0])
+
+    assert sorted(each.returncode for each in launchers) == [0, 1], said
+    (refused,) = [text for text, p in zip(said, launchers) if p.returncode]
+    assert f"QueueRefusedError: {_MODULE_ID} is already in the queue." in refused
+    (entry,) = queue_store.read_queue()["entries"]
+    assert scene.record("run_001")["status"] == "pending"
+    reference = run_facts.read_libraries(
+        scene.dir / "runs" / "run_001" / run_facts.LIBRARIES_FILENAME
+    )
+    assert reference["entry"] == entry["id"]
+    # It runs once.
+    _resumed()
+    assert scene.ended("run_001")["status"] == "complete"
+    assert len(scene.told("recording_000")) == 1
 
 
 def test_a_recording_whose_check_fails_at_its_start_fails_and_the_next_runs(

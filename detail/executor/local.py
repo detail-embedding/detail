@@ -35,6 +35,7 @@ from detail.core import processes
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
+from detail.core.errors import RunAlreadyQueuedError
 from detail.core.errors import StillRunningError
 from detail.core.errors import StoredFormatError
 from detail.core.errors import UnreadableFileError
@@ -1386,6 +1387,30 @@ def _added_not_answered(label: str) -> str:
     )
 
 
+def _stays_the_other_launchs(
+    entry: Mapping, reference: Path, before: Mapping | None
+) -> bool:
+    """Whether the run of ``entry``, which was not added, is in the queue already by
+    another launch (``queue_store.listed_already``). Its record is then that launch's,
+    and so is its libraries reference, which this launch may have written over: it is
+    made to name the entry that is listed, with what it held (``before``) when that was
+    the other launch's own."""
+    try:
+        listed, waiting = queue_store.listed_entries()
+    except queue_store.CANNOT_READ:
+        return False
+    other = queue_store.listed_already(entry, listed + waiting)
+    if other is None:
+        return False
+    # Whose the record is does not hang on this file.
+    with contextlib.suppress(OSError, StoredFormatError):
+        ours = run_facts.read_libraries(reference)
+        if ours is not None and ours.get("entry") == entry["id"]:
+            theirs = before if before and before.get("entry") == other["id"] else ours
+            run_facts.copy_libraries(reference, theirs, entry=other["id"])
+    return True
+
+
 def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
     """Add a run that a coordinator runs (a processing run, a distill) to the queue,
     and return the entry's id. Starts nothing.
@@ -1427,6 +1452,9 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
         QueueRefusedError: the scheduler refused the ``add`` (an older Detail's
             scheduler is still finishing its work); the message is the scheduler's.
             Nothing was added.
+        RunAlreadyQueuedError: the run was not added, and the queue lists it already:
+            another process queued it again a moment before. **Its record is that
+            launch's**, so the caller must not undo it.
         Exception, KeyboardInterrupt: anything else was raised before the request file
             was written (the libraries reference, the request itself, a Ctrl-C), and is
             raised as it is. Nothing was added.
@@ -1434,9 +1462,11 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
     run_dir = Path(run_dir)
     entry_id = entry["id"]
     env_file: Path | None = None
+    reference, before = run_dir / run_facts.LIBRARIES_FILENAME, None
     try:
+        before = run_facts.read_libraries(reference)
         run_facts.record_libraries(
-            run_dir / run_facts.LIBRARIES_FILENAME,
+            reference,
             entry=entry_id,
             copy_root=code.root,
             # Which queue the run waits in and what it will read, for another account
@@ -1462,6 +1492,10 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
             ) from error
         if env_file is not None:
             atomic.unlink(env_file)  # nothing was added, so nothing will ever read it
+        if _stays_the_other_launchs(entry, reference, before):
+            raise RunAlreadyQueuedError(
+                queue_store.already_queued_text(entry.get("label"))
+            ) from error
         raise
     return entry_id
 

@@ -76,6 +76,7 @@ from detail.core.dataclasses import (
 )
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
+from detail.core.errors import RunAlreadyQueuedError
 from detail.core.errors import StillRunningError
 from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
@@ -618,17 +619,39 @@ def _undone_unless_added(undo: Callable[[], None]) -> Iterator[None]:
     queue``, and for a run queued again that would have wiped what each recording
     ended with before.
 
+    **Nor is anything undone when another launch queued the run**
+    (``RunAlreadyQueuedError``): the record is then that launch's, and put back it would
+    say that a run which waits, or runs, has ended.
+
     Args:
         undo: Deletes a record the launch created, or puts back one it set to
             ``pending`` (from what it kept as the entry's ``record_before``).
     """
     try:
         yield
-    except QueueNotAnsweringError:
+    except (QueueNotAnsweringError, RunAlreadyQueuedError):
         raise
     except (Exception, KeyboardInterrupt):
         undo()
         raise
+
+
+def _refuse_if_queued_meanwhile(status: object, label: str) -> None:
+    """The last look at the record of a run that is queued again, right before a launch
+    writes it: another process may have queued the run since this launch's checks, which
+    take seconds, as does its copy of the code. Refused here, nothing is written over
+    what that process, or the run's own coordinator by now, wrote. What passes this look
+    all the same is refused by the scheduler (``queue_store.listed_already``).
+
+    Args:
+        status: The status the record has now.
+        label: The run's label in the queue.
+
+    Raises:
+        QueueRefusedError: the record says that the run waits or runs.
+    """
+    if status in ACTIVE_STATUSES:
+        raise QueueRefusedError(queue_store.already_queued_text(label))
 
 
 @contextlib.contextmanager
@@ -4791,8 +4814,8 @@ class Experiment:
                 restart Detail to start new runs.
             CodeCopyError: The run's copy of Detail's code could not be made.
             QueueRefusedError: The queue on this computer refused the run (an older
-                Detail's scheduler is still finishing its work). Nothing is left of
-                this launch.
+                Detail's scheduler is still finishing its work, or another process has
+                just queued the same run). Nothing is left of this launch.
             QueueNotAnsweringError: The run was added and the queue has not answered
                 yet. It starts once the queue answers: do not add it again.
         """
@@ -4857,6 +4880,9 @@ class Experiment:
             # The record as it is stored, and what each pending recording's job will
             # hold: a default its check fills in is only in what that check returned.
             experiment_store.require_features(self._dir, record, *checked)
+            _refuse_if_queued_meanwhile(
+                runs_store.read_run(self._dir, run_id).get("status"), module_id
+            )
             if progress is not None:
                 progress("Adding to the queue", 0.0, "")
             run_dir = runs_store.run_dir(self._dir, run_id)
@@ -5262,8 +5288,8 @@ class Experiment:
                 restart Detail to start new runs.
             CodeCopyError: The run's copy of Detail's code could not be made.
             QueueRefusedError: The queue on this computer refused the run (an older
-                Detail's scheduler is still finishing its work). Nothing is left of
-                this launch.
+                Detail's scheduler is still finishing its work, or another process has
+                just queued the same run). Nothing is left of this launch.
             QueueNotAnsweringError: The run was added and the queue has not answered
                 yet. It starts once the queue answers: do not add it again.
         """
@@ -5317,6 +5343,9 @@ class Experiment:
         # code*).
         with code_copies.for_launch() as code:
             experiment_store.require_features(self._dir, record)
+            _refuse_if_queued_meanwhile(
+                distill_store.read_run(self._dir, run_id).get("status"), "distill"
+            )
             before["libraries"] = run_facts.read_libraries(
                 distill_store.run_dir(self._dir, run_id) / run_facts.LIBRARIES_FILENAME
             )
@@ -6483,8 +6512,8 @@ class Experiment:
                 restart Detail to start new runs.
             CodeCopyError: The run's copy of Detail's code could not be made.
             QueueRefusedError: The queue on this computer refused the run (an older
-                Detail's scheduler is still finishing its work). Nothing is left of
-                this launch.
+                Detail's scheduler is still finishing its work, or another process has
+                just queued the same run). Nothing is left of this launch.
             QueueNotAnsweringError: The run was added and the queue has not answered
                 yet. It starts once the queue answers: do not add it again.
         """
@@ -6500,6 +6529,9 @@ class Experiment:
         # code*).
         with code_copies.for_launch() as code:
             experiment_store.require_features(self._dir, job)
+            _refuse_if_queued_meanwhile(
+                models_store.read_model_yaml(mdir).get("status"), "training"
+            )
             # What this resume replaces, so that a refused `add`, or removing the entry
             # from the queue, can put it back.
             before = {

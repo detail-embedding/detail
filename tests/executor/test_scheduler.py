@@ -3331,6 +3331,73 @@ def test_an_add_whose_entry_is_already_listed_adds_nothing(make, exp):
     assert listed["paused"] is True  # the entry as it was, not the one sent again
 
 
+def _of_a_run(kind: str, exp: Path) -> dict:
+    """A new entry of one and the same run of that kind, each with an id of its own."""
+    if kind == "job":
+        return queue_stand_in.job_entry(exp)
+    pieces = (("label", None, 0), ("train", None, 0)) if kind == "distill" else None
+    return queue_stand_in.run_entry(
+        exp, ("recording_001",), gpus_wanted=0, entry_kind=kind, pieces=pieces
+    )
+
+
+@pytest.mark.parametrize("kind", ["run", "job", "distill"])
+def test_an_add_of_a_run_that_is_listed_already_is_refused(make, exp, kind):
+    """Two processes of one computer (the app and a command) each queue one run again.
+    Both pass the launch's check, since both read the record before either wrote it,
+    and both hold the experiment, which is one computer's and not one process's. Both
+    were added: two coordinators, or two workers, in one run folder."""
+    first, second = _of_a_run(kind, exp), _of_a_run(kind, exp)
+    sched = make()
+    # Two senders, whose requests arrive before the same tick.
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(queue_store, "ensure_scheduler", lambda code=None: None)
+        sent = []
+        for pid, entry in ((101, first), (102, second)):
+            patched.setattr(queue_store.os, "getpid", lambda pid=pid: pid)
+            sent.append(queue_store.send_request("add", entry))
+    assert sched.tick()
+    answers = [_read()["answers"][request_id] for request_id in sent]
+    assert [(a["ok"], a["message"]) for a in answers] == [
+        (True, None),
+        (False, f"{second['label']} is already in the queue."),
+    ]
+    assert [entry["id"] for entry in _read()["entries"]] == [first["id"]]
+    assert len(sched.starts.calls) == 1
+    # And as long as it runs.
+    assert _send(sched, "add", _of_a_run(kind, exp))["ok"] is False
+    assert len(sched.starts.calls) == 1
+
+
+def test_an_add_of_a_run_whose_entry_has_ended_is_taken(make, exp):
+    """A run that is queued again after it ended: its entry has left the queue. Or
+    every piece of it has ended and its coordinator is about to say ``step_done``,
+    which writes the run's record before it does: a retry can come between the two."""
+    sched = make()
+    first = queue_stand_in.run_entry(exp, ("recording_001",), gpus_wanted=0)
+    _add(sched, first)
+    of_first = {"entry_id": first["id"], "step": 1}
+    done = {**of_first, "key": "recording_001", "status": "failed"}
+    assert _send(sched, "finished", done)["ok"]
+    assert _states_of(first) == ["done"]  # listed: its coordinator still lives
+    second = queue_stand_in.run_entry(exp, ("recording_001",), gpus_wanted=0)
+    assert _add(sched, second) is not None
+    assert _send(sched, "step_done", {**of_first, "status": "failed"})["ok"]
+    assert [entry["id"] for entry in _read()["entries"]] == [second["id"]]
+    assert _send(sched, "cancel", {"entry_id": second["id"]})["ok"]
+    assert _add(sched, queue_stand_in.run_entry(exp, ("recording_001",))) is not None
+
+
+def test_an_add_of_another_run_that_shares_only_its_id_is_taken(make, exp, tmp_path):
+    """``run_001`` of another experiment, and a run of another kind."""
+    sched = make()
+    _add(sched, queue_stand_in.job_entry(exp, run_id="x_001"))
+    other = queue_stand_in.experiment(tmp_path / "other")
+    assert _add(sched, queue_stand_in.job_entry(other, run_id="x_001")) is not None
+    dataset = queue_stand_in.job_entry(exp, run_id="x_001", kind="dataset")
+    assert _add(sched, dataset) is not None
+
+
 def test_a_starting_piece_with_no_pid_whose_process_lives_is_taken_not_started_again(
     make, exp, tmp_path
 ):

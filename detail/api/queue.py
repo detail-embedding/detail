@@ -101,7 +101,7 @@ EXAMPLE_SET_INPUT = "example_set"
 ARENA_INPUT = "arena"
 
 #: A piece in one of these states has ended: nothing of it will run.
-_ENDED = ("done", "cancelled")
+_ENDED = queue_store.ENDED_STATES
 
 #: A run whose record has one of these statuses has ended: the four a job ends with,
 #: as the scheduler knows them.

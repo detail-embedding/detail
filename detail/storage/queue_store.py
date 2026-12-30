@@ -58,6 +58,7 @@ import re
 import secrets
 import threading
 import time
+from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -138,6 +139,9 @@ QUEUE_UNREADABLE_PREFIX = "queue.unreadable-"
 #: The name of a request file. Nothing else in ``requests/`` is read, so the record
 #: doorway's temporary file never is.
 REQUEST_NAME = re.compile(r"(?P<sent_ns>\d{20})_(?P<pid>\d+)_[0-9a-f]{6}\.json")
+
+#: The states of a piece that has ended: nothing more is started for it.
+ENDED_STATES = ("done", "cancelled")
 
 #: The requests that never start a scheduler: with none running they wait in the folder
 #: for the next one.
@@ -1062,6 +1066,47 @@ def add_is_queued(entry_id: str) -> bool:
     if any(entry.get("id") == entry_id for entry in waiting):
         return True
     return any(entry.get("id") == entry_id for entry in _unfinished_entries())
+
+
+def already_queued_text(label: object) -> str:
+    """What a launch is told when the queue lists its run already."""
+    return f"{label} is already in the queue."
+
+
+def listed_already(entry: Mapping, entries: Iterable[object]) -> Mapping | None:
+    """The one of ``entries`` that lists a run of ``entry`` already and has not ended:
+    another entry, of the same experiment, with a step of the same kind and run id.
+
+    An entry whose every piece has ended does not count. Its run's record is written
+    before its coordinator says ``step_done``, so the run can be queued again while the
+    entry is still listed. What cannot be read counts as not ended.
+    """
+
+    def runs(of: Mapping) -> set[tuple]:
+        named = [
+            (of.get("experiment_dir"), step.get("kind"), step.get("run_id"))
+            for step in _steps_of(of)
+        ]
+        return {run for run in named if all(isinstance(part, str) for part in run)}
+
+    def ended(other: Mapping) -> bool:
+        for step in _steps_of(other):
+            pieces = step.get("pieces")
+            if not isinstance(pieces, list):
+                return False
+            for piece in pieces:
+                state = piece.get("state") if isinstance(piece, Mapping) else None
+                if state not in ENDED_STATES:
+                    return False
+        return True
+
+    wanted = runs(entry)
+    for other in entries:
+        if not isinstance(other, Mapping) or other.get("id") == entry.get("id"):
+            continue
+        if runs(other) & wanted and not ended(other):
+            return other
+    return None
 
 
 def _steps_of(entry: Mapping) -> list[Mapping]:
