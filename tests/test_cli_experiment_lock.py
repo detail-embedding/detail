@@ -79,6 +79,11 @@ READ_WITHOUT_OPENING = {
         "reads every file through the file check, so it also works on an experiment this "
         "Detail refuses to open (DESIGN_PLAN.md §15, The file check)"
     ),
+    "queue list": (
+        "reads the queue's file, and with --all the run records as api/active.list_active "
+        "reads them; it takes no --experiment and opens none (DESIGN_PLAN.md §15, The job "
+        "queue in the API, the CLI and the app)"
+    ),
 }
 
 
@@ -285,6 +290,10 @@ _READ_ARGS = {
     "analysis audit": ["--run", "an_01"],
     "analysis snapshots": ["an_01"],
     "keypoints examples show": ["ex_01"],
+    # The whole queue, and the failed and cancelled runs of every experiment listed.
+    "queue list": ["--all"],
+    # ENTRY, as a run id of the experiment given.
+    "queue show": ["run_001"],
 }
 
 
@@ -298,6 +307,10 @@ _NAMES_A_MISSING_RUN = {
     "analysis audit",
     "analysis snapshots",
     "keypoints examples show",
+    # The queue lists no run of the fixture: it says so, and opens nothing. That it reads
+    # an experiment another computer has, for a run the queue does list, is in
+    # tests/test_cli_queue.py, which writes the queue's file.
+    "queue show",
 }
 
 
@@ -311,11 +324,21 @@ def _lock_stamps(experiment_dir: Path) -> dict[str, int]:
     }
 
 
+def _where(path: str, experiment_dir: Path) -> list[str]:
+    """How a command is given its experiment, read from the command itself: as
+    ``--experiment``, as an argument (``experiment check``), or not at all (``queue
+    list``, which reads the queue of every experiment)."""
+    command = dict(_commands())[path]
+    for param in command.params:
+        if param.name == "experiment_dir":
+            if isinstance(param, click.Argument):
+                return [str(experiment_dir)]
+            return ["--experiment", str(experiment_dir)]
+    return []
+
+
 def _invoke(path: str, experiment_dir: Path, *extra: str):
-    if path in READ_WITHOUT_OPENING:  # takes the folder as an argument, not an option
-        where = [str(experiment_dir)]
-    else:
-        where = ["--experiment", str(experiment_dir)]
+    where = _where(path, experiment_dir)
     return CliRunner().invoke(main, [*path.split(), *where, *extra])
 
 
