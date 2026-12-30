@@ -69,5 +69,6 @@ def forget_holds() -> None:
     """Drop this process's holds, kind and handler without touching any file."""
     with el._state_lock:
         el._holds.clear()
+    el._moved_seen.clear()
     el.set_process_kind("script")
     el.on_hold_lost(None)

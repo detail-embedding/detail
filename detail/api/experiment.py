@@ -6859,6 +6859,13 @@ class Experiment:
         tried; then the first failure is raised, and the run's record stays active, so
         that the cancel can be asked for again.
 
+        **What was stopped is recorded before that error is raised.** The record was
+        written only at the end, which the error skips: the recordings that had been
+        stopped went on saying ``running`` in the run's ``per_recording``, beside jobs
+        that said ``cancelled``. Not when it is the coordinator that could not be
+        stopped: it is alive and is the record's writer, and it records each recording
+        as its worker ends.
+
         Raises:
             StillRunningError: a process of the run could not be stopped.
             OSError, StoredFormatError: a recording's files could not be read or written.
@@ -6872,6 +6879,7 @@ class Experiment:
             # cooperative stop for the coordinator
             runs_store.request_cancel(self._dir, run_id)
         failed: list[Exception] = []
+        coordinator_stopped = True
         # Kill the coordinator so it can't launch the next recording before it notices
         # the flag; its own finalize and this record write both converge on cancelled.
         try:
@@ -6881,6 +6889,7 @@ class Experiment:
             )
         except StillRunningError as error:
             failed.append(error)
+            coordinator_stopped = False
         # Read again, now that nothing writes the record any more: a recording the
         # coordinator started between the read above and its kill is in the record
         # only now, and its worker is still running. One it started and had not
@@ -6906,6 +6915,12 @@ class Experiment:
                 if recording_id in not_started:
                     info["error"] = CANCELLED_BEFORE_START
         if failed:
+            if coordinator_stopped:
+                # The run's own status stays as it is. A record that cannot be written
+                # either does not hide the first failure.
+                record["per_recording"] = per_recording
+                with contextlib.suppress(OSError, StoredFormatError):
+                    runs_store.write_run(self._dir, run_id, record)
             raise failed[0]
         # A recording the queue cancelled alone, before any coordinator ran to record it.
         for recording_id in record.get("recording_ids") or []:

@@ -103,10 +103,6 @@ def set_analysis_status(
         if error is not None:
             record["error"] = error
 
-    if not (Path(run_dir) / ANALYSIS_FILENAME).is_file():
-        # Asked before the lock is taken: a run folder with no record (one built by
-        # hand, which a worker skips) is left as it was, with no lock file in it.
-        raise FileNotFoundError(f"no {ANALYSIS_FILENAME} in {run_dir}")
     _update_analysis_yaml(run_dir, change)
 
 
@@ -116,8 +112,15 @@ def _update_analysis_yaml(run_dir: Path | str, change: Callable[[dict], Any]) ->
     An authored run stays editable after its job ends, so an edit in the app marking the
     results stale and a command finishing the same run can both be here; without the lock
     one writes back the status, or the mark, the other had just changed.
+
+    Raises:
+        FileNotFoundError: ``run_dir`` holds no ``analysis.yaml``. Asked before the lock
+            is taken, so a run folder with no record (one built by hand, which a worker
+            skips) is left as it was, with no lock file in it.
     """
     path = Path(run_dir) / ANALYSIS_FILENAME
+    if not path.is_file():
+        raise FileNotFoundError(f"no {ANALYSIS_FILENAME} in {run_dir}")
     with atomic.file_lock(path.with_name(ANALYSIS_FILENAME + ".lock")):
         records.update_record(path, "analysis_run", change)
 

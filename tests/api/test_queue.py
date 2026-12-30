@@ -22,6 +22,16 @@ of a run that a real coordinator runs is tested with the coordinators
   scheduler that does not answer, or by a queue file that cannot be read.
 - *A cancel that says the wrong thing.* What a restart cut off ends ``cancelled`` with
   ``cut off by a restart, then cancelled``, not as cancelled by the user.
+- *A record written only at the end of work that can raise half way.* A run's cancel
+  tries every process and then raises the first failure. The run's record was written
+  after that point alone, so the recordings the cancel had stopped went on saying
+  ``running`` in the run's ``per_recording`` beside jobs that said ``cancelled``. What
+  was stopped is written before the error is raised, and the run's own status stays
+  active. Not when it is the coordinator that could not be stopped: it is alive and
+  writes the record itself.
+- *A cancel the queue never hears of.* Made while no scheduler runs and none can be
+  started, a cancel still stops the run, and the file still lists the entry, which
+  only a scheduler can take out. The request stays in the folder for the next one.
 """
 
 from __future__ import annotations
@@ -57,6 +67,7 @@ from detail.api.queue import QueueStep
 from detail.api.recording import RecordingRun
 from detail.core import processes
 from detail.core.errors import CodeChangedError
+from detail.core.errors import CodeCopyError
 from detail.core.errors import QueueError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
@@ -1064,6 +1075,37 @@ def test_cancel_run_of_a_run_that_still_waits_tells_the_queue_first(
     assert runs_store.cancel_requested(experiment.dir, "run_001")
 
 
+@pytest.mark.parametrize(
+    "error",
+    [OSError(28, "No space left on device"), CodeCopyError("the copy failed")],
+    ids=["a full disk", "no copy"],
+)
+def test_a_cancel_with_no_scheduler_to_start_leaves_its_request_for_the_next_one(
+    experiment, monkeypatch, error
+):
+    """No scheduler runs, and none can be started. The cancel goes on to the run's
+    record and marker. ``queue.json`` still lists the entry, since only a scheduler
+    writes that file; the queue is told all the same, by the request left in its
+    folder, which the next scheduler applies before it gives anything
+    (``tests/executor/test_scheduler.py::test_a_cancel_left_with_no_scheduler_is_applied_before_anything_is_started``).
+    """
+    queue_files.processing_run(experiment, "run_001", ("recording_001",))
+    entry = queue_stand_in.run_entry(
+        experiment.dir, run_id="run_001", module_id="tracking"
+    )
+    queue_files.write_queue([queue_files.listed(entry)])
+
+    def cannot_start(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(local, "start_scheduler", cannot_start)
+    experiment.cancel_run("run_001")
+    assert runs_store.read_run(experiment.dir, "run_001")["status"] == "cancelled"
+    assert runs_store.cancel_requested(experiment.dir, "run_001")
+    assert [each["id"] for each in queue_store.read_queue()["entries"]] == [entry["id"]]
+    assert _cancels_sent() == [{"entry_id": entry["id"]}]
+
+
 def test_a_handles_cancel_is_the_same_call(experiment, monkeypatch):
     queue_files.processing_run(experiment, "run_001", ("recording_001",))
     entry = queue_stand_in.run_entry(
@@ -1153,6 +1195,45 @@ def test_a_distill_whose_coordinator_cannot_be_stopped_has_its_stage_stopped_all
     experiment.cancel_distill("distill_001")
     record = distill_store.read_run(experiment.dir, "distill_001")
     assert record["status"] == "cancelled"
+
+
+def test_a_cancel_that_raises_has_recorded_what_it_stopped(experiment, monkeypatch):
+    """Three recordings run, and the first one's worker cannot be stopped. The other
+    two are stopped, and the run's record says so when the error is raised: the run
+    itself stays ``running``, so that its cancel can be asked for again."""
+    recordings = ("recording_001", "recording_002", "recording_003")
+    per_recording = {}
+    for number, recording_id in enumerate(recordings, 1):
+        queue_files.recording_job(
+            experiment, recording_id, f"track_0{number}", processing_run_id="run_001"
+        )
+        per_recording[recording_id] = {
+            "run_id": f"track_0{number}",
+            "status": "running",
+        }
+    queue_files.processing_run(
+        experiment, "run_001", recordings, status="running", per_recording=per_recording
+    )
+    cancel = api_recording.cancel_run_dir
+
+    def one_will_not_stop(run_dir, *args, **kwargs):
+        if Path(run_dir).name == "track_01":
+            raise StillRunningError("still runs")
+        return cancel(run_dir, *args, **kwargs)
+
+    monkeypatch.setattr(api_recording, "cancel_run_dir", one_will_not_stop)
+    with pytest.raises(StillRunningError):
+        experiment.cancel_run("run_001")
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["status"] == "running"
+    assert {
+        recording_id: info["status"]
+        for recording_id, info in record["per_recording"].items()
+    } == {
+        "recording_001": "running",
+        "recording_002": "cancelled",
+        "recording_003": "cancelled",
+    }
 
 
 def test_a_queue_file_that_cannot_be_read_does_not_stop_a_cancel(experiment):
