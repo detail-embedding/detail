@@ -911,3 +911,29 @@ def test_a_hold_taken_for_one_piece_of_work_is_let_go_of_when_nobody_else_asked(
     # A hold taken again starts with nobody else having asked.
     el.hold(exp)
     assert el.release_unless_asked_again(exp) is True
+
+
+def test_a_hold_let_go_of_during_a_later_askers_look_is_taken_anew(exp, monkeypatch):
+    """The later asker's ``hold`` looks at the hold it found (a read of ``lock.yaml``)
+    before it counts itself on it. The borrower can let go in that moment: it still
+    sees nobody else. The asker must then take the experiment anew. It used to return
+    as if it held it: the app showed an experiment open that nothing held, the very
+    thing ``release_unless_asked_again`` is for. No threads here: the borrower's letting
+    go is made to happen inside the asker's look."""
+    el.hold(exp)  # the borrower's
+    look = el._check_hold
+    let_go = []
+
+    def look_while_the_borrower_lets_go(experiment_dir, hold_, cid):
+        answer = look(experiment_dir, hold_, cid)
+        if not let_go:
+            let_go.append(el.release_unless_asked_again(experiment_dir))
+        return answer
+
+    monkeypatch.setattr(el, "_check_hold", look_while_the_borrower_lets_go)
+
+    el.hold(exp)  # the app opens the experiment
+
+    assert let_go == [True]  # the borrower did let go, in that moment
+    assert el.held_here(exp)
+    assert not el.read_holder(exp).released
