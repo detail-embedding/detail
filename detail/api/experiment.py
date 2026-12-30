@@ -4906,7 +4906,8 @@ class Experiment:
         """Put a processing run's record back as it was before a retry queued the run
         again, from what the retry kept of it (an entry's ``record_before``): the
         run's status, each reset recording's entry, and the run's libraries reference.
-        For a retry whose ``add`` the queue refused."""
+        For a retry whose ``add`` the queue refused, and for one whose entry is removed
+        from the queue before anything of it started (``Queue.remove``)."""
         record = runs_store.read_run(self._dir, run_id)
         per_recording = dict(record.get("per_recording") or {})
         earlier = before.get("per_recording") or {}
@@ -5323,7 +5324,8 @@ class Experiment:
         """Put a distill run's record back as it was before a resume queued the run
         again, from what the resume kept of it (an entry's ``record_before``): the
         run's status and its libraries reference. For a resume whose ``add`` the queue
-        refused."""
+        refused, and for one whose entry is removed from the queue before anything of
+        it started (``Queue.remove``)."""
         record = distill_store.read_run(self._dir, run_id)
         record["status"] = before.get("status")
         distill_store.write_run(self._dir, run_id, record)
@@ -6518,7 +6520,8 @@ class Experiment:
         """Put a model's record back as it was before a resume queued its training
         again, from what the resume kept of it (an entry's ``record_before``): the
         record's status, the status ``job.json`` had, and the libraries reference. For
-        a resume whose ``add`` the queue refused."""
+        a resume whose ``add`` the queue refused, and for one whose entry is removed
+        from the queue before anything of it started (``Queue.remove``)."""
         mdir = models_store.model_dir(self._dir, model_id)
         models_store.set_model_status(mdir, before.get("status"))
         rundir.set_status(mdir, JobStatus(before.get("job_status")))
@@ -6977,8 +6980,7 @@ class Experiment:
             OSError, StoredFormatError: its files could not be read or written.
         """
         record = runs_store.read_run(self._dir, run_id)
-        per_recording = record.get("per_recording") or {}
-        info = per_recording.get(recording_id)
+        info = (record.get("per_recording") or {}).get(recording_id)
         if record.get("status") not in ACTIVE_STATUSES or not isinstance(info, dict):
             return
         if info.get("status") not in ACTIVE_STATUSES or info.get("run_id") is None:
@@ -6991,6 +6993,12 @@ class Experiment:
             run_dir, runs_store.read_coordinator_pid(self._dir, run_id)
         ):
             return
+        # Read again, now that it is known that no coordinator writes the record.
+        record = runs_store.read_run(self._dir, run_id)
+        per_recording = record.get("per_recording") or {}
+        if (per_recording.get(recording_id) or {}).get("run_id") != info["run_id"]:
+            return
+        per_recording[recording_id] = info
         record["per_recording"] = per_recording
         runs_store.write_run(self._dir, run_id, record)
 
