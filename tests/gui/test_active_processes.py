@@ -1595,6 +1595,18 @@ def test_the_shell_hands_the_page_the_open_experiments_preview_counts(qapp, work
     assert window._preview_counts() == ("open_field", 1, 4)
     building.busy = False
     assert window._preview_counts() is None
+
+    # The experiment was deleted while its previews built: no name, so no row, and
+    # nothing raised into the page's timer every two seconds.
+    class _Gone:
+        @property
+        def name(self):
+            raise FileNotFoundError("no config.yaml in /gone")
+
+    window._preview_queue = SimpleNamespace(
+        busy=True, experiment=_Gone(), counts=lambda: (1, 4)
+    )
+    assert window._preview_counts() is None
     window._preview_queue = None
 
 

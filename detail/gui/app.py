@@ -635,7 +635,13 @@ class MainWindow(QMainWindow):
         queue = self._preview_queue
         if queue is None or not queue.busy:
             return None
-        return (queue.experiment.name, *queue.counts())
+        try:
+            name = queue.experiment.name
+        except (OSError, ValueError):
+            # Its folder is gone or its config cannot be read: there is no name to list
+            # the builds under, and the page asks again every two seconds.
+            return None
+        return (name, *queue.counts())
 
     def _active_run_openers(self) -> dict:
         """Which page shows each kind of run the Active-runs listing can show.
