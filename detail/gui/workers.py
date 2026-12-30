@@ -5,9 +5,9 @@ is split into plain functions (testable without Qt) that the QThread workers
 call, emitting progress as Qt signals.
 """
 
-import contextlib
 import logging
 from collections.abc import Callable, Iterable
+from pathlib import Path
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
@@ -25,14 +25,24 @@ def _with_eta(status: str, eta_s: float | None) -> str:
     return status
 
 
-#: What a run's handle raises when the run's record is gone from under a stream of its
-#: progress. **Remove from queue deletes the record of a run that never started**
-#: (``DESIGN_PLAN.md`` §6 *Managing the queue*), from the run's page, from ``detail
-#: queue remove`` or from Python, while a page may be streaming that run. The handle's
-#: next read then finds no record. That ends the stream as a run that ended does: the
-#: worker says it has finished, and the page reads what is on disk. Left to escape, it
-#: is an exception on a worker thread, with no page to show it.
-_RECORD_GONE = (FileNotFoundError,)
+def _record_gone(record_dir: Path | None) -> bool:
+    """Whether a ``FileNotFoundError`` out of a stream of a run's progress means that the
+    run was removed: only when the run's own folder (``record_dir``) is gone.
+
+    **Remove from queue deletes the record of a run that never started**
+    (``DESIGN_PLAN.md`` §6 *Managing the queue*), from the run's page, from ``detail
+    queue remove`` or from Python, while a page may be streaming that run. The handle's
+    next read then finds no record. That ends the stream as a run that ended does: the
+    worker says it has finished, and the page reads what is on disk. Left to escape, it
+    is an exception on a worker thread, with no page to show it.
+
+    A handle reads more than the record (the progress file, a pid file), and a missing
+    one of those is no removed run: taken for one, the page read "finished" from disk
+    while the run went on, with nothing left streaming it. So the folder decides. A
+    worker that was not told the folder takes no missing file for a removed run.
+    """
+    return record_dir is not None and not record_dir.exists()
+
 
 #: Workers with an emission in flight, so a caller's scope ending cannot collect them.
 #:
@@ -387,19 +397,31 @@ class FitProgressWorker(GuiWorker):
     progress = pyqtSignal(object)
     finished_run = pyqtSignal(str)  # the run's error message, "" if it succeeded
 
-    def __init__(self, handle, *, receiver: QObject | None) -> None:
+    def __init__(
+        self,
+        handle,
+        *,
+        receiver: QObject | None,
+        record_dir: Path | str | None = None,
+    ) -> None:
+        """``record_dir`` is the folder of the run's record (``api.queue.run_folder``):
+        when it is gone, the run was removed and the stream ends (:func:`_record_gone`).
+        """
         super().__init__(receiver=receiver)
         self._handle = handle
+        self._record_dir = None if record_dir is None else Path(record_dir)
 
     def run(self) -> None:
         error = None
-        # A record that is gone ends the stream like a run that ended (`_RECORD_GONE`).
-        with contextlib.suppress(_RECORD_GONE):
+        try:
             for event in self._handle.progress():
                 fraction, status = fit_progress_fraction(event)
                 self.emit_to_ui(self.tick, round(fraction * 1000), status)
                 self.emit_to_ui(self.progress, event)
             error = self._handle.error if self._handle.status == "failed" else None
+        except FileNotFoundError:
+            if not _record_gone(self._record_dir):
+                raise
         self.emit_to_ui(self.finished_run, error or "")
 
 
@@ -501,17 +523,29 @@ class RunProgressWorker(GuiWorker):
     progress = pyqtSignal(object)  # ProcessingProgress
     finished_run = pyqtSignal()
 
-    def __init__(self, handle, *, receiver: QObject | None) -> None:
+    def __init__(
+        self,
+        handle,
+        *,
+        receiver: QObject | None,
+        record_dir: Path | str | None = None,
+    ) -> None:
+        """``record_dir`` is the folder of the run's record (``api.queue.run_folder``):
+        when it is gone, the run was removed and the stream ends (:func:`_record_gone`).
+        """
         super().__init__(receiver=receiver)
         self._handle = handle
+        self._record_dir = None if record_dir is None else Path(record_dir)
 
     def run(self) -> None:
-        # A record that is gone ends the stream like a run that ended (`_RECORD_GONE`).
-        with contextlib.suppress(_RECORD_GONE):
+        try:
             for event in self._handle.progress():
                 fraction, status = processing_progress_fraction(event)
                 self.emit_to_ui(self.tick, round(fraction * 1000), status)
                 self.emit_to_ui(self.progress, event)
+        except FileNotFoundError:
+            if not _record_gone(self._record_dir):
+                raise
         self.emit_to_ui(self.finished_run)
 
 

@@ -193,6 +193,8 @@ class QueueRunRow(QWidget):
         #: Remove from queue deleted the record: nothing more is read.
         self._gone = False
         self._read_error: str | None = None
+        #: The last read of the queue failed: ``_entry`` is the last good reading's.
+        self._unread = False
         self._watched: QWidget | None = None
         self._cancel: QPushButton | None = None
         self._cancel_was: tuple[bool, str] = (True, "")
@@ -280,6 +282,7 @@ class QueueRunRow(QWidget):
         if self._gone or self._landed_out_of_date():
             return
         self._read_error = None
+        self._unread = False
         if entry is not None and entry.position == 0:
             entry = None  # no scheduler has listed it yet (the module docstring)
         before, first = self._entry, not self._read_once
@@ -291,9 +294,16 @@ class QueueRunRow(QWidget):
 
     def _not_read(self, error: BaseException) -> None:
         """The queue could not be read for this run: the row stays as it was. Logged
-        once for each reason, not once for each read."""
+        once for each reason, not once for each read.
+
+        The page's own cancel button is given back all the same. "Nothing has started
+        yet" was what the last good reading said, and the run may have started since;
+        the page's cancel does not go through the queue, so it must not wait for it.
+        """
         if self._gone or self._landed_out_of_date():
             return
+        self._unread = True
+        self._grey_cancel()
         text = f"{type(error).__name__}: {error}"
         if text != self._read_error:
             self._read_error = text
@@ -340,7 +350,12 @@ class QueueRunRow(QWidget):
         button = self._cancel
         if button is None or not alive(button):
             return
-        if self._entry is not None and nothing_started(self._entry):
+        # Greyed only on a reading that is the queue's now (`_not_read`).
+        if (
+            self._entry is not None
+            and not self._unread
+            and nothing_started(self._entry)
+        ):
             sizing.set_available(button, False, NOTHING_STARTED)
             return
         enabled, tip = self._cancel_was
