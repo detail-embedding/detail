@@ -1123,6 +1123,21 @@ def test_a_job_that_has_ended_is_adopted_whoever_queued_it(
     assert backstop.status(experiment) == ended_as
 
 
+@pytest.mark.parametrize("ended_as", ["failed", "complete", "cancelled"])
+def test_a_recordings_job_that_has_ended_is_adopted_whoever_queued_its_run(
+    experiment, ended_as
+):
+    """The same for one recording of a processing run: its entry in ``recording.yaml``.
+    A copy of an experiment showed a finished detection as running, for good."""
+    (backstop,) = [b for b in BACKSTOPS if b.make is _one_recording]
+    _added_long_ago(backstop, experiment, "cut_off", "another queue of this computer")
+    queue_files.write_job_json(_recording_job_dir(experiment), ended_as)
+
+    backstop.reconcile(experiment)
+
+    assert backstop.status(experiment) == ended_as
+
+
 @_each
 @pytest.mark.parametrize("state", ["waiting", "cut_off"])
 @pytest.mark.parametrize("reference", _NOT_ANOTHER_ACCOUNTS)

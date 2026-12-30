@@ -4328,7 +4328,11 @@ class Experiment:
                 run = entry.get("processing_run_id")
                 if run and run not in listed:
                     listed[run] = self._queue_lists("run", run)
-                if run and listed[run]:
+                if (
+                    run
+                    and listed[run]
+                    and not self._ended_elsewhere(rdir, module, entry)
+                ):
                     continue  # its run is the queue's to settle
                 status = self._recording_run_evidence(rdir, module, entry.get("id"))
                 if status is None:
@@ -4339,6 +4343,18 @@ class Experiment:
                     )
                     changed += 1
         return changed
+
+    def _ended_elsewhere(self, rdir: Path, module, entry: Mapping) -> bool:
+        """Whether a recording's job has ended and its run is another account's: whose
+        queue it waited in no longer matters, as :meth:`_reconcile_job_run` has it."""
+        folder = run_folder(self.dir, "run", entry["processing_run_id"])
+        if folder is None or not another_accounts(folder):
+            return False
+        out_dir = rdir / module.output_path(str(entry.get("id"))).rstrip("/")
+        try:
+            return rundir.read_status(out_dir).value not in ACTIVE_STATUSES
+        except (OSError, KeyError, ValueError):
+            return False
 
     @staticmethod
     def _recording_run_evidence(rdir: Path, module, run_id: str | None) -> str | None:
