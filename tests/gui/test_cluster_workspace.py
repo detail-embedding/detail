@@ -3728,6 +3728,28 @@ def test_removed_clips_are_counted_over_the_whole_cluster(qapp, fitted):
     assert text == f"{len(clips):,} clips, 1 shown · 2 removed"
 
 
+def test_the_tree_is_sized_again_when_the_row_above_it_grows(qapp, fitted):
+    """The labels' key grows a line when the labels no longer fit on one. The tree was
+    sized with the row's old height, so its own rows gave up the difference and stayed
+    squeezed until the window was next resized. How many labels fit is the font's, so
+    the row is made taller here by hand."""
+    _experiment, _handle, workspace = _workspace(qapp, fitted)
+    workspace.resize(1440, 1000)
+    workspace.show()
+    try:
+        interpret = workspace._interpret
+        pump_for(qapp, 100)
+        icicle, key_bar = interpret._icicle, interpret._key_bar
+        needed = icicle.whole_tree_levels() * icicle._row_height()
+        # The pane's floor leaves a tree of few levels room to spare: take all of it.
+        grown = key_bar.height() + int(icicle.height() - needed) + 30
+        key_bar.setFixedHeight(grown)
+        pump_for(qapp, 100)
+        assert icicle.height() >= needed, "the tree gave its rows to the row above it"
+    finally:
+        workspace.close()
+
+
 def test_a_label_that_gives_the_tree_a_row_sizes_the_tree_again(
     qapp, fitted, monkeypatch
 ):
