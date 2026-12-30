@@ -2044,9 +2044,10 @@ def test_a_probe_fails_on_a_file_its_reader_refuses(
 def test_every_part_of_the_queues_files_is_open_in_a_file_its_writer_wrote(
     tmp_path, monkeypatch
 ):
-    """No sample set holds these files yet (``shapes.NO_SAMPLE_YET``), so no saved shape
-    shows that the ``open`` parts on their lines name something. This does, on files
-    this part's writers wrote: an open part is a map, and lists no member by name."""
+    """A sample set holds a queue with nothing in it and one request that names nothing,
+    so its saved shapes show little of what the ``open`` parts on these lines name. This
+    does, on a queue that holds work: an open part is a map, and lists no member by
+    name."""
     root = tmp_path / "set"
     _a_queue_folder_in_a_set(root, monkeypatch)
     found, _ = shapes.units(root)
@@ -2068,7 +2069,6 @@ def test_every_part_of_the_queues_files_is_open_in_a_file_its_writer_wrote(
         "optional": [],
     }
     assert not formats.get("queue_id").open
-    assert ("queue_id", 1, 1) in shapes.NO_SAMPLE_YET
     assert derived["{name}.json"] == {
         "map": {"any_of": ["int", {"map": "empty"}, "str"]}
     }
@@ -2082,29 +2082,25 @@ def test_every_part_of_the_queues_files_is_open_in_a_file_its_writer_wrote(
     for name in ("queue_file", "queue_request", "queue_env"):
         row = formats.get(name)
         assert set(row.open) == {"", ".*"} and not row.column_types
-        assert (name, 1, 1) in shapes.NO_SAMPLE_YET
 
 
-def test_the_samples_check_passes_over_the_queues_files_until_their_shapes_are_saved(
+def test_the_samples_check_passes_over_a_saved_environment_and_no_other_file(
     tmp_path, monkeypatch
 ):
-    """Every launch goes through the queue (#285), so a fresh build of the samples
-    leaves the queue's files in its config folder, and their saved shapes are written
-    only from the set #287 builds. Until then the samples check places them and has
-    nothing to compare them with. That holds for a line named as waiting and for no
-    other: one that is not named is reported as a change nobody recorded."""
+    """An environment is the user's own, so no set holds one and there is no saved shape
+    to compare it with. That holds for a line named as waiting and for no other: one
+    that is not named is reported as a change nobody recorded."""
     root = tmp_path / "set"
-    _a_queue_folder_in_a_set(root, monkeypatch)
-    for name in ("queue_file", "queue_request", "queue_env", "queue_id"):
-        assert shapes.waits_for_its_shape(formats.get(name))
+    folder = _a_queue_folder_in_a_set(root, monkeypatch)
+    for name in ("queue.json", "queue.prev.json"):
+        (folder / name).unlink()  # they hold work, which a build's queue does not
+    assert shapes.waits_for_its_shape(formats.get("queue_env"))
+    for name in ("queue_file", "queue_request", "queue_id"):
+        assert not shapes.waits_for_its_shape(formats.get(name))
     assert shapes.differences(root) == {}
-    monkeypatch.delitem(shapes.NO_SAMPLE_YET, ("queue_file", 1, 1))
-    assert not shapes.waits_for_its_shape(formats.get("queue_file"))
+    monkeypatch.delitem(shapes.NO_SAMPLE_YET, ("queue_env", 1, 1))
     assert shapes.differences(root) == {
-        "queue_file": [
-            "'queue.json' has no saved shape",
-            "'queue.prev.json' has no saved shape",
-        ]
+        "queue_env": ["'{entry}.json' has no saved shape"]
     }
 
 

@@ -2,6 +2,24 @@
 
 What changed in each labelled release of Detail, newest first. To get a newer release, see [Launch and update](user-guides/launch-and-update.md).
 
+## v1.4.0
+
+- **Runs wait their turn.** Every run now joins one queue on your computer and starts when a GPU is free: one run on a GPU at a time, in the order you added them, across all your experiments. Before this, two runs started together shared one GPU, and one of them often failed for lack of memory. Work that needs no GPU runs beside it.
+- **Any free GPU is the default.** The **GPUs** row in the launch windows lists the GPUs your computer has, by number and name, with **Any free GPU** ticked. It replaces the "CUDA device" number. `--device` left out means the same on the command line.
+- **Detail waits while another program is using a GPU.** The run says so, *waiting for GPU 1, in use by another program*, and **Start anyway** starts it there after a warning.
+- **Active processes is the queue's screen.** It lists what will run next and why each run waits, with buttons to pause the queue or one run, move a run, start it anyway and cancel it. A run's own page says the same while it waits, and **Remove from queue** takes back a run that has not started.
+- **`detail queue` does the same in a terminal:** `list`, `show`, `pause`, `resume`, `move`, `remove`, `cancel`, `start-anyway` and `set`. `--no-wait` returns once a run is queued. In Python it is `detail.api.queue.Queue`.
+- **Closing Detail changes nothing.** The queue keeps going with the app closed and the terminal gone.
+- **After the computer restarts,** runs that were waiting carry on the next time you open Detail or use a command. A run that was cut off waits for you: **Resume cut-off runs**, or `detail queue resume`.
+- **A tool that runs out of GPU memory says which run is using that GPU.** Test prompts, the keypoint test and Quick segment are not queued: they run at once, beside your runs. They now offer to pause the queue or to use another GPU.
+- **The launch windows grey Run and say why** while something is missing, and processing and analysis runs start from the same window.
+- **A keypoint distill can start without a cut-off when the patch method is the teacher.** It teaches at 0.6; before, it refused to run until you chose one. When the runs you teach from come from methods with different defaults, Detail asks you for one.
+- **A folder of videos gets one alias.** Importing several videos from one folder at the same moment could register that folder two or three times under different aliases.
+
+**For scripts.** `detection run`, `tracking run` and `embedding run`, and the Python calls behind them, join the queue too. The run they return has no id until it has started: `run.id` is `None` before that, so read it after `run.wait()`.
+
+**If several computers open experiments in one data folder, update Detail on all of them together.** The first run started with **Any free GPU** marks its experiment as needing this release, and an older Detail then refuses to open it.
+
 ## v1.3.0
 
 - **A run finishes on the code it started with.** Before this, updating Detail (`git pull`, a reinstall) while a run was going could leave that run on a mix of old and new code: the workers it started after the update used the new files, and nothing said so. Now Detail copies its own code when you start a run, and every part of that run uses the copy to the end. Running work is not touched by an update.

@@ -335,33 +335,14 @@ def test_every_shape_change_has_its_saved_shape_and_its_set():
 
 
 def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
-    """The exceptions are named lines, and each goes when a set holds its file: the
-    experiment at 2, and the job queue's two files, which the set built by the queue's
-    last part (#287) will hold. An entry's environment file stays: it is a user's own
-    environment, so no set holds one. The experiment lock's two files were one until
-    v1.2.0's set.
+    """The exceptions are named lines, and each goes when a set holds its file. The one
+    left is the environment a launch saves for its queued run: it is a user's own, so no
+    set holds one.
 
-    Two lines are a new revision of a number the sets do hold: a worker's ``gpus`` in
-    ``job.json`` and the ``run.yaml`` of a one-recording run, both written from #285
-    on. A set holds such a file at its number, so what is checked for them is the
-    shape: no set's files of the format add up to the revision that waits.
-
-    What a waiting run says of its queue (#285) adds one of each: the queue's id file,
-    one more file of the queue's folder, and a new revision of a run's libraries
-    reference, with the members that say where the run waits. And ``run.yaml`` has a
-    second one, with the runs each recording was launched with: both of its revisions
-    are after the one the sets hold."""
-    assert sorted(shapes.NO_SAMPLE_YET) == [
-        ("experiment_config", 2, 1),
-        ("job_envelope", 1, 3),
-        ("processing_run", 1, 2),
-        ("processing_run", 1, 3),
-        ("queue_env", 1, 1),
-        ("queue_file", 1, 1),
-        ("queue_id", 1, 1),
-        ("queue_request", 1, 1),
-        ("run_libraries", 1, 2),
-    ]
+    A line can also be a new revision of a number the sets do hold. A set then holds
+    such a file at its number, so what is checked is the shape: no set's files of the
+    format add up to the revision that waits."""
+    assert sorted(shapes.NO_SAMPLE_YET) == [("queue_env", 1, 1)]
     found = shapes.units(placed)[0]
     derived = shapes.derive_set(placed)
     for name, number, revision in shapes.NO_SAMPLE_YET:
