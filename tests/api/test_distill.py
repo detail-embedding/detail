@@ -378,8 +378,14 @@ def test_orchestrator_resume_trains_again_when_no_checkpoint_was_saved(
         started.append(kind)
         return _FakeRun(model_id, [TrainingProgressEvent(5, 5, {}, 0.1, 0.0, None)])
 
-    monkeypatch.setattr(proj, "train_model", lambda **kw: _run("train", "model_002"))
-    monkeypatch.setattr(proj, "resume_training", lambda mid: _run("resume", mid))
+    monkeypatch.setattr(
+        proj, "_start_train_model", lambda **kw: _run("train", "model_002")
+    )
+    monkeypatch.setattr(
+        proj,
+        "_start_resume_training",
+        lambda mid, grant, *, code: _run("resume", mid),
+    )
 
     DistillOrchestrator(proj, "distill_001", record, lambda _p: None).run()
 

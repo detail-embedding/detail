@@ -103,6 +103,10 @@ def set_analysis_status(
         if error is not None:
             record["error"] = error
 
+    if not (Path(run_dir) / ANALYSIS_FILENAME).is_file():
+        # Asked before the lock is taken: a run folder with no record (one built by
+        # hand, which a worker skips) is left as it was, with no lock file in it.
+        raise FileNotFoundError(f"no {ANALYSIS_FILENAME} in {run_dir}")
     _update_analysis_yaml(run_dir, change)
 
 

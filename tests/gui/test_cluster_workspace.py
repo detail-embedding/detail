@@ -545,8 +545,11 @@ def test_a_run_whose_job_failed_opens_nothing_and_writes_nothing(qapp, fitted):
     pump_for(qapp, 1_500)
     after = fingerprint()
     # The record's status may be corrected, under its lock; nothing else is touched.
-    assert set(after) - {"analysis.yaml.lock"} == set(before)
-    assert {n for n in before if before[n] != after[n]} <= {"analysis.yaml"}
+    # The lock file may be there already: the fit's own worker takes it when it writes
+    # the record's status.
+    lock = "analysis.yaml.lock"
+    assert set(after) - {lock} == set(before) - {lock}
+    assert {n for n in before if before[n] != after[n]} <= {"analysis.yaml", lock}
     assert not page.findChildren(ClusterWorkspace)
 
 
