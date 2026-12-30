@@ -60,6 +60,16 @@ def register_video_root(alias: str, path: Path | str) -> None:
     roots.register_root(VIDEO_ROOTS_KEY, alias, path)
 
 
+def register_video_root_if_free(alias: str, path: Path | str) -> bool:
+    """Register ``alias`` to ``path`` unless this machine uses the alias for another folder.
+
+    Returns whether ``alias`` now resolves to ``path``. For a caller that found the alias free
+    in an earlier look: ``register_video_root`` would re-point an alias another process
+    registered since (``roots.register_root_if_free``).
+    """
+    return roots.register_root_if_free(VIDEO_ROOTS_KEY, alias, path)
+
+
 def resolve_video_ref(ref: dict) -> Path:
     """Resolve a recording's ``{root, rel}`` reference to an absolute path.
 
