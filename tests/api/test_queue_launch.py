@@ -1373,15 +1373,35 @@ def test_a_refused_add_puts_a_resumed_training_back_as_it_was(
 # later as `not in the queue`, and for a run queued again with what each recording had
 # ended with wiped. And an error raised once the request was written came out as it
 # was, though the run was queued, which invites a second launch of it.
+#
+# **The class again, for the error that is no ``Exception``**: a Ctrl-C in the terminal
+# (``KeyboardInterrupt``). Each of these handlers caught ``Exception``, so a launch
+# interrupted before its request was written left its record ``pending`` with nothing in
+# the queue (a retried run with its earlier results' run ids wiped), and one interrupted
+# after it left a run that was queued though the command had been stopped without a
+# word. So every failure point below is tried with both.
 _DISK_FULL = "[Errno 28] No space left on device"
+_STOPS = {
+    "a full disk": lambda: OSError(_DISK_FULL),
+    "Ctrl-C": KeyboardInterrupt,
+}
 
 
-def _disk_full(*_args, **_kwargs):
-    raise OSError(_DISK_FULL)
+def _raises(stop: str):
+    def raising(*_args, **_kwargs):
+        raise _STOPS[stop]()
+
+    return raising
+
+
+def _raised_as_it_was(stop: str, raised: BaseException) -> None:
+    expected = _STOPS[stop]()
+    assert (type(raised), str(raised)) == (type(expected), str(expected))
 
 
 #: What can fail before the `add` request is written, and where the launch reads it.
 _BEFORE_THE_REQUEST = {
+    "the modules its processes load": (api_experiment, "launch_runner_modules"),
     "building the entry": (queue_store, "entry_for_run"),
     "the entry's environment": (queue_store, "write_launch_env"),
     "the libraries reference": (run_facts, "record_libraries"),
@@ -1457,27 +1477,28 @@ _UNDONE = {
 }
 
 
+@pytest.mark.parametrize("stop", sorted(_STOPS))
 @pytest.mark.parametrize("fails", sorted(_BEFORE_THE_REQUEST))
 @pytest.mark.parametrize("name", sorted(_UNDONE))
 def test_a_launch_that_fails_before_its_request_is_written_undoes_its_record(
-    experiment, monkeypatch, name, fails
+    experiment, monkeypatch, name, fails, stop
 ):
     """The error is raised as it was, nothing is left in the queue's folder, and the
     record is as a refused ``add`` leaves it: gone for a new run, put back for a run
     queued again."""
     launch, undone = _UNDONE[name]
     owner, function = _BEFORE_THE_REQUEST[fails]
-    monkeypatch.setattr(owner, function, _disk_full)
+    monkeypatch.setattr(owner, function, _raises(stop))
     monkeypatch.setattr(
         queue_store,
         "ensure_scheduler",
         lambda code=None: pytest.fail("no request was written to start one for"),
     )
 
-    with pytest.raises(OSError) as failed:
+    with pytest.raises((OSError, KeyboardInterrupt)) as failed:
         launch(experiment, _Steps(), monkeypatch)
 
-    assert type(failed.value) is OSError and str(failed.value) == _DISK_FULL
+    _raised_as_it_was(stop, failed.value)
     assert queue_store.request_paths() == []
     env_folder = queue_store.queue_dir() / queue_store.ENV_DIRNAME
     assert not env_folder.exists() or _env_files() == []
@@ -1505,17 +1526,18 @@ _WRITES_OF_A_RUN_QUEUED_AGAIN = {
 }
 
 
-def _fails_for_a_pending_record(write):
-    """``write`` with a disk that is full only for a record that says ``pending``: the
-    launch's own write. The test's of the earlier attempt, and the undo's, are made."""
+def _fails_for_a_pending_record(write, fails):
+    """``write`` that ``fails`` only for a record that says ``pending``: the launch's
+    own write. The test's of the earlier attempt, and the undo's, are made."""
 
     def guarded(*args, **kwargs):
         said = args[-1]["status"] if isinstance(args[-1], dict) else args[-1]
-        return (_disk_full if said == "pending" else write)(*args, **kwargs)
+        return (fails if said == "pending" else write)(*args, **kwargs)
 
     return guarded
 
 
+@pytest.mark.parametrize("stop", sorted(_STOPS))
 @pytest.mark.parametrize(
     "name, fails",
     [
@@ -1525,39 +1547,68 @@ def _fails_for_a_pending_record(write):
     ],
 )
 def test_a_run_queued_again_is_put_back_when_a_write_before_its_add_fails(
-    experiment, monkeypatch, name, fails
+    experiment, monkeypatch, name, fails, stop
 ):
     launch, put_back = _UNDONE[name]
     owner, function = _WRITES_OF_A_RUN_QUEUED_AGAIN[name][fails]
-    fake = _disk_full
+    fake = _raises(stop)
     if fails == "its record":
-        fake = _fails_for_a_pending_record(getattr(owner, function))
+        fake = _fails_for_a_pending_record(getattr(owner, function), fake)
     monkeypatch.setattr(owner, function, fake)
 
-    with pytest.raises(OSError) as failed:
+    with pytest.raises((OSError, KeyboardInterrupt)) as failed:
         launch(experiment, _Steps(), monkeypatch)
 
-    assert type(failed.value) is OSError and str(failed.value) == _DISK_FULL
+    _raised_as_it_was(stop, failed.value)
     assert queue_store.request_paths() == []
     put_back(experiment)
 
 
+def _the_wait_is_interrupted(monkeypatch) -> None:
+    """No scheduler starts, and the first look for the answer is interrupted."""
+    monkeypatch.setattr(queue_store, "ensure_scheduler", lambda code=None: None)
+    monkeypatch.setattr(queue_store, "_sleep", _raises("Ctrl-C"))
+
+
+#: What can stop a launch once its ``add`` request is written, with the error it is.
+_AFTER_THE_REQUEST = {
+    "no scheduler can be started": (
+        lambda monkeypatch: monkeypatch.setattr(
+            local, "start_scheduler", _raises("a full disk")
+        ),
+        OSError,
+    ),
+    "Ctrl-C while the scheduler starts": (
+        lambda monkeypatch: monkeypatch.setattr(
+            local, "start_scheduler", _raises("Ctrl-C")
+        ),
+        KeyboardInterrupt,
+    ),
+    "Ctrl-C while it waits for the answer": (
+        _the_wait_is_interrupted,
+        KeyboardInterrupt,
+    ),
+}
+
+
+@pytest.mark.parametrize("stopped", sorted(_AFTER_THE_REQUEST))
 @pytest.mark.parametrize("name", sorted(_UNDONE))
-def test_a_launch_whose_scheduler_cannot_be_started_says_it_was_added_and_keeps_its_record(
-    experiment, monkeypatch, name
+def test_a_launch_stopped_once_its_request_is_written_says_it_was_added_and_keeps_its_record(
+    experiment, monkeypatch, name, stopped
 ):
-    """The request is written, and then no scheduler can be started for it. The run is
-    queued and starts with the next scheduler, so the launch says what an unanswered
-    ``add`` says, with the error as its cause, and undoes nothing."""
+    """The request is written, and then no scheduler can be started for it, or the user
+    presses Ctrl-C. The run is queued and starts with the next scheduler, so the launch
+    says what an unanswered ``add`` says, with the error as its cause, and undoes
+    nothing."""
     launch, _undone = _UNDONE[name]
+    stop, cause = _AFTER_THE_REQUEST[stopped]
+    stop(monkeypatch)
 
-    def cannot_start(folder, *, code):
-        raise OSError("[Errno 11] Resource temporarily unavailable")
-
-    monkeypatch.setattr(local, "start_scheduler", cannot_start)
-
-    with pytest.raises(QueueNotAnsweringError) as not_answered:
+    # A raw Ctrl-C is caught too: let out, it would end the test run, not this test.
+    with pytest.raises((QueueNotAnsweringError, KeyboardInterrupt)) as not_answered:
         launch(experiment, _Steps(), monkeypatch)
+
+    assert type(not_answered.value) is QueueNotAnsweringError
 
     said = str(not_answered.value)
     assert (
@@ -1567,7 +1618,7 @@ def test_a_launch_whose_scheduler_cannot_be_started_says_it_was_added_and_keeps_
         "starts once the queue answers: do not add it again. See "
         f"{queue_store.scheduler_log_path()} for why."
     )
-    assert type(not_answered.value.__cause__) is OSError
+    assert type(not_answered.value.__cause__) is cause
     # Queued: one `add`, with its environment, and the record waits for it.
     [request] = [queue_store.read_request(p) for p in queue_store.request_paths()]
     assert request["kind"] == "add"

@@ -2404,7 +2404,8 @@ shows it.
   `keypoints distill`): those keep going in the background, `process attach` or `distill attach`
   rejoins one, and `process cancel` or `distill cancel` stops it. On an `attach` command it
   **detaches** too: you did not start that worker, and reattaching exists precisely so you can
-  let go of it again.
+  let go of it again. Pressed while a command is still adding its run to the queue, Ctrl-C takes
+  the run back; if the queue already has it, the command says that the run was added.
 - **A run whose command was cut off still gets its real status.** If you close the terminal
   while `detection run` (or another one-recording run) is going, or a script starts one and
   never waits for it, the run goes on without it and records how it ended when it ends. If the

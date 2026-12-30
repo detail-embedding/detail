@@ -606,7 +606,8 @@ def _undone_unless_added(undo: Callable[[], None]) -> Iterator[None]:
     """Around the steps that add a launch's run to the queue, once its record is
     written, and, for a run queued again, around the writes that set it back to
     ``pending``: when they raise and the run was not added, ``undo`` takes back what the
-    launch wrote in the experiment, and the error is raised as it was.
+    launch wrote in the experiment, and the error is raised as it was. **A Ctrl-C counts
+    as an error**: a launch in a terminal is a wait of seconds.
 
     **The run was added only when the error is "added, not answered"**
     (``QueueNotAnsweringError``, as ``local.add_run`` raises it): its record stays, and
@@ -625,7 +626,7 @@ def _undone_unless_added(undo: Callable[[], None]) -> Iterator[None]:
         yield
     except QueueNotAnsweringError:
         raise
-    except Exception:
+    except (Exception, KeyboardInterrupt):
         undo()
         raise
 
@@ -5211,10 +5212,10 @@ class Experiment:
             Exception: whatever else stopped the add before its request was written,
                 as it was raised. ``undo`` has run first.
         """
-        # Asked by every function that adds to the queue; the launch already has it.
-        experiment_lock.require_experiment_lock(self.dir)
         run_dir = distill_store.run_dir(self._dir, run_id)
         with _undone_unless_added(undo):
+            # Asked by every function that adds to the queue; the launch already has it.
+            experiment_lock.require_experiment_lock(self.dir)
             entry = queue_store.entry_for_run(
                 self._dir,
                 "distill",
@@ -5663,12 +5664,12 @@ class Experiment:
             Exception: whatever else stopped the add before its request was written,
                 as it was raised; ``undo`` has run first.
         """
-        # Asked by every function that adds to the queue; the launch already has it.
-        experiment_lock.require_experiment_lock(self.dir)
-        executor = LocalExecutor(
-            self._dir, runner_modules=launch_runner_modules(_PIPELINE_RUNNERS)
-        )
         with _undone_unless_added(undo):
+            # Asked by every function that adds to the queue; the launch already has it.
+            experiment_lock.require_experiment_lock(self.dir)
+            executor = LocalExecutor(
+                self._dir, runner_modules=launch_runner_modules(_PIPELINE_RUNNERS)
+            )
             executor.submit(job, code=code, entry=spec)
         return executor
 
