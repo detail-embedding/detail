@@ -42,6 +42,15 @@ GPU, also one the user hid from this process. So the pick is made among the GPUs
 none, the process uses its own device 0, the first GPU it can see: a launch is refused
 there, since it can say what to set, and an interactive tool keeps working as it did
 before any free GPU was the default.
+
+**An interactive tool that runs out of GPU memory says so by the number a person
+reads.** Such a tool runs beside queued work, so the GPU it ran out on may be one a
+queued run is using, and the message has to name that run (§6 *Interactive tools, and
+running out of GPU memory*). :class:`GpuMemoryGuard` is the one place the GPU library's
+out-of-memory error is told, by its type, and turned into ``GpuMemoryError`` with the
+number ``nvidia-smi`` shows for the device the tool's model was on.
+:func:`pick_free_gpu_among` is the free GPU among some, for the tool to run on in its
+place.
 """
 
 from __future__ import annotations
@@ -49,10 +58,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import os
+import sys
+from types import TracebackType
 
 from detail.core import gpu_state
 from detail.core import utils
 from detail.core.dataclasses import ComputeTarget
+from detail.core.errors import GpuMemoryError
 
 #: The variable a process the queue started has set. Such a process is given its GPUs and
 #: never picks one for itself.
@@ -212,6 +224,34 @@ def devices_for(compute: ComputeTarget) -> list[int]:
     if picked is None:
         return [_OWN_FIRST_DEVICE]
     return utils.cuda_ordinals([picked])
+
+
+def pick_free_gpu_among(numbers: Sequence[int]) -> int | None:
+    """The GPU a tool of this process picks among ``numbers`` alone: the answer of
+    ``utils.pick_free_gpu``, taking this process and its children as its own.
+
+    What the window an interactive tool opens when it runs out of GPU memory ticks
+    under *Choose another GPU* (``gui/gpu_memory.py``), ``numbers`` being the other
+    GPUs. Like the pick of :func:`devices_for`, it is made among the GPUs a
+    ``CUDA_VISIBLE_DEVICES`` the user set lets this process use; where those cannot be
+    worked out (numbers on GPUs of different models, a MIG device), among every GPU of
+    ``numbers``.
+
+    Args:
+        numbers: The GPUs to pick among, by the numbers ``nvidia-smi`` shows.
+
+    Returns:
+        The number, or ``None`` when the computer's GPUs cannot be read, or none of
+        ``numbers`` is a GPU this process can use.
+    """
+    try:
+        usable = user_visible_gpus()
+    except ValueError:
+        usable = None
+    among = [number for number in numbers if usable is None or number in usable]
+    if not among:
+        return None
+    return utils.pick_free_gpu(_own_pids(), among=among)
 
 
 def pin_child(device: int) -> None:
@@ -419,6 +459,87 @@ def shown_device(device: str) -> str:
     if not all(number.isdigit() for number in numbers):
         return device
     return ", ".join(f"GPU {recorded_number(int(number))}" for number in numbers)
+
+
+class GpuMemoryGuard:
+    """Around an interactive tool's model calls: the GPU library's own out-of-memory
+    error leaves the block as one :class:`~detail.core.errors.GpuMemoryError` that
+    carries the GPU's number (``DESIGN_PLAN.md`` §6 *Interactive tools, and running out
+    of GPU memory*).
+
+    **The failure is told by its type, the GPU by where the tool put its model.** The
+    library's error is caught as the class the library raises
+    (:func:`_out_of_memory_types`), never by words in a message. Its text names the
+    process's own CUDA device, which is not the number ``nvidia-smi`` shows, so the GPU
+    is not read from it either: the tool says which device it loaded its model on
+    (``device``, what ``utils.resolve_device`` returned), and the number is the one
+    Detail shows for that device (:func:`recorded_number`).
+
+    A tool sets ``device`` as soon as it has resolved it, before the model loads, since
+    a load is the likeliest call to run out. The block can be entered more than once.
+    Any other failure, and a failure on a device that is not a numbered GPU (``mps``,
+    ``cpu``, or none resolved yet), leaves the block as it was raised.
+
+    This is for the tools that run a model in the caller's process (the prompt test,
+    Quick segment, the keypoint test). A queued run's worker does not use it: what a run
+    records when it fails is unchanged.
+
+    Attributes:
+        device: The device string the tool's model is on, or ``None`` until the tool has
+            resolved one.
+    """
+
+    def __init__(self, device: str | None = None) -> None:
+        self.device = device
+
+    def __enter__(self) -> GpuMemoryGuard:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> bool:
+        if exc is None or not isinstance(exc, _out_of_memory_types()):
+            return False
+        number = _first_gpu(self.device)
+        if number is None:
+            return False
+        raise GpuMemoryError(number, str(exc)) from exc
+
+
+def _out_of_memory_types() -> tuple[type[BaseException], ...]:
+    """The classes PyTorch raises when a CUDA device is out of memory.
+
+    ``torch.OutOfMemoryError`` since PyTorch 2.5, with ``torch.cuda.OutOfMemoryError``
+    kept as another name of the same class; before 2.5 only the second exists. Both
+    names are looked up, so either PyTorch is covered.
+
+    Nothing is imported: where this process never imported torch, no model of it ran
+    and there is no such class to have been raised (the idiom of
+    ``models/session.py::empty_device_cache``).
+    """
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return ()
+    found: list[type[BaseException]] = []
+    for owner in (torch, getattr(torch, "cuda", None)):
+        kind = getattr(owner, "OutOfMemoryError", None)
+        if isinstance(kind, type) and kind not in found:
+            found.append(kind)
+    return tuple(found)
+
+
+def _first_gpu(device: str | None) -> int | None:
+    """The number ``nvidia-smi`` shows for the GPU a model loaded on ``device`` is on:
+    the first device of a ``utils.resolve_device`` string, which is the one a model in
+    one process uses (``utils.torch_device``). ``None`` for ``mps``, ``cpu`` and no
+    device."""
+    first = (device or "").split(",")[0]
+    if not (first.isascii() and first.isdigit()):
+        return None
+    return recorded_number(int(first))
 
 
 def _entries(value: str | None) -> list[str]:

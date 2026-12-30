@@ -713,7 +713,8 @@ def _queue_lists(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
     A record the queue lists is the queue's to settle: waiting, starting, running,
     paused or cut off, it is left alone by reconcile and by every attach backstop.
     **A queue file that cannot be read counts as listing everything**: it cannot be
-    told which runs wait, so none is failed this time, and that is logged once.
+    told which runs wait, so none is failed this time, and that is logged once. That is
+    a damaged file, and one whose read is refused because another program has it open.
 
     **A run that waits in another account's queue on this computer counts as listed
     too** (``local.another_accounts``; §6 *Two accounts on one computer*). This
@@ -730,7 +731,7 @@ def _queue_lists(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
     global _queue_unreadable
     try:
         listed = Queue.local().find(experiment_dir, kind, run_id) is not None
-    except StoredFormatError as error:
+    except queue_store.CANNOT_READ as error:
         if not _queue_unreadable:
             _log.warning(
                 "The queue file could not be read (%s); waiting runs were left as "
@@ -6074,7 +6075,8 @@ class Experiment:
         """Test a keypoint teacher on about a dozen frames drawn the way a distill would, with
         the held-out check against the example clicks; writes nothing (§12, *Test
         cut-off…*). Takes ``distill_keypoints``'s teacher keywords plus ``n_frames`` and
-        ``seed``. Returns a ``TeacherTest``."""
+        ``seed``. Returns a ``TeacherTest``. Raises ``GpuMemoryError``, with the GPU's
+        number, when the teacher's model runs out of memory on an NVIDIA GPU."""
         from detail.api import keypoint_distill as _kd
 
         return _kd.keypoint_test(self, detect_runs, **options)

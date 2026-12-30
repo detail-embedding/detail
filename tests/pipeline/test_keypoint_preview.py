@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from detail.pipeline import keypoint_preview as preview
+from tests import gpu_memory
 from tests import queue_files
 from tests.pipeline.test_keypoint_dataset import (  # noqa: F401 — fixtures
     patch_teacher,
@@ -183,6 +184,180 @@ def test_the_cli_test_tells_the_queue_it_is_there(taught, monkeypatch, ending):
         ],
     )
     queue_files.assert_hello_then_bye(told, result, ending)
+
+
+# --- out of GPU memory (§6 *Interactive tools*; tests/core/test_gpu_memory.py) --------- #
+#: Where the patch teacher's model can run out: while it loads, in a batch that filled
+#: while frames were still being read, or in the last batch.
+_TEACHER_RUNS_OUT_AT = ("load", "a full batch", "the last batch")
+
+
+def _learner_that_runs_out(monkeypatch, at: str) -> list[str]:
+    """The fixture's learning stand-in (``fake_learner``), able to run on cuda, raising
+    PyTorch's own out-of-memory error at ``at``. Returns the devices it was loaded on.
+    """
+    from detail.core.registries import KEYPOINT_MODELS
+
+    loaded_on: list[str] = []
+    batches: list[int] = []
+
+    class RunsOut(KEYPOINT_MODELS["fake_learner"]):
+        supported_backends = ["cuda", "cpu"]
+
+        def load(self, device):
+            loaded_on.append(device)
+            if at == "load":
+                raise gpu_memory.out_of_memory()
+            super().load(device)
+
+        def predict_batch(self, frames):
+            batches.append(len(frames))
+            first = len(batches) == 1
+            if (at == "a full batch" and first) or (at == "the last batch"):
+                raise gpu_memory.out_of_memory()
+            return super().predict_batch(frames)
+
+    monkeypatch.setitem(KEYPOINT_MODELS, "fake_learner", RunsOut)
+    return loaded_on
+
+
+def _on_the_tools_gpu():
+    from detail.core.dataclasses import ComputeTarget
+
+    return ComputeTarget("cuda", [gpu_memory.TOOL_GPU], None, None)
+
+
+@pytest.mark.parametrize("at", _TEACHER_RUNS_OUT_AT)
+def test_a_patch_teacher_that_runs_out_of_gpu_memory_raises_the_one_error_with_the_gpu(
+    patch_teacher, monkeypatch, tmp_path, at
+):
+    """The model's own error is PyTorch's, and its text names PyTorch's number for the
+    GPU. What leaves the test is ``GpuMemoryError`` with the number ``nvidia-smi``
+    shows, wherever the teacher's model ran out: its load, a batch that filled while
+    frames were still being read (one frame a batch here), or the last one."""
+    from detail.configs.keypoint_detect import KeypointDetectConfig
+    from detail.core.errors import GpuMemoryError
+
+    it, _recording, set_id, _seen = patch_teacher
+    gpu_memory.two_numberings(monkeypatch, tmp_path)
+    loaded_on = _learner_that_runs_out(monkeypatch, at)
+    if at == "a full batch":
+        monkeypatch.setattr(
+            KeypointDetectConfig.model_fields["batch_size"], "default", 1
+        )
+    with pytest.raises(GpuMemoryError) as raised:
+        it.experiment.test_keypoints(
+            example_set=set_id,
+            tracking=["recording_002"],
+            model_id="fake_learner",
+            label_compute=_on_the_tools_gpu(),
+            n_frames=4,
+        )
+    assert raised.value.gpu_index == gpu_memory.TOOL_GPU
+    assert loaded_on == [str(gpu_memory.PYTORCHS_NUMBER)]
+    assert str(raised.value) == str(gpu_memory.out_of_memory())
+
+
+@pytest.mark.parametrize("at", ["load", "the held-out check"])
+def test_a_detect_run_teachers_check_that_runs_out_of_gpu_memory_raises_the_one_error(
+    taught, monkeypatch, tmp_path, at
+):
+    """A detect-run teacher runs a model too, when its method learns from an example
+    set: the method is loaded to score its examples held out. Out of memory in that
+    load, or in the scoring, leaves the test as the one error with the GPU's number."""
+    from detail.core.errors import GpuMemoryError
+    from detail.core.registries import KEYPOINT_MODELS
+
+    it, _recording = taught
+    gpu_memory.two_numberings(monkeypatch, tmp_path)
+    loaded_on: list[str] = []
+
+    class Scores(KEYPOINT_MODELS["fake_kp"]):
+        supported_backends = ["cuda", "cpu"]
+        needs_examples = True
+
+        def load(self, device):
+            loaded_on.append(device)
+            if at == "load":
+                raise gpu_memory.out_of_memory()
+
+        def score_held_out(self, progress=None):
+            raise gpu_memory.out_of_memory()
+
+    monkeypatch.setitem(KEYPOINT_MODELS, "fake_kp", Scores)
+    _record_an_example_set(it.experiment.dir, monkeypatch)
+    with pytest.raises(GpuMemoryError) as raised:
+        preview.run_teacher_test(
+            it.experiment.dir, DETECT, compute=_on_the_tools_gpu(), n_frames=2
+        )
+    assert raised.value.gpu_index == gpu_memory.TOOL_GPU
+    assert loaded_on == [str(gpu_memory.PYTORCHS_NUMBER)]
+
+
+def _record_an_example_set(experiment_dir, monkeypatch) -> None:
+    """Make the fixture's detect run one whose method learnt from an example set: its
+    ``detect.yaml`` names one, and the method is built from its class alone, since the
+    set it names is not there to be read. Only then is the method loaded for the
+    held-out check."""
+    import yaml
+
+    from detail.models.resolve import keypoint_method_class
+    from detail.pipeline import keypoint_detect
+
+    (record,) = experiment_dir.rglob("kd_01/detect.yaml")
+    body = yaml.safe_load(record.read_text(encoding="utf-8-sig"))
+    body["example_set"] = {"id": "ex_01"}
+    record.write_text(yaml.safe_dump(body, sort_keys=False), encoding="utf-8")
+    monkeypatch.setattr(
+        keypoint_detect,
+        "build_method",
+        lambda root, model_id, *_rest: keypoint_method_class(root, model_id)(),
+    )
+
+
+@pytest.mark.parametrize(
+    "run_on", [gpu_memory.TOOL_GPU, gpu_memory.OTHER_GPU], ids=["held", "not held"]
+)
+def test_the_cli_test_that_runs_out_of_gpu_memory_prints_the_one_line(
+    patch_teacher, monkeypatch, tmp_path, run_on
+):
+    """The command's one ``Error:`` line is the text both surfaces say, which names
+    the run of the queue on that GPU when there is one, then the command that pauses
+    the queue (§6 *Interactive tools, and running out of GPU memory*).
+    ``tests/test_cli.py`` and ``tests/tools/test_quick_segment.py`` hold the other two
+    commands."""
+    from click.testing import CliRunner
+
+    from detail.cli import main
+
+    it, _recording, set_id, _seen = patch_teacher
+    gpu_memory.two_numberings(monkeypatch, tmp_path)
+    _learner_that_runs_out(monkeypatch, "the last batch")
+    with gpu_memory.a_run_on(monkeypatch, it.experiment.dir, run_on) as text:
+        result = CliRunner().invoke(
+            main,
+            [
+                "keypoints",
+                "test",
+                "--experiment",
+                str(it.experiment.dir),
+                "--teacher",
+                "patch",
+                "--example-set",
+                set_id,
+                "--recording",
+                "recording_002",
+                "--model",
+                "fake_learner",
+                "--label-backend",
+                "cuda",
+                "--label-device",
+                str(gpu_memory.TOOL_GPU),
+                "--n",
+                "2",
+            ],
+        )
+    gpu_memory.assert_the_one_error_line(result, text, held=run_on == 1)
 
 
 def test_the_cli_test_draws_the_way_the_distill_would(taught, monkeypatch):

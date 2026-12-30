@@ -42,7 +42,9 @@ from detail.core.protocols import DetectionModel, ModelNotReadyError
 from detail.core.registries import register_model
 from detail.storage import locations, tool_runs
 from detail.tools import quick_segment
+from tests import gpu_memory
 from tests import queue_files
+from tests import queue_stand_in
 
 W, H = 64, 48
 
@@ -376,6 +378,101 @@ def test_cli_quick_segment_tells_the_queue_it_is_there(
         ],
     )  # fmt: skip
     queue_files.assert_hello_then_bye(told, result, ending)
+
+
+# --- out of GPU memory (§6 *Interactive tools*; tests/core/test_gpu_memory.py) --------- #
+@pytest.mark.parametrize("at", gpu_memory.RUNS_OUT_AT)
+@pytest.mark.parametrize("mode", ["sample", "consecutive"])
+def test_a_run_that_runs_out_of_gpu_memory_raises_the_one_error_with_the_gpu(
+    tmp_path, isolated_tools, monkeypatch, at, mode
+):
+    """The model's own error is PyTorch's, and its text names PyTorch's number for the
+    GPU. What leaves ``run_tool`` is ``GpuMemoryError`` with the number ``nvidia-smi``
+    shows, whether the weights or a frame ran out, in both modes. The saved run is
+    ``failed`` with the library's text, as before."""
+    from detail.core.errors import GpuMemoryError
+
+    gpu_memory.two_numberings(monkeypatch, tmp_path)
+    loaded_on = gpu_memory.detection_model(monkeypatch, at)
+    video = tmp_path / "clip.mp4"
+    _write_video(video, n_frames=6)
+    config = {
+        **_config(video, n_frames=4, classes=("mouse",), mode=mode),
+        "model_id": gpu_memory.DETECTION_MODEL_ID,
+        "compute": ComputeTarget("cuda", [gpu_memory.TOOL_GPU], None, None),
+    }
+    with pytest.raises(GpuMemoryError) as raised:
+        api_tools.run_tool("quick_segment", config)
+    assert raised.value.gpu_index == gpu_memory.TOOL_GPU
+    assert loaded_on == [str(gpu_memory.PYTORCHS_NUMBER)]
+    (record,) = api_tools.list_tool_runs()
+    assert record["status"] == "failed"
+    assert record["error"] == str(gpu_memory.out_of_memory())
+
+
+@pytest.mark.parametrize("at", gpu_memory.RUNS_OUT_AT)
+@pytest.mark.parametrize(
+    "run_on", [gpu_memory.TOOL_GPU, gpu_memory.OTHER_GPU], ids=["held", "not held"]
+)
+def test_cli_quick_segment_that_runs_out_of_gpu_memory_prints_the_one_line(
+    tmp_path, isolated_tools, monkeypatch, at, run_on
+):
+    """The command's one ``Error:`` line is the text both surfaces say, which names
+    the run of the queue on that GPU when there is one, then the command that pauses
+    the queue (§6 *Interactive tools, and running out of GPU memory*). This command's
+    own handler takes every ``RuntimeError`` for a message to print: the one error
+    goes past it. ``tests/test_cli.py`` and ``tests/pipeline/test_keypoint_preview.py``
+    hold the other two commands."""
+    from click.testing import CliRunner
+
+    from detail import cli
+
+    gpu_memory.two_numberings(monkeypatch, tmp_path)
+    gpu_memory.detection_model(monkeypatch, at)
+    video = tmp_path / "clip.mp4"
+    _write_video(video, n_frames=6)
+    experiment_dir = queue_stand_in.experiment(tmp_path / "open_field")
+    with gpu_memory.a_run_on(monkeypatch, experiment_dir, run_on) as text:
+        result = CliRunner().invoke(
+            cli.main,
+            [
+                "tools", "quick-segment", str(video),
+                "--prompt", "mouse",
+                "--model", gpu_memory.DETECTION_MODEL_ID,
+                "--backend", "cuda", "--device", str(gpu_memory.TOOL_GPU),
+                "--frames", "4",
+            ],
+        )  # fmt: skip
+    gpu_memory.assert_the_one_error_line(result, text, held=run_on == 1)
+
+
+def test_cli_quick_segment_still_prints_another_runtime_error_as_its_own_line(
+    tmp_path, isolated_tools, monkeypatch
+):
+    """A model that fails with the words "out of memory" under another type is no
+    ``GpuMemoryError``: the command prints that error's own text, as before."""
+    from click.testing import CliRunner
+
+    from detail import cli
+
+    gpu_memory.two_numberings(monkeypatch, tmp_path)
+    gpu_memory.detection_model(
+        monkeypatch, "predict", error=lambda: RuntimeError("CUDA out of memory.")
+    )
+    video = tmp_path / "clip.mp4"
+    _write_video(video, n_frames=6)
+    result = CliRunner().invoke(
+        cli.main,
+        [
+            "tools", "quick-segment", str(video),
+            "--prompt", "mouse",
+            "--model", gpu_memory.DETECTION_MODEL_ID,
+            "--backend", "cuda", "--device", str(gpu_memory.TOOL_GPU),
+            "--frames", "4",
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 1
+    assert result.output.splitlines()[-1] == "Error: CUDA out of memory."
 
 
 @pytest.mark.parametrize(

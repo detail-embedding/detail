@@ -73,6 +73,7 @@ from detail.storage.zarr_io import (  # noqa: E402
 )
 from detail.trackers.anchor_tracker import AnchorTracker  # noqa: E402
 from tests import experiments  # noqa: E402
+from tests import gpu_memory  # noqa: E402
 
 # --------------------------------------------------------------------------- #
 # kinds — what a walked widget is, for the purpose of a requirement
@@ -779,7 +780,39 @@ def _providers(experiment, recording) -> dict:
         # page has already read. Not this computer's default, so the walk sees a number the
         # dialog was given.
         "cpu_slots": lambda: 3,
+        # The window an interactive tool opens when it runs out of GPU memory
+        # (`gpu_memory.GpuMemoryDialog`): the GPU, the run of the queue that is on it,
+        # and the computer's GPUs, each already read by the tool's window. A run on the
+        # GPU and two other GPUs is the shape with the most on screen: the full sentence
+        # and both buttons enabled.
+        "gpu": lambda: gpu_memory.TOOL_GPU,
+        "holder": lambda: gpu_memory.a_holder(),
+        "reading": _three_gpus,
     }
+
+
+def _three_gpus():
+    """A reading of a computer with three GPUs, built here: the walk reads no driver."""
+    from detail.core.gpu_state import GpuReading
+    from detail.core.gpu_state import GpuReadingState
+    from detail.core.gpu_state import GpuState
+    from tests import gpu_readings
+
+    return GpuReading(
+        GpuReadingState.READ,
+        gpus=tuple(
+            GpuState(
+                index=index,
+                uuid=gpu_readings.uuid(index),
+                name="NVIDIA RTX A6000",
+                memory_total_bytes=48 * gpu_readings.GIB,
+                memory_used_bytes=0,
+                display_memory_bytes=0,
+                compute_processes=(),
+            )
+            for index in range(3)
+        ),
+    )
 
 
 def _an_interpret_page_with_nothing_loaded(experiment):
