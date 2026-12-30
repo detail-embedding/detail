@@ -126,6 +126,16 @@ def pump_for(qapp, ms: int) -> None:
     qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+def read_hidden_tabs(workspace):
+    """Have a ``ClusterWorkspace``'s BROWSE and AUDIT read now and after every edit, as if each
+    were the tab in front; they otherwise wait to be shown (``result_views.ReadsWhenShown``).
+    For a test of what those tabs hold, on a workspace that is never on screen."""
+    for tab in (workspace._browse, workspace._audit):
+        tab._read_when_shown = False
+        tab.read_owed()
+    return workspace
+
+
 def export_source(clips=None):
     """A ``montage_export.ExportSource`` for a montage built on its own: ``clips()`` gives the
     grid's export clips (none by default)."""
@@ -135,6 +145,7 @@ def export_source(clips=None):
 
     return ExportSource(
         clips=clips or (lambda: []),
+        total=lambda: len(clips()) if clips else 0,
         experiment_dir=lambda: Path("."),
         origin=lambda: None,
         name=lambda: "test",

@@ -18,11 +18,13 @@ import pytest
 
 from detail.api import previews
 from detail.api.experiment import Experiment
+from detail.core import atomic
 from detail.core import progress as core_progress
 from detail.core.utils import decode_mask
 from detail.storage import previews as store
 from detail.storage import recording as recording_store
 from detail.storage import video
+from tests.file_handles import delete_refused_for
 
 
 @pytest.fixture
@@ -142,7 +144,9 @@ def test_concurrent_index_writes_do_not_collide(tmp_path, write_vfr_video):
         try:
             for _ in range(15):
                 store.key_for_video(path)
-                index.unlink(missing_ok=True)  # so the next call writes again
+                # So the next call writes again; retried, as another thread may be reading
+                # it, and Windows refuses to delete an open file.
+                atomic.unlink(index)
         except Exception as exc:  # noqa: BLE001 — collected for the assertion
             errors.append(exc)
 
@@ -152,6 +156,18 @@ def test_concurrent_index_writes_do_not_collide(tmp_path, write_vfr_video):
     for thread in threads:
         thread.join(30)
     assert errors == []
+
+
+def test_clearing_waits_out_a_page_that_is_reading_the_index():
+    """A page reading ``index.json`` has it open, and for that instant Windows refuses the
+    delete: a bare ``unlink`` failed the whole clear and left every proxy in place."""
+    index = previews.preview_cache_dir() / store.INDEX_FILE
+    # Under the lock, which makes the folder and its lock file before a write is refused.
+    with store.build_lock():
+        index.write_text("{}", encoding="utf-8")
+    with delete_refused_for(index):
+        previews.clear_preview_cache()
+    assert not index.exists()
 
 
 # --------------------------------------------------------------------------- #

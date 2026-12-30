@@ -27,6 +27,8 @@ from detail.core.dataclasses import (
 from detail.core.registries import TRAINERS
 from detail.core.utils import default_compute
 from detail.storage import distill_runs as distill_store
+from detail.storage import models as models_store
+from detail.storage import runs as runs_store
 from tests import gpu_readings
 from tests import queue_stand_in
 
@@ -333,6 +335,67 @@ def test_orchestrator_resume_skips_a_complete_dataset(tmp_path, monkeypatch):
     assert rec["stages"]["train"]["model_id"] == "model_002"
 
 
+class _CheckpointTrainer(_FakeTrainer):
+    """Finds a checkpoint the way the real trainer does: by its file."""
+
+    def checkpoint_path(self, model_dir):
+        last = model_dir / "last.pt"
+        return last if last.is_file() else None
+
+
+@pytest.mark.parametrize("status", ["cancelled", "failed"])
+@pytest.mark.parametrize("has_checkpoint", [True, False])
+def test_orchestrator_resume_trains_again_when_no_checkpoint_was_saved(
+    status, has_checkpoint, tmp_path, monkeypatch
+):
+    """A training stopped before its first saved epoch leaves nothing to continue from.
+
+    The libraries check stops one there every time: it runs before the first epoch, and
+    its message says to start the rest again. Resume read only the model's status and
+    handed it to ``resume_training``, which refuses a model with no checkpoint, so the
+    distill failed on every Resume.
+    """
+    monkeypatch.setitem(TRAINERS, "faketrainer", _CheckpointTrainer)
+    proj = Experiment.create("p", tmp_path)
+    mdir = models_store.model_dir(proj.dir, "model_001")
+    mdir.mkdir(parents=True)
+    models_store.write_model_yaml(
+        mdir, {"id": "model_001", "status": status, "trainer_id": "faketrainer"}
+    )
+    if has_checkpoint:
+        (mdir / "last.pt").write_bytes(b"weights")
+    record = _reserve(
+        proj,
+        stages={
+            "label": {"status": "complete", "dataset_id": "dataset_007"},
+            "train": {"status": status, "model_id": "model_001"},
+        },
+        resume=True,
+    )
+    started = []
+
+    def _run(kind, model_id):
+        started.append(kind)
+        return _FakeRun(model_id, [TrainingProgressEvent(5, 5, {}, 0.1, 0.0, None)])
+
+    monkeypatch.setattr(
+        proj, "_start_train_model", lambda **kw: _run("train", "model_002")
+    )
+    monkeypatch.setattr(
+        proj,
+        "_start_resume_training",
+        lambda mid, grant, *, code: _run("resume", mid),
+    )
+
+    DistillOrchestrator(proj, "distill_001", record, lambda _p: None).run()
+
+    assert started == (["resume"] if has_checkpoint else ["train"])
+    rec = distill_store.read_run(proj.dir, "distill_001")
+    assert rec["status"] == "complete"
+    model_id = "model_001" if has_checkpoint else "model_002"
+    assert rec["stages"]["train"] == {"status": "complete", "model_id": model_id}
+
+
 # --- reconcile on open (SIGKILL backstop) ----------------------------------- #
 def test_reconcile_distill_adopts_terminal_stage_status(tmp_path, monkeypatch):
     monkeypatch.setattr(
@@ -346,7 +409,9 @@ def test_reconcile_distill_adopts_terminal_stage_status(tmp_path, monkeypatch):
             "train": {"status": "running", "model_id": "model_001"},
         },
     )
-    distill_store.set_coordinator_pid(proj.dir, "distill_001", 12345)
+    runs_store.set_coordinator_pid(
+        distill_store.run_dir(proj.dir, "distill_001"), 12345
+    )
     _write_job_json(proj.dir / "models" / "model_001", "complete")
     proj.reconcile_distill_runs()
     rec = distill_store.read_run(proj.dir, "distill_001")
@@ -367,7 +432,9 @@ def test_reconcile_distill_fails_dead_orphan(tmp_path, monkeypatch):
             "train": {"status": "running", "model_id": "model_001"},
         },
     )
-    distill_store.set_coordinator_pid(proj.dir, "distill_001", 12345)
+    runs_store.set_coordinator_pid(
+        distill_store.run_dir(proj.dir, "distill_001"), 12345
+    )
     _write_job_json(proj.dir / "models" / "model_001", "running", pid=999999)
     proj.reconcile_distill_runs()
     rec = distill_store.read_run(proj.dir, "distill_001")
@@ -386,7 +453,9 @@ def test_reconcile_distill_leaves_live_coordinator(tmp_path, monkeypatch):
             "train": {"status": "pending", "model_id": None},
         },
     )
-    distill_store.set_coordinator_pid(proj.dir, "distill_001", 12345)
+    runs_store.set_coordinator_pid(
+        distill_store.run_dir(proj.dir, "distill_001"), 12345
+    )
     proj.reconcile_distill_runs()
     rec = distill_store.read_run(proj.dir, "distill_001")
     assert rec["status"] == "running"
@@ -397,7 +466,9 @@ def test_resume_distill_refuses_a_running_run(tmp_path, monkeypatch):
     monkeypatch.setattr("detail.api.experiment.coordinator_alive", lambda _rd, _p: True)
     proj = Experiment.create("p", tmp_path)
     _reserve(proj)
-    distill_store.set_coordinator_pid(proj.dir, "distill_001", 12345)
+    runs_store.set_coordinator_pid(
+        distill_store.run_dir(proj.dir, "distill_001"), 12345
+    )
     with pytest.raises(ValueError, match="still running"):
         proj.resume_distill("distill_001")
 

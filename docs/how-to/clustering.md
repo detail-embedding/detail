@@ -150,8 +150,9 @@ one behavior before you label them.<br>
 **The tree** reads from the top down. The top block, **all**, is every bout. Each block below
 splits its parent into two or more clusters, each marked with its number and its share of the
 run's time. A wide block is a common behavior; a narrow one a rare one. **The montage** under
-it plays every clip of the chosen cluster at once, the most typical first. Hover over a clip
-to pause the others.
+it shows the chosen cluster's clips side by side, the most typical first. It opens paused:
+press **Play** to play them all at once, and hover over a clip to pause the others. It holds up
+to 1,000 clips; **Show ▾** › **Clips shown** changes that.
 
 1. Open the clustering: on **Analysis**, double-click its row, then click **Interpret ›**.
 2. Start at the top. Click each block in the second row and watch its clips: is it one
@@ -161,7 +162,7 @@ to pause the others.
    divides one behavior in two.
 
 **Check:** the label bar under the tree names the chosen cluster, with its clips, its total
-time, and its share of the run, and the montage plays its clips. When a cluster is one
+time, and its share of the run, and the montage shows its clips. When a cluster is one
 behavior, [label it](#label-clusters).
 
 ### Clips and bouts
@@ -383,9 +384,9 @@ A label is a judgment about a cluster, made from its most typical clips. **Audit
 against every clip.
 
 1. Open the clustering: on **Analysis**, double-click its row, then click **Audit ›**.
-2. Click a cluster in the list. All of its clips play on the right, the **least typical
+2. Click a cluster in the list. All of its clips are on the right, the **least typical
    first**: the ones most likely to be wrong are at the top.
-3. Watch them, scrolling down. **Click a clip that is not the behavior** to take it out of
+3. Press **Play** and watch them, scrolling down. **Click a clip that is not the behavior** to take it out of
    the label. Drag across several, or hold ++shift++, to take out a run of them. Right-click
    a clip to move it to another label instead.
 4. When you have scrolled to the last clip, click **✓ Finish review**.

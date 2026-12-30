@@ -43,9 +43,13 @@ class ClipReviewOperations:
 
     # -- the population -------------------------------------------------------------------
 
-    def _review_clusters(self, path: str | None = None) -> list[dict]:
-        """``[{node, label, path, clips}]`` per labelled cluster at or under ``path`` (every one
-        for ``None``): the clips whose deepest labelled node is that cluster, as ``ClipRef``s.
+    def _review_clusters(
+        self, path: str | None = None, *, refs: bool = True
+    ) -> list[dict]:
+        """``[{node, label, path, size, clips}]`` per labelled cluster at or under ``path``
+        (every one for ``None``): the clips whose deepest labelled node is that cluster, as
+        ``ClipRef``s, and how many. ``refs=False`` leaves ``clips`` empty, for a caller that
+        needs only the sizes: a large run has millions, one Python object each.
 
         Raises:
             FileNotFoundError: the run has no node cache, so its clips are not listed.
@@ -74,9 +78,16 @@ class ClipReviewOperations:
                 for r, s, t0, t1 in zip(
                     table.recording, table.subject, table.start_ns, table.end_ns
                 )
+                if refs
             ]
             out.append(
-                {"node": node, "label": label, "path": node_path, "clips": clips}
+                {
+                    "node": node,
+                    "label": label,
+                    "path": node_path,
+                    "size": len(table),
+                    "clips": clips,
+                }
             )
         return out
 
@@ -223,11 +234,13 @@ class ClipReviewOperations:
         from detail.storage import behavior_audit as audit
 
         state = self.state()
-        clusters = self._review_clusters(path)
-        answers = self._current_answers(clusters)
+        # Before any review, only the sizes are needed.
+        reviewed = bool(review_store.read_review(self._audit_dir()))
+        clusters = self._review_clusters(path, refs=reviewed)
+        answers = self._current_answers(clusters) if reviewed else {}
         label_size: dict[str, int] = {}
         for c in clusters:
-            label_size[c["label"]] = label_size.get(c["label"], 0) + len(c["clips"])
+            label_size[c["label"]] = label_size.get(c["label"], 0) + c["size"]
         out = []
         for c in clusters:
             rows = [answers[k.key] for k in c["clips"] if k.key in answers]
@@ -237,13 +250,13 @@ class ClipReviewOperations:
                     "node": c["node"],
                     "label": state.labels.get(c["label"], ""),
                     "path": c["path"],
-                    "size": len(c["clips"]),
-                    "share": len(c["clips"]) / max(label_size[c["label"]], 1),
+                    "size": c["size"],
+                    "share": c["size"] / max(label_size[c["label"]], 1),
                     "reviewed_at": max((row.drawn_at for row in rows), default=None),
                     "estimate": {
                         **audit.estimate(judged),
-                        "size": len(c["clips"]),
-                        "remaining": len(c["clips"]) - len(judged),
+                        "size": c["size"],
+                        "remaining": c["size"] - len(judged),
                     },
                 }
             )

@@ -92,6 +92,7 @@ from detail.core import codefiles
 from detail.core import processes
 from detail.core.dataclasses import ComputeTarget
 from detail.core.dataclasses import JobStatus
+from detail.core.registries import TRAINERS
 from detail.executor import local
 from detail.executor import queue_link
 from detail.executor import rundir
@@ -1051,6 +1052,63 @@ def test_a_coordinator_refused_its_experiment_writes_nothing_and_says_step_done(
     other.forget_holds()
 
 
+@pytest.mark.parametrize("kind", ["run", "distill"])
+def test_a_coordinator_that_cannot_write_its_pid_ends_its_run_failed(scene, kind):
+    """The step after it holds its experiment, for both coordinators. One that worked on
+    with no pid file could not be found by a cancel, and reconcile would read its run as
+    one that never started: so it starts nothing, records the run ``failed`` and tells
+    the queue its step is over. Nothing is replaced here: the name the pid is first
+    written under is taken by a folder."""
+    if kind == "run":
+        store, run_id, module = runs_store, "run_001", "detail.executor.coordinator"
+        untouched = {"per_recording": {}}
+        runs_store.write_run(
+            scene.dir,
+            run_id,
+            {
+                "id": run_id,
+                "module_id": _MODULE_ID,
+                "recording_ids": _RECORDINGS,
+                "config": {},
+                "per_recording": {},
+                "status": "pending",
+                "created_at": "2026-01-01T00:00:00Z",
+            },
+        )
+    else:
+        store, run_id = distill_store, "distill_001"
+        module = "detail.executor.distill_coordinator"
+        untouched = {"stages": _distill_record()["stages"]}
+        distill_store.write_run(scene.dir, run_id, _distill_record())
+    run_dir = store.run_dir(scene.dir, run_id)
+    (run_dir / "coordinator.pid.tmp").mkdir()
+    folder = queue_store.queue_dir()
+    # No scheduler runs, and none can start: the lock a scheduler holds is taken here.
+    with atomic.file_lock(folder / queue_store.SCHEDULER_LOCK_FILENAME):
+        proc = local.start_detached(
+            module,
+            [str(run_dir)],
+            code=code_stand_in.session_copy(),
+            experiment_dir=scene.dir,
+            runner_modules=(),
+            log_path=scene.tmp_path / "coordinator.log",
+            env={
+                queue_store.QUEUE_DIR_ENV: str(folder),
+                queue_store.QUEUE_ENTRY_ENV: "qabc123",
+                queue_store.QUEUE_STEP_ENV: "1",
+            },
+        )
+        assert proc.wait(timeout=code_stand_in.WAIT_S) == 1
+        [request] = [queue_store.read_request(p) for p in queue_store.request_paths()]
+    record = store.read_run(scene.dir, run_id)
+    assert record["status"] == "failed"
+    assert record["error"].startswith("coordinator error: ")
+    for key, value in untouched.items():
+        assert record[key] == value  # it started nothing
+    assert store.read_coordinator_pid(scene.dir, run_id) is None
+    assert (request["kind"], request["body"]["status"]) == ("step_done", "failed")
+
+
 # --------------------------------------------------------------------------- #
 # after a restart
 # --------------------------------------------------------------------------- #
@@ -1587,16 +1645,26 @@ def test_a_distill_cut_off_while_labeling_labels_again_as_a_new_dataset(
     }
 
 
+class _CheckpointTrainer:
+    """Finds a checkpoint the way the real trainers do: by its file."""
+
+    def checkpoint_path(self, model_dir):
+        last = Path(model_dir) / "last.pt"
+        return last if last.is_file() else None
+
+
 def test_a_distill_cut_off_while_training_resumes_the_same_model(
     tmp_path, stages, monkeypatch
 ):
     """The training's worker went with the restart. The next coordinator marks the
     model cut off, which makes it one a resume carries on, and resumes it in its own
     folder when the queue gives the piece. The labeled dataset is not made again."""
+    monkeypatch.setitem(TRAINERS, "trainer", _CheckpointTrainer)
     experiment = Experiment.create("study", tmp_path)
     run_dir = queue_files.job_run(
         experiment, "model", "model_003", "running", pid=queue_files.dead_pid()
     )
+    (run_dir / "last.pt").write_bytes(b"weights")  # an epoch was saved
     record = _cut_off_in(
         "train",
         label={"status": "complete", "dataset_id": "dataset_007"},
@@ -1622,6 +1690,41 @@ def test_a_distill_cut_off_while_training_resumes_the_same_model(
     stored = distill_store.read_run(experiment.dir, "distill_001")
     assert stored["status"] == "complete"
     assert stored["stages"]["train"] == {"status": "complete", "model_id": "model_003"}
+
+
+def test_a_distill_cut_off_before_its_training_saved_an_epoch_trains_a_new_model(
+    tmp_path, stages, monkeypatch
+):
+    """Cut off before the first saved epoch, the model has nothing to carry on from, and
+    a resume of it would be refused: the next coordinator marks it cut off all the same,
+    and trains a new model on the dataset already labeled."""
+    monkeypatch.setitem(TRAINERS, "trainer", _CheckpointTrainer)
+    experiment = Experiment.create("study", tmp_path)
+    run_dir = queue_files.job_run(
+        experiment, "model", "model_003", "running", pid=queue_files.dead_pid()
+    )
+    record = _cut_off_in(
+        "train",
+        label={"status": "complete", "dataset_id": "dataset_007"},
+        train={"status": "running", "model_id": "model_003"},
+    )
+
+    def resume(self, model_id, grant, *, code):
+        raise AssertionError("a model with no checkpoint was resumed")
+
+    monkeypatch.setattr(Experiment, "_start_resume_training", resume)
+    queue = queue_stand_in.GivesInTurn("train")
+    DistillOrchestrator(
+        experiment, "distill_001", record, lambda _p: None, queue=queue
+    ).run()
+
+    assert stages == [("train", "train", "dataset_007")]
+    job = queue_files.read_job_json(run_dir)
+    assert (job["status"], job["error"]) == ("failed", _CUT_OFF)
+    assert queue.kinds() == ["started", "finished"]
+    stored = distill_store.read_run(experiment.dir, "distill_001")
+    assert stored["status"] == "complete"
+    assert stored["stages"]["train"] == {"status": "complete", "model_id": "model_001"}
 
 
 @pytest.mark.parametrize("ended", ["complete", "failed"])

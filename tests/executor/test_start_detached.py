@@ -30,6 +30,12 @@ asker's path resolved.
 A unit test of ``copy_process_env`` can show the dictionary is built right. It cannot
 show that the dictionary is what a started process finds, so each test here starts a
 stand-in process that writes down the environment it was really given.
+
+**How it writes its log** is told the same way. A run's process has no console: its output
+goes to a file, and Python then takes the encoding from the locale. On Windows that is
+cp1252, where printing one character it lacks raises, so a backend's progress line ended
+the job. It is the class ``tests/test_console.py`` guards for a command, in the processes
+no command's ``main`` reaches.
 """
 
 import contextlib
@@ -53,6 +59,7 @@ from detail.core import child_python
 from detail.core import codefiles
 from detail.core import gpus
 from detail.executor import local
+from detail.executor import rundir
 from detail.executor.runners import JOB_RUNNERS
 from detail.executor.runners import register_runner
 from detail.storage import code_copies
@@ -531,6 +538,7 @@ def test_a_base_environment_says_what_is_a_grant_not_the_starter(tmp_path, stale
         "DETAIL_CODE_COPY",
         "DETAIL_EXPERIMENT_DIR",
         "DETAIL_RUNNER_MODULES",
+        "PYTHONIOENCODING",
     }
 
 
@@ -781,6 +789,31 @@ def test_process_is_ours_matches_a_mark_on_a_live_command_line_and_no_other(
     # The run directory of a worker or a coordinator is the mark `_is_our_worker` asks by.
     assert local._is_our_worker(proc_one.pid, one)
     assert not local._is_our_worker(proc_one.pid, two)
+
+
+# --- the log --------------------------------------------------------------------------- #
+
+
+def test_a_process_writes_its_log_in_utf8_whatever_its_starters_encoding(
+    tmp_path, monkeypatch, probe, starts
+):
+    """The starter's encoding is a narrow one, as a Windows computer's is for a file, so
+    this fails on every platform when the process is left to inherit it. The last
+    character is one no encoding holds (half of a pair, as a badly named file has): it is
+    spelled out, because a log line must not end the work it reports."""
+    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
+    (probe / "env_probe.py").write_text(
+        "import sys\n"
+        "print('out \\u2192 Jos\\u00e9 \\udc81', flush=True)\n"
+        "print('err \\u2192 Jos\\u00e9 \\udc81', file=sys.stderr, flush=True)\n",
+        encoding="utf-8",
+    )
+
+    folder, proc = _start_probe(tmp_path, "one")
+
+    assert proc.wait(timeout=_TIMEOUT_S) == 0
+    lines = (folder / "probe.log").read_text(encoding="utf-8-sig").splitlines()
+    assert lines[-2:] == ["out → José \\udc81", "err → José \\udc81"]
 
 
 # --- the libraries record: to a coordinator's workers, and to nothing else ---------- #
@@ -1072,6 +1105,26 @@ def test_a_worker_whose_start_fails_is_not_left_running_or_kept(
     (proc,) = started
     assert proc.poll() is not None
     assert executor._procs == {} and executor._runs == {}
+
+
+def test_a_job_that_could_not_be_started_says_it_failed(
+    tmp_path, probe, started, monkeypatch
+):
+    """A piece's job is written ``pending`` before its worker is started. Left
+    ``pending`` with no pid, the envelope of a job that never started reads as not
+    started yet, so nothing ever settled it. The envelope is what the reconcile of
+    every kind of job goes by."""
+    _refuse_the_in_use_file(monkeypatch)
+    with _worker_is_the_probe(monkeypatch):
+        executor = local.LocalExecutor(tmp_path / "experiment")
+        with pytest.raises(OSError) as raised:
+            code_stand_in.start_job(
+                executor, code_stand_in.detection_job(), monkeypatch
+            )
+    envelope = rundir.read_envelope(tmp_path / "experiment" / "runs" / "det_01")
+    assert envelope["status"] == "failed"
+    assert envelope["error"] == f"worker failed to launch: {raised.value}"
+    assert all(proc.poll() is not None for proc in started)
 
 
 @pytest.mark.skipif(

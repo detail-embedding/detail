@@ -118,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         # Its pid file, once it holds its experiment and before it looks at the cancel
         # marker: a cancel writes its marker before it looks for this file, so one of
         # the two always sees the other.
-        runs_store.set_coordinator_pid(experiment_root, run_id, os.getpid())
+        runs_store.set_coordinator_pid(run_dir, os.getpid())
         record = runs_store.read_run(experiment_root, run_id)
 
         def emit(p) -> None:

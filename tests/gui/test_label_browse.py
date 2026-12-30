@@ -10,12 +10,15 @@ an accident of the fixture; the tab's life inside a real workspace is
 
 import types
 
+import numpy as np
 import pytest
 from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication
 
 from detail.gui.label_browse import (
     NO_VALUE,
     ROW_CAP,
+    BoutColumns,
     LabelBrowseTab,
     filter_bouts,
     label_table,
@@ -84,9 +87,10 @@ def test_the_dataset_is_labelled_bouts_only():
 def test_a_label_filter_is_exact_so_a_parent_and_its_sub_label_part():
     """Ticking "rearing" and not "supported" shows rearing's other bouts only."""
     rows = [_bout(1, "rearing"), _bout(2, "rearing/supported"), _bout(3, "grooming")]
-    kept = filter_bouts(rows, paths={"rearing"})
-    assert [r.label_path for r in kept] == ["rearing"]
-    assert filter_bouts(rows) == rows, "no filter keeps everything"
+    columns = BoutColumns(rows, {})
+    kept = filter_bouts(columns, paths={"rearing"})
+    assert [rows[i].label_path for i in kept] == ["rearing"]
+    assert list(filter_bouts(columns)) == [0, 1, 2], "no filter keeps everything"
 
 
 def test_the_metadata_filter_files_a_missing_value_under_its_own_name():
@@ -106,7 +110,7 @@ def test_the_label_filter_nests_like_the_labels_panel():
         _bout(10, "rearing"),
         _bout(11, "grooming"),
     ]
-    table = label_table(rows, {"recording_001": 100_000_000})
+    table = label_table(BoutColumns(rows, {"recording_001": 100_000_000}))
     shape = [
         (text, depth, bouts, path) for text, depth, _root, bouts, _t, path in table
     ]
@@ -168,6 +172,21 @@ def _paths_shown(tab) -> set[str]:
     return {row.label_path for row in tab._rows}
 
 
+def _shown(tab) -> list:
+    """Every bout the filters keep, listed or not."""
+    return [tab._all[i] for i in tab._kept]
+
+
+def _band_rows(tab) -> list[list]:
+    """The bouts behind each ethogram row's bands."""
+    return [[tab._all[i] for i in bands] for bands in tab._bands]
+
+
+def _settle() -> None:
+    """Let a tick be answered: the page answers all of a tick's changes once, when it ends."""
+    QApplication.processEvents()
+
+
 def test_unticking_a_label_takes_it_out_of_the_list_the_ethogram_and_the_count(tab):
     grooming = next(
         item
@@ -175,10 +194,11 @@ def test_unticking_a_label_takes_it_out_of_the_list_the_ethogram_and_the_count(t
         if item.data(0, Qt.ItemDataRole.UserRole) == "grooming"
     )
     grooming.setCheckState(0, Qt.CheckState.Unchecked)
+    _settle()
     assert "grooming" not in _paths_shown(tab)
     assert tab._model.rowCount() == 8
     assert all(
-        row.label_path != "grooming" for rows in tab._band_rows for row in rows
+        row.label_path != "grooming" for rows in _band_rows(tab) for row in rows
     ), "the ethogram still draws an unticked label"
     assert "8 of 12" in tab._summary.text() and "filters:" in tab._summary.text()
     assert tab._clear.isEnabled()
@@ -195,13 +215,14 @@ def test_a_metadata_group_narrows_the_list_and_the_strips(tab):
         if tab._values.item(i).data(Qt.ItemDataRole.UserRole) == "drug"
     )
     drug.setCheckState(Qt.CheckState.Unchecked)
+    _settle()
     assert {row.recording_id for row in tab._rows} == {"recording_001"}
-    assert len(tab._band_rows) == 1, "a recording outside the group still has a strip"
+    assert len(tab._bands) == 1, "a recording outside the group still has a strip"
     assert "treatment = vehicle" in tab._summary.text()
 
 
 def test_clicking_a_band_selects_its_row_and_selecting_a_row_outlines_its_band(tab):
-    target = tab._band_rows[1][2]
+    target = _band_rows(tab)[1][2]
     tab._on_band(1, 2)
     current = tab._table.currentIndex().row()
     assert tab._row_at(current).instance_id == target.instance_id
@@ -209,7 +230,7 @@ def test_clicking_a_band_selects_its_row_and_selecting_a_row_outlines_its_band(t
 
     tab._table.selectRow(0)
     first = tab._row_at(0)
-    assert tab._ethogram._highlight == tab._band_of[first.instance_id]
+    assert tab._ethogram._highlight == tab._band_of(first)
 
 
 def test_a_band_past_the_row_cap_still_plays(tab, monkeypatch):
@@ -218,9 +239,9 @@ def test_a_band_past_the_row_cap_still_plays(tab, monkeypatch):
     played = []
     monkeypatch.setattr(tab, "_play", played.append)
     tab._rows = tab._rows[:1]
-    target = tab._band_rows[1][-1]
+    target = _band_rows(tab)[1][-1]
     tab._model.removeRows(1, tab._model.rowCount() - 1)
-    tab._on_band(1, len(tab._band_rows[1]) - 1)
+    tab._on_band(1, len(tab._bands[1]) - 1)
     assert played == [target]
     assert ROW_CAP >= 1000, "the cap is a build cost, not a preference"
 
@@ -251,7 +272,7 @@ def test_the_export_scope_is_the_selection_and_export_all_is_every_filtered_bout
     tab._export(selected=False)
     subject, scope = opened[0]
     assert (subject.kind, subject.id) == ("analysis_run", "an_01")
-    assert set(scope.instance_ids) == {row.instance_id for row in tab._shown}
+    assert set(scope.instance_ids) == {row.instance_id for row in _shown(tab)}
 
 
 def test_the_audit_column_says_what_the_reviewer_answered(qapp, tmp_path):
@@ -334,11 +355,12 @@ def test_the_tab_opens_on_the_first_instance_paused_and_unselected(tab):
 def test_filters_that_leave_nothing_replace_the_results_with_one_sentence(tab):
     for item in tab._items():
         item.setCheckState(0, Qt.CheckState.Unchecked)
+    _settle()
     assert tab._results.currentIndex() == 1, "an empty picture, list and player"
     tab._clear_filters()
     assert tab._results.currentIndex() == 0
     assert tab._playing in {
-        row.instance_id for row in tab._shown
+        row.instance_id for row in _shown(tab)
     }, "the player kept a clip the filters had taken away"
 
 
@@ -390,6 +412,7 @@ def test_the_filter_column_never_ends_below_the_results(qapp, tab):
     for item in tab._label_items():
         if item.data(0, Qt.ItemDataRole.UserRole) != "grooming":
             item.setCheckState(0, Qt.CheckState.Unchecked)
+    _settle()
     tab.resize(1500, 900)
     tab.show()
     qapp.processEvents()
@@ -584,7 +607,7 @@ def test_the_key_and_the_bands_tell_the_labels_apart_without_their_hue(qapp, tab
         qapp.processEvents()
         image = strip.grab().toImage()
         bands = {}
-        for row, owners in enumerate(tab._band_rows):
+        for row, owners in enumerate(_band_rows(tab)):
             for index, bout in enumerate(owners):
                 root = bout.label_path.split("/")[0]
                 start, end, _slot = strip._rows[row][1][index]
@@ -597,3 +620,103 @@ def test_the_key_and_the_bands_tell_the_labels_apart_without_their_hue(qapp, tab
         tab.hide()
     assert sorted(bands) == ["grooming", "rearing"], "no wide band of each was drawn"
     assert greyscale.apart(bands["grooming"], bands["rearing"], shift=8)
+
+
+# --------------------------------------------------------------------------- #
+# a run of millions of bouts
+# --------------------------------------------------------------------------- #
+class _Watched(list):
+    """The bouts, counting how many a piece of work looks at one by one."""
+
+    looked = 0
+
+    def __iter__(self):
+        for row in super().__iter__():
+            self.looked += 1
+            yield row
+
+    def __getitem__(self, index):
+        self.looked += 1
+        return super().__getitem__(index)
+
+
+def test_a_filter_change_does_not_look_at_every_bout(tab, monkeypatch):
+    """The window froze for 3 to 5 seconds at every filter change on a run of two million bouts:
+    the total, the ethogram, the subject column and the player each walked all of them. A change
+    now works on arrays, and looks at a bout itself only to list it (up to the cap) or to
+    find the one on the player among its own recording's.
+    """
+    from detail.gui import label_browse
+
+    recordings = [f"recording_{i:03d}" for i in range(30)]
+    artifact = labelled_output("", 600, recordings=recordings)
+    periods = bo.period_by_recording(artifact.coverage)
+    rows = labelled_bouts(artifact.instances)
+    monkeypatch.setattr(label_browse, "ROW_CAP", 10)
+    tab._all, tab._bouts, tab._periods = (
+        _Watched(rows),
+        BoutColumns(rows, periods),
+        periods,
+    )
+    tab._spans = label_browse.recording_spans(artifact.coverage)
+    tab._slots = label_browse.root_slots(tab._bouts.paths)
+    tab._build_filters()
+    tab._refilter()
+    tab._all.looked = 0
+
+    tab._recordings.item(0).setCheckState(Qt.CheckState.Unchecked)
+    _settle()
+    assert f"{len(tab._kept)} of 600" in tab._summary.text()
+    assert 0 < len(tab._kept) < 600, "the filter changed nothing"
+    own = max(len(bands) for bands in tab._bands)
+    assert 0 < tab._all.looked <= 10 + 3 * own, tab._all.looked
+
+
+def test_one_tick_on_a_label_redraws_once(tab, monkeypatch):
+    """Ticking a label ticks its sub-labels, and each box says it changed: a label with three
+    sub-labels redrew the whole page four times."""
+    drawn = []
+    draw = tab._draw_ethogram
+    monkeypatch.setattr(
+        tab, "_draw_ethogram", lambda filters: (drawn.append(1), draw(filters))
+    )
+    rearing = next(item for item in tab._items() if item.childCount())
+    rearing.setCheckState(0, Qt.CheckState.Unchecked)
+    _settle()
+    assert _paths_shown(tab) == {"grooming"}
+    assert len(drawn) == 1
+
+
+def test_every_band_is_where_its_bout_is(qapp, tmp_path):
+    """The bands are placed all at once from arrays; each must still land where placing its own
+    bout would put it, in a recording with a span on record, and in one without."""
+    from detail.gui.cluster_workspace import TEMPORAL_TERMS
+
+    recordings = ["recording_001", "recording_002", "recording_003"]
+    output = labelled_output("", 40, recordings=recordings)
+    output.coverage[:] = output.coverage[:2]
+    experiment = types.SimpleNamespace(
+        dir=tmp_path,
+        recording_names=lambda: {},
+        recording_metadata={},
+        metadata_columns=[],
+    )
+    widget = LabelBrowseTab(_run(output), experiment, TEMPORAL_TERMS)
+    drain_busy_calls(qapp)
+    periods = bo.period_by_recording(output.coverage)
+    assert widget._drawn == recordings
+    for recording_id, bouts, (_name, bands) in zip(
+        recordings, _band_rows(widget), widget._ethogram._rows
+    ):
+        assert bouts and {b.recording_id for b in bouts} == {recording_id}
+        ends = [b.t_ns + bo.instance_ns(b, periods) for b in bouts]
+        first, last = widget._spans.get(recording_id, (bouts[0].t_ns, max(ends)))
+        expected = [
+            (
+                (b.t_ns - first) / (last - first),
+                (end - first) / (last - first),
+                widget._slots[b.label_path.split("/")[0]],
+            )
+            for b, end in zip(bouts, ends)
+        ]
+        np.testing.assert_allclose(bands, expected, rtol=0, atol=1e-12)

@@ -2103,8 +2103,9 @@ class DistillOrchestrator:
     the keypoint dataset) and of training (each its own worker + output dir), folding
     their dissimilar progress (frame-fraction, then per-epoch) into one
     ``DistillProgress`` it publishes to ``distill/<id>/progress.json``. It reuses a
-    complete dataset and a complete model, and resumes a partial model: on a resume, and
-    when the queue runs a distill again that a restart cut off.
+    complete dataset and a complete model, and continues a killed or crashed training
+    from its checkpoint (or trains a new model when it left none): on a resume, and when
+    the queue runs a distill again that a restart cut off.
 
     **A stage starts when the queue gives its piece a GPU or a slot** (``label``,
     ``train``): the orchestrator waits for that, starts the stage's job on what was
@@ -2490,12 +2491,22 @@ class DistillOrchestrator:
         self._emit_fold("registering", 2, 1.0, f"registered {model.get('name')}")
 
     def _model_resumable(self, model_id: str) -> bool:
-        with contextlib.suppress(FileNotFoundError):
-            record = models_store.read_model_yaml(
-                models_store.model_dir(self._experiment.dir, model_id)
-            )
-            return record.get("status") in RESUMABLE_TRAINING_STATUSES
-        return False
+        """Whether ``resume_training`` can continue this model: it ended early *and* left a
+        checkpoint. One stopped before its first saved epoch (the libraries check always
+        stops it there, §6) has nothing to continue, so the train stage starts a new one.
+        """
+        mdir = models_store.model_dir(self._experiment.dir, model_id)
+        try:
+            record = models_store.read_model_yaml(mdir)
+        except FileNotFoundError:
+            return False
+        if record.get("status") not in RESUMABLE_TRAINING_STATUSES:
+            return False
+        import_runner_modules(_PIPELINE_RUNNERS)  # registers the trainers
+        trainer_cls = TRAINERS.get(self._config["trainer_id"])
+        return (
+            trainer_cls is not None and trainer_cls().checkpoint_path(mdir) is not None
+        )
 
     def _emit_fold(
         self,
@@ -5225,7 +5236,8 @@ class Experiment:
 
     def resume_distill(self, run_id: str) -> "AttachedDistillRun":
         """Resume a terminal (failed / cancelled) distill run into the same record: reuse a
-        complete labeled dataset and resume a partial model. The run is added to the job
+        complete labeled dataset and continue a killed or crashed training from its
+        checkpoint (or train a new model when it left none). The run is added to the job
         queue again (§6 *Adding work*): a new entry whose pieces are the stages that
         still have to run.
 
@@ -5351,6 +5363,8 @@ class Experiment:
             )
         except StillRunningError as error:
             failed.append(error)
+        # Read again now that its other writer is gone (cf. `cancel_run`).
+        record = distill_store.read_run(self._dir, run_id)
         stages = dict(record.get("stages") or {})
         for name in distill_stage_names(record):
             stage = dict(stages.get(name) or {})

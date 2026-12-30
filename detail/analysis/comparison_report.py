@@ -29,6 +29,7 @@ from typing import Callable, Mapping
 
 from detail.analysis import compare, provenance
 from detail.analysis import windows as windows_lib
+from detail.core import atomic
 from detail.core.utils import safe_stem
 from detail.report import exporter as exporter_lib
 from detail.report import tables as tablib
@@ -271,7 +272,7 @@ def _read_stats(comparison_dir: Path) -> list[dict]:
             f"no {STATS_FILENAME} in {comparison_dir}: a comparison writes its observations when "
             f"it runs, and the export re-renders them rather than recomputing."
         )
-    with open(path, newline="", encoding="utf-8-sig") as handle:
+    with atomic.open_text(path) as handle:
         return list(csv.DictReader(handle))
 
 
@@ -309,7 +310,7 @@ def read_hierarchy(comparison_dir: Path) -> dict[str, set[str]] | None:
     path = Path(comparison_dir) / NODES_FILENAME
     if not path.is_file():
         return None
-    with open(path, newline="", encoding="utf-8-sig") as handle:
+    with atomic.open_text(path) as handle:
         return node_measures.ancestors_from_rows(list(csv.DictReader(handle)))
 
 
@@ -2178,9 +2179,7 @@ def export_comparison(
     # numbers live somewhere else.
     stats = out_dir / STATS_FILENAME
     if stats.resolve() != (source / STATS_FILENAME).resolve():
-        stats.write_text(
-            (source / STATS_FILENAME).read_text(encoding="utf-8-sig"), encoding="utf-8"
-        )
+        stats.write_text(atomic.read_text(source / STATS_FILENAME), encoding="utf-8")
 
     report = progress or _SILENT
     artifacts: list[Path] = [stats]

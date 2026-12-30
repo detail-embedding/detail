@@ -44,7 +44,7 @@ def test_a_run_queued_again_drops_the_pid_of_its_earlier_coordinator(tmp_path):
     proj = experiment_store.create_experiment(tmp_path, "proj")
     runs_store.write_run(proj, "run_001", {"id": "run_001", "status": "failed"})
     assert runs_store.read_coordinator_pid(proj, "run_001") is None
-    runs_store.set_coordinator_pid(proj, "run_001", 4321)
+    runs_store.set_coordinator_pid(runs_store.run_dir(proj, "run_001"), 4321)
     assert runs_store.read_coordinator_pid(proj, "run_001") == 4321
     runs_store.clear_coordinator_pid(proj, "run_001")
     assert runs_store.read_coordinator_pid(proj, "run_001") is None

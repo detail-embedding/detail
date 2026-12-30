@@ -26,6 +26,7 @@ from detail.api.exporters import (
     experiment_name,
     register,
 )
+from detail.core import atomic
 from detail.core.utils import unique_stems
 from detail.storage import behavior_output
 from detail.storage import experiment as experiment_store
@@ -444,7 +445,7 @@ def _write_aligned_stream(source: Path, out: Path, manifest: dict) -> None:
 
     from detail.storage import streams as streams_store
 
-    with open(source, newline="", encoding="utf-8-sig") as f:
+    with atomic.open_text(source) as f:
         reader = csv.reader(f)
         header = next(reader, [])
         body = list(reader)

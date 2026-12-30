@@ -519,7 +519,7 @@ detail/
     ├── version_history.py   # Version History: which build is running, whether it is current, what changed
     ├── help_ui.py        # the in-app help popover + the ? button that opens it
     ├── import_queue.py   # the app-level, non-blocking recording-import queue
-    ├── status_notice.py  # StatusNotice: one line of news in the main window's status bar
+    ├── status_notice.py  # StatusNotice: one line of news about the app, under the main window's top buttons
     │                     # (§15: Detail was updated under the open window)
     ├── run_activity.py   # LiveRunPanel: a bar, a status line, and a row per unit of the run
     ├── run_units.py, unit_rows.py  # what a run is made of, one row per unit; the rows themselves
@@ -570,10 +570,11 @@ detail/
     ├── density_map.py    # DensityMap (the 16×16 position grid; a live box with corner handles)
     │                     # + RegionPicker (it as a filter)
     ├── throttle.py       # Throttle: a drag emits at most every 50 ms, then once on release
-    ├── live_montage.py   # LiveMontage: every clip playing, a clock per tile, one QTimer, a
+    ├── live_montage.py   # LiveMontage: a cluster's clips, paused until Play, up to Clips shown
+    │                     # (first_shown), a clock per tile, one QTimer, a
     │                     # TileSource read off the UI thread, virtualised, a blocked state,
     │                     # click-to-mark (clip_clicked) and titled sections, the TileLook it
-    │                     # asks for, the toolbar (order, Show ▾, Size, Export ▾) every clip
+    │                     # asks for, the toolbar (Play, order, Show ▾, Size, Export ▾) every clip
     │                     # grid has, a ClickLayer (pick mode) over the page's own click
     ├── montage_export.py # Export ▾ and pick mode for every clip grid: ExportSource (what a page
     │                     # hands its montage), PickBar, MontageExport (the writers, one copy)

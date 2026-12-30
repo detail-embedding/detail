@@ -5062,8 +5062,9 @@ def distill_attach(run_id: str, experiment_dir: Path) -> None:
 @click.argument("run_id")
 @_EXPERIMENT_OPT
 def distill_resume(run_id: str, experiment_dir: Path) -> None:
-    """Resume a failed / cancelled distill run — reuse a complete dataset, resume a partial
-    model — into the same record."""
+    """Resume a failed / cancelled distill run into the same record. A complete dataset is
+    reused; a stopped training continues from its checkpoint, or starts again without one.
+    """
     proj = _open_experiment(experiment_dir)
     try:
         run = proj.resume_distill(run_id)
@@ -6603,6 +6604,31 @@ def analysis_audit(
         click.echo("Earlier one-by-one audit:")
     else:
         reviewed_first = False
+    # Every label asks the same artifact: one read for the report, not one per label.
+    with run.artifact_held():
+        _echo_earlier_audit(
+            run,
+            label,
+            cutoff,
+            by_recording,
+            by_cluster,
+            goal_width,
+            own_only,
+            reviewed_first,
+        )
+
+
+def _echo_earlier_audit(
+    run,
+    label: str | None,
+    cutoff: float | None,
+    by_recording: bool,
+    by_cluster: bool,
+    goal_width: float | None,
+    own_only: bool,
+    reviewed_first: bool,
+) -> None:
+    """The earlier one-by-one audit (`audit.csv`), label by label, read as it always was."""
     if run.nested_labels:
         paths = [label] if label else run.audit_labels()
         scopes = [(path, {"path": path, "own_only": own_only}) for path in paths]
@@ -6737,8 +6763,9 @@ def _echo_query_review(
         if at is None:
             lines.append(f"  {b.name}: no cutoff yet, nothing to review")
             continue
-        rows = run.review_by_recording(b.id, cutoff=at)
-        estimate = run.review_precision(b.id, cutoff=at)
+        with run.artifact_held():  # the rows and the figure over them: one read
+            rows = run.review_by_recording(b.id, cutoff=at)
+            estimate = run.review_precision(b.id, cutoff=at)
         lines.append("  " + audit_figures.query_review_line(b.name, at, estimate, rows))
         if by_recording:
             lines.extend(

@@ -34,6 +34,7 @@ from detail.storage import experiment_lock
 from detail.storage import activity
 from detail.storage import distill_runs as distill_store
 from detail.storage import run_facts
+from detail.storage import runs as runs_store
 
 
 def _mark_terminal(experiment_root, run_id: str, status: str, error: str) -> None:
@@ -120,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         # Its pid file, once it holds its experiment and before it looks at the cancel
         # marker: a cancel writes its marker before it looks for this file, so one of
         # the two always sees the other.
-        distill_store.set_coordinator_pid(experiment_root, run_id, os.getpid())
+        runs_store.set_coordinator_pid(run_dir, os.getpid())
         record = distill_store.read_run(experiment_root, run_id)
 
         # The third writer. A distill's units are its two stages, so `unit` carries the phase

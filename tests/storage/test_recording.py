@@ -25,6 +25,7 @@ from detail.core import atomic
 from detail.core.errors import NewerFormatError
 from detail.storage import experiment, recording
 from tests.module_clock import patch_module_time
+from tests.round_trips import count_stats
 
 
 def test_part_stem_is_the_parts_id():
@@ -401,20 +402,6 @@ def test_reorder_video_parts_rejects_non_permutation(experiment_dir):
 # --------------------------------------------------------------------------- #
 # the cost of a cached read
 # --------------------------------------------------------------------------- #
-def _count_stats(call):
-    """``(result, number of stat syscalls)`` for ``call``.
-
-    ``os.path.isfile`` and every ``pathlib`` predicate resolve ``os.stat`` at call time, so
-    one patch sees both spellings (the idiom in ``tests/storage/test_dirscan.py``).
-    """
-    from unittest.mock import patch
-
-    real = os.stat
-    with patch("os.stat", side_effect=real) as spy:
-        result = call()
-    return result, spy.call_count
-
-
 def test_a_cached_read_costs_one_round_trip(recording_dir):
     """The existence probe and the cache's mtime are the same ``stat``.
 
@@ -426,7 +413,9 @@ def test_a_cached_read_costs_one_round_trip(recording_dir):
     """
     recording.read_recording(recording_dir)  # warm the mtime cache
 
-    _, stats = _count_stats(lambda: recording.read_recording(recording_dir))
+    _, stats = count_stats(
+        recording_dir, lambda: recording.read_recording(recording_dir)
+    )
 
     assert stats == 1, (
         f"{stats} stat calls for one cached recording.yaml — the presence check and the "
@@ -437,7 +426,7 @@ def test_a_cached_read_costs_one_round_trip(recording_dir):
 def test_the_count_would_see_the_shape_this_replaced(recording_dir):
     """Guard the guard: the probe the fix removed costs exactly the stat it asserts about."""
     path = recording_dir / recording.RECORDING_FILENAME
-    _, stats = _count_stats(lambda: (path.is_file(), path.stat()))
+    _, stats = count_stats(recording_dir, lambda: (path.is_file(), path.stat()))
     assert stats == 2
 
 

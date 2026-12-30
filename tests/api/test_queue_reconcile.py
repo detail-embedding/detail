@@ -135,8 +135,9 @@ def _distill(experiment: Experiment, state: str) -> tuple[dict, Path]:
         stages={"label": {"status": "pending" if state == "waiting" else "running"}},
     )
     if state == "cut_off":
-        distill_store.set_coordinator_pid(
-            experiment.dir, "distill_001", queue_files.dead_pid()
+        runs_store.set_coordinator_pid(
+            distill_store.run_dir(experiment.dir, "distill_001"),
+            queue_files.dead_pid(),
         )
     entry = queue_stand_in.run_entry(
         experiment.dir,
@@ -582,8 +583,8 @@ def test_a_distill_cut_off_between_its_stages_has_the_kept_reason_in_its_record(
         status="running",
         stages={"label": {"status": "complete", "dataset_id": "dataset_001"}},
     )
-    distill_store.set_coordinator_pid(
-        experiment.dir, "distill_001", queue_files.dead_pid()
+    runs_store.set_coordinator_pid(
+        distill_store.run_dir(experiment.dir, "distill_001"), queue_files.dead_pid()
     )
     entry = queue_stand_in.run_entry(
         experiment.dir,

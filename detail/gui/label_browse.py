@@ -30,7 +30,8 @@ A leaf: it imports the player and the shared widgets, and nothing from ``gui.pag
 
 import logging
 
-from PyQt6.QtCore import QEvent, Qt
+import numpy as np
+from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtGui import QStandardItemModel
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -61,6 +62,7 @@ from detail.gui.cluster_strip import EthogramStrip, cluster_colors, ruled
 from detail.gui.collapse import CollapsibleBand
 from detail.gui.grip_splitter import GripSplitter
 from detail.gui.label_panel import path_rows, root_slots, row_path
+from detail.gui.result_views import ReadsWhenShown
 from detail.gui.sizing import emphasis_font, lines, set_available
 from detail.gui.status_color import MUTED, set_label_color
 from detail.gui.tables import (
@@ -79,7 +81,8 @@ from detail.storage import behavior_output as bo
 
 #: How many rows the list builds. Not a display preference: a run with tens of thousands
 #: of instances would be seconds of frozen window. The ethogram has no cap — it
-#: draws every filtered bout — and a band past the cap still plays when clicked.
+#: draws every filtered bout, from arrays (`BoutColumns`) — and a band past the cap still plays
+#: when clicked.
 ROW_CAP = 2000
 
 #: Recordings the ethogram shows before it scrolls.
@@ -99,15 +102,21 @@ log = logging.getLogger(__name__)
 # --------------------------------------------------------------------------- #
 
 
-def _lane_runs(view, node: int, name: str) -> dict[str, list[dict]]:
-    """``{recording_id: [run, ...]}``: node ``node``'s stretches as fitted, each named ``name``.
+def _lane_runs(view, node: int, name: str) -> dict[str, tuple[list[dict], np.ndarray]]:
+    """``{recording_id: (runs in time order, their (start, end) ns as an (n, 2) array)}``: node
+    ``node``'s stretches as fitted, each named ``name``.
     Walks every leaf run — off the UI thread (``LabelBrowseTab._read_lane``)."""
     runs: dict[str, list[dict]] = {}
     named = {str(int(node)): name}
     fitted = view.labelled_runs(named, apply_edits=False)  # off-thread: `_read_lane`
     for run in fitted:
         runs.setdefault(run["recording_id"], []).append({**run, "label": name})
-    return runs
+    out = {}
+    for recording_id, mine in runs.items():
+        mine.sort(key=lambda run: run["start_ns"])
+        times = [(run["start_ns"], run["end_ns"]) for run in mine]
+        out[recording_id] = (mine, np.array(times, dtype=np.int64))
+    return out
 
 
 def path_of(row) -> str:
@@ -126,32 +135,78 @@ def labelled_bouts(instances) -> list:
     return rows
 
 
+def _codes(values, n: int) -> tuple[list[str], np.ndarray]:
+    """``(the distinct values in order of appearance, each entry's index into them)``."""
+    index: dict[str, int] = {}
+    codes = (index.setdefault(value, len(index)) for value in values)
+    array = np.fromiter(codes, dtype=np.int32, count=n)
+    return list(index), array
+
+
+class BoutColumns:
+    """The labelled bouts as arrays, one entry per row of :func:`labelled_bouts`.
+
+    Every filter change counts, sums and places all of them. Done on the rows, that was a Python
+    loop per question over a set that reaches millions, on the UI thread; on arrays it is
+    milliseconds. Built with the read, off the UI thread (``LabelBrowseTab._load``).
+
+    ``rows`` must be in :func:`labelled_bouts`' order: a recording's bouts are one unbroken
+    stretch, which is what lets a stretch of an array stand for a recording.
+    """
+
+    def __init__(self, rows, periods: dict[str, int]) -> None:
+        n = len(rows)
+        self.recording_ids, self.recording = _codes((r.recording_id for r in rows), n)
+        self.paths, self.path = _codes((path_of(r) for r in rows), n)
+        self.start_ns = np.fromiter((r.t_ns for r in rows), np.int64, n)
+        self.length_ns = np.fromiter(
+            (bo.instance_ns(r, periods) for r in rows), np.int64, n
+        )
+        self.total_ns = int(self.length_ns.sum())
+        self.many_subjects = len({r.subject for r in rows}) > 1
+
+    def stretches(self, kept: np.ndarray) -> dict[str, slice]:
+        """``{recording_id: where its bouts sit in kept}``, for ``kept`` as
+        :func:`filter_bouts` gives it."""
+        edges = np.searchsorted(
+            self.recording[kept], np.arange(len(self.recording_ids) + 1)
+        )
+        return {
+            recording_id: slice(int(edges[i]), int(edges[i + 1]))
+            for i, recording_id in enumerate(self.recording_ids)
+        }
+
+
 def filter_bouts(
-    rows,
+    columns: BoutColumns,
     *,
     paths: set[str] | None = None,
     recordings: set[str] | None = None,
     meta_column: str | None = None,
     meta_values: set[str] | None = None,
     metadata: dict | None = None,
-) -> list:
-    """The bouts that pass every filter. ``None`` for a filter means "no filter".
+) -> np.ndarray:
+    """The positions of the bouts that pass every filter, ascending. ``None`` for a filter means
+    "no filter".
 
     ``paths`` is exact: a parent label's own bouts are its path, and its sub-labels' are theirs,
     so ticking "rearing" and not "supported" shows rearing's other bouts only.
     """
-    return [
-        row
-        for row in rows
-        if (paths is None or path_of(row) in paths)
-        and recording_passes(
-            row.recording_id,
-            recordings=recordings,
-            meta_column=meta_column,
-            meta_values=meta_values,
-            metadata=metadata,
-        )
-    ]
+    path_passes = np.array([paths is None or p in paths for p in columns.paths], bool)
+    passes = np.array(
+        [
+            recording_passes(
+                recording_id,
+                recordings=recordings,
+                meta_column=meta_column,
+                meta_values=meta_values,
+                metadata=metadata,
+            )
+            for recording_id in columns.recording_ids
+        ],
+        bool,
+    )
+    return np.flatnonzero(path_passes[columns.path] & passes[columns.recording])
 
 
 def recording_passes(
@@ -173,17 +228,15 @@ def recording_passes(
     return value in meta_values
 
 
-def label_table(
-    rows, periods: dict[str, int]
-) -> list[tuple[str, int, str, int, int, str]]:
+def label_table(columns: BoutColumns) -> list[tuple[str, int, str, int, int, str]]:
     """``[(text, depth, root, bouts, time_ns, path)]`` — the label filter's rows, nested like
     INTERPRET's labels panel (:func:`~detail.gui.label_panel.path_rows`)."""
-    time_by_path: dict[str, int] = {}
     count_by_path: dict[str, int] = {}
-    for row in rows:
-        path = path_of(row)
-        time_by_path[path] = time_by_path.get(path, 0) + bo.instance_ns(row, periods)
-        count_by_path[path] = count_by_path.get(path, 0) + 1
+    time_by_path: dict[str, int] = {}
+    for code, path in enumerate(columns.paths):
+        mine = columns.path == code
+        count_by_path[path] = int(np.count_nonzero(mine))
+        time_by_path[path] = int(columns.length_ns[mine].sum())
     out = []
     for text, depth, root, time_ns in path_rows(time_by_path):
         path = row_path(text, depth, root)
@@ -224,10 +277,12 @@ def _display(path: str) -> str:
 # --------------------------------------------------------------------------- #
 # the tab
 # --------------------------------------------------------------------------- #
-class LabelBrowseTab(QWidget):
+class LabelBrowseTab(ReadsWhenShown, QWidget):
     """Every labelled instance: filter it, see where it falls, watch any of it."""
 
-    def __init__(self, run, experiment, terms) -> None:
+    def __init__(
+        self, run, experiment, terms, *, read_when_shown: bool = False
+    ) -> None:
         from detail.gui.behavior_query import (
             _ClipPlayer,
         )  # local: avoids an import cycle
@@ -238,6 +293,7 @@ class LabelBrowseTab(QWidget):
         self._terms = terms
         #: Everything `_load` read, off the UI thread.
         self._all: list = []
+        self._bouts = BoutColumns([], {})
         #: The names the artifact's vocabulary holds, whether or not any instance carries one.
         self._vocabulary: list[str] = []
         self._periods: dict[str, int] = {}
@@ -248,23 +304,30 @@ class LabelBrowseTab(QWidget):
         self._embed_run_ids: dict[str, str] = {}
         self._answers: dict[str, str] = {}
         self._slots: dict[str, int] = {}
-        #: The filtered bouts, all of them; the list holds the first `ROW_CAP`.
-        self._shown: list = []
+        #: The filtered bouts, all of them, as positions in ``_all``; ``_rows`` is the first
+        #: `ROW_CAP`, which the list holds.
+        self._kept = np.empty(0, dtype=np.int64)
         self._rows: list = []
-        #: ``{instance_id: (ethogram row, band index)}``, and its inverse per row.
-        self._band_of: dict[str, tuple[int, int]] = {}
-        self._band_rows: list[list] = []
+        #: Per ethogram row, its bands as positions in ``_all``.
+        self._bands: list[np.ndarray] = []
         #: Filter widgets fire on every programmatic check; a rebuild must not refilter per item.
         self._building = False
+        #: One tick can change many boxes — a label's box changes its sub-labels' — and each
+        #: change says so: they are answered together, once, when the tick is over.
+        self._changed = QTimer(self)
+        self._changed.setSingleShot(True)
+        self._changed.setInterval(0)
+        self._changed.timeout.connect(self._refilter)
         #: Whether the next clip put on the player starts playing — false only for the first row
         #: opened on its own (`_open_first`), so a click still plays as it always has.
         self._autoplay_next = True
         #: The instance on the player, so a refilter that keeps it does not replace it.
         self._playing: str | None = None
+        self._playing_in = ""
         #: Whether the first read has landed — what a caller waits on, since an empty run's
         #: screen looks the same before the read as after it.
         self._loaded = False
-        #: INTERPRET's selected cluster: ``(name, colour, {recording_id: [run, ...]})`` or None.
+        #: INTERPRET's selected cluster: ``(name, colour, what `_lane_runs` gives)`` or None.
         self._lane: tuple | None = None
         #: The newest lane INTERPRET asked for, whether it still has to be read (BROWSE was
         #: hidden), and a count that drops a read a newer request superseded.
@@ -284,7 +347,7 @@ class LabelBrowseTab(QWidget):
         self._pages.addWidget(self._build_empty())
         self._pages.addWidget(self._build_content(_ClipPlayer))
         layout.addWidget(self._pages)
-        self.reload()
+        self._init_read(read_when_shown)
 
     # -- construction --------------------------------------------------------- #
     def _build_empty(self) -> QWidget:
@@ -547,7 +610,7 @@ class LabelBrowseTab(QWidget):
         after the lane arrived — 42px of a 56px strip at 1440x847, the second recording half
         under the fold behind a scrollbar nobody expects on two rows.
         """
-        overflow = len(self._band_rows) > _ETHOGRAM_ROWS
+        overflow = len(self._bands) > _ETHOGRAM_ROWS
         content = self._ethogram.height() + 2
         window = max(self._ethogram_height, _ETHOGRAM_ROWS * self._ethogram.row_px())
         self._ethogram_band.set_resizable(overflow)
@@ -596,7 +659,7 @@ class LabelBrowseTab(QWidget):
             split.setSizes([width, total - width])
 
     # -- reading (off the UI thread) ------------------------------------------ #
-    def reload(self) -> None:
+    def _read_now(self) -> None:
         run_busy(
             self,
             self._load,
@@ -623,14 +686,18 @@ class LabelBrowseTab(QWidget):
             if row.decided
         }
         rows = labelled_bouts(artifact.instances) if artifact is not None else []
+        coverage = list(artifact.coverage) if artifact is not None else []
+        periods = bo.period_by_recording(coverage)
         return {
             "rows": rows,
+            "bouts": BoutColumns(rows, periods),
+            "periods": periods,
             "vocabulary": (
                 list(artifact.manifest.get("vocabulary") or [])
                 if artifact is not None
                 else []
             ),
-            "coverage": list(artifact.coverage) if artifact is not None else [],
+            "coverage": coverage,
             "names": self._experiment.recording_names(),
             "metadata": self._experiment.recording_metadata,
             "columns": self._experiment.metadata_columns,
@@ -647,14 +714,15 @@ class LabelBrowseTab(QWidget):
     def _show(self, payload: dict) -> None:
         self._all = payload["rows"]
         self._vocabulary = payload["vocabulary"]
-        self._periods = bo.period_by_recording(payload["coverage"])
+        self._bouts = payload["bouts"]
+        self._periods = payload["periods"]
         self._spans = recording_spans(payload["coverage"])
         self._names = payload["names"]
         self._metadata = payload["metadata"]
         self._columns = payload["columns"]
         self._embed_run_ids = payload["embed"]
         self._answers = payload["answers"]
-        self._slots = root_slots(path_of(row) for row in self._all)
+        self._slots = root_slots(self._bouts.paths)
         self._build_filters()
         self._refilter()
         self._loaded = True
@@ -670,9 +738,7 @@ class LabelBrowseTab(QWidget):
         try:
             self._labels.clear()
             parent = None
-            for text, depth, root, bouts, time_ns, path in label_table(
-                self._all, self._periods
-            ):
+            for text, depth, root, bouts, time_ns, path in label_table(self._bouts):
                 item = QTreeWidgetItem(
                     [text, f"{bouts:,}", format_duration(time_ns / 1e9)]
                 )
@@ -702,7 +768,7 @@ class LabelBrowseTab(QWidget):
 
             self._recordings.clear()
             present = sorted(
-                {row.recording_id for row in self._all} | set(self._spans),
+                self._recording_ids(),
                 key=lambda r: self._name(r).lower(),
             )
             for recording_id in present:
@@ -738,7 +804,7 @@ class LabelBrowseTab(QWidget):
         if column is None:
             return
         counts: dict[str, int] = {}
-        for recording_id in {row.recording_id for row in self._all} | set(self._spans):
+        for recording_id in self._recording_ids():
             value = (self._metadata.get(recording_id) or {}).get(column) or NO_VALUE
             counts[value] = counts.get(value, 0) + 1
         for value in sorted(counts):
@@ -749,6 +815,10 @@ class LabelBrowseTab(QWidget):
                 Qt.CheckState.Unchecked if value in dropped else Qt.CheckState.Checked
             )
             self._values.addItem(item)
+
+    def _recording_ids(self) -> set[str]:
+        """Every recording the run read, including one with nothing labelled."""
+        return set(self._bouts.recording_ids) | set(self._spans)
 
     def _items(self):
         """Every label item, parents and sub-labels alike."""
@@ -823,7 +893,7 @@ class LabelBrowseTab(QWidget):
 
     def _on_filter(self, *_args) -> None:
         if not self._building:
-            self._refilter()
+            self._changed.start()
 
     def _on_search(self, text: str) -> None:
         needle = text.strip().lower()
@@ -859,9 +929,10 @@ class LabelBrowseTab(QWidget):
     # -- what the filters give ------------------------------------------------ #
     def _refilter(self) -> None:
         """Apply the filters, then redraw the summary, the ethogram and the list together."""
+        self._changed.stop()
         filters = self._filters()
-        self._shown = filter_bouts(self._all, **filters)
-        self._rows = self._shown[:ROW_CAP]
+        self._kept = filter_bouts(self._bouts, **filters)
+        self._rows = [self._all[i] for i in self._kept[:ROW_CAP].tolist()]
         words = self._terms.browse
         set_available(
             self._clear,
@@ -871,10 +942,10 @@ class LabelBrowseTab(QWidget):
         self._summarise(filters)
         self._draw_ethogram(filters)
         self._fill_table()
-        self._export_all.setText(f"Export all {len(self._shown):,}")
+        self._export_all.setText(f"Export all {len(self._kept):,}")
         set_available(
             self._export_all,
-            bool(self._shown) and self._run.editable,
+            bool(len(self._kept)) and self._run.editable,
             (
                 "This is a snapshot — export from the run itself."
                 if not self._run.editable
@@ -884,9 +955,9 @@ class LabelBrowseTab(QWidget):
         self._sync_export()
         self._say_empty()
         self._pages.setCurrentIndex(1 if self._all else 0)
-        self._results.setCurrentIndex(0 if self._shown else 1)
+        self._results.setCurrentIndex(0 if len(self._kept) else 1)
         # The no-match page carries its own, under the sentence that explains it.
-        self._clear.setVisible(bool(self._shown))
+        self._clear.setVisible(bool(len(self._kept)))
         self._open_first()
 
     def _open_first(self) -> None:
@@ -900,7 +971,7 @@ class LabelBrowseTab(QWidget):
         """
         if not self._rows:
             return
-        if self._playing in {row.instance_id for row in self._shown}:
+        if self._is_kept(self._index_of(self._playing, self._playing_in)):
             return
         self._autoplay_next = False
         self._play(self._rows[0])
@@ -938,16 +1009,16 @@ class LabelBrowseTab(QWidget):
         if not self._all:
             self._summary.setText("")
             return
-        total_ns = sum(bo.instance_ns(r, self._periods) for r in self._all)
-        shown_ns = sum(bo.instance_ns(r, self._periods) for r in self._shown)
+        total_ns = self._bouts.total_ns
+        shown_ns = int(self._bouts.length_ns[self._kept].sum())
         words = self._filter_words(filters)
         text = (
-            f"{len(self._shown):,} of {len(self._all):,} {self._terms.browse.kept} {unit} · "
+            f"{len(self._kept):,} of {len(self._all):,} {self._terms.browse.kept} {unit} · "
             f"{format_duration(shown_ns / 1e9)} of {format_duration(total_ns / 1e9)}"
         )
         if words:
             text += " · filters: " + "; ".join(words)
-        if len(self._shown) > len(self._rows):
+        if len(self._kept) > len(self._rows):
             text += f" · the list shows the first {len(self._rows):,}; the ethogram shows them all"
         self._summary.setText(text)
 
@@ -956,7 +1027,7 @@ class LabelBrowseTab(QWidget):
         recordings = [
             recording_id
             for recording_id in sorted(
-                {row.recording_id for row in self._all} | set(self._spans),
+                self._recording_ids(),
                 key=lambda r: self._name(r).lower(),
             )
             if recording_passes(
@@ -967,40 +1038,39 @@ class LabelBrowseTab(QWidget):
                 metadata=self._metadata,
             )
         ]
-        bands: dict[str, list] = {r: [] for r in recordings}
-        owners: dict[str, list] = {r: [] for r in recordings}
+        bouts, kept = self._bouts, self._kept
+        stretches = bouts.stretches(kept)
+        mine = [stretches.get(r, slice(0, 0)) for r in recordings]
+        starts = bouts.start_ns[kept]
+        ends = starts + bouts.length_ns[kept]
         # One span per recording. A recording with no span on record falls back to the
         # instances it holds, taken whole — a span per *instance* drew each bout across the
         # entire row, and has no length to put on the shared time axis.
         spans = dict(self._spans)
-        for row in self._shown:
-            if row.recording_id in bands and row.recording_id not in self._spans:
-                end = row.t_ns + bo.instance_ns(row, self._periods)
-                lo, hi = spans.get(row.recording_id, (row.t_ns, end))
-                spans[row.recording_id] = (min(lo, row.t_ns), max(hi, end))
-        for row in self._shown:
-            if row.recording_id not in bands:
-                continue
-            first, last = spans[row.recording_id]
+        for recording_id, own in zip(recordings, mine):
+            if recording_id not in spans and own.stop > own.start:
+                spans[recording_id] = (int(starts[own].min()), int(ends[own].max()))
+        slot_of_path = np.array(
+            [self._slots.get(p.split(bo.PATH_SEPARATOR)[0], 0) for p in bouts.paths],
+            dtype=np.float64,
+        )
+        slots = slot_of_path[bouts.path[kept]]
+        rows = []
+        for recording_id, own in zip(recordings, mine):
+            first, last = spans.get(recording_id, (0, 1))
             length = max(last - first, 1)
-            end = row.t_ns + bo.instance_ns(row, self._periods)
-            root = path_of(row).split(bo.PATH_SEPARATOR)[0]
-            bands[row.recording_id].append(
-                (
-                    (row.t_ns - first) / length,
-                    (end - first) / length,
-                    self._slots.get(root, 0),
+            rows.append(
+                np.column_stack(
+                    [
+                        (starts[own] - first) / length,
+                        (ends[own] - first) / length,
+                        slots[own],
+                    ]
                 )
             )
-            owners[row.recording_id].append(row)
-        self._band_rows = [owners[r] for r in recordings]
-        self._band_of = {
-            row.instance_id: (i, j)
-            for i, rows in enumerate(self._band_rows)
-            for j, row in enumerate(rows)
-        }
+        self._bands = [kept[own] for own in mine]
         self._ethogram.set_rows(
-            [(self._name(r), bands[r]) for r in recordings],
+            [(self._name(r), bands) for r, bands in zip(recordings, rows)],
             cluster_colors(max(len(self._slots), 1)),
             None,
             lengths_ns=[
@@ -1037,6 +1107,7 @@ class LabelBrowseTab(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt virtual
         super().showEvent(event)
+        self.read_owed()
         if self._lane_wanted:
             self._read_lane()
 
@@ -1071,13 +1142,8 @@ class LabelBrowseTab(QWidget):
         for recording_id in self._drawn:
             first, last = self._drawn_spans.get(recording_id, (0, 1))
             length = max(last - first, 1)
-            mine = sorted(runs.get(recording_id, []), key=lambda r: r["start_ns"])
-            marks.append(
-                [
-                    ((r["start_ns"] - first) / length, (r["end_ns"] - first) / length)
-                    for r in mine
-                ]
-            )
+            mine, times = runs.get(recording_id, ([], np.empty((0, 2))))
+            marks.append((times - first) / length)
             rows.append(mine)
         self._lane_rows = rows
         self._ethogram.set_lane(marks, colour)
@@ -1114,8 +1180,7 @@ class LabelBrowseTab(QWidget):
         )
 
     def _fill_table(self) -> None:
-        subjects = {row.subject for row in self._all}
-        self._with_subject = len(subjects) > 1
+        self._with_subject = self._bouts.many_subjects
         score = self._terms.browse.score
         headers = [self._terms.unit, "recording"]
         if self._with_subject:
@@ -1182,6 +1247,39 @@ class LabelBrowseTab(QWidget):
             return None
         return self._rows[index]
 
+    def _index_of(self, instance_id: str | None, recording_id: str) -> int | None:
+        """Where a bout is in ``_all``, looked for among its own recording's bouts."""
+        if instance_id is None or recording_id not in self._bouts.recording_ids:
+            return None
+        code = self._bouts.recording_ids.index(recording_id)
+        lo, hi = np.searchsorted(self._bouts.recording, [code, code + 1])
+        for i in range(int(lo), int(hi)):
+            if self._all[i].instance_id == instance_id:
+                return i
+        return None
+
+    def _is_kept(self, index: int | None) -> bool:
+        """Whether the bout at ``index`` of ``_all`` passes the filters."""
+        if index is None:
+            return False
+        at = int(np.searchsorted(self._kept, index))
+        return at < len(self._kept) and int(self._kept[at]) == index
+
+    def _band_of(self, row) -> tuple[int, int] | None:
+        """``(ethogram row, band)`` of a bout, or ``None`` if the ethogram does not draw it."""
+        index = self._index_of(row.instance_id, row.recording_id)
+        if not self._is_kept(index) or row.recording_id not in self._drawn:
+            return None
+        band_row = self._drawn.index(row.recording_id)
+        return band_row, int(np.searchsorted(self._bands[band_row], index))
+
+    def _bout_at(self, band_row: int, index: int):
+        """The bout a band stands for, or ``None`` for a band that is not there."""
+        if not 0 <= band_row < len(self._bands):
+            return None
+        bands = self._bands[band_row]
+        return self._all[int(bands[index])] if 0 <= index < len(bands) else None
+
     def _show_row(self, current, _previous) -> None:
         """Play the selected instance and outline its band. Single click, like the query Browse."""
         row = self._row_at(current.row())
@@ -1189,8 +1287,8 @@ class LabelBrowseTab(QWidget):
             self._play(row)
 
     def _play(self, row) -> None:
-        self._playing = row.instance_id
-        self._ethogram.set_highlight(self._band_of.get(row.instance_id))
+        self._playing, self._playing_in = row.instance_id, row.recording_id
+        self._ethogram.set_highlight(self._band_of(row))
         autoplay, self._autoplay_next = self._autoplay_next, True
         self._player.set_clip(
             ClipSpec(
@@ -1207,11 +1305,9 @@ class LabelBrowseTab(QWidget):
 
     def _on_band(self, band_row: int, index: int) -> None:
         """A band clicked: select its row in the list, or play it directly past the cap."""
-        if not (0 <= band_row < len(self._band_rows)):
+        target = self._bout_at(band_row, index)
+        if target is None:
             return
-        if not (0 <= index < len(self._band_rows[band_row])):
-            return
-        target = self._band_rows[band_row][index]
         for view_row in range(self._model.rowCount()):
             row = self._row_at(view_row)
             if row is not None and row.instance_id == target.instance_id:
@@ -1221,12 +1317,9 @@ class LabelBrowseTab(QWidget):
         self._play(target)
 
     def _describe_band(self, band_row: int, index: int) -> str:
-        if not (0 <= band_row < len(self._band_rows)):
+        row = self._bout_at(band_row, index)
+        if row is None:
             return ""
-        rows = self._band_rows[band_row]
-        if not (0 <= index < len(rows)):
-            return ""
-        row = rows[index]
         seconds = bo.instance_ns(row, self._periods) / 1e9
         return (
             f"{_display(path_of(row))} · {self._name(row.recording_id)} at "
@@ -1273,7 +1366,7 @@ class LabelBrowseTab(QWidget):
         ids = (
             self._selected_ids()
             if selected
-            else tuple(row.instance_id for row in self._shown)
+            else tuple(self._all[i].instance_id for i in self._kept.tolist())
         )
         if not ids:
             return

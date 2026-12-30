@@ -1,9 +1,9 @@
-"""The update notice in the main window's status bar, and a video import refused after an
+"""The update notice in the main window, its Restart button, and a video import refused after an
 update (``DESIGN_PLAN.md`` §15 *A run's code in the API, the CLI and the app*).
 
 ``git pull`` under an open app rewrites the files the app was started from. Every launch is
-then refused, and the app has to say so before the user meets a refusal: a line in the
-status bar, *Detail was updated. Restart Detail to start new runs.*
+then refused, and the app has to say so before the user meets a refusal: a strip under
+the top buttons, *Detail was updated. Restart Detail to start new runs.*
 
 **The class: news about the app, dropped because it arrived on an experiment's path.** The
 main window has one status check, and its answer was written for one fact, the hold of the
@@ -31,6 +31,8 @@ author to read (``gui-surface-change``).
 
 import logging
 import os
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -41,25 +43,27 @@ import pytest
 pytest.importorskip("PyQt6")
 
 from PyQt6.QtCore import QPoint  # noqa: E402
+from PyQt6.QtCore import QRect  # noqa: E402
+from PyQt6.QtGui import QColor  # noqa: E402
 from PyQt6.QtGui import QPalette  # noqa: E402
 from PyQt6.QtWidgets import QDialog  # noqa: E402
 from PyQt6.QtWidgets import QFileDialog  # noqa: E402
 from PyQt6.QtWidgets import QLabel  # noqa: E402
 from PyQt6.QtWidgets import QMessageBox  # noqa: E402
 from PyQt6.QtWidgets import QPushButton  # noqa: E402
-from PyQt6.QtWidgets import QStatusBar  # noqa: E402
 
 from detail.api.experiment import Experiment  # noqa: E402
 from detail.api.imports import ImportProgressFold  # noqa: E402
 from detail.api.imports import RecordingImportSpec  # noqa: E402
 from detail.core import buildinfo  # noqa: E402
 from detail.core import codefiles  # noqa: E402
+from detail.gui import __main__ as gui_main  # noqa: E402
 from detail.gui import app as gui_app  # noqa: E402
 from detail.gui import import_queue  # noqa: E402
 from detail.gui import pages as gui_pages  # noqa: E402
 from detail.gui import requirements  # noqa: E402
 from detail.gui.app import MainWindow  # noqa: E402
-from detail.gui.status_color import WARN  # noqa: E402
+from detail.gui.status_color import warn_ink  # noqa: E402
 from detail.gui.status_notice import StatusNotice  # noqa: E402
 from detail.storage import locations  # noqa: E402
 from tests import code_package  # noqa: E402
@@ -167,9 +171,38 @@ def test_a_notice_reads_as_a_warning_and_can_be_copied(qapp):
     notice.set_text(UPDATED)
     [label] = notice.findChildren(QLabel)
     assert label.text() == UPDATED
-    assert label.palette().color(QPalette.ColorRole.WindowText) == WARN
+    assert label.palette().color(QPalette.ColorRole.WindowText) == warn_ink(notice)
     for rule in requirements.for_kind("label"):
         rule.check(label)
+
+
+def _luminance(color: QColor) -> float:
+    def linear(part: float) -> float:
+        return part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (linear(c) for c in color.getRgbF()[:3])
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(a: QColor, b: QColor) -> float:
+    dark, light = sorted((_luminance(a), _luminance(b)))
+    return (light + 0.05) / (dark + 0.05)
+
+
+def test_the_notice_is_readable_when_the_theme_turns_dark_under_it(qapp):
+    """In a dark theme the status amber was 3.0 to 1 against the window. The usual minimum
+    for text is 4.5 to 1, and the theme can change while the notice is up."""
+    notice = StatusNotice("Restart Detail")
+    notice.set_text(UPDATED)
+    [label] = notice.findChildren(QLabel)
+    for shade in ("#efefef", "#323232", "#1e1e1e"):
+        palette = QPalette()
+        palette.setColor(QPalette.ColorRole.Window, QColor(shade))
+        notice.setPalette(palette)
+        ink = label.palette().color(QPalette.ColorRole.WindowText)
+        assert ink == warn_ink(notice), f"the ink did not follow the theme to {shade}"
+        if QColor(shade).lightness() <= 127:
+            assert _contrast(ink, QColor(shade)) >= 4.5, shade
 
 
 def test_a_notice_without_a_route_has_no_button(qapp):
@@ -177,12 +210,10 @@ def test_a_notice_without_a_route_has_no_button(qapp):
 
 
 def test_a_notice_with_a_route_offers_one_button_that_says_where_it_goes(qapp):
-    bar = QStatusBar()
     notice = StatusNotice("Show Active processes")
-    bar.addPermanentWidget(notice)
     notice.set_text("2 jobs are waiting.")
-    bar.resize(1440, 30)
-    bar.show()  # the row rule reads a laid-out, visible button
+    notice.resize(1440, 40)
+    notice.show()  # the row rule reads a laid-out, visible button
     qapp.processEvents()
     routed = []
     notice.routed.connect(lambda: routed.append(True))
@@ -194,7 +225,7 @@ def test_a_notice_with_a_route_offers_one_button_that_says_where_it_goes(qapp):
         rule.check(button)
     assert (
         button.width() <= button.sizeHint().width()
-    ), "the button took the bar's width"
+    ), "the button took the strip's width"
     button.click()
     assert routed == [True]
 
@@ -203,12 +234,6 @@ def test_a_notice_with_a_route_offers_one_button_that_says_where_it_goes(qapp):
 def test_the_notice_is_hidden_while_the_code_is_what_the_app_started_with(window):
     assert window._answered[0].code_changed is False
     assert window._code_notice.isHidden()
-
-
-def test_the_main_windows_notice_has_no_button(window):
-    """There is nothing to click: the user closes Detail and opens it again."""
-    assert window.statusBar().findChildren(StatusNotice) == [window._code_notice]
-    assert window._code_notice.findChildren(QPushButton) == []
 
 
 @pytest.mark.parametrize(
@@ -308,75 +333,175 @@ def test_a_check_that_could_not_read_the_code_leaves_the_notice_as_it_is(
     assert window._code_notice.text() == (UPDATED if showing else None)
 
 
-def _inside(widget, bar) -> bool:
-    """Whether ``widget`` lies wholly inside ``bar``, left to right."""
-    left = widget.mapTo(bar, QPoint(0, 0)).x()
-    return left >= 0 and left + widget.width() <= bar.width()
+def _box(widget, window) -> QRect:
+    """Where ``widget`` lies in ``window``."""
+    return QRect(widget.mapTo(window, QPoint(0, 0)), widget.size())
 
 
-def _left(widget, bar) -> int:
-    return widget.mapTo(bar, QPoint(0, 0)).x()
-
-
-@pytest.mark.parametrize("previews", [False, True], ids=["import", "import+previews"])
-def test_the_notice_fits_beside_the_import_bar_at_1440_by_810(
-    qapp, window, package, tmp_path, previews
+@pytest.mark.parametrize(
+    "experiment_open", [False, True], ids=["none open", "one open"]
+)
+def test_the_notice_is_a_strip_under_the_top_buttons_at_1440_by_810(
+    qapp, window, package, tmp_path, experiment_open
 ):
-    """The status bar's fullest states at the smallest window the app is designed for: an
-    import in flight (its line and its bar), the update notice, and, in the second case,
-    the preview queue's line and bar too. Nothing is cut off and nothing overlaps."""
-    _open_experiment(window, tmp_path)
+    """Where the user looks, in line with the row above it: at the bottom right corner of
+    the window it was missed, 4 px from the edge where everything else keeps 16."""
+    if experiment_open:
+        _open_experiment(window, tmp_path)
     window.resize(1440, 810)
     window.show()
-    spec = RecordingImportSpec(
-        name="trial_014_open_field_cam2", id="recording_000", video_parts=[tmp_path]
-    )
-    fold = ImportProgressFold()
-    fold.add([spec])
-    fold.started("recording_000")
-    window._on_import_progress(fold.progress("recording_000", 0.4, "copying"))
-    if previews:
-        window._on_preview_progress(
-            350, "Previews: trial_013_open_field_cam2 part 1 · 12 waiting · 4m left"
-        )
     _update(package)
     _one_check(qapp, window)
     qapp.processEvents()
 
-    bar = window.statusBar()
     notice = window._code_notice
     [label] = notice.findChildren(QLabel)
+    [button] = notice.findChildren(QPushButton)
     if _RENDER_DIR:
-        name = "import_and_previews" if previews else "import"
+        name = "experiment" if experiment_open else "home"
         window.grab().save(str(Path(_RENDER_DIR) / f"window_1440x810_{name}.png"))
-        strip = bar.grab()
-        strip.scaledToWidth(strip.width() * 2).save(
-            str(Path(_RENDER_DIR) / f"status_bar_2x_{name}.png")
-        )
-    assert (window.width(), window.height()) == (
-        1440,
-        810,
-    ), "the window was pushed wider"
-    shown = [window._import_bar, notice, label]
-    if previews:
-        shown += [window._preview_label, window._preview_bar]
-    for widget in shown:
+    assert (window.width(), window.height()) == (1440, 810), "the window was pushed"
+    for widget in (notice, label, button):
         assert widget.isVisible(), f"{type(widget).__name__} is not on screen"
-        assert _inside(widget, bar), f"{type(widget).__name__} runs past the status bar"
-        assert widget.height() <= bar.height()
-    assert label.text() == UPDATED
-    assert label.width() >= label.sizeHint().width(), "the sentence is cut short"
-    for sized in [window._import_bar] + ([window._preview_label] if previews else []):
-        assert sized.width() >= sized.minimumSizeHint().width(), "squeezed to nothing"
-    # After the bars, at the right, in the order they were added: none on top of another.
-    row = [window._import_bar]
-    if previews:
-        row += [window._preview_label, window._preview_bar]
-    row.append(notice)
-    for before, after in zip(row, row[1:]):
-        assert _left(before, bar) + before.width() <= _left(after, bar)
-    # The import's line is a transient message: it keeps the space left of them all.
-    assert bar.currentMessage().startswith("Importing trial_014_open_field_cam2")
+    top = _box(window._version_history, window)
+    strip = _box(notice, window)
+    assert top.bottom() < strip.top(), "the strip is not under the top buttons"
+    assert strip.bottom() < _box(window._scroll, window).top(), "it covers the page"
+    assert strip.height() <= 2 * button.height(), "a strip, not a panel"
+    # The right end of the row above, whichever button is last on this page.
+    above = [window._version_history, window._page_help]
+    right = max(_box(w, window).right() for w in above if w.isVisible())
+    assert abs(_box(button, window).right() - right) <= 2, "out of line with that row"
+    assert _box(label, window).left() - strip.left() >= 8, "the text touches the edge"
+    assert label.height() >= label.heightForWidth(
+        label.width()
+    ), "the line is cut short"
+
+
+def test_the_notice_wraps_in_a_narrow_window_rather_than_widening_it(qapp):
+    notice = StatusNotice("Restart Detail")
+    notice.set_text(UPDATED)
+    assert notice.minimumSizeHint().width() < 350
+
+
+# --- its button: Detail closes and opens again -------------------------------------- #
+def _click_restart(window) -> None:
+    [button] = window._code_notice.findChildren(QPushButton)
+    assert button.text() == "Restart Detail"
+    button.click()
+
+
+def test_restart_closes_the_window_and_asks_to_be_started_again(qapp, window):
+    window.show()
+    assert window.restart_wanted is False
+    _click_restart(window)
+    assert not window.isVisible()
+    assert window.restart_wanted is True
+
+
+def test_closing_the_window_any_other_way_does_not_start_detail_again(qapp, window):
+    window.show()
+    assert window.close()
+    assert window.restart_wanted is False
+
+
+@pytest.mark.parametrize("answer, closes", [("dont", False), ("leave", True)])
+def test_restart_asks_about_runs_in_progress_as_quitting_does(
+    qapp, window, monkeypatch, answer, closes
+):
+    asked = []
+    monkeypatch.setattr(window, "_active_runs", lambda: {"run": ["run_001"]})
+    monkeypatch.setattr(
+        window, "_confirm_quit", lambda active: asked.append(active) or answer
+    )
+    window.show()
+    _click_restart(window)
+    assert asked == [{"run": ["run_001"]}]
+    assert window.isVisible() is not closes
+    assert window.restart_wanted is closes, "a refused restart is remembered"
+    window._active_runs = dict  # nothing left to ask about when the test closes it
+    window.close()
+
+
+def test_a_restart_that_waits_for_writes_is_still_a_restart(qapp, window, monkeypatch):
+    """*Wait, then quit* closes the window later, by itself: what was asked for was a
+    restart, and it must not turn into a quit on the way."""
+    waiting = []
+    monkeypatch.setattr(gui_app.run_writes, "pending", lambda: 0 if waiting else 1)
+    monkeypatch.setattr(gui_app.run_writes, "when_all_idle", waiting.append)
+    monkeypatch.setattr(window, "_confirm_unwritten", lambda count: "wait")
+    window.show()
+    _click_restart(window)
+    assert window.isVisible() and window.restart_wanted is False
+    [then] = waiting
+    then()  # the last write landed
+    assert not window.isVisible()
+    assert window.restart_wanted is True
+
+
+def _starts(monkeypatch, *command: str) -> list[tuple]:
+    """Make a restart run ``command`` (a real process), and return the modules it asked
+    to start in its place."""
+    asked = []
+
+    def module_command(module, *args):
+        asked.append((module, *args))
+        return list(command)
+
+    monkeypatch.setattr(gui_main.child_python, "module_command", module_command)
+    return asked
+
+
+def test_a_restart_starts_the_app_and_leaves_it_running(qapp, monkeypatch, tmp_path):
+    boxes = _critical_boxes(monkeypatch)
+    ran = tmp_path / "ran"
+    asked = _starts(
+        monkeypatch,
+        sys.executable,
+        "-c",
+        f"import pathlib; pathlib.Path({str(ran)!r}).touch()",
+    )
+    gui_main._start_again()
+    assert asked == [("detail.gui",)]
+    assert ran.exists()
+    assert boxes == [], "a Detail that started was reported as failed"
+
+
+def test_a_restart_does_not_wait_for_the_new_detail_to_end(qapp, monkeypatch):
+    boxes = _critical_boxes(monkeypatch)
+    started = []
+    real = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(gui_main.subprocess, "Popen", popen)
+    monkeypatch.setattr(gui_main, "RESTART_WATCH_S", 0.2)
+    _starts(monkeypatch, sys.executable, "-c", "import time; time.sleep(60)")
+    try:
+        gui_main._start_again()
+        assert started[0].poll() is None, "the new Detail was ended"
+        assert boxes == []
+    finally:
+        started[0].kill()
+        started[0].wait()
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["ends at once", "no such file"])
+def test_a_detail_that_does_not_come_back_is_said(qapp, monkeypatch, tmp_path, missing):
+    """The old window is gone: with nothing said, the user is left with an empty screen."""
+    boxes = _critical_boxes(monkeypatch)
+    command = (
+        [str(tmp_path / "no_python")]
+        if missing
+        else [sys.executable, "-c", "raise SystemExit(3)"]
+    )
+    _starts(monkeypatch, *command)
+    gui_main._start_again()
+    [(title, text)] = boxes
+    assert title == "Restart Detail"
+    assert "start it yourself" in text.lower()
 
 
 # --- a video import refused after an update ----------------------------------------- #
@@ -501,8 +626,8 @@ def test_a_batch_queued_before_an_update_is_reported_as_not_imported(
     ]
     assert not window._export_notice.isHidden()
     assert window._export_notice._label.text() == (
-        "2 failed: mouse_a — Detail was updated. Restart Detail to start new runs; "
-        "mouse_b — Detail was updated. Restart Detail to start new runs. "
+        "2 failed: mouse_a, mouse_b — Detail was updated. Restart Detail to start new "
+        "runs. "
         "See them under Active processes."
     )
     assert window._import_bar.isHidden()

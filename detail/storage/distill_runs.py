@@ -142,17 +142,6 @@ def read_progress(experiment_dir: Path | str, run_id: str) -> dict | None:
         return None
 
 
-def set_coordinator_pid(experiment_dir: Path | str, run_id: str, pid: int) -> None:
-    """Record the detached coordinator's pid (the parent writes this right after spawn)
-    so reconcile/attach can tell a live coordinator from a dead one."""
-    rdir = run_dir(experiment_dir, run_id)
-    rdir.mkdir(parents=True, exist_ok=True)
-    path = rdir / COORDINATOR_PID_FILENAME
-    tmp = path.parent / (path.name + ".tmp")
-    tmp.write_text(str(pid), encoding="utf-8")
-    atomic.replace(tmp, path)
-
-
 def clear_coordinator_pid(experiment_dir: Path | str, run_id: str) -> None:
     """Remove the run's recorded coordinator pid (idempotent).
 
@@ -160,7 +149,8 @@ def clear_coordinator_pid(experiment_dir: Path | str, run_id: str) -> None:
     attempt goes first, so a waiting run never carries the pid of a process that is gone,
     and reconcile can tell a run that never ran from one whose coordinator died
     (``DESIGN_PLAN.md`` §6 *Adding work*). The coordinator writes its own pid when the
-    queue starts it.
+    queue starts it (``runs_store.set_coordinator_pid``, one function for both kinds of
+    run).
     """
     atomic.unlink(run_dir(experiment_dir, run_id) / COORDINATOR_PID_FILENAME)
 
