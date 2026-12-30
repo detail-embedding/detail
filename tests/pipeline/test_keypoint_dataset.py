@@ -19,6 +19,7 @@ from tests.pipeline.test_keypoint_detect import (  # noqa: F401 — `tracked` is
     _config,
     _run,
     tracked,
+    tracked_recording,
 )
 
 DETECT_TEACHER = {
@@ -47,6 +48,32 @@ def taught(tracked):
     ]
     recording_store.write_recording(recording.dir, data)
     return it, recording
+
+
+@pytest.fixture
+def two_teachers(taught):
+    """``taught`` plus ``recording_003``, the same recording again, whose detect run
+    ``kd_01`` is recorded as another method's (``fake_pose``: detector confidence, default
+    cut-off 0.5). For what a distill does when its teachers' methods are not one method.
+    """
+    from detail.storage.keypoint_runs import read_detect_yaml, write_detect_yaml
+
+    it, recording = taught
+    other = tracked_recording(it, "recording_003")
+    _module, _config_used, run_dir, _events = _run(it, other, _config())
+    write_detect_yaml(run_dir, {**read_detect_yaml(run_dir), "model_id": "fake_pose"})
+    data = recording_store.read_recording(other.dir)
+    data["keypoint_detect_runs"] = [
+        {
+            "id": "kd_01",
+            "status": "complete",
+            "model_id": "fake_pose",
+            "detection_run_id": "det_01",
+            "output": "x",
+        }
+    ]
+    recording_store.write_recording(other.dir, data)
+    return it, recording, other
 
 
 def _job(it, **over) -> KeypointDatasetJob:

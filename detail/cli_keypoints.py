@@ -941,7 +941,10 @@ def _teacher_args(
     "cutoff",
     default=None,
     type=FINITE_FLOAT,
-    help="Report at this score cut-off (default: the method's own, or none).",
+    help=(
+        "Report at this score cut-off (default: the one a distill would teach at, the "
+        "method's distill default; none when the method sets none)."
+    ),
 )
 def keypoints_test(
     experiment_dir: Path,

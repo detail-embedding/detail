@@ -228,6 +228,38 @@ def test_test_cutoff_follows_the_teacher_and_writes_the_choice_back(
     assert not dialog._ok_button.isEnabled()
 
 
+def test_test_cutoff_opens_at_the_cutoff_the_distill_would_teach_at(
+    qapp, taught, inline, monkeypatch
+):
+    """A method with a distill default and no display default (the patch method's shape):
+    the field reads the default, Distill is not held, and *Test cut-off…* opens there.
+    """
+    from detail.core.keypoints import ScoreSpec
+    from detail.core.registries import KEYPOINT_MODELS
+
+    monkeypatch.setattr(
+        KEYPOINT_MODELS["fake_kp"],
+        "score_spec",
+        ScoreSpec("heatmap peak", 0.0, 1.0, None, distill_cutoff=0.6),
+    )
+    it, _recording = taught
+    dialog = fit_gui.DistillDialog(it.experiment, model_type="keypoints")
+    form = dialog.keypoint_form()
+    form._kind.setCurrentIndex(form._kind.findData("keypoint_detect"))
+    assert form._score_cutoff.specialValueText() == "the teacher's default (0.6)"
+    assert dialog.why_text() == ""
+    opened = {}
+
+    def look(self):
+        opened.update(cutoff=self.cutoff())
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(test_gui.KeypointTestDialog, "exec", look)
+    form._test.click()
+    assert opened["cutoff"] == pytest.approx(0.6)
+    assert kd_gui.optional_value(form._score_cutoff) is None, "nothing was chosen"
+
+
 def test_a_method_with_no_default_says_the_cutoff_is_required(
     qapp, patch_teacher, inline
 ):

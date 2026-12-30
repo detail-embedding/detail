@@ -10,6 +10,7 @@ from detail.pipeline import keypoint_preview as preview
 from tests.pipeline.test_keypoint_dataset import (  # noqa: F401 — fixtures
     patch_teacher,
     taught,
+    two_teachers,
 )
 from tests.pipeline.test_keypoint_detect import (
     tracked,
@@ -303,3 +304,42 @@ def test_the_cli_test_takes_the_detect_methods_settings(patch_teacher, monkeypat
         + ["--teacher", "detect", "--recording", "recording_002", "--crop-px", "96"],
     )
     assert result.exit_code != 0 and "are for --teacher patch" in result.output
+
+
+def test_a_test_reports_at_the_cutoff_the_distill_would_teach_at(
+    two_teachers, monkeypatch
+):
+    """Left without ``--cutoff``, ``keypoints test`` counts at the cut-off a distill would
+    resolve for the same teachers (``TeacherTest.distill_cutoff``): the method's distill
+    default, not its display default, and none where the distill would refuse to pick one
+    (a method that sets none, or two teachers whose methods differ)."""
+    from click.testing import CliRunner
+
+    from detail.cli import main
+    from detail.core.keypoints import ScoreSpec
+    from detail.core.registries import KEYPOINT_MODELS
+
+    it, _recording, _other = two_teachers
+
+    def tested(*recordings):
+        args = ["keypoints", "test", "--experiment", str(it.experiment.dir)]
+        args += ["--teacher", "detect", "--n", "2"]
+        for recording_id in recordings:
+            args += ["--recording", recording_id]
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    assert "cut-off none: " in tested("recording_002"), "fake_kp sets none"
+    monkeypatch.setattr(
+        KEYPOINT_MODELS["fake_kp"],
+        "score_spec",
+        ScoreSpec("heatmap peak", 0.0, 1.0, None, distill_cutoff=0.6),
+    )
+    assert "cut-off 0.6: 0 of " in tested("recording_002"), "scores are 0.5"
+    assert "cut-off 0.5: " in tested("recording_003"), "fake_pose's display default"
+    for order in (
+        ("recording_002", "recording_003"),
+        ("recording_003", "recording_002"),
+    ):
+        assert "cut-off none: " in tested(*order), "0.6 and 0.5: never the first"

@@ -22,6 +22,7 @@ from tests.api.test_distill import _FakeRun, _FakeTrainer
 from tests.pipeline.test_keypoint_dataset import (  # noqa: F401 — fixtures
     patch_teacher,
     taught,
+    two_teachers,
 )
 from tests.pipeline.test_keypoint_detect import (
     tracked,
@@ -190,7 +191,7 @@ def test_a_detect_teacher_carries_the_runs_skeleton_ref(taught):
 def test_a_method_without_a_default_cutoff_needs_one(taught):
     it, _recording = taught
     # the fake teacher's ScoreSpec sets no default cut-off
-    with pytest.raises(ValueError, match="sets no default score cut-off"):
+    with pytest.raises(ValueError, match="fake_kp has no default; pass score_cutoff"):
         keypoint_distill.plan_keypoint_dataset(
             it.experiment, "rats", ["recording_002"], 4
         )
@@ -274,6 +275,67 @@ def test_the_distill_default_falls_back_to_the_display_default():
     # The patch method distills at 0.6 and still shows every placed point.
     assert DINOv3Match.score_spec.distill_default() == 0.6
     assert DINOv3Match.score_spec.default_cutoff is None
+    # The help a user reads (`--score-cutoff`, the dataset's parameter page) names that
+    # number by hand: it moves with the spec.
+    from detail.configs.keypoint_dataset import KeypointDatasetConfig
+
+    described = KeypointDatasetConfig.model_fields["score_cutoff"].description
+    assert f"{DINOv3Match.score_spec.distill_default():g} for the patch method" in (
+        described
+    )
+
+
+def test_teachers_share_a_distill_default_only_when_their_methods_agree():
+    from detail.core.keypoints import shared_distill_default as shared
+
+    assert shared({"dinov3_match": 0.6}) == (0.6, None)
+    assert shared({"model_003": 0.5, "model_004": 0.5}) == (0.5, None)
+    assert shared({"b": 0.5, "c": None, "a": None}) == (None, "a, c has no default")
+    differ = (None, "the teachers' defaults differ (a 0.6, b 0.5)")
+    assert shared({"a": 0.6, "b": 0.5}) == differ == shared({"b": 0.5, "a": 0.6})
+
+
+def test_detect_teachers_whose_defaults_differ_or_are_missing_need_a_cutoff(
+    two_teachers, monkeypatch
+):
+    """**Class: one value resolved from several sources by taking the first.** A distill
+    teaches at one cut-off, and with none given it took the first detect run's method's
+    default that was not ``None``. So two runs whose methods default differently (the patch
+    method's 0.6 and a student's 0.5, once the patch method had a default at all) gave 0.6 or
+    0.5 by the order the recordings were named in; and a run whose method sets none was
+    taught at the other method's default without a word, on a score scale that is not its
+    own, while the form held Distill for the same choice. The cut-off is now resolved by
+    ``core.keypoints.shared_distill_default`` wherever it is read (the plan, the form, the
+    teacher test): every method sets one and they agree, or the caller gives one.
+    """
+    from detail.core.keypoints import ScoreSpec
+    from detail.core.registries import KEYPOINT_MODELS
+
+    it, _recording, _other = two_teachers
+    plan = keypoint_distill.plan_keypoint_dataset
+    orders = (["recording_002", "recording_003"], ["recording_003", "recording_002"])
+    for order in orders:  # fake_kp sets none, fake_pose 0.5
+        with pytest.raises(ValueError, match="fake_kp has no default; pass score_c"):
+            plan(it.experiment, "r", order, 4)
+    monkeypatch.setattr(
+        KEYPOINT_MODELS["fake_kp"],
+        "score_spec",
+        ScoreSpec("heatmap peak", 0.0, 1.0, None, distill_cutoff=0.6),
+    )
+    for order in orders:
+        with pytest.raises(
+            ValueError,
+            match=r"teachers' defaults differ \(fake_kp 0\.6, fake_pose 0\.5\); pass",
+        ):
+            plan(it.experiment, "r", order, 4)
+        assert plan(it.experiment, "r", order, 4, score_cutoff=0.55)[2] == 0.55
+    monkeypatch.setattr(
+        KEYPOINT_MODELS["fake_kp"],
+        "score_spec",
+        ScoreSpec("heatmap peak", 0.0, 1.0, None, distill_cutoff=0.5),
+    )
+    for order in orders:
+        assert plan(it.experiment, "r", order, 4)[2] == 0.5, "they agree"
 
 
 # --- launching the durable run ---------------------------------------------------- #
