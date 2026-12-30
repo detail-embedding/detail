@@ -64,6 +64,7 @@ says so.
 
 import ast
 import collections
+import contextlib
 import os
 import pathlib
 import shutil
@@ -343,8 +344,8 @@ def test_a_job_that_could_not_be_stopped_is_not_recorded_as_cancelled(worker, st
     assert rundir.read_status(run_dir) is JobStatus.RUNNING
 
 
-@pytest.fixture
-def run_again(tmp_path, monkeypatch):
+@contextlib.contextmanager
+def _a_job_run_again(tmp_path, monkeypatch, *, analysis_is_a_link: bool = False):
     """A job a restart cut off, run again as a new run (``DESIGN_PLAN.md`` §6
     *Restarts*): the worker was started on the cut-off run's folder with
     ``--restarted``, made the new run, wrote there the folder it was started on and
@@ -352,25 +353,39 @@ def run_again(tmp_path, monkeypatch):
     Its command line still has the cut-off run's folder."""
     monkeypatch.setattr(local, "_STOP_WAIT_S", {False: 0.1, True: 10.0})
     root = queue_stand_in.experiment(tmp_path / "study")
+    if analysis_is_a_link:
+        kept = tmp_path / "a_larger_disk" / "analysis"
+        kept.parent.mkdir()
+        (root / "analysis").rename(kept)
+        (root / "analysis").symlink_to(kept, target_is_directory=True)
     cut_off, new = root / "analysis" / "an_01", root / "analysis" / "an_02"
     proc = queue_stand_in.sleeper(
         tmp_path, str(cut_off), executor_worker.RESTARTED_FLAG
     )
-    queue_files.write_job_json(cut_off, "running", pid=proc.pid)
-    rundir.set_status(
-        cut_off,
-        JobStatus.FAILED,
-        error=executor_worker.RUN_AGAIN_TEXT.format(new_id="an_02"),
-    )
-    queue_files.write_job_json(new, "running")
-    # As ``worker._run_again`` writes them, and in its order: the folder, then the pid.
-    # ``test_worker_start.py`` holds the real worker to this value and this order.
-    rundir.set_started_on(new, "analysis/an_01")
-    rundir.set_pid(new, proc.pid)
-    yield cut_off, new, proc
-    if proc.poll() is None:
-        _KILL_TREE(proc.pid, force=True)
-    proc.wait(timeout=10)
+    try:
+        queue_files.write_job_json(cut_off, "running", pid=proc.pid)
+        rundir.set_status(
+            cut_off,
+            JobStatus.FAILED,
+            error=executor_worker.RUN_AGAIN_TEXT.format(new_id="an_02"),
+        )
+        queue_files.write_job_json(new, "running")
+        # As ``worker._run_again`` writes them, and in its order: the folder, then the
+        # pid. ``test_worker_start.py`` holds the real worker to this value and order.
+        rundir.set_started_on(new, "analysis/an_01")
+        rundir.set_pid(new, proc.pid)
+        yield cut_off, new, proc
+    finally:
+        if proc.poll() is None:
+            _KILL_TREE(proc.pid, force=True)
+        proc.wait(timeout=10)
+
+
+@pytest.fixture
+def run_again(tmp_path, monkeypatch):
+    """``(cut-off run's folder, new run's folder, the worker)`` of a job run again."""
+    with _a_job_run_again(tmp_path, monkeypatch) as made:
+        yield made
 
 
 def test_a_job_run_again_after_a_restart_can_be_cancelled(run_again):
@@ -426,6 +441,24 @@ def test_what_the_cut_off_run_says_is_not_what_its_worker_is_known_by(run_again)
     # And a cut-off run that says nothing of the kind takes nothing away.
     rundir.set_status(cut_off, JobStatus.FAILED, error="ValueError: no frames")
     assert local._may_stop(proc.pid, new)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a right of its own there")
+def test_a_job_run_again_is_known_where_a_folder_of_the_experiment_is_a_link(
+    tmp_path, monkeypatch
+):
+    """``analysis`` kept on a larger disk, by a link. What is above the resolved run
+    folder is then that disk and no experiment: the experiment is looked for above the
+    folder as it was given, and the two folders are compared with their links
+    resolved."""
+    with _a_job_run_again(tmp_path, monkeypatch, analysis_is_a_link=True) as made:
+        cut_off, new, proc = made
+        assert new.resolve().parents[1] != new.parents[1].resolve()  # it is a link
+        assert local._runs_in(proc.pid, new) is True
+        shutil.rmtree(cut_off)
+        local.cancel_run_dir(new, grace_s=0.0)
+        assert proc.poll() is not None, "recorded as cancelled, and still running"
+        assert rundir.read_status(new) is JobStatus.CANCELLED
 
 
 def _restarted_on(folder) -> list[str]:

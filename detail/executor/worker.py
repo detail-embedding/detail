@@ -294,25 +294,33 @@ def _libraries_changed(run_dir) -> str | None:
 
 def _started_on(run_dir, experiment_root: Path) -> str:
     """The folder this worker's process was started on, as the new run's ``job.json``
-    names it: a POSIX path from the experiment's folder, links resolved on both sides
-    so that two spellings of one folder give one answer.
+    names it: a POSIX path from the experiment's folder.
+
+    As the two are spelled first: the scheduler names a worker's folder by the
+    experiment's folder and a path from it, and a folder of an experiment may be a
+    link to another disk, which resolving would take out of the experiment. Then with
+    the links of both resolved, for a worker started by hand on another spelling of
+    the same folder.
 
     Raises:
         ValueError: the folder is not in the experiment, so no path from the
             experiment could name it, and an absolute path is never stored.
     """
-    try:
-        inside = Path(os.path.realpath(run_dir)).relative_to(
-            os.path.realpath(experiment_root)
-        )
-    except ValueError:
-        raise ValueError(
-            f"{run_dir} is not in the experiment {experiment_root}, so its new run "
-            "could not say which folder its worker was started on. Start a worker "
-            f"with {RESTARTED_FLAG} on a run folder of the experiment that "
-            f"{EXPERIMENT_DIR_ENV} names."
-        ) from None
-    return inside.as_posix()
+    spellings = (
+        (os.path.abspath(run_dir), os.path.abspath(experiment_root)),
+        (os.path.realpath(run_dir), os.path.realpath(experiment_root)),
+    )
+    for folder, experiment in spellings:
+        try:
+            return Path(folder).relative_to(experiment).as_posix()
+        except ValueError:
+            continue
+    raise ValueError(
+        f"{run_dir} is not in the experiment {experiment_root}, so its new run could "
+        "not say which folder its worker was started on. Start a worker with "
+        f"{RESTARTED_FLAG} on a run folder of the experiment that "
+        f"{EXPERIMENT_DIR_ENV} names."
+    )
 
 
 def _run_again(run_dir, experiment_dir: str):

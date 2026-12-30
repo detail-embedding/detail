@@ -758,6 +758,29 @@ def test_a_cut_off_folder_outside_the_experiment_makes_no_new_run(
     assert rundir.read_status(cut_off) == JobStatus.RUNNING
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a right of its own there")
+def test_the_folder_is_named_from_the_experiment_through_a_link(tmp_path):
+    """Two ways a link comes into it. A folder of the experiment is itself a link
+    (``analysis`` kept on a larger disk): the path is taken as the two are spelled,
+    since resolving it would take the folder out of the experiment. And the worker was
+    started on another spelling of the experiment's folder: then the links of both are
+    resolved."""
+    root = queue_stand_in.experiment(tmp_path / "study")
+    kept = tmp_path / "a_larger_disk" / "analysis"
+    kept.parent.mkdir()
+    (root / "analysis").rename(kept)
+    (root / "analysis").symlink_to(kept, target_is_directory=True)
+    (kept / "an_01").mkdir()
+    assert worker._started_on(root / "analysis" / "an_01", root) == "analysis/an_01"
+
+    plain = queue_stand_in.experiment(tmp_path / "plain_study")
+    (plain / "analysis" / "an_01").mkdir()
+    spelled = tmp_path / "another_spelling"
+    spelled.symlink_to(plain, target_is_directory=True)
+    assert worker._started_on(spelled / "analysis" / "an_01", plain) == "analysis/an_01"
+    assert worker._started_on(plain / "analysis" / "an_01", spelled) == "analysis/an_01"
+
+
 def test_a_job_started_for_the_first_time_makes_no_new_run(
     tmp_path, monkeypatch, no_scheduler
 ):

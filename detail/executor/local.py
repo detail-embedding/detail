@@ -313,18 +313,25 @@ def _run_again_in(arguments: list[str], run_dir: Path) -> bool | None:
 
 
 def _experiment_of(run_dir: Path) -> str | None:
-    """The folder of the experiment ``run_dir`` is in, links resolved: the nearest
-    folder above the run's that holds an experiment's ``config.yaml``
-    (``core/records.py::display_path`` finds a file's experiment the same way).
-    ``None`` when no folder above it does."""
-    folder = os.path.dirname(os.path.realpath(run_dir))
-    while True:
-        if os.path.isfile(os.path.join(folder, experiment_store.CONFIG_FILENAME)):
-            return folder
-        above = os.path.dirname(folder)
-        if above == folder:
-            return None
-        folder = above
+    """The folder of the experiment ``run_dir`` is in: the nearest folder above the
+    run's that holds an experiment's ``config.yaml`` (``core/records.py::display_path``
+    finds a file's experiment the same way). ``None`` when no folder above it does.
+
+    Looked for above the folder as it was given, and then above it with its links
+    resolved: a folder of an experiment may itself be a link to another disk
+    (``analysis`` kept on a larger one), and what is above the resolved folder is then
+    that disk, and no experiment."""
+    given = os.path.abspath(run_dir)
+    for start in dict.fromkeys((given, os.path.realpath(given))):
+        folder = os.path.dirname(start)
+        while True:
+            if os.path.isfile(os.path.join(folder, experiment_store.CONFIG_FILENAME)):
+                return folder
+            above = os.path.dirname(folder)
+            if above == folder:
+                break
+            folder = above
+    return None
 
 
 def _is_our_worker(pid: int, run_dir: Path) -> bool:
