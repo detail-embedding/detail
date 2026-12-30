@@ -64,6 +64,7 @@ from detail.storage import queue_store
 from detail.storage import runs as runs_store
 from tests import queue_files
 from tests import queue_stand_in
+from tests.file_handles import read_refused
 
 _NOT_LISTED = "not in the queue"
 _REPO = Path(__file__).resolve().parents[2]
@@ -438,6 +439,36 @@ def test_a_queue_file_that_cannot_be_read_is_said_once(experiment, caplog):
     with caplog.at_level(logging.WARNING, logger=api_experiment.__name__):
         experiment.reconcile_job_runs()
     assert len(caplog.records) == 1
+
+
+@_each
+@pytest.mark.parametrize("state", ["waiting", "cut_off"])
+def test_a_queue_file_whose_read_is_refused_changes_nothing(
+    experiment, backstop, state
+):
+    """Another program has the file open (on Windows, a virus scanner or a backup): it
+    answers as a damaged one does, and opening the experiment does not fail."""
+    entry, path = backstop.make(experiment, state)
+    queue_files.age(path)
+    with read_refused(queue_files.write_queue([entry])):
+        backstop.reconcile(experiment)
+    assert backstop.status(experiment) == _ACTIVE[state]
+
+
+@_each
+def test_a_request_whose_read_is_refused_changes_nothing(
+    experiment, backstop, monkeypatch
+):
+    """The refused request may be the very ``add`` that lists the run."""
+    entry, path = backstop.make(experiment, "waiting")
+    queue_files.age(path)
+    queue_files.write_queue([])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        queue_store.send_request("add", entry)
+    (request,) = queue_store.request_paths()
+    with read_refused(request):
+        backstop.reconcile(experiment)
+    assert backstop.status(experiment) == _ACTIVE["waiting"]
 
 
 @_each

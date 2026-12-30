@@ -63,7 +63,6 @@ from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.errors import CodeChangedError
 from detail.core.errors import CodeCopyError
 from detail.core.errors import QueueError
-from detail.core.errors import StoredFormatError
 from detail.executor import local
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import datasets as datasets_store
@@ -408,7 +407,7 @@ def _queue_for_a_notice() -> Mapping | None:
     and never creates the folder."""
     try:
         return queue_store.read_queue()
-    except (OSError, StoredFormatError, experiment_lock.ComputerIdError):
+    except (*queue_store.CANNOT_READ, experiment_lock.ComputerIdError):
         return None
 
 
@@ -680,7 +679,8 @@ class Queue:
         file yet.
 
         Raises:
-            StoredFormatError: ``queue.json`` cannot be read.
+            StoredFormatError, OSError: ``queue.json`` cannot be read
+                (``queue_store.CANNOT_READ``).
         """
         queue = queue_store.read_queue() or {}
         entries = _entries_of(queue)
@@ -715,7 +715,8 @@ class Queue:
 
         Raises:
             QueueError: the queue does not have it.
-            StoredFormatError: ``queue.json`` cannot be read.
+            StoredFormatError, OSError: ``queue.json`` cannot be read
+                (``queue_store.CANNOT_READ``).
         """
         for raw, place in self._listed():
             if raw.get("id") == entry_id:
@@ -736,7 +737,8 @@ class Queue:
 
         Raises:
             ValueError: ``kind`` is none of those.
-            StoredFormatError: ``queue.json`` cannot be read.
+            StoredFormatError, OSError: ``queue.json`` cannot be read
+                (``queue_store.CANNOT_READ``).
         """
         if kind not in STEP_KINDS:
             raise ValueError(
@@ -780,7 +782,8 @@ class Queue:
             every unfinished entry of the experiment.
 
         Raises:
-            StoredFormatError: ``queue.json`` cannot be read.
+            StoredFormatError, OSError: ``queue.json`` cannot be read
+                (``queue_store.CANNOT_READ``).
         """
         key = queue_store.experiment_key(experiment_dir)
         return [
@@ -963,7 +966,8 @@ class Queue:
                 request is sent.
             CodeChangedError, CodeCopyError: no scheduler runs, and none can be
                 started from this process's code.
-            StoredFormatError: ``queue.json`` cannot be read.
+            StoredFormatError, OSError: ``queue.json`` cannot be read
+                (``queue_store.CANNOT_READ``).
         """
         raw = self._raw(entry_id)
         if raw is None:
@@ -1004,7 +1008,8 @@ class Queue:
             ``None`` when no run of the queue is on it.
 
         Raises:
-            StoredFormatError: ``queue.json`` cannot be read.
+            StoredFormatError, OSError: ``queue.json`` cannot be read
+                (``queue_store.CANNOT_READ``).
         """
         for entry in self.state().entries:
             for step in entry.steps:
@@ -1143,7 +1148,8 @@ class Queue:
                 but the queue keeps one recording of a run that goes on from
                 starting, so nothing was cancelled. A cancel of the whole entry is
                 not stopped by this.
-            StoredFormatError: ``queue.json`` cannot be read.
+            StoredFormatError, OSError: ``queue.json`` cannot be read
+                (``queue_store.CANNOT_READ``).
         """
         raw = self._raw(entry_id)
         if raw is None:
@@ -1396,7 +1402,8 @@ def start_anyway_figures(entry_id: str) -> tuple[int, float, float] | None:
 
     Raises:
         QueueError: the queue does not have the entry.
-        StoredFormatError: ``queue.json`` cannot be read.
+        StoredFormatError, OSError: ``queue.json`` cannot be read
+            (``queue_store.CANNOT_READ``).
     """
     queue = queue_store.read_queue() or {}
     for raw in _mappings(queue.get("entries")):
@@ -1440,7 +1447,8 @@ def remove_question(entry_id: str) -> str:
 
     Raises:
         QueueError: the queue does not have the entry.
-        StoredFormatError: ``queue.json`` cannot be read.
+        StoredFormatError, OSError: ``queue.json`` cannot be read
+            (``queue_store.CANNOT_READ``).
     """
     raw = Queue.local()._raw(entry_id)
     if raw is None:
@@ -1470,7 +1478,8 @@ def listed_runs() -> dict[tuple[str, str, str], QueueEntry]:
         scheduler has answered yet has no place in the queue and is not in it.
 
     Raises:
-        StoredFormatError: ``queue.json`` cannot be read.
+        StoredFormatError, OSError: ``queue.json`` cannot be read
+            (``queue_store.CANNOT_READ``).
         ComputerIdError: the queue folder cannot be named.
     """
     kinds = {step_kind: kind for kind, step_kind in STEP_KINDS.items()}
@@ -1518,7 +1527,8 @@ def queued_readers(
         id): every launch needs that id, so nothing is queued there.
 
     Raises:
-        StoredFormatError: ``queue.json`` cannot be read.
+        StoredFormatError, OSError: ``queue.json`` cannot be read
+            (``queue_store.CANNOT_READ``).
     """
     try:
         readers = Queue.local().readers_of(
@@ -1552,7 +1562,8 @@ def own_readers(experiment_dir: Path | str, kind: str, run_id: str) -> list[Queu
 
     Raises:
         ValueError: ``kind`` is no kind of run the queue lists.
-        StoredFormatError: ``queue.json`` cannot be read.
+        StoredFormatError, OSError: ``queue.json`` cannot be read
+            (``queue_store.CANNOT_READ``).
     """
     try:
         entry = Queue.local().find(experiment_dir, kind, run_id)
@@ -1603,8 +1614,8 @@ def _cancel_waits(entry_id: str) -> bool:
     for path in queue_store.request_paths():
         try:
             request = queue_store.read_request(path)
-        except (FileNotFoundError, StoredFormatError):
-            continue
+        except queue_store.CANNOT_READ:
+            continue  # gone, damaged or refused: a second cancel changes nothing
         body = request.get("body")
         if request.get("kind") != "cancel" or not isinstance(body, Mapping):
             continue
@@ -1630,7 +1641,7 @@ def waiting_text(experiment_dir: Path | str, kind: str, run_id: str) -> str | No
     """
     try:
         entry = Queue.local().find(experiment_dir, kind, run_id)
-    except (StoredFormatError, experiment_lock.ComputerIdError):
+    except (*queue_store.CANNOT_READ, experiment_lock.ComputerIdError):
         return None
     if entry is None:
         return _waits_in_another_accounts_queue(experiment_dir, kind, run_id)

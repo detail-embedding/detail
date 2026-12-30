@@ -1025,7 +1025,7 @@ def _queue_lists(run_dir: Path) -> bool:
     to settle."""
     try:
         listed = queue_store.entry_of_run_dir(run_dir) is not None
-    except (OSError, StoredFormatError):
+    except queue_store.CANNOT_READ:
         return True
     except experiment_lock.ComputerIdError:
         return False  # no queue folder can be named, so no queue lists it
