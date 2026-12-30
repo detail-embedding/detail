@@ -1,9 +1,12 @@
 """GPU / CUDA + Hugging Face Configuration pages (§1)."""
 
+import dataclasses
+
 import pytest
 
 pytest.importorskip("PyQt6")
 
+from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtGui import QGuiApplication  # noqa: E402
 from PyQt6.QtWidgets import QLabel, QPushButton  # noqa: E402
 
@@ -11,6 +14,7 @@ from detail.core.hostinfo import DriverState, NvidiaDriver  # noqa: E402
 from detail.gui import cuda_doctor, pages  # noqa: E402
 from detail.gui.cuda_doctor import ProbeResult  # noqa: E402
 from detail.gui.workers import BackgroundCall  # noqa: E402
+from tests import gpu_readings  # noqa: E402
 
 
 class _SyncBackgroundCall(BackgroundCall):
@@ -25,6 +29,7 @@ def _probe(**kw):
         cuda=False,
         mps=False,
         cuda_devices=[],
+        gpu_reason=None,
         torch_installed=True,
         torch_cuda_build=None,
         driver=NvidiaDriver(DriverState.NONE),
@@ -50,6 +55,85 @@ def test_gpu_page_reports_cuda(qapp):
     assert "CUDA working" in page._status.text()
     assert "RTX 4070" in page._status.text()  # device name surfaced
     assert page._doctor.isEnabled()  # NVIDIA present → doctor panel active
+
+
+def _gpu_list_lines(page) -> list[str]:
+    """The texts of the page's list of GPUs, top to bottom; empty while it is hidden."""
+    if page._gpus.isHidden():
+        return []
+    return [label.text() for label in page._gpus.findChildren(QLabel)]
+
+
+def test_gpu_page_lists_each_gpu_by_its_number_from_the_reading(
+    qapp, monkeypatch, tmp_path
+):
+    """Through the page's own probe, from a stand-in reading (#287): one line for each
+    GPU, numbered as a launch window's GPUs control and `nvidia-smi` number them, then
+    whether PyTorch can use CUDA."""
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, name="NVIDIA RTX A6000"),
+        gpu_readings.gpu(1, name="NVIDIA RTX A6000"),
+    )
+    page = pages.GpuCudaPage()
+    assert _gpu_list_lines(page) == []  # nothing is listed until the probe lands
+    found = cuda_doctor.probe()
+    page._render(dataclasses.replace(found, cuda=False))
+    assert _gpu_list_lines(page) == [
+        "GPUs",
+        "GPU 0: NVIDIA RTX A6000 (48 GB)",
+        "GPU 1: NVIDIA RTX A6000 (48 GB)",
+        "PyTorch cannot use CUDA",
+    ]
+    page._render(dataclasses.replace(found, cuda=True))
+    assert _gpu_list_lines(page)[-1] == "PyTorch can use CUDA"
+    for label in page._gpus.findChildren(QLabel):
+        assert (
+            label.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+
+
+@pytest.mark.parametrize(
+    ("state", "error", "reason"),
+    [
+        ("unreadable", "GPU is lost", "GPU is lost"),
+        ("none", None, "no NVIDIA driver library (NVML) was found"),
+        ("read", None, "none found by the NVIDIA driver"),
+    ],
+)
+def test_gpu_page_lists_no_numbered_gpu_for_a_reading_that_is_not_read(
+    qapp, monkeypatch, tmp_path, state, error, reason
+):
+    gpu_readings.use(monkeypatch, tmp_path, state=state, error=error)
+    page = pages.GpuCudaPage()
+    page._render(dataclasses.replace(cuda_doctor.probe(), cuda=False))
+    assert _gpu_list_lines(page) == ["GPUs", reason, "PyTorch cannot use CUDA"]
+    assert not any(line.startswith("GPU 0") for line in _gpu_list_lines(page))
+
+
+def test_gpu_page_lists_nothing_on_a_mac(qapp, monkeypatch, tmp_path):
+    apple = {**gpu_readings.gpu(0, name="Apple GPU", total=0), "uuid": "mps"}
+    gpu_readings.use(monkeypatch, tmp_path, apple, state="skipped")
+    page = pages.GpuCudaPage()
+    page._render(cuda_doctor.probe())
+    assert _gpu_list_lines(page) == []
+
+
+def test_gpu_page_list_is_replaced_not_added_to_by_a_second_probe(
+    qapp, monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    page = pages.GpuCudaPage()
+    found = dataclasses.replace(cuda_doctor.probe(), cuda=True)
+    page._render(found)
+    page._render(found)
+    qapp.processEvents()
+    assert _gpu_list_lines(page) == [
+        "GPUs",
+        "GPU 0: NVIDIA RTX A6000 (48 GB)",
+        "PyTorch can use CUDA",
+    ]
 
 
 def test_gpu_page_greys_doctor_without_nvidia(qapp):

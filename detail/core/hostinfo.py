@@ -431,6 +431,29 @@ def _gb(value) -> str:
     return f"{value} GB" if isinstance(value, (int, float)) else str(value)
 
 
+#: What stands in for the list when the driver answered and listed no GPU.
+NO_GPU_FOUND = "none found by the NVIDIA driver"
+
+
+def gpu_lines(reading: gpu_state.GpuReading) -> list[str]:
+    """One line for each GPU of a reading, by the numbers ``nvidia-smi`` shows, each with
+    its memory: ``GPU 0: NVIDIA RTX A6000 (48 GB)``.
+
+    The words of ``detail doctor``'s GPU row, which the app's GPU / CUDA page lists one to
+    a line (``gui/cuda_doctor.py``), so the two cannot name a GPU differently.
+    """
+    return [
+        f"GPU {gpu.index}: {gpu.name} ({_gb(round(gpu.memory_total_bytes / 2**30))})"
+        for gpu in reading.gpus
+    ]
+
+
+def cuda_use_line(can_use: bool) -> str:
+    """Whether PyTorch can use CUDA, as ``detail doctor``'s GPU row and the app's GPU /
+    CUDA page both say it."""
+    return f"PyTorch {'can use' if can_use else 'cannot use'} CUDA"
+
+
 def _gpu_line(facts: dict) -> str:
     """This computer's GPUs by the numbers ``nvidia-smi`` shows, each with its memory, then
     whether PyTorch can use CUDA.
@@ -446,16 +469,10 @@ def _gpu_line(facts: dict) -> str:
     if reading.state is gpu_state.GpuReadingState.SKIPPED:
         return "none that PyTorch can use"
     if reading.state is gpu_state.GpuReadingState.READ:
-        listed = ", ".join(
-            f"GPU {gpu.index}: {gpu.name} "
-            f"({_gb(round(gpu.memory_total_bytes / 2**30))})"
-            for gpu in reading.gpus
-        )
-        found = listed or "none found by the NVIDIA driver"
+        found = ", ".join(gpu_lines(reading)) or NO_GPU_FOUND
     else:
         found = str(reading.error)
-    can_use = "can use" if facts["accelerator"] == "cuda" else "cannot use"
-    return f"{found}; PyTorch {can_use} CUDA"
+    return f"{found}; {cuda_use_line(facts['accelerator'] == 'cuda')}"
 
 
 def _driver_line(driver: NvidiaDriver) -> str:

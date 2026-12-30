@@ -109,6 +109,7 @@ def _cpu_only(driver: NvidiaDriver) -> ProbeResult:
         cuda=False,
         mps=False,
         cuda_devices=[],
+        gpu_reason=None,
         torch_installed=True,
         torch_cuda_build=None,
         driver=driver,

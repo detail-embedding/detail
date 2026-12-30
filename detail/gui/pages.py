@@ -73,7 +73,9 @@ from PyQt6.QtWidgets import (
 
 from detail import docs_access
 from detail import surfaces
+from detail.configs.compute import ComputeChoice
 from detail.gui import sizing
+from detail.gui._pydantic_form import field_meta
 from detail.gui.dialog import Dialog
 from detail.gui.refusals import show_refusal
 from detail.gui.full_frame import EnlargeableThumb
@@ -1276,6 +1278,15 @@ class GpuCudaPage(QWidget):
                 "not function. And other models will run too slow to be practical."
             )
         )
+        # The computer's GPUs, by the numbers a launch window's GPUs control ticks and
+        # `nvidia-smi` shows. Its own block, outside the doctor panel: that panel is greyed
+        # on a computer with no NVIDIA driver, which is where this block says why no GPU
+        # is listed. Hidden until the probe lands, and on a Mac.
+        self._gpus = QWidget()
+        self._gpus_box = QVBoxLayout(self._gpus)
+        self._gpus_box.setContentsMargins(0, 0, 0, 0)
+        self._gpus.setVisible(False)
+        layout.addWidget(self._gpus)
         self._doctor = QFrame()
         self._doctor.setFrameShape(QFrame.Shape.StyledPanel)
         self._doctor.setFrameShadow(QFrame.Shadow.Plain)
@@ -1305,6 +1316,7 @@ class GpuCudaPage(QWidget):
         diag = cuda_doctor.diagnose(result)
         self._status.setText(diag.headline)
         set_label_color(self._status, _LEVEL_COLORS[diag.level])
+        self._render_gpus(cuda_doctor.gpu_list(result))
         while self._doctor_box.count():
             item = self._doctor_box.takeAt(0)
             discard(item.widget())
@@ -1333,6 +1345,23 @@ class GpuCudaPage(QWidget):
         # even though that machine isn't "CUDA-compatible".
         self._doctor.setEnabled(diag.compatible or diag.fix_command is not None)
         _make_selectable(self._doctor)  # rows were built after MainWindow._show ran
+
+    def _render_gpus(self, lines: list[str]) -> None:
+        """The list of GPUs: ``GPU 0: NVIDIA RTX A6000 (48 GB)``, one line for each, or
+        the reason none is listed by number; then whether PyTorch can use CUDA."""
+        while self._gpus_box.count():
+            item = self._gpus_box.takeAt(0)
+            discard(item.widget())
+        if lines:
+            # The label of the launch windows' GPUs control, whose numbers these are.
+            heading = field_meta(ComputeChoice, "gpus")["label"]
+            self._gpus_box.addWidget(_heading(heading))
+        for line in lines:
+            label = QLabel(line)
+            label.setWordWrap(True)
+            self._gpus_box.addWidget(label)
+        self._gpus.setVisible(bool(lines))
+        _make_selectable(self._gpus)  # built after MainWindow._show ran
 
     def _fix_row(self, command: str) -> QWidget:
         return _command_row(command)

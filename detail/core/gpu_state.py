@@ -76,7 +76,8 @@ STATE_FILE_ENV = "DETAIL_GPU_STATE_FILE"
 #: waits for one read before it takes the GPUs as unreadable: :data:`READ_TOO_LONG`.
 GPU_READ_TIMEOUT_S = 10
 
-_NO_LIBRARY = "no NVIDIA driver library (NVML) was found"
+#: Why a reading is ``NONE``: what a surface says where it lists no GPU for that reason.
+NO_DRIVER_LIBRARY = "no NVIDIA driver library (NVML) was found"
 
 
 class GpuReadingState(enum.Enum):
@@ -325,7 +326,7 @@ def _open_nvml() -> tuple:
         pynvml.nvmlInit()
     except pynvml.NVMLError as exc:
         if exc.value == pynvml.NVML_ERROR_LIBRARY_NOT_FOUND:
-            return None, GpuReading(GpuReadingState.NONE, error=_NO_LIBRARY)
+            return None, GpuReading(GpuReadingState.NONE, error=NO_DRIVER_LIBRARY)
         return None, GpuReading(GpuReadingState.UNREADABLE, error=str(exc))
     return pynvml, None
 
