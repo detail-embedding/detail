@@ -775,6 +775,10 @@ def _providers(experiment, recording) -> dict:
         # walk's (`a_clustering_workspace` opens one).
         "interpret": lambda: _an_interpret_page_with_nothing_loaded(experiment),
         "node": lambda: 0,
+        # Queue settings… (Active processes) opens on the queue's current number, which the
+        # page has already read. Not this computer's default, so the walk sees a number the
+        # dialog was given.
+        "cpu_slots": lambda: 3,
     }
 
 

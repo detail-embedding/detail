@@ -482,3 +482,35 @@ def test_the_label_bars_first_row_cuts_none_of_its_controls(qapp, laptop_run):
     second = interpret._open_window.mapTo(bar, QPoint(0, 0)).y()
     assert second >= bar.field.edit.mapTo(bar, QPoint(0, 0)).y() - 6
     assert interpret._open_window.width() >= interpret._open_window.sizeHint().width()
+
+
+def test_active_processes_fits_a_laptop_window_with_a_full_queue(
+    qapp, tmp_path, monkeypatch
+):
+    """The queue's screen (#287): a line with three buttons above the Runs table, seven
+    columns, five buttons under it, then Exports and Imports. Through the shell, over a
+    queue that holds one of each kind of row and shows every button the line can show
+    (`tests/gui/queue_rows.py`), nothing runs past the edge of what holds it. The screen's
+    own tests (`tests/gui/test_active_processes.py`) hold what it says."""
+    from detail.gui.active_processes import ActiveProcessesPage
+    from detail.gui.app import MainWindow
+    from detail.storage import locations
+    from tests.gui import queue_rows
+    from tests.gui.conftest import drain_until
+
+    monkeypatch.setattr(locations, "experiments_root", lambda: tmp_path)
+    queue_rows.full_queue(tmp_path)
+    window = MainWindow()
+    window.resize(*LAPTOP)
+    window.show()
+    window._switch_mode("runs")
+    page = window.findChild(ActiveProcessesPage)
+    assert drain_until(
+        qapp,
+        lambda: page._state is not None and not page._reading and not page._scanning,
+    )
+    _pump(qapp, 100)
+
+    assert len(page._state.entries) == 5 and page._bar.resume_cut_off.isVisible()
+    assert widgets_past_their_parent(window) == []
+    window.close()
