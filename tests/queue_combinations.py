@@ -1230,7 +1230,16 @@ def assert_nothing_left(
     assert reading.alive == {}, f"{case.name}: processes left alive: {reading.alive}"
     assert reading.holders == [], f"{case.name}: the experiment is still held"
     if lock_let_go:
-        assert reading.released is True, f"{case.name}: the lock was not let go of"
+        released = reading.released
+        if released is not True:
+            # The reading was taken once no holder file was left (`_has_ended`). A
+            # clean stop deletes the holder's file first and writes `released` after
+            # (`experiment_lock._clean_stop`), so the reading can fall between the
+            # two: 2 of 404 runs did, under load. The lock is asked again here, well
+            # after the stop: what it says now is whether it was let go of.
+            holder = experiment_lock.read_holder(case.experiment)
+            released = None if holder is None else holder.released
+        assert released is True, f"{case.name}: the lock was not let go of"
 
 
 def assert_nothing_started(case: Case, reading: Reading) -> None:

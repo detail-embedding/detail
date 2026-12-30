@@ -859,8 +859,11 @@ then its progress. `process retry`, `train resume` and `distill resume` queue th
 again.
 
 `detection prompt-test`, `keypoints test` and `tools quick-segment` are not queued: they run
-at once, beside queued work. When one runs out of GPU memory, its `Error:` line names the
-queued run that is using that GPU ([Compute & multi-GPU](#compute--multi-gpu)).
+at once, beside queued work. Each tells the queue while it runs, so that the queue does
+not take the GPU memory it uses for another program's. If the queue cannot be told, the
+command prints one line saying so, on standard error, and runs all the same. When
+one runs out of GPU memory, its `Error:` line names the queued run that is using that GPU
+([Compute & multi-GPU](#compute--multi-gpu)).
 
 `ENTRY` names a run in the queue: its queue entry id (the first column of `queue list`), or
 its run id together with `--experiment <dir>`. A run the queue does not hold stops the
@@ -2367,6 +2370,11 @@ shows it.
   `detail queue resume` puts every such run at the front of the queue and runs it again;
   `detail queue resume ENTRY` does it for one. `detail queue cancel ENTRY` ends one
   instead. `detail queue list` shows which they are.
+- **`Could not start the queue on this computer (<reason>).`** A command prints this
+  line, on standard error, when it tried to set waiting runs going and could not start the
+  queue's background process: the reason says why (a full disk, for example). The command
+  itself goes on. Runs that wait stay waiting until a later command, or the app, can start
+  the queue; a command that starts a new run stops with its own error instead.
 - **`The queue's file could not be read and was put back as it was at <time>.`** Every
   command prints this line, on standard error, after the queue's file was damaged and
   Detail went back to its earlier copy. A run added after that time is not in the queue:

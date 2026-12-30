@@ -59,6 +59,35 @@ def no_wait_option(command: Callable) -> Callable:
     )(command)
 
 
+#: What an interactive command prints, on standard error, when the queue could not be
+#: told that it started, and that it stopped. A warning, not an ``Error:`` line: the
+#: command runs all the same (:func:`interactive_tool`).
+COULD_NOT_SAY_STARTED = (
+    "Could not tell the queue that this command is running ({reason}). Queued runs "
+    "may wait for the GPU it uses."
+)
+COULD_NOT_SAY_STOPPED = (
+    "Could not tell the queue that this command has stopped ({reason}). The queue "
+    "notices by itself."
+)
+
+#: The errors that mean a message to the queue could not be sent: its folder cannot be
+#: written, or this computer's id cannot be read. Only these are passed over. Any
+#: other error is a fault in Detail and still stops the command.
+_COULD_NOT_SEND = (OSError, ComputerIdError)
+
+
+def _said(send: Callable[[], None], could_not: str) -> bool:
+    """Send one message to the queue. When it could not be sent, say so in one line on
+    standard error and carry on. Returns whether it was sent."""
+    try:
+        send()
+    except _COULD_NOT_SEND as error:
+        click.echo(could_not.format(reason=error), err=True)
+        return False
+    return True
+
+
 @contextlib.contextmanager
 def interactive_tool() -> Iterator[None]:
     """Tell the queue that this command runs a model in its own process, for as long as
@@ -71,10 +100,17 @@ def interactive_tool() -> Iterator[None]:
 
     **The one place the three commands share** (``detection prompt-test``, ``keypoints
     test``, ``tools quick-segment``), so what a command does when the queue cannot be
-    told is decided here and nowhere else. Today the error is let through, with one
-    exception: **a ``bye`` that fails never takes the place of the command's own
-    error.** When the block is already ending with an error (the tool failed, or
-    Ctrl-C), that error is the one the user needs, and the failed ``bye`` is dropped.
+    told is decided here and nowhere else.
+
+    **Telling the queue is a hint, not a gate, so it never stops the tool.** Without
+    it the queue takes the tool's GPU memory for another program's and queued runs
+    wait: the safe side. So a message that could not be sent is one warning line on
+    standard error, and the tool runs; the exit status and standard output are the
+    tool's own. A ``hello`` that was not sent is followed by no ``bye``. A ``bye``
+    that could not be sent after the tool ended is a warning too, never an error after
+    a success, and never in place of the tool's own error: the queue drops a process
+    that is gone by itself. Nothing is tried twice and nothing waits. Any error other
+    than "could not be sent" is a fault in Detail and is raised.
 
     **A model that ran out of GPU memory ends the command with one ``Error:`` line**
     (:func:`gpu_memory_line`), also decided here for the three. The model's call raises
@@ -83,20 +119,13 @@ def interactive_tool() -> Iterator[None]:
 
     Raises:
         click.ClickException: the block's model ran out of memory on a GPU.
-        ComputerIdError, OSError: the queue folder cannot be named or written
-            (``Queue.hello``; ``Queue.bye`` when the block itself ended without an
-            error).
     """
     queue = Queue.local()
-    queue.hello("command")
+    told = _said(lambda: queue.hello("command"), COULD_NOT_SAY_STARTED)
     try:
         yield
     except GpuMemoryError as exc:
-        with contextlib.suppress(OSError, ComputerIdError):
-            queue.bye()
         raise click.ClickException(gpu_memory_line(exc)) from exc
-    except BaseException:
-        with contextlib.suppress(OSError, ComputerIdError):
-            queue.bye()
-        raise
-    queue.bye()
+    finally:
+        if told:
+            _said(queue.bye, COULD_NOT_SAY_STOPPED)
