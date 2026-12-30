@@ -78,6 +78,12 @@ worker.
   writes again; no request is deleted and nothing is started meanwhile, an exit whose
   write fails is no exit, and the tick's listing of the requests folder is held to
   the same rule.
+- *A wait made for a caller that asks once, inside a loop that asks again by itself.*
+  ``experiment_lock.hold`` reads a lock file that is empty, or renamed for a
+  take-over, again for five seconds before it refuses the experiment. The scheduler
+  asked at every tick: five seconds a tick for each such experiment, and no request
+  of anyone was answered meanwhile. The tick's hold does not wait
+  (``hold(wait=False)``); the next tick is the second look.
 
 Every wait on another process has a hang detector, and every process started here is
 stopped and reaped by the test that started it.
@@ -3855,6 +3861,56 @@ def test_an_experiment_another_computer_has_is_given_nothing_until_it_is_free(
         holder.unlink()
     assert sched.tick()
     assert _states_of(theirs) == ["running"] and experiment_lock.held_here(exp)
+
+
+def _lock_modules_clock(monkeypatch) -> list[float]:
+    """Give the lock module a clock of its own that its sleeps move, and return the
+    list every such sleep is added to: none of them is real."""
+    now, slept = [1000.0], []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    patch_module_time(
+        monkeypatch, experiment_lock, monotonic=lambda: now[0], sleep=sleep
+    )
+    return slept
+
+
+def test_an_experiment_that_cannot_be_taken_at_once_keeps_no_tick_waiting(
+    make, exp, tmp_path, monkeypatch
+):
+    """An experiment whose ``lock.yaml`` is there and empty (a create that never got
+    its bytes: a full disk, a killed process). ``hold`` reads such a file again for
+    five seconds before it refuses it, and the scheduler asked at every tick: five
+    seconds a tick for each such experiment, in which no request of anyone was
+    answered. Two of them pass the ten seconds a sender waits. The scheduler's own
+    next tick is the second look, so its hold does not wait."""
+    stuck = [queue_stand_in.experiment(tmp_path / f"stuck_{n}") for n in (1, 2)]
+    for folder in stuck:
+        path = experiment_lock._lock_path(folder)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+    sched = make()
+    theirs = [queue_stand_in.job_entry(folder) for folder in stuck]
+    ours = queue_stand_in.job_entry(exp, run_id="an_02")
+    for entry in (*theirs, ours):
+        _add(sched, entry)
+    slept = _lock_modules_clock(monkeypatch)
+    assert sched.tick() and sched.tick()
+    assert sum(slept) == 0, f"two ticks waited {sum(slept):.1f} s for their holds"
+    text = "paused: this experiment is now open on another computer"
+    for entry in theirs:
+        assert _states_of(entry) == ["waiting"]
+        assert _waiting_for(entry) == ("other_computer", text)
+    assert _states_of(ours) == ["running"]
+    # The hold is tried again at each tick: once the file is whole, or gone, the
+    # experiment is taken and its entry goes on.
+    experiment_lock._lock_path(stuck[0]).unlink()
+    assert sched.tick()
+    assert _states_of(theirs[0]) == ["running"] and experiment_lock.held_here(stuck[0])
+    assert _states_of(theirs[1]) == ["waiting"] and sum(slept) == 0
 
 
 def test_a_hold_that_is_lost_stops_the_giving(make, exp):

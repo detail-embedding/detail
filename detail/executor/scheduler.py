@@ -2004,14 +2004,21 @@ class Scheduler:
     def _hold_experiments(self) -> None:
         """Hold the experiment of every unfinished entry, a paused one included, and
         let go of one that has no entry left. A hold that is refused or was lost is
-        tried again at each tick."""
+        tried again at each tick.
+
+        **No hold waits inside a tick** (``wait=False``). ``hold`` reads a
+        ``lock.yaml`` that is empty, or renamed for a take-over, again for five
+        seconds before it refuses it, and asked at every tick that was five seconds a
+        tick for each such experiment, in which no request of anyone was answered. The
+        next tick is the second look.
+        """
         wanted = {str(entry.get("experiment_dir")) for entry in self._acted()}
         with self._lost_lock:
             lost, self._lost = self._lost, set()
         self._held -= lost
         for key in sorted(wanted - self._held):
             try:
-                experiment_lock.hold(key)
+                experiment_lock.hold(key, wait=False)
             except experiment_lock.ExperimentInUseError as refused:
                 holder = refused.holder or self._holder(key)
                 self._elsewhere[key] = (

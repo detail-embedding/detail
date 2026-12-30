@@ -572,6 +572,10 @@ class _Hold:
 
 _state_lock = threading.RLock()
 _holds: dict[Path, _Hold] = {}
+#: For ``hold(wait=False)``: when each renamed ``lock.yaml`` was first met (monotonic). A
+#: caller that does not wait in the call still counts ``UNREADABLE_WAIT_S`` for it, over
+#: its own calls.
+_moved_seen: dict[Path, float] = {}
 _kind = "script"
 _lost_handler: Callable[[Path], None] | None = None
 _keeper: "LockKeeper | None" = None
@@ -750,6 +754,7 @@ def hold(
     take_over: bool = False,
     force: bool = False,
     progress: Callable[[float, str], None] | None = None,
+    wait: bool = True,
 ) -> None:
     """Take the experiment for this process and keep it fresh until ``release`` or exit.
 
@@ -762,19 +767,29 @@ def hold(
         force: With ``take_over``, also take one another computer is still using, then
             wait ``LOCK_FORCE_WAIT_S`` before returning so that computer has stopped.
         progress: ``progress(fraction, message)``, driven during the forced wait.
+        wait: False for a caller that tries again by itself and must not stand still:
+            the job queue's scheduler, at each tick. Nothing is read a second time
+            inside the call. A ``lock.yaml`` that is empty or cannot be read, and one
+            renamed for a take-over, is refused at once as being opened, where the call
+            otherwise reads again for up to ``UNREADABLE_WAIT_S``. A renamed file is
+            still cleared as a dead taker's once it has been met for that long, counted
+            from this process's first such call that met it.
 
     Raises:
         ExperimentInUseError: Another computer holds it (in use, closing, being opened).
         ExperimentLeftOpenError: Another computer left it open and ``take_over`` is false.
         ComputerIdError: This computer has no readable machine id. Nothing is written.
-        ValueError: ``force`` without ``take_over``.
+        ValueError: ``force`` without ``take_over``, or with ``wait=False``: a forced
+            take-over waits ``LOCK_FORCE_WAIT_S``.
     """
     if force and not take_over:
         raise ValueError("force=True needs take_over=True")
+    if force and not wait:
+        raise ValueError("force=True waits, so it cannot be asked with wait=False")
     experiment_dir = _key(experiment_dir)
     cid = computer_id()
     try:
-        _hold(experiment_dir, cid, take_over, force, progress)
+        _hold(experiment_dir, cid, take_over, force, progress, wait)
     except PermissionError as exc:
         # The lock folder is not a name the user knows; the experiment's folder is.
         raise PermissionError(exc.errno, exc.strerror, str(experiment_dir)) from exc
@@ -786,6 +801,7 @@ def _hold(
     take_over: bool,
     force: bool,
     progress: Callable[[float, str], None] | None,
+    wait: bool = True,
 ) -> None:
     with _state_lock:
         existing = _holds.get(experiment_dir)
@@ -796,8 +812,15 @@ def _hold(
         _holds.pop(experiment_dir, None)
 
     path = _lock_path(experiment_dir)
-    unreadable_until = time.monotonic() + UNREADABLE_WAIT_S
-    moved_seen: dict[str, float] = {}
+    unreadable_until = time.monotonic() + (UNREADABLE_WAIT_S if wait else 0.0)
+    # A caller that does not wait counts the time over its calls, and forgets a renamed
+    # file that went by itself: its take-over was finished.
+    moved_seen: dict[Path, float] = {} if wait else _moved_seen
+    if not wait:
+        still_there = _moved_locks(experiment_dir)
+        for seen in [each for each in _moved_seen if each.parent == path.parent]:
+            if seen not in still_there:
+                del _moved_seen[seen]
     for _attempt in range(_MAX_ATTEMPTS):
         try:
             record = _read_lock_file(path)
@@ -816,12 +839,20 @@ def _hold(
             moved = _moved_locks(experiment_dir)
             if moved:
                 now = time.monotonic()
+                cleared = False
                 for moved_lock in moved:
-                    first_seen = moved_seen.setdefault(moved_lock.name, now)
+                    first_seen = moved_seen.setdefault(moved_lock, now)
                     if now - first_seen >= UNREADABLE_WAIT_S:
                         with contextlib.suppress(OSError):
                             atomic.unlink(moved_lock)
-                time.sleep(_RETRY_S)
+                        moved_seen.pop(moved_lock, None)
+                        cleared = True
+                if wait:
+                    time.sleep(_RETRY_S)
+                elif not cleared:
+                    raise ExperimentInUseError(
+                        being_opened_text(), read_holder(experiment_dir)
+                    )
                 continue
             try:
                 token = _create_lock(experiment_dir, cid, computer_name())
