@@ -1845,7 +1845,10 @@ def test_nothing_is_decided_by_the_words_of_a_cut_off_piece():
     a changed wording would have run a cut-off job again in its old folder and lost a
     cancel. The sentence is written in one place and compared nowhere."""
     package = Path(queue_store.__file__).resolve().parents[1]
-    named = re.compile(r"(?:==|!=|\bin\b)\s*(?:\w+\.)?CUT_OFF_REASON\b")
+    named = re.compile(
+        r"(?:==|!=|\bin\b)\s*"
+        r"(?:(?:\w+\.)?CUT_OFF_REASON\b|[\"']cut off by a restart[\"'])"
+    )
     compared = [
         f"{path.name}:{number}"
         for path in sorted(package.rglob("*.py"))
@@ -1858,6 +1861,8 @@ def test_nothing_is_decided_by_the_words_of_a_cut_off_piece():
     # The scan would catch the two that were there.
     assert named.search('if piece.get("reason") == CUT_OFF_REASON:')
     assert named.search('and piece.get("reason") == queue_store.CUT_OFF_REASON),')
+    # And one that spells the sentence out.
+    assert named.search('if piece.get("reason") == "cut off by a restart":')
 
 
 def test_a_record_is_not_failed_as_unlisted_in_its_first_minute():
