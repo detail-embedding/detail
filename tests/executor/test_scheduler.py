@@ -1859,6 +1859,56 @@ def test_a_finished_pieces_gpu_is_not_given_until_its_process_is_gone(
     assert sched.tick() and _gpus_of(b) == [[0]]
 
 
+def test_a_reading_older_than_its_process_end_does_not_make_a_gpu_another_programs(
+    make, exp, monkeypatch, tmp_path
+):
+    """The GPUs are read every two seconds and looked at every half second, so the
+    tick that finds a worker gone still has a reading that lists it. In that reading
+    its memory is Detail's own: the GPU is free and given at once, and the piece that
+    waited is never told that another program uses it."""
+    path = gpu_readings.use(
+        monkeypatch, tmp_path, gpu_readings.gpu(0, total=11 * GIB, used=0)
+    )
+    sched = make()
+    a = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    b = queue_stand_in.job_entry(exp, run_id="an_02", gpus_wanted=1)
+    worker = _add(sched, a)["steps"][0]["pieces"][0]["pid"]
+    _one_gpu_in_use_by(path, worker)
+    _reread_gpus(sched)
+    _add(sched, b)
+    done = {"entry_id": a["id"], "step": 1, "key": "job", "status": "complete"}
+    assert _send(sched, "finished", done)["ok"]
+    assert _waiting_for(b) == _leaving(0, worker)
+    _process_ends(sched, worker)
+    assert sched.tick()  # with the reading that was taken while the worker ran
+    assert _gpus_of(b) == [[0]]
+    assert _read()["gpus"][0]["other_pids"] == []
+
+
+def test_a_pid_a_later_reading_still_lists_is_another_programs(
+    make, exp, monkeypatch, tmp_path
+):
+    """Only a reading that began before the worker was found gone is read that way.
+    A pid that a later reading still lists is another program's by then."""
+    path = gpu_readings.use(
+        monkeypatch, tmp_path, gpu_readings.gpu(0, total=11 * GIB, used=0)
+    )
+    sched = make()
+    a = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    worker = _add(sched, a)["steps"][0]["pieces"][0]["pid"]
+    _one_gpu_in_use_by(path, worker)
+    _reread_gpus(sched)
+    done = {"entry_id": a["id"], "step": 1, "key": "job", "status": "complete"}
+    assert _send(sched, "finished", done)["ok"]
+    _process_ends(sched, worker)
+    assert sched.tick()
+    assert _read()["gpus"][0]["use"] == "free"
+    _reread_gpus(sched)
+    assert sched.tick()
+    gpu = _read()["gpus"][0]
+    assert (gpu["use"], gpu["other_pids"]) == ("other", [worker])
+
+
 def test_a_piece_that_started_and_ended_between_two_ticks_keeps_its_gpu_as_well(
     make, exp, monkeypatch, tmp_path
 ):
@@ -3763,7 +3813,7 @@ def test_a_log_that_cannot_be_written_does_not_end_the_reader_of_the_gpus():
         code_stand_in.until(said_or_ended, "the line, at a read after the refusal")
         assert watch._thread.is_alive()
         assert refused == lines == ["the GPUs could not be read: the driver fell over"]
-        reading = watch.latest()
+        reading, _began = watch.latest()
         assert reading.state is gpu_state.GpuReadingState.UNREADABLE
         assert reading.error == "the driver fell over"
     finally:
