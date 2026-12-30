@@ -62,7 +62,6 @@ from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.errors import CodeChangedError
 from detail.core.errors import CodeCopyError
 from detail.core.errors import QueueError
-from detail.core.errors import StoredFormatError
 from detail.executor import local
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import datasets as datasets_store
@@ -407,7 +406,7 @@ def _queue_for_a_notice() -> Mapping | None:
     and never creates the folder."""
     try:
         return queue_store.read_queue()
-    except (OSError, StoredFormatError, experiment_lock.ComputerIdError):
+    except (*queue_store.CANNOT_READ, experiment_lock.ComputerIdError):
         return None
 
 
@@ -1579,8 +1578,8 @@ def _cancel_waits(entry_id: str) -> bool:
     for path in queue_store.request_paths():
         try:
             request = queue_store.read_request(path)
-        except (FileNotFoundError, StoredFormatError):
-            continue
+        except queue_store.CANNOT_READ:
+            continue  # gone, damaged or refused: a second cancel changes nothing
         body = request.get("body")
         if request.get("kind") != "cancel" or not isinstance(body, Mapping):
             continue
@@ -1606,7 +1605,7 @@ def waiting_text(experiment_dir: Path | str, kind: str, run_id: str) -> str | No
     """
     try:
         entry = Queue.local().find(experiment_dir, kind, run_id)
-    except (StoredFormatError, experiment_lock.ComputerIdError):
+    except (*queue_store.CANNOT_READ, experiment_lock.ComputerIdError):
         return None
     if entry is None:
         return _waits_in_another_accounts_queue(experiment_dir, kind, run_id)

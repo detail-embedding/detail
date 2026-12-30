@@ -1,4 +1,5 @@
 import contextlib
+import contextlib
 import json
 import os
 import subprocess
@@ -33,6 +34,7 @@ from detail.storage import queue_store
 from detail.storage import run_facts
 from tests import lock_stand_in as other
 from tests import queue_stand_in
+from tests.file_handles import read_refused
 from tests.concurrency import join_all
 from tests import code_stand_in
 
@@ -951,6 +953,28 @@ def test_an_add_whose_answer_cannot_be_read_says_the_run_was_added(queued, monke
     assert isinstance(refused.value.__cause__, NewerFormatError)
     (request,) = queue_store.request_paths()
     assert queue_store.read_request(request)["body"] == entry
+    assert (queue_store.queue_dir() / "env" / f"{entry['id']}.json").is_file()
+
+
+def test_an_add_whose_request_cannot_be_read_back_says_the_run_was_added(
+    queued, monkeypatch
+):
+    """No scheduler could be started, and another program has the request open, so it
+    cannot be told whether it is this ``add``. It is taken for added: undone, the run
+    would start with no record."""
+    held = contextlib.ExitStack()
+
+    def not_started(code=None):
+        (request,) = queue_store.request_paths()
+        held.enter_context(read_refused(request))
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(queue_store, "ensure_scheduler", not_started)
+    entry = queue_stand_in.run_entry(queued, ("recording_001",))
+    run_dir = queue_stand_in.make_run_dirs(entry)
+    with held:
+        with pytest.raises(QueueNotAnsweringError, match="was added, but"):
+            local_mod.add_run(run_dir, entry, code=code_stand_in.session_copy())
     assert (queue_store.queue_dir() / "env" / f"{entry['id']}.json").is_file()
 
 
