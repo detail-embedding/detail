@@ -269,7 +269,7 @@ def test_the_order_scan_passes_a_launch_that_keeps_it():
         ),
         (
             "    return self.attach_run(run_id)\n",
-            "    runs_store.set_coordinator_pid(self._dir, run_id, pid)\n    local.add_run(run_dir, entry, code=code)\n",
+            "    runs_store.set_coordinator_pid(run_dir, pid)\n    local.add_run(run_dir, entry, code=code)\n",
             "writes or adds after its copy",
         ),
         (
@@ -1266,7 +1266,9 @@ def test_a_run_queued_again_carries_no_pid_of_its_earlier_attempt(
     """A retried run waits with no process. With the pid file of the coordinator that
     ran it before, reconcile would read a dead coordinator and fail the waiting run."""
     _failed_run(experiment, probe_module)
-    runs_store.set_coordinator_pid(experiment.dir, "run_001", 999_999)
+    runs_store.set_coordinator_pid(
+        runs_store.run_dir(experiment.dir, "run_001"), 999_999
+    )
 
     with pytest.raises(QueueNotAnsweringError):
         experiment.retry_run("run_001")

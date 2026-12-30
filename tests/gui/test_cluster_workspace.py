@@ -542,7 +542,8 @@ def test_a_run_whose_job_failed_opens_nothing_and_writes_nothing(qapp, fitted):
     page = AnalysisRunDetailPage(experiment, run_id)
     pump_for(qapp, 1_500)
     after = fingerprint()
-    assert set(after) == set(before)
+    # The record's status may be corrected, under its lock; nothing else is touched.
+    assert set(after) - {"analysis.yaml.lock"} == set(before)
     assert {n for n in before if before[n] != after[n]} <= {"analysis.yaml"}
     assert not page.findChildren(ClusterWorkspace)
 
@@ -620,7 +621,8 @@ def test_building_the_clips_fills_audit_without_reopening_the_run(qapp, fitted):
     assert _drain(
         qapp, lambda: audit._pages.currentIndex() == audit.PAGE_REVIEW, 60_000
     ), "AUDIT never read the clips the build made"
-    assert interpret._view is not None
+    # The two views load on their own threads, so either may be first.
+    assert _drain(qapp, lambda: interpret._view is not None)
 
 
 def test_clips_removed_on_audit_leave_browse_without_reopening_the_run(qapp, fitted):

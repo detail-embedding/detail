@@ -1051,6 +1051,53 @@ def test_a_coordinator_refused_its_experiment_writes_nothing_and_says_step_done(
     other.forget_holds()
 
 
+def test_a_coordinator_that_cannot_write_its_pid_ends_its_run_failed(scene):
+    """The step after it holds its experiment. A coordinator that worked on with no pid
+    file could not be found by a cancel, and reconcile would read its run as one that
+    never started: so it starts nothing, records the run ``failed`` and tells the queue
+    its step is over. Nothing is replaced here: the name the pid is first written under
+    is taken by a folder."""
+    run_dir = runs_store.run_dir(scene.dir, "run_001")
+    runs_store.write_run(
+        scene.dir,
+        "run_001",
+        {
+            "id": "run_001",
+            "module_id": _MODULE_ID,
+            "recording_ids": _RECORDINGS,
+            "config": {},
+            "per_recording": {},
+            "status": "pending",
+            "created_at": "2026-01-01T00:00:00Z",
+        },
+    )
+    (run_dir / "coordinator.pid.tmp").mkdir()
+    folder = queue_store.queue_dir()
+    # No scheduler runs, and none can start: the lock a scheduler holds is taken here.
+    with atomic.file_lock(folder / queue_store.SCHEDULER_LOCK_FILENAME):
+        proc = local.start_detached(
+            "detail.executor.coordinator",
+            [str(run_dir)],
+            code=code_stand_in.session_copy(),
+            experiment_dir=scene.dir,
+            runner_modules=(),
+            log_path=scene.tmp_path / "coordinator.log",
+            env={
+                queue_store.QUEUE_DIR_ENV: str(folder),
+                queue_store.QUEUE_ENTRY_ENV: "qabc123",
+                queue_store.QUEUE_STEP_ENV: "1",
+            },
+        )
+        assert proc.wait(timeout=code_stand_in.WAIT_S) == 1
+        [request] = [queue_store.read_request(p) for p in queue_store.request_paths()]
+    record = runs_store.read_run(scene.dir, "run_001")
+    assert record["status"] == "failed"
+    assert record["error"].startswith("coordinator error: ")
+    assert record["per_recording"] == {}
+    assert runs_store.read_coordinator_pid(scene.dir, "run_001") is None
+    assert (request["kind"], request["body"]["status"]) == ("step_done", "failed")
+
+
 # --------------------------------------------------------------------------- #
 # after a restart
 # --------------------------------------------------------------------------- #

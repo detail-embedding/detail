@@ -165,8 +165,9 @@ def code_changed() -> bool:
             return True
         try:
             fingerprint = buildinfo.package_fingerprint(package)
-        except FileNotFoundError:
-            return True  # a file went while it was read: the files are being rewritten
+        except (FileNotFoundError, PermissionError):
+            # A file went while it was read, or is still held by what rewrites it.
+            return True
         if fingerprint != start.fingerprint:
             return True
         # Touched, not changed (a branch switched and switched back): remember the new

@@ -457,6 +457,14 @@ def _check_kind(
         )
 
 
+#: How every process of a run writes its stdout and stderr, which are its log. Without it
+#: Python takes the encoding from the locale: cp1252 on Windows, where one character it
+#: lacks, printed by a backend or by Detail, ended the job with a ``UnicodeEncodeError``
+#: (the class of ``detail/console.py``). In the environment, not in each ``main``, so the
+#: processes a worker starts itself write the same log the same way.
+_LOG_ENCODING = "utf-8:backslashreplace"
+
+
 def copy_process_env(
     code: CodeCopy,
     *,
@@ -472,9 +480,10 @@ def copy_process_env(
     ``base_env`` when one is given; every variable of :data:`RUN_ENV_VARIABLES` removed,
     and a grant of GPUs with them (:func:`inheritable_env`); ``env``, the caller's own
     variables for this process; then the copy first on ``PYTHONPATH``
-    (``child_python.module_env``), ``DETAIL_CODE_COPY``, ``DETAIL_EXPERIMENT_DIR`` and
-    ``DETAIL_RUNNER_MODULES``. The last two are always set for a run's process, an empty
-    ``runner_modules`` to the empty string, and never for a scheduler.
+    (``child_python.module_env``), ``DETAIL_CODE_COPY``, ``DETAIL_EXPERIMENT_DIR``,
+    ``DETAIL_RUNNER_MODULES`` and ``PYTHONIOENCODING``. The experiment and the modules
+    are always set for a run's process, an empty ``runner_modules`` to the empty string,
+    and never for a scheduler; the last makes every log UTF-8, a scheduler's too.
 
     Args:
         kind: ``None`` for a run's process; :data:`SCHEDULER_KIND` for the job queue's
@@ -493,6 +502,7 @@ def copy_process_env(
     if kind is None:
         child_env[EXPERIMENT_DIR_ENV] = str(experiment_dir)
         child_env[RUNNER_MODULES_ENV] = ",".join(runner_modules)
+    child_env["PYTHONIOENCODING"] = _LOG_ENCODING
     return child_env
 
 
@@ -1506,15 +1516,28 @@ class LocalExecutor(Executor):
             env[queue_store.QUEUE_PIECE_ENV] = grant.key
         if libraries:
             env[rundir.LIBRARIES_FILE_ENV] = libraries
-        proc = start_detached(
-            "detail.executor.worker",
-            [str(run_dir)],
-            code=code,
-            experiment_dir=self._experiment_root,
-            runner_modules=self._runner_modules,
-            log_path=rundir.log_path(run_dir),
-            env=env or None,
-        )
+        try:
+            proc = start_detached(
+                "detail.executor.worker",
+                [str(run_dir)],
+                code=code,
+                experiment_dir=self._experiment_root,
+                runner_modules=self._runner_modules,
+                log_path=rundir.log_path(run_dir),
+                env=env or None,
+            )
+        except BaseException as exc:
+            # No worker will ever write how this job ended, and one with no pid reads as
+            # not started yet, so its piece would wait for it for good. The envelope says
+            # it failed, and the reconcile every kind of job has carries that to the run.
+            # Suppressed: the error on its way out is the one to report.
+            with contextlib.suppress(OSError, ValueError):
+                rundir.set_status(
+                    run_dir,
+                    JobStatus.FAILED,
+                    error=f"worker failed to launch: {exc or type(exc).__name__}",
+                )
+            raise
         self._runs[job.job_id] = run_dir
         self._procs[job.job_id] = proc
         with _SPAWNED_LOCK:

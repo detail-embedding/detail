@@ -1,10 +1,21 @@
-"""`storage/notes.py`: one plain-text note per entry, beside the entry's record (§15)."""
+"""`storage/notes.py`: one plain-text note per entry, beside the entry's record (§15).
+
+**One site of a recorded class: a file a reader has open, deleted with a bare ``unlink``.**
+Another window or the CLI reads a note while the page that owns it autosaves, and an emptied
+note deletes the file. On Windows a file another process has open cannot be deleted for that
+instant, so the bare ``unlink`` raised ``PermissionError`` into the autosave. The sweep that
+moved per-process files to ``core.atomic.unlink`` (``tests/storage/test_owner_file.py`` has
+that write-up) asked which files are per-process, and a note is not one; nor is the preview
+cache's ``index.json``, held by ``tests/api/test_previews_review.py``. The rule: a file that
+is read while it may be deleted is deleted through ``atomic.unlink``, whoever owns it.
+"""
 
 import pytest
 
 from detail.storage import export as export_store
 from detail.storage import notes
 from detail.storage import runs as runs_store
+from tests.file_handles import delete_refused_for
 
 
 def _run(experiment_dir, run_id="run_001"):
@@ -30,6 +41,17 @@ def test_a_blank_note_removes_the_file(experiment_dir):
     notes.write_notes(directory, "  \n ")
     assert not (directory / notes.NOTES_FILENAME).exists()
     assert notes.read_notes(directory) == ""
+
+
+def test_a_blank_note_waits_out_a_window_that_is_reading_the_file(experiment_dir):
+    """Another window or the CLI may have the note open, and for that instant Windows
+    refuses the delete: a bare ``unlink`` failed the page's autosave. One of the operations
+    ``tests/core/test_atomic.py`` names; this is the note's own delete."""
+    directory = _run(experiment_dir)
+    notes.write_notes(directory, "something")
+    with delete_refused_for(directory / notes.NOTES_FILENAME):
+        notes.write_notes(directory, "")
+    assert not (directory / notes.NOTES_FILENAME).exists()
 
 
 def test_a_note_is_never_written_into_a_missing_directory(experiment_dir):

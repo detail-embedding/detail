@@ -157,7 +157,8 @@ because one pass through the frames is only a handful of batches.
   Detail](../user-guides/configure.md#5-install-the-sam-3-backend).
 - **The distill stopped partway** (an error, or your computer slept): open it from **Models** ›
   **Distill runs** and click **Resume distill**. A finished labeling stage is kept, and a
-  training that stopped carries on from its last checkpoint.
+  training that stopped carries on from its last checkpoint. One that stopped before its first
+  checkpoint starts again, as a new model.
 
 ### The distill run's page
 

@@ -2,9 +2,11 @@
 its code*).
 
 The package is the stand-in of ``tests/code_package.py``: the tests change its files for
-real, and no function that reads a file is replaced.
+real. One thing is stood in for: an open that Windows refuses while an update replaces the
+file, which no other system does.
 """
 
+import io
 import os
 import shutil
 
@@ -228,4 +230,44 @@ def test_a_file_that_goes_while_the_code_is_read_is_an_update(package, monkeypat
     codefiles.started_fingerprint()  # a first launch, on files that are all there
     (package / "core" / "new.py").write_text("", encoding="utf-8")
     monkeypatch.setattr(buildinfo, "package_files", with_one_that_went)
+    assert codefiles.code_changed() is True
+
+
+# --- a file an update is replacing as it is read (Windows) ----------------------------- #
+def _refuse_reads(monkeypatch, refusals: int) -> None:
+    """Refuse the next ``refusals`` opens of a code file."""
+    left = [refusals]
+
+    def refusing(path, mode):
+        if mode == "rb" and left[0] > 0:
+            left[0] -= 1
+            raise PermissionError(13, "Permission denied", str(path))
+        return io.open(path, mode)
+
+    monkeypatch.setattr(buildinfo, "open", refusing, raising=False)
+
+
+def test_a_code_file_refused_for_an_instant_is_read_again(
+    package, tmp_path, monkeypatch
+):
+    """On Windows a file being replaced refuses an open for an instant. A launch that
+    looks just then showed ``PermissionError`` in place of the update's own message."""
+    codefiles.note_started_code()
+    expected = buildinfo.package_fingerprint(package)
+    _refuse_reads(monkeypatch, 3)
+    assert codefiles.started_fingerprint() == expected
+    _refuse_reads(monkeypatch, 3)
+    assert buildinfo.copy_package(package, tmp_path / "copy") == expected
+
+    (package / "cli.py").write_text("# an update\n", encoding="utf-8")
+    _refuse_reads(monkeypatch, 3)
+    with pytest.raises(CodeChangedError):
+        codefiles.require_unchanged()
+
+
+def test_a_moved_file_that_stays_held_is_an_update(package, monkeypatch):
+    codefiles.note_started_code()
+    codefiles.started_fingerprint()
+    (package / "cli.py").write_text("# an update\n", encoding="utf-8")
+    _refuse_reads(monkeypatch, 10_000)
     assert codefiles.code_changed() is True

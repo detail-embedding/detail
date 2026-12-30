@@ -792,7 +792,13 @@ def known_keys(data: Mapping, owner: type, *, known: Iterable[str] | None = None
   through `number=`, which `require_number` alone passes (§3 *The experiment's number*): otherwise a
   missing one stays missing, and a file that held nothing at all, read with `empty_ok`, is no record
   any copy of Detail started and is written as a new one. It returns what it wrote. The caller holds
-  the file's lock.
+  the file's lock, `<file>.lock` beside it, when another process can write the file. For
+  `recording.yaml` that caller is `storage/recording.py::update_recording`, the one way to edit a
+  recording that exists: it takes `recording.yaml.lock` itself, and what an edit decides from the
+  record (a free id, a name not taken) it decides inside. A step made of several edits holds
+  `recording_lock` around them, which is re-entrant within a thread. An example set is edited
+  through `example_sets.update_set`, under `examples.yaml.lock`. Guard:
+  `tests/storage/test_recording_write_lock.py`.
 - **`record_number`** returns the number a file carries (1 when missing).
 - **`parse_record`** returns the mapping a file holds, parsed and not checked, for code that
   describes a file instead of using it (`storage/format_shapes.py`, the file check).
@@ -2766,7 +2772,7 @@ def require_copy() -> None                  # the copy guard (below)
 **What `code_changed()` compares:**
 
 1. It scans every file's size and modification time. The same set of files with the same sizes and times is unchanged.
-2. Otherwise, when no launch has taken the start's fingerprint yet, it is changed (above). When one has, it computes the content fingerprint. Equal to the start's is unchanged (a file was touched, not changed: a branch switched and switched back), and the recorded sizes and times are refreshed so that the next scan is quick. Different is changed.
+2. Otherwise, when no launch has taken the start's fingerprint yet, it is changed (above). When one has, it computes the content fingerprint. Equal to the start's is unchanged (a file was touched, not changed: a branch switched and switched back), and the recorded sizes and times are refreshed so that the next scan is quick. Different is changed. A file that is gone by the time it is read, or that cannot be opened, is changed too. On Windows a file being replaced refuses an open for an instant, so every read of a code file is retried first (`core/atomic.py`).
 
 "Changed" is any file of the package added, removed or rewritten with other content. A change outside `detail/` (the docs, `pyproject.toml`) is not a change of the code a run runs: the dependency ranges a copy records are read when the copy is made, and the libraries a run uses are checked before each recording. `code_changed()` may be called from two threads at once (the app's status check and a launch), so it holds a lock while it refreshes the recorded sizes and times. In a process running from a copy it is always false, and so it is in a process that recorded no start (every launch records one first).
 
@@ -3085,7 +3091,7 @@ A coordinator sets `os.environ["DETAIL_LIBRARIES_FILE"]` to its run's reference,
 A coordinator's `main` has the same first steps: the guard, kept; `Experiment.open`, which holds the experiment or returns 1 with nothing written; a kept failure recorded on the run; then `DETAIL_LIBRARIES_FILE`.
 
 - **On `LibrariesChangedError`** the worker records `failed` with the error's message as it is (without the type name a runner's exception gets), writes the message to `worker.log`, starts nothing, and exits with status 1.
-- **What follows.** The coordinator records the recording `failed` with the worker's error, as for any failed recording, and carries on with the next; each later recording fails the same way. Recordings already finished are kept. "Start the rest again" is **Retry N incomplete recordings** (`retry_run`), a new click with a fresh copy and a fresh reference.
+- **What follows.** The coordinator records the recording `failed` with the worker's error, as for any failed recording, and carries on with the next; each later recording fails the same way. Recordings already finished are kept. "Start the rest again" is **Retry N incomplete recordings** (`retry_run`), a new click with a fresh copy and a fresh reference; for a distill it is **Resume distill** (`resume_distill`).
 - **Two known limits, both stated in the docs.** A false alarm: a package of an extra installed while a run is going (a line such as `timm not installed → 1.0.3`) stops the run's next recording, though nothing the run uses changed. A miss: a library installed from a clone, whose code changes while its version string stays the same, is not seen.
 
 #### Windows
@@ -3175,7 +3181,7 @@ What the table of formats requires of these lines:
 | `write_copy_facts` writes both files through the doorway; `described()` in each kind of checkout; git only in the package's own checkout; `package_versions(names_from=)`, `dependency_problems()`, `libraries_changed` | `tests/core/test_buildinfo.py`, `tests/core/test_hostinfo.py` |
 | `record_build`, `record_libraries`, `read_libraries` and `check_libraries`, with both messages | `tests/storage/test_run_facts.py` |
 | through real processes: a reference changed under a run stops its next recording with *Libraries changed*, the finished recording is kept and a retry completes the rest; a single job's reference is written before its worker starts and is not rewritten; a changed, missing or unreadable reference fails the job before its runner, with `build.yaml` written and `running` never written; a coordinator names its own run's reference whatever its starter held; a launch inside a run writes no reference of its own | `tests/executor/test_libraries_check_processes.py` (slow tier) |
-| the update line in the main window's status bar, with an experiment open and with none; Add recordings and Import bundle show the refusal and create nothing; a batch queued before the update is reported as not imported | `tests/gui/test_status_notices.py` |
+| the update line under the main window's top buttons, with an experiment open and with none; its **Restart Detail** button, with runs going, with writes waiting, and with a new Detail that does not start; Add recordings and Import bundle show the refusal and create nothing; a batch queued before the update is reported as not imported | `tests/gui/test_status_notices.py` |
 | `read_state` uses `package_files` and `package_fingerprint` (by identity); `code_changed()` is false at the start and after a touch, true after a content change, an added file and a removed file, false again when the content is put back; a process running from a copy records no start | `tests/core/test_codefiles.py` |
 | a launch makes a copy with the source's fingerprint and the two facts files; a second launch of the same code reuses it, also when nothing held it in between; other code makes a second copy; a symbolic link arrives as a regular file | `tests/storage/test_code_copies.py` |
 | a damaged copy (a file edited, a file removed, facts that are not YAML) that nothing uses is replaced, and one a live process uses is refused with *Copy damaged* and left as it was; the edited copy's `build.yaml` still holds the right fingerprint, so comparing the recorded facts alone would pass | `tests/storage/test_code_copies.py`, `tests/storage/test_code_copies_processes.py` |
@@ -4891,8 +4897,11 @@ def copy_process_env(
   2. every variable of `RUN_ENV_VARIABLES` removed;
   3. `env`, the caller's additions. There is one use: `LocalExecutor.submit`, which starts every worker, passes on this process's `DETAIL_LIBRARIES_FILE` when it has one, so a coordinator's workers check against their run's libraries reference. `spawn_coordinator` passes none, so one run's reference never reaches another run;
   4. `child_python.module_env(..., root=code.root)`, which puts the copy root first on `PYTHONPATH`;
-  5. `DETAIL_CODE_COPY=<code.root>`, `DETAIL_EXPERIMENT_DIR=<experiment_dir>` and `DETAIL_RUNNER_MODULES=<",".join(runner_modules)>`, all three always. An empty `runner_modules` sets the last one empty, as today, so a value the launcher inherited never reaches the child.
-- **The in-use file.** Right after the process starts, `start_detached` records that it runs from the copy, with `code_copies.record_in_use(code, proc.pid)`. When the process has already exited, nothing is written: nothing runs from the copy. When the write itself fails, `start_detached` stops the process it has just started, with everything that process started, and reaps it before the error leaves the call (`_stop_unreturned`): no handle to it has left yet, so nothing else could stop it, and a launch would otherwise record "failed to launch" over a live coordinator. `LocalExecutor.submit` uses the same step when recording its worker's pid fails.
+  5. `DETAIL_CODE_COPY=<code.root>`, `DETAIL_EXPERIMENT_DIR=<experiment_dir>` and `DETAIL_RUNNER_MODULES=<",".join(runner_modules)>`, all three always. An empty `runner_modules` sets the last one empty, as today, so a value the launcher inherited never reaches the child;
+  6. `PYTHONIOENCODING=utf-8:backslashreplace`, always. The process's output is its log, and left to the locale it is cp1252 on Windows, where printing one character it lacks raised and ended the job. In the environment and not in each `main`, so the processes a worker starts write the same log in the same encoding.
+- **The in-use file.** Right after the process starts, `start_detached` records that it runs from the copy, with `code_copies.record_in_use(code, proc.pid)`. When the process has already exited, nothing is written: nothing runs from the copy. When the write itself fails, `start_detached` stops the process it has just started, with everything that process started, and reaps it before the error leaves the call (`_stop_unreturned`): no handle to it has left yet, so nothing else could stop it, and a launch would otherwise record "failed to launch" over a live coordinator. `LocalExecutor.submit` uses the same step when recording its worker's pid fails, and so does `spawn_coordinator`, which writes its run's `coordinator.pid` itself: reconcile reads a run with no pid as just launched, so a coordinator left running without one would leave its run "running" for good.
+- **A job that could not be started says so.** Every launch writes its run's record as `running` before it submits the job. When a later step of `LocalExecutor.submit` fails (the libraries record, the start, the in-use file, the pid), the job's envelope is set to `failed` with `worker failed to launch: <the error>` before the error leaves the call. Left `pending` with no pid it would read as just launched; as it is, the reconcile that every kind of single job has carries the failure to the run's record when the experiment is next opened. `spawn_coordinator` has no envelope: its callers mark the run failed themselves.
+  *Being built (#281):* with the job queue `spawn_coordinator` is gone, so what the two points above say of it holds no longer. A coordinator writes its own `coordinator.pid`, once it holds its experiment (`runs_store.set_coordinator_pid`, one function for a processing run and a distill run); one that cannot write it starts nothing, records its run `failed` and tells the queue its step is over. `LocalExecutor.submit` starts nothing; the step that sets the envelope to `failed` with `worker failed to launch: <the error>` is in `LocalExecutor.start`, which a coordinator starts a piece's worker through. `PYTHONIOENCODING` (6 above) is set for a scheduler too, whose output is `scheduler.log`.
 - **It returns the `Popen`, and each caller keeps it where it does today**: `spawn_coordinator` in `_SPAWNED_COORDINATORS`, so a running coordinator is never garbage-collected with a warning, and returns its pid; `LocalExecutor.submit` in `_procs`. `start_detached` keeps no store of handles, and nothing looks a handle up by pid.
 - It is not told what kind of process it starts: a worker and a coordinator each call `set_process_kind` themselves (*The experiment lock*).
 
@@ -6667,7 +6676,7 @@ indistinguishable from a correct one, so it is pinned by
 `tests/api/test_distill.py::test_training_eta_tracks_the_real_remaining_time`.
 
 **Resume** (`resume_distill(run_id)`) reconciles first, then skips a **complete** label stage
-(reusing its `dataset_id`) and resumes a **cancelled or failed** model via the existing `resume_training` (a `partial` one is finished, so the train stage starts a new model).
+(reusing its `dataset_id`) and resumes a **cancelled or failed** model that left a checkpoint via the existing `resume_training`. Otherwise the train stage starts a new model: a `partial` one is finished, and one stopped before its first saved epoch has nothing to continue (`resume_training` refuses it). The libraries check always stops a training there, since it runs before the first epoch (§6).
 Labeling has no partial-resume seam (`label_dataset` mints a fresh `dataset_NNN`), so a non-complete
 label stage re-labels from scratch. `delete_distill(run_id)` prunes only the `distill/<id>/` index —
 never the produced dataset, trained model, or a promoted global model.
@@ -8626,7 +8635,7 @@ class CodeCopyMissingError(RuntimeError):
 | Python | `CodeChangedError("Detail was updated. Restart Detail to start new runs.")` from the launch method |
 | command line | `Error: Detail was updated. Restart Detail to start new runs.`, exit status 1. A command is one process, so this only happens when the code changed while the command ran |
 | the app, a launch window | the window's refusal box (`show_refusal`), as for any launch refusal, with that text. The Run button stays enabled: one refusal, in the API, in place of a greying rule in every window |
-| the app, the main window | the notice in the status bar (below) |
+| the app, the main window | the notice under the top buttons (below) |
 
 "Restart Detail" also reads right for a command run again and for a Python session started again.
 
@@ -8634,8 +8643,8 @@ class CodeCopyMissingError(RuntimeError):
 
 - The main window's one status check (`gui/app.py::_check_status`: every `STATUS_CHECK_S` and once at start, off the UI thread) gains the code fact. `_status_facts` asks `codefiles.code_changed()`, which costs one scan of the package's files when nothing changed.
 - **The notice shows with no experiment open too.** `_on_status_facts` drops the check's answer when no experiment is open, which is right for the lock's fact and wrong for this one: the code fact is acted on before that return.
-- When the check finds a change, a permanent widget in the status bar, beside the import and preview bars and styled as the app's other warnings, shows **Detail was updated. Restart Detail to start new runs.** It stays while the code differs from the app's start, and hides again if the code returns to exactly what the app started with.
-- There is no restart button: the user closes Detail and opens it again, as the update guide says. Closing asks about running work as today, and runs carry on after the app closes.
+- When the check finds a change, a strip under the main window's top buttons, in the app's warning ink (`status_color.warn_ink`, which reads on a dark theme too), shows **Detail was updated. Restart Detail to start new runs.** It stays while the code differs from the app's start, and hides again if the code returns to exactly what the app started with.
+- **Restart Detail**, the strip's one button, closes the window as its close button does (`gui/app.py::_restart`), so every question quitting asks is asked, and an answer that keeps Detail open cancels the restart. Once the app has closed, `gui/__main__.py` starts a new process with `child_python.module_command("detail.gui")` and `module_env()`: the same package, updated. The old process watches it for `RESTART_WATCH_S`, because an update that needs a library this environment lacks ends within its imports, and then shows a message: its window is gone, so nothing else would say so. Runs carry on, as after any close.
 - The app also sweeps the code copies once at its start, off the UI thread, after it has recorded its start (§6, *When a copy is removed*).
 
 **What else is refused after an update:**
@@ -8645,6 +8654,7 @@ class CodeCopyMissingError(RuntimeError):
 | every launch of a run | refused, with the text above | a launch now would mix versions |
 | a video import | refused, with the same text | its workers are new processes (`spawn`) started from the checkout, which would run the new code under the old app, and an import queued in the app may start long after it was added |
 | interactive tools in the app (prompt preview, input image preview, Quick segment and the other tools of §27), preview building, browsing results | not refused | they start no Detail process; the notice tells the user to restart |
+| adding a video part or a stream to one recording (**Add video part**, `recording add-video`, `recording add-stream`) | not refused | it runs in the caller's process and starts no Detail process |
 | model work that is not a run: installing a model, the model archive export | not refused | it runs in the caller's process, writes no run and starts no Detail process |
 | opening the docs (`detail docs`, the in-app Docs page) | not refused | it builds the documentation of the checkout as it now is |
 
@@ -8652,7 +8662,7 @@ class CodeCopyMissingError(RuntimeError):
 
 - `api/imports.py::create_shells`, which every import path calls first (`import_specs`, the CLI's `_import_with_progress`, the app's import queue), calls `require_unchanged()` before its first recording when any spec of the batch has video or streams to import (`has_deferred_work`), so nothing is written.
 - `import_pending`, which every import then goes through, calls it before it imports any recording of the batch. When refused, it marks the batch's recordings as a Cancel marks them (`import_status: cancelled`), so they can be imported again after the restart.
-- In the app, the first refusal is raised while the Add recordings window is open, which shows it as its other refusals (`show_refusal`) and creates nothing. The second is raised on the import queue's worker thread: each recording of the batch is reported as not imported with the refusal's text as its reason, by the import notice that reports any failed import (`gui/app.py::_import_notice_text`).
+- In the app, the first refusal is raised while the Add recordings window is open, which shows it as its other refusals (`show_refusal`) and creates nothing. The second is raised on the import queue's worker thread: each recording of the batch is reported as not imported with the refusal's text as its reason, by the import notice that reports any failed import (`gui/app.py::_import_notice_text`, which says a reason once for all the recordings that share it).
 - An import keeps no copy: it is not a run. The refusal is checked once per batch, so it keeps an import from starting on other code than the app's and does not rule out a mix inside one long batch: an update made while a batch is importing is seen by the next batch.
 
 **The launch windows that start a run on the UI thread move the launch off it**, through `gui/busy.py` or the existing `launch_in_background`, because making a copy is real disk work (the GUI's rule for slow work): `gui/fit.py`'s Generate dataset, Label dataset, Train model and Distill, the Distill slot's keypoint branch included (`gui/keypoint_distill.py`'s `start_keypoint_distill`, which calls `distill_keypoints`), the model page's Resume training and the distill page's Resume distill (`gui/pages.py`). The UI-thread guard (`tests/gui/test_ui_thread_blocking.py`) gains these six slots, the Distill slot with both its branches.
@@ -11155,7 +11165,13 @@ too, and the hardcoded status tuple in `gui/pages.py` reads the flag instead of 
   staging directory the other was writing into). `AuthoredRun` holds one lock per run directory
   across the whole of `_edit`, reprojection included. A lock rather than a refusal: the second edit
   is a real thing the user asked for, it is already off the UI thread so waiting costs nothing, and
-  raising would surface as an error box for an ordinary double-click.
+  raising would surface as an error box for an ordinary double-click. The lock is a file,
+  `edit.lock` in the run directory (`api/authored_run.py::_edit_lock`), so it also holds between
+  the app and a command on one computer (#306): `reproject`, `bring_frame_views_current` and
+  `rebuild_node_cache` take it too. An edit holds it for as long as its reprojection takes, so
+  the one waiting reports the stage `waiting` through `progress` every `atomic.WAIT_POLL_S`, and a
+  cancel raised from `progress` ends the wait with nothing written. Guard:
+  `tests/api/test_authored_run_concurrency.py`.
 - **An interrupted operation leaves authored state intact**, because it lives in different files
   from the compute output. The log survives by construction, so a crash mid-operation costs the
   operation and nothing the user typed.

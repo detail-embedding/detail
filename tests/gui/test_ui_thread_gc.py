@@ -44,10 +44,15 @@ def _collections_on_a_worker_thread() -> int:
             ran.append(info["generation"])
 
     def allocate():
+        # The collector counts containers made minus containers freed, so ``keep`` has to
+        # grow past the threshold before it is emptied. A fixed 1000 did until Python 3.14
+        # raised the threshold from 700 to 2000; then no thread ever collected, and the test
+        # that says none may passed without checking anything.
+        threshold = gc.get_threshold()[0]
         keep = []
-        for _ in range(50 * gc.get_threshold()[0]):
+        for _ in range(50 * threshold):
             keep.append([])  # a container, so it counts toward the threshold
-            if len(keep) > 1000:
+            if len(keep) > 2 * threshold:
                 keep.clear()
 
     gc.callbacks.append(on_gc)
@@ -181,12 +186,17 @@ def test_collect_now_counts_as_the_full_collection_it_is(qapp, monkeypatch):
     assert ran == [], "a full collection ran again inside the spacing window"
 
 
-def test_the_app_collects_on_the_ui_thread_only(qapp, monkeypatch):
+@pytest.mark.parametrize("restart", [False, True], ids=["quit", "restart"])
+def test_the_app_collects_on_the_ui_thread_only(qapp, monkeypatch, restart):
+    """And the app's entry point starts Detail again only when its window closed for that."""
     from detail.gui import __main__ as entry
 
     installed = []
+    started_again = []
 
     class _Window:
+        restart_wanted = restart
+
         def show(self):
             pass
 
@@ -203,7 +213,9 @@ def test_the_app_collects_on_the_ui_thread_only(qapp, monkeypatch):
     monkeypatch.setattr(entry, "install_excepthook", lambda: None)
     monkeypatch.setattr(entry, "_set_macos_menu_name", lambda name: None)
     monkeypatch.setattr(ui_thread_gc, "install", lambda app: installed.append(app))
+    monkeypatch.setattr(entry, "_start_again", lambda: started_again.append(True))
     assert entry.main() == 0
+    assert started_again == ([True] if restart else [])
     assert len(installed) == 1 and isinstance(installed[0], _App)
 
 

@@ -1,5 +1,6 @@
 """``python -m detail.gui`` — launch the desktop GUI."""
 
+import subprocess
 import sys
 import threading
 import traceback
@@ -11,11 +12,17 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from detail.gui import ui_thread_gc
 from detail.gui.app import MainWindow
 from detail.gui.style import apply_style
+from detail.core import child_python
 from detail.core import codefiles
+from detail.executor import local
 from detail.storage import code_copies
 from detail.storage import experiment_lock
 
 APP_NAME = "detail"
+
+#: How long a restart watches the new Detail for a start that fails. An update that needs
+#: a library this environment lacks ends within its imports.
+RESTART_WATCH_S = 15
 
 
 def _set_macos_menu_name(name: str) -> None:
@@ -96,6 +103,43 @@ def _sweep_code_copies() -> None:
     ).start()
 
 
+def _start_again() -> None:
+    """Start Detail again after its window closed for a restart (§15).
+
+    A new process, since this one has the old code loaded. It is started as every child
+    that imports ``detail`` is, so it runs the package this one ran, updated. The old
+    window is gone by now, so a start that fails would leave the user with nothing on
+    screen: it is watched for a moment, and said.
+    """
+    title = "Restart Detail"
+    try:
+        started = subprocess.Popen(
+            child_python.module_command("detail.gui"),
+            env=child_python.module_env(),
+            stdin=subprocess.DEVNULL,
+            **local.new_process_group_kwargs(),
+        )
+    except OSError as exc:
+        QMessageBox.critical(
+            None,
+            title,
+            f"Detail could not be started again:\n{exc}\n\nStart it yourself.",
+        )
+        return
+    try:
+        ended = started.wait(timeout=RESTART_WATCH_S)
+    except subprocess.TimeoutExpired:
+        return  # it is running
+    if ended != 0:
+        QMessageBox.critical(
+            None,
+            title,
+            "Detail closed again while it was starting. The reason is in the terminal "
+            "Detail was started from.\n\nIf the update needs new libraries, install Detail "
+            "again as Update Detail in the docs says, then start it yourself.",
+        )
+
+
 def main() -> int:
     # First: the code this process started with, so a launch made after an update is
     # refused (§6 *A run keeps its code*). Then the sweep, which the start record precedes.
@@ -110,7 +154,10 @@ def main() -> int:
     experiment_lock.set_process_kind("app")
     window = MainWindow()
     window.show()
-    return app.exec()
+    code = app.exec()
+    if window.restart_wanted:
+        _start_again()
+    return code
 
 
 if __name__ == "__main__":

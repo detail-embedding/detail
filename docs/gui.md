@@ -90,12 +90,16 @@ facts are on the command line as [`detail version`](cli.md#version).
 ### After Detail is updated {#after-an-update}
 
 If Detail's code changes while the app is open (you updated it, or switched to another branch),
-the status bar at the bottom of the window says so within about 10 seconds:
+a line under the top buttons says so within about 10 seconds:
 
 *Detail was updated. Restart Detail to start new runs.*
 
-The line shows on every screen, with an experiment open or with none. It has no button: close
-Detail and open it again. Runs already going carry on, and keep going after the app is closed.
+The line shows on every screen, with an experiment open or with none. **Restart Detail**, at its
+right end, closes Detail and opens it again, on the list of experiments. If something is running it
+first asks what to do with it, as closing the window does
+([Closing Detail while something runs](user-guides/launch-and-update.md#closing-detail-while-something-runs)):
+to restart and leave your runs going, choose **Leave running & quit**. A video import does not
+survive a restart. If the updated Detail cannot start, a message says so.
 The line goes away by itself only when the code is back exactly as it was when the app started.
 
 Until you restart:
@@ -106,8 +110,8 @@ Until you restart:
   and creates nothing. Recordings that were waiting
   to import when Detail was updated are not imported: they stay in the experiment without
   video, marked *cancelled* as **Cancel imports** leaves them, and the notice under
-  **Export…** names each one with the sentence as its reason. A recording without video is
-  still created.
+  **Export…** says how many failed, names the first three, and gives the sentence as the
+  reason. A recording without video is still created.
 - Everything else works as before: results, previews, the interactive tools, installing models.
 
 ### Active processes {#active-processes}

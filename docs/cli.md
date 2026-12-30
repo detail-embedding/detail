@@ -229,6 +229,21 @@ The experiment is free again a few minutes after the last Detail window, command
 that computer ends. If that computer crashed or was turned off, use
 [`experiment take-over`](#experiment).
 
+### The app and a command at the same time
+
+On one computer, the app and a command can change the same experiment at the same time, and
+both changes are kept: a calibration saved in the app while a run records that it finished, a
+region drawn while a video is added. Two things take turns, and the one that waits says so on
+its bar:
+
+- **Adding a video to a recording.** A second `recording add-video` on the same recording
+  waits (`waiting: another video is being added here`) and becomes the part after.
+- **Changing an analysis run.** `analysis query-calibrate`, `analysis temporal-interpret` and
+  `analysis rebuild` wait while the app, or another command, saves a change to the same run
+  (`another change to this run is being saved`). The app waits for a command the same way.
+
+Ctrl+C while a command waits stops it, with nothing changed.
+
 ### Items that cannot be read
 
 Only `config.yaml` can stop an experiment from opening. Any other file that is damaged, or was
@@ -891,7 +906,8 @@ this experiment at once; `train promote` it for cross-experiment reuse.
   One bar shows the folded `labeling → training` progress with an ETA. Ctrl-C detaches (the run
   keeps going); `distill attach` to rejoin. Writes `distill_NNN` (+ its `dataset_NNN` / `model_NNN`).
 - `attach <distill_NNN>` / `resume <distill_NNN>` / `cancel <distill_NNN>`: rejoin a run, resume a
-  failed/canceled one (reuses a complete dataset, resumes a canceled or crashed training), or stop a running one.
+  failed/canceled one (reuses a complete dataset, resumes a canceled or crashed training from its
+  checkpoint, or trains a new model if it saved none), or stop a running one.
 - `list` / `status <distill_NNN>` / `delete <distill_NNN>`: inspect and remove distill runs.
   `delete` removes only the run record: its dataset and trained model stay (delete those with
   `dataset delete` / `train delete`). `status` prints the run's `kind` (`detection`, or

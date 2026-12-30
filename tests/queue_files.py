@@ -335,7 +335,9 @@ def processing_run(
         },
     )
     if coordinator_pid is not None:
-        runs_store.set_coordinator_pid(experiment.dir, run_id, coordinator_pid)
+        runs_store.set_coordinator_pid(
+            runs_store.run_dir(experiment.dir, run_id), coordinator_pid
+        )
     return runs_store.run_dir(experiment.dir, run_id) / runs_store.RUN_FILENAME
 
 
