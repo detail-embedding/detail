@@ -439,3 +439,30 @@ def test_a_scheduler_whose_in_use_file_cannot_be_written_is_not_left_running(
     assert pid != launcher.pid
     code_stand_in.until(lambda: _gone(pid), "the scheduler of the failed start to end")
     assert launcher not in local._LAUNCHED
+
+
+def test_a_failed_start_leaves_a_process_alone_that_is_not_its_scheduler(
+    tmp_path, monkeypatch, stand_ins, launchers, launched
+):
+    """The scheduler is no child of this process, so its number is free to be given to
+    another program once it has ended, and that program must not be stopped for it. The
+    number is given away here by having the launcher name another process."""
+    stopped: list[int] = []
+    monkeypatch.setattr(local, "_kill_tree", lambda pid, *, force: stopped.append(pid))
+    real = local._launched_pid
+
+    def names_this_process(launcher, module, log_path):
+        launched.append(real(launcher, module, log_path))
+        return os.getpid()
+
+    def refuse(code, pid):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(local, "_launched_pid", names_this_process)
+    monkeypatch.setattr(local.code_copies, "record_in_use", refuse)
+
+    with pytest.raises(OSError, match="No space left"):
+        _start(_queue_folder(tmp_path, held=False))
+
+    (launcher,) = launchers
+    assert stopped == [launcher.pid]

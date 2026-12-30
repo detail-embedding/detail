@@ -709,11 +709,24 @@ def start_detached(
         _stop_unreturned(proc)
         if started != proc.pid:
             # What a launcher started is no part of the launcher's tree, by design.
-            _kill_tree(started, force=True)
+            _stop_launched(started, log_path.parent)
         raise
     if through_launcher:
         _LAUNCHED[proc] = started
     return proc
+
+
+def _stop_launched(pid: int, folder: Path) -> None:
+    """Stop the scheduler of ``folder`` that a launcher started as ``pid``, for a start
+    that failed after it.
+
+    Asked first whose process it is (:func:`_may_stop`), as everywhere a process is
+    stopped by its number: the scheduler is no child of this process, so nothing here
+    keeps its number, and one that ended by itself may have given it to another program.
+    One that is left running so is no harm: a scheduler with nothing to do ends."""
+    with processes.held(pid):
+        if _alive(pid) and _may_stop(pid, folder):
+            _kill_tree(pid, force=True)
 
 
 def _launched_pid(launcher: subprocess.Popen, module: str, log_path: Path) -> int:
@@ -865,6 +878,24 @@ def kill_coordinator(run_dir: Path | str, pid: int | None) -> None:
 #: How long a process is given to go after each way of stopping it: asked, then forced.
 _STOP_WAIT_S = {False: 2.0, True: 10.0}
 
+#: Whether a process of Detail's can be asked to end. Not on Windows: ``taskkill``
+#: without ``/F`` asks a program's window, a worker has none, and the answer is always
+#: "can only be terminated forcefully". A name of this module's own, so a test can take
+#: either system's way.
+_CAN_ASK_TO_END = os.name != "nt"
+
+
+def _ways_to_stop(run_dir: Path) -> tuple[bool, ...]:
+    """How a cancel stops the worker of ``run_dir``, for :func:`_stop_and_wait`: asked
+    and then forced, or forced at once where asking does nothing and the job still runs.
+
+    A worker that has written its outcome is on its way out, with its activity log and
+    its report to the queue still to write, so it keeps the first wait on every system.
+    """
+    if _CAN_ASK_TO_END or _status_or_none(run_dir) in _TERMINAL:
+        return (False, True)
+    return (True,)
+
 
 def _stop_and_wait(
     pid: int, ours: Callable[[], bool], run_dir: Path, *, forces: Sequence[bool]
@@ -884,7 +915,8 @@ def _stop_and_wait(
         with processes.held(pid):
             if not (_alive(pid) and ours()):
                 break
-            _kill_tree(pid, force=force)
+            if force or _CAN_ASK_TO_END:
+                _kill_tree(pid, force=force)
         deadline = time.monotonic() + _STOP_WAIT_S[force]
         while _alive(pid) and ours() and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -942,7 +974,8 @@ def cancel_run_dir(
     Graceful-then-force: request the cooperative cancel flag and give a
     loop-based runner ``grace_s`` to stop and write its own terminal status;
     if it's still alive (a blocking training call ignores the flag), kill the
-    worker's process group (SIGTERM, then SIGKILL). Writes ``cancelled`` only if
+    worker's process group (SIGTERM, then SIGKILL; on Windows ``taskkill /F`` at once,
+    :func:`_ways_to_stop`). Writes ``cancelled`` only if
     the worker didn't already land a terminal status (preserves a clean partial).
 
     ``pid`` is for the process that spawned the worker (:meth:`LocalExecutor.cancel`), which
@@ -1012,7 +1045,10 @@ def cancel_run_dir(
         ):
             time.sleep(0.1)
         _stop_and_wait(
-            each, functools.partial(ours, each), run_dir, forces=(False, True)
+            each,
+            functools.partial(ours, each),
+            run_dir,
+            forces=_ways_to_stop(run_dir),
         )
     if unreadable is not None:
         raise unreadable
