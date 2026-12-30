@@ -83,6 +83,8 @@ from detail.core.dataclasses import (
     PromptTarget,
     TextCue,
 )
+from detail.core.errors import CodeChangedError
+from detail.core.errors import CodeCopyError
 from detail.core.errors import QueueError
 from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
@@ -227,6 +229,44 @@ def _read_experiment(experiment_dir: Path) -> Experiment:
         raise _could_not_open(experiment_dir, e)
 
 
+#: What a command prints, on standard error, when it could not set the queue's waiting
+#: work going. A warning, not an ``Error:`` line: the command goes on (:func:`_wake_queue`).
+COULD_NOT_WAKE_QUEUE = (
+    "Could not start the queue on this computer ({reason}). Runs that wait in it "
+    "stay waiting until it can be started."
+)
+
+#: What ``queue_store.ensure_scheduler`` raises when the queue's scheduler cannot be
+#: started. Only these are passed over by :func:`_wake_queue`.
+_QUEUE_NOT_WOKEN = (CodeChangedError, CodeCopyError, OSError, ComputerIdError)
+
+
+def _wake_queue(*, pick_up: bool) -> None:
+    """Set the queue's waiting work going, for a command that is about something else.
+
+    **A hint to the queue never stops the work it rides on** (``DESIGN_PLAN.md`` §6
+    *Reconcile on open*). A command that opens an experiment, and every ``detail queue``
+    command, wakes the queue so that runs which waited through a restart carry on.
+    When the scheduler cannot be started (the disk is full, Detail's code cannot be
+    copied) that is one warning line on standard error and the command goes on: it
+    used to stop a command that did not need the queue, such as ``detail queue list``.
+    The app does the same and logs it (``gui/app.py::_queue_not_woken``). A command
+    that starts a run still fails where it adds the run, with that step's own error.
+    Any other error is a fault in Detail and is raised.
+
+    Args:
+        pick_up: Also start a scheduler for a request a killed sender left
+            (``queue_store.pick_up_requests``), as a command that opens an experiment
+            does.
+    """
+    try:
+        if pick_up:
+            queue_store.pick_up_requests()
+        queue_store.wake()
+    except _QUEUE_NOT_WOKEN as error:
+        click.echo(COULD_NOT_WAKE_QUEUE.format(reason=error), err=True)
+
+
 def _open_experiment(experiment_dir: Path) -> Experiment:
     """Open an experiment to write or launch: holds it for this computer (§15)."""
     try:
@@ -239,8 +279,7 @@ def _open_experiment(experiment_dir: Path) -> Experiment:
     # The queue first (§6 *Reconcile on open*): a request whose sender was killed before
     # a scheduler ran is picked up, and work that waits is set going after a restart of
     # the computer. Then reconcile, which asks the queue before it fails a record.
-    queue_store.pick_up_requests()
-    queue_store.wake()
+    _wake_queue(pick_up=True)
     # A one-recording run interrupted by Ctrl-C, a closed terminal or a script that never
     # waited leaves `recording.yaml` behind its `job.json`; every command adopts the real
     # status first, as the GUI does on open (issue #28, finding 5).
@@ -4370,7 +4409,7 @@ def queue_group() -> None:
     with --experiment.
     """
     # After a restart nothing else sets waiting runs going (§6 *Reconcile on open*).
-    queue_store.wake()
+    _wake_queue(pick_up=False)
 
 
 @queue_group.command("list")

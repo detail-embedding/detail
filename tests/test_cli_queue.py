@@ -480,6 +480,72 @@ def test_every_queue_command_wakes_the_queue_first(monkeypatch):
     assert woken == []
 
 
+#: What ``queue_store.ensure_scheduler`` raises when the queue's scheduler cannot be
+#: started: each is "the wake could not be done", and none stops a command.
+_CANNOT_WAKE = [
+    CodeCopyError("the copy of Detail's code could not be made"),
+    CodeChangedError("Detail was updated. Restart Detail to start new runs."),
+    OSError(errno.ENOSPC, "No space left on device"),
+    experiment_lock.ComputerIdError("this computer's id cannot be read"),
+]
+
+
+def _raises_it(error: BaseException):
+    def fail(*_args, **_kwargs):
+        raise error
+
+    return fail
+
+
+@pytest.mark.parametrize("error", _CANNOT_WAKE)
+def test_a_queue_command_runs_when_the_queue_cannot_be_woken(monkeypatch, error):
+    """Waking the queue at the start of a ``detail queue`` command is a hint to it,
+    not what the command is for. When the scheduler cannot be started (the disk is
+    full, Detail's code cannot be copied) the command printed that error and stopped:
+    ``detail queue list`` could not be read for a reason that has nothing to do with
+    reading. It runs now, with one warning line on standard error."""
+    monkeypatch.setattr(queue_store, "wake", _raises_it(error))
+
+    result = _detail("queue", "list")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("Queue: ")
+    assert result.stderr.splitlines() == [cli.COULD_NOT_WAKE_QUEUE.format(reason=error)]
+
+
+@pytest.mark.parametrize("error", _CANNOT_WAKE)
+@pytest.mark.parametrize("call", ["pick_up_requests", "wake"])
+def test_a_command_opens_its_experiment_when_the_queue_cannot_be_woken(
+    experiment, monkeypatch, capsys, error, call
+):
+    """Every command that changes an experiment sets waiting work going when it opens
+    it (a request left by a killed sender, work that waits after a restart). That is
+    a hint to the queue too: when it cannot be done, the experiment is opened all the
+    same and the command goes on, with the one warning line. A command that starts a
+    run still fails where it adds the run, with that step's own error."""
+    experiment.close()
+    monkeypatch.setattr(queue_store, call, _raises_it(error))
+
+    opened = cli._open_experiment(experiment.dir)
+
+    assert experiment_lock.held_here(opened.dir)
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err.splitlines() == [cli.COULD_NOT_WAKE_QUEUE.format(reason=error)]
+    opened.close()
+
+
+def test_any_other_error_of_waking_the_queue_still_stops_the_command(monkeypatch):
+    """The negative case: only "the scheduler could not be started" is passed over.
+    A fault in Detail is not."""
+    monkeypatch.setattr(queue_store, "wake", _raises_it(RuntimeError("a bug")))
+
+    result = _detail("queue", "list")
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, RuntimeError)
+
+
 def test_a_queue_that_holds_work_and_has_no_scheduler_is_given_one(
     a_queue_of_two, no_scheduler
 ):
