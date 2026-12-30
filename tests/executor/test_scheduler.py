@@ -3078,10 +3078,12 @@ def test_a_write_that_fails_after_a_start_keeps_the_pid_for_the_next_write(
 def test_an_exit_whose_write_fails_is_no_exit(make, monkeypatch):
     """The idle exit writes ``exited_at``. When that write fails the scheduler has
     not exited: it keeps the folder, and the next write does not say it is gone."""
-    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "0")
     sched = make()
     real = scheduler.write_queue_file
     rebuilt_at = sched.queue["rebuilt_at"] = "2026-12-29T10:00:00Z"
+    assert sched.tick() is True and _read()["rebuilt_at"] == rebuilt_at
+    # Nothing is left to write but the exit.
+    sched._idle_exit_s = 0.0
     monkeypatch.setattr(scheduler, "write_queue_file", _no_space)
     assert sched.tick() is True
     assert "exited_at" not in sched.queue["scheduler"]
