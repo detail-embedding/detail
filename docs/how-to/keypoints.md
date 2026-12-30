@@ -213,13 +213,14 @@ The marking window opens on the first recording.
 
 ## Set the score cutoff
 
-**Use this when** you have marked an example set and the **Distill new model** dialog still
-has **Distill** grayed out, waiting for a **Score cut-off**.<br>
+**Use this when** you have marked an example set and want to see which of the teacher's
+points the student will learn from, before you distill.<br>
 **Where:** Models › **＋ Distill new model** › **Test cut-off…**
 
 The teacher gives each point it places a **score**: how much the spot looks like your
 examples. Points under the **Score cut-off** are taught to the student as not visible.
-dinov3_match has no default cutoff, so **Distill** stays grayed out until you set one.
+Left empty, the cutoff is dinov3_match's default for a distill, **0.6**, which is right for
+most example sets; this test is how you check it, or choose another.
 
 1. In the **Distill new model** dialog, with your example set chosen under **Example set**,
    click **Test cut-off…**, beside **Score cut-off**.
@@ -262,7 +263,11 @@ only needs the teacher to be close, often: it learns from hundreds of frames, an
 average out.
 
 If the points at or above the cutoff are much closer than those below it, the cutoff is
-doing its job: raising it keeps fewer, better points.
+doing its job. Raise it only when the points below it are clearly wrong. A point taught as
+not visible teaches the student nothing about where that part is, and the student learns
+more from many roughly right points than from a few exact ones. With an example set of only
+a few frames, the teacher's scores are low even where its points are right, and a high
+cutoff can teach most points as not visible, which makes the student worse.
 
 ### If the cutoff test doesn't work
 
@@ -278,9 +283,9 @@ doing its job: raising it keeps fewer, better points.
 every frame.<br>
 **Where:** Models › **＋ Distill new model** › **Keypoints**
 
-You need tracking ([Detect and track](detect-and-track.md)), an
-[example set](#mark-an-example-set), and a [score cutoff](#set-the-score-cutoff). The
-last two are made from this same dialog.
+You need tracking ([Detect and track](detect-and-track.md)) and an
+[example set](#mark-an-example-set), made from this same dialog. The
+[score cutoff](#set-the-score-cutoff) has a default you can check there too.
 
 1. Click **Models** in the list on the left, then **＋ Distill new model**. Set **Model
    type** to **Keypoints** and type a **Name**.
@@ -290,7 +295,8 @@ last two are made from this same dialog.
    recordings it is.
 4. Set **Frames to label**. Fewer frames label faster: it starts at 1000, and 300 is plenty
    for a few short videos.
-5. Choose your **Example set**, and set the **Score cut-off** with **Test cut-off…**.
+5. Choose your **Example set**. Leave **Score cut-off** empty for the default, 0.6, or check
+   it with **Test cut-off…**.
 6. Click **▶ Advanced Settings**, and set **Batch size** as for the detector ([Batch size and
    your GPU](detect-and-track.md#batch-size-and-your-gpu)).
 7. Click **Distill**.
@@ -383,7 +389,7 @@ is, is what the cutoff test measures.
 | 11 | **Delete set…** | Deletes the chosen example set, after asking. |
 | 12 | **Tracking** | Which tracking the teacher's frames are taken from, and on how many recordings it is. |
 | 13 | **Frames to label** | How many frames the teacher labels, spread across the recordings and over time. |
-| 14 | **Score cut-off** | How sure the teacher must be of a point to teach it to the student. dinov3_match has no default, so you set one ([Set the score cutoff](#set-the-score-cutoff)). |
+| 14 | **Score cut-off** | How sure the teacher must be of a point to teach it to the student. Empty, it is dinov3_match's default, 0.6 ([Set the score cutoff](#set-the-score-cutoff)). |
 | 15 | **Test cut-off…** | Shows the teacher's points on a few frames at a cutoff. |
 | 16 | **Student** | The fast model that learns from the teacher's frames. `yolo11s-pose.pt` is a small one. |
 | 17 | **Advanced Settings** | Opens more settings, below. |

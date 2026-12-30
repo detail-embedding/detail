@@ -941,7 +941,10 @@ def _teacher_args(
     "cutoff",
     default=None,
     type=FINITE_FLOAT,
-    help="Report at this score cut-off (default: the method's own, or none).",
+    help=(
+        "Report at this score cut-off (default: the one a distill would teach at, the "
+        "method's distill default; none when the method sets none)."
+    ),
 )
 def keypoints_test(
     experiment_dir: Path,
@@ -998,7 +1001,7 @@ def keypoints_test(
     finally:
         bar.close()
     if cutoff is None:
-        cutoff = result.default_cutoff
+        cutoff = result.distill_cutoff
     scale = (
         f"{result.score_meaning}, {result.score_low:g} to {result.score_high:g}"
         if result.score_meaning
