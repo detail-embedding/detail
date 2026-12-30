@@ -1300,7 +1300,12 @@ class Scheduler:
             if recording_id is not None and piece.get("recording_id") != recording_id:
                 continue
             state = piece.get("state")
-            if state == "waiting":
+            if state == "waiting" or (state == "cut_off" and recording_id is not None):
+                # A recording a restart cut off has no process left to stop: it ends
+                # here like one that waits. Left ``cut_off``, the cancel was answered
+                # and did nothing, and the next resume ran the recording. (With no
+                # ``recording_id`` the whole entry leaves below, and the caller ends
+                # what was cut off.)
                 piece["state"] = "cancelled"
                 piece["status"] = "cancelled"
                 piece["ended_at"] = now
@@ -2487,7 +2492,7 @@ class Scheduler:
             return
         args = [str(run_dir)]
         if piece.get("reason") == CUT_OFF_REASON:
-            args.append("--restarted")
+            args.append(rundir.RESTARTED_FLAG)
         env = {
             queue_store.QUEUE_PIECE_ENV: str(piece.get("key")),
             **gpus.grant_env(self._granted(piece)),

@@ -240,18 +240,61 @@ def process_is_ours(pid: int, mark: str) -> bool:
 def _runs_in(pid: int, run_dir: Path) -> bool | None:
     """Whether process ``pid`` is a worker or a coordinator of ``run_dir``: it has that
     folder, whole, as one of its arguments (``… detail.executor.worker <run_dir>``).
-    ``None`` when its command line could not be read.
+    ``None`` when that could not be told: its command line could not be read, or it
+    is a worker run again whose first folder says nothing (:func:`_run_again_in`).
 
     The whole argument, so a program that has a file of the folder open (``tail -f
     <run_dir>/worker.log``), and the run whose folder's name only starts the same, are
-    not taken for it."""
+    not taken for it.
+
+    **A job run again after a restart is its new run's process too.** Its worker was
+    started on the cut-off run's folder and carries on in the new run's, where it
+    writes its pid (``executor/worker.py::_run_again``). Its command line cannot
+    change. Asked of the new folder alone, it passed for another program's: a cancel
+    recorded ``cancelled`` and stopped nothing."""
     arguments = _arguments(pid)
     if arguments is None:
         return None
     mark = str(run_dir)
-    return is_argument(mark, arguments) or is_argument(
-        os.path.realpath(mark), arguments
-    )
+    if is_argument(mark, arguments) or is_argument(os.path.realpath(mark), arguments):
+        return True
+    return _run_again_in(arguments, Path(run_dir))
+
+
+def _run_again_in(arguments: list[str], run_dir: Path) -> bool | None:
+    """Whether a worker with these arguments, started on another run's folder, went
+    on as the worker of ``run_dir``: it was started with ``--restarted`` on the folder
+    of a run of the same kind (a folder beside ``run_dir``), and that run's
+    ``job.json`` says that it was run again as this one (``rundir.RUN_AGAIN_TEXT``,
+    which the worker writes before it writes its pid in the new folder).
+
+    Returns:
+        ``None`` when the folder it was started on can no longer say: it is gone, or
+        its ``job.json`` cannot be read. A caller that asks whether the process lives
+        takes that as yes, and one that asks whether it may stop it as no.
+    """
+    if rundir.RESTARTED_FLAG not in arguments:
+        return False
+    beside = _fold_path(os.path.realpath(run_dir.parent))
+    this = _fold_path(os.path.realpath(run_dir))
+    said = rundir.RUN_AGAIN_TEXT.format(new_id=run_dir.name)
+    cannot_tell = False
+    for argument in arguments:
+        if not os.path.isabs(argument):
+            continue  # the scheduler names a worker's folder in full
+        started_on = os.path.realpath(argument)
+        if _fold_path(os.path.dirname(started_on)) != beside:
+            continue
+        if _fold_path(started_on) == this:
+            continue
+        try:
+            error = rundir.read_envelope(started_on).get("error")
+        except (OSError, StoredFormatError):
+            cannot_tell = True
+            continue
+        if error == said:
+            return True
+    return None if cannot_tell else False
 
 
 def _is_our_worker(pid: int, run_dir: Path) -> bool:

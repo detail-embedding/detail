@@ -38,6 +38,7 @@ import ast
 import collections
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 
@@ -51,6 +52,7 @@ from detail.core.errors import QueueRefusedError
 from detail.core.errors import StillRunningError
 from detail.executor import local
 from detail.executor import rundir
+from detail.executor import worker as executor_worker
 from detail.storage import queue_store
 from tests import queue_files
 from tests import queue_stand_in
@@ -311,6 +313,77 @@ def test_a_job_that_could_not_be_stopped_is_not_recorded_as_cancelled(worker, st
     assert set(stopped) == {proc.pid}
     assert proc.poll() is None
     assert rundir.read_status(run_dir) is JobStatus.RUNNING
+
+
+@pytest.fixture
+def run_again(tmp_path, monkeypatch):
+    """A job a restart cut off, run again as a new run (``DESIGN_PLAN.md`` §6
+    *Restarts*): the worker was started on the cut-off run's folder with
+    ``--restarted``, made the new run, marked the cut-off one ``failed`` naming it, and
+    carries on in the new folder, where its pid is. Its command line still has the
+    cut-off run's folder."""
+    monkeypatch.setattr(local, "_STOP_WAIT_S", {False: 0.1, True: 10.0})
+    cut_off, new = tmp_path / "analysis" / "an_01", tmp_path / "analysis" / "an_02"
+    proc = queue_stand_in.sleeper(
+        tmp_path, str(cut_off), executor_worker.RESTARTED_FLAG
+    )
+    queue_files.write_job_json(cut_off, "running", pid=proc.pid)
+    rundir.set_status(
+        cut_off,
+        JobStatus.FAILED,
+        error=executor_worker.RUN_AGAIN_TEXT.format(new_id="an_02"),
+    )
+    queue_files.write_job_json(new, "running", pid=proc.pid)
+    yield cut_off, new, proc
+    if proc.poll() is None:
+        _KILL_TREE(proc.pid, force=True)
+    proc.wait(timeout=10)
+
+
+def test_a_job_run_again_after_a_restart_can_be_cancelled(run_again):
+    """Its pid is in the new run's folder and its command line has the old one, so it
+    passed for another program's: a cancel wrote ``cancelled`` and stopped nothing."""
+    _cut_off, new, proc = run_again
+    local.cancel_run_dir(new, grace_s=0.0)
+    assert proc.poll() is not None, "recorded as cancelled, and still running"
+    assert rundir.read_status(new) is JobStatus.CANCELLED
+
+
+def test_a_job_run_again_after_a_restart_is_alive_in_its_new_folder(run_again):
+    """The other asker of the same question: a backstop that took the worker for gone
+    would fail a run that is running."""
+    cut_off, new, proc = run_again
+    assert local.worker_alive(new)
+    assert local.live_process_pid(new) == proc.pid
+    assert local.worker_alive(cut_off)  # the folder it was started on is still its
+
+
+def test_a_restarted_worker_of_some_other_run_is_not_this_runs(run_again, stopped):
+    """The folder on its command line has to say that it was run again as this run:
+    a third run of the same kind, whose record names the same pid, is not it."""
+    cut_off, new, proc = run_again
+    third = new.parent / "an_03"
+    queue_files.write_job_json(third, "running", pid=proc.pid)
+    assert not local.worker_alive(third)
+    local.cancel_run_dir(third, grace_s=0.0)
+    assert stopped == [] and proc.poll() is None
+    # A cut-off run that was not run again is no evidence either.
+    rundir.set_status(cut_off, JobStatus.FAILED, error="ValueError: no frames")
+    assert not local._may_stop(proc.pid, new)
+
+
+def test_a_run_again_whose_cut_off_folder_is_gone_is_left_running_and_said(
+    run_again, stopped
+):
+    """The cut-off run was deleted, so nothing says which run its worker went on as.
+    Not knowing is a no for a stop, and the cancel says that it stopped nothing."""
+    cut_off, new, proc = run_again
+    shutil.rmtree(cut_off)
+    assert local.worker_alive(new)
+    with pytest.raises(StillRunningError, match="could not tell"):
+        local.cancel_run_dir(new, grace_s=0.0)
+    assert stopped == [] and proc.poll() is None
+    assert rundir.read_status(new) is JobStatus.RUNNING
 
 
 def test_one_recording_that_the_queue_was_not_told_of_is_an_error(monkeypatch):

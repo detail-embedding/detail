@@ -6890,24 +6890,14 @@ class Experiment:
         for recording_id, info in per_recording.items():
             if info.get("status") not in ACTIVE_STATUSES:
                 continue  # a recording that already finished keeps its real status
-            stage_run_id = info.get("run_id")
-            if stage_run_id is not None:
-                was_cut_off = recording_id in cut_off and module is not None
-                if was_cut_off:
-                    # Its worker went with the restart: the job says so, not "by user".
-                    mark_cut_off_cancelled(
-                        experiment_store.recording_path(self._dir, recording_id)
-                        / module.output_path(stage_run_id).rstrip("/")
-                    )
+            if info.get("run_id") is not None:
                 try:
-                    info["status"] = self.get_recording(recording_id).cancel_run(
-                        module_id, stage_run_id
+                    self._cancel_recording_of_run(
+                        module_id, recording_id, info, cut_off=recording_id in cut_off
                     )
                 except (StillRunningError, StoredFormatError, OSError) as error:
                     failed.append(error)
                     continue
-                if was_cut_off and info["status"] == JobStatus.CANCELLED.value:
-                    info["error"] = CUT_OFF_THEN_CANCELLED
             else:
                 info["status"] = "cancelled"
                 if recording_id in not_started:
@@ -6933,6 +6923,74 @@ class Experiment:
                 "not run: the run was cancelled first",
             ),
         )
+        record["per_recording"] = per_recording
+        runs_store.write_run(self._dir, run_id, record)
+
+    def _cancel_recording_of_run(
+        self, module_id: str, recording_id: str, info: dict, *, cut_off: bool
+    ) -> None:
+        """Cancel the job of one recording of a processing run, and write how it ended
+        into ``info``, the recording's entry of the run's ``per_recording``.
+
+        Args:
+            module_id: The run's module.
+            recording_id: The recording.
+            info: Its entry, which names the recording's own run (``run_id``).
+            cut_off: A restart cut the recording off: its worker went with the restart,
+                so its job says ``cut off by a restart, then cancelled``, not that the
+                user stopped it.
+
+        Raises:
+            StillRunningError: its process could not be stopped.
+            OSError, StoredFormatError: its files could not be read or written.
+        """
+        module = PROCESSING_MODULES.get(module_id)
+        was_cut_off = cut_off and module is not None
+        if was_cut_off:
+            mark_cut_off_cancelled(
+                experiment_store.recording_path(self._dir, recording_id)
+                / module.output_path(info["run_id"]).rstrip("/")
+            )
+        info["status"] = self.get_recording(recording_id).cancel_run(
+            module_id, info["run_id"]
+        )
+        if was_cut_off and info["status"] == JobStatus.CANCELLED.value:
+            info["error"] = CUT_OFF_THEN_CANCELLED
+
+    def _end_cut_off_recording_cancelled(self, run_id: str, recording_id: str) -> None:
+        """One recording of a processing run that a restart cut off, cancelled alone
+        while its run stays in the queue for the others (``Queue.cancel`` with a
+        recording, once the queue was told).
+
+        Its job and its entry in ``recording.yaml`` end ``cancelled``, saying that a
+        restart cut it off. **No coordinator lives to copy that into the run's
+        record** (the restart took it too), so it is written here: left ``running``
+        there, the recording read as still going until a resume, and the coordinator
+        of that resume settled it as cut off and ran it again. With a coordinator
+        alive, the run's record is the coordinator's to write, as for a recording that
+        runs.
+
+        Raises:
+            FileNotFoundError: the run's record is gone.
+            StillRunningError: a process of the recording still lives and could not
+                be stopped.
+            OSError, StoredFormatError: its files could not be read or written.
+        """
+        record = runs_store.read_run(self._dir, run_id)
+        per_recording = record.get("per_recording") or {}
+        info = per_recording.get(recording_id)
+        if record.get("status") not in ACTIVE_STATUSES or not isinstance(info, dict):
+            return
+        if info.get("status") not in ACTIVE_STATUSES or info.get("run_id") is None:
+            return
+        self._cancel_recording_of_run(
+            record["module_id"], recording_id, info, cut_off=True
+        )
+        run_dir = runs_store.run_dir(self._dir, run_id)
+        if coordinator_alive(
+            run_dir, runs_store.read_coordinator_pid(self._dir, run_id)
+        ):
+            return
         record["per_recording"] = per_recording
         runs_store.write_run(self._dir, run_id, record)
 

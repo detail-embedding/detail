@@ -1117,6 +1117,9 @@ class Queue:
         which is also the way out of an entry a restart cut off. For one recording: a
         waiting one is cancelled in the queue, and one that runs is stopped
         (``Recording.cancel_run``); the entry stays for its other recordings. One
+        that a restart cut off is ended in the queue too, so that no resume runs it,
+        and its records end ``cancelled`` with ``cut off by a restart, then
+        cancelled``. One
         that the queue has given its GPUs or its slot, and whose worker its run's
         coordinator has not started yet, is neither: the queue writes the cancel on
         its piece, and the coordinator starts no worker for it, or stops the one it
@@ -1131,6 +1134,12 @@ class Queue:
             QueueRefusedError: the scheduler refused the request.
             ExperimentInUseError: another computer has the entry's experiment. The
                 queue was told all the same, so nothing more of the entry starts here.
+            CodeChangedError, CodeCopyError, OSError: for one recording, the queue
+                could not be told: no scheduler runs and none can be started from
+                this process's code, or the queue's folder cannot be written. Nothing
+                but the queue keeps one recording of a run that goes on from
+                starting, so nothing was cancelled. A cancel of the whole entry is
+                not stopped by this.
             StoredFormatError: ``queue.json`` cannot be read.
         """
         raw = self._raw(entry_id)
@@ -1205,7 +1214,11 @@ class Queue:
         if record.get("status") not in ACTIVE_STATUSES:
             return
         told = (record.get("per_recording") or {}).get(recording_id) or {}
-        if told.get("status") in ACTIVE_STATUSES and told.get("run_id"):
+        if recording_id in queue_store.cut_off_pieces(raw):
+            # A restart cut it off: its worker is gone, and so is the coordinator
+            # that would have copied how it ended into the run's record.
+            experiment._end_cut_off_recording_cancelled(run_id, recording_id)
+        elif told.get("status") in ACTIVE_STATUSES and told.get("run_id"):
             # It runs: today's cancel of one recording's run. The run's coordinator
             # copies how it ended into the run's record.
             experiment.get_recording(recording_id).cancel_run(

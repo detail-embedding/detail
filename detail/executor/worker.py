@@ -49,12 +49,12 @@ _CANCEL_POLL_S = 0.2
 
 #: After the run directory on the command line: a restart cut this job off, and its
 #: queue entry was resumed. The scheduler passes it.
-RESTARTED_FLAG = "--restarted"
+RESTARTED_FLAG = rundir.RESTARTED_FLAG
 #: The error of a job that was cancelled while it waited in the queue.
 CANCELLED_BEFORE_START = "cancelled before it started"
 #: The error of a cut-off job that runs again as a new run, in its record and its
 #: job.json.
-RUN_AGAIN_TEXT = "cut off by a restart; run again as {new_id}"
+RUN_AGAIN_TEXT = rundir.RUN_AGAIN_TEXT
 
 _TERMINAL = (
     JobStatus.COMPLETE,

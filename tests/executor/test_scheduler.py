@@ -2879,6 +2879,54 @@ def test_resume_queue_releases_every_entry_a_restart_paused_in_their_order(make,
     assert _entry(entries[3])["paused"] is False
 
 
+def test_cancel_of_one_cut_off_recording_ends_its_piece_so_no_resume_runs_it(
+    make, exp, monkeypatch, tmp_path
+):
+    """A cancel of one recording a restart cut off was answered ``ok`` and changed
+    nothing: the piece stayed ``cut_off``, and the next resume set it waiting and ran
+    it. Its process is gone, so the scheduler ends the piece itself. The entry stays,
+    still paused by the restart, for its other recordings."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
+    run = queue_stand_in.run_entry(
+        exp, ("recording_001", "recording_002", "recording_003"), run_id="run_001"
+    )
+    run.update(paused=True, paused_reason="restart")
+    for key in ("recording_001", "recording_002"):
+        _set_piece(run, key, state="cut_off", reason="cut off by a restart")
+    _write_queue([run])
+    sched = make()
+    cancel = {"entry_id": run["id"], "recording_id": "recording_001"}
+    assert _send(sched, "cancel", cancel)["ok"]
+    assert _states_of(run) == ["cancelled", "cut_off", "waiting"]
+    piece = _pieces(_entry(run))[0]
+    assert (piece["status"], piece["ended_at"] is not None) == ("cancelled", True)
+    listed = _entry(run)
+    assert (listed["paused"], listed["paused_reason"]) == (True, "restart")
+
+    assert _send(sched, "resume_entry", {"entry_id": run["id"]})["ok"]
+    assert sched.tick()
+    # The other cut-off recording and the one that waited are given their GPUs; the
+    # cancelled one is given nothing, by this resume or any later tick.
+    assert _states_of(run)[0] == "cancelled" and _gpus_of(run)[0] == []
+    assert sorted(_states_of(run)[1:]) == ["starting", "starting"]
+
+
+def test_cancel_of_the_last_cut_off_recording_lets_an_ended_entry_leave(make, exp):
+    """Every other recording had ended: with its one cut-off recording cancelled,
+    nothing of the entry is left to run, and no coordinator is there to say so."""
+    run = queue_stand_in.run_entry(
+        exp, ("recording_001", "recording_002"), run_id="run_001"
+    )
+    run.update(paused=True, paused_reason="restart")
+    _set_piece(run, "recording_001", state="cut_off", reason="cut off by a restart")
+    _set_piece(run, "recording_002", state="done", status="complete")
+    _write_queue([run])
+    sched = make()
+    cancel = {"entry_id": run["id"], "recording_id": "recording_001"}
+    assert _send(sched, "cancel", cancel)["ok"]
+    assert _entry(run) is None
+
+
 def test_with_a_clean_exit_in_the_file_nothing_is_cut_off(make, exp, ended):
     """A scheduler that was there to see a process die calls it a failure. Only one
     that was not there calls it cut off."""

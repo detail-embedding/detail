@@ -56,6 +56,7 @@ from detail.api.queue import QueueState
 from detail.api.queue import QueueStep
 from detail.api.recording import RecordingRun
 from detail.core import processes
+from detail.core.errors import CodeChangedError
 from detail.core.errors import QueueError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
@@ -910,6 +911,77 @@ def test_a_piece_that_waits_again_after_a_resume_is_still_a_cut_off_one(
     with queue_files.no_scheduler_answers(monkeypatch):
         experiment.cancel_run("run_001")
     assert queue_files.read_job_json(job_dir)["error"] == _THEN_CANCELLED
+
+
+def test_cancel_of_one_cut_off_recording_ends_that_recording_saying_so(
+    experiment, monkeypatch
+):
+    """One recording of a run a restart cut off is cancelled, and the run goes on for
+    the others. The queue is told of that recording; its job, its entry in
+    ``recording.yaml`` and its entry in the run's record end ``cancelled``, saying
+    that a restart cut it off. No coordinator lives to copy that into the run's
+    record, so the cancel writes it. The run stays as it was, to be resumed."""
+    entry, job_dir = _cut_off_run(experiment)
+    queue_files.write_queue([entry])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        Queue.local().cancel(entry["id"], recording_id="recording_001")
+    assert _cancels_sent() == [
+        {"entry_id": entry["id"], "recording_id": "recording_001"}
+    ]
+    job = queue_files.read_job_json(job_dir)
+    assert (job["status"], job["error"]) == ("cancelled", _THEN_CANCELLED)
+    told = queue_files.recording_entry(experiment, "recording_001", "track_01")
+    assert told["status"] == "cancelled"
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["status"] == "running"  # the run itself was not cancelled
+    assert record["per_recording"] == {
+        "recording_001": {
+            "run_id": "track_01",
+            "status": "cancelled",
+            "error": _THEN_CANCELLED,
+        }
+    }
+    assert not runs_store.cancel_requested(experiment.dir, "run_001")
+
+
+def _raises(error):
+    def fail(*_args, **_kwargs):
+        raise error
+
+    return fail
+
+
+def test_a_one_recording_cancel_the_queue_was_not_told_of_is_an_error(
+    experiment, monkeypatch
+):
+    """No scheduler runs, and none can be started from this process's code, which
+    changed since the process started: the request is not sent. The run goes on, so
+    nothing but the queue keeps that recording from starting. The cancel says so; it
+    used to return as if it had been done."""
+    queue_files.processing_run(
+        experiment, "run_001", ("recording_001", "recording_002")
+    )
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        ("recording_001", "recording_002"),
+        run_id="run_001",
+        module_id="tracking",
+    )
+    queue_files.write_queue([queue_files.listed(entry)])
+    updated = "Detail was updated. Restart Detail to start new runs."
+    monkeypatch.setattr(queue_store, "ask", _raises(CodeChangedError(updated)))
+
+    with pytest.raises(CodeChangedError) as refused:
+        Queue.local().cancel(entry["id"], recording_id="recording_002")
+    assert str(refused.value) == updated
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert (record["status"], record["per_recording"]) == ("pending", {})
+
+    # A cancel of the whole run is not stopped by the same thing: its record and its
+    # marker are written, and a coordinator started later runs nothing.
+    Queue.local().cancel(entry["id"])
+    assert runs_store.read_run(experiment.dir, "run_001")["status"] == "cancelled"
+    assert runs_store.cancel_requested(experiment.dir, "run_001")
 
 
 def test_a_run_cancelled_with_no_entry_is_cancelled_by_the_user(experiment):
