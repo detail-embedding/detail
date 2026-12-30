@@ -5,6 +5,7 @@ is split into plain functions (testable without Qt) that the QThread workers
 call, emitting progress as Qt signals.
 """
 
+import contextlib
 import logging
 from collections.abc import Callable, Iterable
 
@@ -23,6 +24,15 @@ def _with_eta(status: str, eta_s: float | None) -> str:
         return f"{status} · ~{format_duration(eta_s)} left"
     return status
 
+
+#: What a run's handle raises when the run's record is gone from under a stream of its
+#: progress. **Remove from queue deletes the record of a run that never started**
+#: (``DESIGN_PLAN.md`` §6 *Managing the queue*), from the run's page, from ``detail
+#: queue remove`` or from Python, while a page may be streaming that run. The handle's
+#: next read then finds no record. That ends the stream as a run that ended does: the
+#: worker says it has finished, and the page reads what is on disk. Left to escape, it
+#: is an exception on a worker thread, with no page to show it.
+_RECORD_GONE = (FileNotFoundError,)
 
 #: Workers with an emission in flight, so a caller's scope ending cannot collect them.
 #:
@@ -382,11 +392,14 @@ class FitProgressWorker(GuiWorker):
         self._handle = handle
 
     def run(self) -> None:
-        for event in self._handle.progress():
-            fraction, status = fit_progress_fraction(event)
-            self.emit_to_ui(self.tick, round(fraction * 1000), status)
-            self.emit_to_ui(self.progress, event)
-        error = self._handle.error if self._handle.status == "failed" else None
+        error = None
+        # A record that is gone ends the stream like a run that ended (`_RECORD_GONE`).
+        with contextlib.suppress(_RECORD_GONE):
+            for event in self._handle.progress():
+                fraction, status = fit_progress_fraction(event)
+                self.emit_to_ui(self.tick, round(fraction * 1000), status)
+                self.emit_to_ui(self.progress, event)
+            error = self._handle.error if self._handle.status == "failed" else None
         self.emit_to_ui(self.finished_run, error or "")
 
 
@@ -493,10 +506,12 @@ class RunProgressWorker(GuiWorker):
         self._handle = handle
 
     def run(self) -> None:
-        for event in self._handle.progress():
-            fraction, status = processing_progress_fraction(event)
-            self.emit_to_ui(self.tick, round(fraction * 1000), status)
-            self.emit_to_ui(self.progress, event)
+        # A record that is gone ends the stream like a run that ended (`_RECORD_GONE`).
+        with contextlib.suppress(_RECORD_GONE):
+            for event in self._handle.progress():
+                fraction, status = processing_progress_fraction(event)
+                self.emit_to_ui(self.tick, round(fraction * 1000), status)
+                self.emit_to_ui(self.progress, event)
         self.emit_to_ui(self.finished_run)
 
 

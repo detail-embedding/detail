@@ -482,3 +482,74 @@ def test_the_label_bars_first_row_cuts_none_of_its_controls(qapp, laptop_run):
     second = interpret._open_window.mapTo(bar, QPoint(0, 0)).y()
     assert second >= bar.field.edit.mapTo(bar, QPoint(0, 0)).y() - 6
     assert interpret._open_window.width() >= interpret._open_window.sizeHint().width()
+
+
+def test_a_waiting_runs_page_fits_a_laptop_window(qapp, tmp_path, monkeypatch):
+    """A run that waits in the job queue has the queue's line under its page's heading, with
+    two buttons (``gui/run_queue.py``). At a laptop window the line and both buttons are on
+    screen whole, the buttons as wide as their text, and nothing on the page runs past what
+    holds it."""
+    from detail.api.experiment import Experiment
+    from detail.gui import app as gui_app
+    from detail.gui.run_queue import QueueRunRow
+    from detail.storage import locations
+    from tests import lock_stand_in
+    from tests import queue_files
+    from tests import queue_stand_in
+    from tests.gui.conftest import drain_busy_calls, drain_until
+
+    # The queue file is written by hand: the app may start no scheduler on it.
+    monkeypatch.setattr(gui_app.queue_store, "pick_up_requests", lambda: None)
+    monkeypatch.setattr(gui_app.queue_store, "wake", lambda: None)
+    monkeypatch.setattr(locations, "experiments_root", lambda: tmp_path)
+    experiment = Experiment.create("open_field", tmp_path)
+    recordings = ("recording_001", "recording_002")
+    for recording_id in recordings:
+        experiment.create_recording(recording_id)
+    queue_files.processing_run(experiment, "run_014", recordings, module_id="detection")
+    entry = queue_stand_in.run_entry(experiment.dir, recordings, run_id="run_014")
+    reason = "waiting for GPU 0, in use by another program"
+    queue_files.write_queue(
+        [
+            queue_files.listed(
+                entry,
+                waiting_for={"code": "gpu_other", "text": reason},
+                status_text=reason,
+            )
+        ]
+    )
+    window = gui_app.MainWindow()
+    window._status_timer.stop()
+    try:
+        window.resize(*LAPTOP)
+        window.show()
+        assert window._open_experiment(Experiment(experiment.dir)) is True
+        window._open_run("run_014")
+        page = window._content.currentWidget()
+        row = page.findChild(QueueRunRow)
+        drain_until(qapp, lambda: row._read_once)
+        row._timer.stop()
+        _pump(qapp, 50)
+
+        assert row.isVisible()
+        assert row._line.text() == f"{reason} · number 1 in the queue"
+        assert widgets_past_their_parent(window) == []
+        assert (window.width(), window.height()) == LAPTOP, "the page pushed the window"
+        buttons = [b for b in row.findChildren(QPushButton) if b.isVisible()]
+        assert [b.text() for b in buttons] == ["Remove from queue", "Pause"]
+        for button in buttons:
+            assert button.width() >= button.sizeHint().width(), button.text()
+            edge = button.mapTo(window, QPoint(button.width(), button.height()))
+            assert edge.x() <= window.width() and edge.y() <= window.height()
+        # The whole line is on show: the label is as wide as its text needs.
+        needed = row._line.fontMetrics().horizontalAdvance(row._line.text())
+        assert row._line.width() >= needed, "the queue's line is cut short"
+    finally:
+        # End the stream of the waiting run, so that nothing is left polling its record.
+        queue_files.processing_run(
+            experiment, "run_014", recordings, status="cancelled", module_id="detection"
+        )
+        queue_files.write_queue([])
+        drain_busy_calls(qapp)
+        window.close()
+        lock_stand_in.forget_holds()

@@ -1751,6 +1751,9 @@ _CONFIRMATIONS: dict[str, str] = {
     "pages.py:RecordingDetailPage._delete_stream": "deletes a stream and its files",
     "pages.py:RunDetailPage._delete": "deletes a run and its outputs",
     "pages.py:ToolRunDetailPage._delete": "deletes a tool run",
+    # Remove from queue, on a waiting run's page: the run's record goes with its entry, or,
+    # for a retry or a resume, the entry alone. The question says which (`remove_question`).
+    "run_queue.py:QueueRunRow._confirm_remove": "drops queued work and its settings",
     # --- overwrites: a delete wearing a different verb ------------------------ #
     "pages.py:HomePage._on_import_failed": "replaces an existing experiment with an imported one",
     "streams.py:AddStreamDialog._save_preset": "replaces a saved setup of the same name",

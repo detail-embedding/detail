@@ -70,8 +70,6 @@ _ORPHANS_WITH_REASONS = {
     "app's button (#287)",
     "start_anyway_figures": "the three figures of that question, read by the "
     "scheduler's rule so no surface works them out; same callers as the question",
-    "remove_question": "the question the app asks before Remove from queue (§15); its "
-    "caller is the run's page in the app (#287). `detail queue remove` does not ask",
     "waiting_ids": "the pending runs of one experiment (§6 *The listing*); its caller "
     "is the app's quit prompt (#287), which tells waiting work from running work",
     "merge_shapes": _SHAPES,
