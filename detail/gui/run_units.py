@@ -169,12 +169,18 @@ def processing_units(
 
     A recording in none of them is queued. Deriving this from the live event alone would lose
     every row on a page opened after the run started — which is the ordinary way of opening one.
+
+    **A run that waits in the job queue has no recording in flight**, though the progress a
+    retry starts with names its first unfinished one. The first report of the recording's own
+    work says otherwise, also when ``record`` was read during the wait.
     """
     names = names or {}
     per = record.get("per_recording") or {}
     ids = record.get("recording_ids") or list(per)
     current = getattr(progress, "current_recording", None)
     inner = getattr(progress, "inner", None)
+    if inner is None and record.get("status") == "pending":
+        current = None
 
     units = []
     for rid in ids:
