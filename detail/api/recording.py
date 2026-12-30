@@ -3055,6 +3055,10 @@ class Recording:
         Raises:
             ValueError: For any failed pre-run validation.
             ModelNotReadyError: If the model's weights / credentials are not in place.
+            GpuMemoryError: The model ran out of memory on an NVIDIA GPU. It carries the
+                GPU's number, as ``nvidia-smi`` shows it (``gpu_index``); the library's
+                own error is its cause. A prompt test is not queued, so a queued run
+                may be using that GPU: ``Queue.gpu_holder`` says which.
         """
         import_runner_modules(_PIPELINE_RUNNERS)
         data = recording_store.read_recording(self.dir)

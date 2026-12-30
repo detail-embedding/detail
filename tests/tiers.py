@@ -220,6 +220,9 @@ FILE_TIER = {
     # Two source scans, and two fresh interpreters that only import: see its
     # UNIT_EXEMPTIONS entry.
     "tests/executor/test_scheduler_seam.py": "unit",
+    # Two source scans of `detail/`, and a function of the queue's store called on dicts
+    # the test writes: it starts no process and no scheduler.
+    "tests/executor/test_piece_gpus.py": "unit",
     # Lives under tests/gui because the package it scans is `detail/gui`, but it parses
     # source and builds no widget — so it belongs in the tier that runs on every PR, not
     # the one a GUI-only paths filter skips.
@@ -260,6 +263,9 @@ GUARD_FILES = frozenset(
         # Every GPU list goes through the one reading of the computer's GPUs, and only
         # core/gpus.py writes CUDA_VISIBLE_DEVICES (#283).
         "tests/core/test_gpu_numbering.py",
+        # An interactive tool's out-of-GPU-memory failure is told by the library's error
+        # type, never by words in a message, and names the GPU as nvidia-smi does.
+        "tests/core/test_gpu_memory.py",
         # No module reads a recording's run lists or streams past the per-entry check.
         "tests/storage/test_run_list_readers.py",
         # The Release notes page opens with Detail's version number, and the number's three
@@ -466,6 +472,10 @@ GUARD_FILES = frozenset(
         # Only the scheduler writes queue.json, and the scheduler imports no pipeline
         # module: neither has a behaviour that fails when it is broken.
         "tests/executor/test_scheduler_seam.py",
+        # A piece's GPUs and their identity are written in one place and a grant is
+        # read off the piece in one place: a start that looks the GPUs up again works
+        # for as long as the driver answers, which is every test.
+        "tests/executor/test_piece_gpus.py",
         "tests/gui/test_scroll.py",
         "tests/gui/test_dialog_close_scan.py",
         "tests/gui/test_menu_once_scan.py",
@@ -600,6 +610,11 @@ UNIT_EXEMPTIONS = {
     "tests/api/test_export_estimates.py": "cv2.VideoWriter writes one 30-frame 64x64 stub "
     "clip so the video estimate times real frames — 6.3 s for the 34-test file on the macOS "
     "box, the rest of which is no-video estimates",
+    "tests/core/test_gpu_memory.py": "imports torch for one thing: the class PyTorch raises "
+    "when a CUDA device is out of memory. The code under test tells that failure by its "
+    "type, so a look-alike class would test nothing. No model, no tensor and no device; "
+    "about 3 s for the import, once for a process, which the unit tier already pays "
+    "wherever a test asks whether CUDA is available",
     "tests/core/test_utils.py": "one `python -c` stand-in that runs the check of a listed "
     "GPU and proves it imports no torch, which only a fresh interpreter can (#283); no "
     "workload, 0.3 s for that test and about 1 s for the file",

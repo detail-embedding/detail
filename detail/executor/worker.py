@@ -8,9 +8,10 @@ all runner exceptions and records them as a ``failed`` status before exiting.
 ``DESIGN_PLAN.md`` §6 *What a worker does when it starts*, and never :func:`run_job`'s,
 which tests call directly. A worker is started by the job queue's scheduler (a single
 job) or by a run's coordinator (one recording of the run), so it writes its own pid and
-the GPUs it was given, runs nothing when its job, or the processing run its job is one
-recording of, was cancelled before it started, and, when it is a single job's worker,
-tells the queue of its own end (``finished``), which frees its GPUs.
+the GPUs it was given, runs nothing when its job, or the run its job is a part of (one
+recording of a processing run, one stage of a distill run), was cancelled before it
+started, and, when it is a single job's worker, tells the queue of its own end
+(``finished``), which frees its GPUs.
 
 ``--restarted`` after the run directory says that a restart of the computer cut the job
 off and its queue entry was resumed. A job that cannot resume in its own folder then
@@ -31,6 +32,7 @@ from detail.core.dataclasses import JobStatus
 from detail.core.errors import LibrariesChangedError
 from detail.executor import rundir
 from detail.storage import activity
+from detail.storage import distill_runs as distill_store
 from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
 from detail.storage import queue_store
@@ -53,7 +55,7 @@ RESTARTED_FLAG = rundir.RESTARTED_FLAG
 #: The error of a job that was cancelled while it waited in the queue.
 CANCELLED_BEFORE_START = "cancelled before it started"
 #: The error of a cut-off job that runs again as a new run, in its record and its
-#: job.json.
+#: job.json. Written here and read back by nothing (``rundir.RUN_AGAIN_TEXT``).
 RUN_AGAIN_TEXT = rundir.RUN_AGAIN_TEXT
 
 _TERMINAL = (
@@ -292,6 +294,37 @@ def _libraries_changed(run_dir) -> str | None:
     return None
 
 
+def _started_on(run_dir, experiment_root: Path) -> str:
+    """The folder this worker's process was started on, as the new run's ``job.json``
+    names it: a POSIX path from the experiment's folder.
+
+    As the two are spelled first: the scheduler names a worker's folder by the
+    experiment's folder and a path from it, and a folder of an experiment may be a
+    link to another disk, which resolving would take out of the experiment. Then with
+    the links of both resolved, for a worker started by hand on another spelling of
+    the same folder.
+
+    Raises:
+        ValueError: the folder is not in the experiment, so no path from the
+            experiment could name it, and an absolute path is never stored.
+    """
+    spellings = (
+        (os.path.abspath(run_dir), os.path.abspath(experiment_root)),
+        (os.path.realpath(run_dir), os.path.realpath(experiment_root)),
+    )
+    for folder, experiment in spellings:
+        try:
+            return Path(folder).relative_to(experiment).as_posix()
+        except ValueError:
+            continue
+    raise ValueError(
+        f"{run_dir} is not in the experiment {experiment_root}, so its new run could "
+        "not say which folder its worker was started on. Start a worker with "
+        f"{RESTARTED_FLAG} on a run folder of the experiment that "
+        f"{EXPERIMENT_DIR_ENV} names."
+    )
+
+
 def _run_again(run_dir, experiment_dir: str):
     """A cut-off job that cannot resume in its own folder: make its new run, and return
     the new run directory, which this worker carries on in. A job whose runner resumes
@@ -301,13 +334,23 @@ def _run_again(run_dir, experiment_dir: str):
     The cut-off run is marked ``failed``, in its ``job.json`` and its record, naming the
     new run; ``moved`` tells the queue that the entry's step is the new run; and the
     worker writes its pid and ``build.yaml`` again, in the new folder.
+
+    **The new run's own ``job.json`` says which folder this process was started on**
+    (``rundir.set_started_on``), and says it before it holds this worker's pid. This
+    process's command line keeps the cut-off run's folder for good, so a later cancel
+    of the new run could not know the process by the new run's folder. It was known by
+    what the cut-off run's ``job.json`` said, once: that run is ``failed``, a user
+    deleted it, and no cancel of the new run stopped anything.
     """
     global _job_dir
     spec = JOB_RUNNERS.get(rundir.read_envelope(run_dir)["job"]["type"])
     if spec is None or spec.run_again is None:
         return run_dir
     experiment_root = Path(experiment_dir)
+    # Before anything is made: a folder no path from the experiment names makes no run.
+    started_on = _started_on(run_dir, experiment_root)
     new_dir = Path(spec.run_again(experiment_root, Path(run_dir)))
+    rundir.set_started_on(new_dir, started_on)
     said = RUN_AGAIN_TEXT.format(new_id=new_dir.name)
     rundir.set_status(run_dir, JobStatus.FAILED, error=said)
     _set_record_status(spec, run_dir, JobStatus.FAILED, said)
@@ -329,14 +372,17 @@ def _backend(run_dir) -> str | None:
 
 
 def _its_run_was_cancelled(run_dir, experiment_dir: str | None) -> bool:
-    """Whether this job is one recording of a processing run whose cancel marker is set.
+    """Whether this job is one recording of a processing run, or one stage of a distill
+    run, whose cancel marker is set.
 
     A cancel of a whole run writes the run's marker, kills the run's coordinator, and
-    cancels each recording the run's record names. A recording the coordinator started
+    cancels each recording or stage the run's record names. One the coordinator started
     a moment before it was killed may not be in the record yet: nothing writes its
-    job's own marker, and its GPU goes to the next run. So the worker looks itself,
-    which no cancel can come too early or too late for: the marker is written before
-    the coordinator is killed.
+    job's own marker, and its GPU goes to the next run. So the worker looks itself: the
+    marker is written before the coordinator is killed.
+
+    A stage's job names no distill run. Its worker's environment does: the libraries
+    reference its coordinator gave it is in the distill run's own folder.
 
     The job's entry in ``recording.yaml`` names its run (``processing_run_id``); its
     coordinator reserved it before it started this worker. A single job has no such
@@ -345,6 +391,9 @@ def _its_run_was_cancelled(run_dir, experiment_dir: str | None) -> bool:
     """
     if not experiment_dir:
         return False
+    owner_dir = rundir.libraries_reference(run_dir).resolve().parent
+    if owner_dir.parent == distill_store.distill_dir(experiment_dir).resolve():
+        return distill_store.cancel_requested(experiment_dir, owner_dir.name)
     job = rundir.read_envelope(run_dir)["job"]
     module = PROCESSING_MODULES.get(job.get("type"))
     recording_id = job.get("recording_id")
@@ -373,8 +422,8 @@ def _start_and_run(run_dir, experiment_dir: str | None, restarted: bool):
     # may have started it, writes no file of an experiment.
     rundir.set_pid(run_dir, os.getpid())
     # 5. A job already cancelled runs nothing. A terminal status stays as it is. One
-    # recording of a run that was cancelled is cancelled with it, whether or not the
-    # cancel got as far as this job's own marker.
+    # recording or stage of a run that was cancelled is cancelled with it, whether or
+    # not the cancel got as far as this job's own marker.
     status = rundir.read_status(run_dir)
     if status in _TERMINAL:
         return run_dir, status

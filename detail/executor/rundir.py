@@ -44,9 +44,9 @@ LOG_FILENAME = "worker.log"
 #: *Restarts*).
 RESTARTED_FLAG = "--restarted"
 #: The error of a cut-off job that runs again as a new run, in its record and its
-#: ``job.json``. It is also how a later look at the worker's process knows which run the
-#: worker went on as: its command line keeps the cut-off run's folder
-#: (``local.py::_runs_in``).
+#: ``job.json``: what the cut-off run says to a person. **Written, and never read back
+#: to decide anything.** Which run the worker went on as is in the new run's own
+#: ``job.json`` (:func:`set_started_on`).
 RUN_AGAIN_TEXT = "cut off by a restart; run again as {new_id}"
 COORDINATOR_LOG_FILENAME = "coordinator.log"
 #: The absolute path of a run's record of the libraries it started with (§6 *A run keeps
@@ -213,6 +213,30 @@ def clear_pid(run_dir: Path | str) -> None:
 
 def read_pid(run_dir: Path | str) -> int | None:
     return read_envelope(run_dir).get("pid")
+
+
+def set_started_on(run_dir: Path | str, started_on: str) -> None:
+    """Record, in the new run of a job a restart cut off, the folder its worker's
+    process was started on: the cut-off run's, which stays on that process's command
+    line (``worker._run_again``; ``DESIGN_PLAN.md`` §6 *What a worker does when it
+    starts*, step 8).
+
+    The worker writes it **before its pid**, so no reader finds the pid of such a worker
+    in a ``job.json`` that does not say which process to look for
+    (``local._run_again_in``). It is this run's own fact in this run's own file: the
+    cut-off run is ``failed``, and a user deletes it.
+
+    Args:
+        started_on: The folder as a POSIX path from the experiment's folder
+            (``analysis/an_01``), never an absolute path.
+    """
+    _change_envelope(run_dir, lambda envelope: envelope.update(started_on=started_on))
+
+
+def read_started_on(run_dir: Path | str) -> object:
+    """What ``job.json`` holds in ``started_on``, as it is stored; ``None`` for a run
+    that is not the new run of a job run again (:func:`set_started_on`)."""
+    return read_envelope(run_dir).get("started_on")
 
 
 @core_progress.best_effort("job progress")

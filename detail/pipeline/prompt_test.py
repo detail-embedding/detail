@@ -26,6 +26,7 @@ import cv2
 import numpy as np
 
 from detail.configs.display import KEEP_ALL_PROPOSALS
+from detail.core import gpus
 from detail.core.dataclasses import (
     FrameResult,
     Prompt,
@@ -89,6 +90,8 @@ def run_prompt_test(
     Raises:
         ValueError: If the recording has no video parts, no frames could be decoded from
             any sample, or ``save_as`` and ``on_result`` are both given.
+        GpuMemoryError: The model ran out of memory on a GPU; it carries the GPU's
+            number.
     """
     if save_as is not None and on_result is not None:
         raise ValueError(
@@ -139,12 +142,16 @@ def run_prompt_test(
             on_result=on_result,
         )
 
-    if session is not None:
-        results, samples, prompt_labels = session.run(key, _load, _run)
-    else:
-        # No session to keep it in: load for this call, and free it before returning.
-        with ModelSession() as own:
-            results, samples, prompt_labels = own.run(key, _load, _run)
+    # The load and every prediction: out of GPU memory in either leaves here as one
+    # GpuMemoryError that names the GPU the model was on (§6 *Interactive tools*).
+    with gpus.GpuMemoryGuard(device):
+        if session is not None:
+            results, samples, prompt_labels = session.run(key, _load, _run)
+        else:
+            # No session to keep it in: load for this call, and free it before
+            # returning.
+            with ModelSession() as own:
+                results, samples, prompt_labels = own.run(key, _load, _run)
 
     if save_as is not None:
         colors = assign_colors(prompt_labels, seed=seed)

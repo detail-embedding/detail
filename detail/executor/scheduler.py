@@ -20,7 +20,9 @@ follow from that order:
   request is applied at most once, and a tick that stops half way loses none;
 - a piece is ``starting`` in ``queue.json``, with its GPUs, before its process is
   started: a scheduler that dies in between leaves a ``starting`` piece with no pid,
-  never a process nothing knows about;
+  never a process nothing knows about. Each GPU is there with its uuid and its name
+  (:func:`_hold_gpus`), so a process started later is started on what was given and
+  needs no reading of that moment;
 - a ``starting`` piece with no pid is never simply started again: the scheduler first
   looks for its process.
 
@@ -55,6 +57,7 @@ import time
 from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -69,6 +72,7 @@ from detail.core import gpus
 from detail.core import processes
 from detail.core import records as core_records
 from detail.core.errors import CodeCopyMissingError
+from detail.core.errors import GrantIdentityError
 from detail.core.errors import NewerFormatError
 from detail.core.errors import StoredFormatError
 from detail.core.utils import utc_timestamp
@@ -78,6 +82,7 @@ from detail.storage import code_copies
 from detail.storage import experiment_lock
 from detail.storage import queue_store
 from detail.storage import records
+from detail.storage import runs as runs_store
 from detail.storage.code_copies import CodeCopy
 
 SCHEDULER_TICK_S = 0.5  # one pass of the loop, whatever arrives
@@ -115,10 +120,10 @@ NO_RUN_DIR_TEXT = "the entry names no run directory"
 #: It names no folder: the text is copied into the run's record, which holds no path of
 #: this computer. The log line beside it says where the file should be.
 ENV_MISSING_TEXT = "this run's saved environment is missing. Start the run again."
-#: A piece's ``reason`` once a restart cut it off. It stays on the piece while the piece
+#: A piece's member once a restart cut it off. It stays on the piece while the piece
 #: waits again after a resume, and is how the scheduler knows to start a single job's
 #: worker with ``--restarted``.
-CUT_OFF_REASON = queue_store.CUT_OFF_REASON
+WAS_CUT_OFF = queue_store.WAS_CUT_OFF
 #: A piece's member that carries a cancel of one recording that came while the piece
 #: was ``starting`` (``_apply_cancel``).
 CANCEL_REQUESTED = queue_store.CANCEL_REQUESTED
@@ -362,6 +367,23 @@ def _gpu_numbers(piece: Mapping) -> list[int]:
     if not isinstance(listed, list):
         return []
     return [number for number in listed if _whole(number)]
+
+
+def _hold_gpus(piece: dict, given: Sequence[gpu_state.GpuState]) -> None:
+    """Write which GPUs ``piece`` has: those of ``given``, as the reading they were
+    given by has them, or none for a piece that has none (any more).
+
+    **The one place that writes a piece's ``gpus`` and its ``granted_gpus``**, both
+    from the one list: the identity of each GPU (number, uuid, name), and the numbers
+    of those same rows, which is what every scheduler counts by and what a person is
+    shown. Written apart, the two could name different GPUs, and a worker would be
+    started on a GPU that is not counted as taken. The identity is kept because a
+    piece's worker is started after the give, when the reading may have failed
+    (``queue_store.granted_gpus``; guard: ``tests/executor/test_piece_gpus.py``).
+    """
+    held = [{"index": gpu.index, "uuid": gpu.uuid, "name": gpu.name} for gpu in given]
+    piece[queue_store.GRANTED_GPUS] = held
+    piece["gpus"] = [row["index"] for row in held]
 
 
 def _given_before(piece: Mapping) -> bool:
@@ -1182,7 +1204,8 @@ class Scheduler:
         entry.setdefault("record_before", None)
         entry.setdefault("chain", None)
         for _step, piece in _all_pieces(entry):
-            piece.setdefault("gpus", [])
+            if "gpus" not in piece:
+                _hold_gpus(piece, ())
             for name in (
                 "pid",
                 "coordinator_pid",
@@ -1409,6 +1432,7 @@ class Scheduler:
         piece["run_dir"] = body.get("run_dir")
         piece["started_at"] = utc_timestamp()
         piece["reason"] = None
+        piece.pop(WAS_CUT_OFF, None)
         # Now, and not at the next tick: its ``finished`` may be the next request.
         self._note_gpu_process(entry, step, piece)
         return True, None
@@ -1615,8 +1639,32 @@ class Scheduler:
         wrote = self._terminal(self._job_dir(entry, step, piece))
         if wrote is None:
             self._end_piece(piece, "failed", STOPPED_TEXT)
+            if entry.get("kind") == "job" and self._left_no_pid(entry, step):
+                self._keep_not_started(entry, STOPPED_TEXT)
         else:
             self._end_piece(piece, *wrote)
+
+    def _left_no_pid(self, entry: Mapping, step: Mapping) -> bool:
+        """Whether the first process of ``entry`` ended before it wrote its pid into
+        the run's files: a single job's worker into its ``job.json``, a run's or a
+        distill's coordinator into ``coordinator.pid``.
+
+        Such a run's record says ``pending`` with no pid, which is what a run that was
+        never added looks like: reconcile failed it as ``not in the queue``, where the
+        queue had started its process and seen it end. So the scheduler keeps the
+        reason for it (:meth:`_keep_not_started`), as for a process it could not
+        start. With a pid in the files reconcile sees a process that is gone, and
+        says so itself. A ``job.json`` that cannot be read says nothing either way.
+        """
+        run_dir = self._run_dir(entry, step.get("run_dir"))
+        if run_dir is None:
+            return False
+        if entry.get("kind") == "job":
+            try:
+                return rundir.read_pid(run_dir) is None
+            except (OSError, StoredFormatError):
+                return False
+        return not (run_dir / runs_store.COORDINATOR_PID_FILENAME).is_file()
 
     def _note_ended_children(self) -> None:
         """Forget each process this scheduler started that has ended, and say in the
@@ -1660,6 +1708,7 @@ class Scheduler:
         if self._coordinator_alive(entry):
             return
         died = self._coordinator_pid(entry) is not None
+        not_run = False
         for step, piece in _all_pieces(entry):
             state = piece.get("state")
             if state == "running":
@@ -1668,6 +1717,11 @@ class Scheduler:
                     self._settle_gone(entry, step, piece)
             elif died and state in ("waiting", "starting"):
                 self._end_piece(piece, "failed", COORDINATOR_STOPPED_TEXT)
+                not_run = True
+        steps = _steps(entry)
+        if not_run and steps and self._left_no_pid(entry, steps[0]):
+            # It ended before it wrote its pid: the run's record reads as never added.
+            self._keep_not_started(entry, STOPPED_TEXT)
 
     def _leave_if_ended(self, entry: dict) -> None:
         """An entry with nothing left to run leaves the queue: a single job when its
@@ -1720,9 +1774,10 @@ class Scheduler:
             self._end_piece(piece, *wrote)
             return
         piece["state"] = "cut_off"
-        piece["reason"] = CUT_OFF_REASON
+        piece["reason"] = queue_store.CUT_OFF_REASON
+        piece[WAS_CUT_OFF] = True
         piece["pid"] = None
-        piece["gpus"] = []
+        _hold_gpus(piece, ())
 
     def _restart_job(self, entry: dict) -> None:
         for step, piece in _all_pieces(entry):
@@ -2193,8 +2248,8 @@ class Scheduler:
                             gpu.index,
                         )
                     )
-                    given = [gpu.index for gpu in free[:wanted]]
-                    taken.update(given)
+                    given = free[:wanted]
+                    taken.update(gpu.index for gpu in given)
                     self._give(entry, step, piece, given, busy)
                     continue
                 if not free:
@@ -2229,10 +2284,18 @@ class Scheduler:
         return busy
 
     def _give(
-        self, entry: Mapping, step: Mapping, piece: dict, given: list[int], busy: dict
+        self,
+        entry: Mapping,
+        step: Mapping,
+        piece: dict,
+        given: Sequence[gpu_state.GpuState],
+        busy: dict,
     ) -> None:
+        """Give ``piece`` the GPUs ``given``, of the reading this hand-out is made by
+        (none for a piece that takes a slot): it is ``starting``, and holds each GPU
+        with its uuid and name from this moment on."""
         piece["state"] = "starting"
-        piece["gpus"] = given
+        _hold_gpus(piece, given)
         piece["granted_at"] = utc_timestamp()
         self._just_given.add((entry.get("id"), step.get("index"), piece.get("key")))
         same = self._same_work(entry, step, piece)
@@ -2573,12 +2636,19 @@ class Scheduler:
         if run_dir is None:
             self._could_not_start(entry, [piece], NO_RUN_DIR_TEXT)
             return
+        try:
+            # What the piece was given, as the piece holds it: this tick's reading is
+            # of a later moment than the give, and may list no GPU.
+            given = queue_store.granted_gpus(piece)
+        except GrantIdentityError as unknown:
+            self._could_not_start(entry, [piece], str(unknown))
+            return
         args = [str(run_dir)]
-        if piece.get("reason") == CUT_OFF_REASON:
+        if piece.get(WAS_CUT_OFF) is True:
             args.append(rundir.RESTARTED_FLAG)
         env = {
             queue_store.QUEUE_PIECE_ENV: str(piece.get("key")),
-            **gpus.grant_env(self._granted(piece)),
+            **gpus.grant_env(given),
         }
         module, log_name = _WORKER
         proc = self._start(entry, step, module, args, run_dir / log_name, env)
@@ -2590,6 +2660,7 @@ class Scheduler:
         piece["run_dir"] = step.get("run_dir")
         piece["started_at"] = utc_timestamp()
         piece["reason"] = None
+        piece.pop(WAS_CUT_OFF, None)
 
     def _start_coordinator(self, entry: dict, step: dict, starting: list[dict]) -> None:
         if not all(self._given_now(entry, step, piece) for piece in starting):
@@ -2618,16 +2689,6 @@ class Scheduler:
         for piece in pieces:
             self._end_piece(piece, "failed", reason)
         self._keep_not_started(entry, reason)
-
-    def _granted(self, piece: Mapping) -> list[gpus.GrantedGpu]:
-        rows = {row["index"]: row for row in self.queue["gpus"]}
-        return [
-            gpus.GrantedGpu(
-                index=number, uuid=rows[number]["uuid"], name=rows[number]["name"]
-            )
-            for number in piece.get("gpus") or []
-            if number in rows
-        ]
 
     def _start(
         self,

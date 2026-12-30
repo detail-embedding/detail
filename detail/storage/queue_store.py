@@ -69,6 +69,7 @@ from detail.core import processes
 from detail.core.errors import CodeChangedError
 from detail.core.errors import CodeCopyError
 from detail.core.errors import CodeCopyMissingError
+from detail.core.errors import GrantIdentityError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
 from detail.core.errors import StoredFormatError
@@ -160,7 +161,8 @@ _START_SLACK_S = 1.0
 #: What a read of a queue file raises when the file cannot be read: it is damaged or a
 #: newer Detail's, or the system refused the read this time (on Windows, a program that
 #: has it open for longer than the doorway waits).
-_CANNOT_READ = (OSError, StoredFormatError)
+#: Every caller that answers for a queue file it cannot read catches this, not half of it.
+CANNOT_READ = (OSError, StoredFormatError)
 
 #: The clock a request's name is taken from, and the wait between two looks for an
 #: answer. Names of this module's own, so a test can stand in for either.
@@ -285,7 +287,7 @@ def queue_id(*, create: bool = True) -> str | None:
     while True:
         try:
             found = _read_queue_id(path)
-        except _CANNOT_READ:
+        except CANNOT_READ:
             # Made a moment ago by another process, which has not written it yet.
             if time.monotonic() >= deadline:
                 raise
@@ -397,7 +399,7 @@ def scheduler_alive() -> bool:
     """
     try:
         queue = read_queue()
-    except _CANNOT_READ:
+    except CANNOT_READ:
         return False
     scheduler = None if queue is None else queue.get("scheduler")
     if not isinstance(scheduler, Mapping):
@@ -671,7 +673,7 @@ def _unfinished_entries() -> list[Mapping]:
     """The entries of ``queue.json``; none when there is no file or it cannot be read."""
     try:
         queue = read_queue()
-    except _CANNOT_READ:
+    except CANNOT_READ:
         return []
     entries = None if queue is None else queue.get("entries")
     if not isinstance(entries, list):
@@ -702,7 +704,7 @@ def _named_itself(pid: int, asked_at: float) -> bool:
     scheduler's)."""
     try:
         queue = read_queue()
-    except _CANNOT_READ:
+    except CANNOT_READ:
         return False
     named = None if queue is None else queue.get("scheduler")
     if not isinstance(named, Mapping) or named.get("exited_at"):
@@ -779,7 +781,7 @@ def _waiting_requests_need_a_scheduler() -> tuple[bool, CodeCopy | None]:
             request = read_request(path)
         except FileNotFoundError:
             continue
-        except _CANNOT_READ:
+        except CANNOT_READ:
             return True, None  # a scheduler answers it, or deletes it
         kind = request.get("kind")
         if kind in KINDS_THAT_START_NOTHING:
@@ -999,7 +1001,12 @@ def entry_for_run(
 def _waiting_adds() -> list[dict]:
     """The entry of every ``add`` request still waiting in the requests folder: a
     launch that no scheduler has applied yet. A request that is gone by the time it is
-    read was applied meanwhile, and one that cannot be read adds nothing."""
+    read was applied meanwhile, and a damaged one adds nothing.
+
+    Raises:
+        OSError: the system refused the read of a request. It may be the ``add`` that
+            the caller looks for, so it is not passed over.
+    """
     entries = []
     for path in request_paths():
         try:
@@ -1024,7 +1031,7 @@ def listed_entries() -> tuple[list[dict], list[dict]]:
     of the two, whenever the scheduler applies its request.
 
     Raises:
-        StoredFormatError: ``queue.json`` cannot be read.
+        StoredFormatError, OSError: ``queue.json`` cannot be read (:data:`CANNOT_READ`).
     """
     waiting = _waiting_adds()
     queue = read_queue()
@@ -1044,8 +1051,15 @@ def add_is_queued(entry_id: str) -> bool:
     will start, and must not be added again; one raised before leaves nothing. The
     requests are read first, as :func:`listed_entries` reads them. A queue file that
     cannot be read holds no entry that can be told, so only the request counts then.
+    **A request whose read is refused counts as this ``add``**: a launch undone while
+    its run is queued starts a run that has no record, and one kept without need is
+    failed by the next reconcile.
     """
-    if any(entry.get("id") == entry_id for entry in _waiting_adds()):
+    try:
+        waiting = _waiting_adds()
+    except OSError:
+        return True
+    if any(entry.get("id") == entry_id for entry in waiting):
         return True
     return any(entry.get("id") == entry_id for entry in _unfinished_entries())
 
@@ -1065,7 +1079,7 @@ def find_listed(
     which has no place yet.
 
     Raises:
-        StoredFormatError: ``queue.json`` cannot be read.
+        StoredFormatError, OSError: ``queue.json`` cannot be read (:data:`CANNOT_READ`).
     """
     key = experiment_key(experiment_dir)
     queued, waiting = listed_entries()
@@ -1097,7 +1111,7 @@ def find_entry(experiment_dir: Path | str, step_kind: str, run_id: str) -> dict 
         The entry, or ``None`` when the queue lists none for that run.
 
     Raises:
-        StoredFormatError: ``queue.json`` cannot be read.
+        StoredFormatError, OSError: ``queue.json`` cannot be read (:data:`CANNOT_READ`).
     """
     found = find_listed(experiment_dir, step_kind, run_id)
     return None if found is None else found[0]
@@ -1111,7 +1125,7 @@ def entry_of_run_dir(run_dir: Path | str) -> dict | None:
     job in a processing run is no entry's run directory, so it gives ``None``.
 
     Raises:
-        StoredFormatError: ``queue.json`` cannot be read.
+        StoredFormatError, OSError: ``queue.json`` cannot be read (:data:`CANNOT_READ`).
     """
     wanted = experiment_key(run_dir)
     queued, waiting = listed_entries()
@@ -1151,7 +1165,7 @@ def not_started(experiment_dir: Path | str, step_kind: str, run_id: str) -> dict
         queue's file was put back from an earlier one, or there is no queue file.
 
     Raises:
-        StoredFormatError: ``queue.json`` cannot be read.
+        StoredFormatError, OSError: ``queue.json`` cannot be read (:data:`CANNOT_READ`).
     """
     queue = read_queue()
     rows = None if queue is None else queue.get("not_started")
@@ -1226,9 +1240,13 @@ def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
     return True
 
 
-#: The ``reason`` of a piece a restart cut off. The piece keeps it while it waits again
-#: after a resume, and loses it when it starts.
+#: The ``reason`` of a piece a restart cut off: what a person is shown. It is written and
+#: never compared; :data:`WAS_CUT_OFF` is what the code goes by.
 CUT_OFF_REASON = "cut off by a restart"
+#: A piece's member, in ``queue.json``, that says a restart cut the piece off. True, or
+#: absent: absent means false. The scheduler sets it with the state ``cut_off``; the
+#: piece keeps it while it waits again after a resume, and loses it when it starts.
+WAS_CUT_OFF = "was_cut_off"
 
 
 def _piece_keys(entry: Mapping | None, wanted) -> frozenset[str]:
@@ -1245,13 +1263,13 @@ def _piece_keys(entry: Mapping | None, wanted) -> frozenset[str]:
 
 def cut_off_pieces(entry: Mapping | None) -> frozenset[str]:
     """The keys of an entry's pieces that a restart cut off: those in the state
-    ``cut_off``, and those that wait again after a resume and still carry the reason.
+    ``cut_off``, and those that wait again after a resume (:data:`WAS_CUT_OFF`).
     Their processes are gone and their records still say ``running``; a cancel that
     reaches them says so. None for no entry."""
     return _piece_keys(
         entry,
         lambda piece: piece.get("state") == "cut_off"
-        or (piece.get("state") == "waiting" and piece.get("reason") == CUT_OFF_REASON),
+        or (piece.get("state") == "waiting" and piece.get(WAS_CUT_OFF) is True),
     )
 
 
@@ -1259,6 +1277,72 @@ def cancelled_pieces(entry: Mapping | None) -> frozenset[str]:
     """The keys of an entry's pieces that were cancelled one by one before they
     started (the state ``cancelled``). None for no entry."""
     return _piece_keys(entry, lambda piece: piece.get("state") == "cancelled")
+
+
+#: A piece's member, in ``queue.json``, that holds which GPUs the piece was given: for
+#: each, ``{index, uuid, name}`` as the reading it was given by had them. The scheduler
+#: writes it together with the piece's ``gpus`` (the same GPUs by number), at the give,
+#: in one place (``scheduler._hold_gpus``), and :func:`granted_gpus` reads it.
+GRANTED_GPUS = "granted_gpus"
+
+
+def granted_gpus(piece: Mapping) -> tuple[gpus.GrantedGpu, ...]:
+    """The GPUs a piece of ``queue.json`` was given, in the order given, from what the
+    piece itself holds. The one place a grant's GPUs are read off the queue's file.
+
+    **Nothing here looks at a reading of the computer's GPUs**, the file's own
+    ``gpus`` rows included: those are the scheduler's latest reading, and a worker is
+    started after the give, by which time a reading may have failed or changed. Looked
+    up there, a GPU the reading no longer listed was left out, and the worker started
+    with no GPU assigned while the queue's file said it had one
+    (``tests/executor/test_piece_gpus.py``).
+
+    Args:
+        piece: A piece, as ``queue.json`` holds it.
+
+    Raises:
+        GrantIdentityError: the numbers the piece lists (``gpus``) and the GPUs it
+            holds the identity of (``granted_gpus``) are not the same, one for one.
+            Only a file that a Detail from before the identity was kept wrote, or
+            that was edited by hand, holds such a piece.
+    """
+    listed = piece.get("gpus")
+    numbers = [
+        number
+        for number in (listed if isinstance(listed, list) else [])
+        if isinstance(number, int) and not isinstance(number, bool)
+    ]
+    rows = piece.get(GRANTED_GPUS)
+    held = [
+        gpus.GrantedGpu(index=row["index"], uuid=row["uuid"], name=row["name"])
+        for row in (rows if isinstance(rows, list) else [])
+        if _names_a_gpu(row)
+    ]
+    if [gpu.index for gpu in held] == numbers:
+        return tuple(held)
+    key = piece.get("key")
+    if numbers:
+        raise GrantIdentityError(
+            f"the queue lists GPU {', '.join(str(number) for number in numbers)} for "
+            f"{key} and does not hold which GPUs those are, so nothing was started "
+            "on them. Start the run again."
+        )
+    raise GrantIdentityError(
+        f"the queue lists no GPU for {key} and holds the identity of GPU "
+        f"{', '.join(str(gpu.index) for gpu in held)}, so nothing was started on "
+        "them. Start the run again."
+    )
+
+
+def _names_a_gpu(row: object) -> bool:
+    """Whether a row of a piece's ``granted_gpus`` says which GPU it is: a whole
+    number, a uuid and a name."""
+    if not isinstance(row, Mapping):
+        return False
+    index, uuid, name = row.get("index"), row.get("uuid"), row.get("name")
+    if isinstance(index, bool) or not isinstance(index, int):
+        return False
+    return isinstance(uuid, str) and bool(uuid) and isinstance(name, str)
 
 
 #: A piece's member, in ``queue.json``, that says the queue was asked to cancel the
@@ -1292,7 +1376,7 @@ def piece_cancel_requested(entry_id: str | None, step: int | str, key: str) -> b
         return False
     try:
         queue = read_queue()
-    except (*_CANNOT_READ, experiment_lock.ComputerIdError):
+    except (*CANNOT_READ, experiment_lock.ComputerIdError):
         return False
     entries = (queue or {}).get("entries")
     for entry in entries if isinstance(entries, list) else []:
@@ -1348,7 +1432,7 @@ def code_keys_kept() -> set[str] | None:
                 return None
             keys.add(key)
         queue = read_queue()
-    except (*_CANNOT_READ, experiment_lock.ComputerIdError):
+    except (*CANNOT_READ, experiment_lock.ComputerIdError):
         return None
     entries = [] if queue is None else queue.get("entries", [])
     if not isinstance(entries, list):

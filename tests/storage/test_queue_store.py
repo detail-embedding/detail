@@ -45,6 +45,7 @@ test has its own config folder (``conftest._isolate_machine_storage``).
 
 from __future__ import annotations
 
+import ast
 import collections
 import json
 import os
@@ -1814,17 +1815,19 @@ def _with_pieces(experiment_dir, **pieces) -> dict:
 
 def test_the_pieces_a_restart_cut_off_and_those_cancelled_alone(experiment_dir):
     """What a cancel of the run needs of its entry. A cut-off piece that was resumed
-    waits again and keeps its reason until it starts: its job still says ``running``."""
-    cut = {"reason": queue_store.CUT_OFF_REASON}
+    waits again and keeps the mark until it starts: its job still says ``running``.
+    The mark is a member of its own: the reason is a sentence for a person, and a piece
+    is not told by its words."""
+    cut = {queue_store.WAS_CUT_OFF: True, "reason": "worded another way"}
     entry = _with_pieces(
         experiment_dir,
         recording_001={"state": "cut_off", **cut},
         recording_002={"state": "waiting", **cut},
-        recording_003={"state": "waiting", "reason": None},
+        recording_003={"state": "waiting", "reason": queue_store.CUT_OFF_REASON},
         recording_004={
             "state": "running",
             **cut,
-        },  # it started again: the reason is stale
+        },  # it started again: the mark is stale
         recording_005={"state": "cancelled", "status": "cancelled"},
         recording_006={"state": "done", "status": "cancelled"},
     )
@@ -1836,13 +1839,30 @@ def test_the_pieces_a_restart_cut_off_and_those_cancelled_alone(experiment_dir):
         assert queue_store.cancelled_pieces(nothing) == frozenset()
 
 
-def test_the_scheduler_writes_the_reason_a_cancel_reads():
-    """One text: the scheduler marks a cut-off piece with it, and a cancel tells a
-    cut-off piece that waits again by it."""
-    from detail.executor import scheduler
-
-    assert scheduler.CUT_OFF_REASON is queue_store.CUT_OFF_REASON
-    assert queue_store.CUT_OFF_REASON == "cut off by a restart"
+def test_nothing_is_decided_by_the_words_of_a_cut_off_piece():
+    """The class: a sentence written for a person, compared to decide something. The
+    scheduler and a cancel told a cut-off piece that waits again by its ``reason``, so
+    a changed wording would have run a cut-off job again in its old folder and lost a
+    cancel. The sentence is written in one place and compared nowhere."""
+    package = Path(queue_store.__file__).resolve().parents[1]
+    named = re.compile(
+        r"(?:==|!=|\bin\b)\s*"
+        r"(?:(?:\w+\.)?CUT_OFF_REASON\b|[\"']cut off by a restart[\"'])"
+    )
+    compared = [
+        f"{path.name}:{number}"
+        for path in sorted(package.rglob("*.py"))
+        for number, line in enumerate(
+            path.read_text(encoding="utf-8-sig").splitlines(), start=1
+        )
+        if named.search(line)
+    ]
+    assert compared == []
+    # The scan would catch the two that were there.
+    assert named.search('if piece.get("reason") == CUT_OFF_REASON:')
+    assert named.search('and piece.get("reason") == queue_store.CUT_OFF_REASON),')
+    # And one that spells the sentence out.
+    assert named.search('if piece.get("reason") == "cut off by a restart":')
 
 
 def test_a_record_is_not_failed_as_unlisted_in_its_first_minute():
@@ -2125,3 +2145,80 @@ def test_the_queues_one_setting_has_its_bounds_and_its_words():
         "advanced": True,
     }
     assert list(QueueSettings.model_fields) == ["cpu_slots"]
+
+
+#: The calls that read ``queue.json`` or a request and raise when it cannot be read.
+_LOOKUPS = {
+    "read_queue",
+    "read_request",
+    "listed_entries",
+    "find_listed",
+    "find_entry",
+    "entry_of_run_dir",
+}
+_QUEUE_LOOKUPS = {"find", "readers_of", "entry", "state"}  # of ``Queue.local()``
+
+
+def _half_caught(source: str) -> list[int]:
+    """The line of each ``except`` that names the error of a damaged file, and not the
+    system's refusal, around a lookup in the queue's files."""
+
+    def looks_up(node: ast.AST) -> bool:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            return node.func.id in _LOOKUPS
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            return False
+        if node.func.attr in _LOOKUPS:
+            return True
+        owner = node.func.value
+        return node.func.attr in _QUEUE_LOOKUPS and "Queue.local" in ast.unparse(owner)
+
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Try):
+            continue
+        if not any(looks_up(n) for part in node.body for n in ast.walk(part)):
+            continue
+        caught = [ast.unparse(h.type) if h.type else "OSError" for h in node.handlers]
+        whole = any("CANNOT_READ" in c or "Exception" in c for c in caught)
+        named = {name.strip("() ") for c in caught for name in c.split(",")}
+        if "StoredFormatError" in named and not whole and "OSError" not in named:
+            lines.append(node.handlers[0].lineno)
+    return lines
+
+
+def test_no_caller_answers_for_a_damaged_queue_file_only():
+    """A damaged file and a refused read are both "it cannot be told"
+    (``queue_store.CANNOT_READ``): a caller that answers for one answers for both."""
+    root = Path(queue_store.__file__).resolve().parents[1]
+    found = {
+        path.relative_to(root).as_posix(): len(lines)
+        for path in sorted(root.rglob("*.py"))
+        if (lines := _half_caught(path.read_text(encoding="utf-8-sig")))
+    }
+    # `_waiting_adds` lets the refusal through on purpose: the request may be the very
+    # one its caller looks for.
+    assert found == {"storage/queue_store.py": 1}
+
+
+@pytest.mark.parametrize(
+    "caught, problem",
+    [
+        ("StoredFormatError", True),
+        ("(FileNotFoundError, StoredFormatError)", True),
+        ("(OSError, StoredFormatError)", False),
+        ("queue_store.CANNOT_READ", False),
+        ("(*queue_store.CANNOT_READ, ComputerIdError)", False),
+    ],
+)
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        "Queue.local().find(a, b, c)",
+        "queue_store.read_request(path)",
+        "read_queue()",
+    ],
+)
+def test_the_scan_would_catch_half_an_answer(lookup, caught, problem):
+    source = f"try:\n    x = {lookup}\nexcept {caught}:\n    x = None\n"
+    assert bool(_half_caught(source)) is problem

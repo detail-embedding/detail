@@ -61,6 +61,7 @@ from detail.models.hf_access import HFHubModel
 from detail.storage import experiment as experiment_store
 from detail.storage import recording as recording_store
 from detail.storage.zarr_io import DetectionPartWriter
+from tests import gpu_memory
 from tests import queue_files
 
 H, W = 24, 32
@@ -3226,6 +3227,49 @@ def test_detection_prompt_test_tells_the_queue_it_is_there(
             ],
         )
     queue_files.assert_hello_then_bye(told, result, ending)
+
+
+@pytest.mark.parametrize("at", gpu_memory.RUNS_OUT_AT)
+@pytest.mark.parametrize(
+    "run_on", [gpu_memory.TOOL_GPU, gpu_memory.OTHER_GPU], ids=["held", "not held"]
+)
+def test_detection_prompt_test_that_runs_out_of_gpu_memory_prints_the_one_line(
+    tmp_path, monkeypatch, at, run_on
+):
+    """The command's one ``Error:`` line is the text both surfaces say, which names
+    the run of the queue on that GPU when there is one, then the command that pauses
+    the queue (§6 *Interactive tools, and running out of GPU memory*). The GPU is the
+    one ``nvidia-smi`` numbers 1, which the model's own error calls GPU 0.
+    ``tests/tools/test_quick_segment.py`` and
+    ``tests/pipeline/test_keypoint_preview.py`` hold the other two commands."""
+    proj_dir = _make_detection_recording(tmp_path)
+    gpu_memory.two_numberings(monkeypatch, tmp_path)
+    gpu_memory.detection_model(monkeypatch, at)
+    with gpu_memory.a_run_on(monkeypatch, proj_dir, run_on) as text:
+        result = _runner().invoke(
+            main,
+            [
+                "detection",
+                "prompt-test",
+                "--experiment",
+                str(proj_dir),
+                "--recording",
+                "recording_001",
+                "--model",
+                gpu_memory.DETECTION_MODEL_ID,
+                "--backend",
+                "cuda",
+                "--device",
+                str(gpu_memory.TOOL_GPU),
+                "--class",
+                "mouse",
+                "--prompt",
+                "a mouse",
+                "--n",
+                "2",
+            ],
+        )
+    gpu_memory.assert_the_one_error_line(result, text, held=run_on == 1)
 
 
 def test_detection_prompt_test_cli_rejects_zero_frames(tmp_path):

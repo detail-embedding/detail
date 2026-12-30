@@ -22,7 +22,6 @@ import time
 from collections.abc import Mapping
 
 from detail.core.errors import StoredFormatError
-from detail.core.gpus import GrantedGpu
 from detail.executor.local import Grant
 from detail.storage import queue_store
 
@@ -52,7 +51,6 @@ class QueueLink:
         self._step = step
         self._lock = threading.Lock()
         self._unsent: list[tuple[str, dict]] = []
-        self._gpu_rows: dict[int, Mapping] = {}
         self._said_unsent = False
         # Where ``queue.json`` is, as text and asked for once (at the first read), and
         # what one look said of the file right before the last read.
@@ -149,12 +147,6 @@ class QueueLink:
             return None
         if queue is None:
             return None
-        rows = queue.get("gpus")
-        self._gpu_rows = {
-            row["index"]: row
-            for row in (rows if isinstance(rows, list) else [])
-            if isinstance(row, Mapping) and "index" in row
-        }
         entries = queue.get("entries")
         for entry in entries if isinstance(entries, list) else []:
             if not isinstance(entry, Mapping) or entry.get("id") != self.entry_id:
@@ -204,20 +196,18 @@ class QueueLink:
                 return
 
     def grant(self, piece: Mapping) -> Grant:
-        """What the queue gave ``piece``, one of the last :meth:`pieces`: its GPUs by
-        number, with the uuid and the name the queue's reading has for each."""
-        given = [
-            GrantedGpu(
-                index=number,
-                uuid=self._gpu_rows[number]["uuid"],
-                name=self._gpu_rows[number]["name"],
-            )
-            for number in piece.get("gpus") or []
-            if number in self._gpu_rows
-        ]
+        """What the queue gave ``piece``, one of :meth:`pieces`: its GPUs as the
+        piece itself holds them, each with the uuid and the name it had when it was
+        given (``queue_store.granted_gpus``). The reading in the queue's file is not
+        looked at: it is of a later moment than the give, and may list no GPU.
+
+        Raises:
+            GrantIdentityError: the piece lists a GPU and does not hold which GPU
+                that is. No worker is started for it.
+        """
         return Grant(
             entry_id=self.entry_id,
             step=int(self._step),
             key=str(piece.get("key")),
-            gpus=tuple(given),
+            gpus=queue_store.granted_gpus(piece),
         )

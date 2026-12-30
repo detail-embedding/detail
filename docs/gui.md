@@ -810,7 +810,8 @@ run keeps every point and its score, so the cutoff here is only for looking. Bel
 the **Example set check** places each of your marked frames from the others and compares the
 result with your own clicks, as a median error in pixels and as a share of body size; **Per
 point** breaks it down by point. **Another sample** draws different frames, and double-click
-a frame to see it full size.
+a frame to see it full size. If the method's model runs out of GPU memory, a window names the
+queued run that is using that GPU ([Out of GPU memory in a tool](#out-of-gpu-memory)).
 
 A finished detect run opens in the detection viewer with every pose on the frame drawn,
 colored by role (two animals on a frame are two poses), and a line per video part: frames
@@ -904,7 +905,7 @@ changes every vector a run writes, so the form never switches for you.
 
 **Interactive iteration** (a button on the config form):
 
-- **Detection**: **Test prompts** previews text-prompt candidates on sample frames; for a closed-set model (no prompt) it becomes **Test detection** and previews the model's own classes. In the form, **Text prompt** is what the model searches for; **Class name** is the label stored on each detection. The preview runs the model wide open and keeps every proposal, so its **Detection confidence threshold** slider re-draws the grid at any threshold without re-running, read the value you want off it, then set the form's **Confidence threshold** (which does filter what a run stores). A grid cell is a thumbnail: on a 1080p recording a mouse is a couple of dozen pixels across in one, which is not enough to judge a mask. **Double-click a cell to open that frame full size**, where you can scroll to zoom and drag to pan; it opens at the threshold the slider is on. The model loads on the window's first test and stays loaded until you close the window, so later tests in the same window start at once. Closing the window frees the model's memory.
+- **Detection**: **Test prompts** previews text-prompt candidates on sample frames; for a closed-set model (no prompt) it becomes **Test detection** and previews the model's own classes. In the form, **Text prompt** is what the model searches for; **Class name** is the label stored on each detection. The preview runs the model wide open and keeps every proposal, so its **Detection confidence threshold** slider re-draws the grid at any threshold without re-running, read the value you want off it, then set the form's **Confidence threshold** (which does filter what a run stores). A grid cell is a thumbnail: on a 1080p recording a mouse is a couple of dozen pixels across in one, which is not enough to judge a mask. **Double-click a cell to open that frame full size**, where you can scroll to zoom and drag to pan; it opens at the threshold the slider is on. The model loads on the window's first test and stays loaded until you close the window, so later tests in the same window start at once. Closing the window frees the model's memory. If the model runs out of GPU memory, a window names the queued run that is using that GPU ([Out of GPU memory in a tool](#out-of-gpu-memory)).
 - **Embedding**: preview the masked input image and tune the renderer before running.
 
 The embedding form's **Canvas scope** controls how the centered input images size their
@@ -1343,9 +1344,21 @@ can be edited or deleted again. A preset always saves as new.
 
 ## Quick tools {#tools}
 
-One-off runs that need no experiment ([Tools](tools.md)). The **Quick tools** screen lists each tool, and a left **rail** lists them too, expand a tool to see its saved runs, oldest first, and click one to open its result. Open a tool to launch a run and browse its saved runs. A tool run is not queued: it starts at once, beside whatever the job queue is running ([Active processes](#active-processes)). The same holds for the tools inside a form: **Test prompts**, **Test detection**, **Test keypoints** and **Preview input images**.
+One-off runs that need no experiment ([Tools](tools.md)). The **Quick tools** screen lists each tool, and a left **rail** lists them too, expand a tool to see its saved runs, oldest first, and click one to open its result. Open a tool to launch a run and browse its saved runs. A tool run is not queued: it starts at once, beside whatever the job queue is running ([Active processes](#active-processes)). The same holds for the tools inside a form: **Test prompts**, **Test detection**, **Test keypoints** and **Preview input images**. A tool whose model runs out of GPU memory says which queued run is using that GPU ([below](#out-of-gpu-memory)).
 
 **Quick segment** runs a segmentation model on raw clips so you can judge it on real footage ([Tools](tools.md)). **Add** one or more videos, pick **Sample evenly across each video** (the default (the opening frames of a clip often show nothing) or **Consecutive from the start**, add one or more **prompts**, then **Run**. A sampled run compares every prompt on the same frames: the **Compare** tab is the prompt × frame grid) **double-click any cell** to open that frame full size and zoom into it (and **Play** steps through them full size) and plays them, where the sampled positions are evenly spaced, at the speed that spacing really represents (`source fps ÷ the gap`), so a run sampled every 30th frame plays a minute of footage in two seconds rather than pretending to be real time. Both share one **Detection confidence threshold** slider that re-draws and re-counts the saved run at any threshold; until the frames are drawn at the new setting they are covered, so the count is never read against pictures drawn at another one. A consecutive run plays the overlay clip and offers **Export mp4**; tick **whole video** to segment every frame with no limit: it confirms first, and **Stop** ends it while keeping what it finished. Runs are saved and managed like project data. SAM 3 needs an NVIDIA GPU; your own imported or distilled models run anywhere.
+
+### Out of GPU memory in a tool {#out-of-gpu-memory}
+
+A tool runs at once, beside the runs in the queue, so its model can fail to fit on a GPU that a queued run is using. **Test prompts**, **Test detection**, **Test keypoints**, the Distill form's **Test cut-off…** and **Quick segment** then open a window titled **Out of GPU memory**, which names that run: `GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue, or choose another GPU. The GPU is free once the running work finishes.` The GPU's number is the one `nvidia-smi` shows.
+
+| Button | What it does |
+|---|---|
+| **Pause queue** | Pauses the queue ([Active processes](#active-processes)) and closes the window. A pause stops nothing midway: the GPU is free once what is running on it has finished. Run the tool again then, and resume the queue in **Active processes** when you are done. |
+| **Choose another GPU** | Shows the computer's other GPUs, with a free one ticked, and **OK**. **OK** runs the tool again on the GPU ticked, and the tool keeps that GPU for its next runs. With **Any free GPU** ticked it is the free one; with several ticked, the lowest-numbered. |
+| **Close** | Closes the window. Nothing runs again. |
+
+When no run of the queue is on that GPU, the sentence names none and **Pause queue** is grayed: the memory is another program's, and pausing would free nothing. On a computer with one GPU, **Choose another GPU** is grayed. The window is for NVIDIA GPUs: on a Mac the tool shows the model's own error. Any other failure of a tool is shown as before. [Troubleshooting](troubleshooting.md#tool-out-of-gpu-memory) has what to do.
 
 ## Getting your data out {#export}
 

@@ -138,7 +138,13 @@ def _cut_off(entry: dict) -> dict:
             "text": "cut off by a restart; resume it to run it again",
         },
         status_text="cut off by a restart; resume it to run it again",
-        pieces={first: {"state": "cut_off", "reason": "cut off by a restart"}},
+        pieces={
+            first: {
+                "state": "cut_off",
+                "reason": "cut off by a restart",
+                "was_cut_off": True,
+            }
+        },
     )
 
 
@@ -478,6 +484,89 @@ def test_every_queue_command_wakes_the_queue_first(monkeypatch):
     woken.clear()
     _detail("version")
     assert woken == []
+
+
+#: What ``queue_store.ensure_scheduler`` raises when the queue's scheduler cannot be
+#: started: each is "the wake could not be done", and none stops a command.
+_CANNOT_WAKE = [
+    CodeCopyError("the copy of Detail's code could not be made"),
+    CodeChangedError("Detail was updated. Restart Detail to start new runs."),
+    OSError(errno.ENOSPC, "No space left on device"),
+    experiment_lock.ComputerIdError("this computer's id cannot be read"),
+]
+
+
+def _raises_it(error: BaseException):
+    def fail(*_args, **_kwargs):
+        raise error
+
+    return fail
+
+
+@pytest.mark.parametrize("error", _CANNOT_WAKE)
+def test_a_queue_command_runs_when_the_queue_cannot_be_woken(monkeypatch, error):
+    """Waking the queue at the start of a ``detail queue`` command is a hint to it,
+    not what the command is for. When the scheduler cannot be started (the disk is
+    full, Detail's code cannot be copied) the command printed that error and stopped:
+    ``detail queue list`` could not be read for a reason that has nothing to do with
+    reading. It runs now, with one warning line on standard error."""
+    monkeypatch.setattr(queue_store, "wake", _raises_it(error))
+
+    result = _detail("queue", "list")
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("Queue: ")
+    assert result.stderr.splitlines() == [cli.COULD_NOT_WAKE_QUEUE.format(reason=error)]
+
+
+@pytest.mark.parametrize("error", _CANNOT_WAKE)
+@pytest.mark.parametrize("call", ["pick_up_requests", "wake"])
+def test_a_command_opens_its_experiment_when_the_queue_cannot_be_woken(
+    experiment, monkeypatch, capsys, error, call
+):
+    """Every command that changes an experiment sets waiting work going when it opens
+    it (a request left by a killed sender, work that waits after a restart). That is
+    a hint to the queue too: when it cannot be done, the experiment is opened all the
+    same and the command goes on, with the one warning line. A command that starts a
+    run still fails where it adds the run, with that step's own error."""
+    experiment.close()
+    monkeypatch.setattr(queue_store, call, _raises_it(error))
+
+    opened = cli._open_experiment(experiment.dir)
+
+    assert experiment_lock.held_here(opened.dir)
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err.splitlines() == [cli.COULD_NOT_WAKE_QUEUE.format(reason=error)]
+    opened.close()
+
+
+def test_the_queue_that_cannot_be_woken_is_said_once_for_a_command(
+    experiment, monkeypatch
+):
+    """``detail queue cancel`` wakes the queue at its start, and again when it opens the
+    run's experiment. The warning was printed for each."""
+    entry = queue_files.listed(_run_entry(experiment, "run_001", "detection"))
+    queue_files.write_queue([entry])
+    error = OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(queue_store, "wake", _raises_it(error))
+
+    with queue_files.no_scheduler_answers(monkeypatch):
+        result = _detail("queue", "cancel", entry["id"])
+
+    line = cli.COULD_NOT_WAKE_QUEUE.format(reason=error)
+    assert result.stderr.splitlines().count(line) == 1, result.stderr
+
+
+def test_any_other_error_of_waking_the_queue_still_stops_the_command(monkeypatch):
+    """The negative case: only "the scheduler could not be started" is passed over.
+    A fault in Detail is not."""
+    monkeypatch.setattr(queue_store, "wake", _raises_it(RuntimeError("a bug")))
+
+    result = _detail("queue", "list")
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, RuntimeError)
 
 
 def test_a_queue_that_holds_work_and_has_no_scheduler_is_given_one(
@@ -867,33 +956,113 @@ def _all_commands(group: click.Group = cli.main, prefix: str = ""):
             yield path, command
 
 
+def _queue_that_cannot_be_told(monkeypatch, *, hello=None, bye=None) -> list[str]:
+    """Stand in for ``Queue.hello`` and ``Queue.bye``: each raises what it is given,
+    or is sent. Returns the list each call is noted in."""
+    said: list[str] = []
+
+    def said_hello(self, kind: str) -> None:
+        said.append("hello")
+        if hello is not None:
+            raise hello
+
+    def said_bye(self) -> None:
+        said.append("bye")
+        if bye is not None:
+            raise bye
+
+    monkeypatch.setattr(Queue, "hello", said_hello)
+    monkeypatch.setattr(Queue, "bye", said_bye)
+    return said
+
+
+_CANNOT_SEND = [
+    OSError(errno.ENOSPC, "No space left on device"),
+    experiment_lock.ComputerIdError("this computer's id cannot be read"),
+]
+
+
+@pytest.mark.parametrize("error", _CANNOT_SEND)
+def test_a_tool_runs_when_the_queue_cannot_be_told_it_started(
+    monkeypatch, capsys, error
+):
+    """Telling the queue is a hint, not a gate: without it the queue takes the tool's GPU
+    memory for another program's and queued runs wait, which errs on the safe side. So
+    the tool runs, with one warning line on standard error and nothing on standard
+    output. It used to stop with an error and not run. The closing message is not sent:
+    there is nothing to take back."""
+    from detail import cli_queue
+
+    said = _queue_that_cannot_be_told(monkeypatch, hello=error)
+    ran = []
+    with cli_queue.interactive_tool():
+        ran.append(True)
+
+    assert ran == [True]
+    assert said == ["hello"]
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err.splitlines() == [
+        cli_queue.COULD_NOT_SAY_STARTED.format(reason=error)
+    ]
+    assert not out.err.startswith("Error:")
+
+
+@pytest.mark.parametrize("error", _CANNOT_SEND)
+def test_a_tool_that_finished_is_not_failed_by_the_closing_message(
+    monkeypatch, capsys, error
+):
+    """The tool ran and ended well, and then the queue could not be told it stopped.
+    That is one warning line, not an error after a success: the queue drops a process
+    that is gone by itself."""
+    from detail import cli_queue
+
+    said = _queue_that_cannot_be_told(monkeypatch, bye=error)
+    with cli_queue.interactive_tool():
+        pass
+
+    assert said == ["hello", "bye"]
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err.splitlines() == [
+        cli_queue.COULD_NOT_SAY_STOPPED.format(reason=error)
+    ]
+
+
 @pytest.mark.parametrize(
     "ending", [RuntimeError("the tool's own"), KeyboardInterrupt()]
 )
 def test_a_bye_that_fails_does_not_take_the_place_of_the_tools_own_error(
-    monkeypatch, ending
+    monkeypatch, capsys, ending
 ):
     """The tool failed (or Ctrl-C), and then the queue could not be told it stopped. The
     error the user needs is the tool's: a ``bye`` that raised inside ``finally`` used to
     replace it, so a prompt test that failed said "No space left on device" and not
-    why. With no error in flight, a ``bye`` that fails is still raised, as before."""
+    why."""
     from detail import cli_queue
 
-    said = []
-    monkeypatch.setattr(Queue, "hello", lambda self, kind: said.append("hello"))
-
-    def bye(self) -> None:
-        said.append("bye")
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(Queue, "bye", bye)
+    said = _queue_that_cannot_be_told(
+        monkeypatch, bye=OSError(errno.ENOSPC, "No space left on device")
+    )
     with pytest.raises(type(ending)) as raised:
         with cli_queue.interactive_tool():
             raise ending
     assert raised.value is ending
     assert said == ["hello", "bye"]  # the bye was still tried
+    assert len(capsys.readouterr().err.splitlines()) == 1  # and said, once
 
-    with pytest.raises(OSError, match="No space left"):
+
+@pytest.mark.parametrize("when", ["hello", "bye"])
+def test_any_other_error_of_telling_the_queue_still_stops_the_command(
+    monkeypatch, when
+):
+    """The negative case. Only an error that means "the message could not be sent" is
+    passed over. Anything else is a fault in Detail, and a fault that is passed over is
+    a fault nobody hears of."""
+    from detail import cli_queue
+
+    _queue_that_cannot_be_told(monkeypatch, **{when: RuntimeError("a bug")})
+    with pytest.raises(RuntimeError, match="a bug"):
         with cli_queue.interactive_tool():
             pass
 

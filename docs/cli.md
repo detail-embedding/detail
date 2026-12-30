@@ -861,7 +861,11 @@ then its progress. `process retry`, `train resume` and `distill resume` queue th
 again.
 
 `detection prompt-test`, `keypoints test` and `tools quick-segment` are not queued: they run
-at once, beside queued work.
+at once, beside queued work. Each tells the queue while it runs, so that the queue does
+not take the GPU memory it uses for another program's. If the queue cannot be told, the
+command prints one line saying so, on standard error, and runs all the same. When
+one runs out of GPU memory, its `Error:` line names the queued run that is using that GPU
+([Compute & multi-GPU](#compute--multi-gpu)).
 
 `ENTRY` names a run in the queue: its queue entry id (the first column of `queue list`), or
 its run id together with `--experiment <dir>`. A run the queue does not hold stops the
@@ -2295,6 +2299,27 @@ DINOv3 and a trained/imported YOLO run on `cpu`/`mps`/`cuda`; SAM 3 is officiall
 fastest this machine has that the model or trainer runs on. The run record says which one ran.
 For a script that must run the same way on every machine, pass `--backend`.
 
+**Out of GPU memory in `detection prompt-test`, `tools quick-segment` or `keypoints test`.**
+These three are not queued: they run at once, beside queued runs ([`queue`](#queue)), so
+one of them can run out of memory on a GPU that a queued run is using. The command then
+stops with one line that names that run:
+
+```
+Error: GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue, or choose another GPU. The GPU is free once the running work finishes. Run "detail queue pause" to pause the queue.
+```
+
+- **Pause the queue**: `detail queue pause`. A pause stops nothing midway, so the GPU is free
+  once what is running on it has finished (`detail queue list` shows it). Run the command
+  again then, and `detail queue resume` when you are done.
+- **Choose another GPU**: run the command again with `--device N` (`--label-device N` for
+  `keypoints test`), `N` being another GPU's number.
+
+The GPU's number is the one `nvidia-smi` shows. When no queued run is on that GPU, the line
+names none: the memory is another program's, and `nvidia-smi` lists the programs on each GPU.
+The line is for NVIDIA GPUs (`cuda`). On an Apple GPU (`mps`) the model's own error is shown.
+[Troubleshooting](troubleshooting.md#tool-out-of-gpu-memory) has the same message as the app
+shows it.
+
 ## Inspecting and troubleshooting runs
 
 - `detail recording status` (above) lists a recording's detection, tracking and embedding runs
@@ -2347,6 +2372,11 @@ For a script that must run the same way on every machine, pass `--backend`.
   `detail queue resume` puts every such run at the front of the queue and runs it again;
   `detail queue resume ENTRY` does it for one. `detail queue cancel ENTRY` ends one
   instead. `detail queue list` shows which they are.
+- **`Could not start the queue on this computer (<reason>).`** A command prints this
+  line, on standard error, when it tried to set waiting runs going and could not start the
+  queue's background process: the reason says why (a full disk, for example). The command
+  itself goes on. Runs that wait stay waiting until a later command, or the app, can start
+  the queue; a command that starts a new run stops with its own error instead.
 - **`The queue's file could not be read and was put back as it was at <time>.`** Every
   command prints this line, on standard error, after the queue's file was damaged and
   Detail went back to its earlier copy. A run added after that time is not in the queue:
@@ -2366,10 +2396,11 @@ For a script that must run the same way on every machine, pass `--backend`.
 - Outputs live beside the inputs in the experiment tree
   (`detections/det_01/`, `tracking/track_01/`, `embeddings/emb_01/`); they are
   zarr stores read by the GUI and the Python API.
-- **What Ctrl-C does depends on the command.** It **cancels** a run the command started in a
-  worker of its own: `detection run`, `tracking run`, `embedding run`, the `analysis` runs,
-  `dataset create` / `label` / `keypoints`, `train run` and `export run`. The worker is in that
-  command's care, and walking away would leave it going with nothing watching it. It
+- **What Ctrl-C does depends on the command.** It **cancels** the run of a command that
+  starts one thing and waits for it: `detection run`, `tracking run`, `embedding run`, the
+  `analysis` runs, `dataset create` / `label` / `keypoints`, `train run` and `export run`. The
+  run is in the [queue](#queue) like any other and does not need the command: closing the
+  terminal leaves it going. It
   **detaches** from an experiment-level processing run (the `process` commands, and `keypoints
   detect` / `keypoints track`, which are `process` runs) and from a distill (`distill run`,
   `keypoints distill`): those keep going in the background, `process attach` or `distill attach`
@@ -2378,9 +2409,9 @@ For a script that must run the same way on every machine, pass `--backend`.
   let go of it again.
 - **A run whose command was cut off still gets its real status.** If you close the terminal
   while `detection run` (or another one-recording run) is going, or a script starts one and
-  never waits for it, the recording keeps saying `pending` only until the next `detail`
-  command on that experiment, or until the app opens it. Either one reads how the run really
-  ended and records that.
+  never waits for it, the run goes on without it and records how it ended when it ends. If the
+  computer went down meanwhile, the next `detail` command on that experiment, or the app when
+  it opens it, records what became of the run.
 - **Stopping a run you are not watching:** `detail queue cancel ENTRY` for any run in the
   [queue](#queue), waiting or running; `<thing> cancel <id>` (`process`, `analysis`,
   `distill`, `export`); `train stop <model_NNN>` for a training run (it finishes the epoch in

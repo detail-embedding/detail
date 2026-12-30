@@ -101,9 +101,36 @@ class LibrariesChangedError(RuntimeError):
     record of what it started with cannot be read."""
 
 
+class GpuMemoryError(RuntimeError):
+    """An interactive tool's model ran out of memory on a GPU (``DESIGN_PLAN.md`` §6
+    *Interactive tools, and running out of GPU memory*).
+
+    Raised where the tool's model runs (``core/gpus.py::GpuMemoryGuard``), in place of
+    the GPU library's own out-of-memory error, which stays its cause (``__cause__``). A
+    surface catches this one type and says which run of the queue is using that GPU
+    (``api/queue.py::gpu_memory_text``); no surface reads an error's words to tell.
+
+    ``str(exc)`` is the library's own text, unchanged, so a place that only shows a
+    failure's text (a failed tool run's saved record) reads as it did before.
+
+    Attributes:
+        gpu_index: The GPU's number, as ``nvidia-smi`` shows it.
+    """
+
+    def __init__(self, gpu_index: int, reason: str) -> None:
+        super().__init__(reason)
+        self.gpu_index = gpu_index
+
+
 class QueueError(ValueError):
     """Something asked of the job queue cannot be done (``DESIGN_PLAN.md`` §6 *The job
     queue*). The message says what, and what to do."""
+
+
+class GrantIdentityError(QueueError):
+    """A piece of the queue's file lists GPUs by number and does not hold which GPUs
+    those are (``queue_store.granted_gpus``), so no process may be started for it: one
+    started all the same would have no GPU assigned, or another one than was given."""
 
 
 class QueueRefusedError(QueueError):

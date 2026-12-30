@@ -1699,6 +1699,50 @@ Imports …        (and one row for the open experiment's preview builds)
   page read its record again and attach its live progress (`pages._queue_changed`). A read
   that fails leaves the row as it was and is logged once for each reason.
 
+### 4.20 Out of GPU memory in an interactive tool *(modal; `gui/gpu_memory.py::GpuMemoryDialog`)*
+- **Purpose:** an interactive tool is not queued, so its model can fail to fit on a GPU a
+  queued run is using. The window names that run and offers the two ways out
+  (`DESIGN_PLAN.md` §6 *Interactive tools, and running out of GPU memory*; §15 *In the app*).
+- **How a tool knows.** Not from the failure's text. Where the tool's model runs, the GPU
+  library's own out-of-memory error is caught by its type and raised as one
+  `core.errors.GpuMemoryError` that carries the GPU's number, as `nvidia-smi` shows it
+  (`core/gpus.py::GpuMemoryGuard`). The thread that ran the tool hands the tool's window the
+  error itself; the window tells it by its type and calls `gpu_memory.offer`. Any other
+  failure is shown as it was.
+- **Who opens it:** the prompt test (`gui/preview.py`: its worker emits the error on a
+  signal of its own, `out_of_gpu_memory`, because its `failed` carries text), the keypoint
+  test's two windows (`gui/keypoint_test.py::KeypointTestDialog._failed`) and Quick segment
+  (`gui/pages.py::ToolRunPage._on_failed`). The input image preview runs no model and takes
+  no GPU, so it opens nothing.
+- **The text** is `api.queue.gpu_memory_text(gpu, holder)`, the sentence the command line
+  says too: `GPU {n} ran out of memory. It is also being used by {module} {run_id} in
+  {experiment}. Pause the queue, or choose another GPU. The GPU is free once the running
+  work finishes.` With no holder the second and the last sentence are left out.
+- **Reading, off the UI thread.** `offer` reads the holder (`api.queue.gpu_memory_holder`,
+  which is `Queue.gpu_holder`, and `None` for a queue that cannot be read) and the
+  computer's GPUs (`read_gpus`) through `run_busy` on the tool's window, then opens the
+  window with both.
+- **Pause queue:** `Queue.local().pause()` through `run_busy`, the button greyed until the
+  answer. The window closes on the answer and is held open until then
+  (`hold_open_while`); a refusal is shown in a box titled `Queue` and leaves it open. With
+  no holder it is greyed with `No run in the queue is using GPU {n}.`
+- **Choose another GPU:** asks `gpus.pick_free_gpu_among` for the answer of
+  `utils.pick_free_gpu` among the other GPUs, off the UI thread, then shows a `GpuChoice`
+  that leaves the GPU that ran out out (`GpuChoice(leave_out=…)`), with that answer ticked,
+  and **OK** beside it. The row's label and help are `ComputeChoice`'s. **OK** closes the
+  window with `chosen_gpu` set, and the tool runs again on that GPU with a target built by
+  `ComputeChoice` (`gpu_memory.on_gpu`): the prompt test and the keypoint test keep it for
+  their window's next tests, and Quick segment ticks it in its form's GPUs row
+  (`ComputeTargetRow.choose_gpu`). One GPU comes back whatever is ticked: the lowest-numbered
+  of several, and for `Any free GPU` the answer of the pick. Greyed with `This computer has
+  no other GPU.` where there is none, and with the reading's own reason where the GPUs
+  could not be read.
+- **Close**, the default button until the GPUs are shown, so Enter never pauses the queue.
+- **The window grows** when the GPUs are shown (`fits_content`), and its sentence asks for
+  the height its wrapped lines need, so the last line of tick boxes is never under the
+  buttons on a computer with many GPUs.
+- **Apple's GPU** has no number: a tool on `mps` shows its failure as before.
+
 ### API additions §4 needed (status)
 All **built**:
 1. `Experiment.run_processing(...)` + runs index + per-recording breakdown — **built** (`storage/runs.py`; a detached coordinator + `AttachedRun` handle, §15).
@@ -1783,6 +1827,7 @@ detail/gui/
 ├── result_views.py      # ResultView / MultiViewWorkspace — an analysis run's cards and views
 ├── active_processes.py  # the Active processes banner mode: the job queue's screen (4.18)
 ├── run_queue.py         # QueueRunRow: a run's page while the run waits (4.19)
+├── gpu_memory.py        # GpuMemoryDialog: an interactive tool ran out of GPU memory (4.20)
 ├── status_notice.py     # one line of news under the top buttons: Detail updated, the queue
 ├── import_queue.py      # the non-blocking recording-import queue (§1.3)
 ├── preview_jobs.py      # video preview builds, queued in the background (§3)

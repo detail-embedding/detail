@@ -196,7 +196,13 @@ def _two_entries(experiment) -> tuple[dict, dict]:
         use_busy_gpus=True,
         waiting_for=_CUT_OFF,
         status_text=_CUT_OFF["text"],
-        pieces={"job": {"state": "cut_off", "reason": "cut off by a restart"}},
+        pieces={
+            "job": {
+                "state": "cut_off",
+                "reason": "cut off by a restart",
+                "was_cut_off": True,
+            }
+        },
     )
     return run, job
 
@@ -888,6 +894,7 @@ def _cut_off_run(experiment) -> tuple[dict, Path]:
             "recording_001": {
                 "state": "cut_off",
                 "reason": "cut off by a restart",
+                "was_cut_off": True,
                 "stage_run_id": "track_01",
             },
             "recording_003": {"state": "cancelled", "status": "cancelled"},
@@ -1074,7 +1081,13 @@ def test_cancel_ends_a_cut_off_single_job_saying_so(experiment, monkeypatch, kin
         paused=True,
         paused_reason="restart",
         waiting_for=_CUT_OFF,
-        pieces={"job": {"state": "cut_off", "reason": "cut off by a restart"}},
+        pieces={
+            "job": {
+                "state": "cut_off",
+                "reason": "cut off by a restart",
+                "was_cut_off": True,
+            }
+        },
     )
     queue_files.write_queue([entry])
     with queue_files.no_scheduler_answers(monkeypatch):
@@ -1202,7 +1215,13 @@ def test_cancel_distill_tells_the_queue_first_and_says_what_was_cut_off(
         state="cut_off",
         paused=True,
         paused_reason="restart",
-        pieces={"label": {"state": "cut_off", "reason": "cut off by a restart"}},
+        pieces={
+            "label": {
+                "state": "cut_off",
+                "reason": "cut off by a restart",
+                "was_cut_off": True,
+            }
+        },
     )
     queue_files.write_queue([entry])
     with queue_files.no_scheduler_answers(monkeypatch):
@@ -1591,9 +1610,10 @@ def test_the_out_of_memory_text_names_the_run_on_the_gpu_or_leaves_it_out(experi
     holder = Queue.local().gpu_holder(1)
     assert api_queue.gpu_memory_text(1, holder) == (
         "GPU 1 ran out of memory. It is also being used by detection run_014 in "
-        "open_field. Pause the queue, or choose another GPU."
+        "open_field. Pause the queue, or choose another GPU. The GPU is free once the "
+        "running work finishes."
     )
-    # The memory is another program's: the second sentence is gone.
+    # The memory is another program's: the sentences about the run are gone.
     assert api_queue.gpu_memory_text(0, Queue.local().gpu_holder(0)) == (
         "GPU 0 ran out of memory. Pause the queue, or choose another GPU."
     )

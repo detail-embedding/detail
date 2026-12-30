@@ -58,6 +58,12 @@ worker.
   process could not be started leaves the queue in the tick that tried, and the
   reason was on its pieces: it went with them, and the run's record waited with
   nothing to say why. The reason is kept in ``not_started``, a row for each run.
+- *A run that ended, told from one that never was by a file its process had not
+  written yet.* A worker or a coordinator writes its pid once it holds its
+  experiment. One that ended before that left a record that says ``pending`` with
+  no pid, which is what a run that was never added looks like, and it was failed
+  as ``not in the queue``. The scheduler started the process and saw it end: it
+  keeps the reason in ``not_started``, as for a process it could not start.
 - *A run started with another launch's environment.* With no saved environment for
   its entry, a process was started with the scheduler's own, which is that of
   whatever launch started the scheduler. It is not started at all now.
@@ -128,15 +134,21 @@ import yaml
 from detail.core import atomic
 from detail.core import child_python
 from detail.core import gpu_state
+from detail.core import gpus as core_gpus
 from detail.core import processes
+from detail.core.errors import GrantIdentityError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
+from detail.core.dataclasses import ComputeTarget
+from detail.core.gpus import GrantedGpu
 from detail.executor import local
 from detail.executor import rundir
 from detail.executor import scheduler
+from detail.executor.queue_link import QueueLink
 from detail.storage import code_copies
 from detail.storage import experiment_lock
 from detail.storage import queue_store
+from detail.storage import runs as runs_store
 from detail.storage.code_copies import CodeCopy
 from tests import code_stand_in
 from tests import gpu_readings
@@ -418,6 +430,7 @@ def test_a_new_queue_holds_every_key_of_the_tables(make, exp, monkeypatch, tmp_p
             "gpus_wanted",
             "state",
             "gpus",
+            "granted_gpus",
             "pid",
             "coordinator_pid",
             "stage_run_id",
@@ -1213,7 +1226,7 @@ def test_an_entry_it_does_not_know_can_still_be_moved_removed_and_cancelled(make
     waits = newer("waits")
     runs = newer("runs", state="running", pid=_free_pid())
     later_state = newer("later", what="piece state")
-    waits_again = newer("again", reason="cut off by a restart")
+    waits_again = newer("again", reason="cut off by a restart", was_cut_off=True)
     _write_queue([waits, runs, later_state, waits_again])
     sched = make()
     assert _send(sched, "move", {"entry_id": runs["id"], "to": 1})["ok"]
@@ -2439,16 +2452,65 @@ def test_why_a_process_could_not_be_started_is_kept_for_the_runs_record(
     assert sched.tick() and _read()["not_started"] == [{**row, "at": at}]
 
 
+def _first_process_ends(sched, entry: dict, entry_kind: str, *, wrote_pid: bool):
+    """The first process of ``entry`` is started and ends without a word: a single
+    job's worker, or a run's coordinator. With ``wrote_pid`` it had got as far as
+    writing its pid into the run's files, as each does once it holds its experiment."""
+    run_dir = queue_stand_in.make_run_dirs(entry)
+    if entry_kind == "job":
+        _write_job_json(run_dir, "pending")  # as its launch wrote it, with no pid
+    _add(sched, entry)
+    (start,) = sched.starts.calls
+    if wrote_pid and entry_kind == "job":
+        rundir.set_pid(run_dir, start.proc.pid)
+    elif wrote_pid:
+        runs_store.set_coordinator_pid(run_dir, start.proc.pid)
+    queue_stand_in.stop(start.proc)
+    assert sched.tick()
+
+
+@pytest.mark.parametrize("entry_kind", sorted(_ENTRIES_THAT_START_SOMETHING))
+def test_a_first_process_that_ends_before_it_writes_its_pid_leaves_its_reason(
+    make, exp, ended, entry_kind
+):
+    """Its entry leaves the queue, and its record still says ``pending`` with no pid:
+    exactly what a run that was never added looks like, so reconcile failed it as
+    ``not in the queue``. The queue did start it, and saw it end. The reason is kept
+    as the reason of a process that could not be started is, and reconcile copies it."""
+    sched = make()
+    step_kind, _pieces_ended = _ENTRIES_THAT_START_SOMETHING[entry_kind]
+    entry = _entry_of_kind(exp, entry_kind)
+    run_id = entry["steps"][0]["run_id"]
+    _first_process_ends(sched, entry, entry_kind, wrote_pid=False)
+    assert _entry(entry) is None and {status for _k, status, _t in ended} == {"failed"}
+    rows = _read()["not_started"]
+    assert [(row["entry_id"], row["run_id"], row["reason"]) for row in rows] == [
+        (entry["id"], run_id, _STOPPED)
+    ], "the queue kept no reason for a run whose process it saw end"
+    # What reconcile asks for the run's record.
+    assert local.not_started_reason(exp, step_kind, run_id, entry["id"]) == _STOPPED
+
+
+@pytest.mark.parametrize("entry_kind", sorted(_ENTRIES_THAT_START_SOMETHING))
+def test_a_first_process_that_wrote_its_pid_and_ended_leaves_no_reason(
+    make, exp, entry_kind
+):
+    """With a pid in the run's files, reconcile sees a process that is gone and says
+    so in its own words, as before. Only a run with no pid reads as never added."""
+    sched = make()
+    entry = _entry_of_kind(exp, entry_kind)
+    _first_process_ends(sched, entry, entry_kind, wrote_pid=True)
+    assert _entry(entry) is None and _read()["not_started"] == []
+
+
 def test_an_entry_that_starts_keeps_no_reason(make, exp):
     sched = make()
     job = queue_stand_in.job_entry(exp)
     run = queue_stand_in.run_entry(exp, ("recording_001",), gpus_wanted=0)
     assert _add(sched, job) is not None and _add(sched, run) is not None
     assert len(sched.starts.calls) == 2 and _read()["not_started"] == []
-    # A process the scheduler saw die is no process that could not be started.
-    sched.starts.stop_all()
-    assert sched.tick() and _read()["entries"] == []
-    assert _read()["not_started"] == []
+    # What a process that then ends leaves is the two tests above: a reason when it
+    # ended before it wrote its pid, none once the run's files hold one.
 
 
 def test_each_step_that_names_a_run_has_its_row_and_an_entry_has_its_rows_once(
@@ -2699,10 +2761,18 @@ def test_after_a_restart_what_was_cut_off_is_paused_and_what_waited_goes_on(
         state="running",
         pid=gone,
         gpus=[0],
+        granted_gpus=[_held(0)],
         coordinator_pid=gone,
         run_dir="det_01",
     )
-    _set_piece(run, "recording_002", state="starting", gpus=[1], coordinator_pid=gone)
+    _set_piece(
+        run,
+        "recording_002",
+        state="starting",
+        gpus=[1],
+        granted_gpus=[_held(1)],
+        coordinator_pid=gone,
+    )
     _set_piece(run, "recording_003", coordinator_pid=gone)
     job = queue_stand_in.job_entry(
         exp, run_id="model_001", gpus_wanted=1, label="training"
@@ -2738,6 +2808,8 @@ def test_after_a_restart_what_was_cut_off_is_paused_and_what_waited_goes_on(
         ("cut_off", None, [], None),
         ("waiting", None, [], None),
     ]
+    # What is cut off gives its GPUs back whole: the numbers and their identity.
+    assert [p.get("granted_gpus") for p in _pieces(cut)] == [[], [], None]
     assert _entry(job)["paused_reason"] == "restart" and _states_of(job) == ["cut_off"]
     # Its terminal status was written before the restart: finished, never cut off.
     assert _entry(finished) is None
@@ -2843,6 +2915,7 @@ def test_a_resume_request_waiting_in_the_folder_releases_what_a_restart_paused(
             cut,
             state="cut_off",
             reason="cut off by a restart",
+            was_cut_off=True,
             granted_at="2026-12-15T09:43:11Z",
         )
     by_user = queue_stand_in.job_entry(exp, run_id="an_04", gpus_wanted=1)
@@ -2902,7 +2975,9 @@ def test_resume_queue_releases_every_entry_a_restart_paused_in_their_order(make,
     entries = [queue_stand_in.job_entry(exp, run_id=f"an_0{n}") for n in range(4)]
     for cut in (entries[1], entries[3]):
         cut.update(paused=True, paused_reason="restart")
-        _set_piece(cut, state="cut_off", reason="cut off by a restart")
+        _set_piece(
+            cut, state="cut_off", reason="cut off by a restart", was_cut_off=True
+        )
     entries[2].update(paused=True, paused_reason="user")
     _write_queue(entries, settings={"cpu_slots": 1})
     sched = make()
@@ -2927,7 +3002,9 @@ def test_cancel_of_one_cut_off_recording_ends_its_piece_so_no_resume_runs_it(
     )
     run.update(paused=True, paused_reason="restart")
     for key in ("recording_001", "recording_002"):
-        _set_piece(run, key, state="cut_off", reason="cut off by a restart")
+        _set_piece(
+            run, key, state="cut_off", reason="cut off by a restart", was_cut_off=True
+        )
     _write_queue([run])
     sched = make()
     cancel = {"entry_id": run["id"], "recording_id": "recording_001"}
@@ -2953,7 +3030,13 @@ def test_cancel_of_the_last_cut_off_recording_lets_an_ended_entry_leave(make, ex
         exp, ("recording_001", "recording_002"), run_id="run_001"
     )
     run.update(paused=True, paused_reason="restart")
-    _set_piece(run, "recording_001", state="cut_off", reason="cut off by a restart")
+    _set_piece(
+        run,
+        "recording_001",
+        state="cut_off",
+        reason="cut off by a restart",
+        was_cut_off=True,
+    )
     _set_piece(run, "recording_002", state="done", status="complete")
     _write_queue([run])
     sched = make()
@@ -3330,6 +3413,218 @@ def test_the_search_for_a_process_folds_a_path_by_the_one_rule(
         assert code_stand_in.is_process(found, started=proc.pid)
     finally:
         queue_stand_in.stop(proc)
+
+
+# --------------------------------------------------------------------------- #
+# a piece keeps the identity of each GPU it was given
+# --------------------------------------------------------------------------- #
+_GPU_NAME = "NVIDIA RTX A6000"
+#: Another program has most of this GPU's memory: it is not free, and is given to nothing.
+_IN_USE = 40 * GIB
+#: The reading at the moment a worker is started, after its piece was given GPU 0: the
+#: driver does not answer, the reading lists no GPU, or it no longer lists that one.
+_LATER_READINGS = {
+    "the driver does not answer": ((), {"state": "unreadable", "error": "Not Loaded"}),
+    "the reading lists no GPU": ((), {}),
+    "the reading lacks that GPU": ((gpu_readings.gpu(1, used=_IN_USE),), {}),
+}
+#: What a run asked for: ``(allowed_gpus, gpus_wanted, the compute its job carries)``.
+#: Both are given GPU 0 alone, since GPU 1 is in use by another program at the give.
+_RUNS = {
+    "any free GPU": (
+        "any",
+        1,
+        ComputeTarget("cuda", None, None, None, any_free_gpu=True),
+    ),
+    "GPUs 0 and 1, of which one is free": (
+        [0, 1],
+        2,
+        ComputeTarget("cuda", [0, 1], None, None),
+    ),
+}
+_BOTH = pytest.mark.parametrize(
+    ("later", "run"), list(itertools.product(sorted(_LATER_READINGS), sorted(_RUNS)))
+)
+
+
+def _held(index: int) -> dict:
+    """A GPU of ``tests/gpu_readings.py`` as a piece that was given it holds it."""
+    return {"index": index, "uuid": gpu_readings.uuid(index), "name": _GPU_NAME}
+
+
+def _two_gpus_one_free(monkeypatch, tmp_path) -> None:
+    gpu_readings.use(
+        monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1, used=_IN_USE)
+    )
+
+
+def _the_next_reading(sched, monkeypatch, tmp_path, later: str) -> None:
+    listed, how = _LATER_READINGS[later]
+    gpu_readings.use(monkeypatch, tmp_path, *listed, **how)
+    _reread_gpus(sched)
+
+
+def _gpus_the_worker_uses(monkeypatch, tmp_path, env: dict, run: str) -> list[str]:
+    """The GPUs, by uuid, that a worker started by the queue with ``env`` loads its
+    job on (``gpus.devices_for``, as every runner asks). The driver answers again by
+    then, and a process with no ``CUDA_VISIBLE_DEVICES`` sees both GPUs."""
+    for name in ("CUDA_VISIBLE_DEVICES", "DETAIL_GPUS"):
+        if name in env:
+            monkeypatch.setenv(name, env[name])
+        else:
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DETAIL_QUEUE_ENTRY", "q-the-entry")
+    _two_gpus_one_free(monkeypatch, tmp_path)
+    gpu_readings.visible_to_pytorch(monkeypatch, 0, 1)
+    devices = core_gpus.devices_for(_RUNS[run][2])
+    given = core_gpus.given_gpus()
+    seen = [gpu_readings.uuid(0), gpu_readings.uuid(1)] if given is None else given
+    return [seen[device] for device in devices]
+
+
+@_BOTH
+def test_a_single_job_started_a_tick_after_it_was_given_its_gpu_still_gets_that_gpu(
+    make, exp, monkeypatch, tmp_path, later, run
+):
+    """The single job's path. The write of the tick that gave the job GPU 0 fails, so
+    the tick stops before it starts the worker (*Each tick*, a write that fails). By
+    the next tick the reading does not have that GPU. The worker that tick starts is
+    on GPU 0 and on no other. Its grant was built from that tick's reading, and was
+    empty: a job on any free GPU then failed with "was given none", and a job that
+    names GPUs 0 and 1 loaded on both, GPU 1 being another program's."""
+    _two_gpus_one_free(monkeypatch, tmp_path)
+    sched = make()
+    real = scheduler.write_queue_file
+    allowed, wanted, _compute = _RUNS[run]
+    entry = queue_stand_in.job_entry(exp, gpus_wanted=wanted, allowed_gpus=allowed)
+    queue_store.send_request("add", entry)
+    monkeypatch.setattr(scheduler, "write_queue_file", _no_space)
+    assert sched.tick() is True and sched.starts.calls == []
+    _the_next_reading(sched, monkeypatch, tmp_path, later)
+    monkeypatch.setattr(scheduler, "write_queue_file", real)
+    assert sched.tick() is True
+    assert 0 not in [row["index"] for row in _read()["gpus"]]  # this tick's reading
+    (start,) = sched.starts.calls
+    piece = _pieces(_entry(entry))[0]
+    assert (piece["state"], piece["gpus"]) == ("running", [0])
+    env = start.kwargs["env"]
+    assert _gpus_the_worker_uses(monkeypatch, tmp_path, env, run) == [
+        gpu_readings.uuid(0)
+    ]
+    given = {name: env.get(name) for name in ("CUDA_VISIBLE_DEVICES", "DETAIL_GPUS")}
+    assert given == {"CUDA_VISIBLE_DEVICES": gpu_readings.uuid(0), "DETAIL_GPUS": "0"}
+    assert piece["granted_gpus"] == [_held(0)]
+
+
+@_BOTH
+def test_a_coordinator_that_reads_its_piece_after_the_gpus_could_not_be_read_still_gets_the_gpu(
+    make, exp, monkeypatch, tmp_path, later, run
+):
+    """The coordinator's path. The scheduler gives a recording GPU 0 and starts the
+    run's coordinator, which takes a second or more to come up. Meanwhile a reading
+    does not have that GPU, and the file the coordinator first reads says ``starting``
+    of its piece beside that reading. The grant it builds for the recording's worker
+    is GPU 0 and no other: built from that reading it named none, and the worker did
+    what a worker with no grant does (the single job's test says what)."""
+    _two_gpus_one_free(monkeypatch, tmp_path)
+    sched = make()
+    allowed, wanted, _compute = _RUNS[run]
+    entry = queue_stand_in.run_entry(
+        exp, ("recording_001",), gpus_wanted=wanted, allowed_gpus=allowed
+    )
+    _add(sched, entry)
+    assert [call.module for call in sched.starts.calls] == [
+        "detail.executor.coordinator"
+    ]
+    _the_next_reading(sched, monkeypatch, tmp_path, later)
+    assert sched.tick() is True
+    assert 0 not in [row["index"] for row in _read()["gpus"]]
+    link = QueueLink(entry["id"], 1)
+    (piece,) = link.pieces()
+    assert (piece["state"], piece["gpus"]) == ("starting", [0])
+    grant = link.grant(piece)
+    # What ``LocalExecutor.start`` puts in the worker's environment for this grant.
+    env = core_gpus.grant_env(grant.gpus)
+    assert _gpus_the_worker_uses(monkeypatch, tmp_path, env, run) == [
+        gpu_readings.uuid(0)
+    ]
+    assert grant.gpus == (GrantedGpu(0, gpu_readings.uuid(0), _GPU_NAME),)
+    assert env == {"CUDA_VISIBLE_DEVICES": gpu_readings.uuid(0), "DETAIL_GPUS": "0"}
+    assert piece["granted_gpus"] == [_held(0)]
+
+
+def test_a_pieces_gpus_and_their_identity_are_written_together_from_the_add_to_the_end(
+    make, exp, monkeypatch, tmp_path
+):
+    """The two members of a piece that say which GPUs it has, at each point the
+    scheduler writes them: empty at the add, the GPUs of the hand-out's reading at
+    the give (the one with the most free memory first), and still the piece's once
+    it is done."""
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, used=2 * GIB),
+        gpu_readings.gpu(1),
+        gpu_readings.gpu(2, name="NVIDIA RTX 2080 Ti"),
+    )
+    sched = make()
+    assert _send(sched, "pause_queue")["ok"]
+    two = queue_stand_in.run_entry(
+        exp, ("recording_001",), gpus_wanted=2, allowed_gpus=[0, 1]
+    )
+    waiting = _pieces(_add(sched, two))[0]
+    assert (waiting["gpus"], waiting["granted_gpus"]) == ([], [])
+    assert _send(sched, "resume_queue")["ok"]
+    given = _pieces(_entry(two))[0]
+    assert (given["state"], given["gpus"]) == ("starting", [1, 0])
+    assert given["granted_gpus"] == [_held(1), _held(0)]
+    one = queue_stand_in.run_entry(exp, ("recording_002",), run_id="run_002")
+    other = _pieces(_add(sched, one))[0]
+    assert other["granted_gpus"] == [
+        {"index": 2, "uuid": gpu_readings.uuid(2), "name": "NVIDIA RTX 2080 Ti"}
+    ]
+    body = {"entry_id": two["id"], "step": 1, "key": "recording_001"}
+    assert _send(sched, "finished", {**body, "status": "complete"})["ok"]
+    done = _pieces(_entry(two))[0]
+    assert (done["state"], done["gpus"]) == ("done", [1, 0])
+    assert done["granted_gpus"] == [_held(1), _held(0)]
+
+
+_NO_IDENTITY = (
+    "the queue lists GPU 0 for job and does not hold which GPUs those are, so "
+    "nothing was started on them. Start the run again."
+)
+
+
+def test_a_single_job_that_lists_a_gpu_without_its_identity_is_not_started_and_says_why(
+    make, exp, ended, monkeypatch, tmp_path
+):
+    """A ``starting`` piece as a Detail from before the identity was kept left it:
+    its GPU by number, and nothing that says which GPU that is. Started with what this
+    scheduler can tell of it, its worker would have no GPU assigned. It is not
+    started, and the reason is kept for the run's record."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    entry = queue_stand_in.job_entry(exp, gpus_wanted=1)
+    _set_piece(entry, state="starting", gpus=[0], granted_at="2026-12-15T09:43:11Z")
+    _write_queue([entry])
+    sched = make()
+    assert sched.tick() is True
+    assert sched.starts.calls == [] and _entry(entry) is None
+    assert ended == [("job", "failed", _NO_IDENTITY)]
+    assert [row["reason"] for row in _read()["not_started"]] == [_NO_IDENTITY]
+
+
+def test_a_coordinators_link_refuses_a_piece_that_lists_a_gpu_without_its_identity(
+    exp,
+):
+    entry = queue_stand_in.run_entry(exp, ("recording_001",))
+    _set_piece(entry, state="starting", gpus=[0], granted_at="2026-12-15T09:43:11Z")
+    _write_queue([entry], gpus=[{**_held(0), "use": "detail"}])
+    link = QueueLink(entry["id"], 1)
+    (piece,) = link.pieces()
+    with pytest.raises(GrantIdentityError) as refused:
+        link.grant(piece)
+    assert str(refused.value) == _NO_IDENTITY.replace("for job", "for recording_001")
 
 
 # --------------------------------------------------------------------------- #

@@ -43,11 +43,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from detail.api.experiment import Experiment
 from detail.core.dataclasses import _JOB_TAGS
 from detail.core.dataclasses import _JOB_TYPES
 from detail.core.dataclasses import ComputeTarget
 from detail.core.dataclasses import DetectionJob
 from detail.core.dataclasses import JobStatus
+from detail.core.dataclasses import LabelingJob
 from detail.core.dataclasses import Prompt
 from detail.core.dataclasses import PromptTarget
 from detail.core.dataclasses import TextCue
@@ -64,6 +66,8 @@ from detail.executor.runners import AnalysisModule
 from detail.executor.runners import register_analysis_module
 from detail.executor.runners import register_runner
 from detail.storage import analysis_runs as analysis_store
+from detail.storage import datasets as datasets_store
+from detail.storage import distill_runs as distill_store
 from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock as el
 from detail.storage import models as models_store
@@ -432,6 +436,145 @@ def test_a_recording_whose_own_run_was_not_cancelled_runs(
 
 
 # --------------------------------------------------------------------------- #
+# a stage of a distill that was cancelled runs nothing
+# --------------------------------------------------------------------------- #
+# The same class, for the other run that has a coordinator. A distill's coordinator
+# starts a stage's worker and then writes the stage in the distill's record; a cancel
+# that kills it between the two finds no stage to cancel, and the training ran on, on a
+# GPU the queue then gave to the next run. No entry names the run a stage's job is
+# part of: its worker knows it from its environment, by the libraries reference its
+# coordinator names.
+_STAGE_FOLDERS = {
+    "label": ("labeling", datasets_store.dataset_dir, "dataset_001"),
+    "train": ("training", models_store.model_dir, "model_001"),
+}
+
+
+def _stage_job(stage: str):
+    cpu = ComputeTarget("cpu", None, None, None)
+    made = "2026-01-01T00:00:00Z"
+    if stage == "train":
+        return TrainingJob(
+            job_id="model_001",
+            model_id="model_001",
+            dataset_id="dataset_001",
+            trainer_id="ultralytics_yolo",
+            base_model="yolo11s-seg.pt",
+            hyperparams={"epochs": 3},
+            compute=cpu,
+            created_at=made,
+        )
+    return LabelingJob(
+        job_id="dataset_001",
+        dataset_id="dataset_001",
+        name="labels",
+        source_recording_ids=[],
+        classes=[],
+        n_frames=2,
+        logit_threshold=0.5,
+        min_contour_area=100,
+        val_split=0.0,
+        compute=cpu,
+        created_at=made,
+    )
+
+
+def _a_stages_job(
+    root: Path, monkeypatch, stage: str, *, of_distill: str | None
+) -> tuple[Path, list]:
+    """A stage's job as its distill's coordinator leaves it just after it started the
+    worker: ``job.json`` pending, and the stage not yet in the distill's record. Two
+    distill runs have records, ``distill_001`` and ``distill_002``. This process is then
+    the stage's worker, given the libraries reference of ``of_distill`` as a coordinator
+    gives it (``None``: a single job, which is given none). Returns the job's folder and
+    what its runner was called with."""
+    for run_id in ("distill_001", "distill_002"):
+        distill_store.write_run(
+            root,
+            run_id,
+            {
+                "id": run_id,
+                "name": "m",
+                "status": "running",
+                "created_at": "2026-01-01T00:00:00Z",
+                "config": {},
+                "stages": {
+                    "label": {"status": "pending", "dataset_id": None},
+                    "train": {"status": "pending", "model_id": None},
+                },
+                "resume": False,
+            },
+        )
+    tag, folder, art_id = _STAGE_FOLDERS[stage]
+    run_dir = folder(root, art_id)
+    calls = []
+    register_runner(tag, run_dir_for=lambda _root, _job: run_dir)(
+        lambda job, *_rest: calls.append(job.job_id)
+    )
+    run_dir.mkdir(parents=True)
+    rundir.init_run_dir(run_dir, _stage_job(stage))
+    code_stand_in.prepare_run(run_dir, monkeypatch)
+    if of_distill is not None:
+        reference = code_stand_in.give_libraries(
+            distill_store.run_dir(root, of_distill).resolve()
+        )
+        monkeypatch.setenv(rundir.LIBRARIES_FILE_ENV, str(reference))
+    monkeypatch.setenv(EXPERIMENT_DIR_ENV, str(root))
+    _started_by_the_queue(
+        monkeypatch, piece=queue_store.JOB_PIECE if of_distill is None else stage
+    )
+    return run_dir, calls
+
+
+@pytest.mark.parametrize("stage", sorted(_STAGE_FOLDERS))
+def test_a_stage_whose_distill_was_cancelled_runs_nothing_and_ends_cancelled(
+    stage, tmp_path, monkeypatch, no_scheduler
+):
+    """The distill is cancelled between the start of the stage's worker and the stage's
+    record, by the real cancel: it has no stage to stop."""
+    root = queue_stand_in.experiment(tmp_path / "study")
+    run_dir, calls = _a_stages_job(root, monkeypatch, stage, of_distill="distill_001")
+    Experiment.open(root).cancel_distill("distill_001")
+    assert distill_store.read_run(root, "distill_001")["status"] == "cancelled"
+    assert not rundir.cancel_requested(run_dir)
+    assert rundir.read_status(run_dir) == JobStatus.PENDING
+
+    assert worker.main([str(run_dir)]) == 1
+
+    assert calls == []
+    envelope = rundir.read_envelope(run_dir)
+    assert (envelope["status"], envelope["error"]) == (
+        "cancelled",
+        "cancelled before it started",
+    )
+    assert "gpus" not in envelope
+    assert not (run_dir / run_facts.BUILD_FILENAME).exists()
+    assert _requests() == []  # a stage's worker tells the queue nothing
+
+
+@pytest.mark.parametrize(
+    "of_distill, cancelled",
+    [
+        ("distill_001", None),
+        ("distill_001", "distill_002"),
+        (None, "distill_001"),  # a training of its own is no distill's stage
+    ],
+)
+def test_a_stage_whose_own_distill_was_not_cancelled_runs(
+    of_distill, cancelled, tmp_path, monkeypatch, no_scheduler
+):
+    root = queue_stand_in.experiment(tmp_path / "study")
+    run_dir, calls = _a_stages_job(root, monkeypatch, "train", of_distill=of_distill)
+    if cancelled is not None:
+        distill_store.request_cancel(root, cancelled)
+
+    assert worker.main([str(run_dir)]) == 0
+
+    assert calls == ["model_001"]
+    assert rundir.read_status(run_dir) == JobStatus.COMPLETE
+
+
+# --------------------------------------------------------------------------- #
 # the libraries check
 # --------------------------------------------------------------------------- #
 def _reinstall_since_the_click(run_dir: Path) -> None:
@@ -669,6 +812,10 @@ def test_a_cut_off_job_that_cannot_resume_runs_again_as_a_new_run(
     at_start = call["envelope"]
     assert (at_start["status"], at_start["pid"]) == ("running", os.getpid())
     assert at_start["gpus"] == [] and call["build"]
+    # And the folder this process was started on, from the experiment: its command
+    # line keeps the cut-off run's folder, and only the new run's own job.json says so.
+    assert at_start["started_on"] == "analysis/an_01"
+    assert "started_on" not in rundir.read_envelope(cut_off)
     assert (call["record"]["id"], call["record"]["status"]) == ("an_02", "running")
     assert call["record"]["recording_ids"] == ["recording_001"]
     # The same click: the cut-off run's reference, unchanged.
@@ -692,6 +839,91 @@ def test_a_cut_off_job_that_cannot_resume_runs_again_as_a_new_run(
     assert rundir.read_status(new_dir) == JobStatus.COMPLETE
 
 
+def test_the_new_run_names_the_folder_before_it_holds_the_workers_pid(
+    tmp_path, monkeypatch, no_scheduler
+):
+    """A cancel knows the worker of a job run again by ``started_on`` (``local.py``,
+    ``_run_again_in``). A pid written first would be, for a moment, the pid of a
+    process no look could tell from another program's: ``started_on`` is the first
+    thing written into the new run's ``job.json``, before ``moved`` and before the pid.
+    """
+    _stand_in_analysis()
+    root = queue_stand_in.experiment(tmp_path / "study")
+    cut_off = _cut_off_analysis(root, monkeypatch)
+    new_dir = analysis_store.analysis_dir(root, "an_02")
+    seen = []
+
+    def envelope_at(what):
+        def note(*_args, **_kwargs) -> None:
+            envelope = rundir.read_envelope(new_dir) if new_dir.is_dir() else {}
+            seen.append((what, envelope.get("started_on"), envelope.get("pid")))
+
+        return note
+
+    set_pid, tell = rundir.set_pid, worker._tell_queue
+
+    def pid_written(run_dir, pid) -> None:
+        if Path(run_dir) == new_dir:
+            envelope_at("pid")()
+        set_pid(run_dir, pid)
+
+    def queue_told(kind, **body):
+        if kind == "moved":
+            envelope_at("moved")()
+        return tell(kind, **body)
+
+    monkeypatch.setattr(rundir, "set_pid", pid_written)
+    monkeypatch.setattr(worker, "_tell_queue", queue_told)
+
+    assert worker.main([str(cut_off), "--restarted"]) == 0
+
+    assert seen == [("moved", "analysis/an_01", None), ("pid", "analysis/an_01", None)]
+    assert rundir.read_pid(new_dir) == os.getpid()
+
+
+def test_a_cut_off_folder_outside_the_experiment_makes_no_new_run(
+    tmp_path, monkeypatch, no_scheduler
+):
+    """``started_on`` is a path from the experiment's folder, and no experiment file
+    holds an absolute path. A worker started by hand on a folder of another experiment
+    has no such path to write: it says so before it makes anything."""
+    calls = _stand_in_analysis()
+    root = queue_stand_in.experiment(tmp_path / "study")
+    cut_off = _cut_off_analysis(root, monkeypatch)
+    elsewhere = queue_stand_in.experiment(tmp_path / "another_study")
+    monkeypatch.setenv(EXPERIMENT_DIR_ENV, str(elsewhere))
+
+    with pytest.raises(ValueError, match="is not in the experiment"):
+        worker._run_again(cut_off, str(elsewhere))
+
+    assert calls == [] and _analysis_runs(root) == ["an_01"]
+    assert _analysis_runs(elsewhere) == []
+    assert rundir.read_status(cut_off) == JobStatus.RUNNING
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a right of its own there")
+def test_the_folder_is_named_from_the_experiment_through_a_link(tmp_path):
+    """Two ways a link comes into it. A folder of the experiment is itself a link
+    (``analysis`` kept on a larger disk): the path is taken as the two are spelled,
+    since resolving it would take the folder out of the experiment. And the worker was
+    started on another spelling of the experiment's folder: then the links of both are
+    resolved."""
+    root = queue_stand_in.experiment(tmp_path / "study")
+    kept = tmp_path / "a_larger_disk" / "analysis"
+    kept.parent.mkdir()
+    (root / "analysis").rename(kept)
+    (root / "analysis").symlink_to(kept, target_is_directory=True)
+    (kept / "an_01").mkdir()
+    assert worker._started_on(root / "analysis" / "an_01", root) == "analysis/an_01"
+
+    plain = queue_stand_in.experiment(tmp_path / "plain_study")
+    (plain / "analysis" / "an_01").mkdir()
+    spelled = tmp_path / "another_spelling"
+    spelled.symlink_to(plain, target_is_directory=True)
+    assert worker._started_on(spelled / "analysis" / "an_01", plain) == "analysis/an_01"
+    assert worker._started_on(plain / "analysis" / "an_01", spelled) == "analysis/an_01"
+
+
 def test_a_job_started_for_the_first_time_makes_no_new_run(
     tmp_path, monkeypatch, no_scheduler
 ):
@@ -707,6 +939,7 @@ def test_a_job_started_for_the_first_time_makes_no_new_run(
     assert worker.main([str(run_dir)]) == 0
 
     assert _analysis_runs(root) == ["an_01"] and calls[0]["run_dir"] == run_dir
+    assert "started_on" not in calls[0]["envelope"]  # only a job run again names one
     # The record turned running when the worker started, before its runner.
     assert calls[0]["record"]["status"] == "running"
     assert _requests() == [_finished("complete", None)]
@@ -788,6 +1021,8 @@ def test_a_cut_off_training_runs_on_in_its_own_run_directory(
     assert worker.main([str(model_dir), "--restarted"]) == 0
 
     assert calls == [(model_dir, model_id)]
+    # Its command line names its own folder, so it has no other folder to name.
+    assert "started_on" not in rundir.read_envelope(model_dir)
     assert models_store.read_model_yaml(model_dir)["status"] == "running"
     assert [path.name for path in (root / "models").iterdir() if path.is_dir()] == [
         model_id
