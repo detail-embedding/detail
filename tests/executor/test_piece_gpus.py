@@ -40,12 +40,19 @@ itself, through a real scheduler and a real link, is in
 given*), and every look of the combination tests asserts that a piece's two members
 name the same GPUs (``tests/queue_combinations.py``).
 
-**Where it stops.** Two values a worker works out for itself are looked up again
-after the give, and are left as they are: the *name* in ``job.json``'s ``gpus``
-(``gpus.job_gpus``: the worker's environment carries the number and the uuid, and the
-name is the reading's, empty when the GPUs cannot be read), and the number a pool
-worker records for a part (``gpus.recorded_number``, found by uuid in a reading).
-Neither decides which GPU work runs on.
+**The same class inside a worker.** The number a worker records for a part
+(``gpus.recorded_number``) is found by uuid in a reading the worker takes. Where that
+reading failed, it fell back to the process's own count, so a part that ran on GPU 3,
+the one GPU given, was recorded on GPU 0. The number came with the grant
+(``DETAIL_GPUS``, in the order of the process's devices), and is read from there
+(``tests/core/test_gpus.py``).
+
+**Where it stops.** The *name* in ``job.json``'s ``gpus`` (``gpus.job_gpus``) is still
+the name a reading taken by the worker has for the number, and empty when the GPUs
+cannot be read: a worker's environment carries the number and the uuid of each GPU
+and no name, and a name decides nothing. And nothing compares the uuid a piece holds
+with a later reading: what a number that names another uuid by then should mean for
+a piece that is still at work is not decided (``DESIGN_PLAN.md`` §6).
 """
 
 from __future__ import annotations
