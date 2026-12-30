@@ -207,6 +207,50 @@ def test_a_model_that_appears_drops_its_label(qapp, monkeypatch, real_machine):
     assert _rows(combo) == [("sam3", True)]
 
 
+def test_typing_in_the_embedding_form_does_not_look_at_the_disk_each_time(
+    qapp, monkeypatch, real_machine
+):
+    """The launch window reads a form's ``validation_error`` again at every change of any
+    input, to grey Run with the reason. The embedding form's asks whether the selected
+    model is installed, which is a look in the model cache on disk (``is_installed``):
+    asked at every keystroke of the track ids box, that was a disk read on the UI thread
+    for each one, and slow where the cache is on a network drive. So the form believes
+    its last look for a short while (``_INSTALL_LOOK_S``), for the same model and size.
+    A later look is a new one, so a model installed meanwhile is seen."""
+    from detail.gui.modules import embedding
+
+    monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
+    monkeypatch.setattr("detail.core.utils.mps_available", lambda: True)
+    installed = {"value": True}
+    looks = []
+
+    def is_installed(*args, **_kwargs):
+        looks.append(args)
+        return installed["value"]
+
+    monkeypatch.setattr("detail.api.models.is_installed", is_installed)
+    clock = {"now": 100.0}
+    monkeypatch.setattr(embedding.time, "monotonic", lambda: clock["now"])
+    widget = _pickers()["embedding"].config_widget()
+    widget._all_tracks.setChecked(False)
+
+    looks.clear()
+    widget.validation_error()
+    first = len(looks)
+    assert first > 0  # the look is real: with none, the count below proves nothing
+    for text in ("1", "1,", "1, 2", "1, 2, 3"):
+        widget._tracks.setText(text)
+        widget.validation_error()
+    assert len(looks) == first, "an edit of another field looked at the disk again"
+
+    # Uninstalled meanwhile: seen once the last look is old, not before.
+    installed["value"] = False
+    assert "not installed" not in (widget.validation_error() or "")
+    clock["now"] += embedding._INSTALL_LOOK_S
+    assert "not installed" in widget.validation_error()
+    assert len(looks) > first
+
+
 # --------------------------------------------------------------------------- #
 # Every picker, one rule
 # --------------------------------------------------------------------------- #

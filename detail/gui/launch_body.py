@@ -201,6 +201,9 @@ class LaunchBody(QObject):
                 self._form.load_config(config)
         finally:
             self._quiet -= 1
+        # The settings loaded may have moved the form's choice of upstream run after the
+        # recordings were installed, with no signal from the form (:meth:`_apply`).
+        self.coverage_changed.emit()
         self._show_unrestored(config)
         # A pick that lands inside Advanced settings must not be buried by it. `showEvent`
         # applies the same rule when a form is seeded before the window is shown; this is
@@ -326,8 +329,15 @@ class LaunchBody(QObject):
         """Install a resolved selection in the form, noting which recordings it was.
 
         The form's coverage answers for these recordings and no others. Noted first:
-        applying emits ``coverage_changed``, and the host re-marks its rows from inside
-        it.
+        applying may emit ``coverage_changed``, and the host re-marks its rows from
+        inside it.
+
+        **The body says ``coverage_changed`` itself once the selection is installed.** A
+        form says it when its user changes the upstream run; not every form says it when
+        its picker is filled (the analysis forms' pickers do not). After a Start from
+        pick the form is a new one, whose chosen upstream run need not be the old
+        form's: left to the form, the analysis window kept the old form's rows greyed
+        and sent the launch a recording the new run does not cover.
         """
         self._resolved_ids = {recording.id for recording in selected}
         self._quiet += 1
@@ -335,6 +345,7 @@ class LaunchBody(QObject):
             self._form.apply_recordings(selected, resolved)
         finally:
             self._quiet -= 1
+        self.coverage_changed.emit()
         if not self._quiet:
             self.changed.emit()
 
