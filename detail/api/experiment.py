@@ -7966,11 +7966,12 @@ class Experiment:
         A *completed* analysis run is self-contained (it copied the derived values
         into its own CSVs), so it never blocks deleting its source runs — the
         analogue of the dataset/model lineage-dangle. Blocked only while the run is
-        still active.
+        still active, or while queued work reads it (an export of it; §6 *What waits is
+        protected from deletion*).
 
         Raises:
             FileNotFoundError: If no such analysis run exists.
-            ValueError: If the run is still active.
+            ValueError: If the run is still active, or queued work reads it.
         """
         record = analysis_store.read_analysis_yaml(  # FileNotFoundError if absent
             analysis_store.analysis_dir(self._dir, run_id)
@@ -7980,6 +7981,10 @@ class Experiment:
             raise ValueError(
                 f"analysis run {run_id!r} is still active — cancel it first"
             )
+        refuse_if_read(
+            f"analysis run {run_id}",
+            queued_readers(self.dir, run=("analysis", run_id)),
+        )
         analysis_store.delete_analysis(self._dir, run_id)
 
     # --- Credentials and model install (Section 5) -------------------------- #

@@ -47,6 +47,10 @@ changed what waiting work reads without being one of the deletes that asked:
   ids are given out again: cleared and redrawn, the arena came back under the same id
   and the run kept to the new region without a word.
 
+**An analysis was one more.** An export of an analysis lists the analysis among what it
+reads, as every export lists its subject, and the delete of an analysis asked only
+whether the analysis itself waits. It went ahead, and the export found nothing to write.
+
 One test for each row of the design text's table (:data:`ROWS`). Each writes
 ``queue.json`` by hand with the entry that reads the target, as its launch would have
 added it, and the record of that entry's run (``tests/queue_files.py``). No scheduler
@@ -338,6 +342,17 @@ def _tracking_record(experiment: Experiment, status: str) -> None:
     )
 
 
+def _analysis_an_export_reads(experiment: Experiment) -> tuple[dict, Path]:
+    run_dir = queue_files.job_run(
+        experiment, "analysis", "an_01", "complete", **_LOCATION
+    )
+    entry = _reading(
+        queue_files.job_entry(experiment, "export", "export_01", label="export"),
+        (None, "analysis", "an_01"),
+    )
+    return entry, run_dir
+
+
 def _own_entry(kind: str, run_id: str, label: str, **record):
     def make(experiment: Experiment) -> tuple[dict, Path]:
         run_dir = queue_files.job_run(experiment, kind, run_id, "pending", **record)
@@ -488,6 +503,14 @@ ROWS = [
         refusal="analysis run an_01 is used by location an_01 waiting in the queue "
         "(location).",
         own=True,
+    ),
+    Row(
+        name="Experiment.delete_analysis, an analysis an export reads",
+        make=_analysis_an_export_reads,
+        reader=_job_record("export", "export_01"),
+        delete=lambda e: e.delete_analysis("an_01"),
+        refusal="analysis run an_01 is used by export export_01 waiting in the "
+        "queue (export).",
     ),
     Row(
         name="Experiment.delete_export",
