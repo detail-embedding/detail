@@ -132,6 +132,11 @@ _QUEUE_FORMAT = "queue_file"
 _REQUEST_FORMAT = "queue_request"
 #: How far a process's start may be from the one a record gives for its pid.
 _START_SLACK_S = 1.0
+#: For how long after a process of a GPU piece was found gone a reading may still list
+#: it, with its memory. A process reads as gone (a zombie) from the moment its first
+#: thread has ended, and the driver lists it until its memory is given back: 0.21 s
+#: and 0.26 s later for 4.3 GB on a 2080 Ti, measured under load.
+GONE_GPU_PROCESS_S = 5.0
 
 # The values format 1 gives the members that say what a scheduler must do. A value
 # outside its list was written by a newer Detail. ``chain``, the step states ``waiting``
@@ -433,6 +438,7 @@ class _GpuWatch:
         self._wake = threading.Event()
         self._stopped = False
         self._last: gpu_state.GpuReading | None = None
+        self._last_began = float("-inf")
         self._reading_since: float | None = None
         self._reads = 0
         self._thread = threading.Thread(
@@ -448,9 +454,11 @@ class _GpuWatch:
                 if self._stopped:
                     return
                 self._reading_since = time.monotonic()
+                began = self._reading_since
             reading, failed = self._read_once()
             with self._read:
                 self._last = reading
+                self._last_began = began
                 self._reading_since = None
                 self._reads += 1
                 self._read.notify_all()
@@ -492,14 +500,18 @@ class _GpuWatch:
             self._wake.set()
             self._read.wait_for(lambda: self._reads >= wanted, timeout=timeout_s)
 
-    def latest(self) -> gpu_state.GpuReading:
+    def latest(self) -> tuple[gpu_state.GpuReading, float]:
         """The last reading, or ``READ_TOO_LONG`` while a read is taking too long or
-        none has returned yet."""
+        none has returned yet, and when the read that gave it began
+        (``time.monotonic``): a process that ended after then may still be in it.
+        ``-inf`` with ``READ_TOO_LONG``."""
         with self._lock:
             since = self._reading_since
             if since is not None and time.monotonic() - since > GPU_READ_TIMEOUT_S:
-                return gpu_state.READ_TOO_LONG
-            return self._last if self._last is not None else gpu_state.READ_TOO_LONG
+                return gpu_state.READ_TOO_LONG, float("-inf")
+            if self._last is None:
+                return gpu_state.READ_TOO_LONG, float("-inf")
+            return self._last, self._last_began
 
     def stop(self) -> None:
         with self._lock:
@@ -569,6 +581,10 @@ class Scheduler:
         # pid -> (its start, the GPUs its piece was given): the processes that keep
         # their GPUs taken until they are gone, whatever became of their piece.
         self._gpu_processes: dict[int, tuple[float, frozenset[int]]] = {}
+        # pid -> when one of those was found gone (``time.monotonic``). A reading that
+        # began before then, or up to GONE_GPU_PROCESS_S after, may still list it, and
+        # there its memory is Detail's own.
+        self._gone_gpu_processes: dict[int, float] = {}
         #: Each process this scheduler started that has not been seen ended: its
         #: ``Popen``, its entry's id and its module (:meth:`_note_ended_children`).
         self._children: list[tuple] = []
@@ -1734,9 +1750,25 @@ class Scheduler:
     # ----------------------------------------------------------- 3: the GPUs
     def _take_reading(self) -> None:
         """The last reading of the GPUs, and each GPU's ``use`` for ``queue.json``."""
-        reading = self._watch.latest() if self._watch is not None else self._reading
+        if self._watch is not None:
+            reading, began = self._watch.latest()
+        else:
+            reading, began = self._reading, float("inf")  # given, never an older read
         self._reading = reading
         self._forget_gone_gpu_processes()
+        # A worker that was found gone is still in the readings for a moment, with its
+        # memory. The GPUs are read less often than they are looked at, so the tick
+        # that finds it gone has a reading from before; and the driver lists a process
+        # until its memory is given back, a little after it reads as gone. Counted as
+        # another program's, that memory made the GPU read `other` at a hand-over, and
+        # the next piece was told to wait for a program that was never there. It is
+        # Detail's own in every reading that began up to GONE_GPU_PROCESS_S after the
+        # worker was found gone.
+        self._gone_gpu_processes = {
+            pid: gone
+            for pid, gone in self._gone_gpu_processes.items()
+            if began <= gone + GONE_GPU_PROCESS_S
+        }
         taken = self._taken_gpus()
         # Whose memory is whose matters only where the driver gives a listed process a
         # figure: nothing else is taken off a GPU's memory in use (`in_use_by_others`).
@@ -1748,6 +1780,7 @@ class Scheduler:
             for process in gpu.compute_processes
         )
         own = self._own_pids() if figured else frozenset()
+        own |= frozenset(self._gone_gpu_processes)
         rows = []
         for gpu in reading.gpus:
             mps = gpu.uuid == "mps"
@@ -1913,11 +1946,15 @@ class Scheduler:
 
     def _forget_gone_gpu_processes(self) -> None:
         """Let go of the GPUs of a remembered process that is gone, or whose pid now
-        belongs to another process. One whose start cannot be read stays."""
+        belongs to another process. One whose start cannot be read stays.
+
+        When it was found gone is kept, for the readings that may still list it
+        (:meth:`_take_reading`)."""
         for pid, (started, _numbers) in list(self._gpu_processes.items()):
             now = processes.process_start(pid)
             if now is None or not self._same_start(started, now):
                 del self._gpu_processes[pid]
+                self._gone_gpu_processes[pid] = time.monotonic()
 
     def _own_pids(self) -> frozenset[int]:
         """Detail's own processes, whose GPU memory is not "another program's": this
