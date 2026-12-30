@@ -356,11 +356,18 @@ def _queue_notice() -> str:
     with nothing to say. So the file is read once here first: a file that cannot be
     read raises, the caller logs it, and the notice on show stays as it was.
 
+    A computer whose id cannot be read has no queue folder, and nothing is queued on
+    it (every launch needs that id): the queue has nothing to say there. That is not
+    a failed read, and is not logged at every check.
+
     Raises:
         StoredFormatError: ``queue.json`` cannot be read.
-        ComputerIdError, OSError: the queue folder cannot be named or read.
+        OSError: the system refused the read.
     """
-    queue_store.read_queue()  # off-thread
+    try:
+        queue_store.read_queue()  # off-thread
+    except experiment_lock.ComputerIdError:
+        return ""
     queue = Queue.local()  # off-thread
     said = (queue.restart_notice(), queue.rebuilt_notice())
     return " ".join(text for text in said if text)

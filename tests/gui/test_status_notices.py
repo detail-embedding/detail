@@ -74,6 +74,7 @@ from detail.gui import requirements  # noqa: E402
 from detail.gui.app import MainWindow  # noqa: E402
 from detail.gui.status_color import warn_ink  # noqa: E402
 from detail.gui.status_notice import StatusNotice  # noqa: E402
+from detail.storage import experiment_lock  # noqa: E402
 from detail.storage import locations  # noqa: E402
 from tests import code_package  # noqa: E402
 from tests import lock_stand_in as other  # noqa: E402
@@ -822,6 +823,23 @@ def test_a_queue_read_that_fails_is_logged_and_hides_no_other_fact(
         held=True, code_changed=False, queue_notice=None
     )
     assert "could not read the job queue for its notice" in caplog.text
+
+
+def test_a_computer_with_no_id_has_no_queue_and_nothing_to_say(
+    package, monkeypatch, caplog
+):
+    """No queue folder can be named there, so nothing is queued. That is an answer,
+    not a read that failed: it is not logged at every check, for as long as the app
+    is open."""
+    monkeypatch.setattr(
+        gui_app.queue_store,
+        "read_queue",
+        _raises(experiment_lock.ComputerIdError("this computer has no id")),
+    )
+    with caplog.at_level(logging.WARNING):
+        facts = gui_app._status_facts(None)
+    assert facts.queue_notice == ""
+    assert "job queue" not in caplog.text
 
 
 @pytest.mark.parametrize("showing", [False, True], ids=["hidden", "showing"])
