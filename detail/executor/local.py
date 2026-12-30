@@ -12,12 +12,15 @@ job's worker, or the run's coordinator, when it gives the work its GPUs or its s
 calls it.
 """
 
+import contextlib
+import functools
 import os
 import signal
 import subprocess
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -32,6 +35,7 @@ from detail.core import processes
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
+from detail.core.errors import StillRunningError
 from detail.core.errors import StoredFormatError
 from detail.core.errors import UnreadableFileError
 from detail.core.gpus import GrantedGpu
@@ -134,15 +138,16 @@ def _kill_tree(pid: int, *, force: bool) -> None:
             capture_output=True,
         )
         return
+    stop = signal.SIGKILL if force else signal.SIGTERM
     try:
-        os.killpg(os.getpgid(pid), signal.SIGKILL if force else signal.SIGTERM)
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, stop)
+        else:
+            # Every process Detail starts leads its own group. One that does not is in
+            # somebody else's (a shell's, say), which is not ours to stop.
+            os.kill(pid, stop)
     except (ProcessLookupError, PermissionError):
         pass  # gone, or (recycled pid) not ours to signal — don't crash the caller
-
-
-#: How long to wait for ``ps`` before treating it as unanswerable. Generous: it is a cheap
-#: command, and the cost of being wrong is refusing a legitimate retry, not corrupting anything.
-_PS_TIMEOUT_S = 10
 
 
 #: Letter case (and the slash) folded where the system does not tell two spellings of a
@@ -179,98 +184,89 @@ def is_argument(mark: str, arguments: list[str]) -> bool:
     return any(_fold_path(argument) == wanted for argument in arguments)
 
 
-def _windows_command_line(pid: int) -> str | None:
-    """The command line of process ``pid`` on Windows, or ``None`` when it cannot be
-    read: the process ended a moment ago, or this user may not look at it.
+def _arguments(pid: int) -> list[str] | None:
+    """The command line of process ``pid`` in pieces; empty for a process that is not
+    this user's or has ended, and ``None`` when it could not be read.
 
-    Read in this process (``psutil``), in about a millisecond. It was read by starting a
-    PowerShell, which took 0.6 s at the least and longer on a busy computer. The job
-    queue's scheduler asks once for every process it follows, in its one loop: with a
-    dozen runs starting it answered no request for more than ten seconds, and every
-    launch meanwhile was told the queue did not answer.
+    Read in this process (``psutil``), in about a millisecond, on every system. No
+    program is started for it: a PowerShell took 0.6 s at the least, which stopped the
+    queue's scheduler from answering, and a ``ps`` that was missing, failed or hung made
+    every process on the computer pass for a worker.
+
+    **A process this user may not look at is not Detail's.** Every system shows a user
+    the command lines of their own processes, so a refusal is an answer. It was read as
+    "cannot tell, so ours" once: on Windows about one process in five is refused, and a
+    cancel of a job whose number had gone to one of them would have stopped that process
+    and everything below it.
     """
     import psutil
 
     try:
-        arguments = psutil.Process(pid).cmdline()
-    except (psutil.Error, OSError):
+        process = psutil.Process(pid)
+        try:
+            return process.cmdline()
+        except psutil.AccessDenied:
+            if os.name != "nt" and process.uids().real == os.getuid():
+                return None  # this user's own, and refused all the same (macOS)
+            return []
+    except psutil.Error:  # it ended, or is a zombie
+        return []
+    except OSError:
         return None
-    return " ".join(arguments) or None  # empty: the system would not show it
-
-
-def _ps_command_line(pid: int) -> str | None:
-    """The command line of process ``pid`` by ``ps``, or ``None`` when ``ps`` gave no
-    answer.
-
-    Every way of *failing to get an answer* has to give the same answer, and it has to be
-    the conservative one. This used to treat "ps could not be launched" as "assume it is
-    ours" and "ps ran and failed" as "not ours": the same situation, opposite conclusions,
-    and the second is the dangerous direction. Callers ask this to decide whether a worker
-    is still working (`live_process_pid`), so a False there says a live process is finished
-    and lets a re-submit stack a second one on the same weights and the same device. That
-    is #280's incident, reachable from a transient `ps` failure on a loaded box.
-
-    The timeout is the same rule for the same reason: unbounded, a wedged `ps` hangs
-    whoever asked, and the callers are reconcile and re-submit paths.
-    """
-    try:
-        out = subprocess.run(
-            # -ww: unlimited width. Without it, ps truncates the command column at
-            # the (tty-less) default ~80 cols, dropping the run-dir path at the end
-            # of a long command line so the guard never matches (Linux CI).
-            ["ps", "-ww", "-p", str(pid), "-o", "command="],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_PS_TIMEOUT_S,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if out.returncode != 0:
-        # `ps -p` also exits non-zero for "no such process", which sounds like it would now
-        # call a dead pid alive. It cannot: both callers are `_alive(pid) and
-        # _is_our_worker(...)`, so a pid that is already gone never reaches here. What is
-        # left is the gap between those two calls, where "assume still ours" is the
-        # conservative answer and the next poll corrects it.
-        return None
-    return out.stdout
-
-
-def _command_line(pid: int) -> str | None:
-    """The command line of process ``pid``, or ``None`` when it cannot be read."""
-    return _windows_command_line(pid) if os.name == "nt" else _ps_command_line(pid)
 
 
 def process_is_ours(pid: int, mark: str) -> bool:
-    """Whether ``mark`` is on the command line of process ``pid``.
+    """Whether ``mark`` is on the command line of process ``pid``: for a caller that asks
+    whether its process still **lives**.
 
     A pid alone does not say which process it names: the system gives a stopped
     process's id to a later one. A process Detail starts has something of its own on its
     command line (a worker and a coordinator, their run directory), so a pid whose
     command line does not hold it now belongs to another process. It is how the job
     queue's scheduler believes a pid it stored (``DESIGN_PLAN.md`` §6 *The scheduler
-    process*), and what :func:`_is_our_worker` asks for a run directory.
+    process*).
+
+    **Never the question to ask before stopping a process**: see :func:`_may_stop`.
 
     Returns:
-        ``False`` only when the command line was read and does not hold ``mark``. When
-        it cannot be read (the lookup could not be started, failed, or took too long),
-        ``True``: the caller has already found the pid alive, and taking a live process
-        for a finished one is the dangerous mistake.
+        ``True`` also when the command line could not be read: the caller has already
+        found the pid alive, and taking a live process for a finished one starts a
+        second one on the same files and the same GPU.
     """
-    command_line = _command_line(pid)
-    if command_line is None:
-        return True  # can't check, not "not ours": the active-status guard decides
-    return on_command_line(mark, command_line)
+    arguments = _arguments(pid)
+    return arguments is None or on_command_line(mark, " ".join(arguments))
+
+
+def _runs_in(pid: int, run_dir: Path) -> bool | None:
+    """Whether process ``pid`` is a worker or a coordinator of ``run_dir``: it has that
+    folder, whole, as one of its arguments (``… detail.executor.worker <run_dir>``).
+    ``None`` when its command line could not be read.
+
+    The whole argument, so a program that has a file of the folder open (``tail -f
+    <run_dir>/worker.log``), and the run whose folder's name only starts the same, are
+    not taken for it."""
+    arguments = _arguments(pid)
+    if arguments is None:
+        return None
+    mark = str(run_dir)
+    return is_argument(mark, arguments) or is_argument(
+        os.path.realpath(mark), arguments
+    )
 
 
 def _is_our_worker(pid: int, run_dir: Path) -> bool:
-    """Best-effort identity guard against PID reuse: the worker is launched as
-    ``… detail.executor.worker <run_dir>``, so its unique run-dir path must
-    appear in the process command line (:func:`process_is_ours`). A recycled pid won't
-    match → we don't kill it (and so never force-kill an unrelated process tree). If the
-    command line can't be read, fall back to the active-status guard."""
-    return process_is_ours(pid, str(run_dir))
+    """Whether ``pid`` is still this run's process, for a caller that asks whether the
+    run's process **lives**. One that cannot be read counts as living, as in
+    :func:`process_is_ours`."""
+    return _runs_in(pid, run_dir) is not False
+
+
+def _may_stop(pid: int, run_dir: Path) -> bool:
+    """Whether ``pid`` may be stopped as this run's process: only when it was just read,
+    and is. **Not knowing is a no here.** The two mistakes are not alike: a process left
+    alone is reported, and can be stopped again; another program's that was stopped
+    cannot be put back."""
+    return _runs_in(pid, run_dir) is True
 
 
 def worker_alive(run_dir: Path | str) -> bool:
@@ -763,11 +759,56 @@ def kill_coordinator(run_dir: Path | str, pid: int | None) -> None:
     """Forcefully kill a run's coordinator process group (so it can't launch the next
     recording after a cancel). Force so ``taskkill`` gets ``/F`` on Windows — a graceful
     close a detached console process ignores; the coordinator has no cleanup that must
-    run (``cancel_run`` writes the terminal status). No-op if gone or not ours."""
-    if pid is None or not _is_our_worker(pid, Path(run_dir)):
+    run (``cancel_run`` writes the terminal status). No-op if gone or not ours.
+
+    Returns once it is gone, so what the caller reads next is written by nobody.
+
+    Raises:
+        StillRunningError: it could not be stopped, or not told from another program's.
+    """
+    if pid is not None:
+        run_dir = Path(run_dir)
+        _stop_and_wait(pid, lambda: _may_stop(pid, run_dir), run_dir, forces=(True,))
+
+
+#: How long a process is given to go after each way of stopping it: asked, then forced.
+_STOP_WAIT_S = {False: 2.0, True: 10.0}
+
+
+def _stop_and_wait(
+    pid: int, ours: Callable[[], bool], run_dir: Path, *, forces: Sequence[bool]
+) -> None:
+    """Stop process ``pid`` of ``run_dir`` with everything it started, and wait until it
+    is gone.
+
+    **``ours`` is asked again right before each stop**, with the pid kept from being
+    given to another process meanwhile (``processes.held``). Asked once at the start of
+    a cancel, the answer was up to five seconds old when it was acted on.
+
+    Raises:
+        StillRunningError: the process is still there, or it is there and could not be
+            told from another program's, and was left alone.
+    """
+    for force in forces:
+        with processes.held(pid):
+            if not (_alive(pid) and ours()):
+                break
+            _kill_tree(pid, force=force)
+        deadline = time.monotonic() + _STOP_WAIT_S[force]
+        while _alive(pid) and ours() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    if not _alive(pid):
         return
-    if _alive(pid):
-        _kill_tree(pid, force=True)
+    if ours():
+        raise StillRunningError(
+            f"Process {pid} of {run_dir.name} could not be stopped and still runs. "
+            "Nothing was recorded as cancelled. Try again, or end the process yourself."
+        )
+    if _runs_in(pid, run_dir) is None:
+        raise StillRunningError(
+            f"Detail could not tell whether process {pid} is the one of {run_dir.name}, "
+            "so it was left running. Nothing was recorded as cancelled. Try again."
+        )
 
 
 def request_stop(run_dir: Path | str) -> None:
@@ -832,8 +873,16 @@ def cancel_run_dir(
     A job a restart cut off, and that still says ``running``, ends ``cancelled`` with
     :data:`CUT_OFF_THEN_CANCELLED`.
 
+    **Nothing on the way to the worker may stop the cancel from reaching it**: not a
+    queue that cannot be read or written, nor a marker that cannot be written (a full
+    disk, which the job may be what is filling), nor a ``job.json`` that cannot be read.
+    And ``cancelled`` is written only once the worker is gone.
+
     Raises:
-        QueueRefusedError: the scheduler refused the ``cancel``. Nothing was cancelled.
+        StillRunningError: the worker could not be stopped, or not told from another
+            program's. Nothing is recorded as cancelled.
+        OSError, StoredFormatError: the worker is stopped, and ``job.json`` could not be
+            read or written to say so.
     """
     run_dir = Path(run_dir)
     entry = _entry_of(run_dir)
@@ -841,29 +890,54 @@ def cancel_run_dir(
     if entry is not None:
         if queue_store.cut_off_pieces(entry):
             said = CUT_OFF_THEN_CANCELLED
-        queue_store.tell_cancel(entry["id"])
-    rundir.request_cancel(run_dir)
-    if pid is None:
-        pid = rundir.read_pid(run_dir)
-        # Don't signal a recycled pid that is no longer our worker (PID reuse guard).
-        killable = pid is not None and _is_our_worker(pid, run_dir)
+        # Refused or not, the job is stopped: the marker below is what keeps a worker
+        # the queue starts later from running it.
+        with contextlib.suppress(QueueRefusedError):
+            queue_store.tell_cancel(entry["id"])
+    with contextlib.suppress(OSError):
+        # The status written below says the same to a worker that starts later.
+        rundir.request_cancel(run_dir)
+    unreadable = None
+    if pid is not None:
+        pids, ours = [pid], lambda _pid: True
     else:
-        killable = True
+        # A recorded pid may be another program's by now (:func:`_may_stop`).
+        ours = functools.partial(_may_stop, run_dir=run_dir)
+        try:
+            recorded = rundir.read_pid(run_dir)
+            pids = [] if recorded is None else [recorded]
+        except FileNotFoundError:
+            raise
+        except (OSError, StoredFormatError) as error:
+            unreadable = error
+            pids = _processes_of(run_dir)
     deadline = time.monotonic() + max(grace_s, 0.0)
-    while time.monotonic() < deadline:
-        if not killable or not _alive(pid) or _status_or_none(run_dir) in _TERMINAL:
-            break
-        time.sleep(0.1)
-    if killable and _alive(pid):
-        _kill_tree(pid, force=False)
-        hard = time.monotonic() + 2.0
-        while time.monotonic() < hard and _alive(pid):
+    for each in pids:
+        while (
+            time.monotonic() < deadline
+            and _alive(each)
+            and _status_or_none(run_dir) not in _TERMINAL
+            and ours(each)
+        ):
             time.sleep(0.1)
-        if _alive(pid):
-            _kill_tree(pid, force=True)
+        _stop_and_wait(
+            each, functools.partial(ours, each), run_dir, forces=(False, True)
+        )
+    if unreadable is not None:
+        raise unreadable
     status = _status_or_none(run_dir)
     if status is not None and status not in _TERMINAL:
         rundir.set_status(run_dir, JobStatus.CANCELLED, error=said)
+
+
+def _processes_of(run_dir: Path) -> list[int]:
+    """Every live process of ``run_dir``, looked for among all of this computer's: for a
+    run whose recorded pid cannot be read."""
+    import psutil
+
+    return [
+        pid for pid in psutil.pids() if pid != os.getpid() and _may_stop(pid, run_dir)
+    ]
 
 
 def _status_or_none(run_dir: Path) -> JobStatus | None:
@@ -886,7 +960,7 @@ def _entry_of(run_dir: Path) -> dict | None:
     or its folder cannot be named, since neither may stop a cancel."""
     try:
         return queue_store.entry_of_run_dir(run_dir)
-    except (StoredFormatError, experiment_lock.ComputerIdError):
+    except (OSError, StoredFormatError, experiment_lock.ComputerIdError):
         return None
 
 
@@ -898,7 +972,7 @@ def _queue_lists(run_dir: Path) -> bool:
     to settle."""
     try:
         listed = queue_store.entry_of_run_dir(run_dir) is not None
-    except StoredFormatError:
+    except (OSError, StoredFormatError):
         return True
     except experiment_lock.ComputerIdError:
         return False  # no queue folder can be named, so no queue lists it

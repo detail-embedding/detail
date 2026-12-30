@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from collections.abc import Iterator
 from collections.abc import Sequence
 
 #: ``OpenProcess`` access that a process of another user or a higher integrity still grants.
@@ -38,6 +39,34 @@ def windows_process_running(pid: int) -> bool:
         return _winapi.GetExitCodeProcess(handle) == _STILL_ACTIVE
     finally:
         _winapi.CloseHandle(handle)
+
+
+@contextlib.contextmanager
+def held(pid: int) -> Iterator[None]:
+    """Keep the number ``pid`` with the process that has it now, for a caller that asks
+    whose process it is and then acts on the number.
+
+    Windows gives a stopped process's number to a new one within a few hundred process
+    starts, but never while a handle to the stopped one is open: this keeps one open.
+    Elsewhere numbers go round the whole range before one comes back, and there is
+    nothing to keep open: the caller asks immediately before it acts.
+    """
+    if os.name != "nt":
+        yield
+        return
+    import _winapi
+
+    try:
+        handle = _winapi.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    except (
+        OSError
+    ):  # gone, or not this user's to open: the caller's question says which
+        handle = None
+    try:
+        yield
+    finally:
+        if handle is not None:
+            _winapi.CloseHandle(handle)
 
 
 def process_start(pid: int) -> float | None:

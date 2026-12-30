@@ -73,6 +73,8 @@ from detail.core.dataclasses import (
     reconciled_status,
 )
 from detail.core.errors import QueueNotAnsweringError
+from detail.core.errors import QueueRefusedError
+from detail.core.errors import StillRunningError
 from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
 from detail.core.ids import sorted_by_id
@@ -5251,11 +5253,19 @@ class Experiment:
         cut_off = queue_store.cut_off_pieces(
             self._tell_queue_of_cancel("distill", run_id)
         )
-        distill_store.request_cancel(self._dir, run_id)
-        kill_coordinator(
-            distill_store.run_dir(self._dir, run_id),
-            distill_store.read_coordinator_pid(self._dir, run_id),
-        )
+        with contextlib.suppress(
+            OSError
+        ):  # a full disk: the processes are stopped below
+            distill_store.request_cancel(self._dir, run_id)
+        # Each process of the run is stopped, whatever happened to the one before it.
+        failed: list[Exception] = []
+        try:
+            kill_coordinator(
+                distill_store.run_dir(self._dir, run_id),
+                distill_store.read_coordinator_pid(self._dir, run_id),
+            )
+        except StillRunningError as error:
+            failed.append(error)
         stages = dict(record.get("stages") or {})
         for name in distill_stage_names(record):
             stage = dict(stages.get(name) or {})
@@ -5264,7 +5274,11 @@ class Experiment:
                 if run_dir is not None:
                     if name in cut_off:
                         mark_cut_off_cancelled(run_dir)
-                    cancel_run_dir(run_dir)
+                    try:
+                        cancel_run_dir(run_dir)
+                    except (StillRunningError, StoredFormatError, OSError) as error:
+                        failed.append(error)
+                        continue
                     try:
                         stage["status"] = rundir.read_status(run_dir).value
                     except (FileNotFoundError, KeyError, ValueError):
@@ -5274,6 +5288,10 @@ class Experiment:
                 else:
                     stage["status"] = "cancelled"
                 stages[name] = stage
+        if failed:
+            # The record stays active: something of the run may still run, and only an
+            # active run can be cancelled again.
+            raise failed[0]
         record["stages"] = stages
         final_status = (stages.get(distill_final_stage(record)) or {}).get("status")
         record["status"] = (
@@ -6714,10 +6732,12 @@ class Experiment:
         """
         try:
             entry = queue_store.find_entry(self.dir, step_kind, run_id)
-        except (StoredFormatError, experiment_lock.ComputerIdError):
+        except (OSError, StoredFormatError, experiment_lock.ComputerIdError):
             return None
         if entry is not None:
-            queue_store.tell_cancel(entry["id"])
+            # Refused or not, the run's own processes are stopped and its marker written.
+            with contextlib.suppress(QueueRefusedError):
+                queue_store.tell_cancel(entry["id"])
         return entry
 
     def _end_run_cancelled(
@@ -6732,19 +6752,33 @@ class Experiment:
                 workers are gone and their jobs still say ``running``.
             not_started: The recordings the queue cancelled one by one while they
                 waited. Where no coordinator has recorded one, it is recorded here.
+
+        **One process that cannot be stopped keeps none of the others running.** Each is
+        tried; then the first failure is raised, and the run's record stays active, so
+        that the cancel can be asked for again.
+
+        Raises:
+            StillRunningError: a process of the run could not be stopped.
+            OSError, StoredFormatError: a recording's files could not be read or written.
         """
         record = runs_store.read_run(self._dir, run_id)
         if record.get("status") not in ACTIVE_STATUSES:
             return
-        runs_store.request_cancel(
-            self._dir, run_id
-        )  # cooperative stop for the coordinator
+        with contextlib.suppress(
+            OSError
+        ):  # a full disk: the processes are stopped below
+            # cooperative stop for the coordinator
+            runs_store.request_cancel(self._dir, run_id)
+        failed: list[Exception] = []
         # Kill the coordinator so it can't launch the next recording before it notices
         # the flag; its own finalize and this record write both converge on cancelled.
-        kill_coordinator(
-            runs_store.run_dir(self._dir, run_id),
-            runs_store.read_coordinator_pid(self._dir, run_id),
-        )
+        try:
+            kill_coordinator(
+                runs_store.run_dir(self._dir, run_id),
+                runs_store.read_coordinator_pid(self._dir, run_id),
+            )
+        except StillRunningError as error:
+            failed.append(error)
         # Read again, now that nothing writes the record any more: a recording the
         # coordinator started between the read above and its kill is in the record
         # only now, and its worker is still running. One it started and had not
@@ -6766,15 +6800,21 @@ class Experiment:
                         experiment_store.recording_path(self._dir, recording_id)
                         / module.output_path(stage_run_id).rstrip("/")
                     )
-                info["status"] = self.get_recording(recording_id).cancel_run(
-                    module_id, stage_run_id
-                )
+                try:
+                    info["status"] = self.get_recording(recording_id).cancel_run(
+                        module_id, stage_run_id
+                    )
+                except (StillRunningError, StoredFormatError, OSError) as error:
+                    failed.append(error)
+                    continue
                 if was_cut_off and info["status"] == JobStatus.CANCELLED.value:
                     info["error"] = CUT_OFF_THEN_CANCELLED
             else:
                 info["status"] = "cancelled"
                 if recording_id in not_started:
                     info["error"] = CANCELLED_BEFORE_START
+        if failed:
+            raise failed[0]
         # A recording the queue cancelled alone, before any coordinator ran to record it.
         for recording_id in record.get("recording_ids") or []:
             if recording_id in not_started and recording_id not in per_recording:

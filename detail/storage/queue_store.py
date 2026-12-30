@@ -1190,10 +1190,15 @@ def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
         ``False``, and nothing is raised, when no scheduler took the request: none
         answered in ``ANSWER_WAIT_S`` (the request stays in the folder for the next
         scheduler), or none runs and none can be started from this process's code,
-        which changed since the process started (the request is not sent).
+        which changed since the process started (the request is not sent). For a whole
+        entry, also when the queue cannot be reached at all: its folder cannot be
+        written, or no scheduler can be started. The cancel of a run then goes on to the
+        run's own processes and records.
 
     Raises:
         QueueRefusedError: the scheduler refused the request; the message is its own.
+        OSError, CodeCopyError, ComputerIdError: the queue cannot be reached, for one
+            recording of an entry. Nothing else would keep that recording from running.
     """
     body = {"entry_id": entry_id}
     if recording_id is not None:
@@ -1202,6 +1207,10 @@ def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
         # The wait is read here, not bound as a default: a test shortens it.
         ask("cancel", body, timeout_s=ANSWER_WAIT_S)
     except (QueueNotAnsweringError, CodeChangedError):
+        return False
+    except (OSError, CodeCopyError, experiment_lock.ComputerIdError):
+        if recording_id is not None:
+            raise
         return False
     return True
 

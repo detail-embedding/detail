@@ -55,6 +55,7 @@ from detail.core.errors import QueueError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
 from detail.core.errors import UnreadableFileError
+from detail.core.errors import StillRunningError
 from detail.executor import local
 from detail.executor import rundir
 from detail.executor.handles import ExecutorRunHandle
@@ -1047,6 +1048,34 @@ def test_cancel_distill_tells_the_queue_first_and_says_what_was_cut_off(
     }
     assert record["stages"]["train"] == {"status": "cancelled"}
     assert distill_store.cancel_requested(experiment.dir, "distill_001")
+
+
+def test_a_distill_whose_coordinator_cannot_be_stopped_has_its_stage_stopped_all_the_same(
+    experiment, monkeypatch
+):
+    """And its record stays active, so that its cancel can be asked for again."""
+    dataset_dir = queue_files.job_run(
+        experiment, "dataset", "dataset_001", status="running"
+    )
+    stages = {
+        "label": {"status": "running", "dataset_id": "dataset_001"},
+        "train": {"status": "pending"},
+    }
+    queue_files.distill_run(experiment, "distill_001", status="running", stages=stages)
+
+    def still_runs(*_args):
+        raise StillRunningError("still runs")
+
+    with monkeypatch.context() as broken:
+        broken.setattr("detail.api.experiment.kill_coordinator", still_runs)
+        with pytest.raises(StillRunningError):
+            experiment.cancel_distill("distill_001")
+    assert queue_files.read_job_json(dataset_dir)["status"] == "cancelled"
+    assert distill_store.read_run(experiment.dir, "distill_001")["status"] == "running"
+
+    experiment.cancel_distill("distill_001")
+    record = distill_store.read_run(experiment.dir, "distill_001")
+    assert record["status"] == "cancelled"
 
 
 def test_a_queue_file_that_cannot_be_read_does_not_stop_a_cancel(experiment):

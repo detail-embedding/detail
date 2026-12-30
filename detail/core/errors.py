@@ -86,6 +86,12 @@ class CodeCopyError(UserInputError):
     do."""
 
 
+class StillRunningError(UserInputError):
+    """A cancel could not stop a process, or could not tell whether the process is
+    Detail's and so left it alone. Nothing is recorded as cancelled: the message says
+    which process, and what to do."""
+
+
 class CodeCopyMissingError(RuntimeError):
     """A process of a run is not running the run's copy of Detail's code."""
 

@@ -1,68 +1,72 @@
-"""Not knowing whether a process is ours is answered one way, not two.
+"""Detail stops a process only when it has just read that the process is its own, and a
+cancel reaches the job or says that it did not.
 
-The class: **two ways of failing to get an answer, given opposite answers.**
+A run records the number (pid) of its process, and the system gives a stopped process's
+number to a later one. So every use of a recorded pid first asks whose process it is now, by
+the run folder on its command line. Two classes of fault came from that question.
 
-``local._is_our_worker`` asks ``ps`` whether a pid's command line still carries this run's
-directory — the PID-reuse guard that stops a recycled pid being force-killed, and the check
-``live_process_pid`` uses to decide whether a worker is still *working*. It had three outcomes
-and treated them as two:
+**"Cannot tell" acted on as "ours".** The question has two askers, and not knowing is safe
+for only one answer each:
 
-===========================  =========================
-``ps`` could not be launched  ``True``  — assume it's ours
-``ps`` ran, path absent       ``False`` — genuinely not ours
-``ps`` ran and **failed**     ``False`` — treated as an answer
-===========================  =========================
+=================================  ==========================  =========================
+asked                              when it cannot be told      what the other guess does
+=================================  ==========================  =========================
+does the run's process still live  yes (``process_is_ours``)   a second worker starts on
+                                                               the same files and GPU
+may this process be stopped        no (``_may_stop``)          another program is ended,
+                                                               with everything below it
+=================================  ==========================  =========================
 
-The third is not an answer, and ``False`` is the dangerous direction to guess in. Callers read
-it as "that process has finished": ``resume_training`` is a re-submit path with no reconcile
-behind it, so a transient ``ps`` failure on a loaded box lets a second worker stack onto the same
-weights and the same device behind a live first one. That is the incident #280 exists for,
-reachable without anything being wrong with the process at all.
+One answer served both. Where the system is not Windows, a ``ps`` that was missing or failed
+made every process pass for a worker. On Windows, one process in five is refused to an
+ordinary user, and each passed for a worker: a test that wrote the number of a system
+process into a queue file ended a user's desktop services (2026-12-29). The read is one now, in
+this process, on every system, and a refusal means the process is somebody else's.
 
-There was no timeout either, so a wedged ``ps`` hung whoever asked — and the askers are reconcile
-and re-submit.
+**The question asked once and acted on later.** A cancel asked at its start, and stopped the
+process up to five seconds later. It is asked right before each stop now.
 
-This was found while chasing intermittent ``retry_run`` failures. Those turned out to be
-environmental (leftover processes from killed profiling scripts) and are not reproducible from
-the code; this is the latent bug the search turned up, and it is exactly the shape that would
-produce them.
+And the other half: whatever fails on the way to the worker (the queue, the marker, the
+``job.json``) must not keep the cancel from it, and ``cancelled`` is written only once the
+worker is gone.
 
-Windows has no ``ps``: the command line is read with ``psutil``, in this process, and the
-same rule holds for it. The two readers are asked by name here, so both are tested on every
-system.
+**No test here may stop a process it did not start.** Where another process is involved,
+``_kill_tree`` is replaced by a recorder.
 """
 
+import ast
+import os
 import pathlib
 import subprocess
+import sys
 
 import psutil
 import pytest
 
+from detail.core import processes
+from detail.core.dataclasses import JobStatus
+from detail.core.errors import CodeCopyError
+from detail.core.errors import QueueRefusedError
+from detail.core.errors import StillRunningError
 from detail.executor import local
+from detail.executor import rundir
+from detail.storage import queue_store
+from tests import queue_files
+from tests import queue_stand_in
 
-RUN_DIR = pathlib.Path("/tmp/a/run_dir")
-
-
-class _Result:
-    def __init__(self, returncode: int, stdout: str) -> None:
-        self.returncode = returncode
-        self.stdout = stdout
-        self.stderr = ""
+RUN_DIR = pathlib.Path("/tmp/a/run_001")
+WORKER = ["python", "-P", "-m", "detail.executor.worker", str(RUN_DIR)]
 
 
-@pytest.fixture
-def by_ps(monkeypatch):
-    """The command line is read by ``ps``, on any system."""
-    monkeypatch.setattr(local, "_command_line", local._ps_command_line)
+#: The real one, for a fixture to end its own process with where a test replaced it.
+_KILL_TREE = local._kill_tree
 
 
 @pytest.fixture
-def by_psutil(monkeypatch):
-    """The command line is read as on Windows, on any system; returns how a test says
-    what the process's is, or how reading it fails."""
-    monkeypatch.setattr(local, "_command_line", local._windows_command_line)
+def answers(monkeypatch):
+    """Says what a process's command line is, or how reading it fails."""
 
-    def answer(given) -> None:
+    def answer(given, *, own: bool = False) -> None:
         class Process:
             def __init__(self, pid: int) -> None:
                 pass
@@ -72,103 +76,295 @@ def by_psutil(monkeypatch):
                     raise given
                 return given
 
+            def uids(self):
+                me = os.getuid()
+                return psutil._common.puids(*[me if own else me + 1] * 3)
+
         monkeypatch.setattr(psutil, "Process", Process)
 
     return answer
 
 
-def test_a_real_answer_is_believed(monkeypatch, by_ps):
-    """The negative case: when ``ps`` does answer, the answer stands. Without this the guard
-    could be "always True" and every test above would still pass."""
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *a, **k: _Result(0, f"python -m worker {RUN_DIR}" + "\n"),
-    )
+@pytest.fixture
+def stopped(monkeypatch):
+    """What would have been stopped. Nothing is."""
+    pids = []
+    monkeypatch.setattr(local, "_kill_tree", lambda pid, *, force: pids.append(pid))
+    monkeypatch.setattr(local, "_STOP_WAIT_S", {False: 0.0, True: 0.0})
+    return pids
+
+
+@pytest.fixture
+def worker(tmp_path):
+    """A live stand-in worker of a run folder, that ignores the cancel marker."""
+    run_dir = tmp_path / "run_001"
+    proc = queue_stand_in.sleeper(tmp_path, str(run_dir))
+    queue_files.write_job_json(run_dir, "running", pid=proc.pid)
+    yield run_dir, proc
+    if proc.poll() is None:
+        _KILL_TREE(proc.pid, force=True)
+    proc.wait(timeout=10)
+
+
+# --- whose process is it -------------------------------------------------------------- #
+def test_the_runs_own_process_lives_and_may_be_stopped(answers):
+    answers(WORKER)
     assert local._is_our_worker(1, RUN_DIR)
-
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *a, **k: _Result(0, "python -m something_else" + "\n"),
-    )
-    assert not local._is_our_worker(1, RUN_DIR)
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [
-        pytest.param(OSError("no ps"), id="ps-cannot-be-launched"),
-        pytest.param(subprocess.TimeoutExpired("ps", 10), id="ps-hangs"),
-    ],
-)
-def test_an_unanswerable_check_assumes_the_process_is_ours(monkeypatch, by_ps, failure):
-    """Conservative, because the cost of the two mistakes is not symmetric: guessing "ours"
-    refuses a retry somebody can repeat, guessing "not ours" starts a second process on a
-    device the first one is still holding."""
-
-    def _raise(*_args, **_kwargs):
-        raise failure
-
-    monkeypatch.setattr(subprocess, "run", _raise)
-    assert local._is_our_worker(1, RUN_DIR)
-
-
-def test_a_failed_ps_is_unanswerable_too_not_a_no(monkeypatch, by_ps):
-    """The bug. ``ps`` exiting non-zero was read as "the path is not in its command line",
-    which is a claim it never made — its stdout was empty because it failed."""
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _Result(1, ""))
-    assert local._is_our_worker(1, RUN_DIR), (
-        "a failed `ps` was read as a live worker being finished; that is how a re-submit "
-        "stacks onto a process still holding the device"
-    )
-
-
-def test_a_real_windows_answer_is_believed(by_psutil):
-    by_psutil(["python", "-m", "worker", str(RUN_DIR)])
-    assert local._is_our_worker(1, RUN_DIR)
-    by_psutil(["python", "-m", "something_else"])
-    assert not local._is_our_worker(1, RUN_DIR)
+    assert local._may_stop(1, RUN_DIR)
 
 
 @pytest.mark.parametrize(
     "answer",
     [
-        pytest.param(psutil.NoSuchProcess(1), id="it-ended-a-moment-ago"),
-        pytest.param(psutil.AccessDenied(1), id="this-user-may-not-look"),
-        pytest.param(OSError("refused"), id="the-system-refused"),
-        pytest.param([], id="the-system-shows-nothing"),
+        pytest.param(["python", "-m", "something_else"], id="another-program"),
+        pytest.param(["tail", "-f", f"{RUN_DIR}/worker.log"], id="has-its-log-open"),
+        pytest.param([*WORKER[:-1], f"{RUN_DIR}0"], id="a-longer-run-name"),
+        pytest.param(psutil.NoSuchProcess(1), id="ended-a-moment-ago"),
+        pytest.param(psutil.ZombieProcess(1), id="ended-and-not-collected"),
+        pytest.param(psutil.AccessDenied(1), id="another-users"),
+        pytest.param([], id="nothing-shown"),
     ],
 )
-def test_an_unreadable_windows_answer_is_unanswerable_too(by_psutil, answer):
-    by_psutil(answer)
+def test_any_other_process_is_neither(answers, answer):
+    answers(answer)
+    assert not local._is_our_worker(1, RUN_DIR)
+    assert not local._may_stop(1, RUN_DIR)
+
+
+def test_a_read_that_fails_lets_a_process_live_and_never_stops_it(answers):
+    """The two askers part here. ``False`` for the first is how a re-submit stacks a
+    second worker onto a live one; ``True`` for the second ends another program."""
+    answers(OSError("the read failed"))
     assert local._is_our_worker(1, RUN_DIR)
+    assert not local._may_stop(1, RUN_DIR)
 
 
-def test_on_windows_no_process_is_started_to_read_a_command_line(
-    monkeypatch, by_psutil
-):
+@pytest.mark.skipif(os.name == "nt", reason="Windows shows a user all their own")
+def test_a_refusal_of_this_users_own_process_is_a_read_that_failed(answers):
+    answers(psutil.AccessDenied(1), own=True)
+    assert local._is_our_worker(1, RUN_DIR)
+    assert not local._may_stop(1, RUN_DIR)
+
+
+def test_no_program_is_started_to_read_a_command_line(monkeypatch, answers):
     """The queue's scheduler asks for every process it follows, in its one loop. A
-    PowerShell a time, it answered nobody for more than ten seconds."""
+    PowerShell a time, it answered nobody for more than ten seconds; and a program that
+    is missing or hangs is one more way of not knowing."""
 
     def _started(*_args, **_kwargs):
         raise AssertionError("a process was started")
 
+    answers(WORKER)
     monkeypatch.setattr(subprocess, "run", _started)
     monkeypatch.setattr(subprocess, "Popen", _started)
-    by_psutil(["python", str(RUN_DIR)])
     assert local._is_our_worker(1, RUN_DIR)
 
 
-def test_the_check_is_bounded(monkeypatch, by_ps):
-    """A wedged ``ps`` must not hang reconcile. Asserted on the call, because the only other
-    way to test it is to wait for the hang."""
-    seen = {}
+# --- nothing else is ever stopped ------------------------------------------------------ #
+def _somebody_elses() -> int:
+    """A live process that is not this user's to stop: Windows' System process, or the
+    first process of any other system."""
+    return 4 if os.name == "nt" else 1
 
-    def _capture(*args, **kwargs):
-        seen.update(kwargs)
-        return _Result(0, "")
 
-    monkeypatch.setattr(subprocess, "run", _capture)
-    local._is_our_worker(1, RUN_DIR)
-    assert seen.get("timeout"), "the liveness check can block forever"
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_a_job_whose_number_went_to_a_system_process_stops_nothing(
+    tmp_path, monkeypatch, stopped, read_fails
+):
+    """A restart cut the job off, and the system gave its number away."""
+    pid = _somebody_elses()
+    assert local.pid_alive(pid)
+    run_dir = tmp_path / "run_001"
+    queue_files.write_job_json(run_dir, "running", pid=pid)
+    if read_fails:
+        monkeypatch.setattr(local, "_arguments", lambda pid: None)
+        with pytest.raises(StillRunningError, match="could not tell"):
+            local.cancel_run_dir(run_dir, grace_s=0.0)
+        with pytest.raises(StillRunningError, match="could not tell"):
+            local.kill_coordinator(run_dir, pid)
+        assert rundir.read_status(run_dir) is JobStatus.RUNNING
+    else:
+        local.cancel_run_dir(run_dir, grace_s=0.0)
+        local.kill_coordinator(run_dir, pid)
+        assert rundir.read_status(run_dir) is JobStatus.CANCELLED
+    assert stopped == []
+
+
+def test_whose_process_it_is_is_asked_again_right_before_it_is_stopped(
+    tmp_path, monkeypatch, stopped
+):
+    """The worker ends while the cancel waits for it, and its number goes to another
+    program at once, so the pid never reads as gone."""
+    run_dir = tmp_path / "run_001"
+    queue_files.write_job_json(run_dir, "running", pid=os.getpid())
+    answers = iter([[*WORKER[:-1], str(run_dir)]])
+    monkeypatch.setattr(local, "_arguments", lambda pid: next(answers, ["an-editor"]))
+    local.cancel_run_dir(run_dir, grace_s=1.0)
+    assert stopped == []
+    assert rundir.read_status(run_dir) is JobStatus.CANCELLED
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX's")
+def test_a_process_in_somebody_elses_group_is_stopped_alone(monkeypatch):
+    sent = []
+    monkeypatch.setattr(os, "killpg", lambda group, sig: sent.append(("group", group)))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(("one", pid)))
+    monkeypatch.setattr(os, "getpgid", lambda pid: 100)
+    local._kill_tree(100, force=True)
+    local._kill_tree(101, force=True)
+    assert sent == [("group", 100), ("one", 101)]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reuses a number at once")
+def test_a_number_is_not_given_away_while_it_is_held():
+    """``processes.held`` around the question and the stop. A number is given away only
+    once nothing can be opened by it: it still can while it is held, after its process
+    has ended and nobody else keeps it."""
+    import _winapi
+
+    def names_a_process(pid):
+        try:
+            _winapi.CloseHandle(_winapi.OpenProcess(0x1000, False, pid))
+        except OSError:
+            return False
+        return True
+
+    proc = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    with processes.held(proc.pid):
+        proc.communicate(b"\n")
+        proc._handle.Close()  # the handle Popen itself keeps
+        assert not processes.windows_process_running(proc.pid)
+        assert names_a_process(proc.pid)
+    assert not names_a_process(proc.pid)
+
+
+# --- the cancel reaches the job -------------------------------------------------------- #
+def _fails(error):
+    def fail(*_args, **_kwargs):
+        raise error
+
+    return fail
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        pytest.param(
+            lambda m: m.setattr(queue_store, "ask", _fails(OSError(28, "disk full"))),
+            id="the-queue-cannot-be-written",
+        ),
+        pytest.param(
+            lambda m: m.setattr(queue_store, "ask", _fails(CodeCopyError("no copy"))),
+            id="no-scheduler-can-be-started",
+        ),
+        pytest.param(
+            lambda m: m.setattr(queue_store, "ask", _fails(QueueRefusedError("no"))),
+            id="the-queue-refuses",
+        ),
+        pytest.param(
+            lambda m: m.setattr(
+                queue_store, "entry_of_run_dir", _fails(OSError("unreadable"))
+            ),
+            id="the-queue-cannot-be-read",
+        ),
+        pytest.param(
+            lambda m: m.setattr(
+                rundir, "request_cancel", _fails(OSError(28, "disk full"))
+            ),
+            id="the-marker-cannot-be-written",
+        ),
+    ],
+)
+def test_nothing_on_the_way_keeps_a_cancel_from_the_worker(monkeypatch, worker, broken):
+    run_dir, proc = worker
+    monkeypatch.setattr(
+        queue_store, "entry_of_run_dir", lambda folder: {"id": "q1", "steps": []}
+    )
+    monkeypatch.setattr(queue_store, "ask", lambda *args, **kwargs: {"ok": True})
+    broken(monkeypatch)
+    local.cancel_run_dir(run_dir, grace_s=0.0)
+    assert proc.wait(timeout=5) is not None
+    assert rundir.read_status(run_dir) is JobStatus.CANCELLED
+
+
+def test_a_job_whose_file_cannot_be_read_is_found_and_stopped(worker):
+    run_dir, proc = worker
+    (run_dir / "job.json").write_text("{", encoding="utf-8")
+    with pytest.raises(ValueError):  # what could not be recorded is said
+        local.cancel_run_dir(run_dir, grace_s=0.0)
+    assert proc.wait(timeout=5) is not None
+
+
+def test_a_job_that_could_not_be_stopped_is_not_recorded_as_cancelled(worker, stopped):
+    run_dir, proc = worker
+    with pytest.raises(StillRunningError, match="still runs"):
+        local.cancel_run_dir(run_dir, grace_s=0.0)
+    assert set(stopped) == {proc.pid}
+    assert proc.poll() is None
+    assert rundir.read_status(run_dir) is JobStatus.RUNNING
+
+
+def test_one_recording_that_the_queue_was_not_told_of_is_an_error(monkeypatch):
+    """Its run goes on, so nothing but the queue would keep it from being started."""
+    monkeypatch.setattr(queue_store, "ask", _fails(OSError(28, "disk full")))
+    assert queue_store.tell_cancel("q1") is False
+    with pytest.raises(OSError):
+        queue_store.tell_cancel("q1", recording_id="recording_001")
+
+
+# --- and no other way to stop a process is written ------------------------------------- #
+_STOPS = {
+    "_kill_tree",
+    "killpg",
+    "kill",
+    "terminate",
+    "send_signal",
+    "TerminateProcess",
+}
+#: Every place in ``detail/`` that stops a process, and why it may.
+_MAY_STOP = {
+    ("executor/local.py", "_kill_tree"): "the one way a process is stopped",
+    ("executor/local.py", "_stop_and_wait"): "asks whose it is right before",
+    ("executor/local.py", "_alive"): "signal 0: a question, not a stop",
+    ("executor/local.py", "start_detached"): "a process it started this moment",
+    ("executor/local.py", "_stop_unreturned"): "a process it started this moment",
+    ("executor/local.py", "_reap"): "its own child, by its Popen",
+}
+
+
+def _stops_in(source: str) -> set[str]:
+    """The functions of ``source`` that call something that stops a process."""
+    found = set()
+
+    def walk(node, function):
+        for child in ast.iter_child_nodes(node):
+            inside = function
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                inside = child.name
+            if isinstance(child, ast.Call):
+                name = getattr(child.func, "attr", getattr(child.func, "id", None))
+                if name in _STOPS:
+                    found.add(inside)
+            walk(child, inside)
+
+    walk(ast.parse(source), "<module>")
+    return found
+
+
+def test_every_stop_of_a_process_is_one_that_was_judged():
+    package = pathlib.Path(local.__file__).parents[1]
+    found = {
+        (path.relative_to(package).as_posix(), function)
+        for path in package.rglob("*.py")
+        for function in _stops_in(path.read_text(encoding="utf-8"))
+    }
+    assert found == set(_MAY_STOP), (
+        "a process is stopped by its number somewhere new. Stop it through "
+        "local._stop_and_wait, which asks whose process it is right before"
+    )
+
+
+def test_the_scan_sees_a_stop():
+    assert _stops_in("def f():\n    os.kill(pid, 9)") == {"f"}
+    assert _stops_in("def f():\n    psutil.Process(pid).terminate()") == {"f"}
+    assert _stops_in("def f():\n    read(pid)") == set()

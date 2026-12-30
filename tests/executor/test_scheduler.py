@@ -3904,14 +3904,16 @@ def test_a_real_job_is_started_from_its_copy_with_its_gpu_and_its_launchers_envi
     )
     first_dir = queue_stand_in.prepare_job(first, hold=True)
     second_dir = queue_stand_in.prepare_job(second)
-    # What the launch does before its add: the environment of the launching process.
-    monkeypatch.setenv("ONLY_THE_LAUNCHER_HAS_THIS", "yes")
+    # What the launch does right before its add: it writes the environment of the
+    # launching process. Not both files before the first add: a scheduler deletes one
+    # that nothing names after 5 s, which its own start may take on a busy computer.
     for entry in (first, second):
-        queue_store.write_launch_env(entry["id"])
-    monkeypatch.delenv("ONLY_THE_LAUNCHER_HAS_THIS")
-    monkeypatch.setenv("ONLY_THE_SCHEDULER_HAS_THIS", "yes")
-    assert queue_store.ask("add", first, code=code)["ok"]
-    assert queue_store.ask("add", second, code=code)["ok"]
+        with monkeypatch.context() as launcher:
+            launcher.delenv("ONLY_THE_SCHEDULER_HAS_THIS", raising=False)
+            launcher.setenv("ONLY_THE_LAUNCHER_HAS_THIS", "yes")
+            queue_store.write_launch_env(entry["id"])
+        monkeypatch.setenv("ONLY_THE_SCHEDULER_HAS_THIS", "yes")
+        assert queue_store.ask("add", entry, code=code)["ok"]
 
     code_stand_in.until((first_dir / "told.json").exists, "the first job to run")
     told = code_stand_in.read_json(first_dir / "told.json")

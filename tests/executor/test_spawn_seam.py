@@ -92,8 +92,6 @@ _OS_FAMILIES = ("spawn", "exec", "posix_spawn")
 _OTHER_STARTS = {
     # `taskkill /T /PID`, Windows' way to stop a process and its children.
     (_LOCAL, "_kill_tree", "subprocess.run"): 1,
-    # `ps`: reads one process's command line, where the system is not Windows.
-    (_LOCAL, "_ps_command_line", "subprocess.run"): 1,
 }
 
 #: The three modules a run's processes are, by the function each starts in.
