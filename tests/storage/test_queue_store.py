@@ -2175,7 +2175,7 @@ def test_no_caller_answers_for_a_damaged_queue_file_only():
     found = {
         path.relative_to(root).as_posix(): len(lines)
         for path in sorted(root.rglob("*.py"))
-        if (lines := _half_caught(path.read_text(encoding="utf-8")))
+        if (lines := _half_caught(path.read_text(encoding="utf-8-sig")))
     }
     # `_waiting_adds` lets the refusal through on purpose: the request may be the very
     # one its caller looks for.
