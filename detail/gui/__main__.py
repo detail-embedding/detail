@@ -1,5 +1,6 @@
 """``python -m detail.gui`` — launch the desktop GUI."""
 
+import logging
 import subprocess
 import sys
 import threading
@@ -9,6 +10,7 @@ from importlib.resources import files
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
+from detail.api.queue import Queue
 from detail.gui import ui_thread_gc
 from detail.gui.app import MainWindow
 from detail.gui.style import apply_style
@@ -19,6 +21,13 @@ from detail.storage import code_copies
 from detail.storage import experiment_lock
 
 APP_NAME = "detail"
+
+_log = logging.getLogger(__name__)
+
+#: How long the app waits, as it stops, for its ``bye`` to be written. A ``bye`` is one
+#: small file in the queue's folder; a folder that does not answer must not keep the
+#: app from closing.
+BYE_WAIT_S = 5
 
 #: How long a restart watches the new Detail for a start that fails. An update that needs
 #: a library this environment lacks ends within its imports.
@@ -103,6 +112,50 @@ def _sweep_code_copies() -> None:
     ).start()
 
 
+def _tell_queue(tell, what: str) -> threading.Thread:
+    """Tell the job queue of this computer that the app is open, or that it has stopped
+    (``DESIGN_PLAN.md`` §6 *Interactive tools*), off the UI thread.
+
+    An interactive tool of the app can load a model on a GPU without being in the queue.
+    The app's ``hello`` is how the queue knows that memory for Detail's own, not another
+    program's; its ``bye`` takes that back. Neither starts a scheduler and neither waits
+    for an answer: each writes one small file. That file may be on a folder that is slow
+    to answer, so it is written on a thread of its own.
+
+    **The one place both are called from.** A queue folder that cannot be named or
+    written (``ComputerIdError``, ``OSError``) is logged and stops nothing: the app
+    opens, and closes, all the same.
+
+    Args:
+        tell: ``Queue.hello`` with its kind bound, or ``Queue.bye``.
+        what: The request's name, for the log.
+
+    Returns:
+        The started thread, a daemon: it never keeps the app from closing.
+    """
+
+    def run() -> None:
+        try:
+            tell()
+        except (experiment_lock.ComputerIdError, OSError):
+            _log.exception("could not send %s to the job queue", what)
+
+    thread = threading.Thread(target=run, name=f"queue-{what}", daemon=True)
+    thread.start()
+    return thread
+
+
+def _say_hello() -> threading.Thread:
+    """Send the app's ``hello`` to the queue, once its window is built."""
+    return _tell_queue(lambda: Queue.local().hello("app"), "hello")
+
+
+def _say_bye() -> None:
+    """Send the app's ``bye`` to the queue as the app stops, and give it a moment to be
+    written: the process ends right after, and a thread still writing would be cut."""
+    _tell_queue(lambda: Queue.local().bye(), "bye").join(BYE_WAIT_S)
+
+
 def _start_again() -> None:
     """Start Detail again after its window closed for a restart (§15).
 
@@ -154,7 +207,11 @@ def main() -> int:
     experiment_lock.set_process_kind("app")
     window = MainWindow()
     window.show()
+    hello = _say_hello()
     code = app.exec()
+    # The hello first: a bye written before it would be taken back by it.
+    hello.join(BYE_WAIT_S)
+    _say_bye()
     if window.restart_wanted:
         _start_again()
     return code
