@@ -8,9 +8,10 @@ all runner exceptions and records them as a ``failed`` status before exiting.
 ``DESIGN_PLAN.md`` §6 *What a worker does when it starts*, and never :func:`run_job`'s,
 which tests call directly. A worker is started by the job queue's scheduler (a single
 job) or by a run's coordinator (one recording of the run), so it writes its own pid and
-the GPUs it was given, runs nothing when its job, or the processing run its job is one
-recording of, was cancelled before it started, and, when it is a single job's worker,
-tells the queue of its own end (``finished``), which frees its GPUs.
+the GPUs it was given, runs nothing when its job, or the run its job is a part of (one
+recording of a processing run, one stage of a distill run), was cancelled before it
+started, and, when it is a single job's worker, tells the queue of its own end
+(``finished``), which frees its GPUs.
 
 ``--restarted`` after the run directory says that a restart of the computer cut the job
 off and its queue entry was resumed. A job that cannot resume in its own folder then
@@ -31,6 +32,7 @@ from detail.core.dataclasses import JobStatus
 from detail.core.errors import LibrariesChangedError
 from detail.executor import rundir
 from detail.storage import activity
+from detail.storage import distill_runs as distill_store
 from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
 from detail.storage import queue_store
@@ -370,14 +372,17 @@ def _backend(run_dir) -> str | None:
 
 
 def _its_run_was_cancelled(run_dir, experiment_dir: str | None) -> bool:
-    """Whether this job is one recording of a processing run whose cancel marker is set.
+    """Whether this job is one recording of a processing run, or one stage of a distill
+    run, whose cancel marker is set.
 
     A cancel of a whole run writes the run's marker, kills the run's coordinator, and
-    cancels each recording the run's record names. A recording the coordinator started
+    cancels each recording or stage the run's record names. One the coordinator started
     a moment before it was killed may not be in the record yet: nothing writes its
-    job's own marker, and its GPU goes to the next run. So the worker looks itself,
-    which no cancel can come too early or too late for: the marker is written before
-    the coordinator is killed.
+    job's own marker, and its GPU goes to the next run. So the worker looks itself: the
+    marker is written before the coordinator is killed.
+
+    A stage's job names no distill run. Its worker's environment does: the libraries
+    reference its coordinator gave it is in the distill run's own folder.
 
     The job's entry in ``recording.yaml`` names its run (``processing_run_id``); its
     coordinator reserved it before it started this worker. A single job has no such
@@ -386,6 +391,9 @@ def _its_run_was_cancelled(run_dir, experiment_dir: str | None) -> bool:
     """
     if not experiment_dir:
         return False
+    owner_dir = rundir.libraries_reference(run_dir).resolve().parent
+    if owner_dir.parent == distill_store.distill_dir(experiment_dir).resolve():
+        return distill_store.cancel_requested(experiment_dir, owner_dir.name)
     job = rundir.read_envelope(run_dir)["job"]
     module = PROCESSING_MODULES.get(job.get("type"))
     recording_id = job.get("recording_id")
@@ -414,8 +422,8 @@ def _start_and_run(run_dir, experiment_dir: str | None, restarted: bool):
     # may have started it, writes no file of an experiment.
     rundir.set_pid(run_dir, os.getpid())
     # 5. A job already cancelled runs nothing. A terminal status stays as it is. One
-    # recording of a run that was cancelled is cancelled with it, whether or not the
-    # cancel got as far as this job's own marker.
+    # recording or stage of a run that was cancelled is cancelled with it, whether or
+    # not the cancel got as far as this job's own marker.
     status = rundir.read_status(run_dir)
     if status in _TERMINAL:
         return run_dir, status

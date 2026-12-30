@@ -117,12 +117,14 @@ stopped and reaped by the test that started it.
 from __future__ import annotations
 
 import calendar
+import io
 import itertools
 import json
 import ntpath
 import os
 import posixpath
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -3121,6 +3123,55 @@ def test_a_write_of_the_queue_file_that_fails_stops_the_tick_and_not_the_schedul
     assert sched.lines.count(_NOT_WRITTEN) == 2
 
 
+class _FullDisk(io.StringIO):
+    """``scheduler.log`` on a disk with no room: every write of a line is refused."""
+
+    def write(self, text: str) -> int:
+        raise OSError(28, "No space left on device")
+
+
+def test_a_log_on_the_same_full_disk_ends_no_scheduler_and_loses_no_pid(
+    make, exp, monkeypatch
+):
+    """The log is beside ``queue.json``, so the line that says the file could not be
+    written is refused by the same disk. Raised, it ended the scheduler all the same;
+    and the line that says a process was started lost the pid of one that runs. The
+    lines go through the module's own writer here, where every other test keeps them
+    in a list."""
+    sched = make()
+    sched._log = scheduler._say
+    monkeypatch.setattr(sys, "stderr", _FullDisk())
+    real = scheduler.write_queue_file
+    entry = queue_stand_in.job_entry(exp)
+    queue_store.send_request("add", entry)
+    monkeypatch.setattr(scheduler, "write_queue_file", _no_space)
+    assert sched.tick() is True and sched.tick() is True
+    assert sched.starts.calls == []
+    monkeypatch.setattr(scheduler, "write_queue_file", real)
+    assert sched.tick() is True
+    (call,) = sched.starts.calls
+    (piece,) = _pieces(_entry(entry))
+    assert (piece["state"], piece["pid"]) == ("running", call.proc.pid)
+
+
+def test_a_copy_of_the_queue_that_cannot_be_kept_is_said_once(make, exp, monkeypatch):
+    """The system's words name the staged file, whose name is another each time, so
+    the line was a new one at every tick, on a disk that is full already."""
+    sched = make()
+    _add(sched, queue_stand_in.job_entry(exp))
+    prev = queue_store.queue_dir() / queue_store.QUEUE_PREV_FILENAME
+    prev.unlink(missing_ok=True)
+
+    def no_room(source, target):
+        raise OSError(28, "No space left on device", str(target))
+
+    monkeypatch.setattr(scheduler.shutil, "copyfile", no_room)
+    for kind in ("pause_queue", "resume_queue", "pause_queue"):
+        assert _send(sched, kind)["ok"]
+    said = [line for line in sched.lines if "could not keep queue.prev.json" in line]
+    assert len(said) == 1, said
+
+
 def test_a_write_that_fails_after_a_start_keeps_the_pid_for_the_next_write(
     make, exp, monkeypatch
 ):
@@ -3154,12 +3205,16 @@ def test_a_write_that_fails_after_a_start_keeps_the_pid_for_the_next_write(
 def test_an_exit_whose_write_fails_is_no_exit(make, monkeypatch):
     """The idle exit writes ``exited_at``. When that write fails the scheduler has
     not exited: it keeps the folder, and the next write does not say it is gone."""
-    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "0")
     sched = make()
     real = scheduler.write_queue_file
+    rebuilt_at = sched.queue["rebuilt_at"] = "2026-12-29T10:00:00Z"
+    assert sched.tick() is True and _read()["rebuilt_at"] == rebuilt_at
+    # Nothing is left to write but the exit.
+    sched._idle_exit_s = 0.0
     monkeypatch.setattr(scheduler, "write_queue_file", _no_space)
     assert sched.tick() is True
     assert "exited_at" not in sched.queue["scheduler"]
+    assert sched.queue["rebuilt_at"] == rebuilt_at  # said until an exit is written
     assert queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
     sched._idle_exit_s = 3600.0
     monkeypatch.setattr(scheduler, "write_queue_file", real)
@@ -3169,6 +3224,35 @@ def test_an_exit_whose_write_fails_is_no_exit(make, monkeypatch):
     assert queue_store.send_request("resume_queue") and sched.tick() is True
     assert sched.tick() is False
     assert isinstance(_read()["scheduler"]["exited_at"], str)
+
+
+@pytest.mark.parametrize("refused", ["the listing", "start.lock"])
+def test_an_exit_that_cannot_look_is_no_exit(make, monkeypatch, refused):
+    """The look an idle scheduler makes before it exits: the requests folder, listed
+    under ``start.lock``. Either can be refused by the folder being away for a moment.
+    It is not known then whether something waits, so the scheduler stays."""
+    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "0")
+    sched = make()
+    listed = []
+
+    def refuse(*args, **kwargs):
+        listed.append(1)
+        raise OSError(5, "Input/output error")
+
+    def second_listing_refused():
+        # The first of a tick is step 1's, which has its own test.
+        return refuse() if len(listed) % 2 else (listed.append(1) or [])
+
+    with monkeypatch.context() as away:
+        if refused == "start.lock":
+            away.setattr(scheduler.atomic, "file_lock", refuse)
+        else:
+            away.setattr(queue_store, "request_paths", second_listing_refused)
+        assert sched.tick() is True and sched.tick() is True
+    assert listed, "the exit was not looked at"
+    assert queue_store.scheduler_alive()
+    assert sum("could not look whether to exit" in line for line in sched.lines) == 1
+    assert sched.tick() is False
 
 
 def test_the_loop_goes_on_through_a_write_that_fails(make, exp, monkeypatch):
