@@ -45,6 +45,7 @@ from detail.models.session import ModelSession
 from detail.pipeline.prompt_test import _sample_frames, run_prompt_test
 from detail.storage import models as models_store
 from detail.storage import recording as recording_store
+from tests import gpu_memory
 from tests.experiments import build_recording_dir
 
 H, W = 24, 32
@@ -610,3 +611,60 @@ def test_a_test_that_fails_leaves_the_session_empty(recording_dir, monkeypatch):
         monkeypatch.undo()
         run_prompt_test(recording_dir, _job([_one_prompt()], n=2), session=session)
         assert len(loads) == 2
+
+
+# --- out of GPU memory (§6 *Interactive tools*; tests/core/test_gpu_memory.py) --------- #
+def _on_the_tools_gpu(prompts):
+    """A prompt test of the stand-in that runs on cuda, told to use the tool's GPU by
+    the number ``nvidia-smi`` shows."""
+    return PromptTestJob(
+        recording_id="recording_001",
+        model_id=gpu_memory.DETECTION_MODEL_ID,
+        prompts=prompts,
+        n_sample_frames=2,
+        compute=ComputeTarget("cuda", [gpu_memory.TOOL_GPU], None, None),
+    )
+
+
+@pytest.mark.parametrize("at", gpu_memory.RUNS_OUT_AT)
+@pytest.mark.parametrize("kept", [False, True], ids=["own session", "a kept session"])
+def test_a_prompt_test_that_runs_out_of_gpu_memory_raises_the_one_error_with_the_gpu(
+    tmp_path, monkeypatch, at, kept
+):
+    """The model's own error is PyTorch's, and its text names PyTorch's number for the
+    GPU. What leaves ``run_prompt_test`` is ``GpuMemoryError`` with the number
+    ``nvidia-smi`` shows, whether the weights or a frame ran out, and with or without
+    a session kept by the caller (the app's window keeps one)."""
+    from detail.core.errors import GpuMemoryError
+
+    gpu_memory.two_numberings(monkeypatch, tmp_path)
+    loaded_on = gpu_memory.detection_model(monkeypatch, at)
+    recording_dir = build_recording_dir(tmp_path)
+    _seed_recording(recording_dir, n_frames=6)
+    session = ModelSession() if kept else None
+    with pytest.raises(GpuMemoryError) as raised:
+        run_prompt_test(
+            recording_dir, _on_the_tools_gpu([_one_prompt()]), session=session
+        )
+    assert raised.value.gpu_index == gpu_memory.TOOL_GPU
+    assert loaded_on == [str(gpu_memory.PYTORCHS_NUMBER)]
+    assert str(raised.value) == str(gpu_memory.out_of_memory())
+    if session is not None:
+        assert not session.loaded  # a failed run leaves nothing on the GPU
+        session.close()
+
+
+def test_a_prompt_test_that_fails_another_way_raises_what_it_raised(
+    tmp_path, monkeypatch
+):
+    """Only the library's own out-of-memory class is turned into the one error. A model
+    that fails with the same words under another type fails as it did before."""
+    gpu_memory.two_numberings(monkeypatch, tmp_path)
+    gpu_memory.detection_model(
+        monkeypatch, "predict", error=lambda: RuntimeError("CUDA out of memory.")
+    )
+    recording_dir = build_recording_dir(tmp_path)
+    _seed_recording(recording_dir, n_frames=6)
+    with pytest.raises(RuntimeError) as raised:
+        run_prompt_test(recording_dir, _on_the_tools_gpu([_one_prompt()]))
+    assert type(raised.value) is RuntimeError

@@ -83,6 +83,7 @@ from detail.core.dataclasses import (
     PromptTarget,
     TextCue,
 )
+from detail.core.errors import GpuMemoryError
 from detail.core.errors import QueueError
 from detail.core.errors import StoredFormatError
 from detail.core.errors import UserInputError
@@ -9050,6 +9051,8 @@ def tools_quick_segment(
         bar = _StageProgress()
         try:
             record = api_tools.run_tool("quick_segment", config, progress=bar)
+        except GpuMemoryError:
+            raise  # a RuntimeError too: `interactive_tool` says it, with the GPU's run
         except (ValueError, RuntimeError, FileNotFoundError) as e:
             raise click.ClickException(str(e))
         finally:

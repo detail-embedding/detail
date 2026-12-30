@@ -14,7 +14,8 @@ flag that is not one of the eight, or words its help another way.
 
 **A command that runs a model in its own process says so to the queue**
 (:func:`interactive_tool`; §6 *Interactive tools*). It is here for the same reason: the
-three commands are in the same two modules.
+three commands are in the same two modules. **What such a command prints when its model
+runs out of GPU memory is made here too** (:func:`gpu_memory_line`), once for the three.
 """
 
 import contextlib
@@ -24,6 +25,9 @@ from collections.abc import Iterator
 import click
 
 from detail.api.queue import Queue
+from detail.api.queue import gpu_memory_holder
+from detail.api.queue import gpu_memory_text
+from detail.core.errors import GpuMemoryError
 from detail.storage.experiment_lock import ComputerIdError
 
 #: The help of every ``--no-wait``.
@@ -31,6 +35,21 @@ NO_WAIT_HELP = (
     "Return once the run is queued; it waits and runs without this command. Follow it "
     'with "detail process attach" or "detail queue show".'
 )
+
+
+#: What a command adds to the out-of-memory text: the command that pauses the queue.
+#: The design text says the command line "prints the text with ``detail queue pause``"
+#: and gives no sentence, so this wording is this module's, kept in this one place.
+PAUSE_QUEUE_SENTENCE = 'Run "detail queue pause" to pause the queue.'
+
+
+def gpu_memory_line(error: GpuMemoryError) -> str:
+    """What a command says, after ``Error:``, when its model ran out of memory on a GPU
+    (§6 *Interactive tools, and running out of GPU memory*): the one text both surfaces
+    say (``api.queue.gpu_memory_text``), which names the run of the queue that is using
+    that GPU when one is, then :data:`PAUSE_QUEUE_SENTENCE`."""
+    text = gpu_memory_text(error.gpu_index, gpu_memory_holder(error.gpu_index))
+    return f"{text} {PAUSE_QUEUE_SENTENCE}"
 
 
 def no_wait_option(command: Callable) -> Callable:
@@ -57,7 +76,13 @@ def interactive_tool() -> Iterator[None]:
     error.** When the block is already ending with an error (the tool failed, or
     Ctrl-C), that error is the one the user needs, and the failed ``bye`` is dropped.
 
+    **A model that ran out of GPU memory ends the command with one ``Error:`` line**
+    (:func:`gpu_memory_line`), also decided here for the three. The model's call raises
+    ``GpuMemoryError``, which carries the GPU's number; a command's own handler lets it
+    through to here.
+
     Raises:
+        click.ClickException: the block's model ran out of memory on a GPU.
         ComputerIdError, OSError: the queue folder cannot be named or written
             (``Queue.hello``; ``Queue.bye`` when the block itself ended without an
             error).
@@ -66,6 +91,10 @@ def interactive_tool() -> Iterator[None]:
     queue.hello("command")
     try:
         yield
+    except GpuMemoryError as exc:
+        with contextlib.suppress(OSError, ComputerIdError):
+            queue.bye()
+        raise click.ClickException(gpu_memory_line(exc)) from exc
     except BaseException:
         with contextlib.suppress(OSError, ComputerIdError):
             queue.bye()

@@ -12,9 +12,10 @@ move, a remove, the one setting, and a cancel.
 
 **Three sentences are made here and nowhere else**, so that the command line and the
 app say the same words: what an interactive tool says when it runs out of GPU memory
-(:func:`gpu_memory_text`), the question before Start anyway
-(:func:`start_anyway_question`, with its figures from :func:`start_anyway_figures`),
-and the question before Remove from queue (:func:`remove_question`).
+(:func:`gpu_memory_text`, with the run it names from :func:`gpu_memory_holder`), the
+question before Start anyway (:func:`start_anyway_question`, with its figures from
+:func:`start_anyway_figures`), and the question before Remove from queue
+(:func:`remove_question`).
 
 **"The queue lists this run"** is :meth:`Queue.find`, everywhere: reconcile, the attach
 backstops, a handle's ``waiting``. It also finds a run whose ``add`` no scheduler has
@@ -1315,6 +1316,29 @@ def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
             f"{holder.experiment_name}."
         )
     return f"{text} Pause the queue, or choose another GPU."
+
+
+def gpu_memory_holder(gpu_index: int) -> QueueEntry | None:
+    """The run of the queue that is on the GPU an interactive tool ran out of memory
+    on: what both surfaces hand :func:`gpu_memory_text` for a
+    :class:`~detail.core.errors.GpuMemoryError` (its ``gpu_index``).
+
+    **A queue that cannot be read costs the message its second sentence, never the
+    message.** The tool has already failed, and that is what its user has to be told:
+    a queue file that cannot be read, or a queue folder that cannot be named, is
+    answered like a GPU no run of the queue is on.
+
+    Args:
+        gpu_index: The GPU's number, as ``nvidia-smi`` shows it.
+
+    Returns:
+        :meth:`Queue.gpu_holder` of this computer's queue, or ``None`` when the queue
+        cannot be read.
+    """
+    try:
+        return Queue.local().gpu_holder(gpu_index)
+    except (OSError, StoredFormatError, experiment_lock.ComputerIdError):
+        return None
 
 
 def start_anyway_question(
