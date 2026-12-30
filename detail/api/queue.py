@@ -77,9 +77,12 @@ STEP_KINDS = {
 #: recording itself, for work that reads its video (labeling, a distill, an export of
 #: it): ``{recording_id: <id>, module_id: "recording", run_id: <id>}``. An example set,
 #: whose frames a keypoint run reads when it starts:
-#: ``{recording_id: null, module_id: "example_set", run_id: <set id>}``.
+#: ``{recording_id: null, module_id: "example_set", run_id: <set id>}``. An arena of a
+#: recording, whose region a tracking run reads when it starts:
+#: ``{recording_id: <id>, module_id: "arena", run_id: <arena id>}``.
 RECORDING_INPUT = "recording"
 EXAMPLE_SET_INPUT = "example_set"
+ARENA_INPUT = "arena"
 
 #: A piece in one of these states has ended: nothing of it will run.
 _ENDED = ("done", "cancelled")

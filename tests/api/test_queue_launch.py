@@ -1080,6 +1080,18 @@ def test_a_stage_reads_the_runs_it_builds_on_a_trained_model_and_an_example_set(
     assert reads(
         PROCESSING_MODULES["tracking"], None, {"detection_run_id": "det_02"}
     ) == [_read(None, "detection", "det_02")]
+    # A tracking run keeps to the arena its checked config names, in that recording:
+    # the region is read when the job starts, and arena ids are given out again.
+    assert reads(
+        PROCESSING_MODULES["tracking"],
+        on,
+        {"detection_run_id": "det_02", "arena_ids": ["arena_001"]},
+    ) == [_read(on, "detection", "det_02"), _read(on, "arena", "arena_001")]
+    assert reads(
+        PROCESSING_MODULES["tracking"],
+        on,
+        {"detection_run_id": "det_02", "arena_ids": []},
+    ) == [_read(on, "detection", "det_02")]
 
 
 def test_an_analysis_reads_every_run_its_checked_config_names():

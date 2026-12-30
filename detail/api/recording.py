@@ -19,6 +19,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
+from detail.api.queue import ARENA_INPUT
 from detail.api.queue import OtherAccountsRuns
 from detail.api.queue import queued_readers
 from detail.api.queue import refuse_if_read
@@ -857,15 +858,50 @@ class Recording:
             for frame, verts in pk.keyframes
         ]
 
+    def _refuse_while_a_queued_run_reads(self, arena_ids: Sequence[str]) -> None:
+        """Refuse to remove arenas of this recording while an unfinished queue entry
+        lists one among what a step reads here (``api/queue.py::ARENA_INPUT``).
+
+        A tracking run that waits has no entry in ``recording.yaml`` yet, so
+        :meth:`arena_dependents` does not know it. Its region is read when its job
+        starts, and an arena's id is given out again once it is free: cleared and
+        redrawn, the arena comes back under the same id and the run keeps to the new
+        region. Every way an arena is removed or replaced goes through
+        :meth:`clear_arenas` or :meth:`delete_arena`, so both ask here first.
+
+        Raises:
+            ValueError: Queued work reads one of them.
+            StoredFormatError: ``queue.json`` cannot be read.
+        """
+        others = OtherAccountsRuns(self._experiment_dir)
+        # One read of the queue when nothing of this experiment waits.
+        if not arena_ids or not queued_readers(self._experiment_dir, others=others):
+            return
+        for arena_id in arena_ids:
+            refuse_if_read(
+                f"arena {arena_id}",
+                queued_readers(
+                    self._experiment_dir,
+                    recording_id=self.id,
+                    run=(ARENA_INPUT, arena_id),
+                    others=others,
+                ),
+            )
+
     def clear_arenas(self) -> None:
         """Remove all arenas (keyframes + recording.yaml entries) so the recording's
         single arena can be redrawn. Already-computed runs are unaffected.
 
+        **Refused while a queued tracking run will keep to one of them** (§6 *What
+        waits is protected from deletion*): see :meth:`_refuse_while_a_queued_run_reads`.
+
         Raises:
             ValueError: If a tracking run used one of the arenas (see
-                ``arena_dependents``) — delete that run first.
+                ``arena_dependents``) — delete that run first. Or queued work reads
+                one; nothing is removed.
         """
         arenas = recording_store.read_recording(self.dir).get("arenas", [])
+        self._refuse_while_a_queued_run_reads([a["id"] for a in arenas])
         blocked = {
             a["id"]: deps for a in arenas if (deps := self.arena_dependents(a["id"]))
         }
@@ -882,10 +918,14 @@ class Recording:
         """Remove a single arena (keyframes + recording.yaml entry). Already-computed
         runs are unaffected — the polygon was applied at run time.
 
+        **Refused while a queued tracking run will keep to it** (§6 *What waits is
+        protected from deletion*): see :meth:`_refuse_while_a_queued_run_reads`.
+
         Raises:
             ValueError: If a tracking run used this arena (see ``arena_dependents``)
-                — delete that run first.
+                — delete that run first. Or queued work reads it; nothing is removed.
         """
+        self._refuse_while_a_queued_run_reads([arena_id])
         deps = self.arena_dependents(arena_id)
         if deps:
             raise ValueError(

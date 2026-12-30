@@ -24,6 +24,7 @@ from detail.api import models as api_models
 from detail.api import spatial_categories
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
 from detail.api.models import ImportedModelRef  # re-exported; machine-global (§5)
+from detail.api.queue import ARENA_INPUT
 from detail.api.queue import EXAMPLE_SET_INPUT
 from detail.api.queue import RECORDING_INPUT
 from detail.api.queue import STEP_KINDS
@@ -371,6 +372,21 @@ def _gpus_wanted_by(compute: ComputeTarget | None, *, several: bool = False) -> 
     return 1
 
 
+def _refuse_while_work_is_queued(experiment_dir: Path) -> None:
+    """Refuse to delete an experiment's folder while unfinished queued work belongs to
+    it (§6 *What waits is protected from deletion*): that work would start on a folder
+    that is gone, or on another experiment put in its place. The one check for every
+    way the folder goes: ``Experiment.delete``, and an import that replaces it.
+
+    Raises:
+        ValueError: Queued work belongs to the experiment.
+    """
+    readers = queued_readers(experiment_dir)
+    if readers:
+        name = readers[0].experiment_name or Path(experiment_dir).name
+        refuse_if_read(f"experiment {name}", readers)
+
+
 def _reads(recording_id: str | None, module_id: str, run_id: str) -> dict:
     """One member of a step's ``inputs``: an existing run the step reads."""
     return {"recording_id": recording_id, "module_id": module_id, "run_id": run_id}
@@ -387,8 +403,18 @@ def _processing_inputs(module, recording_id: str | None, checked: Mapping) -> li
     """What one recording's job of a processing run reads, off its checked config: the
     run of each stage the module builds on (its ``lineage_ref`` and ``aux_refs``, the
     one declaration ``api/run_spec.py`` resolves a run's inputs through), a trained
-    model the config names, and an example set it names (a keypoint run keeps a copy
-    of the set's marks, and reads its frames from the set when it starts)."""
+    model the config names, an example set it names (a keypoint run keeps a copy
+    of the set's marks, and reads its frames from the set when it starts), and the
+    arenas it names in that recording (``arena_ids``, a tracking run's).
+
+    **A tracking run reads its arena's region when its job starts**, and until then
+    nothing in the recording names the run: the arena is locked by the tracking runs
+    ``recording.yaml`` lists (``Recording.arena_dependents``), and a waiting run has
+    no entry there yet. Arena ids are given out again (``spatial.next_arena_id``), so
+    an arena cleared and redrawn under a waiting run came back under the same id, and
+    the run kept to the new region without a word. Listed here, the arena cannot be
+    deleted or cleared while the run waits (``Recording.delete_arena``,
+    ``clear_arenas``)."""
     refs = [] if module.lineage_ref is None else [module.lineage_ref]
     refs.extend(getattr(module, "aux_refs", ()) or ())
     reads = [
@@ -400,6 +426,10 @@ def _processing_inputs(module, recording_id: str | None, checked: Mapping) -> li
         reads.append(_reads(None, "model", checked["model_id"]))
     if checked.get("example_set_id"):
         reads.append(_reads(None, EXAMPLE_SET_INPUT, checked["example_set_id"]))
+    reads.extend(
+        _reads(recording_id, ARENA_INPUT, arena_id)
+        for arena_id in checked.get("arena_ids") or ()
+    )
     return reads
 
 
@@ -737,17 +767,28 @@ def _owner_listed(experiment_dir: Path | str, kind: str, run_id: str) -> bool:
             ``model`` can be a distill's stage.
         run_id: The dataset's or the model's id.
     """
+    return any(
+        _queue_lists(experiment_dir, "distill", distill_id)
+        for distill_id in _distills_naming(experiment_dir, kind, run_id)
+    )
+
+
+def _distills_naming(experiment_dir: Path | str, kind: str, run_id: str) -> list[str]:
+    """The ids of the distill runs whose record names a dataset (``kind`` ``dataset``:
+    ``stages.label.dataset_id``) or a model (``model``: ``stages.train.model_id``) as
+    the one its stage made. Empty for any other kind. The one place that reads a
+    distill's stages for this: :func:`_owner_listed` asks it for reconcile, and
+    ``Experiment._refuse_while_a_distill_will_use`` for a delete and a resume."""
     named = {"dataset": ("label", "dataset_id"), "model": ("train", "model_id")}
     if kind not in named:
-        return False
+        return []
     stage_name, id_field = named[kind]
-    for record in distill_store.list_runs(experiment_dir, skipped=[]):
-        stage = (record.get("stages") or {}).get(stage_name) or {}
-        if stage.get(id_field) != run_id or not record.get("id"):
-            continue
-        if _queue_lists(experiment_dir, "distill", record["id"]):
-            return True
-    return False
+    return [
+        record["id"]
+        for record in distill_store.list_runs(experiment_dir, skipped=[])
+        if ((record.get("stages") or {}).get(stage_name) or {}).get(id_field) == run_id
+        and record.get("id")
+    ]
 
 
 def _run_status(run) -> str:
@@ -2973,6 +3014,9 @@ class Experiment:
             FileExistsError: Target id exists and ``replace`` is False.
             ExperimentInUseError: ``replace``, and another computer holds the experiment it
                 would replace; nothing is deleted.
+            ValueError: ``replace``, and queued work belongs to the experiment it would
+                replace (§6 *What waits is protected from deletion*); nothing is deleted.
+                Asked before the extract and again just before the delete.
         """
         dest = export_store.import_experiment(
             archive,
@@ -2980,6 +3024,7 @@ class Experiment:
             replace=replace,
             name=name,
             progress=progress,
+            before_replace=_refuse_while_work_is_queued,
         )
         experiment = cls(dest)
         # A replace took the lock folder with the experiment. A hold this process had on it
@@ -4069,6 +4114,44 @@ class Experiment:
         target = f"{words.get(kind, f'{kind} run')} {run_id}"
         refuse_if_read(target, own_readers(self.dir, kind, run_id))
 
+    def _refuse_while_a_distill_will_use(self, kind: str, run_id: str) -> None:
+        """Refuse to delete a dataset or a model, or to resume a model's training by
+        hand, while a distill run that has not ended names it as its own (§6 *What
+        waits is protected from deletion*).
+
+        A distill's entry cannot list them among what it reads: its labeling makes
+        the dataset and its training makes the model, after the entry was added. The
+        distill's record names them (:func:`_distills_naming`). A distill that waits
+        to be resumed will train on that dataset and go on from that model's
+        checkpoint: deleted from under it, its training fails when it starts, and
+        resumed beside it, two trainers write in one folder.
+
+        The distill is asked about as a run's own delete asks (``own_readers``): its
+        entry in this computer's queue, or its run in another account's. **One that
+        has not ended and is in neither is refused as well**, in words of its own: a
+        launch writes its record a moment before it sends its ``add``.
+
+        Args:
+            kind: ``dataset`` or ``model``.
+            run_id: The dataset's or the model's id.
+
+        Raises:
+            ValueError: A distill run that has not ended names it.
+            StoredFormatError: ``queue.json`` cannot be read.
+        """
+        for distill_id in _distills_naming(self._dir, kind, run_id):
+            # Reconciled: a distill whose coordinator died is no reason to refuse.
+            record = self.distill_run_record(distill_id)
+            if record.get("status") not in ACTIVE_STATUSES:
+                continue
+            refuse_if_read(
+                f"{kind} {run_id}", own_readers(self.dir, "distill", distill_id)
+            )
+            raise ValueError(
+                f"{kind} {run_id} is used by distill run {distill_id}, which has not "
+                "finished. Cancel that run, or let it finish, first."
+            )
+
     def _queue_lists(self, kind: str, run_id: str) -> bool:
         """Whether this computer's queue lists the run as unfinished: the one question
         reconcile and every attach backstop ask before they fail a record whose process
@@ -4472,10 +4555,7 @@ class Experiment:
         """
         if not self._dir.is_dir():
             raise FileNotFoundError(f"experiment not found: {self._dir}")
-        readers = queued_readers(self._dir)
-        if readers:
-            name = readers[0].experiment_name or self._dir.name
-            refuse_if_read(f"experiment {name}", readers)
+        _refuse_while_work_is_queued(self._dir)
         experiment_lock.refuse_if_held_elsewhere(self._dir)
         shutil.rmtree(self._dir)
         # The lock folder went with it. A hold this process had is let go (nothing to
@@ -6374,6 +6454,9 @@ class Experiment:
         """
         experiment_lock.require_experiment_lock(self.dir)
         codefiles.require_unchanged()  # before any check: cheap, and nothing is written
+        # Here and not in `_check_resume_training`: a distill's own training starts
+        # through that check (`_start_resume_training`), and must not refuse itself.
+        self._refuse_while_a_distill_will_use("model", model_id)
         mdir, status, job = self._check_resume_training(model_id)
         allowed = gpus.allowed_gpus(job.compute)
         # The copy is taken once the launch has passed its checks, and before its first
@@ -6526,6 +6609,7 @@ class Experiment:
             f"dataset {dataset_id}",
             queued_readers(self.dir, run=("dataset", dataset_id), but=dataset_id),
         )
+        self._refuse_while_a_distill_will_use("dataset", dataset_id)
         if record.get("status") in ACTIVE_STATUSES:
             raise ValueError(
                 f"dataset {dataset_id!r} is still being generated — wait for it"
@@ -6561,6 +6645,7 @@ class Experiment:
             f"model {model_id}",
             queued_readers(self.dir, run=("model", model_id), but=model_id),
         )
+        self._refuse_while_a_distill_will_use("model", model_id)
         if record.get("status") in ACTIVE_STATUSES:
             raise ValueError(f"model {model_id!r} is still training — wait for it")
         blockers = [

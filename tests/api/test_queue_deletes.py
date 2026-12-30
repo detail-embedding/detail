@@ -32,6 +32,21 @@ counts an entry's inputs and pieces, and says so in words of its own: only a can
 of that run ends it from here. Those records are looked at once for a delete, and only
 when this account's queue would let the delete go ahead.
 
+**Four ways round the table, found in review and closed here.** Each removed or
+changed what waiting work reads without being one of the deletes that asked:
+
+- *An import that replaces the experiment* deletes the same folder ``Experiment.delete``
+  does, and asked nothing: the waiting run's record went, its entry stayed, and the next
+  run made in the new folder could get the same id.
+- *What a distill makes* (its dataset, its model) is named by the distill's record, not
+  by its entry, so a distill that waited to be resumed did not keep them.
+- *Resuming a model's training by hand* deletes nothing, and put a second trainer in the
+  folder of a model a waiting distill was about to resume.
+- *An arena* is read by a tracking run when its job starts, and was locked only by the
+  tracking runs ``recording.yaml`` lists. A waiting run has no entry there, and arena
+  ids are given out again: cleared and redrawn, the arena came back under the same id
+  and the run kept to the new region without a word.
+
 One test for each row of the design text's table (:data:`ROWS`). Each writes
 ``queue.json`` by hand with the entry that reads the target, as its launch would have
 added it, and the record of that entry's run (``tests/queue_files.py``). No scheduler
@@ -52,8 +67,11 @@ from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.errors import UnreadableFileError
 from detail.core.skeleton import Skeleton
 from detail.storage import example_sets as example_store
+from detail.storage import export as export_store
+from detail.storage import locations
 from detail.executor import local
 from detail.storage import queue_store
+from detail.storage import spatial as spatial_store
 from tests import queue_files
 from tests import queue_stand_in
 
@@ -295,6 +313,31 @@ def _example_set_a_keypoint_run_reads(experiment: Experiment) -> tuple[dict, Pat
     return entry, example_store.set_dir(experiment.dir, "ex_01")
 
 
+_SQUARE = [(0, [(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)])]
+
+
+def _arena_a_tracking_run_reads(experiment: Experiment) -> tuple[dict, Path]:
+    """A recording's arena, and a queued tracking run that will keep to it: its launch
+    listed the arena among what the recording's job reads."""
+    recording = experiment.get_recording("recording_001")
+    assert recording.define_arena("field", _SQUARE) == "arena_001"
+    entry = _reading(
+        queue_stand_in.run_entry(
+            experiment.dir, run_id="run_015", module_id="tracking"
+        ),
+        ("recording_001", "detection", "det_01"),
+        ("recording_001", "arena", "arena_001"),
+    )
+    return entry, spatial_store.arena_keyframes_path(recording.dir, "arena_001")
+
+
+def _tracking_record(experiment: Experiment, status: str) -> None:
+    """The record of the queued tracking run of :func:`_arena_a_tracking_run_reads`."""
+    queue_files.processing_run(
+        experiment, "run_015", ("recording_001",), status=status, module_id="tracking"
+    )
+
+
 def _own_entry(kind: str, run_id: str, label: str, **record):
     def make(experiment: Experiment) -> tuple[dict, Path]:
         run_dir = queue_files.job_run(experiment, kind, run_id, "pending", **record)
@@ -404,6 +447,22 @@ ROWS = [
         delete=lambda e: e.delete_example_set("ex_01"),
         refusal="example set ex_01 is used by keypoint_detect run_015 waiting in the "
         "queue (keypoint_detect).",
+    ),
+    Row(
+        name="Recording.delete_arena",
+        make=_arena_a_tracking_run_reads,
+        reader=_tracking_record,
+        delete=lambda e: e.get_recording("recording_001").delete_arena("arena_001"),
+        refusal="arena arena_001 is used by tracking run_015 waiting in the queue "
+        "(tracking).",
+    ),
+    Row(
+        name="Recording.clear_arenas",
+        make=_arena_a_tracking_run_reads,
+        reader=_tracking_record,
+        delete=lambda e: e.get_recording("recording_001").clear_arenas(),
+        refusal="arena arena_001 is used by tracking run_015 waiting in the queue "
+        "(tracking).",
     ),
     Row(
         name="Experiment.delete_dataset",
@@ -927,3 +986,258 @@ def test_a_piece_that_has_ended_no_longer_protects_its_recording(experiment):
     queue_files.write_queue([queue_files.listed(entry, state="running", pieces=done)])
     experiment.delete_recording("recording_001")
     assert not (experiment.dir / "recordings" / "recording_001").exists()
+
+
+# --- an import that replaces the experiment -------------------------------------- #
+# It deletes the experiment's folder, as ``Experiment.delete`` does, so it is refused
+# for the same work. Before this it went ahead: the waiting run's record went with the
+# folder, its entry stayed in the queue, and the next run made in the new folder could
+# be given the same id, so a cancel of that new run reached the old entry.
+
+_THE_EXPERIMENT_IS_USED = (
+    "experiment open_field is used by detection run_015 waiting in the queue "
+    "(detection)."
+)
+
+
+def _an_archive_and_its_copy(experiment, tmp_path, monkeypatch) -> tuple:
+    """An archive of ``experiment``, and the experiment an import made from it: the one
+    an import with ``replace`` would delete."""
+    archive = experiment.export(tmp_path / "study.tar")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(locations, "experiments_root", lambda: workspace)
+    return archive, Experiment.import_archive(archive)
+
+
+@pytest.mark.parametrize("status", ACTIVE_STATUSES)
+def test_an_import_does_not_replace_an_experiment_that_has_queued_work(
+    experiment, tmp_path, monkeypatch, status
+):
+    archive, there = _an_archive_and_its_copy(experiment, tmp_path, monkeypatch)
+    as_imported = _files(there)
+    entry = _a_queued_detection(there)
+    _detection_record(there, status)
+    state = "waiting" if status == "pending" else "running"
+    queue_files.write_queue([queue_files.listed(entry, state=state)])
+    before = _files(there)
+    assert before != as_imported  # the waiting run's record is in the folder
+    stages = []
+    with pytest.raises(ValueError) as refused:
+        Experiment.import_archive(
+            archive, replace=True, progress=lambda stage, *_: stages.append(stage)
+        )
+    assert str(refused.value) == _THE_EXPERIMENT_IS_USED + _FIRST
+    assert export_store.STAGE_EXTRACTING not in stages, "refused only after the extract"
+    assert _files(there) == before  # nothing was deleted
+
+    _detection_record(there, "complete")  # the work finished,
+    queue_files.write_queue([])  # and its entry is gone
+    replaced = Experiment.import_archive(archive, replace=True)
+    assert replaced.dir == there.dir
+    assert _files(replaced) == as_imported
+
+
+def test_an_import_asks_the_queue_again_just_before_it_deletes_what_it_replaces(
+    experiment, tmp_path, monkeypatch
+):
+    """An extract takes minutes on a large experiment, and a run can be added in that
+    time."""
+    archive, there = _an_archive_and_its_copy(experiment, tmp_path, monkeypatch)
+    before: set[str] = set()
+
+    def added_meanwhile(stage, *_):
+        if stage == export_store.STAGE_EXTRACTING and not before:
+            _detection_record(there, "pending")
+            queue_files.write_queue([queue_files.listed(_a_queued_detection(there))])
+            before.update(_files(there))
+
+    with pytest.raises(ValueError) as refused:
+        Experiment.import_archive(archive, replace=True, progress=added_meanwhile)
+    assert before, "the import never reported extracting"
+    assert str(refused.value) == _THE_EXPERIMENT_IS_USED + _FIRST
+    assert _files(there) == before
+    assert not list(there.dir.parent.glob(".import-*")), "the extract was left behind"
+
+
+# --- what a waiting distill will use --------------------------------------------- #
+# A distill's entry reads the recordings its labeling draws from. The dataset it
+# labeled and the model it trains are made while it runs, so no entry can name them
+# when it is added: the distill's record does (``stages.label.dataset_id``,
+# ``stages.train.model_id``). A distill that waits to be resumed will train on that
+# dataset and go on from that model's checkpoint. Before this, both could be deleted
+# from under it, and the model's training could be resumed by hand beside it: two
+# trainers in one folder.
+
+_RESUMED_STAGES = {
+    "label": {"status": "complete", "dataset_id": "dataset_001"},
+    "train": {"status": "failed", "model_id": "model_001"},
+}
+
+
+def _a_distill_to_resume(experiment: Experiment, status: str, stages=None) -> dict:
+    """The dataset and the model of a distill whose training failed, the distill's
+    record with ``status``, and the entry its resume adds."""
+    queue_files.job_run(experiment, "dataset", "dataset_001", "complete")
+    queue_files.job_run(experiment, "model", "model_001", "failed")
+    queue_files.distill_run(
+        experiment, "distill_001", status=status, stages=stages or _RESUMED_STAGES
+    )
+    return queue_stand_in.run_entry(
+        experiment.dir,
+        run_id="distill_001",
+        module_id="distill",
+        entry_kind="distill",
+        pieces=(("train", None, 1),),
+    )
+
+
+def _resume_the_model(experiment: Experiment) -> None:
+    """Resume the model's training by hand. Past the refusal for a distill, the
+    stand-in model has no recorded training job, which is the next thing a resume
+    checks: that error says the resume got that far, and any other is raised."""
+    try:
+        experiment.resume_training("model_001")
+    except ValueError as raised:
+        if "no recorded training job" not in str(raised):
+            raise
+    else:
+        raise AssertionError("the stand-in model's training was resumed")
+
+
+#: What a waiting distill keeps from being changed under it: the call, what it says
+#: when refused, and the folder a delete would remove.
+_A_DISTILL_USES = {
+    "delete_dataset": (
+        lambda e: e.delete_dataset("dataset_001"),
+        "dataset dataset_001",
+        "datasets/dataset_001",
+    ),
+    "delete_model": (
+        lambda e: e.delete_model("model_001"),
+        "model model_001",
+        "models/model_001",
+    ),
+    "resume_training": (_resume_the_model, "model model_001", None),
+}
+_USED_BY_THE_DISTILL = " is used by distill distill_001 waiting in the queue (distill)."
+_uses = pytest.mark.parametrize("use", sorted(_A_DISTILL_USES))
+
+
+@_uses
+@pytest.mark.parametrize("status", ACTIVE_STATUSES)
+def test_what_a_waiting_distill_will_use_is_not_deleted_or_resumed_beside_it(
+    experiment, use, status
+):
+    act, target, folder = _A_DISTILL_USES[use]
+    entry = _a_distill_to_resume(experiment, status)
+    state = "waiting" if status == "pending" else "running"
+    queue_files.write_queue([queue_files.listed(entry, state=state)])
+    before = _files(experiment)
+    with pytest.raises(ValueError) as refused:
+        act(experiment)
+    assert str(refused.value) == target + _USED_BY_THE_DISTILL + _FIRST
+    assert _files(experiment) == before  # nothing was deleted or queued
+    assert not queue_store.request_paths()
+
+    queue_files.distill_run(  # the distill was cancelled,
+        experiment, "distill_001", status="cancelled", stages=_RESUMED_STAGES
+    )
+    queue_files.write_queue([])  # and its entry is gone
+    act(experiment)
+    if folder is not None:
+        assert not (experiment.dir / folder).exists()
+
+
+@_uses
+def test_a_distill_that_waits_in_another_accounts_queue_keeps_them_too(experiment, use):
+    act, target, _folder = _A_DISTILL_USES[use]
+    entry = _a_distill_to_resume(experiment, "pending")
+    queue_files.waits_in(entry)
+    queue_files.write_queue([])
+    with pytest.raises(ValueError) as refused:
+        act(experiment)
+    assert str(refused.value) == (
+        f"{target} is used by distill distill_001 {_IN_ANOTHER_ACCOUNTS} (distill)."
+        + _CANCEL_FIRST
+    )
+
+
+@_uses
+def test_a_distill_whose_add_no_scheduler_has_answered_keeps_them_too(
+    experiment, use, monkeypatch
+):
+    act, _target, _folder = _A_DISTILL_USES[use]
+    entry = _a_distill_to_resume(experiment, "pending")
+    with queue_files.no_scheduler_answers(monkeypatch):
+        queue_store.send_request("add", entry)
+    with pytest.raises(ValueError, match="waiting in the queue"):
+        act(experiment)
+
+
+@_uses
+def test_a_queue_file_that_cannot_be_read_keeps_what_a_distill_names(experiment, use):
+    act, _target, _folder = _A_DISTILL_USES[use]
+    _a_distill_to_resume(experiment, "pending")
+    queue_files.spoil_queue()
+    with pytest.raises(UnreadableFileError, match="queue.json cannot be read"):
+        act(experiment)
+
+
+@_uses
+@pytest.mark.parametrize(
+    "status,stages",
+    [
+        ("failed", _RESUMED_STAGES),
+        (
+            "pending",
+            {
+                "label": {"status": "complete", "dataset_id": "dataset_002"},
+                "train": {"status": "failed", "model_id": "model_002"},
+            },
+        ),
+    ],
+    ids=["a distill that has ended", "a waiting distill of another dataset and model"],
+)
+def test_a_distill_that_does_not_wait_for_them_keeps_nothing(
+    experiment, use, status, stages
+):
+    act, _target, folder = _A_DISTILL_USES[use]
+    entry = _a_distill_to_resume(experiment, status, stages)
+    queue_files.write_queue([queue_files.listed(entry)] if status == "pending" else [])
+    act(experiment)
+    if folder is not None:
+        assert not (experiment.dir / folder).exists()
+
+
+@_uses
+def test_a_distill_that_has_not_ended_and_is_in_no_queue_keeps_them_too(
+    experiment, use
+):
+    """A launch writes its record a moment before it sends its ``add``: for that
+    moment only the record says the distill is on its way."""
+    act, target, _folder = _A_DISTILL_USES[use]
+    _a_distill_to_resume(experiment, "pending")
+    queue_files.write_queue([])
+    with pytest.raises(ValueError) as refused:
+        act(experiment)
+    assert str(refused.value) == (
+        f"{target} is used by distill run distill_001, which has not finished. "
+        "Cancel that run, or let it finish, first."
+    )
+
+
+# --- an arena a waiting tracking run will keep to -------------------------------- #
+def test_an_arena_of_another_recording_is_not_kept_by_the_run(experiment):
+    """Arena ids are numbered within a recording: ``arena_001`` of one recording is
+    not the ``arena_001`` a run on another reads."""
+    entry, _target = _arena_a_tracking_run_reads(experiment)
+    _tracking_record(experiment, "pending")
+    other = experiment.create_recording("recording_002")
+    assert other.define_arena("field", _SQUARE) == "arena_001"
+    queue_files.write_queue([queue_files.listed(entry)])
+    other.delete_arena("arena_001")
+    assert other.arenas == []
+    assert [a["id"] for a in experiment.get_recording("recording_001").arenas] == [
+        "arena_001"
+    ]
