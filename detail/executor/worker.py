@@ -193,9 +193,11 @@ def run_job(run_dir, experiment_dir: str | None = None) -> JobStatus:
         return JobStatus.FAILED
 
     job = rundir.read_job(run_dir)
+    ended = rundir.set_running(run_dir)
+    if ended is not None:
+        return ended  # cancelled since the look at the start: nothing is run
     stop_event = threading.Event()
     _start_cancel_watcher(run_dir, stop_event)
-    rundir.set_status(run_dir, JobStatus.RUNNING)
     # A single job's record waited as `pending`; it runs from here on.
     _set_record_status(spec, run_dir, JobStatus.RUNNING)
     # A single-job run has one unit, so `unit` stays empty and the phase carries the detail —

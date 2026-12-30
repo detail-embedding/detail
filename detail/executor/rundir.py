@@ -9,6 +9,7 @@ under ``job.json.lock`` (:func:`_change_envelope`): the launcher and the worker 
 write during a run's startup, and each writes back the whole envelope it read.
 """
 
+import contextlib
 import datetime
 import os
 from collections.abc import Callable
@@ -187,6 +188,38 @@ def set_status(
             envelope["error"] = error
 
     _change_envelope(run_dir, change)
+
+
+class _HasEnded(Exception):
+    """The job a worker is about to run has ended: ``job.json`` is left as it is."""
+
+
+def set_running(run_dir: Path | str) -> JobStatus | None:
+    """Set the job ``running``, unless it has ended: the one look at its status that no
+    other writer can come after, since it is made under the lock of the write.
+
+    A cancel whose marker could not be written (a full disk) is said by the status
+    alone, and it can be recorded after the worker's own check at its start
+    (``DESIGN_PLAN.md`` §6 *What a worker does when it starts*, step 10).
+
+    Returns:
+        ``None``: the job is ``running``. It was ``pending``, or ``running`` already,
+        as a training that a restart cut off is when its worker carries on in its
+        folder. Otherwise the status the job ended with, and nothing was written.
+    """
+    ended = None
+
+    def change(envelope: dict) -> None:
+        nonlocal ended
+        status = JobStatus(envelope["status"])
+        if status not in (JobStatus.PENDING, JobStatus.RUNNING):
+            ended = status
+            raise _HasEnded
+        envelope["status"] = JobStatus.RUNNING.value
+
+    with contextlib.suppress(_HasEnded):
+        _change_envelope(run_dir, change)
+    return ended
 
 
 def set_pid(run_dir: Path | str, pid: int) -> None:
