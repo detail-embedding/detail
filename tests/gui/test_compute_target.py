@@ -945,7 +945,8 @@ def _nothing_cut(choice: GpuChoice) -> None:
                 assert not a.geometry().intersects(b.geometry()), (a.text(), b.text())
 
 
-@pytest.mark.parametrize("width", [640, 300], ids=["wide", "narrow"])
+# Wide enough for the three boxes on one line in any font a computer here uses.
+@pytest.mark.parametrize("width", [1000, 300], ids=["wide", "narrow"])
 def test_two_rows_with_two_gpus_are_laid_out_and_nothing_is_cut(qapp, width):
     """Shown and laid out at a width that takes the tick boxes on one line and at one
     that does not: the row wraps, and every box keeps its whole label. With
@@ -968,7 +969,7 @@ def test_two_rows_with_two_gpus_are_laid_out_and_nothing_is_cut(qapp, width):
     _nothing_cut(label.gpus)
     _nothing_cut(train.gpus)
     lines = {box.y() for box in train.gpus.findChildren(QCheckBox)}
-    assert len(lines) == (1 if width == 640 else 3)
+    assert len(lines) == (1 if width == 1000 else 3)
     if _RENDER_DIR:
         host.grab().save(str(pathlib.Path(_RENDER_DIR) / f"compute_rows_{width}.png"))
     host.close()

@@ -48,7 +48,6 @@ from detail.executor.runners import (
     import_runner_modules,
 )
 from detail.gui import modules as _gui_modules  # noqa: F401 — registers UIs
-from detail.gui import sizing
 from detail.gui.dialog import Dialog
 from detail.gui.launch_body import START_FROM_LABEL
 from detail.gui.launch_body import LaunchBody
@@ -474,9 +473,10 @@ class LaunchWindow(Dialog):
         for module_id in self._listed_modules():
             self._module_combo.addItem(self._module_text(module_id), module_id)
         # The Module row and the body's Start from row are two forms: the same label
-        # width keeps their fields on one left edge.
+        # width keeps their fields on one left edge. The width is a label's own, which
+        # rounds its text's up: some fonts put the two a pixel apart otherwise.
         module_label = QLabel("Module:")
-        module_label.setMinimumWidth(sizing.text_width(START_FROM_LABEL))
+        module_label.setMinimumWidth(QLabel(START_FROM_LABEL).sizeHint().width())
         form.addRow(module_label, self._module_combo)
         layout.addLayout(form)
         self._body = LaunchBody(experiment, self.family, self._module_id(), parent=self)
