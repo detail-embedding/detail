@@ -5106,7 +5106,12 @@ resume / attach and the run page; only the stage bodies differ.
   as not visible although they were nearly as accurate as the kept ones; the student's error
   against JABS doubled, and 0.6 or 0 brought it to the teacher's. `ScoreSpec.distill_default()`
   is the one reader (`distill_cutoff`, else `default_cutoff`); a method with neither still
-  makes the cut-off required. No teacher window (a proposed `teacher_window_s`, declined). Either teacher's placements
+  makes the cut-off required. **Several detect-run teachers share a default only when their
+  methods agree** (`core.keypoints.shared_distill_default`, the one rule the plan, the form,
+  *Test cut-off…* and `keypoints test` read): a method that sets none, or two methods whose
+  defaults differ (the patch method's 0.6, a student's 0.5), makes the cut-off required and
+  names them. Never the first run's (Tenet 9): a score is not comparable across methods, and
+  the first run changes with the order the recordings are named in. No teacher window (a proposed `teacher_window_s`, declined). Either teacher's placements
   join the example set's own clicks, the hand labels the teacher was built from. Both are the
   user's input; neither is an audit label.
 - **Test cut-off…** (built 2026-10-09; the user chose a pre-launch sample "for continuity with how

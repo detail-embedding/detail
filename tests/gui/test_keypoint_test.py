@@ -284,6 +284,38 @@ def test_a_method_with_no_default_says_the_cutoff_is_required(
     assert dialog.why_text() == "" and dialog._ok_button.isEnabled()
 
 
+def test_a_patch_method_with_a_distill_default_needs_no_cutoff(
+    qapp, patch_teacher, inline, monkeypatch
+):
+    """The form's own row for *Patch method + example set* (not a detect run's): a method
+    with a distill default and no display default reads it, and Distill is not held."""
+    from detail.core.keypoints import ScoreSpec
+    from detail.core.registries import KEYPOINT_MODELS
+    from tests.gui.test_keypoint_distill import _settled
+
+    monkeypatch.setattr(
+        KEYPOINT_MODELS["fake_learner"],
+        "score_spec",
+        ScoreSpec("heatmap peak", 0.0, 1.0, None, distill_cutoff=0.6),
+    )
+    it, _recording, _set_id, _seen = patch_teacher
+    dialog = fit_gui.DistillDialog(it.experiment, model_type="keypoints")
+    form = dialog.keypoint_form()
+    dialog.show()
+    _settled(qapp, form)
+    form._method.setCurrentIndex(form._method.findData("fake_learner"))
+    index = next(
+        i
+        for i, group in enumerate(form._tracking._groups)
+        if "recording_002" in group["recordings"]
+    )
+    form._tracking.combo.setCurrentIndex(index)
+    assert form.teacher_kind() == "model"
+    assert form._score_cutoff.specialValueText() == "the teacher's default (0.6)"
+    assert "Left as the teacher's default: 0.6." in form._cutoff_note.text()
+    assert dialog.why_text() == "" and dialog._ok_button.isEnabled()
+
+
 # -- Test keypoints on the keypoint detect form (PR 4b): Test prompts' layout ----------- #
 def _detect_window(experiment, teacher, **kwargs):
     return test_gui.KeypointDetectTestDialog(

@@ -687,7 +687,8 @@ detail distill status distill_001 --experiment my_experiment
 - `keypoints test --experiment <dir> --teacher patch|detect` plus the teacher options below,
   `--every-n-frames` and `--exclude-audit-s` (draw as the distill will), `--n` (frames, default
   12), `--seed` (default 0) and `--cutoff` (default the cutoff the distill would use: the
-  method's distill default, 0.6 for the patch method). With
+  method's distill default, 0.6 for the patch method; none when the distill would ask for
+  one). With
   `--teacher patch`, `--decode`, `--side-rule` and `--crop-px` set the method the way
   `keypoints detect` takes them, so a test before a detect run places points as the run will
   (left out, the method decides, as on a run). Shows a progress bar through loading, labeling
@@ -707,7 +708,8 @@ detail distill status distill_001 --experiment my_experiment
   detect run's detection run; with several, the command refuses and names them). A mix of the two teachers' options is refused. Label options come from the
   dataset's parameter page (`detail docs`): `--val-split`, `--score-cutoff` (a point placed below it
   is taught as not visible; omit for the teacher method's default for a distill, 0.6 for the
-  patch method, which is recorded on the dataset; a method with none asks for one), `--exclude-audit-s`, `--every-n-frames`.
+  patch method, which is recorded on the dataset; a method with none asks for one, and so do
+  detect runs whose methods have different defaults), `--exclude-audit-s`, `--every-n-frames`.
   Training options mirror `train run`: `--base-model` (a `-pose` checkpoint, default
   `yolo11s-pose.pt`; any other is refused), `--trainer`, `--epochs` / `--batch-size` / `--imgsz` /
   `--patience`, `--train-backend` / `--train-device`. One bar folds `labeling → training →

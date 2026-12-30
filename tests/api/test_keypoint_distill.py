@@ -4,6 +4,19 @@ record, the orchestrator's register stage, and resume / cancel over it.
 The stage bodies are faked the way ``tests/api/test_distill.py`` fakes them (an external
 training run is the one legitimate mock); the teacher detect run, the records and the stores
 are real. One real executor run per module: ``test_keypoint_dataset_runs_the_label_stage``.
+
+**Two classes this file guards**, both in how the score cut-off is resolved when none is given
+(each test's docstring has the history):
+
+- *A default for one use, read as the default for another.* A method's ``default_cutoff``
+  says where a point stops being shown; a distill read it for where a point stops being
+  taught. The rule: a distill reads ``ScoreSpec.distill_default()``, on every surface
+  (``test_a_distill_teaches_at_the_methods_distill_default_when_none_is_given``).
+- *One value resolved from several sources by taking the first.* Several detect-run teachers
+  shared the first run's default, so the answer changed with the order of the recordings.
+  The rule: ``core.keypoints.shared_distill_default``, every method sets one and they agree,
+  or the caller gives one
+  (``test_detect_teachers_whose_defaults_differ_or_are_missing_need_a_cutoff``).
 """
 
 import pytest
