@@ -837,7 +837,8 @@ progress. Ctrl-C detaches and the run goes on. `--no-wait` on `process detection
   does not cancel.
 - `process retry <run_NNN> --experiment <dir>`: queue the run's **incomplete** recordings
   again, into the same record. Every recording that isn't complete (failed, canceled, or never
-  launched) runs again under a fresh per-recording id; completed ones are left alone, and
+  launched) runs again under a fresh per-recording id, on the same detection or tracking run it
+  was launched with; completed ones are left alone, and
   the run rolls up to `complete` once all of them are. A bar names each recording as it is
   re-checked; the command refuses if one no longer validates, naming each. A recording is re-run whole (there is no
   resume-from-mid-recording).
@@ -853,7 +854,8 @@ progress. Ctrl-C detaches and the run goes on. `--no-wait` on `process detection
 ### `queue`
 Every run you start joins one queue on this computer and starts when a GPU is free: one run
 on a GPU at a time, in the order the runs were added. Work that needs no GPU runs beside
-it. The queue is yours alone, holds the runs of all your experiments, and keeps going with
+it. A run that waits reads the detection or tracking runs that were there when you started it,
+not newer ones with the same settings. The queue is yours alone, holds the runs of all your experiments, and keeps going with
 Detail closed. A command that starts a run prints why the run waits whenever that changes,
 then its progress. `process retry`, `train resume` and `distill resume` queue their run
 again.
@@ -2303,7 +2305,7 @@ one of them can run out of memory on a GPU that a queued run is using. The comma
 stops with one line that names that run:
 
 ```
-Error: GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue, or choose another GPU. Run "detail queue pause" to pause the queue.
+Error: GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue, or choose another GPU. The GPU is free once the running work finishes. Run "detail queue pause" to pause the queue.
 ```
 
 - **Pause the queue**: `detail queue pause`. A pause stops nothing midway, so the GPU is free

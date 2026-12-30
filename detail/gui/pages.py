@@ -3281,8 +3281,19 @@ class ModelManagerPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        api_models.remove_imported_model(model.id)
-        self.refresh()
+        if _remove_catalog_model(self, "Delete model", model.id):
+            self.refresh()
+
+
+def _remove_catalog_model(widget: QWidget, title: str, model_id: str) -> bool:
+    """Delete a model of the catalog, for each page that offers it. A refusal (queued
+    work will use the model) is shown, and the answer is whether the model went."""
+    try:
+        api_models.remove_imported_model(model_id)
+    except (ValueError, FileNotFoundError) as exc:
+        QMessageBox.critical(widget, title, str(exc))
+        return False
+    return True
 
 
 def _export_model_dialog(widget: QWidget, model_id: str) -> None:
@@ -3806,7 +3817,8 @@ class GlobalModelDetailPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        api_models.remove_imported_model(self._model_id)
+        if not _remove_catalog_model(self, "Delete model", self._model_id):
+            return
         if self._on_deleted is not None:
             self._on_deleted()
 
@@ -4598,8 +4610,8 @@ class GlobalModelsPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        api_models.remove_imported_model(row.id)
-        self._rebuild_table()
+        if _remove_catalog_model(self, "Remove model", row.id):
+            self._rebuild_table()
 
 
 class _ImportSpatialDialog(Dialog):
@@ -7549,6 +7561,8 @@ class ExportRunDetailPage(_FitDetailPage):
         self._experiment = experiment
         self._run_id = run_id
         self._on_deleted = on_deleted
+        #: The page shows an export that waits in the job queue.
+        self._drawn_waiting = False
         super().__init__(f"Export: {run_id}", live=live)
 
     def _record(self) -> dict:
@@ -7556,6 +7570,17 @@ class ExportRunDetailPage(_FitDetailPage):
 
     def _queue_run(self) -> tuple[str, str]:
         return "export", self._run_id
+
+    def _on_progress(self, event) -> None:
+        """Draw the page again at the first event of an export that was drawn waiting.
+
+        The queue's line has the page read its record when the export starts, a moment
+        before the export's own process writes ``running`` there. Its first progress
+        comes after that. Once: later events move the bar alone.
+        """
+        if self._drawn_waiting:
+            self._build()
+            self._drawn_waiting = False
 
     def _render(self, record: dict) -> None:
         holder = QWidget()
@@ -7583,14 +7608,16 @@ class ExportRunDetailPage(_FitDetailPage):
         destination = exporters.destination_of(record)
         # Tense follows the status. "Wrote to" over a running export is a claim about work that
         # has not happened — the same shape as a status written before the thing that justifies
-        # it, in one word.
-        running = record.get("status") in ACTIVE_STATUSES
+        # it, in one word. An export that waits in the job queue has written nothing.
+        status = record.get("status")
+        self._drawn_waiting = status == "pending"
+        tense = {"pending": "Will write to", "running": "Writing to"}
         # One row per target, which is what makes a multi-target export legible while it runs —
         # the aggregate bar gives every target an equal share, so the rows are where the truth
         # is. `heading=` is a parameter on `set_units` for exactly this: an export's units are
         # targets, not recordings.
         self._panel.set_units(run_units.export_units(record), heading="targets")
-        self._add(_heading("Writing to" if running else "Wrote to"))
+        self._add(_heading(tense.get(status, "Wrote to")))
         where = QLabel(str(destination or record.get("folder", "—")))
         where.setFont(mono_font())
         where.setWordWrap(True)

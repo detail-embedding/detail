@@ -123,10 +123,10 @@ NO_RUN_DIR_TEXT = "the entry names no run directory"
 #: It names no folder: the text is copied into the run's record, which holds no path of
 #: this computer. The log line beside it says where the file should be.
 ENV_MISSING_TEXT = "this run's saved environment is missing. Start the run again."
-#: A piece's ``reason`` once a restart cut it off. It stays on the piece while the piece
+#: A piece's member once a restart cut it off. It stays on the piece while the piece
 #: waits again after a resume, and is how the scheduler knows to start a single job's
 #: worker with ``--restarted``.
-CUT_OFF_REASON = queue_store.CUT_OFF_REASON
+WAS_CUT_OFF = queue_store.WAS_CUT_OFF
 #: A piece's member that carries a cancel of one recording that came while the piece
 #: was ``starting`` (``_apply_cancel``).
 CANCEL_REQUESTED = queue_store.CANCEL_REQUESTED
@@ -1449,6 +1449,7 @@ class Scheduler:
         piece["run_dir"] = body.get("run_dir")
         piece["started_at"] = utc_timestamp()
         piece["reason"] = None
+        piece.pop(WAS_CUT_OFF, None)
         # Now, and not at the next tick: its ``finished`` may be the next request.
         self._note_gpu_process(entry, step, piece)
         return True, None
@@ -1790,7 +1791,8 @@ class Scheduler:
             self._end_piece(piece, *wrote)
             return
         piece["state"] = "cut_off"
-        piece["reason"] = CUT_OFF_REASON
+        piece["reason"] = queue_store.CUT_OFF_REASON
+        piece[WAS_CUT_OFF] = True
         piece["pid"] = None
         _hold_gpus(piece, ())
 
@@ -2673,7 +2675,7 @@ class Scheduler:
             self._could_not_start(entry, [piece], str(unknown))
             return
         args = [str(run_dir)]
-        if piece.get("reason") == CUT_OFF_REASON:
+        if piece.get(WAS_CUT_OFF) is True:
             args.append(rundir.RESTARTED_FLAG)
         env = {
             queue_store.QUEUE_PIECE_ENV: str(piece.get("key")),
@@ -2689,6 +2691,7 @@ class Scheduler:
         piece["run_dir"] = step.get("run_dir")
         piece["started_at"] = utc_timestamp()
         piece["reason"] = None
+        piece.pop(WAS_CUT_OFF, None)
 
     def _start_coordinator(self, entry: dict, step: dict, starting: list[dict]) -> None:
         if not all(self._given_now(entry, step, piece) for piece in starting):

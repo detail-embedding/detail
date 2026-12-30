@@ -1227,7 +1227,7 @@ def test_an_entry_it_does_not_know_can_still_be_moved_removed_and_cancelled(make
     waits = newer("waits")
     runs = newer("runs", state="running", pid=_free_pid())
     later_state = newer("later", what="piece state")
-    waits_again = newer("again", reason="cut off by a restart")
+    waits_again = newer("again", reason="cut off by a restart", was_cut_off=True)
     _write_queue([waits, runs, later_state, waits_again])
     sched = make()
     assert _send(sched, "move", {"entry_id": runs["id"], "to": 1})["ok"]
@@ -2916,6 +2916,7 @@ def test_a_resume_request_waiting_in_the_folder_releases_what_a_restart_paused(
             cut,
             state="cut_off",
             reason="cut off by a restart",
+            was_cut_off=True,
             granted_at="2026-12-15T09:43:11Z",
         )
     by_user = queue_stand_in.job_entry(exp, run_id="an_04", gpus_wanted=1)
@@ -2975,7 +2976,9 @@ def test_resume_queue_releases_every_entry_a_restart_paused_in_their_order(make,
     entries = [queue_stand_in.job_entry(exp, run_id=f"an_0{n}") for n in range(4)]
     for cut in (entries[1], entries[3]):
         cut.update(paused=True, paused_reason="restart")
-        _set_piece(cut, state="cut_off", reason="cut off by a restart")
+        _set_piece(
+            cut, state="cut_off", reason="cut off by a restart", was_cut_off=True
+        )
     entries[2].update(paused=True, paused_reason="user")
     _write_queue(entries, settings={"cpu_slots": 1})
     sched = make()
@@ -3000,7 +3003,9 @@ def test_cancel_of_one_cut_off_recording_ends_its_piece_so_no_resume_runs_it(
     )
     run.update(paused=True, paused_reason="restart")
     for key in ("recording_001", "recording_002"):
-        _set_piece(run, key, state="cut_off", reason="cut off by a restart")
+        _set_piece(
+            run, key, state="cut_off", reason="cut off by a restart", was_cut_off=True
+        )
     _write_queue([run])
     sched = make()
     cancel = {"entry_id": run["id"], "recording_id": "recording_001"}
@@ -3026,7 +3031,13 @@ def test_cancel_of_the_last_cut_off_recording_lets_an_ended_entry_leave(make, ex
         exp, ("recording_001", "recording_002"), run_id="run_001"
     )
     run.update(paused=True, paused_reason="restart")
-    _set_piece(run, "recording_001", state="cut_off", reason="cut off by a restart")
+    _set_piece(
+        run,
+        "recording_001",
+        state="cut_off",
+        reason="cut off by a restart",
+        was_cut_off=True,
+    )
     _set_piece(run, "recording_002", state="done", status="complete")
     _write_queue([run])
     sched = make()

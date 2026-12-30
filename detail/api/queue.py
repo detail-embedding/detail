@@ -750,7 +750,7 @@ class Queue:
 
     def readers_of(
         self,
-        experiment_dir: Path | str,
+        experiment_dir: Path | str | None,
         *,
         recording_id: str | None = None,
         run: tuple[str, str] | None = None,
@@ -766,7 +766,9 @@ class Queue:
         is given.
 
         Args:
-            experiment_dir: The experiment, in any spelling of its folder.
+            experiment_dir: The experiment, in any spelling of its folder. ``None`` for
+                every experiment: the target is this computer's (a model of its
+                catalog).
             recording_id: A recording. Alone, every entry with a piece on it that has
                 not ended, and every entry with a step that reads the recording itself
                 (labeling, a distill, a keypoint dataset, an export of it). With
@@ -785,13 +787,17 @@ class Queue:
             StoredFormatError, OSError: ``queue.json`` cannot be read
                 (``queue_store.CANNOT_READ``).
         """
-        key = queue_store.experiment_key(experiment_dir)
+        key = None
+        if experiment_dir is not None:
+            key = queue_store.experiment_key(experiment_dir)
         return [
             _entry(raw, place)
             for raw, place in self._listed()
-            if raw.get("experiment_dir") == key
+            if key in (None, raw.get("experiment_dir"))
             and _reads(raw, recording_id, run)
-            and not _run_has_ended(experiment_dir, raw)
+            and not _run_has_ended(
+                experiment_dir or str(raw.get("experiment_dir")), raw
+            )
         ]
 
     # ---- changes: each is one request the scheduler answers ------------------
@@ -1307,12 +1313,14 @@ def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
 
     Returns:
         ``GPU {n} ran out of memory. It is also being used by {module} {run_id} in
-        {experiment}. Pause the queue, or choose another GPU.``, ``{module}`` being
-        the module of the entry's active step, ``{run_id}`` its run and
-        ``{experiment}`` its experiment's name. With no ``holder`` the second
-        sentence is left out.
+        {experiment}. Pause the queue, or choose another GPU. The GPU is free once the
+        running work finishes.``, ``{module}`` being the module of the entry's active
+        step, ``{run_id}`` its run and ``{experiment}`` its experiment's name. The last
+        sentence is there because a pause stops nothing midway. With no ``holder`` the
+        second and the last sentence are left out.
     """
     text = f"GPU {gpu_index} ran out of memory."
+    after = ""
     if holder is not None:
         steps = [step for step in holder.steps if step.state != "done"]
         step = steps[0] if steps else (holder.steps[0] if holder.steps else None)
@@ -1321,7 +1329,8 @@ def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
             f" It is also being used by {module} {holder.run_id} in "
             f"{holder.experiment_name}."
         )
-    return f"{text} Pause the queue, or choose another GPU."
+        after = " The GPU is free once the running work finishes."
+    return f"{text} Pause the queue, or choose another GPU.{after}"
 
 
 def gpu_memory_holder(gpu_index: int) -> QueueEntry | None:
@@ -1541,6 +1550,21 @@ def queued_readers(
             others = OtherAccountsRuns(experiment_dir)
         readers = others.readers_of(recording_id=recording_id, run=run)
     return _but(readers, but)
+
+
+def readers_of_a_catalog_model(model_id: str) -> list[QueueEntry]:
+    """What this account's queue holds that will use a model of this computer's catalog,
+    in any experiment: what the catalog's delete asks (``DESIGN_PLAN.md`` §6 *What
+    waits is protected from deletion*). Another account's runs are not looked for:
+    they are found through their experiment, and the catalog knows of none.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    try:
+        return Queue.local().readers_of(None, run=("model", model_id))
+    except experiment_lock.ComputerIdError:
+        return []  # no queue folder can be named here, so nothing is queued
 
 
 def _but(readers: Sequence[QueueEntry], run_id: str | None) -> list[QueueEntry]:

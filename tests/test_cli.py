@@ -5485,7 +5485,7 @@ def test_keypoints_track_is_process_keypoint_track_and_types_method_params(
         base + ["--detect", "kd_01", "--tracking-ref", "recording_001:track_02"],
     )
     assert "stop here" in result.output
-    # An aux spec (§6.5): run_spec.resolve_into_config resolves it per recording.
+    # An aux spec (§6.5): run_spec.choose_upstream_runs resolves it per recording.
     assert seen["config"]["tracking_spec"] == {"ref": "recording_001:track_02"}
     assert seen["config"]["tracking_run_id"] is None
 

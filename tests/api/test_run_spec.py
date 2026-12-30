@@ -256,22 +256,28 @@ def test_spec_from_run_builds_named_run_spec():
         run_spec.spec_from_run(recording, "detection", "det_99")
 
 
-def test_resolve_upstream_spec_injects_run_id():
+def _resolve(module, data: dict, config: dict) -> dict:
+    """What a launch does for one recording: choose its runs, then name them by id."""
+    chosen = run_spec.choose_upstream_runs(module, "s1", data, config)
+    return run_spec.with_upstream_runs(module, "s1", config, chosen)
+
+
+def test_upstream_runs_injects_run_id():
     data = {"detection_runs": [_det("det_07")]}
     module = PROCESSING_MODULES["tracking"]
     spec = run_spec.spec_of(data, "detection", _det("det_07"))
     config = {"detection_spec": spec, "tracker_id": "anchor_tracker"}
-    module.resolve_upstream_spec("s1", data, config)
+    _resolve(module, data, config)
     assert config["detection_run_id"] == "det_07"
     assert "detection_spec" not in config
 
 
-def test_resolve_upstream_spec_raises_when_absent():
+def test_upstream_runs_raises_when_absent():
     data = {"detection_runs": [_det("det_07", conf_threshold=0.9)]}
     module = PROCESSING_MODULES["tracking"]
     spec = run_spec.spec_of({}, "detection", _det("x", conf_threshold=0.1))
     with pytest.raises(ValueError, match="matching the selected spec"):
-        module.resolve_upstream_spec("s1", data, {"detection_spec": spec})
+        _resolve(module, data, {"detection_spec": spec})
 
 
 def test_detection_roots_at_the_video():
@@ -283,21 +289,21 @@ def test_detection_roots_at_the_video():
     assert spec["parent"] == run_spec.ROOT_SPEC
 
 
-def test_resolve_upstream_spec_is_a_no_op_without_a_parent():
+def test_upstream_runs_is_a_no_op_without_a_parent():
     """Detection declares neither ``lineage_ref`` nor ``aux_refs`` (§6.5), so the resolver
     leaves its config untouched — ``aux_refs`` joining the guard changed nothing for it.
     """
     module = PROCESSING_MODULES["detection"]
     assert module.lineage_ref is None and module.aux_refs == ()
     config = {"model_id": "sam3", "conf_threshold": 0.5}
-    module.resolve_upstream_spec("s1", {}, config)
+    _resolve(module, {}, config)
     assert config == {"model_id": "sam3", "conf_threshold": 0.5}
 
 
-def test_resolve_upstream_spec_noop_for_explicit_id():
+def test_upstream_runs_noop_for_explicit_id():
     module = PROCESSING_MODULES["tracking"]
     config = {"detection_run_id": "det_03"}
-    module.resolve_upstream_spec("s1", {}, config)
+    _resolve(module, {}, config)
     assert config == {"detection_run_id": "det_03"}
 
 
@@ -391,7 +397,7 @@ def test_spec_label_names_the_model_in_a_lineage_parent_too():
     assert "from Fish_YOLO · model_001" in label
 
 
-def test_resolve_upstream_spec_resolves_an_auxiliary_input_too():
+def test_upstream_runs_resolves_an_auxiliary_input_too():
     """§6.5 auxiliary inputs: embedding's keypoint track run (§14) rides a batch config as
     ``keypoint_track_spec`` and resolves per recording exactly as the upstream does."""
     track_record = {
@@ -417,15 +423,15 @@ def test_resolve_upstream_spec_resolves_an_auxiliary_input_too():
     assert module.aux_refs == (("keypoint_track", "keypoint_run_id"),)
     spec = run_spec.spec_of(data, "keypoint_track", track_record)
     config = {"keypoint_track_spec": spec, "tracking_run_id": "track_01"}
-    module.resolve_upstream_spec("s1", data, config)
+    _resolve(module, data, config)
     assert config["keypoint_run_id"] == "kt_04" and "keypoint_track_spec" not in config
     other = {**track_record, "id": "kt_05", "config": {"despike": False}}
     with pytest.raises(ValueError, match="no complete keypoint_track run matching"):
-        module.resolve_upstream_spec(
-            "s1",
+        _resolve(
+            module,
             {"keypoint_detect_runs": [detect_record], "keypoint_track_runs": [other]},
             {"keypoint_track_spec": spec},
         )
     untouched = {"keypoint_run_id": "kt_01", "tracking_run_id": "track_01"}
-    module.resolve_upstream_spec("s1", data, untouched)
+    _resolve(module, data, untouched)
     assert untouched == {"keypoint_run_id": "kt_01", "tracking_run_id": "track_01"}

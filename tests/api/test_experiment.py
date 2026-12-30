@@ -462,11 +462,12 @@ def _recording_with_detections(proj, sid, det_records):
         (sdir / "detections" / record["id"] / "part_000.zarr").mkdir(parents=True)
 
 
-def test_coordinator_resolves_detection_spec_per_recording(tmp_path, monkeypatch):
-    """The durable path: a batch stores the detection SPEC, and the coordinator re-runs
-    each recording resolving it to *that recording's own* detection run — even at divergent
-    ordinals — without mutating the shared config (§6.5). Regression guard for the
-    per-recording isolation (``dict(self._config)``) the whole mechanism rests on."""
+def test_coordinator_gives_each_recording_its_own_detection_run(tmp_path, monkeypatch):
+    """The durable path: a batch stores the detection SPEC and, beside it, the run the
+    launch chose for each recording; the coordinator starts each recording on *that
+    recording's own* detection run — even at divergent ordinals — without mutating the
+    shared config (§6.5). Regression guard for the per-recording isolation
+    (``dict(self._config)``) the whole mechanism rests on."""
     from pathlib import Path
 
     from detail.api import run_spec
@@ -492,33 +493,43 @@ def test_coordinator_resolves_detection_spec_per_recording(tmp_path, monkeypatch
 
     captured = {}
 
-    def _capture(self, recording_dir, data, cfg):  # runs *after* resolve_upstream_spec
+    def _capture(self, recording_dir, data, cfg):  # runs once the run is named by id
         captured[Path(recording_dir).name] = cfg.get("detection_run_id")
         raise RuntimeError("stop before build_job")
 
     monkeypatch.setattr(type(PROCESSING_MODULES["tracking"]), "validate", _capture)
     orch = RunOrchestrator(
-        proj, "run_001", "tracking", ["s1", "s2"], config, lambda p: None, ""
+        proj,
+        "run_001",
+        "tracking",
+        ["s1", "s2"],
+        config,
+        lambda p: None,
+        "",
+        upstream_runs={
+            "s1": {"detection_run_id": "det_02"},
+            "s2": {"detection_run_id": "det_01"},
+        },
     )
     # isolation boundary: records, does not raise
     orch._run_recording("s1", queue_stand_in.grant("s1"))
     orch._run_recording("s2", queue_stand_in.grant("s2"))
 
-    assert captured == {"s1": "det_02", "s2": "det_01"}  # each resolved its own ordinal
+    assert captured == {"s1": "det_02", "s2": "det_01"}  # each read its own ordinal
     # the shared config still carries the spec — never mutated across recordings
     assert "detection_spec" in orch._config
     assert "detection_run_id" not in orch._config
 
 
-def test_coordinator_isolates_recording_missing_the_spec(tmp_path):
-    """A recording with no run matching the spec (e.g. its upstream deleted mid-flight)
+def test_coordinator_isolates_recording_missing_its_run(tmp_path):
+    """A recording without the run its launch chose (its upstream removed by hand)
     is recorded ``failed`` at the per-recording isolation boundary, not crashed (§6.5).
     """
     from detail.api import run_spec
     from detail.api.experiment import RunOrchestrator, _jsonable
 
     proj = Experiment.create("p", tmp_path)
-    _recording_with_detections(proj, "s2", [])  # no detection runs → spec won't resolve
+    _recording_with_detections(proj, "s2", [])  # no detection runs
     spec = run_spec.spec_of({}, "detection", _spec_det("det_01"))
     config = _jsonable(
         {
@@ -529,11 +540,20 @@ def test_coordinator_isolates_recording_missing_the_spec(tmp_path):
         }
     )
     orch = RunOrchestrator(
-        proj, "run_001", "tracking", ["s2"], config, lambda p: None, ""
+        proj,
+        "run_001",
+        "tracking",
+        ["s2"],
+        config,
+        lambda p: None,
+        "",
+        upstream_runs={"s2": {"detection_run_id": "det_01"}},
     )
     orch._run_recording("s2", queue_stand_in.grant("s2"))
     assert orch._per_recording["s2"]["status"] == "failed"
-    assert "matching the selected spec" in orch._per_recording["s2"]["error"]
+    assert "'det_01' not found in recording 's2'" in (
+        orch._per_recording["s2"]["error"]
+    )
 
 
 def test_run_processing_aborts_when_a_recording_lacks_the_spec(tmp_path):

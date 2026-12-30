@@ -1285,9 +1285,13 @@ def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
     return True
 
 
-#: The ``reason`` of a piece a restart cut off. The piece keeps it while it waits again
-#: after a resume, and loses it when it starts.
+#: The ``reason`` of a piece a restart cut off: what a person is shown. It is written and
+#: never compared; :data:`WAS_CUT_OFF` is what the code goes by.
 CUT_OFF_REASON = "cut off by a restart"
+#: A piece's member, in ``queue.json``, that says a restart cut the piece off. True, or
+#: absent: absent means false. The scheduler sets it with the state ``cut_off``; the
+#: piece keeps it while it waits again after a resume, and loses it when it starts.
+WAS_CUT_OFF = "was_cut_off"
 
 
 def _piece_keys(entry: Mapping | None, wanted) -> frozenset[str]:
@@ -1304,13 +1308,13 @@ def _piece_keys(entry: Mapping | None, wanted) -> frozenset[str]:
 
 def cut_off_pieces(entry: Mapping | None) -> frozenset[str]:
     """The keys of an entry's pieces that a restart cut off: those in the state
-    ``cut_off``, and those that wait again after a resume and still carry the reason.
+    ``cut_off``, and those that wait again after a resume (:data:`WAS_CUT_OFF`).
     Their processes are gone and their records still say ``running``; a cancel that
     reaches them says so. None for no entry."""
     return _piece_keys(
         entry,
         lambda piece: piece.get("state") == "cut_off"
-        or (piece.get("state") == "waiting" and piece.get("reason") == CUT_OFF_REASON),
+        or (piece.get("state") == "waiting" and piece.get(WAS_CUT_OFF) is True),
     )
 
 

@@ -774,7 +774,8 @@ def test_each_launch_writes_its_record_pending_and_says_what_its_step_may_use(
 def test_a_run_queued_again_says_what_it_replaced(experiment, followed, monkeypatch):
     _launch_retry_run(experiment, followed, monkeypatch)
     [entry] = followed.entries
-    # The record's status, and each reset recording's entry as it was.
+    # The record's status, each reset recording's entry as it was, and the runs the
+    # record said its recordings read.
     assert entry["record_before"] == {
         "status": "failed",
         "per_recording": {
@@ -784,6 +785,7 @@ def test_a_run_queued_again_says_what_it_replaced(experiment, followed, monkeypa
                 "error": "it failed",
             }
         },
+        "upstream_runs": None,  # it names nothing it reads by its settings
         "libraries": None,  # the run had no reference before this click
     }
     # Its pieces are the recordings that were not complete, reset in the record.
@@ -1039,7 +1041,7 @@ def test_a_launch_says_everything_its_step_reads(
         assert step["inputs"] == reads
 
 
-def test_a_stage_reads_the_runs_it_builds_on_a_trained_model_and_an_example_set():
+def test_a_stage_reads_the_runs_it_builds_on_its_own_model_and_an_example_set():
     """Each real stage, by what it declares (``lineage_ref`` and ``aux_refs``) and the
     two things a config names beside runs. What a config leaves empty is not read."""
     import_runner_modules(api_experiment._PIPELINE_RUNNERS)
@@ -1051,6 +1053,20 @@ def test_a_stage_reads_the_runs_it_builds_on_a_trained_model_and_an_example_set(
         on,
         {"weights_source": "trained", "model_id": "model_004"},
     ) == [_read(None, "model", "model_004")]
+    # A model of the computer's catalog, imported or promoted, is read the same.
+    for module_id in ("detection", "keypoint_detect"):
+        config = {"weights_source": "imported", "model_id": "rat_v2"}
+        assert _read(None, "model", "rat_v2") in reads(
+            PROCESSING_MODULES[module_id], on, config
+        )
+    assert (
+        reads(
+            PROCESSING_MODULES["detection"],
+            on,
+            {"weights_source": "pretrained", "model_id": "sam3"},
+        )
+        == []
+    )
     assert reads(
         PROCESSING_MODULES["tracking"], on, {"detection_run_id": "det_02"}
     ) == [_read(on, "detection", "det_02")]

@@ -10,7 +10,7 @@ registry by importing the modules named in ``DETAIL_RUNNER_MODULES``.
 import importlib
 import os
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -243,6 +243,8 @@ class ProcessingModule(ABC):
         recording_ids: list[str],
         config: dict,
         on_recording: Callable[[str], None] | None = None,
+        *,
+        upstream_runs: Callable[[str], Mapping[str, str]] | None = None,
     ) -> dict:
         """Resolve config values that must be **identical across the selected
         recordings**, once, before the per-recording ``validate`` loop.
@@ -256,6 +258,9 @@ class ProcessingModule(ABC):
 
         An override that reads each recording calls ``on_recording(recording_id)`` before
         it does, so the launch can say which recording it is on (§6 *Progress reporting*).
+        It asks ``upstream_runs(recording_id)`` for the runs that recording will read
+        (``{ref_field: run_id}`` for each spec in ``config``), and never looks them up
+        itself: the launch chooses them once (``run_spec.with_upstream_runs``).
 
         Runs only on the non-batch path (a batch module already sees the whole
         subset in ``validate_batch``). Default: no shared values, config unchanged.
@@ -297,20 +302,6 @@ class ProcessingModule(ABC):
         if config.get("processing_run_id") is not None:
             record["processing_run_id"] = config["processing_run_id"]
         return record
-
-    def resolve_upstream_spec(
-        self, recording_dir, recording_data: dict, config: dict
-    ) -> dict:
-        """Resolve a batch ``<upstream>_spec`` in ``config`` to *this* recording's own
-        upstream run id, in place (§6.5). A no-op when the module has no lineage
-        parent or the config carries an explicit id instead of a spec. Raises
-        ``ValueError`` if the recording has no run matching the spec.
-        """
-        if self.lineage_ref is None and not self.aux_refs:
-            return config
-        from detail.api import run_spec
-
-        return run_spec.resolve_into_config(self, recording_dir, recording_data, config)
 
 
 @dataclass

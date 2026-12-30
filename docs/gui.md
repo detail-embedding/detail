@@ -148,7 +148,7 @@ Three sections, because they answer different questions:
   finished ones. An export's files land outside the experiment, so this is the only place that
   remembers where they went. An export waits in the queue like any run. While it waits it is
   listed here, with the status `pending`; its own page has the queue's line and buttons
-  ([While it runs](#while-it-runs)).
+  ([While it runs](#while-it-runs)), and shows each target as *queued*.
 - **Imports** is video being copied in, plus your ten most recent finished imports. On a local
   disk an import is usually done before you get here. Imports are not queued.
 
@@ -992,7 +992,7 @@ Under the bar, while a run is going, is a row per **recording**: a bar each, the
 
 Every run also writes `activity.csv` beside itself: a timestamped line per update, with both ETAs. Nothing in the app shows it; it is what the **Performance report** export reads and what to attach to a bug report.
 
-**Retry.** A finished run with incomplete recordings shows **Retry N incomplete recordings**. It re-runs only those (failed, canceled, or never started) into the same run, leaving completed recordings alone; the bar resumes where the run stands. A recording re-runs from the start. If a recording can no longer run (say its detection run was deleted), the retry stops and names each one. While it re-checks them, the status line names the recording it is on.
+**Retry.** A finished run with incomplete recordings shows **Retry N incomplete recordings**. It re-runs only those (failed, canceled, or never started) into the same run, leaving completed recordings alone; the bar resumes where the run stands. A recording re-runs from the start, on the same detection or tracking run it was launched with. If a recording can no longer run (say its detection run was deleted), the retry stops and names each one. While it re-checks them, the status line names the recording it is on.
 
 **Cancel.** An active run's page shows **Cancel run**. It stops the workers and marks the run `cancelled`, even a run left over from a previous session. While nothing of the run has started it is grayed: use **Remove from queue** (above).
 
@@ -1351,7 +1351,7 @@ One-off runs that need no experiment ([Tools](tools.md)). The **Quick tools** sc
 
 ### Out of GPU memory in a tool {#out-of-gpu-memory}
 
-A tool runs at once, beside the runs in the queue, so its model can fail to fit on a GPU that a queued run is using. **Test prompts**, **Test detection**, **Test keypoints**, the Distill form's **Test cut-off…** and **Quick segment** then open a window titled **Out of GPU memory**, which names that run: `GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue, or choose another GPU.` The GPU's number is the one `nvidia-smi` shows.
+A tool runs at once, beside the runs in the queue, so its model can fail to fit on a GPU that a queued run is using. **Test prompts**, **Test detection**, **Test keypoints**, the Distill form's **Test cut-off…** and **Quick segment** then open a window titled **Out of GPU memory**, which names that run: `GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue, or choose another GPU. The GPU is free once the running work finishes.` The GPU's number is the one `nvidia-smi` shows.
 
 | Button | What it does |
 |---|---|
