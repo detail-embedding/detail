@@ -224,6 +224,69 @@ def test_a_folder_registered_while_it_is_being_resolved_keeps_one_alias(
     assert set(video_roots.list_video_roots()) == {"day1"}
 
 
+def test_the_look_under_the_lock_resolves_only_what_the_first_look_did_not_see(
+    isolated_storage, tmp_path, monkeypatch
+):
+    """Every other registration waits while the lock is held, and gives up after a few seconds.
+
+    Resolving each registered root costs a call to the filesystem, and the first look has
+    already done that for every root it was shown. Counted, never timed: with three roots
+    registered and one added by another worker in the window, the look under the lock is
+    handed that one.
+    """
+    for name in ("a", "b", "c"):
+        (tmp_path / name).mkdir()
+        video_roots.register_video_root(name, tmp_path / name)
+    folder = tmp_path / "day1"
+    folder.mkdir()
+    real_read = locations.read_storage
+    real_look = roots._deepest_root_holding
+    reads, shown = [], []
+
+    def read_then_another_worker_registers():
+        found = real_read()
+        reads.append(found)
+        if len(reads) == 1:
+            video_roots.register_video_root("theirs", folder)
+        return found
+
+    def look(path, registered):
+        shown.append(sorted(registered))
+        return real_look(path, registered)
+
+    monkeypatch.setattr(locations, "read_storage", read_then_another_worker_registers)
+    monkeypatch.setattr(roots, "_deepest_root_holding", look)
+
+    assert video_roots.resolve_or_register_root(folder / "v.mp4") == "theirs"
+    assert shown == [["a", "b", "c"], ["theirs"]]
+
+
+def test_a_root_re_pointed_since_the_first_look_is_looked_at_again(
+    isolated_storage, tmp_path, monkeypatch
+):
+    """The first look ruled an alias out for the folder it pointed at then. Re-pointed since
+    (``video-root set``), it is not the root that look saw, so it is not skipped."""
+    old = tmp_path / "old"
+    library = tmp_path / "library"
+    (library / "day1").mkdir(parents=True)
+    old.mkdir()
+    video_roots.register_video_root("lab", old)
+    real_read = locations.read_storage
+    reads = []
+
+    def read_then_the_root_is_re_pointed():
+        found = real_read()
+        reads.append(found)
+        if len(reads) == 1:
+            video_roots.register_video_root("lab", library)
+        return found
+
+    monkeypatch.setattr(locations, "read_storage", read_then_the_root_is_re_pointed)
+
+    assert video_roots.resolve_or_register_root(library / "day1" / "v.mp4") == "lab"
+    assert set(video_roots.list_video_roots()) == {"lab"}
+
+
 def _count_writes(monkeypatch) -> list:
     """Every write of storage.yaml from here on, as the data it wrote."""
     written = []

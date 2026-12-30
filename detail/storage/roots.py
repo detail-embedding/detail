@@ -148,17 +148,23 @@ def resolve_or_register(key: str, path: Path | str) -> str:
     stages under: two recordings of the same file under two aliases upload it twice.
 
     The first look-up is the cached one, without the lock: a folder that has an alias is the
-    common case, and it costs a ``stat``. Only its *miss* needs confirming.
+    common case, and it costs a ``stat``. Only its *miss* needs confirming, and only against
+    what that look did not see: it resolved every root it was shown and none held the path, so
+    the look under the lock resolves the roots added or re-pointed since, usually none. Every
+    other registration on this machine waits while the lock is held, and gives up after a few
+    seconds. Resolving a root is a call to the filesystem: a registry of thousands, or one
+    root on a share that does not answer, would be paid for there by every waiting import.
     """
     resolved = Path(path).expanduser().resolve()
-    alias = _deepest_root_holding(resolved, list_roots(key))
+    looked = list_roots(key)
+    alias = _deepest_root_holding(resolved, looked)
     if alias is not None:
         return alias
     folder = _existing_directory(resolved if resolved.is_dir() else resolved.parent)
     with _editing(key) as registered:
-        alias = _deepest_root_holding(
-            resolved, {name: Path(p).expanduser() for name, p in registered.items()}
-        )
+        on_disk = {name: Path(p).expanduser() for name, p in registered.items()}
+        since = {name: p for name, p in on_disk.items() if looked.get(name) != p}
+        alias = _deepest_root_holding(resolved, since)
         if alias is None:
             alias = _auto_alias(registered, folder)
             registered[alias] = folder.as_posix()
