@@ -35,6 +35,7 @@ worker is gone.
 """
 
 import ast
+import collections
 import os
 import pathlib
 import subprocess
@@ -56,6 +57,8 @@ from tests import queue_stand_in
 
 RUN_DIR = pathlib.Path("/tmp/a/run_001")
 WORKER = ["python", "-P", "-m", "detail.executor.worker", str(RUN_DIR)]
+#: What ``psutil.Process.uids`` returns, where the system is not Windows.
+_Uids = collections.namedtuple("_Uids", ["real", "effective", "saved"])
 
 
 #: The real one, for a fixture to end its own process with where a test replaced it.
@@ -77,8 +80,12 @@ def answers(monkeypatch):
                 return given
 
             def uids(self):
+                # With psutil's member names, and by no private name of psutil's: the
+                # tuple's type has moved between its modules (7.2 has no
+                # ``psutil._common.puids``), and only where the system is not Windows
+                # is this ever called.
                 me = os.getuid()
-                return psutil._common.puids(*[me if own else me + 1] * 3)
+                return _Uids(*[me if own else me + 1] * 3)
 
         monkeypatch.setattr(psutil, "Process", Process)
 
