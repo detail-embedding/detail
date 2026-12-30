@@ -67,7 +67,7 @@ NVIDIA GPU is detected.
 
 In the checklist, click **Open** on the **GPU / CUDA** row.
 
-![The GPU / CUDA screen: NVIDIA GPU found, but PyTorch can't use it, with a reinstall command and its Copy button highlighted.](../assets/user-guides/configure/gpu-cuda.png)
+![The GPU / CUDA screen: NVIDIA GPU found, but PyTorch can't use it, the list of the computer's two GPUs with PyTorch cannot use CUDA under it, and a reinstall command with its Copy button highlighted.](../assets/user-guides/configure/gpu-cuda.png)
 
 !!! success "Done"
     The top line says **CUDA working** and names your GPU, in green, and in **Configuration**
