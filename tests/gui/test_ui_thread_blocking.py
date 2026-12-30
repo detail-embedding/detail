@@ -43,6 +43,18 @@ and for a copy of Detail's code to be made. The app called both inside the open 
 experiment, so the window could stand still for that long with nothing said. They are seams
 now, with ``ensure_scheduler``, the call under both that does the waiting.
 ``tests/gui/test_queue_on_open.py`` is the behaviour.
+
+**The same class, for the queue from the app's own screens** (#287). Every change of the
+queue is one request the scheduler answers, waited for up to ten seconds, and it may start
+a scheduler first; even a read of the queue is a file that may sit on a slow folder, read
+every two seconds by a page that shows a waiting run. ``Queue``'s methods have ordinary
+names (``remove``, ``find``, ``move``, ``pause``), which no ``name(`` pattern can tell from
+a list's or a path's. So the seam is where the queue is reached: ``Queue.local()``. A line
+that reaches it names an off-thread wrapper, or says ``# off-thread``, whichever method it
+then calls, so a method added to ``Queue`` later is covered the day it is written. The
+question before Remove from queue reads the queue file too, and the quit prompt's second
+look at the open experiment's records costs what its first does: both are seams.
+``tests/gui/test_run_queue.py`` and ``tests/gui/test_status_notices.py`` are the behaviour.
 """
 
 import re
@@ -212,6 +224,15 @@ _SEAMS = (
     "pick_up_requests(",
     "queue_store.wake(",
     "ensure_scheduler(",
+    # The job queue from the app's screens (the same class, above). `Queue.local()` is
+    # where every method of the queue is reached: a change (`pause`, `resume`,
+    # `pause_entry`, `resume_entry`, `start_anyway`, `move`, `remove`, `cancel`,
+    # `set_cpu_slots`) and a read (`state`, `find`, `gpu_holder`, `restart_notice`,
+    # `rebuilt_notice`) alike. `remove_question(` reads the queue file for its answer.
+    "Queue.local()",
+    "remove_question(",
+    # The quit prompt's second look at the open experiment's records, beside `active_ids(`.
+    "waiting_ids(",
 )
 
 #: Launch methods this scan does not look for, and why. An entry that is no longer a launch
@@ -283,6 +304,9 @@ ALLOWED: set[tuple[str, str]] = {
     # *then* discovering there was a distill run to offer to cancel. Kept declared rather than
     # migrated, and kept visible rather than dropped when the read moved into `api.active`.
     ("app.py", "active_ids("),
+    # The same moment, the same records, read a second time to tell the runs that wait in
+    # the job queue from those that run (`MainWindow._waiting_runs`).
+    ("app.py", "waiting_ids("),
     ("comparison.py", ".recordings"),
     ("fit.py", ".processing_runs"),
     ("fit.py", ".recordings"),
@@ -430,6 +454,41 @@ def test_the_scan_would_catch_a_queue_call_inside_an_open_or_a_click():
     assert _seams_in("            queue_store.wake()  # off-thread") == set()
     # Another object's `wake(` is not the queue's.
     assert _seams_in("        self._timer.wake()") == set()
+
+
+def test_the_scan_would_catch_the_queue_reached_inside_a_click():
+    """Each button of a waiting run's page as it would read written inside its slot, and
+    the status check's read as it would read on the UI thread."""
+    inline = (
+        "        Queue.local().pause_entry(entry.id)",
+        "        Queue.local().resume_entry(self._entry.id)",
+        "        Queue.local().remove(entry_id)",
+        "        entry = Queue.local().find(self._experiment_dir, kind, run_id)",
+        "        queue = Queue.local()",
+        "        text = api_queue.Queue.local().restart_notice()",
+    )
+    for line in inline:
+        assert _seams_in(line) == {"Queue.local()"}, line
+    assert _seams_in("        text = api_queue.remove_question(entry_id)") == {
+        "remove_question("
+    }
+    assert _seams_in("        return api_active.waiting_ids(self._experiment)") == {
+        "waiting_ids("
+    }
+    # ...and not on the ways the app does reach it: inside the function a thread runs,
+    assert (
+        _seams_in(
+            "            lambda: Queue.local().find(experiment_dir, kind, run_id), "
+            "receiver=self"
+        )
+        == set()
+    )
+    assert (
+        _seams_in("            Queue.local().remove(entry_id)  # off-thread") == set()
+    )
+    # nor on a list's `remove(`, a path's or a dict's method of the same name.
+    assert _seams_in("        self._rows.remove(row)") == set()
+    assert _seams_in("        found = self._index.find(text)") == set()
 
 
 def test_every_launch_method_is_a_seam():
