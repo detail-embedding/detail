@@ -36,11 +36,20 @@ def placed(request, tmp_path_factory):
     return place.place_set(name, tmp_path_factory.mktemp("set") / name)
 
 
+@pytest.fixture(scope="module")
+def newest(tmp_path_factory):
+    name = place.set_names()[-1]
+    return place.place_set(name, tmp_path_factory.mktemp("newest") / name)
+
+
 @pytest.fixture
-def experiment_dir(placed, tmp_path):
+def experiment_dir(newest, tmp_path):
+    """The newest set's experiment, to change. What the check does with a file is the same
+    whichever set it is in, and that every set is read whole has its own test; run on each
+    set, these tests grew by two and a half minutes with every release."""
     source = next(
         p.parent
-        for p in placed.rglob("config.yaml")
+        for p in newest.rglob("config.yaml")
         if p.parent.parent.name == "workspace"
     )
     target = tmp_path / "workspace" / source.name
@@ -90,6 +99,8 @@ def test_every_committed_set_is_read_whole_and_nothing_is_written(placed):
             assert report.experiment_number == _number(config.parent)
             assert (report.experiment_number == 2) == bool(report.features)
             assert report.detail_version.startswith("v")
+            deep = file_check.check_experiment_files(config.parent, deep=True)
+            assert deep.ok, file_check.report_text(deep)
             assert _state(config.parent) == before
 
 
