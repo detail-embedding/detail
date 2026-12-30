@@ -158,29 +158,35 @@ detail recording add-video --experiment $PROJ --recording cage_a --video clip.mp
 #    frames 0, 2, 4, … (omit it to detect every frame)
 detail detection run --experiment $PROJ --recording cage_a \
     --model sam3 --class mouse --prompt mouse --conf 0.1 --every-n-frames 2 --backend cuda
-#   submitted detection: det_01
+#   queued detection for cage_a: run_001
+#   started: det_01
 #   detection: det_01 (status=complete)
 
 # 4. tracking: link detections into the subject track (track 0)
 detail tracking run --experiment $PROJ --recording cage_a \
     --detection det_01 --tracker anchor_tracker --conf-threshold 0.1 --secondary-conf 0.05
-#   submitted tracking: track_01
+#   queued tracking for cage_a: run_002
+#   started: track_01
 #   tracking: track_01 (status=complete)
 
 # 5. embedding: embed the tracked subject each frame (DINOv3, gated)
 detail embedding run --experiment $PROJ --recording cage_a \
     --tracking track_01 --tracks 0 --backend cpu   # default model: dinov3_vit, vit_large
-#   submitted embedding: emb_01
+#   queued embedding for cage_a: run_003
+#   started: emb_01
 #   embedding: emb_01 (status=complete)
 
 # 6. inspect
 detail recording status --experiment $PROJ --recording cage_a
 ```
 
-Each command blocks until its run finishes, streaming progress lines, then
-prints the final status. Run ids are assigned per recording with a per-stage
+Each run joins this computer's [queue](#queue) and starts when a GPU is free. Each
+command blocks until its run finishes: it says why the run waits, if it does
+(`detection: waiting for a GPU`), streams progress lines, then prints the final status.
+Run ids are assigned per recording with a per-stage
 prefix and counter: `det_01`, `track_01`, `emb_01` (a second run of the
-same stage is `…_02`). Downstream commands name the upstream run by id
+same stage is `…_02`). Each run is also recorded as a processing run of its one recording
+(`run_001`), the id it has while it waits. Downstream commands name the upstream run by id
 (`--detection det_01`, `--tracking track_01`), or, for a
 **batch** whose recordings carry different ids for equivalent runs, by *kind* with the
 `process`/`analysis` `--*-ref <RECORDING:run_id>` selectors.
@@ -219,6 +225,10 @@ These commands only read, so they work while another computer has the experiment
 - `analysis list`, `analysis status`, `analysis audit`, `analysis snapshots`
 - `comparison list`, `export list`, `notes show`
 - `keypoints examples list`, `keypoints examples show`
+- `queue list`, `queue show`
+
+`queue list` reads no experiment: it reads this computer's queue, and with `--all` the run
+records of your experiments.
 
 Because they write nothing, they show each run and import as it was last recorded: a run
 whose process was stopped can still read `running` until the app, or a command that writes,
@@ -470,6 +480,13 @@ omit for the model default, `4` for YOLO and `1` for SAM3, bounded by GPU memory
 `--every-n-frames N` (process every Nth source frame, 1, the default, is every frame; 4
 detects frames 0, 4, 8, … for roughly a quarter of the cost), and
 [compute flags](#compute--multi-gpu). Writes `det_NN`.
+
+The run joins the [queue](#queue) as a processing run of this one recording and starts when
+a GPU is free. The command prints `queued detection for <recording>: run_NNN`, then why the
+run waits whenever that changes (`detection: waiting for a GPU`), then `started: det_NN`,
+the progress bar and the final status. Ctrl-C cancels the run, whether it still waits or
+runs. `--no-wait` prints the queued line and returns while the run goes on: follow it with
+`process attach run_NNN` or `queue show`. `tracking run` and `embedding run` do the same.
 
 `--every-n-frames` counts **source** frames, and rows keep that numbering, so a downstream
 stage can only go coarser by a multiple of it: after detection at 2, tracking and embedding
@@ -761,12 +778,17 @@ Detail would misread is refused as made by a newer Detail.
 
 ### `process`
 Experiment-level processing runs span a **recording selection** and record a `run_NNN`,
-the unit a dataset is built from. (The recording-scoped `detection run` /
-`tracking run` above do **not** create one.) `--recording` is repeatable.
+the unit a dataset is built from. (The recording-scoped `detection run`,
+`tracking run` and `embedding run` above record one too, of their one recording.)
+`--recording` is repeatable.
 
 Every selected recording is checked before the run starts. A bar names each one as it goes
 (`Validating`, after `Resolving shared settings` for an embedding run that reads each recording
-for its background color), then the run's own progress follows.
+for its background color). The run then joins the [queue](#queue): the command prints
+`queued processing run: run_NNN`, why the run waits whenever that changes, then the run's own
+progress. Ctrl-C detaches and the run goes on. `--no-wait` on `process detection`,
+`process tracking`, `process embedding`, `process keypoint_detect` and
+`process keypoint_track` prints the id and returns once the run is queued.
 
 - `process detection --experiment <dir> --recording <id> [--recording <id> …]` plus the
   same detection options as `detection run` (`--model` for any source; `--class` /
@@ -805,25 +827,102 @@ for its background color), then the run's own progress follows.
   `--recording` you mean to compare in one command. Recordings embedded separately can get
   different colors, and a later `query` across them refuses them as
   not comparable.
-- `process list --experiment <dir>`: the experiment's processing runs.
+- `process list --experiment <dir>`: the experiment's processing runs. A run that waits in
+  the queue shows why after its row: `status=pending recordings=2 (waiting for a GPU)`.
 - `process status <run_NNN> --experiment <dir>`: its module, status, and the
-  per-recording run ids it created.
+  per-recording run ids it created. A run that waits shows why:
+  `status: pending (waiting for a GPU)`.
 - `process attach <run_NNN> --experiment <dir>`: stream a live run's progress (it keeps
-  running with the CLI closed). Ctrl-C detaches; it does not cancel.
-- `process retry <run_NNN> --experiment <dir>`: re-run the run's **incomplete** recordings
-  into the same record. Every recording that isn't complete (failed, canceled, or never
+  running with the CLI closed), after saying why it waits if it does. Ctrl-C detaches; it
+  does not cancel.
+- `process retry <run_NNN> --experiment <dir>`: queue the run's **incomplete** recordings
+  again, into the same record. Every recording that isn't complete (failed, canceled, or never
   launched) runs again under a fresh per-recording id; completed ones are left alone, and
   the run rolls up to `complete` once all of them are. A bar names each recording as it is
   re-checked; the command refuses if one no longer validates, naming each. A recording is re-run whole (there is no
   resume-from-mid-recording).
-- `process cancel <run_NNN> --experiment <dir>`: stop a running run's coordinator and its
-  in-flight recordings. Finished recordings keep their results, and recordings the run had not
+- `process cancel <run_NNN> --experiment <dir>`: stop a run, waiting or running: its
+  coordinator and its in-flight recordings. Finished recordings keep their results, and recordings the run had not
   reached yet are listed as `cancelled`. The run reads `cancelled` unless every recording had
   already finished; `process retry` picks up the rest.
 - Naming the same recording twice in one `process` command (by its name and by its id, say)
   runs it once.
 
 `detection`, `tracking`, and `embedding` have `process` subcommands.
+
+### `queue`
+Every run you start joins one queue on this computer and starts when a GPU is free: one run
+on a GPU at a time, in the order the runs were added. Work that needs no GPU runs beside
+it. The queue is yours alone, holds the runs of all your experiments, and keeps going with
+Detail closed. A command that starts a run prints why the run waits whenever that changes,
+then its progress. `process retry`, `train resume` and `distill resume` queue their run
+again.
+
+`detection prompt-test`, `keypoints test` and `tools quick-segment` are not queued: they run
+at once, beside queued work.
+
+`ENTRY` names a run in the queue: its queue entry id (the first column of `queue list`), or
+its run id together with `--experiment <dir>`. A run the queue does not hold stops the
+command with `Error: <ENTRY> is not in the queue.`
+
+```bash
+detail queue show q3f9a1c
+detail queue show run_014 --experiment $PROJ
+```
+
+- `queue list`: one line that sums up the queue, then one row for each run, in the order
+  the runs get the next free GPU. Times are UTC.
+
+  ```
+  Queue: running. 1 running, 2 waiting.
+    q3f9a1c  order=1  experiment=study       what=detection  run=run_014    status=detection · 1 of 3  gpu=0  started=2026-03-02T09:14:07Z
+    q81c02e  order=2  experiment=study       what=tracking   run=run_015    status=waiting for a GPU   gpu=-  started=-
+    q5d07b3  order=3  experiment=open_field  what=training   run=model_002  status=paused              gpu=-  started=-
+  ```
+
+  `--all` adds the failed and cancelled runs that are not in the queue, after the queue's
+  rows, newest first, with `-` for the entry id and the order.
+- `queue show ENTRY`: one run: its entry id, experiment, what it is, its run, status and
+  GPUs, when it was added and started, whether it is paused and why, and whether Start
+  anyway was said. Then one line for each recording, by name: its state, its GPUs, its own
+  run id (`det_04`) once it has one, and how it ended or why it waits.
+- `queue pause [ENTRY]`: pause the queue, or one run. Nothing more is given a GPU. What is
+  running finishes; nothing is stopped midway.
+- `queue resume [ENTRY]`: without `ENTRY`, your pause of the queue ends, and every run a
+  restart cut off runs again. With `ENTRY`, that run takes its place again; one that a
+  restart cut off goes to the front.
+- `queue start-anyway ENTRY [--yes]`: let a run that waits for a GPU another program is
+  using start on it. It asks first; `--yes` skips the question, and an answer of no changes
+  nothing. It holds for this run only, and it is still one Detail run on a GPU at a time.
+
+  ```
+  GPU 0 is being used by another program (11.2 of 48.0 GB in use). Starting detection there may make it, or the other program, run out of memory. Start anyway? [y/N]:
+  ```
+
+- `queue move ENTRY --up | --down | --top | --to N`: exactly one of the four. It changes
+  which run gets the next free GPU; what is running is untouched. `--to` counts from 1, and
+  a number past the end means last.
+- `queue remove ENTRY`: take a run that has not started out of the queue. Nothing is left of
+  a new run. A run that was retried or resumed is put back as it was before, and nothing of
+  it is deleted. Refused for a run that has started, or that a restart cut off.
+- `queue cancel ENTRY [--recording <name>]`: cancel a run, waiting or running, or one
+  recording of it. It is also the way out of a run a restart cut off, beside
+  `queue resume`. If `cancel --recording` stops with an `Error:` line, the recording may
+  not have been cancelled: `detail queue show ENTRY` says whether it still waits or
+  runs. When the experiment cannot be opened (another computer has it, or its folder is
+  missing), `queue cancel ENTRY` stops with that error and changes nothing in the
+  experiment, but the queue is told, so nothing more of the run starts on this computer.
+- `queue set --cpu-slots N`: how many runs that need no GPU may run at once. The default
+  goes by this computer's cores; `--help` has the range.
+
+**`remove` or `cancel`.** `remove` is for a run that has not started, and leaves nothing of
+it: a new run's record and settings are gone. `cancel` works on any run in the queue, and
+the run's record stays, as `cancelled`.
+
+With `--experiment`, `pause`, `resume`, `start-anyway`, `move`, `remove` and `cancel` take
+the experiment for this computer, like every command that changes something
+([One computer at a time](#one-computer-at-a-time)). `remove` and `cancel` do so by entry
+id too.
 
 ### `dataset`
 - `create --experiment <dir> --name <name> --source-run <run_NNN>`: export a YOLO
@@ -2170,15 +2269,19 @@ Every command that runs a model takes:
 
 - `--backend {cpu,cuda,mps}`. Left out, the fastest this machine has that the model runs on
   (CUDA, then MPS, then CPU)
-- `--device N`: a GPU number, as `nvidia-smi` and `detail doctor` show it, **repeatable** for
-  multiple GPUs. It needs `--backend cuda`; without it the command stops and says so. Left
-  out, a CUDA run uses the first GPU the program can see, not every GPU the machine has
+- `--device N`: a GPU the run may use, by the number `nvidia-smi` and `detail doctor` show,
+  **repeatable** for multiple GPUs. It needs `--backend cuda`; without it the command stops
+  and says so. Left out, a CUDA run may use any free GPU
+
+A run waits in the [queue](#queue) until a GPU it may use is free.
 
 A command with two steps that run in different places names them: `--label-backend` /
 `--label-device` and `--train-backend` / `--train-device`.
 
 ```bash
-# single GPU
+# any free GPU
+detail detection run … --model sam3 --class mouse --prompt mouse --backend cuda
+# this GPU only
 detail detection run … --model sam3 --class mouse --prompt mouse --backend cuda --device 0
 # two GPUs: work fans out across them
 detail detection run … --backend cuda --device 0 --device 1
@@ -2230,6 +2333,25 @@ For a script that must run the same way on every machine, pass `--backend`.
   `process retry` once the install is done.
   [Troubleshooting](troubleshooting.md#updated) has these messages and the others about a
   run's code.
+- **After the computer restarts**, runs that were waiting carry on by themselves the next
+  time you open Detail or run a command. A run that was going when the computer stopped
+  waits for you, and until you decide every command prints one line first, on standard
+  error:
+
+  ```
+  1 run was cut off by a restart. Run "detail queue resume" to run it again.
+  ```
+
+  `detail queue resume` puts every such run at the front of the queue and runs it again;
+  `detail queue resume ENTRY` does it for one. `detail queue cancel ENTRY` ends one
+  instead. `detail queue list` shows which they are.
+- **`The queue's file could not be read and was put back as it was at <time>.`** Every
+  command prints this line, on standard error, after the queue's file was damaged and
+  Detail went back to its earlier copy. A run added after that time is not in the queue:
+  add it again.
+- **`The queue's file could not be read, and no earlier copy of it was found.`** The same,
+  when there was no earlier copy to go back to: the queue starts empty. Runs that were
+  waiting are not in the queue: add them again.
 - **A run listed as `cannot be read`** has a record Detail can't read. If the machine lost
   power or crashed while writing it, the record can be left empty or full of zero bytes.
   Lists (in the app and here) show that run after the others, with the reason, so the rest
@@ -2257,11 +2379,12 @@ For a script that must run the same way on every machine, pass `--backend`.
   never waits for it, the recording keeps saying `pending` only until the next `detail`
   command on that experiment, or until the app opens it. Either one reads how the run really
   ended and records that.
-- **Stopping a run you are not watching:** `<thing> cancel <id>` (`process`, `analysis`,
-  `distill`, `export`), `train stop <model_NNN>` for a training run (it finishes the epoch in
-  progress and keeps the best weights), the GUI's **Cancel** button, or
+- **Stopping a run you are not watching:** `detail queue cancel ENTRY` for any run in the
+  [queue](#queue), waiting or running; `<thing> cancel <id>` (`process`, `analysis`,
+  `distill`, `export`); `train stop <model_NNN>` for a training run (it finishes the epoch in
+  progress and keeps the best weights); the GUI's **Cancel** button; or
   `Experiment.cancel_run` / `cancel_model` / `cancel_dataset` in Python. A dataset has no
-  `cancel` subcommand; see [Not in the CLI](#not-in-the-cli).
+  `cancel` subcommand of its own; see [Not in the CLI](#not-in-the-cli).
 
 ## Workflows
 
@@ -2903,12 +3026,13 @@ in the [GUI](gui.md), not the CLI. A few are gaps, and say so:
 - **Quick-segment overlay playback**: `tools quick-segment` runs the segmentation, saves the run,
   and (`--export`) renders the overlay clip to an mp4; *watching* the overlay play back is the GUI's
   Tools result view. The CLI covers the ends: run and export.
-- **Canceling a dataset, or a training run at once**: `process`, `analysis`, `distill` and
-  `export` each take `cancel <id>`; `dataset` does not, and `train` has only `train stop`, which
-  finishes the epoch in progress and keeps the best weights. Cancel either at once from the
-  GUI's **Cancel** button or with `Experiment.cancel_dataset` / `cancel_model` in Python. This
-  is a gap rather than a decision, and the two commands would be thin wrappers over methods
-  that already exist.
+- **Canceling a dataset, or a training run at once, with a command of its own**: `process`,
+  `analysis`, `distill` and `export` each take `cancel <id>`; `dataset` does not, and `train`
+  has only `train stop`, which finishes the epoch in progress and keeps the best weights.
+  [`detail queue cancel ENTRY`](#queue) cancels either at once, as does the GUI's **Cancel**
+  button, or `Experiment.cancel_dataset` / `cancel_model` in Python. `dataset cancel` and an
+  immediate `train cancel` still do not exist as commands of their own: a gap rather than a
+  decision.
 - **Renaming a recording, and deleting a recording, a stream, an experiment, a processing run
   or an export**: each is done on the GUI page that shows it. In Python they are
   `Recording.set_name`, `Experiment.delete_recording`, `Recording.delete_stream`,

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from detail.pipeline import keypoint_preview as preview
+from tests import queue_files
 from tests.pipeline.test_keypoint_dataset import (  # noqa: F401 — fixtures
     patch_teacher,
     taught,
@@ -146,6 +147,42 @@ def test_the_cli_tests_a_teacher_and_writes_nothing(taught):
     )
     assert "held-out check: not available" in result.output
     assert sorted(p.name for p in it.experiment.dir.rglob("*")) == before
+
+
+@pytest.mark.parametrize("ending", sorted(queue_files.MODEL_RUN_ENDINGS))
+def test_the_cli_test_tells_the_queue_it_is_there(taught, monkeypatch, ending):
+    """An interactive tool is not queued: it says ``hello`` before its model runs and
+    ``bye`` when it stops, also after an error and after Ctrl-C (§6 *Interactive
+    tools*). ``tests/test_cli.py`` and ``tests/tools/test_quick_segment.py`` hold the
+    other two commands."""
+    from click.testing import CliRunner
+
+    from detail.api.experiment import Experiment
+    from detail.cli import main
+
+    it, _recording = taught
+    told = queue_files.watch_model_run(
+        monkeypatch,
+        Experiment,
+        "test_keypoints",
+        fails=queue_files.MODEL_RUN_ENDINGS[ending],
+    )
+    result = CliRunner().invoke(
+        main,
+        [
+            "keypoints",
+            "test",
+            "--experiment",
+            str(it.experiment.dir),
+            "--teacher",
+            "detect",
+            "--recording",
+            "recording_002",
+            "--n",
+            "2",
+        ],
+    )
+    queue_files.assert_hello_then_bye(told, result, ending)
 
 
 def test_the_cli_test_draws_the_way_the_distill_would(taught, monkeypatch):

@@ -36,6 +36,7 @@ from detail import console
 from detail import docs_access
 from detail import surfaces
 from detail.api import active as active_runs
+from detail.api import queue as api_queue
 from detail.api import animation as _animation
 from detail.api import clip_montage as _clip_montage
 from detail.api.clip_render import CLIP_SIZE_PX
@@ -51,6 +52,7 @@ from detail.cli_numbers import parse_finite
 from detail.cli_compute import backend_options
 from detail.cli_compute import compute_target
 from detail.cli_paths import UserPath
+from detail.cli_queue import interactive_tool
 from detail.cli_queue import no_wait_option
 from detail.configs.stream_select import BorisSelectionConfig, MedpcSessionConfig
 from detail.configs.dataset_export import DatasetExportConfig
@@ -65,6 +67,7 @@ from detail.configs.location_plots import LocationPlotView
 from detail.configs.temporal_clustering import TemporalClusteringConfig
 from detail.configs.temporal_codebook import TemporalCodebookConfig
 from detail.configs.query import QueryConfig
+from detail.configs.queue import QueueSettings
 from detail.configs.describe import describe_config
 from detail.configs.quick_segment import QuickSegmentConfig
 from detail.configs.tracking import TrackingConfig
@@ -73,6 +76,7 @@ from detail.configs.training import UltralyticsYOLOConfig
 from detail.core import buildinfo
 from detail.core import codefiles
 from detail.core.dataclasses import (
+    FAILED_STATUSES,
     InstallProgress,
     LabelingClass,
     Prompt,
@@ -167,8 +171,10 @@ def _classes_from_specs(class_specs: tuple[str, ...]) -> list[LabelingClass]:
 #: The commands that only read, as ``"group command"``. Each opens through
 #: :func:`_read_experiment`, so it takes nothing, writes nothing, and works while another
 #: computer holds the experiment (DESIGN_PLAN §15); ``experiment check`` reads the folder
-#: without opening it, so it also works on one this Detail refuses. Every other command that opens an
-#: experiment holds it, the ``attach`` commands included: their backstops write.
+#: without opening it, so it also works on one this Detail refuses, and ``queue list``
+#: reads the queue's file and the run records and opens no experiment. Every other
+#: command that opens an experiment holds it, the ``attach`` commands included: their
+#: backstops write.
 #: ``tests/test_cli_experiment_lock.py`` checks this tuple against the commands themselves.
 READ_ONLY_COMMANDS: tuple[str, ...] = (
     "experiment status",
@@ -194,6 +200,8 @@ READ_ONLY_COMMANDS: tuple[str, ...] = (
     "notes show",
     "keypoints examples list",
     "keypoints examples show",
+    "queue list",
+    "queue show",
 )
 
 #: Commands that take ``--experiment``, ignore it and open nothing.
@@ -1092,8 +1100,25 @@ def _print_version(ctx: click.Context, _param: click.Parameter, value: bool) -> 
 )
 def main() -> None:
     """DETAIL — segmentation / tracking / embedding pipeline for behavioral video."""
+    _echo_queue_notices()
     experiment_lock.set_process_kind("command")
     experiment_lock.on_hold_lost(_exit_taken_over)
+
+
+def _echo_queue_notices() -> None:
+    """The lines every command prints first, on standard error, while they apply (§6
+    *Restarts*; §15): that a restart cut runs off, and that the queue's file was put
+    back from its earlier copy.
+
+    Each is read from ``queue.json`` alone and starts nothing. A command never fails for
+    them: no queue folder, a queue file that cannot be read, or a computer whose id
+    cannot be read mean no line. Standard output is unchanged, so a script that reads a
+    command's output still does.
+    """
+    queue = api_queue.Queue.local()
+    for notice in (queue.restart_notice(for_command=True), queue.rebuilt_notice()):
+        if notice is not None:
+            click.echo(notice, err=True)
 
 
 def _exit_taken_over(experiment_dir: Path) -> None:
@@ -3267,20 +3292,23 @@ def detection_prompt_test(
         Prompt(targets=[PromptTarget(class_name=class_name, cue=TextCue(text))])
         for text in prompts
     ]
-    try:
-        results = sess.run_prompt_test(
-            model_id=model_id,
-            prompts=prompt_objs,
-            display_classes=list(show_classes) or None,
-            n_sample_frames=n_sample_frames,
-            compute=compute_target(backend, devices),
-            save_as=save_as,
-            seed=seed,
-            model_variant=model_variant,
-            min_conf=min_conf,
-        )
-    except (ValueError, ModelNotReadyError) as e:
-        raise click.ClickException(str(e))
+    # Not queued: it runs at once, and tells the queue it is there (§6). The command's
+    # own handler is inside, so what a hello that fails means is decided in one place.
+    with interactive_tool():
+        try:
+            results = sess.run_prompt_test(
+                model_id=model_id,
+                prompts=prompt_objs,
+                display_classes=list(show_classes) or None,
+                n_sample_frames=n_sample_frames,
+                compute=compute_target(backend, devices),
+                save_as=save_as,
+                seed=seed,
+                model_variant=model_variant,
+                min_conf=min_conf,
+            )
+        except (ValueError, ModelNotReadyError) as e:
+            raise click.ClickException(str(e))
     _echo_prompt_test_summary(results, prompts or show_classes, min_conf)
     if save_as is not None:
         out = sess.dir / "detections" / "prompt_tests" / save_as
@@ -4234,6 +4262,423 @@ def _processing_record(proj: Experiment, run_id: str, experiment_dir: Path) -> d
     if record is None:
         raise click.ClickException(f"no processing run {run_id!r} in {experiment_dir}")
     return record
+
+
+# --------------------------------------------------------------------------- #
+# queue (the job queue, §15)
+# --------------------------------------------------------------------------- #
+_QUEUE_DOC = {p["name"]: p for p in describe_config(QueueSettings)}
+
+#: ``--experiment`` on a ``detail queue`` command. It is optional: with it, ``ENTRY`` is
+#: a run id of that experiment; without it, a queue entry id. The parameter is
+#: ``experiment_dir``, as :data:`_EXPERIMENT_OPT` names it, so the lock's guard
+#: (``tests/test_cli_experiment_lock.py``) sees the command.
+_QUEUE_EXPERIMENT_OPT = click.option(
+    "--experiment",
+    "experiment_dir",
+    default=None,
+    type=UserPath(file_okay=False, path_type=Path),
+    help="The experiment directory, when ENTRY is a run id (run_014) of it.",
+)
+
+
+def _queue_entry(entry: str, experiment_dir: Path | None) -> api_queue.QueueEntry:
+    """The queue entry an ``ENTRY`` argument names: the one helper every ``detail
+    queue`` command resolves it with (§15).
+
+    With ``--experiment``, ``entry`` is a run id, and the entry is the one of that
+    experiment one of whose steps names that run (experiments are compared by
+    ``queue_store.experiment_key``, so any spelling of the folder finds it). Without,
+    ``entry`` is a queue entry id (``q3f9a1c``).
+
+    Raises:
+        QueueError: the queue lists no such run or entry: ``{entry} is not in the
+            queue.``
+    """
+    queue = api_queue.Queue.local()
+    if experiment_dir is None:
+        return queue.entry(entry)
+    for kind in api_queue.STEP_KINDS:
+        found = queue.find(experiment_dir, kind, entry)
+        if found is not None:
+            return found
+    raise QueueError(f"{entry} is not in the queue.")
+
+
+def _experiment_needs_entry(entry: str | None, experiment_dir: Path | None) -> None:
+    """``--experiment`` says which experiment a run id given as ``ENTRY`` is of, so
+    alone it names nothing: a usage error, before anything is opened or sent."""
+    if entry is None and experiment_dir is not None:
+        raise click.UsageError(
+            "--experiment goes with ENTRY: give the id of a run of that experiment."
+        )
+
+
+def _queued_run(entry: api_queue.QueueEntry) -> str:
+    """An entry as the line of a queue action names it: its label and its run
+    (``detection run_014``)."""
+    return f"{entry.label} {entry.run_id}" if entry.run_id else entry.label
+
+
+def _gpus_text(gpus: tuple[int, ...]) -> str:
+    """GPU numbers as a listing shows them: ``0,1``, or ``-`` for none."""
+    return ",".join(str(gpu) for gpu in gpus) or "-"
+
+
+def _echo_queue_rows(rows: list[list[str]]) -> None:
+    """Print the rows of a queue listing, in the plain style of ``process list``: two
+    spaces, then each cell, padded so that the cells of a column start together."""
+    if not rows:
+        return
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        cells = [cell.ljust(width) for cell, width in zip(row, widths)]
+        click.echo(("  " + "  ".join(cells)).rstrip())
+
+
+def _queue_row(
+    entry_id: str | None,
+    order: int | None,
+    experiment_name: str,
+    what: str,
+    run_id: str | None,
+    status: str,
+    gpus: tuple[int, ...],
+    started: str | None,
+) -> list[str]:
+    """One row of ``detail queue list``: the entry's id, which ``ENTRY`` takes, then
+    §15's columns in its order: order, experiment, what, run, status, GPU, started.
+    ``-`` stands for what a row does not have."""
+    return [
+        entry_id or "-",
+        f"order={order if order is not None else '-'}",
+        f"experiment={experiment_name}",
+        f"what={what}",
+        f"run={run_id or '-'}",
+        f"status={status}",
+        f"gpu={_gpus_text(gpus)}",
+        f"started={started or '-'}",
+    ]
+
+
+@main.group("queue")
+def queue_group() -> None:
+    """The job queue: what waits and what runs on this computer, across experiments.
+
+    Every run joins one queue and starts when a GPU is free. ENTRY is a queue entry id,
+    the first column of "detail queue list" (q3f9a1c), or a run id (run_014) together
+    with --experiment.
+    """
+    # After a restart nothing else sets waiting runs going (§6 *Reconcile on open*).
+    queue_store.wake()
+
+
+@queue_group.command("list")
+@click.option(
+    "--all",
+    "show_all",
+    is_flag=True,
+    help="Also list the failed and cancelled runs that are not in the queue, after the "
+    "queue's rows, newest first.",
+)
+def queue_list(show_all: bool) -> None:
+    """List the queue across experiments.
+
+    Prints one line that sums the queue up, then one row for each run, in the order the
+    runs get the next free GPU. Each row starts with the entry's id, which ENTRY takes.
+    It reads the queue's file and opens no experiment."""
+    state = api_queue.Queue.local().state()
+    click.echo(state.headline)
+    rows = [
+        _queue_row(
+            entry.id,
+            entry.position,
+            entry.experiment_name,
+            entry.label,
+            entry.run_id,
+            entry.status_text or entry.state,
+            entry.gpus,
+            entry.started_at,
+        )
+        for entry in state.entries
+    ]
+    if show_all:
+        # The rows of Active processes' list that the queue does not hold and that
+        # ended badly. Imports and finished exports are in that list too, and are not
+        # the queue's: neither is a failed or cancelled run of a kind the queue takes.
+        rows += [
+            _queue_row(
+                None,
+                None,
+                run.experiment_name,
+                run.label,
+                run.run_id,
+                run.status,
+                (),
+                run.created_at,
+            )
+            for run in active_runs.list_active()
+            if run.position is None
+            and run.status in FAILED_STATUSES
+            and run.kind in api_queue.STEP_KINDS
+        ]
+    _echo_queue_rows(rows)
+
+
+def _paused_text(entry: api_queue.QueueEntry) -> str:
+    """Whether an entry is paused and why, for ``queue show``."""
+    if not entry.paused:
+        return "no"
+    if entry.paused_reason == "restart":
+        return "yes, cut off by a restart"
+    return "yes, by the user"
+
+
+def _piece_note(piece: api_queue.QueuePiece, entry: api_queue.QueueEntry) -> str:
+    """How a piece ended, or why it waits: its status and its reason, or for a piece
+    that waits and has no reason of its own, why its entry waits."""
+    said = [f"status={piece.status}"] if piece.status else []
+    reason = piece.reason
+    if reason is None and piece.state == "waiting" and entry.waiting_for is not None:
+        reason = entry.waiting_for[1]
+    if reason:
+        said.append(f"({reason})")
+    return " ".join(said)
+
+
+@queue_group.command("show")
+@click.argument("entry")
+@_QUEUE_EXPERIMENT_OPT
+def queue_show(entry: str, experiment_dir: Path | None) -> None:
+    """Show one run in the queue, with its recordings.
+
+    Prints the entry's id, experiment, what it is, its run, status and GPUs, when it was
+    added and started, whether it is paused and why, and whether Start anyway was said.
+    Then one line for each piece: the recording by name, its state, its GPUs, its own
+    run id once it has one, and how it ended or why it waits."""
+    found = _queue_entry(entry, experiment_dir)
+    names = _read_experiment(found.experiment_dir).recording_names()
+    click.echo(f"entry: {found.id}")
+    click.echo(f"  experiment: {found.experiment_name} ({found.experiment_dir})")
+    click.echo(f"  what: {found.label}")
+    click.echo(f"  run: {found.run_id or '-'}")
+    click.echo(f"  status: {found.status_text or found.state}")
+    click.echo(f"  gpus: {_gpus_text(found.gpus)}")
+    click.echo(f"  added: {found.added_at or '-'}")
+    click.echo(f"  started: {found.started_at or '-'}")
+    click.echo(f"  paused: {_paused_text(found)}")
+    click.echo(f"  start anyway: {'yes' if found.use_busy_gpus else 'no'}")
+    for step in found.steps:
+        for piece in step.pieces:
+            name = names.get(piece.recording_id, piece.recording_id) or piece.key
+            note = _piece_note(piece, found)
+            click.echo(
+                f"  {name}: state={piece.state} gpus={_gpus_text(piece.gpus)} "
+                f"run={piece.stage_run_id or '-'}{' ' + note if note else ''}"
+            )
+
+
+@queue_group.command("pause")
+@click.argument("entry", required=False)
+@_QUEUE_EXPERIMENT_OPT
+def queue_pause(entry: str | None, experiment_dir: Path | None) -> None:
+    """Pause the queue, or with ENTRY one run.
+
+    Nothing more is given a GPU. What is running finishes; nothing is stopped midway."""
+    _experiment_needs_entry(entry, experiment_dir)
+    if experiment_dir is not None:
+        _open_experiment(experiment_dir)
+    if entry is None:
+        api_queue.Queue.local().pause()
+        click.echo("paused the queue")
+        return
+    found = _queue_entry(entry, experiment_dir)
+    api_queue.Queue.local().pause_entry(found.id)
+    click.echo(f"paused: {_queued_run(found)}")
+
+
+@queue_group.command("resume")
+@click.argument("entry", required=False)
+@_QUEUE_EXPERIMENT_OPT
+def queue_resume(entry: str | None, experiment_dir: Path | None) -> None:
+    """Resume the queue, or with ENTRY one run.
+
+    Without ENTRY your pause of the queue ends, and every run a restart cut off runs
+    again: those go to the front. With ENTRY that run takes its place again; one that a
+    restart cut off goes to the front."""
+    _experiment_needs_entry(entry, experiment_dir)
+    if experiment_dir is not None:
+        _open_experiment(experiment_dir)
+    if entry is None:
+        api_queue.Queue.local().resume()
+        click.echo("resumed the queue")
+        return
+    found = _queue_entry(entry, experiment_dir)
+    api_queue.Queue.local().resume_entry(found.id)
+    click.echo(f"resumed: {_queued_run(found)}")
+
+
+@queue_group.command("start-anyway")
+@click.argument("entry")
+@_QUEUE_EXPERIMENT_OPT
+@click.option("--yes", is_flag=True, help="Do not ask before starting it.")
+def queue_start_anyway(entry: str, experiment_dir: Path | None, yes: bool) -> None:
+    """Let a run start on a GPU another program uses.
+
+    For a run that waits for a GPU another program is using. It asks first: the run,
+    or the other program, may run out of memory. It holds for this run only, and it is
+    still one Detail run on a GPU at a time."""
+    if experiment_dir is not None:
+        _open_experiment(experiment_dir)
+    found = _queue_entry(entry, experiment_dir)
+    if not yes:
+        # ``None`` when the queue does not say the run waits for such a GPU. Then there
+        # is no question to ask, and nothing is sent without it: the scheduler would
+        # take the request for a run that is paused, or in a paused queue, on a GPU
+        # another program uses, whose waiting text says the pause. The sentence is the
+        # one the scheduler refuses with.
+        figures = api_queue.start_anyway_figures(found.id)
+        if figures is None:
+            raise QueueError(
+                f"{found.label} is not waiting for a GPU that another program is "
+                "using."
+            )
+        # The question ends with "Start anyway?", so it is the whole prompt.
+        click.confirm(
+            api_queue.start_anyway_question(found.label, *figures), abort=True
+        )
+    api_queue.Queue.local().start_anyway(found.id)
+    click.echo(f"start anyway: {_queued_run(found)}")
+
+
+@queue_group.command("move")
+@click.argument("entry")
+@_QUEUE_EXPERIMENT_OPT
+@click.option("--up", "up", is_flag=True, help="One place towards the front.")
+@click.option("--down", "down", is_flag=True, help="One place towards the back.")
+@click.option("--top", "top", is_flag=True, help="To the front of the queue.")
+@click.option(
+    "--to",
+    "to",
+    type=int,
+    default=None,
+    help="To this position, counted from 1. A number past the end means last.",
+)
+def queue_move(
+    entry: str,
+    experiment_dir: Path | None,
+    up: bool,
+    down: bool,
+    top: bool,
+    to: int | None,
+) -> None:
+    """Move a run in the queue.
+
+    Give exactly one of --up, --down, --top and --to N. It changes which run gets the
+    next free GPU. What is running is untouched."""
+    moves = [
+        move
+        for chosen, move in (
+            (up, {"by": -1}),
+            (down, {"by": 1}),
+            (top, {"to": 1}),
+            (to is not None, {"to": to}),
+        )
+        if chosen
+    ]
+    if len(moves) != 1:
+        raise click.UsageError("Give exactly one of --up, --down, --top and --to N.")
+    if experiment_dir is not None:
+        _open_experiment(experiment_dir)
+    found = _queue_entry(entry, experiment_dir)
+    api_queue.Queue.local().move(found.id, **moves[0])
+    click.echo(f"moved: {_queued_run(found)}")
+
+
+@queue_group.command("remove")
+@click.argument("entry")
+@_QUEUE_EXPERIMENT_OPT
+def queue_remove(entry: str, experiment_dir: Path | None) -> None:
+    """Take a run that has not started out of the queue.
+
+    Nothing is left of a new run: its record is deleted. A run that was retried or
+    resumed is put back as it was before, and nothing of it is deleted. Refused for a
+    run that has started or that a restart cut off: cancel that one."""
+    found = _queue_entry(entry, experiment_dir)
+    _open_experiment(found.experiment_dir)
+    api_queue.Queue.local().remove(found.id)
+    click.echo(f"removed from the queue: {_queued_run(found)}")
+
+
+@queue_group.command("cancel")
+@click.argument("entry")
+@_QUEUE_EXPERIMENT_OPT
+@click.option(
+    "--recording",
+    "recording_ref",
+    default=None,
+    type=str,
+    help="Cancel this recording of the run only (its name or id).",
+)
+def queue_cancel(
+    entry: str, experiment_dir: Path | None, recording_ref: str | None
+) -> None:
+    """Cancel a run in the queue, or one recording of it.
+
+    A run that has not started ends cancelled, and its record stays ("detail queue
+    remove" is the one that leaves nothing). It is also the way out of a run a restart
+    cut off, beside "detail queue resume"."""
+    found = _queue_entry(entry, experiment_dir)
+    try:
+        proj = _open_experiment(found.experiment_dir)
+    except click.ClickException as refused:
+        if recording_ref is not None:
+            # A recording is named by what its experiment calls it: with the experiment
+            # closed to this computer there is none to name to the queue.
+            raise
+        # Every cancel tells the queue first (§6): the run's records cannot be written
+        # from here (another computer has the experiment, or its folder is gone), but
+        # nothing more of the run is to start on this computer. ``Queue.cancel`` tells
+        # the queue for exactly this case, then raises the opening's error, which the
+        # line above has already worded for a command.
+        try:
+            api_queue.Queue.local().cancel(found.id)
+        except (OSError, ValueError, ExperimentInUseError, ComputerIdError):
+            raise refused from None
+        # It opened at this second try: the run is cancelled after all.
+        click.echo(f"cancelled: {_queued_run(found)}")
+        return
+    if recording_ref is None:
+        api_queue.Queue.local().cancel(found.id)
+        click.echo(f"cancelled: {_queued_run(found)}")
+        return
+    recording = _recording(proj, recording_ref)
+    try:
+        api_queue.Queue.local().cancel(found.id, recording_id=recording.id)
+    except OSError as e:
+        # One Error line, in the error's own words, and never the line below. When it
+        # is the queue that could not be told (its folder cannot be written), nothing
+        # else keeps one recording of a run from starting: it was not cancelled and
+        # will still run. A CodeChangedError or a CodeCopyError means the same, and the
+        # root group prints it. An error raised after the queue was told (the run's
+        # record could not be read or written) lands here too, so the line does not say
+        # which: "detail queue show" does.
+        raise click.ClickException(user_os_error_message(e) or str(e))
+    click.echo(f"cancelled: {_queued_run(found)}, recording {recording.name}")
+
+
+@queue_group.command("set")
+@click.option(
+    "--cpu-slots",
+    "cpu_slots",
+    required=True,
+    type=_int_range(_QUEUE_DOC["cpu_slots"]),
+    help=_QUEUE_DOC["cpu_slots"]["help"],
+)
+def queue_set(cpu_slots: int) -> None:
+    """Change the queue's setting. It holds from the next run the queue starts."""
+    api_queue.Queue.local().set_cpu_slots(cpu_slots)
+    click.echo(f"cpu slots: {cpu_slots}")
 
 
 # --------------------------------------------------------------------------- #
@@ -8599,13 +9044,16 @@ def tools_quick_segment(
         "whole_video": whole_video,
         "n_frames": n_frames,
     }
-    bar = _StageProgress()
-    try:
-        record = api_tools.run_tool("quick_segment", config, progress=bar)
-    except (ValueError, RuntimeError, FileNotFoundError) as e:
-        raise click.ClickException(str(e))
-    finally:
-        bar.close()
+    # Not queued: it runs at once, and tells the queue it is there (§6). The command's
+    # own handler is inside, so what a hello that fails means is decided in one place.
+    with interactive_tool():
+        bar = _StageProgress()
+        try:
+            record = api_tools.run_tool("quick_segment", config, progress=bar)
+        except (ValueError, RuntimeError, FileNotFoundError) as e:
+            raise click.ClickException(str(e))
+        finally:
+            bar.close()
     run_dir = tool_runs.tool_run_dir("quick_segment", record["id"])
     click.echo(f"quick-segment {record['id']}: {record['result']['summary']}")
     _echo_quick_segment_kept(run_dir, record, min_conf)
