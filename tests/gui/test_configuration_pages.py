@@ -129,7 +129,12 @@ def test_gpu_page_lists_nothing_on_a_mac(qapp, monkeypatch, tmp_path):
 def test_gpu_page_list_is_replaced_not_added_to_by_a_second_probe(
     qapp, monkeypatch, tmp_path
 ):
+    """Drawn by hand twice. The page starts a probe of its own when it is built, and the
+    events processed below would deliver its answer over these two, saying what this
+    computer's PyTorch can do: the test failed on every computer without CUDA. So the
+    page's own probe does not run here."""
     gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    monkeypatch.setattr(pages.GpuCudaPage, "_scan", lambda self: None)
     page = pages.GpuCudaPage()
     found = dataclasses.replace(cuda_doctor.probe(), cuda=True)
     page._render(found)
