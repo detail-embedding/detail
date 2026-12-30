@@ -6,6 +6,7 @@ in callers (Tenet 2).
 """
 
 import contextlib
+import functools
 import logging
 import os
 import re
@@ -603,7 +604,8 @@ def _put_libraries_back(run_dir: Path, before: Mapping | None) -> None:
 @contextlib.contextmanager
 def _undone_unless_added(undo: Callable[[], None]) -> Iterator[None]:
     """Around the steps that add a launch's run to the queue, once its record is
-    written: when they raise and the run was not added, ``undo`` takes back what the
+    written, and, for a run queued again, around the writes that set it back to
+    ``pending``: when they raise and the run was not added, ``undo`` takes back what the
     launch wrote in the experiment, and the error is raised as it was.
 
     **The run was added only when the error is "added, not answered"**
@@ -4859,27 +4861,27 @@ class Experiment:
             )
             # It waits with no process: not with the pid of its earlier attempt.
             runs_store.clear_coordinator_pid(self._dir, run_id)
-            runs_store.write_run(self._dir, run_id, record)
-            # A cancelled run's sentinel outlives its coordinator; leave it and the fresh one
-            # stops on its first recording and re-records cancelled (cf. resume_training).
-            runs_store.clear_cancel(self._dir, run_id)
-            # Seed the aggregate bar so a client reattaching before the coordinator's first
-            # emit sees the real standing, not the finished run's stale recordings_done.
-            runs_store.write_progress(
-                self._dir,
-                run_id,
-                processing_progress_to_dict(
-                    ProcessingProgress(
-                        len(record["recording_ids"]) - len(pending),
-                        len(record["recording_ids"]),
-                        pending[0],
-                        None,
-                        0.0,
-                        len(record["recording_ids"]) - len(pending),
-                    )
-                ),
-            )
             with _undone_unless_added(lambda: self._put_run_back(run_id, before)):
+                runs_store.write_run(self._dir, run_id, record)
+                # A cancelled run's sentinel outlives its coordinator; leave it and the fresh one
+                # stops on its first recording and re-records cancelled (cf. resume_training).
+                runs_store.clear_cancel(self._dir, run_id)
+                # Seed the aggregate bar so a client reattaching before the coordinator's first
+                # emit sees the real standing, not the finished run's stale recordings_done.
+                runs_store.write_progress(
+                    self._dir,
+                    run_id,
+                    processing_progress_to_dict(
+                        ProcessingProgress(
+                            len(record["recording_ids"]) - len(pending),
+                            len(record["recording_ids"]),
+                            pending[0],
+                            None,
+                            0.0,
+                            len(record["recording_ids"]) - len(pending),
+                        )
+                    ),
+                )
                 entry = queue_store.entry_for_run(
                     self._dir,
                     "run",
@@ -5305,16 +5307,19 @@ class Experiment:
             )
             # It waits with no process: not with the pid of its earlier attempt.
             distill_store.clear_coordinator_pid(self._dir, run_id)
-            distill_store.write_run(self._dir, run_id, record)
-            # A cancelled run's sentinel outlives its coordinator; clear it so the fresh one
-            # doesn't stop on its first stage (cf. retry_run / resume_training).
-            distill_store.clear_cancel(self._dir, run_id)
+            undo = functools.partial(self._put_distill_back, run_id, before)
+            with _undone_unless_added(undo):
+                distill_store.write_run(self._dir, run_id, record)
+                # A cancelled run's sentinel outlives its coordinator; clear it so the
+                # fresh one doesn't stop on its first stage (cf. retry_run /
+                # resume_training).
+                distill_store.clear_cancel(self._dir, run_id)
             self._add_distill(
                 run_id,
                 pieces,
                 allowed,
                 code=code,
-                undo=lambda: self._put_distill_back(run_id, before),
+                undo=undo,
                 inputs=inputs,
                 record_before=before,
             )
@@ -6489,10 +6494,13 @@ class Experiment:
                     mdir / run_facts.LIBRARIES_FILENAME
                 ),
             }
-            models_store.set_model_status(mdir, JobStatus.PENDING.value)
-            # A cancelled/partial run left a `cancel` marker in the run dir; clear it or the resumed
-            # worker's cancel watcher sees it and immediately re-cancels (cf. api/annotation.py).
-            rundir.clear_cancel(mdir)
+            undo = functools.partial(self._put_model_back, model_id, before)
+            with _undone_unless_added(undo):
+                models_store.set_model_status(mdir, JobStatus.PENDING.value)
+                # A cancelled/partial run left a `cancel` marker in the run dir; clear it or
+                # the resumed worker's cancel watcher sees it and immediately re-cancels
+                # (cf. api/annotation.py).
+                rundir.clear_cancel(mdir)
             # A new entry, the same run dir: last.pt is present, so the runner resumes.
             # `submit` sets job.json back to pending and removes the earlier worker's pid.
             executor = self._queue_job(
@@ -6512,7 +6520,7 @@ class Experiment:
                     record_before=before,
                 ),
                 code=code,
-                undo=lambda: self._put_model_back(model_id, before),
+                undo=undo,
             )
         return ModelRun(ExecutorRunHandle(executor, model_id), self, model_id)
 
