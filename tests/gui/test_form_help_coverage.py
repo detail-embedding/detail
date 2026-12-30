@@ -26,12 +26,18 @@ from detail.gui.tools.registry import TOOL_GUIS, import_tool_uis  # noqa: E402
 
 # (form_id, label_text) rows that legitimately carry no ``?``. Each needs a reason.
 EXEMPT: set[tuple[str, str]] = {
-    # Compute-target sub-rows: the "Backend:" row of the same group carries the
-    # compute-target ?, so the device / source sub-rows don't repeat it.
-    ("detection", "CUDA device:"),
-    ("embedding", "CUDA device:"),
-    ("keypoint_detect", "CUDA device:"),
-    ("quick_segment", "CUDA device:"),
+    # The compute rows (#287): their labels and help are `ComputeChoice`'s, and the help is
+    # the tooltip of the label and of the control. `ComputeChoice` is not a module's config,
+    # so it has no entry on a module page for a ? to open, and the hand-written ? that
+    # pointed at the concepts page went with the hand-written labels.
+    ("detection", "Backend:"),
+    ("detection", "GPUs:"),
+    ("embedding", "Backend:"),
+    ("embedding", "GPUs:"),
+    ("keypoint_detect", "Backend:"),
+    ("keypoint_detect", "GPUs:"),
+    ("quick_segment", "Backend:"),
+    ("quick_segment", "GPUs:"),
     # The shared example-set picker's own two rows: the detect form's "Examples:" row
     # around it carries the example_set_id ?, so its Skeleton / Example set sub-rows don't
     # repeat it (the same reasoning as the compute-target sub-rows above).

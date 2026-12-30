@@ -19,7 +19,6 @@ from detail.api._runner_modules import PIPELINE_RUNNERS  # noqa: E402
 from detail.core.utils import available_backends  # noqa: E402
 from detail.executor.runners import import_runner_modules  # noqa: E402
 from detail.gui import modules as _gui_modules  # noqa: E402,F401 (registers UIs)
-from detail.gui.compute_target import ANY_FREE_GPU_TEXT  # noqa: E402
 from detail.gui.compute_target import ComputeTargetRow  # noqa: E402
 from detail.gui.model_availability import (  # noqa: E402
     apply_availability,
@@ -90,7 +89,7 @@ def test_the_backend_row_never_offers_a_device_this_machine_lacks(qapp, mac):
     row.set_backends(["cuda"])  # a cuda-only model here
     assert row.backend.currentText() != "cuda"
     assert not row.backend.isEnabled()
-    assert not row.device.isEnabled()
+    assert not row.gpus.isEnabled()
     assert row.compute_target().device_indices is None
 
 
@@ -108,7 +107,7 @@ def test_the_device_box_starts_on_any_free_gpu_and_names_no_number(
     for visible in ((1, 0), (1,)):  # the faster card first; then GPU 0 hidden
         gpu_readings.visible_to_pytorch(monkeypatch, *visible)
         row = ComputeTargetRow()
-        assert row.device.text() == ANY_FREE_GPU_TEXT
+        assert row.gpus.value() == "any"
         target = row.compute_target()
         assert (target.any_free_gpu, target.device_indices) == (True, None)
 
@@ -118,7 +117,7 @@ def test_the_device_box_asks_pytorch_for_no_gpu_where_there_is_no_cuda(
 ):
     gpu_readings.pytorch_must_not_be_asked(monkeypatch)
     row = ComputeTargetRow()
-    assert row.device.text() == ANY_FREE_GPU_TEXT
+    assert row.gpus.value() == "any"
     assert row.compute_target().device_indices is None
 
 

@@ -268,6 +268,11 @@ class AdvancedSection(QFrame):
                     total += 1
         return total
 
+    def rows_changed(self) -> None:
+        """A row was shown or hidden after the form was built (the GPUs row, once the
+        computer's GPUs are read): count the rows on offer again."""
+        self._sync_header()
+
     def _field_widgets(self):
         for form in self._forms():
             for row in range(form.rowCount()):

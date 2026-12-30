@@ -78,6 +78,7 @@ from detail.core import codefiles
 from detail.gui.active_processes import ActiveProcessesPage
 from detail.gui import busy
 from detail.gui import comparison as gui_comparison
+from detail.gui.compute_target import share_gpu_reading
 from detail.gui import export as gui_export
 from detail.gui import pages as gui_pages
 from detail.gui import preview_jobs
@@ -2085,6 +2086,9 @@ class MainWindow(QMainWindow):
         # and a dialog's cannot: a dialog never passes through the shell. `selectable.py` says
         # what happened to the application-wide filter that was supposed to close that gap.
         selectable.make_text_selectable(widget)
+        # A page with a compute row (Quick segment) gets the window's one reading of the
+        # computer's GPUs, off the UI thread; nothing for a page with no such row.
+        share_gpu_reading(widget)
         self._context_base = context
         changed = getattr(widget, "context_view_changed", None)
         if changed is not None:

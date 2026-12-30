@@ -168,6 +168,19 @@ def read_gpus() -> GpuReading:
     return _read_nvml()
 
 
+def reading_without_asking() -> GpuReading | None:
+    """The reading where taking it asks no driver and reads no file, else ``None``.
+
+    That is a Mac's (``SKIPPED``) while ``DETAIL_GPU_STATE_FILE`` is not set. It lets a
+    surface that must not wait on its own thread (a widget being built) know at once that
+    nothing here has a GPU number, where everywhere else it takes :func:`read_gpus` off
+    that thread.
+    """
+    if os.environ.get(STATE_FILE_ENV) or _platform() != "darwin":
+        return None
+    return _mac_reading()
+
+
 def in_use_by_others(gpu: GpuState, own_pids: frozenset[int]) -> bool:
     """Whether something that is not Detail's and not the desktop's uses more than
     :data:`GPU_BUSY_FRACTION` of ``gpu``'s memory.
