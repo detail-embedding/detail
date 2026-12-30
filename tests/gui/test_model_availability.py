@@ -33,6 +33,7 @@ from detail.gui.model_availability import (  # noqa: E402
 from detail.gui.modules.registry import GUI_MODULES  # noqa: E402
 from detail.gui.tools.registry import TOOL_GUIS, import_tool_uis  # noqa: E402
 from tests import gpu_readings  # noqa: E402
+from tests.module_clock import patch_module_time  # noqa: E402
 
 
 @pytest.fixture
@@ -230,7 +231,7 @@ def test_typing_in_the_embedding_form_does_not_look_at_the_disk_each_time(
 
     monkeypatch.setattr("detail.api.models.is_installed", is_installed)
     clock = {"now": 100.0}
-    monkeypatch.setattr(embedding.time, "monotonic", lambda: clock["now"])
+    patch_module_time(monkeypatch, embedding, monotonic=lambda: clock["now"])
     widget = _pickers()["embedding"].config_widget()
     widget._all_tracks.setChecked(False)
 
