@@ -1716,8 +1716,8 @@ Imports …        (and one row for the open experiment's preview builds)
   no GPU, so it opens nothing.
 - **The text** is `api.queue.gpu_memory_text(gpu, holder)`, the sentence the command line
   says too: `GPU {n} ran out of memory. It is also being used by {module} {run_id} in
-  {experiment}. Pause the queue, or choose another GPU.` With no holder the second sentence
-  is left out.
+  {experiment}. Pause the queue, or choose another GPU. The GPU is free once the running
+  work finishes.` With no holder the second and the last sentence are left out.
 - **Reading, off the UI thread.** `offer` reads the holder (`api.queue.gpu_memory_holder`,
   which is `Queue.gpu_holder`, and `None` for a queue that cannot be read) and the
   computer's GPUs (`read_gpus`) through `run_busy` on the tool's window, then opens the

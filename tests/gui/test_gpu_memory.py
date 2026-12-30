@@ -84,7 +84,8 @@ from tests.pipeline.test_keypoint_detect import (  # noqa: E402,F401 — its fix
 #: The sentences, typed here so a change of wording fails a test.
 WITH_A_RUN = (
     "GPU 1 ran out of memory. It is also being used by detection run_014 in "
-    "open_field. Pause the queue, or choose another GPU."
+    "open_field. Pause the queue, or choose another GPU. The GPU is free once the running "
+    "work finishes."
 )
 WITHOUT_A_RUN = "GPU 1 ran out of memory. Pause the queue, or choose another GPU."
 NO_RUN_ON_IT = "No run in the queue is using GPU 1."
