@@ -11,7 +11,7 @@ def test_abstract_base_cannot_instantiate(abc):
 
 def test_complete_executor_instantiates():
     class FakeExecutor(Executor):
-        def submit(self, job):
+        def submit(self, job, *, code):
             return "job_1"
 
         def status(self, job_id):
@@ -24,7 +24,7 @@ def test_complete_executor_instantiates():
             return iter(())
 
     ex = FakeExecutor()
-    assert ex.submit(None) == "job_1"
+    assert ex.submit(None, code=None) == "job_1"
     assert list(ex.stream_progress("job_1")) == []
 
 
@@ -49,7 +49,7 @@ def test_complete_run_handle_instantiates():
 
 def test_incomplete_executor_cannot_instantiate():
     class PartialExecutor(Executor):
-        def submit(self, job):
+        def submit(self, job, *, code):
             return "x"
 
         # status/cancel/stream_progress missing

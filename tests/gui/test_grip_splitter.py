@@ -495,7 +495,12 @@ def test_the_navigation_filters_and_audit_list_open_by_pull_and_click(qapp, fitt
     filters and the clustering Audit's list."""
     from detail.gui.app import MainWindow
     from detail.gui.cluster_workspace import ClusterWorkspace
-    from tests.gui.conftest import drain_busy_calls, drain_until, pump_for
+    from tests.gui.conftest import (
+        drain_busy_calls,
+        drain_until,
+        pump_for,
+        read_hidden_tabs,
+    )
 
     experiment, run_id = fitted
     window = MainWindow()
@@ -506,6 +511,7 @@ def test_the_navigation_filters_and_audit_list_open_by_pull_and_click(qapp, fitt
         window._open_analysis_run(run_id)
         page = window._content.widget(0)
         workspace = page.findChildren(ClusterWorkspace)[0]
+        read_hidden_tabs(workspace)
         assert drain_until(
             qapp,
             lambda: workspace._interpret._view is not None and workspace._audit._loaded,

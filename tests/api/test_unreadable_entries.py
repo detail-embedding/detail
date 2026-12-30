@@ -662,8 +662,12 @@ def test_every_list_command_prints_its_unreadable_item(
     # (Under pytest a capture handler takes it, so `out` cannot show that.)
     warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert not [m for m in warned if "cannot be read" in m], warned
-    # After the readable ones, as `docs/cli.md` says.
-    assert "cannot be read" in out.splitlines()[-1]
+    # After the readable ones, as `docs/cli.md` says. The last line with text: when the
+    # read is slow (a busy computer, a coverage run) the command shows its progress bar
+    # on stderr and clears it, which leaves a bare carriage return after the last line,
+    # and `out` holds both streams.
+    printed = [line for line in out.splitlines() if line.strip()]
+    assert "cannot be read" in printed[-1], repr(out)
 
 
 def test_recording_status_lists_its_unreadable_runs_and_streams(experiment_dir):

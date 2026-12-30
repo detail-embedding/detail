@@ -24,6 +24,7 @@ def test_registry_lists_expected_checks():
         "triton",
         "dinov3_backend",
         "psutil",
+        "library_versions",
         "hf_token",
         "sam3_weights",
         "dinov3_weights",
@@ -143,3 +144,27 @@ def test_real_probe_emits_valid_json():
     res = _by_id(api_checks.run_checks())
     for cid in ("torch", "cuda", "sam3_backend", "dinov3_backend", "triton", "psutil"):
         assert res[cid].status in set(CheckStatus)
+
+
+def test_library_versions_passes_inside_the_ranges_and_fails_with_each_problem(
+    monkeypatch,
+):
+    """The lines are ``hostinfo.dependency_problems``'s, joined: what is outside the
+    ranges Detail's code declares (``DESIGN_PLAN.md`` §15)."""
+    import_checks()
+    check = CHECKS["library_versions"]()
+    assert (check.label, check.group, check.isolation) == (
+        "Library versions",
+        "Environment",
+        "subprocess",
+    )
+    result = check.run()
+    assert (result.status, result.detail) == (CheckStatus.OK, "within Detail's ranges")
+
+    monkeypatch.setattr(
+        "detail.core.hostinfo.dependency_problems",
+        lambda: ["numpy 1.26.4 is outside >=2", "zarr is not installed"],
+    )
+    result = check.run()
+    assert result.status == CheckStatus.FAIL
+    assert result.detail == "numpy 1.26.4 is outside >=2; zarr is not installed"

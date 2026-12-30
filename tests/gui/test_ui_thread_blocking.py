@@ -23,6 +23,17 @@ Home's ``_ExperimentCard`` was measured at **seconds of blocking I/O for a singl
 on a workspace held on a share, and it scales with the number of experiments. So the property
 seams are scanned too, on the same terms — a line that also names an off-thread wrapper is
 fine, everything else needs an ``ALLOWED`` entry.
+
+**A third class: a launch called inside the click that asks for it** (#274). A launch takes
+the experiment's lock, imports the runner modules, checks its input against files that may sit
+on a network share, writes the run's record and starts a process. The launch dialogs, Retry,
+the comparison and the export window already started theirs off the UI thread; the four fit
+windows and the model and distill pages' Resume did not, and no launch was a seam here, so
+nothing said so. Every launch method is a seam now. They are not a hand-kept list:
+``test_every_launch_method_is_a_seam`` reads the launches off ``require_experiment_lock``'s
+callers, as ``tests/gui/test_launch_refusals.py`` does, so a launch added to the API is
+scanned the day it is added or is listed in ``_LAUNCHES_NOT_SEAMS`` with the reason.
+``tests/gui/test_launch_windows.py`` is the behaviour, through the six windows.
 """
 
 import re
@@ -165,7 +176,42 @@ _SEAMS = (
     # walk over every leaf run of the fit. INTERPRET asks for it on every node click, and it ran
     # inline on each one while BROWSE was a hidden tab.
     "labelled_runs(",
+    # The launches (the third class above). The first seven are what the four fit windows
+    # and the model and distill pages' Resume call. `.distill(` is dotted so that it is not
+    # also `resume_distill(`, `cancel_distill(` and `delete_distill(`.
+    # `start_keypoint_distill(` is the keypoint form's own call of `distill_keypoints`: a
+    # seam too, or the Distill window's keypoint branch could call it inside the click, hidden
+    # behind the comment on the one line that makes the launch. The last five were already
+    # off the UI thread, or are called by no window.
+    "generate_dataset(",
+    "label_dataset(",
+    "train_model(",
+    ".distill(",
+    "distill_keypoints(",
+    "start_keypoint_distill(",
+    "resume_training(",
+    "resume_distill(",
+    "run_processing(",
+    "run_analysis(",
+    "retry_run(",
+    "run_comparison(",
+    "keypoint_dataset(",
 )
+
+#: Launch methods this scan does not look for, and why. An entry that is no longer a launch
+#: fails (`test_every_launch_method_is_a_seam`).
+_LAUNCHES_NOT_SEAMS: dict[str, str] = {
+    "run": (
+        "`Recording.run`. Every thread and worker has a `run`; the app starts a recording's "
+        "run through `run_processing`"
+    ),
+    "run_export": (
+        "four windows call `gui/animation_export.run_export`, another function of the same "
+        "name that runs its own work through `run_progress`, on lines that name no wrapper. "
+        "The export window is the launch's one caller, from a `BackgroundCall`; "
+        "`tests/gui/test_launch_refusals.py` tells the two functions apart"
+    ),
+}
 
 # Property seams: an O(recordings) / O(runs) sweep spelled as an attribute, so nothing
 # above can match it. `\b` keeps `.recordings_dir` and `.recording_ids` out — the latter is
@@ -296,6 +342,65 @@ def test_the_scan_would_actually_catch_one():
     assert _seams_in(
         "            for run in view.labelled_runs({str(int(node)): name}, apply_edits=False):"
     ) == {"labelled_runs("}
+
+
+def test_the_scan_would_catch_an_inline_launch():
+    """The six windows' launches, as each was written inside its slot before #274."""
+    inline = {
+        "            self.run_handle = self._experiment.generate_dataset(": (
+            "generate_dataset("
+        ),
+        "            self.run_handle = self._experiment.label_dataset(": "label_dataset(",
+        "            self.run_handle = self._experiment.train_model(": "train_model(",
+        "            self.run_handle = self._experiment.distill(": ".distill(",
+        "            return self._experiment.distill_keypoints(": "distill_keypoints(",
+        "            run = self._experiment.resume_training(self._model_id)": (
+            "resume_training("
+        ),
+        "            run = self._experiment.resume_distill(self._run_id)": (
+            "resume_distill("
+        ),
+    }
+    for line, seam in inline.items():
+        assert _seams_in(line) == {seam}, line
+    # Distill's keypoint branch reaches its launch through the form's function. Called inside
+    # the click, that is the same freeze one call further away.
+    assert _seams_in(
+        "            self.run_handle = start_keypoint_distill(experiment, name, settings)"
+    ) == {"start_keypoint_distill("}
+    # ...and none fires on the launch as it is written now, handed to the launch thread,
+    assert (
+        _seams_in("            lambda _progress: experiment.distill(name, **settings),")
+        == set()
+    )
+    assert (
+        _seams_in("            lambda: experiment.resume_training(model_id),") == set()
+    )
+    # nor on the other calls that end in `distill(`, which start nothing.
+    assert (
+        _seams_in("            self._experiment.delete_distill(self._run_id)") == set()
+    )
+
+
+def test_every_launch_method_is_a_seam():
+    """The launches are read off the lock call every launch makes first, not kept by hand: a
+    launch added to the API is scanned from the day it is added, or says here why not.
+    """
+    from tests.gui.test_launch_refusals import launch_methods
+
+    launches = launch_methods()
+    assert {"generate_dataset", "train_model", "resume_distill"} <= launches, launches
+    stale = sorted(set(_LAUNCHES_NOT_SEAMS) - launches)
+    assert not stale, f"_LAUNCHES_NOT_SEAMS names that are no longer launches: {stale}"
+    unscanned = sorted(
+        name
+        for name in launches - set(_LAUNCHES_NOT_SEAMS)
+        if not _seams_in(f"        run = self._experiment.{name}(run_id)")
+    )
+    assert not unscanned, (
+        "launch methods no seam matches, so a window could call them inside a click: "
+        f"{unscanned}. Add each to _SEAMS, or to _LAUNCHES_NOT_SEAMS with the reason"
+    )
 
 
 def test_the_scan_would_catch_a_property_seam():

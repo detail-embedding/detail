@@ -35,6 +35,9 @@ ROOTS = (
     "workspace",
     "export_folder",
     "user_file",
+    # This computer's copies of Detail's code (`storage/code_copies.py`): the default
+    # folder is inside `config_dir`, and a path under it is placed from here.
+    "code_copies",
 )
 
 #: Kinds whose files have a shape (``storage/format_shapes.py``); a folder's is its record's.
@@ -289,6 +292,24 @@ _LOCK_FIRST = (
 )
 
 
+#: The files of the copies of Detail's code a run's processes start from (§6 *A run keeps
+#: its code*). The set this feature's last part builds is the first to hold them.
+_SET_V130 = "v1.3.0"
+_CODE_OPEN = (
+    "read by every Detail on this computer, old and new; the file changes only by "
+    "addition, and a key a reader does not know is ignored"
+)
+_CODE_FIRST = (
+    ShapeChange(
+        1,
+        1,
+        "The shape when runs began to keep their code.",
+        raises=False,
+        sample_set=_SET_V130,
+    ),
+)
+
+
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
     """Places under an experiment."""
     return tuple(("experiment", pattern) for pattern in patterns)
@@ -412,7 +433,8 @@ _ROWS: tuple[Format, ...] = (
         )
         + _at("workspace", "**/*.lock", "tools/{tool}/{run}/tool.pid")
         + _at("model_cache", "**/*.lock")
-        + _at("preview_cache", "**/*.lock"),
+        + _at("preview_cache", "**/*.lock")
+        + _at("code_copies", "code.lock"),
         spec="6",
     ),
     Format(
@@ -440,6 +462,64 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         open={"": _LOCK_OPEN},
         shapes=_LOCK_FIRST,
+    ),
+    Format(
+        "code_in_use",
+        "a process running from a copy of Detail's code",
+        "in-use file",
+        "json",
+        _at("code_copies", "in_use/{name}.json"),
+        writer="detail.storage.code_copies:record_in_use",
+        readers=("detail.storage.code_copies:_read_in_use",),
+        spec="6",
+        open={"": _CODE_OPEN},
+        shapes=_CODE_FIRST,
+    ),
+    Format(
+        "copy_build",
+        "the build facts of a copy of Detail's code",
+        "facts file",
+        "yaml",
+        _at("code_copies", "{key}/detail/_copy/build.yaml"),
+        writer="detail.core.buildinfo:write_copy_facts",
+        readers=(
+            "detail.core.buildinfo:copy_facts",
+            "detail.core.buildinfo:build_of_copy",
+        ),
+        spec="6",
+        column_types={
+            "label": "null|str",
+            "changes_since_label": "int|null",
+            "commit": "null|str",
+            "commit_sha": "null|str",
+            "commit_date": "null|str",
+        },
+        shapes=_CODE_FIRST,
+    ),
+    Format(
+        "copy_dependencies",
+        "the libraries a copy of Detail's code needs",
+        "facts file",
+        "yaml",
+        _at("code_copies", "{key}/detail/_copy/dependencies.yaml"),
+        writer="detail.core.buildinfo:write_copy_facts",
+        spec="6",
+        open={"optional": "the names of extras"},
+        shapes=_CODE_FIRST,
+    ),
+    Format(
+        "code_copy_package",
+        "a copy of Detail's code",
+        "copy",
+        "external",
+        _at(
+            "code_copies",
+            "{key}/detail/**",
+            ".{key}.staging-*/**",
+            ".removing-*/**",
+        ),
+        spec="6",
+        remainder=True,
     ),
     Format(
         "run_logs",
@@ -617,6 +697,41 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         in_run_folder=True,
         shapes=_FIRST,
+    ),
+    Format(
+        "run_build",
+        "the code and libraries a job ran with",
+        "run",
+        "yaml",
+        _x("**/build.yaml"),
+        writer="detail.storage.run_facts:record_build",
+        spec="6",
+        in_run_folder=True,
+        open={"libraries": "the names of installed packages"},
+        column_types={
+            # The checkout's, and so the merge's and the computer's: null with no git,
+            # and with no tag of the code's own version.
+            "label": "null|str",
+            "changes_since_label": "int|null",
+            "commit": "null|str",
+            "commit_sha": "null|str",
+        },
+        shapes=_CODE_FIRST,
+    ),
+    Format(
+        "run_libraries",
+        "the libraries a run started with",
+        "run",
+        "yaml",
+        _x("**/libraries.yaml"),
+        writer="detail.storage.run_facts:record_libraries",
+        readers=("detail.storage.run_facts:read_libraries",),
+        spec="6",
+        in_run_folder=True,
+        open={"libraries": "the names of installed packages"},
+        # The queue entry the reference belongs to; null in everything written today.
+        column_types={"entry": "null|str"},
+        shapes=_CODE_FIRST,
     ),
     Format(
         "run_machine",
@@ -1622,6 +1737,16 @@ MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
         "a retry or a resume sets the status back and resets each rerun"
         " recording's entry",
         ("status", "per_recording.*"),
+    ),
+    MayWrite(
+        "libraries.yaml",
+        "at start: any",
+        "a retry or a resume is a new start, and records the libraries it starts with",
+    ),
+    MayWrite(
+        "build.yaml",
+        "at start: any",
+        "a job started again in its own run folder records the code it now runs",
     ),
     MayWrite("analysis.yaml", "keys", _STATUS, ("status", "error")),
     MayWrite("model.yaml", "keys", _STATUS, ("status", "error")),

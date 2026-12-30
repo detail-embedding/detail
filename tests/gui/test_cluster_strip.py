@@ -20,12 +20,15 @@ import pytest
 
 pytest.importorskip("PyQt6")
 
+from PyQt6.QtCore import QPoint  # noqa: E402
+from PyQt6.QtGui import QPixmap, QRegion  # noqa: E402
 from PyQt6.QtWidgets import QFrame  # noqa: E402
 
 from detail.gui.behavior_query import ClipSpec  # noqa: E402
 from detail.gui.cluster_strip import (  # noqa: E402
     ClusterClipStrip,
     EthogramStrip,
+    _pixel_runs,
     _Thumb,
 )
 from detail.gui.cluster_strip import cluster_colors  # noqa: E402
@@ -310,6 +313,60 @@ def test_an_empty_row_still_draws(qapp):
     strip.show()
     qapp.processEvents()
     assert len(strip._rows) == 1
+
+
+def _drawn_one_by_one(spans, left, right):
+    """``{pixel: key}`` from painting each span in turn: what `_pixel_runs` must equal."""
+    out = {}
+    for x0, x1, key in spans:
+        for x in range(max(x0, left), min(max(x1, x0 + 1), right)):
+            out[x] = key
+    return out
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_a_row_reduced_to_pixels_draws_the_same_picture(seed):
+    """Overlaps, slivers under a pixel, spans past either edge, gaps, and key 0 beside blank."""
+    rng = np.random.default_rng(seed)
+    starts = rng.integers(-40, 240, 300)
+    spans = np.stack(
+        (starts, starts + rng.integers(0, 25, 300), rng.integers(0, 4, 300)), axis=1
+    )
+    runs = _pixel_runs(spans[:, 0], spans[:, 1], spans[:, 2], 10, 200)
+    drawn = {x: key for a, b, key in runs for x in range(a, b)}
+    assert drawn == _drawn_one_by_one(spans.tolist(), 10, 200)
+    assert len(runs) <= 190
+
+
+def test_a_repaint_draws_only_the_rows_in_view_and_never_one_rectangle_per_band(
+    qapp, monkeypatch
+):
+    """**The class: a paint that costs the data behind the widget, not the pixels it shows.**
+    Every repaint drew every band of every recording, scrolled out of view or not, so a run over
+    hundreds of recordings froze the window for minutes each time BROWSE was exposed."""
+    strip = EthogramStrip()
+    n = 5000
+    band = [(i / n, (i + 1) / n, i % 3) for i in range(n)]
+    strip.set_rows(
+        [(f"rec_{r}", band) for r in range(40)],
+        cluster_colors(3),
+        selected=None,
+        lengths_ns=[1_000_000_000] * 40,
+    )
+    strip.resize(400, strip.height())
+    drawn = []
+    real = EthogramStrip._runs_of
+
+    def counted(self, starts, ends, keys, row):
+        runs = real(self, starts, ends, keys, row)
+        drawn.append((row, len(runs)))
+        return runs
+
+    monkeypatch.setattr(EthogramStrip, "_runs_of", counted)
+    strip.render(QPixmap(400, 200), QPoint(), QRegion(0, 3 * strip.row_px(), 400, 30))
+    rows = {row for row, _n in drawn}
+    assert rows and rows <= {3, 4, 5}, "only the rows the repaint exposes"
+    assert max(count for _row, count in drawn) <= 400, "at most one run per pixel"
 
 
 # --- the row scales ------------------------------------------------------------------------------

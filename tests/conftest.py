@@ -144,6 +144,9 @@ _MACHINE_STATE_ENV = {
     "DETAIL_MODEL_DIR": "model_cache_floor",
     "DETAIL_PREVIEW_DIR": "preview_cache_floor",
     "DETAIL_DOCS_CACHE": "docs_cache_floor",
+    # The copies of Detail's code that launches take (§6 *A run keeps its code*): each
+    # test process has its own folder, so no test writes the real ~/.config/detail/code.
+    "DETAIL_CODE_COPIES_DIR": "code_copies_floor",
 }
 
 
@@ -187,6 +190,81 @@ def _machine_state_floor(tmp_path_factory):
             os.environ.pop(name, None)
         else:
             os.environ[name] = value
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _session_code_copy(_machine_state_floor):
+    """This test process's copy of Detail's code, held for the whole session (§6 *A run
+    keeps its code*).
+
+    Every launch takes the copy of the code its process started with. Held here, each
+    test process makes that copy once, not once per test, and no test's sweep removes it.
+    A test that counts copies or sweeps points ``DETAIL_CODE_COPIES_DIR`` at a folder of
+    its own. A file under ``detail/`` changed while the suite runs makes later launches
+    in that run refuse: the rule applies to tests too.
+    """
+    from detail.storage import code_copies
+    from tests import code_stand_in
+
+    with code_copies.for_launch() as code:
+        code_stand_in._session_copy = code
+        yield code
+        code_stand_in._session_copy = None
+
+
+@pytest.fixture(autouse=True)
+def _no_run_variable_outlives_its_test():
+    """A coordinator names its run's libraries record in its own environment, for the
+    workers it starts (§6). A test that calls a coordinator's ``main`` in its own process
+    sets it in the suite's process, where a later test that enters ``worker.main`` itself
+    would check against that run's record: it is removed after every test. (A launch
+    does not read it in this process: it runs from a checkout, so it is no run's own.)
+    """
+    yield
+    os.environ.pop("DETAIL_LIBRARIES_FILE", None)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Say so on a failed test when Detail's code changed under the test run.
+
+    A launch is refused once a file under ``detail/`` differs from what the process
+    started with (§6 *A run keeps its code*), and the test process is such a process. So
+    an edit made while the suite runs fails every later test that launches, each with
+    *Detail was updated. Restart Detail to start new runs.*, which reads like a fault in
+    the test. The failure's report gains a section saying what happened.
+    """
+    outcome = yield
+    report = outcome.get_result()
+    if report.when == "call" and report.failed:
+        note = _code_changed_under_the_run()
+        if note:
+            report.sections.append(("Detail's code changed during this test run", note))
+
+
+def _code_changed_under_the_run() -> str:
+    """A note for a failed test's report, or ``""`` when the real package still has the
+    fingerprint of the copy this test process took at its start."""
+    from detail.core import buildinfo
+    from detail.core import child_python
+    from tests import code_stand_in
+
+    started = code_stand_in._session_copy
+    if started is None:
+        return ""
+    package = child_python.package_root() / "detail"
+    try:
+        if buildinfo.package_fingerprint(package) == started.fingerprint:
+            return ""
+    except OSError:
+        pass  # gone or held as it is read: it is being changed now
+    return (
+        f"A file under {package} was changed after this test run started, so every "
+        "launch made since is refused with 'Detail was updated. Restart Detail to start "
+        "new runs.' That is the rule working on the test process itself "
+        "(DESIGN_PLAN.md section 6, 'A run keeps its code'), not a fault in this test. "
+        "Run the tests again without editing detail/ meanwhile."
+    )
 
 
 #: The suite is one stand-in computer (§6, *The computer id*): every test process and every

@@ -366,6 +366,21 @@ def test_a_failure_is_named_with_its_reason():
     )
 
 
+def test_recordings_that_failed_for_one_reason_say_it_once():
+    """A batch refused after an update fails as one: forty names, one sentence. Another
+    recording's own reason still stands beside its own name."""
+    from detail.gui.app import _import_notice_text
+
+    refused = "Detail was updated. Restart Detail to start new runs."
+    results = [(f"cam_{i}", False, refused) for i in range(40)]
+    results.insert(1, ("cam_x", False, "OSError: disk full"))
+    assert _import_notice_text(results) == (
+        "41 failed: cam_0, cam_1, cam_2 and 37 more — Detail was updated. Restart Detail "
+        "to start new runs; cam_x — OSError: disk full. "
+        "See them under Active processes."
+    )
+
+
 def test_an_empty_batch_says_nothing():
     from detail.gui.app import _import_notice_text
 

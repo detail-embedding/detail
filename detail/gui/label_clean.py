@@ -1,7 +1,7 @@
 """AUDIT's review pane: every clip of one cluster, to remove the wrong ones and finish (§19, §22).
 
 **One cluster at a time, every clip of it** (review round 11, the user's decision: "we force people
-to review all clips"): one continuous scroll of every clip, all playing, **least typical first** —
+to review all clips"): one continuous scroll of every clip, **least typical first** —
 the clips most likely to be wrong come first. The order is fixed: an order switch here would only
 be a way to see fewer of the clips that matter.
 
@@ -420,6 +420,7 @@ class ReviewPane(QWidget):
             aligned_key=ALIGNED_KEY.replace("label_check", keys, 1),
             look_key=LOOK_KEY.replace("label_check", keys, 1),
             context_key=CONTEXT_KEY.replace("label_check", keys, 1),
+            limit_key=None,  # a review is finished once every clip has been on screen
             export=export,
         )
         # The order is fixed: least typical first.

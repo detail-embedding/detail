@@ -8,19 +8,47 @@ reads that.
 Both files are written once, by the worker, when the job ends (``executor/worker.py``), and read
 by the Performance report (``api/export_targets.py``). A run from before they existed has
 neither; a reader gets ``None`` and says so rather than guessing.
+
+**The code and the libraries** (``DESIGN_PLAN.md`` §6 *What each run records*). Every job
+also writes ``build.yaml`` when it starts: the build, the Python version and the exact
+versions of the libraries it ran with, so a run's code travels with its results. And every
+run has one ``libraries.yaml``, written by the launch that started it: the reference each
+of its workers compares the installed libraries with before it does any work
+(:func:`check_libraries`). The libraries are one shared environment and are not copied
+with the code, so a reinstall under a running run is caught there instead.
 """
 
 from __future__ import annotations
 
+import platform
+from collections.abc import Mapping
 from pathlib import Path
 
+from detail.core import buildinfo
 from detail.core import hostinfo
 from detail.core import progress as core_progress
 from detail.core import resource_peaks
+from detail.core.errors import LibrariesChangedError
+from detail.core.errors import StoredFormatError
+from detail.storage import records
 from detail.storage import state_yaml
 
 MACHINE_FILENAME = "machine.yaml"
 RESOURCES_FILENAME = "resources.yaml"
+BUILD_FILENAME = "build.yaml"
+LIBRARIES_FILENAME = "libraries.yaml"
+
+LIBRARIES_CHANGED = (
+    "The libraries changed while this run was going. Start the rest again."
+)
+LIBRARIES_RECORD_MISSING = (
+    "The record of the libraries this run started with is missing, so they cannot be "
+    "checked. Start the rest again."
+)
+LIBRARIES_UNREADABLE = (
+    "The libraries installed here could not be read, so they cannot be checked. Start "
+    "the rest again."
+)
 
 
 @core_progress.best_effort("run facts")
@@ -58,3 +86,96 @@ def read_machine(run_dir: Path | str) -> dict | None:
 def read_resources(run_dir: Path | str) -> dict | None:
     """The job's peak memory, or ``None`` if it did not record any."""
     return _read(Path(run_dir) / RESOURCES_FILENAME, "run_resources")
+
+
+@core_progress.best_effort("the build record")
+def record_build(run_dir: Path | str) -> None:
+    """Write ``build.yaml`` into a job's run folder: the build, the Python version and the
+    exact library versions this process runs with.
+
+    Written when the job starts, before its runner, so a job that fails still says what
+    code it was. Best-effort, like ``machine.yaml``: a record about the work never fails
+    the work. A job started again in its own run folder replaces it. The GPUs a job used
+    are not here; ``machine.yaml`` holds the machine.
+    """
+    build = buildinfo.build_info()
+    records.write_record(
+        Path(run_dir) / BUILD_FILENAME,
+        "run_build",
+        {
+            "label": build.release_label,
+            "changes_since_label": build.changes_since_label,
+            "local_changes": build.local_changes,
+            "fingerprint": build.fingerprint,
+            "commit": build.commit,
+            "commit_sha": build.commit_sha,
+            "described": build.described(),
+            "python": platform.python_version(),
+            "libraries": dict(hostinfo.package_versions()),
+        },
+    )
+
+
+def record_libraries(
+    path: Path | str, *, entry: str | None, copy_root: Path | str
+) -> dict:
+    """Write a run's libraries reference at ``path`` and return what was written.
+
+    The python and the libraries of the process that starts the run, under the package
+    names the run's copy of the code lists (``copy_root``), which are the names every
+    process of the run will list. Replaces a file already there: a retry and a resume
+    are new starts.
+
+    Args:
+        entry: The queue entry the reference belongs to. ``None`` in everything written
+            today.
+        copy_root: The root of the run's copy of Detail's code.
+    """
+    body = {
+        "entry": entry,
+        "python": platform.python_version(),
+        "libraries": dict(hostinfo.package_versions(names_from=Path(copy_root))),
+    }
+    records.write_record(Path(path), "run_libraries", body)
+    return body
+
+
+def read_libraries(path: Path | str) -> dict | None:
+    """The libraries reference at ``path``, or ``None`` when there is none: a run from
+    before runs kept their code.
+
+    Raises:
+        StoredFormatError: the file is there and cannot be read.
+    """
+    try:
+        return records.read_record(Path(path), "run_libraries")
+    except FileNotFoundError:
+        return None
+
+
+def check_libraries(path: Path | str) -> None:
+    """Refuse to work when this process's python and libraries are not those of the
+    reference at ``path``.
+
+    A check that cannot run does not let the work go ahead: a reference that is missing
+    or cannot be read refuses too.
+
+    Raises:
+        LibrariesChangedError: with the lines that changed; or saying the record is
+            missing; or saying this process's own libraries could not be read (the list
+            of names in the copy it runs from is damaged), with that error as its cause.
+    """
+    try:
+        recorded = read_libraries(path)
+    except (OSError, StoredFormatError):
+        recorded = None
+    if recorded is None or not isinstance(recorded.get("libraries"), Mapping):
+        raise LibrariesChangedError(LIBRARIES_RECORD_MISSING)
+    try:
+        changed = hostinfo.libraries_changed(recorded)
+    except (OSError, StoredFormatError) as unreadable:
+        raise LibrariesChangedError(LIBRARIES_UNREADABLE) from unreadable
+    if changed:
+        raise LibrariesChangedError(
+            f"{LIBRARIES_CHANGED} Changed: {'; '.join(changed)}."
+        )

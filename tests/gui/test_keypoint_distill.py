@@ -14,6 +14,7 @@ from detail.gui import run_units
 from detail.gui.run_units import DONE, QUEUED, RUNNING
 from detail.storage import distill_runs as distill_store
 from detail.storage import recording as recording_store
+from tests.gui.launches import answered
 from tests.pipeline.test_keypoint_dataset import (  # noqa: F401 — fixtures
     patch_teacher,
     taught,
@@ -83,8 +84,8 @@ def test_the_dialog_lists_the_finished_detect_runs_and_launches(
         form._runs.height() < 6 * form._runs.sizeHintForRow(0) + 20
     ), "sized to its rows"
     # The patch method sets no default cut-off: the form says so up front and holds Distill.
-    assert not dialog._ok.isEnabled()
-    assert "no default" in dialog._ok.toolTip()
+    assert not dialog._ok_button.isEnabled()
+    assert "no default" in dialog._ok_button.toolTip()
     assert "heatmap peak, 0 to 1" in form._cutoff_note.text()
     assert "fake_kp has no default" in form._cutoff_note.text()
     assert form._score_cutoff.isVisibleTo(dialog), "not tucked under Advanced"
@@ -100,9 +101,10 @@ def test_the_dialog_lists_the_finished_detect_runs_and_launches(
     dialog._name.setText("fast rats")
     form._fields["n_frames"].setValue(40)
     form._score_cutoff.setValue(0.4)
-    assert dialog._ok.isEnabled(), "a cut-off releases Distill"
+    assert dialog._ok_button.isEnabled(), "a cut-off releases Distill"
     form._hparams["epochs"].setValue(3)
     dialog._run()
+    answered(qapp, dialog)  # the launch runs off the UI thread
     assert captured["name"] == "fast rats"
     assert captured["detect_runs"] == {"recording_002": "kd_01"}
     assert captured["n_frames"] == 40
@@ -138,11 +140,13 @@ def test_the_dialog_says_when_there_is_nothing_to_teach_from(
     exp.create_recording("recording_001")
     dialog, form = _keypoint_dialog(exp)
     assert form._runs.count() == 0
-    assert not dialog._ok.isEnabled()
-    assert "finished keypoint detect run" in dialog._ok.toolTip()
+    assert not dialog._ok_button.isEnabled()
+    assert "finished keypoint detect run" in dialog._ok_button.toolTip()
     assert "Run keypoint detect" in form._runs_note.text()
     dialog._type.setCurrentIndex(dialog._type.findData("detector"))
-    assert dialog._ok.isEnabled(), "a detector does not need a keypoint detect run"
+    assert (
+        dialog._ok_button.isEnabled()
+    ), "a detector does not need a keypoint detect run"
     assert not form.isVisibleTo(dialog)
 
 
@@ -243,8 +247,9 @@ def test_a_teacher_row_names_its_example_set_and_a_default_needs_no_cut_off(
     form = kd_gui.KeypointDistillForm(Experiment.create("p", tmp_path))
     form._kind.setCurrentIndex(form._kind.findData("keypoint_detect"))
     teacher = {
-        "method": "dinov3_match",
+        "method": "fake_cosine",
         "default_cutoff": None,
+        "distill_cutoff": None,
         "meaning": "cosine similarity",
         "low": -1.0,
         "high": 1.0,
@@ -265,18 +270,54 @@ def test_a_teacher_row_names_its_example_set_and_a_default_needs_no_cut_off(
         "subjects from track_01"
     )
     assert "cosine similarity, -1 to 1" in form._cutoff_note.text()
-    assert form.blocker() == "Set a score cut-off: dinov3_match has no default"
+    assert form.blocker() == "Set a score cut-off: fake_cosine has no default"
     form._score_cutoff.setValue(0.5)
     assert form.blocker() is None
 
-    student = dict(teacher, method="model_003", default_cutoff=0.5, example_set=None)
+    # The patch method has a default for a distill, not for display: no cut-off needed.
+    from detail.models.patch_match.dinov3_match import DINOv3Match
+
+    spec = DINOv3Match.score_spec
+    patch_row = dict(
+        teacher,
+        method="dinov3_match",
+        default_cutoff=spec.default_cutoff,
+        distill_cutoff=spec.distill_default(),
+    )
+    form._score_cutoff.setValue(form._score_cutoff.minimum())
+    form._show_runs([dict(row, teacher=patch_row)])
+    assert form.blocker() is None, "the patch method distills at its default"
+    assert form._score_cutoff.specialValueText() == "the teacher's default (0.6)"
+
+    student = dict(
+        teacher,
+        method="model_003",
+        default_cutoff=0.5,
+        distill_cutoff=0.5,
+        example_set=None,
+    )
     form._show_runs([dict(row, teacher=student)])
     assert form.blocker() is None, "a teacher with a default needs no cut-off"
     assert form._score_cutoff.specialValueText() == "the teacher's default (0.5)"
+
     form._score_cutoff.setValue(form._score_cutoff.minimum())
     assert "Left as the teacher's default: 0.5" in form._cutoff_note.text()
     form._runs.item(0).setCheckState(Qt.CheckState.Unchecked)
     assert form.blocker() == "Tick at least one keypoint detect run"
+
+    # Two ticked runs whose methods default differently: neither row's is "the" default,
+    # whichever is listed first (the rule the run applies, `shared_distill_default`).
+    second = dict(row, recording_id="recording_002", recording_name="cage b")
+    differ = (
+        "Set a score cut-off: the teachers' defaults differ "
+        "(dinov3_match 0.6, model_003 0.5)"
+    )
+    for first, last in ((patch_row, student), (student, patch_row)):
+        form._show_runs([dict(row, teacher=first), dict(second, teacher=last)])
+        assert form.blocker() == differ
+        assert form._score_cutoff.specialValueText() == "required: set a value"
+    form._score_cutoff.setValue(0.55)
+    assert form.blocker() is None
 
 
 @pytest.mark.parametrize(
@@ -300,7 +341,8 @@ def test_a_detect_run_teacher_needs_one_tracking_run_on_its_detection_run(
     form._kind.setCurrentIndex(form._kind.findData("keypoint_detect"))
     teacher = {
         "method": "dinov3_match",
-        "default_cutoff": 0.5,
+        "default_cutoff": None,
+        "distill_cutoff": 0.6,
         "meaning": "cosine similarity",
         "low": -1.0,
         "high": 1.0,
@@ -366,10 +408,11 @@ def test_the_patch_method_is_the_default_teacher_and_holds_distill_until_complet
     assert form.blocker() == "Set a score cut-off: fake_learner has no default"
     assert "heatmap peak, 0 to 1" in form._cutoff_note.text()
     form._score_cutoff.setValue(0.4)
-    assert form.blocker() is None and dialog._ok.isEnabled()
+    assert form.blocker() is None and dialog._ok_button.isEnabled()
 
     dialog._name.setText("fast rats")
     dialog._run()
+    answered(qapp, dialog)  # the launch runs off the UI thread
     assert captured["example_set"] == set_id
     assert captured["tracking"] == {"recording_002": "track_01"}
     assert captured["model_id"] == "fake_learner"

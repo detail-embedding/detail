@@ -15,7 +15,9 @@ The label stage's fields are read off ``KeypointDatasetConfig`` (§6.5, never ty
 training half mirrors ``TrainModelDialog`` (the trainer's knobs under *Training parameters*, a
 ``-pose`` base, its own compute). The teacher runs are a **selection** (one finished detect run per
 recording), listed off the UI thread through ``run_busy``, because reading every recording's
-record is O(recordings) disk I/O. ``Experiment.distill_keypoints`` does the launching.
+record is O(recordings) disk I/O. ``Experiment.distill_keypoints`` does the launching, off
+the UI thread: the form gives its settings (``launch_settings``) and the Distill window
+hands them to :func:`start_keypoint_distill` on its launch thread.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from detail.api._runner_modules import PIPELINE_RUNNERS
 from detail.api.keypoint_distill import DEFAULT_POSE_BASE
 from detail.configs.distill import DEFAULT_N_FRAMES
 from detail.configs.keypoint_dataset import KeypointDatasetConfig
+from detail.core.keypoints import shared_distill_default
 from detail.core.registries import KEYPOINT_MODELS, TRAINERS
 from detail.executor.runners import import_runner_modules
 from detail.gui import sizing
@@ -159,6 +162,23 @@ def _tracking_blocker(teacher: dict) -> str | None:
             "`detail keypoints distill --tracking-run`"
         )
     return None
+
+
+def start_keypoint_distill(experiment, name: str, settings: dict):
+    """Start the keypoint distill a form's ``launch_settings`` describe; the
+    ``AttachedDistillRun``.
+
+    Touches no widget: the Distill window runs it off the UI thread
+    (``launch.launch_in_background``), which is the only way it may be called.
+
+    Raises:
+        ValueError: What ``Experiment.distill_keypoints`` refuses. A missing file and an
+            unknown name are refusals here too, and read as their text alone.
+    """
+    try:
+        return experiment.distill_keypoints(name, **settings)  # off-thread: see above
+    except (FileNotFoundError, KeyError) as exc:
+        raise ValueError(str(exc)) from exc
 
 
 class KeypointDistillForm(QWidget):
@@ -414,6 +434,7 @@ class KeypointDistillForm(QWidget):
             {
                 "method": self._method.currentData(),
                 "default_cutoff": spec.default_cutoff,
+                "distill_cutoff": spec.distill_default(),
                 "meaning": spec.meaning,
                 "low": spec.low,
                 "high": spec.high,
@@ -481,9 +502,10 @@ class KeypointDistillForm(QWidget):
 
     def _sync(self) -> None:
         """Hold Distill, with the reason, until the chosen teacher is complete; then say what
-        the cut-off means for it, and hold Distill until one is set when the teacher's method
-        has no default (Tenet 9: never guess it). *Test cut-off…* follows the teacher alone:
-        it is how a cut-off gets chosen."""
+        the cut-off means for it, and hold Distill until one is set when a teacher's method
+        has no default or the ticked runs' methods have different ones (Tenet 9: never guess
+        it, never the first row's). *Test cut-off…* follows the teacher alone: it is how a
+        cut-off gets chosen."""
         if self._experiment is None:
             return
         reason, teachers = self._teacher_state()
@@ -500,25 +522,30 @@ class KeypointDistillForm(QWidget):
             if first.get("meaning")
             else "the teacher's score"
         )
-        undefaulted = sorted(
-            {t["method"] for t in teachers if t.get("default_cutoff") is None}
-        )
+        default, why = self._default_cutoff(teachers)
         chosen = optional_value(self._score_cutoff)
         self._score_cutoff.setSpecialValueText(
             "required: set a value"
-            if undefaulted
-            else f"the teacher's default ({first['default_cutoff']:g})"
+            if default is None
+            else f"the teacher's default ({default:g})"
         )
         note = f"{scale}. A point scored below the cut-off is taught as not visible."
-        if undefaulted and chosen is None:
-            methods = ", ".join(undefaulted)
-            self._cutoff_note.setText(f"{note} {methods} has no default, so set one.")
-            self._set_blocker(f"Set a score cut-off: {methods} has no default")
+        if default is None and chosen is None:
+            self._cutoff_note.setText(f"{note} Set one: {why}.")
+            self._set_blocker(f"Set a score cut-off: {why}")
             return
         if chosen is None:
-            note += f" Left as the teacher's default: {first['default_cutoff']:g}."
+            note += f" Left as the teacher's default: {default:g}."
         self._cutoff_note.setText(note)
         self._set_blocker(None)
+
+    @staticmethod
+    def _default_cutoff(teachers: list[dict]) -> tuple[float | None, str | None]:
+        """The cut-off the distill would resolve for these teachers, or why it has none:
+        the rule ``plan_keypoint_dataset`` applies, so the form and the run agree."""
+        return shared_distill_default(
+            {t["method"]: t.get("distill_cutoff") for t in teachers}
+        )
 
     def selected_tracking_runs(self) -> dict[str, str]:
         """``{recording_id: tracking run id}`` for every recording the chosen tracking
@@ -636,19 +663,19 @@ class KeypointDistillForm(QWidget):
         _reason, teachers = self._teacher_state()
         cutoff = optional_value(self._score_cutoff)
         if cutoff is None and teachers:
-            cutoff = teachers[0].get("default_cutoff")
+            cutoff, _why = self._default_cutoff(teachers)
         dialog = KeypointTestDialog(
             self._experiment, teacher, cutoff=cutoff, parent=self
         )
         if dialog.exec() and dialog.chosen_cutoff() is not None:
             self._score_cutoff.setValue(dialog.chosen_cutoff())
 
-    def launch(self, name: str):
-        """Start the keypoint distill; the ``AttachedDistillRun``.
+    def launch_settings(self, name: str) -> dict:
+        """What this form hands ``Experiment.distill_keypoints`` beside the name, read on the
+        UI thread so :func:`start_keypoint_distill` can start the run off it.
 
         Raises:
-            ValueError: No name, no ticked run, two runs ticked for one recording, or what
-                ``Experiment.distill_keypoints`` refuses.
+            ValueError: No name, no ticked run, or two runs ticked for one recording.
         """
         if not name:
             raise ValueError("Give the model a name.")
@@ -657,19 +684,15 @@ class KeypointDistillForm(QWidget):
             key: (w.isChecked() if isinstance(w, QCheckBox) else w.value())
             for key, w in self._hparams.items()
         }
-        try:
-            return self._experiment.distill_keypoints(
-                name,
-                n_frames=int(self._fields["n_frames"].value()),
-                **teacher,
-                val_split=float(self._fields["val_split"].value()),
-                score_cutoff=optional_value(self._score_cutoff),
-                exclude_audit_s=float(self._fields["exclude_audit_s"].value()),
-                every_n_frames=int(self._fields["every_n_frames"].value()),
-                base_model=self._base_model.currentText().strip(),
-                trainer_id=self._trainer.currentData(),
-                hyperparams=hyperparams,
-                train_compute=self._train_compute.compute_target(),
-            )
-        except (FileNotFoundError, KeyError) as exc:
-            raise ValueError(str(exc)) from exc
+        return {
+            "n_frames": int(self._fields["n_frames"].value()),
+            **teacher,
+            "val_split": float(self._fields["val_split"].value()),
+            "score_cutoff": optional_value(self._score_cutoff),
+            "exclude_audit_s": float(self._fields["exclude_audit_s"].value()),
+            "every_n_frames": int(self._fields["every_n_frames"].value()),
+            "base_model": self._base_model.currentText().strip(),
+            "trainer_id": self._trainer.currentData(),
+            "hyperparams": hyperparams,
+            "train_compute": self._train_compute.compute_target(),
+        }

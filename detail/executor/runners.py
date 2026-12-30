@@ -8,6 +8,7 @@ registry by importing the modules named in ``DETAIL_RUNNER_MODULES``.
 """
 
 import importlib
+import os
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from detail.core.dataclasses import (
     register_job_type,
     register_progress_event_type,
 )
+from detail.core import codefiles
+from detail.core.errors import CodeCopyMissingError
 from detail.core.utils import utc_timestamp
 
 RUNNER_MODULES_ENV = "DETAIL_RUNNER_MODULES"
@@ -52,6 +55,30 @@ def import_runner_modules(modules: Iterable[str]) -> None:
     """Import each module so it self-registers its runner(s)."""
     for name in modules:
         importlib.import_module(name)
+
+
+def start_run_process() -> str | None:
+    """What the ``main`` of every process of a run does first: the copy guard, then the
+    runner modules (§6 *The copy guard*).
+
+    A process started with ``PYTHONPATH`` naming a copy that has gone does not fail at
+    import: Python finds the next ``detail`` on its path, the installed one, and would run
+    other code than the run started with. So the check comes before any runner module is
+    imported, and when it fails none is. It writes nothing: the caller first holds its
+    experiment (a process refused its experiment writes nothing at all), then records the
+    message as its job's or its run's error and does no work.
+
+    Returns:
+        ``None`` when this process runs its run's copy, with the modules named in
+        ``DETAIL_RUNNER_MODULES`` imported; else the copy guard's message.
+    """
+    try:
+        codefiles.require_copy()
+    except CodeCopyMissingError as exc:
+        return str(exc)
+    modules = [m for m in os.environ.get(RUNNER_MODULES_ENV, "").split(",") if m]
+    import_runner_modules(modules)
+    return None
 
 
 # --------------------------------------------------------------------------- #

@@ -137,8 +137,12 @@ class ShowButton(QPushButton):
     aligned_wanted = pyqtSignal(bool)
     #: The context chosen, in seconds either side of each clip.
     context_wanted = pyqtSignal(float)
+    #: *Clips shown* chosen: the most clips the grid holds.
+    limit_wanted = pyqtSignal(int)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, limits: bool) -> None:
+        """``limits``: whether the grid holds a limited number of clips, and so offers
+        *Clips shown*."""
         super().__init__("Show ▾", parent)
         self.setObjectName("montage_show")
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -188,6 +192,27 @@ class ShowButton(QPushButton):
                 lambda _c=False, s=seconds: self.context_wanted.emit(s)
             )
             self.context_actions[seconds] = action
+        #: ``{limit: action}`` — how many clips the grid holds; empty where it holds them all.
+        self.limit_actions: dict[int, QAction] = {}
+        if limits:
+            from detail.gui.live_montage import CLIPS_SHOWN_CHOICES
+
+            self.menu.addSeparator()
+            self.limit_menu = self.menu.addMenu("Clips shown")
+            self.limit_menu.menuAction().setToolTip(
+                "The most clips the grid holds, the first in its order. A cluster with more "
+                "says so beside its name; more clips take longer to open."
+            )
+            limit_group = QActionGroup(self)
+            limit_group.setExclusive(True)
+            for limit in CLIPS_SHOWN_CHOICES:
+                action = self.limit_menu.addAction(f"Up to {limit:,}")
+                action.setCheckable(True)
+                limit_group.addAction(action)
+                action.triggered.connect(
+                    lambda _c=False, n=limit: self.limit_wanted.emit(n)
+                )
+                self.limit_actions[limit] = action
         self.clicked.connect(self.open_menu)
 
     def open_menu(self) -> None:
@@ -202,9 +227,10 @@ class ShowButton(QPushButton):
         align_tip: str,
         points_note: str | None,
         context_s: float,
+        clip_limit: int | None,
     ) -> None:
-        """Show ``look``, the orientation and the context; grey what cannot change, with
-        why."""
+        """Show ``look``, the orientation, the context and ``clip_limit`` (*Clips shown*);
+        grey what cannot change, with why."""
         states = layer_states(look, points_note)
         for key, label, tip in LAYERS:
             action = self.layer_actions[key]
@@ -217,6 +243,9 @@ class ShowButton(QPushButton):
         align.setEnabled(align_note is None)
         align.setToolTip(align_tip if align_note is None else align_note)
         self.context_actions[float(context_s)].setChecked(True)
+        if self.limit_actions and clip_limit is not None:
+            self.limit_actions[clip_limit].setChecked(True)
+            self.limit_menu.setTitle(f"Clips shown: up to {clip_limit:,}")
 
 
 def toggled(look: TileLook, key: str, on: bool) -> TileLook:

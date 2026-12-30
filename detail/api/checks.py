@@ -26,6 +26,8 @@ from detail.core import child_python
 from detail.core import hostinfo
 from detail.core.dataclasses import CheckResult, CheckStatus
 from detail.core.registries import CHECKS
+from detail.storage import code_copies
+from detail.storage import experiment_lock
 
 # Re-exported so the CLI (`detail doctor`) and the GUI (`Sam3BackendPage`) reach the
 # machine-tailored install commands through the one check API they already import.
@@ -135,8 +137,39 @@ def system_report() -> list[tuple[str, str]]:
 
     ``detail doctor`` prints it first. No value carries a folder path or a user name, so it can
     be pasted into a public bug report. Imports torch in this process.
+
+    The last row, **Code copies**, is added here and not in ``core/hostinfo.py``, which
+    may not read the storage layer: how many copies of Detail's code this computer keeps
+    for runs, their size, and how many are in use (§15).
     """
-    return hostinfo.system_report()
+    return [*hostinfo.system_report(), ("Code copies", _code_copies_row())]
+
+
+def _megabytes(size_bytes: int) -> str:
+    return f"{round(size_bytes / 1e6)} MB"
+
+
+def _code_copies_row() -> str:
+    """The Code copies row's value. A row of facts, not a check: it never fails, and it
+    holds no folder path and no user name."""
+    try:
+        summary = code_copies.copies_summary()
+    except experiment_lock.ComputerIdError:
+        return "not known: this computer's id could not be read"
+    except OSError as exc:
+        return f"could not be read ({exc.strerror or 'unknown reason'})"
+    mine = "none"
+    if summary.copies:
+        mine = (
+            f"{summary.copies} kept ({_megabytes(summary.size_bytes)}), "
+            f"{summary.in_use} in use"
+        )
+    if not summary.other_computers:
+        return mine
+    return (
+        f"{mine}; {summary.other_computers} of other computers "
+        f"({_megabytes(summary.other_size_bytes)}), which this computer never removes"
+    )
 
 
 def run_check(check_id: str, *, isolated: bool = False) -> CheckResult:

@@ -16,13 +16,27 @@ Two things break when they interleave, and both are silent:
 
 These tests drive real concurrency rather than asserting a lock exists, because a lock held in the
 wrong place would still pass the latter.
+
+**Two processes too** (#306). The lock was first an object of the process, which keeps the app's
+two edits apart and does nothing for the app beside a command (``analysis query-calibrate``,
+``temporal-interpret``, ``rebuild``) on the same run: each wrote back the state it had read, and
+both rewrote the frame views. It is a lock file in the run directory now. An edit holds it
+through its reprojection, for minutes, so one that waits says so through ``progress`` and a
+cancel ends the wait
+(``docs/recorded_classes.md``: a worker parked in a blocking lock neither reports nor stops).
 """
 
+import subprocess
+import sys
 import threading
 
 import pytest
 
 from detail.api import authored_run
+from detail.core import atomic
+from detail.core.progress import OperationCancelled
+from tests.concurrency import WAIT_TIMEOUT_S
+from tests.concurrency import join_all
 
 
 class _Run:
@@ -140,16 +154,108 @@ def test_two_edits_at_once_never_project_concurrently(tmp_path):
 
 def test_edits_on_different_runs_do_not_block_each_other(tmp_path):
     """The lock is per run directory, not global: one person naming clusters must not hold up an
-    unrelated run. Distinct locks is the assertion — timing would be flaky."""
+    unrelated run. The second run's edit is made while the first run's lock is held, in this
+    thread: one lock for both would leave it waiting for itself."""
     (tmp_path / "a").mkdir(exist_ok=True)
     (tmp_path / "b").mkdir(exist_ok=True)
     first, second = _Run(tmp_path / "a"), _Run(tmp_path / "b")
-    assert authored_run._edit_lock(first._run_dir()) is not authored_run._edit_lock(
-        second._run_dir()
+    done = []
+
+    def edit_the_other_run():
+        with authored_run._edit_lock(first._run_dir()):
+            second._edit("name", _append("rearing"))
+            done.append(True)
+
+    thread = threading.Thread(target=edit_the_other_run, daemon=True)
+    thread.start()
+    join_all([thread])
+    assert done and second._read_state() == ["rearing"]
+
+
+#: A second process that holds a lock file until it is sent a line. It imports the lock
+#: primitive only: the whole API would cost a second for a child that does no work.
+_HOLD_THE_LOCK = """
+import sys
+from detail.core import atomic
+with atomic.file_lock(sys.argv[1]):
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+
+
+def _edit_while_held(run, progress):
+    """Start ``run._edit`` in a thread while its lock is held elsewhere; return the thread and
+    an event set once the edit has either said it is waiting or ended."""
+    settled = threading.Event()
+    reports = []
+
+    def report(stage, fraction, detail):
+        reports.append((stage, fraction, detail))
+        settled.set()
+        if progress is not None:
+            progress(stage, fraction, detail)
+
+    def edit():
+        try:
+            run._edit("name", _append("rearing"), progress=report)
+        except OperationCancelled:
+            reports.append("cancelled")
+        finally:
+            settled.set()
+
+    thread = threading.Thread(target=edit, daemon=True)
+    thread.start()
+    assert settled.wait(WAIT_TIMEOUT_S), "the edit neither waited nor ended"
+    return thread, reports
+
+
+def test_an_edit_waits_for_one_in_another_process_and_says_so(tmp_path):
+    """The app beside a command. A lock of this process does not see the other one: the edit
+    went ahead, read the state the other was about to replace, and rewrote the frame views
+    the other was writing."""
+    run = _Run(tmp_path)
+    other = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            _HOLD_THE_LOCK,
+            str(tmp_path / authored_run.EDIT_LOCK_FILENAME),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
     )
-    assert authored_run._edit_lock(first._run_dir()) is authored_run._edit_lock(
-        first._run_dir()
-    )
+    try:
+        assert other.stdout.readline().strip() == "held"
+        thread, reports = _edit_while_held(run, None)
+        assert thread.is_alive(), "the edit did not wait for the other process"
+        assert reports[0][0] == authored_run.STAGE_WAITING
+        assert "another change to this run" in reports[0][2]
+        assert run._read_state() == [] and run.projections == 0
+    finally:
+        other.communicate("\n", timeout=WAIT_TIMEOUT_S)
+    assert other.returncode == 0
+    join_all([thread])
+    assert run._read_state() == ["rearing"] and run.projections == 1
+
+
+def test_a_cancel_while_waiting_ends_the_wait_and_writes_nothing(tmp_path):
+    """The wait can be as long as the other edit's reprojection. A cancel is raised from
+    ``progress``, the only channel an edit has, so the wait has to call it."""
+    run = _Run(tmp_path)
+
+    def cancel(stage, _fraction, _detail):
+        if stage == authored_run.STAGE_WAITING:
+            raise OperationCancelled()
+
+    # Held through its own handle on the lock file, as another process holds it.
+    with atomic.file_lock(tmp_path / authored_run.EDIT_LOCK_FILENAME):
+        thread, reports = _edit_while_held(run, cancel)
+        join_all([thread])
+    assert reports[-1:] == [
+        "cancelled"
+    ], "the wait never asked progress, so no cancel landed"
+    assert run._read_state() == [] and run.projections == 0 and not run.stale_marks
 
 
 def test_an_edit_that_raises_releases_the_lock(tmp_path):

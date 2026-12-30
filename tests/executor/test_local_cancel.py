@@ -28,6 +28,7 @@ from detail.executor.local import _is_our_worker
 from detail.executor.local import cancel_run_dir
 from detail.executor.runners import JOB_RUNNERS
 from detail.executor.runners import register_runner
+from tests import code_stand_in
 
 
 def _envelope(run_dir, **extra):
@@ -176,7 +177,7 @@ def _stand_in_submits(tmp_path, monkeypatch, worker: str = _BLOCKING):
     monkeypatch.setattr(
         local_mod.child_python,
         "module_command",
-        lambda _module, run_dir: [sys.executable, "-c", worker, run_dir],
+        lambda _module, run_dir, python=None: [sys.executable, "-c", worker, run_dir],
     )
     prior = JOB_RUNNERS.get("detection")
     register_runner(
@@ -213,7 +214,7 @@ def test_cancel_stops_its_own_worker_when_job_json_is_gone(tmp_path, monkeypatch
     executor that spawned the worker holds its ``Popen`` and needs no envelope to find it.
     """
     with _stand_in_submits(tmp_path, monkeypatch) as (executor, spawned):
-        job_id = executor.submit(_detection_job())
+        job_id = executor.submit(_detection_job(), code=code_stand_in.session_copy())
         (tmp_path / "runs" / job_id / "job.json").unlink()
 
         executor.cancel(job_id)
@@ -234,7 +235,7 @@ def test_a_submit_that_fails_after_spawning_stops_the_worker(tmp_path, monkeypat
     )
     with _stand_in_submits(tmp_path, monkeypatch) as (executor, spawned):
         with pytest.raises(PermissionError):
-            executor.submit(_detection_job())
+            executor.submit(_detection_job(), code=code_stand_in.session_copy())
 
         (worker,) = spawned
         # TimeoutExpired: it is still running. Zero: it ended on its own, not by the submit.
@@ -253,7 +254,7 @@ def test_a_wait_follows_its_own_worker_through_an_unreadable_envelope(
         executor,
         _spawned,
     ):
-        job_id = executor.submit(_detection_job())
+        job_id = executor.submit(_detection_job(), code=code_stand_in.session_copy())
         (tmp_path / "runs" / job_id / "go").touch()
 
         for _ in executor.stream_progress(job_id):

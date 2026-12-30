@@ -11,14 +11,21 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent
+from detail.storage.code_copies import CodeCopy
 
 
 class Executor(ABC):
     """Runs jobs and reports progress, abstracting over local vs cloud compute."""
 
     @abstractmethod
-    def submit(self, job: Job) -> str:
-        """Submit a job for execution and return its job id."""
+    def submit(self, job: Job, *, code: CodeCopy) -> str:
+        """Submit a job for execution and return its job id.
+
+        Args:
+            code: The copy of Detail's code the job's process starts from: the launch's
+                (``code_copies.for_launch``). It has no default, so a launch path that
+                takes no copy cannot start anything.
+        """
 
     @abstractmethod
     def status(self, job_id: str) -> JobStatus:
