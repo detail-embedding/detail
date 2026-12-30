@@ -662,7 +662,8 @@ def _cancel_outside_the_queue(run: active.ActiveRun) -> None:
 
     The experiment is opened for it and let go of afterwards when this process did not
     have it before, as ``Queue.cancel`` does for an entry's: the app goes on holding only
-    the experiment it has open.
+    the experiment it has open. An experiment the user opened while the cancel ran is
+    theirs by then, and is kept (``experiment_lock.release_unless_asked_again``).
     """
     cancels = {spec.kind: spec.cancel for spec in active.RUN_KINDS}
     had_it = experiment_lock.held_here(run.experiment_dir)
@@ -671,7 +672,7 @@ def _cancel_outside_the_queue(run: active.ActiveRun) -> None:
         getattr(experiment, cancels[run.kind])(run.run_id)
     finally:
         if not had_it:
-            experiment.close()
+            experiment_lock.release_unless_asked_again(experiment.dir)
 
 
 #: Not yet read: no reading of the queue has landed, or no scan has.

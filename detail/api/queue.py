@@ -1175,7 +1175,11 @@ class Queue:
     def _experiment_of(self, raw: Mapping) -> Iterator["Experiment"]:
         """The entry's experiment, opened for the work on its records, and let go of
         afterwards when this process did not have it before: a process that acts on
-        another experiment's entry goes on holding only what it held."""
+        another experiment's entry goes on holding only what it held.
+
+        Not when something else in this process asked for that experiment while the
+        work ran (the app's user opened it): it is theirs then, and is kept
+        (``experiment_lock.release_unless_asked_again``)."""
         # The API's top module imports this one.
         from detail.api.experiment import Experiment
 
@@ -1186,7 +1190,7 @@ class Queue:
             yield experiment
         finally:
             if not had_it:
-                experiment.close()
+                experiment_lock.release_unless_asked_again(experiment_dir)
 
     def _cancel_whole(
         self, experiment: "Experiment", entry_id: str, step: Mapping

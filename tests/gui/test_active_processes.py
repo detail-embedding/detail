@@ -1115,6 +1115,31 @@ def test_cancel_run_of_a_run_the_queue_does_not_list_is_its_kinds_own_cancel(
     assert experiment_lock.held_here(queue.home_cage.dir) is held_before
 
 
+def test_a_cancel_outside_the_queue_keeps_an_experiment_opened_while_it_ran(
+    qapp, queue, monkeypatch, boxes
+):
+    """The page cancels a run of an experiment the app does not have open, and the user
+    opens that experiment before the cancel has ended (it can take seconds). The cancel
+    let go of the experiment at its end, since this process had not held it before: the
+    app then showed it open and held nothing. It is kept now."""
+    queue_rows.write_run(queue.home_cage, "run_030", "running")
+    queue.home_cage.close()
+    assert not experiment_lock.held_here(queue.home_cage.dir)
+    opened = []
+
+    def cancel_run(experiment, run_id):
+        opened.append(Experiment.open(experiment.dir))  # what the app's open does
+
+    monkeypatch.setattr(Experiment, "cancel_run", cancel_run)
+    page = _shown(qapp)
+    _select(qapp, page, "run_030")
+
+    _click(qapp, page, page._cancel)
+
+    assert opened  # the stand-in ran: with none, the line below proves nothing
+    assert experiment_lock.held_here(queue.home_cage.dir)
+
+
 @pytest.mark.parametrize(
     "refusal",
     [

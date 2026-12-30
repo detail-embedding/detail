@@ -782,6 +782,36 @@ def test_cancel_of_another_experiments_entry_lets_go_of_that_experiment(
     assert not experiment_lock.held_here(other.dir)
 
 
+def test_cancel_of_another_experiments_entry_keeps_it_when_it_was_opened_meanwhile(
+    experiment, tmp_path, monkeypatch
+):
+    """The app cancels an entry of an experiment it does not have open, and the user
+    opens that experiment while the cancel still runs. The cancel let go of it at its
+    end, since it had not been held before: the app then showed an experiment open
+    that it no longer held. It is kept now (``release_unless_asked_again``)."""
+    other = Experiment.create("other", tmp_path)
+    other.close()
+    queue_files.job_run(other, "analysis", "an_01")
+    entry = queue_files.job_entry(other, "analysis", "an_01")
+    queue_files.write_queue([queue_files.listed(entry)])
+    assert not experiment_lock.held_here(other.dir)
+    opened = []
+    cancel_analysis = Experiment.cancel_analysis
+
+    def cancel_while_the_app_opens_it(self, run_id):
+        opened.append(Experiment.open(other.dir))  # what the app's open does
+        return cancel_analysis(self, run_id)
+
+    monkeypatch.setattr(Experiment, "cancel_analysis", cancel_while_the_app_opens_it)
+    with queue_files.no_scheduler_answers(monkeypatch):
+        Queue.local().cancel(entry["id"])
+
+    assert opened  # the stand-in ran: with none, the line below proves nothing
+    assert experiment_lock.held_here(other.dir)
+    opened[0].close()  # the app's own close still lets go
+    assert not experiment_lock.held_here(other.dir)
+
+
 def test_cancel_keeps_an_experiment_this_process_had(experiment, monkeypatch):
     run_dir = queue_files.job_run(experiment, "analysis", "an_01")
     entry = queue_files.job_entry(experiment, "analysis", "an_01")
