@@ -132,6 +132,11 @@ _QUEUE_FORMAT = "queue_file"
 _REQUEST_FORMAT = "queue_request"
 #: How far a process's start may be from the one a record gives for its pid.
 _START_SLACK_S = 1.0
+#: For how long after a process of a GPU piece was found gone a reading may still list
+#: it, with its memory. A process reads as gone (a zombie) from the moment its first
+#: thread has ended, and the driver lists it until its memory is given back: 0.21 s
+#: and 0.26 s later for 4.3 GB on a 2080 Ti, measured under load.
+GONE_GPU_PROCESS_S = 5.0
 
 # The values format 1 gives the members that say what a scheduler must do. A value
 # outside its list was written by a newer Detail. ``chain``, the step states ``waiting``
@@ -577,7 +582,8 @@ class Scheduler:
         # their GPUs taken until they are gone, whatever became of their piece.
         self._gpu_processes: dict[int, tuple[float, frozenset[int]]] = {}
         # pid -> when one of those was found gone (``time.monotonic``). A reading that
-        # began before then may still list it, and there its memory is Detail's own.
+        # began before then, or up to GONE_GPU_PROCESS_S after, may still list it, and
+        # there its memory is Detail's own.
         self._gone_gpu_processes: dict[int, float] = {}
         #: Each process this scheduler started that has not been seen ended: its
         #: ``Popen``, its entry's id and its module (:meth:`_note_ended_children`).
@@ -1750,13 +1756,18 @@ class Scheduler:
             reading, began = self._reading, float("inf")  # given, never an older read
         self._reading = reading
         self._forget_gone_gpu_processes()
-        # The GPUs are read less often than they are looked at, so the tick that finds
-        # a worker gone still has a reading that lists it, with its memory. That
-        # memory is Detail's own until a reading that began after the worker was found
-        # gone: counted as another program's, the GPU read `other` at every hand-over
-        # and the next piece was told to wait for a program that was never there.
+        # A worker that was found gone is still in the readings for a moment, with its
+        # memory. The GPUs are read less often than they are looked at, so the tick
+        # that finds it gone has a reading from before; and the driver lists a process
+        # until its memory is given back, a little after it reads as gone. Counted as
+        # another program's, that memory made the GPU read `other` at a hand-over, and
+        # the next piece was told to wait for a program that was never there. It is
+        # Detail's own in every reading that began up to GONE_GPU_PROCESS_S after the
+        # worker was found gone.
         self._gone_gpu_processes = {
-            pid: gone for pid, gone in self._gone_gpu_processes.items() if began <= gone
+            pid: gone
+            for pid, gone in self._gone_gpu_processes.items()
+            if began <= gone + GONE_GPU_PROCESS_S
         }
         taken = self._taken_gpus()
         # Whose memory is whose matters only where the driver gives a listed process a
@@ -1937,7 +1948,7 @@ class Scheduler:
         """Let go of the GPUs of a remembered process that is gone, or whose pid now
         belongs to another process. One whose start cannot be read stays.
 
-        When it was found gone is kept, for the readings that began before then
+        When it was found gone is kept, for the readings that may still list it
         (:meth:`_take_reading`)."""
         for pid, (started, _numbers) in list(self._gpu_processes.items()):
             now = processes.process_start(pid)

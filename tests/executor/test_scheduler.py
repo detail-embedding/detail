@@ -1885,11 +1885,14 @@ def test_a_reading_older_than_its_process_end_does_not_make_a_gpu_another_progra
     assert _read()["gpus"][0]["other_pids"] == []
 
 
-def test_a_pid_a_later_reading_still_lists_is_another_programs(
+def test_a_reading_taken_just_after_its_process_end_does_not_either(
     make, exp, monkeypatch, tmp_path
 ):
-    """Only a reading that began before the worker was found gone is read that way.
-    A pid that a later reading still lists is another program's by then."""
+    """A process reads as gone from the moment its first thread has ended, and the
+    driver lists it, with its memory, until that memory is given back: a quarter of a
+    second later for 4.3 GB on a real GPU. A reading taken in between is still read
+    with that memory as Detail's own. One taken ``GONE_GPU_PROCESS_S`` later is not:
+    a pid it lists is another program's by then."""
     path = gpu_readings.use(
         monkeypatch, tmp_path, gpu_readings.gpu(0, total=11 * GIB, used=0)
     )
@@ -1901,8 +1904,12 @@ def test_a_pid_a_later_reading_still_lists_is_another_programs(
     done = {"entry_id": a["id"], "step": 1, "key": "job", "status": "complete"}
     assert _send(sched, "finished", done)["ok"]
     _process_ends(sched, worker)
+    assert sched.tick()  # finds the worker gone
+    _reread_gpus(sched)  # a reading that began after that, and still lists it
     assert sched.tick()
-    assert _read()["gpus"][0]["use"] == "free"
+    gpu = _read()["gpus"][0]
+    assert (gpu["use"], gpu["other_pids"]) == ("free", [])
+    monkeypatch.setattr(scheduler, "GONE_GPU_PROCESS_S", 0.0)  # as if that long later
     _reread_gpus(sched)
     assert sched.tick()
     gpu = _read()["gpus"][0]
