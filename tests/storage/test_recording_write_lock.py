@@ -81,8 +81,9 @@ _STATUS = (
 _CATALOG = "one catalog entry edited by hand; a save replaces the fields it shows"
 _COORDINATOR = "written by the coordinator while it lives, by others once it is gone"
 _NOT_ADDED = (
-    "the queue refused the run's add, so no coordinator was started for it: the launch "
-    "that changed the record puts it back"
+    "the queue refused the run's add, or dropped its entry before anything of it "
+    "started (Remove from queue), so no coordinator was started for it: whoever undoes "
+    "the launch puts the record back"
 )
 
 #: ``(file, function): why it needs no lock``. An entry that matches nothing fails.
@@ -123,6 +124,11 @@ NOT_LOCKED = {
         "detail/api/experiment.py",
         "Experiment.cancel_distill",
     ): "read again after the coordinator is killed",
+    (
+        "detail/api/experiment.py",
+        "Experiment._end_cut_off_recording_cancelled",
+    ): "a recording a restart cut off: written only once no coordinator of the run "
+    "lives, and read again after that look",
     (
         "detail/api/experiment.py",
         "Experiment.delete_recording",

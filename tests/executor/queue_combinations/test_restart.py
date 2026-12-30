@@ -171,7 +171,9 @@ def test_restart(scene, step, state):
         _what_had_written_its_status_is_finished(case)
     else:
         _what_was_interrupted_is_cut_off_and_paused(case)
-        _ran_again_by_kind(case)
+        qc.assert_ran_again_by_kind(
+            case, case.at["killed"], case.at["end"], _cut_off(case)
+        )
     # A job that had finished before the restart was held by nothing afterwards: its
     # last holder was killed, and a killed process lets go of nothing.
     finished_before = case.state != "waiting" and not _cut_off(case)
@@ -257,81 +259,3 @@ def _what_was_interrupted_is_cut_off_and_paused(case: qc.Case) -> None:
     assert restarted.record == killed.record
     assert restarted.recordings == killed.recordings
     assert restarted.jobs == killed.jobs
-
-
-def _ran_again_by_kind(case: qc.Case) -> None:
-    killed, end = case.at["killed"], case.at["end"]
-    if case.per_recording:
-        _recordings_ran_again(case, killed, end)
-    elif case.said["runs_again"]:
-        _ran_again_as_a_new_run(case, killed, end)
-    else:
-        _ran_again_in_its_own_folder(case, killed, end)
-
-
-def _recordings_ran_again(case: qc.Case, killed: qc.Reading, end: qc.Reading) -> None:
-    """A run over recordings: each cut-off recording ran again from its start under a
-    fresh per-recording id, and its cut-off attempt is ``failed``."""
-    assert end.record["status"] == "complete", end.record
-    qc.assert_pieces_complete(case, end, case.keys)
-    for key in case.keys:
-        before, after = killed.jobs_of(key), end.jobs_of(key)
-        if key in _cut_off(case) and before:
-            # It had a job when it was cut off: that one failed, and a new one ran.
-            (cut,), (again_cut, again) = before, after
-            assert again_cut.run_dir == cut.run_dir != again.run_dir
-            assert again_cut.status == "failed", again_cut
-            assert again_cut.error == qc.CUT_OFF_RECORDING, again_cut
-            assert [run["status"] for run in end.recordings[key]] == [
-                "failed",
-                "complete",
-            ], end.recordings[key]
-        else:
-            # It had no job yet (its check was running), or it had finished: one job.
-            (only,) = after
-            assert [run["status"] for run in end.recordings[key]] == ["complete"]
-        assert [row["restarted"] for row in after[-1].told] == [False], after[-1]
-    for job in end.jobs:
-        # A cut-off attempt that was finishing had written its file before it was
-        # killed; nothing else that did not complete left one.
-        finishing = case.state == "finishing" and job.key == case.key
-        if job.status != "complete" and not finishing:
-            assert job.outputs == [], job
-
-
-def _ran_again_in_its_own_folder(
-    case: qc.Case, killed: qc.Reading, end: qc.Reading
-) -> None:
-    """A job that resumes (training): the same run, in its own folder, by a worker
-    started with ``--restarted``."""
-    assert sorted(end.records) == [case.run_id], end.records
-    qc.assert_run_complete(case, end)
-    (job,) = end.jobs
-    assert job.run_dir == case.run_dir
-    started_before = [row["restarted"] for row in killed.job_of(case.key).told]
-    assert started_before in ([], [False]), started_before
-    assert [row["restarted"] for row in job.told] == [*started_before, True], job
-
-
-def _ran_again_as_a_new_run(case: qc.Case, killed: qc.Reading, end: qc.Reading) -> None:
-    """A job that cannot run again into its own folder (analysis): a new run with the
-    same settings, and the cut-off run ``failed``, naming it."""
-    (new_id,) = sorted(set(end.records) - {case.run_id})
-    said = qc.RUN_AGAIN.format(new_id=new_id)
-    cut, again = end.jobs
-    assert Path(cut.run_dir).name == case.run_id and Path(again.run_dir).name == new_id
-    assert (cut.status, cut.error) == ("failed", said), cut
-    assert end.records[case.run_id]["status"] == "failed", end.records
-    assert end.records[case.run_id]["error"] == said, end.records
-    assert again.status == "complete" and again.error is None, again
-    assert again.outputs == sorted(case.said["parts"]), again
-    assert [row["restarted"] for row in again.told] == [True], again
-    qc.assert_job_ran_on_what_it_was_given(case, again)
-    assert end.records[new_id]["status"] == "complete", end.records
-    # The settings are the cut-off run's.
-    same = ("module_id", "recording_ids")
-    assert {k: end.records[new_id][k] for k in same} == {
-        k: end.records[case.run_id][k] for k in same
-    }
-    if case.state != "finishing":
-        assert cut.outputs == [], cut

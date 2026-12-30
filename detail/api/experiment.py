@@ -4906,7 +4906,8 @@ class Experiment:
         """Put a processing run's record back as it was before a retry queued the run
         again, from what the retry kept of it (an entry's ``record_before``): the
         run's status, each reset recording's entry, and the run's libraries reference.
-        For a retry whose ``add`` the queue refused."""
+        For a retry whose ``add`` the queue refused, and for one whose entry is removed
+        from the queue before anything of it started (``Queue.remove``)."""
         record = runs_store.read_run(self._dir, run_id)
         per_recording = dict(record.get("per_recording") or {})
         earlier = before.get("per_recording") or {}
@@ -5323,7 +5324,8 @@ class Experiment:
         """Put a distill run's record back as it was before a resume queued the run
         again, from what the resume kept of it (an entry's ``record_before``): the
         run's status and its libraries reference. For a resume whose ``add`` the queue
-        refused."""
+        refused, and for one whose entry is removed from the queue before anything of
+        it started (``Queue.remove``)."""
         record = distill_store.read_run(self._dir, run_id)
         record["status"] = before.get("status")
         distill_store.write_run(self._dir, run_id, record)
@@ -6518,7 +6520,8 @@ class Experiment:
         """Put a model's record back as it was before a resume queued its training
         again, from what the resume kept of it (an entry's ``record_before``): the
         record's status, the status ``job.json`` had, and the libraries reference. For
-        a resume whose ``add`` the queue refused."""
+        a resume whose ``add`` the queue refused, and for one whose entry is removed
+        from the queue before anything of it started (``Queue.remove``)."""
         mdir = models_store.model_dir(self._dir, model_id)
         models_store.set_model_status(mdir, before.get("status"))
         rundir.set_status(mdir, JobStatus(before.get("job_status")))
@@ -6856,6 +6859,13 @@ class Experiment:
         tried; then the first failure is raised, and the run's record stays active, so
         that the cancel can be asked for again.
 
+        **What was stopped is recorded before that error is raised.** The record was
+        written only at the end, which the error skips: the recordings that had been
+        stopped went on saying ``running`` in the run's ``per_recording``, beside jobs
+        that said ``cancelled``. Not when it is the coordinator that could not be
+        stopped: it is alive and is the record's writer, and it records each recording
+        as its worker ends.
+
         Raises:
             StillRunningError: a process of the run could not be stopped.
             OSError, StoredFormatError: a recording's files could not be read or written.
@@ -6869,6 +6879,7 @@ class Experiment:
             # cooperative stop for the coordinator
             runs_store.request_cancel(self._dir, run_id)
         failed: list[Exception] = []
+        coordinator_stopped = True
         # Kill the coordinator so it can't launch the next recording before it notices
         # the flag; its own finalize and this record write both converge on cancelled.
         try:
@@ -6878,6 +6889,7 @@ class Experiment:
             )
         except StillRunningError as error:
             failed.append(error)
+            coordinator_stopped = False
         # Read again, now that nothing writes the record any more: a recording the
         # coordinator started between the read above and its kill is in the record
         # only now, and its worker is still running. One it started and had not
@@ -6890,29 +6902,25 @@ class Experiment:
         for recording_id, info in per_recording.items():
             if info.get("status") not in ACTIVE_STATUSES:
                 continue  # a recording that already finished keeps its real status
-            stage_run_id = info.get("run_id")
-            if stage_run_id is not None:
-                was_cut_off = recording_id in cut_off and module is not None
-                if was_cut_off:
-                    # Its worker went with the restart: the job says so, not "by user".
-                    mark_cut_off_cancelled(
-                        experiment_store.recording_path(self._dir, recording_id)
-                        / module.output_path(stage_run_id).rstrip("/")
-                    )
+            if info.get("run_id") is not None:
                 try:
-                    info["status"] = self.get_recording(recording_id).cancel_run(
-                        module_id, stage_run_id
+                    self._cancel_recording_of_run(
+                        module_id, recording_id, info, cut_off=recording_id in cut_off
                     )
                 except (StillRunningError, StoredFormatError, OSError) as error:
                     failed.append(error)
                     continue
-                if was_cut_off and info["status"] == JobStatus.CANCELLED.value:
-                    info["error"] = CUT_OFF_THEN_CANCELLED
             else:
                 info["status"] = "cancelled"
                 if recording_id in not_started:
                     info["error"] = CANCELLED_BEFORE_START
         if failed:
+            if coordinator_stopped:
+                # The run's own status stays as it is. A record that cannot be written
+                # either does not hide the first failure.
+                record["per_recording"] = per_recording
+                with contextlib.suppress(OSError, StoredFormatError):
+                    runs_store.write_run(self._dir, run_id, record)
             raise failed[0]
         # A recording the queue cancelled alone, before any coordinator ran to record it.
         for recording_id in record.get("recording_ids") or []:
@@ -6933,6 +6941,79 @@ class Experiment:
                 "not run: the run was cancelled first",
             ),
         )
+        record["per_recording"] = per_recording
+        runs_store.write_run(self._dir, run_id, record)
+
+    def _cancel_recording_of_run(
+        self, module_id: str, recording_id: str, info: dict, *, cut_off: bool
+    ) -> None:
+        """Cancel the job of one recording of a processing run, and write how it ended
+        into ``info``, the recording's entry of the run's ``per_recording``.
+
+        Args:
+            module_id: The run's module.
+            recording_id: The recording.
+            info: Its entry, which names the recording's own run (``run_id``).
+            cut_off: A restart cut the recording off: its worker went with the restart,
+                so its job says ``cut off by a restart, then cancelled``, not that the
+                user stopped it.
+
+        Raises:
+            StillRunningError: its process could not be stopped.
+            OSError, StoredFormatError: its files could not be read or written.
+        """
+        module = PROCESSING_MODULES.get(module_id)
+        was_cut_off = cut_off and module is not None
+        if was_cut_off:
+            mark_cut_off_cancelled(
+                experiment_store.recording_path(self._dir, recording_id)
+                / module.output_path(info["run_id"]).rstrip("/")
+            )
+        info["status"] = self.get_recording(recording_id).cancel_run(
+            module_id, info["run_id"]
+        )
+        if was_cut_off and info["status"] == JobStatus.CANCELLED.value:
+            info["error"] = CUT_OFF_THEN_CANCELLED
+
+    def _end_cut_off_recording_cancelled(self, run_id: str, recording_id: str) -> None:
+        """One recording of a processing run that a restart cut off, cancelled alone
+        while its run stays in the queue for the others (``Queue.cancel`` with a
+        recording, once the queue was told).
+
+        Its job and its entry in ``recording.yaml`` end ``cancelled``, saying that a
+        restart cut it off. **No coordinator lives to copy that into the run's
+        record** (the restart took it too), so it is written here: left ``running``
+        there, the recording read as still going until a resume, and the coordinator
+        of that resume settled it as cut off and ran it again. With a coordinator
+        alive, the run's record is the coordinator's to write, as for a recording that
+        runs.
+
+        Raises:
+            FileNotFoundError: the run's record is gone.
+            StillRunningError: a process of the recording still lives and could not
+                be stopped.
+            OSError, StoredFormatError: its files could not be read or written.
+        """
+        record = runs_store.read_run(self._dir, run_id)
+        info = (record.get("per_recording") or {}).get(recording_id)
+        if record.get("status") not in ACTIVE_STATUSES or not isinstance(info, dict):
+            return
+        if info.get("status") not in ACTIVE_STATUSES or info.get("run_id") is None:
+            return
+        self._cancel_recording_of_run(
+            record["module_id"], recording_id, info, cut_off=True
+        )
+        run_dir = runs_store.run_dir(self._dir, run_id)
+        if coordinator_alive(
+            run_dir, runs_store.read_coordinator_pid(self._dir, run_id)
+        ):
+            return
+        # Read again, now that it is known that no coordinator writes the record.
+        record = runs_store.read_run(self._dir, run_id)
+        per_recording = record.get("per_recording") or {}
+        if (per_recording.get(recording_id) or {}).get("run_id") != info["run_id"]:
+            return
+        per_recording[recording_id] = info
         record["per_recording"] = per_recording
         runs_store.write_run(self._dir, run_id, record)
 

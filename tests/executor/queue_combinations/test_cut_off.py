@@ -21,15 +21,25 @@ The design text's table for the state:
 | remove | refused with the *Started* text; nothing changes |
 | resume | goes to the front and runs again, by kind |
 
-**This file holds the first action, cancel the run** (6 cases, one for each step):
-``Queue.cancel(entry_id)``. Remove and resume are #286's, which adds its cases here.
+**This file holds all three** (18 cases, one for each step under each action), in one
+scene, so that every case is cut off by the same restart: ``Queue.cancel(entry_id)``,
+``Queue.remove(entry_id)`` and ``Queue.resume_entry(entry_id)``.
+
+**What "to the front" is read from.** The resumes are sent while the queue is paused
+by the user, so nothing is given and the order can be read: the resumed entries come
+first, in the order they had among themselves, and the entries still cut off (those of
+the remove cases) come after them. The runs are resumed one at a time, the one nearest
+the front first: an entry that was simply put first each time would end in the
+opposite order. Then the remove cases are cancelled, since a resume of the whole queue
+would release them too, and ``Queue.resume()`` ends the pause.
 
 **How a case comes to be cut off.** Each step is held running. A run over recordings has
-two, and the second waits: the run may use one GPU, or is given one CPU slot. So the
-case has both a recording the restart cut off and one that had not started. Then
-every process is killed, and a new surface process wakes the queue, as the next command
-does (``tests/executor/queue_combinations/test_restart.py`` asserts on that pass for
-every state).
+two. In the cancel cases the second waits: the run may use one GPU, or is given one CPU
+slot, so the case has both a recording the restart cut off and one that had not
+started. In the remove and resume cases both run, and both are cut off. Then every
+process is killed, and a new surface process wakes the queue, as the next command does
+(``tests/executor/queue_combinations/test_restart.py`` asserts on that pass for every
+state).
 
 **What a change selects this file through** (``tests/impact.py`` reads a test file for the
 modules it names, and this one reaches them only through the harness):
@@ -37,7 +47,7 @@ modules it names, and this one reaches them only through the harness):
 ``detail.executor.worker``, ``detail.executor.queue_link``, ``detail.executor.local``,
 ``detail.storage.queue_store`` and ``detail.api.queue``.
 
-The harness is ``tests/queue_combinations.py``. Runs alone in about 13 s on the
+The harness is ``tests/queue_combinations.py``. Runs alone in about 18 s on the
 computer it was written on (32 cores), measured with ``--durations``.
 """
 
@@ -52,12 +62,24 @@ _MOMENTS = ("held", "cut off", "end")
 _CUT_OFF_TEXT = "cut off by a restart; resume it to run it again"
 
 
-def cut_off(scene: qc.Scene) -> dict[str, qc.Case]:
-    """Bring every step to the cut-off state: held running, killed with everything,
-    and paused by the scheduler the next command starts. What each case left is kept
-    as ``held`` and ``cut off``."""
+_ACTIONS = ("cancel", "remove", "resume")
+
+
+def cut_off(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
+    """Bring every step to the cut-off state, once for each action: held running,
+    killed with everything, and paused by the scheduler the next command starts. What
+    each case left is kept as ``held`` and ``cut off``."""
+    # The harness lets one run of a scene have a piece wait for a CPU slot, so only
+    # the cancel cases have a recording that waits. In the others the restart cuts
+    # both recordings off.
     cases = {
-        step: scene.case(step, "running", others_wait=True, name=f"{step}-cut_off")
+        (action, step): scene.case(
+            step,
+            "running",
+            others_wait=action == "cancel",
+            name=f"{step}-cut_off-{action}",
+        )
+        for action in _ACTIONS
         for step in qc.STEPS
     }
     scene.hold()
@@ -77,14 +99,45 @@ def cut_off(scene: qc.Scene) -> dict[str, qc.Case]:
     return cases
 
 
-def play(scene: qc.Scene) -> dict[str, qc.Case]:
-    """Cut every step off, cancel each run, and keep what each case left at ``end``."""
+def _queue_order(scene: qc.Scene) -> list[str]:
+    return [entry["id"] for entry in scene.queue()["entries"]]
+
+
+def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
+    """Cut every step off three times over, then: remove (refused), cancel the run,
+    and resume. What each case left is kept at ``removed``, ``resumed`` and ``end``."""
     cases = cut_off(scene)
-    scene.tell_each(
-        cases.values(),
-        "queue",
-        lambda case: {"method": "cancel", "args": [case.entry_id]},
+    of = lambda action: [cases[action, step] for step in qc.STEPS]  # noqa: E731
+    by_method = lambda method: (  # noqa: E731
+        lambda case: {"method": method, "args": [case.entry_id]}
     )
+
+    # Remove: refused, and nothing changes.
+    refused: dict[qc.Case, str] = {}
+    scene.tell_each(of("remove"), "queue", by_method("remove"), refused=refused)
+    scene.notes["refused"] = refused
+    scene.read_all("removed", of("remove"))
+
+    # Cancel the run.
+    scene.tell_each(of("cancel"), "queue", by_method("cancel"))
+
+    # Resume, one at a time and the one nearest the front first, in a queue the user
+    # paused: the order can be read before anything is given.
+    scene.notes["order cut off"] = _queue_order(scene)
+    scene.surface.call("queue", method="pause")
+    to_resume = {case.entry_id: case for case in of("resume")}
+    for entry_id in scene.notes["order cut off"]:
+        case = to_resume.get(entry_id)
+        if case is not None and case.problem is None:
+            scene.tell_each([case], "queue", by_method("resume_entry"))
+    scene.notes["order resumed"] = _queue_order(scene)
+    scene.read_all("resumed", of("resume"))
+
+    # The removed ones are still cut off, and a resume of the queue would release
+    # them: they are cancelled, so that the queue comes to its end.
+    scene.tell_each(of("remove"), "queue", by_method("cancel"))
+    scene.set_cpu_slots(qc.MAX_CPU_SLOTS)
+    scene.surface.call("queue", method="resume")
     scene.settle()
     return cases
 
@@ -97,15 +150,85 @@ def scene(tmp_path_factory):
         yield made
 
 
+def _case(scene: qc.Scene, action: str, step: str, *moments: str) -> qc.Case:
+    case = scene.notes["cases"][action, step]
+    case.check()
+    wanted = {*_MOMENTS, *moments}
+    assert wanted <= set(case.at), f"{case.name}: no reading at {sorted(wanted)}"
+    return case
+
+
 @pytest.mark.parametrize("step", qc.STEPS)
 def test_cancel_the_run(scene, step):
-    case = scene.notes["cases"][step]
-    case.check()
-    assert set(_MOMENTS) <= set(case.at), f"{case.name}: no reading at {_MOMENTS}"
+    case = _case(scene, "cancel", step)
     _the_run_is_cut_off(case)
     _what_said_running_is_cancelled(case)
     _no_process_was_started(case)
     qc.assert_nothing_left(case, case.at["end"])
+
+
+@pytest.mark.parametrize("step", qc.STEPS)
+def test_remove_is_refused_and_nothing_changes(scene, step):
+    """A cut-off entry has started, so Remove is refused in the *Started* words, and
+    every file is as the restart left it. (It is cancelled afterwards, so that the
+    scene ends: nothing of it is started then either.)"""
+    case = _case(scene, "remove", step, "removed")
+    _the_run_is_cut_off(case)
+    cut, removed = case.at["cut off"], case.at["removed"]
+    label = cut.entry["label"]
+    said = scene.notes["refused"].get(case, "it was not refused")
+    assert said.splitlines()[0].endswith(
+        f"{label} has started, so it cannot be removed. Cancel it instead."
+    ), said
+    assert "QueueRefusedError" in said, said
+    assert removed.entry == cut.entry
+    assert removed.record == cut.record and removed.records == cut.records
+    assert removed.recordings == cut.recordings and removed.jobs == cut.jobs
+    assert removed.alive == {} and removed.holders == ["scheduler"]
+    _no_process_was_started(case)
+    qc.assert_nothing_left(case, case.at["end"])
+
+
+@pytest.mark.parametrize("step", qc.STEPS)
+def test_resume_goes_to_the_front_and_runs_again_by_kind(scene, step):
+    case = _case(scene, "resume", step, "resumed")
+    _the_run_is_cut_off(case)
+    cut, resumed, end = case.at["cut off"], case.at["resumed"], case.at["end"]
+    # Released, and waiting again: it keeps the reason until it starts, which is how
+    # the scheduler knows to start a single job's worker with ``--restarted``.
+    entry = resumed.entry
+    assert entry is not None, "a resumed entry left the queue before it ran"
+    assert (entry["paused"], entry["paused_reason"]) == (False, None), entry
+    for key in case.keys:
+        piece = resumed.piece(key)
+        assert (piece["state"], piece["reason"]) == (
+            "waiting",
+            qc.CUT_OFF_REASON,
+        ), piece
+    # The user's pause held: nothing was given, so nothing ran yet.
+    assert entry["waiting_for"]["code"] == "queue_paused", entry
+    assert resumed.alive == {} and resumed.jobs == cut.jobs
+    qc.assert_ran_again_by_kind(case, cut, end, case.keys)
+    qc.assert_nothing_left(case, end)
+
+
+def test_resumed_runs_go_first_in_the_order_they_had(scene):
+    cases = scene.notes["cases"]
+    for case in cases.values():
+        case.check()
+    resumed = {cases["resume", step].entry_id for step in qc.STEPS}
+    cut_off = {cases["remove", step].entry_id for step in qc.STEPS}
+    before, after = scene.notes["order cut off"], scene.notes["order resumed"]
+    # The cancelled runs had left; these twelve were in the queue, all cut off.
+    assert set(before) == resumed | cut_off and len(before) == 12
+    # Resumed, the six are at the front, in the order they had among themselves, and
+    # the six still cut off follow in theirs.
+    assert after == [each for each in before if each in resumed] + [
+        each for each in before if each in cut_off
+    ]
+    # Each was resumed after the ones ahead of it: put first one by one, they would
+    # be in the opposite order.
+    assert after[:6] != list(reversed(after[:6]))
 
 
 def test_the_queue_alone_keeps_the_copy_of_a_cut_off_run(scene):
@@ -128,7 +251,8 @@ def _the_run_is_cut_off(case: qc.Case) -> None:
     assert piece["state"] == "cut_off" and piece["reason"] == qc.CUT_OFF_REASON, piece
     assert piece["pid"] is None and piece["gpus"] == [], piece
     for other in case.others:
-        assert cut.piece(other)["state"] == "waiting", cut.piece(other)
+        expected = "waiting" if case.others_wait else "cut_off"
+        assert cut.piece(other)["state"] == expected, cut.piece(other)
     assert cut.gpus_taken == [] and cut.alive == {}
     # The scheduler keeps a cut-off run's experiment.
     assert cut.holders == ["scheduler"] and cut.released is False

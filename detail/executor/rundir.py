@@ -38,6 +38,16 @@ CANCEL_FILENAME = "cancel"
 #: a user's chosen finish read as an interruption, and offered Resume on a finalized model.
 STOP_FILENAME = "stop"
 LOG_FILENAME = "worker.log"
+
+#: After the run directory on a worker's command line: a restart cut this job off, and
+#: its queue entry was resumed. The scheduler passes it (``DESIGN_PLAN.md`` §6
+#: *Restarts*).
+RESTARTED_FLAG = "--restarted"
+#: The error of a cut-off job that runs again as a new run, in its record and its
+#: ``job.json``. It is also how a later look at the worker's process knows which run the
+#: worker went on as: its command line keeps the cut-off run's folder
+#: (``local.py::_runs_in``).
+RUN_AGAIN_TEXT = "cut off by a restart; run again as {new_id}"
 COORDINATOR_LOG_FILENAME = "coordinator.log"
 #: The absolute path of a run's record of the libraries it started with (§6 *A run keeps
 #: its code*). A coordinator sets it for itself, and ``LocalExecutor.start`` passes it on

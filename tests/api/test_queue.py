@@ -22,14 +22,29 @@ of a run that a real coordinator runs is tested with the coordinators
   scheduler that does not answer, or by a queue file that cannot be read.
 - *A cancel that says the wrong thing.* What a restart cut off ends ``cancelled`` with
   ``cut off by a restart, then cancelled``, not as cancelled by the user.
+- *A record written only at the end of work that can raise half way.* A run's cancel
+  tries every process and then raises the first failure. The run's record was written
+  after that point alone, so the recordings the cancel had stopped went on saying
+  ``running`` in the run's ``per_recording`` beside jobs that said ``cancelled``. What
+  was stopped is written before the error is raised, and the run's own status stays
+  active. Not when it is the coordinator that could not be stopped: it is alive and
+  writes the record itself.
+- *A cancel the queue never hears of.* Made while no scheduler runs and none can be
+  started, a cancel still stops the run, and the file still lists the entry, which
+  only a scheduler can take out. The request stays in the folder for the next one.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import os
+import re
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 
+import pydantic
 import pytest
 
 import detail.api
@@ -51,6 +66,8 @@ from detail.api.queue import QueueState
 from detail.api.queue import QueueStep
 from detail.api.recording import RecordingRun
 from detail.core import processes
+from detail.core.errors import CodeChangedError
+from detail.core.errors import CodeCopyError
 from detail.core.errors import QueueError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
@@ -907,6 +924,99 @@ def test_a_piece_that_waits_again_after_a_resume_is_still_a_cut_off_one(
     assert queue_files.read_job_json(job_dir)["error"] == _THEN_CANCELLED
 
 
+def test_cancel_of_one_cut_off_recording_ends_that_recording_saying_so(
+    experiment, monkeypatch
+):
+    """One recording of a run a restart cut off is cancelled, and the run goes on for
+    the others. The queue is told of that recording; its job, its entry in
+    ``recording.yaml`` and its entry in the run's record end ``cancelled``, saying
+    that a restart cut it off. No coordinator lives to copy that into the run's
+    record, so the cancel writes it. The run stays as it was, to be resumed."""
+    entry, job_dir = _cut_off_run(experiment)
+    queue_files.write_queue([entry])
+    with queue_files.no_scheduler_answers(monkeypatch):
+        Queue.local().cancel(entry["id"], recording_id="recording_001")
+    assert _cancels_sent() == [
+        {"entry_id": entry["id"], "recording_id": "recording_001"}
+    ]
+    job = queue_files.read_job_json(job_dir)
+    assert (job["status"], job["error"]) == ("cancelled", _THEN_CANCELLED)
+    told = queue_files.recording_entry(experiment, "recording_001", "track_01")
+    assert told["status"] == "cancelled"
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["status"] == "running"  # the run itself was not cancelled
+    assert record["per_recording"] == {
+        "recording_001": {
+            "run_id": "track_01",
+            "status": "cancelled",
+            "error": _THEN_CANCELLED,
+        }
+    }
+    assert not runs_store.cancel_requested(experiment.dir, "run_001")
+
+
+def _raises(error):
+    def fail(*_args, **_kwargs):
+        raise error
+
+    return fail
+
+
+def test_a_one_recording_cancel_the_queue_was_not_told_of_is_an_error(
+    experiment, monkeypatch
+):
+    """No scheduler runs, and none can be started from this process's code, which
+    changed since the process started: the request is not sent. The run goes on, so
+    nothing but the queue keeps that recording from starting. The cancel says so; it
+    used to return as if it had been done."""
+    queue_files.processing_run(
+        experiment, "run_001", ("recording_001", "recording_002")
+    )
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        ("recording_001", "recording_002"),
+        run_id="run_001",
+        module_id="tracking",
+    )
+    queue_files.write_queue([queue_files.listed(entry)])
+    updated = "Detail was updated. Restart Detail to start new runs."
+    monkeypatch.setattr(queue_store, "ask", _raises(CodeChangedError(updated)))
+
+    with pytest.raises(CodeChangedError) as refused:
+        Queue.local().cancel(entry["id"], recording_id="recording_002")
+    assert str(refused.value) == updated
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert (record["status"], record["per_recording"]) == ("pending", {})
+
+    # A cancel of the whole run is not stopped by the same thing: its record and its
+    # marker are written, and a coordinator started later runs nothing.
+    Queue.local().cancel(entry["id"])
+    assert runs_store.read_run(experiment.dir, "run_001")["status"] == "cancelled"
+    assert runs_store.cancel_requested(experiment.dir, "run_001")
+
+
+def test_a_one_recording_cancel_of_an_experiment_that_cannot_be_opened_says_that(
+    experiment, tmp_path, monkeypatch
+):
+    """The entry's experiment cannot be opened, and the queue cannot be told either
+    (no scheduler runs, and none can be started from code that changed). The error
+    the caller gets is the first one, about the experiment: the second, raised while
+    the first was being handled, used to take its place."""
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        ("recording_001", "recording_002"),
+        run_id="run_001",
+        module_id="tracking",
+    )
+    entry["experiment_dir"] = str(tmp_path / "deleted")
+    queue_files.write_queue([queue_files.listed(entry)])
+    updated = "Detail was updated. Restart Detail to start new runs."
+    monkeypatch.setattr(queue_store, "ask", _raises(CodeChangedError(updated)))
+
+    with pytest.raises(FileNotFoundError):
+        Queue.local().cancel(entry["id"], recording_id="recording_002")
+
+
 def test_a_run_cancelled_with_no_entry_is_cancelled_by_the_user(experiment):
     """The same records, and no queue that says a restart cut them off: today's cancel,
     in today's words."""
@@ -985,6 +1095,37 @@ def test_cancel_run_of_a_run_that_still_waits_tells_the_queue_first(
         for recording_id in ("recording_001", "recording_002")
     }
     assert runs_store.cancel_requested(experiment.dir, "run_001")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError(28, "No space left on device"), CodeCopyError("the copy failed")],
+    ids=["a full disk", "no copy"],
+)
+def test_a_cancel_with_no_scheduler_to_start_leaves_its_request_for_the_next_one(
+    experiment, monkeypatch, error
+):
+    """No scheduler runs, and none can be started. The cancel goes on to the run's
+    record and marker. ``queue.json`` still lists the entry, since only a scheduler
+    writes that file; the queue is told all the same, by the request left in its
+    folder, which the next scheduler applies before it gives anything
+    (``tests/executor/test_scheduler.py::test_a_cancel_left_with_no_scheduler_is_applied_before_anything_is_started``).
+    """
+    queue_files.processing_run(experiment, "run_001", ("recording_001",))
+    entry = queue_stand_in.run_entry(
+        experiment.dir, run_id="run_001", module_id="tracking"
+    )
+    queue_files.write_queue([queue_files.listed(entry)])
+
+    def cannot_start(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(local, "start_scheduler", cannot_start)
+    experiment.cancel_run("run_001")
+    assert runs_store.read_run(experiment.dir, "run_001")["status"] == "cancelled"
+    assert runs_store.cancel_requested(experiment.dir, "run_001")
+    assert [each["id"] for each in queue_store.read_queue()["entries"]] == [entry["id"]]
+    assert _cancels_sent() == [{"entry_id": entry["id"]}]
 
 
 def test_a_handles_cancel_is_the_same_call(experiment, monkeypatch):
@@ -1076,6 +1217,45 @@ def test_a_distill_whose_coordinator_cannot_be_stopped_has_its_stage_stopped_all
     experiment.cancel_distill("distill_001")
     record = distill_store.read_run(experiment.dir, "distill_001")
     assert record["status"] == "cancelled"
+
+
+def test_a_cancel_that_raises_has_recorded_what_it_stopped(experiment, monkeypatch):
+    """Three recordings run, and the first one's worker cannot be stopped. The other
+    two are stopped, and the run's record says so when the error is raised: the run
+    itself stays ``running``, so that its cancel can be asked for again."""
+    recordings = ("recording_001", "recording_002", "recording_003")
+    per_recording = {}
+    for number, recording_id in enumerate(recordings, 1):
+        queue_files.recording_job(
+            experiment, recording_id, f"track_0{number}", processing_run_id="run_001"
+        )
+        per_recording[recording_id] = {
+            "run_id": f"track_0{number}",
+            "status": "running",
+        }
+    queue_files.processing_run(
+        experiment, "run_001", recordings, status="running", per_recording=per_recording
+    )
+    cancel = api_recording.cancel_run_dir
+
+    def one_will_not_stop(run_dir, *args, **kwargs):
+        if Path(run_dir).name == "track_01":
+            raise StillRunningError("still runs")
+        return cancel(run_dir, *args, **kwargs)
+
+    monkeypatch.setattr(api_recording, "cancel_run_dir", one_will_not_stop)
+    with pytest.raises(StillRunningError):
+        experiment.cancel_run("run_001")
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["status"] == "running"
+    assert {
+        recording_id: info["status"]
+        for recording_id, info in record["per_recording"].items()
+    } == {
+        "recording_001": "running",
+        "recording_002": "cancelled",
+        "recording_003": "cancelled",
+    }
 
 
 def test_a_queue_file_that_cannot_be_read_does_not_stop_a_cancel(experiment):
@@ -1187,6 +1367,446 @@ def test_cancelling_the_last_waiting_recording_ends_a_run_no_coordinator_ran(
         }
         for recording_id in ("recording_001", "recording_002")
     }
+
+
+# --------------------------------------------------------------------------- #
+# the changes: one request each, and what is refused before any request
+# --------------------------------------------------------------------------- #
+#: Every public method of ``Queue`` that takes an entry, but ``entry`` (the read) and
+#: ``cancel`` (for which an entry the queue does not have is no error): how to call it.
+_OF_AN_ENTRY = {
+    "pause_entry": lambda queue, entry_id: queue.pause_entry(entry_id),
+    "resume_entry": lambda queue, entry_id: queue.resume_entry(entry_id),
+    "start_anyway": lambda queue, entry_id: queue.start_anyway(entry_id),
+    "move": lambda queue, entry_id: queue.move(entry_id, by=1),
+    "remove": lambda queue, entry_id: queue.remove(entry_id),
+}
+#: The two functions beside the class that take an entry.
+_FUNCTIONS_OF_AN_ENTRY = {
+    "start_anyway_figures": api_queue.start_anyway_figures,
+    "remove_question": api_queue.remove_question,
+}
+
+
+def test_every_method_that_takes_an_entry_is_tried_here():
+    """A method ``Queue`` gains joins the table below, or this says it is missing."""
+    takes_an_entry = {
+        name
+        for name, member in vars(Queue).items()
+        if not name.startswith("_")
+        and callable(member)
+        and "entry_id" in inspect.signature(member).parameters
+    }
+    assert takes_an_entry - {"entry", "cancel"} == set(_OF_AN_ENTRY)
+
+
+@pytest.mark.parametrize("name", sorted(_OF_AN_ENTRY))
+def test_an_entry_the_queue_does_not_have_is_refused_before_any_request(
+    experiment, name
+):
+    queue_files.write_queue(_two_entries(experiment))
+    with pytest.raises(QueueError) as refused:
+        _OF_AN_ENTRY[name](Queue.local(), "q000000")
+    assert str(refused.value) == "q000000 is not in the queue."
+    assert type(refused.value) is QueueError  # the queue's own, not a scheduler's
+    assert queue_files.requests() == []
+
+
+@pytest.mark.parametrize("name", sorted(_FUNCTIONS_OF_AN_ENTRY))
+def test_a_question_about_an_entry_the_queue_does_not_have_is_refused(experiment, name):
+    queue_files.write_queue(_two_entries(experiment))
+    with pytest.raises(QueueError) as refused:
+        _FUNCTIONS_OF_AN_ENTRY[name]("q000000")
+    assert str(refused.value) == "q000000 is not in the queue."
+
+
+@pytest.mark.parametrize("places", [{"by": 1, "to": 2}, {}], ids=["both", "neither"])
+def test_a_move_takes_exactly_one_of_by_and_to(experiment, places):
+    run, job = _two_entries(experiment)
+    queue_files.write_queue([run, job])
+    with pytest.raises(QueueError) as refused:
+        Queue.local().move(run["id"], **places)
+    assert str(refused.value) == "Give a move either by or to, and only one of them."
+    assert queue_files.requests() == []
+
+
+@pytest.mark.parametrize("slots", [0, 65])
+def test_slots_outside_the_settings_range_are_refused_by_the_model(slots):
+    with pytest.raises(pydantic.ValidationError, match="cpu_slots") as refused:
+        Queue.local().set_cpu_slots(slots)
+    assert isinstance(refused.value, ValueError)
+    assert queue_files.requests() == []
+
+
+def _waiting_job(experiment, run_id: str = "an_01") -> tuple[dict, Path]:
+    """An analysis job that waits, as its launch left it: its record, its ``job.json``
+    and its entry."""
+    run_dir = queue_files.job_run(experiment, "analysis", run_id)
+    entry = queue_files.job_entry(experiment, "analysis", run_id)
+    return queue_files.listed(entry), run_dir
+
+
+#: Each change: how to make it of an entry, and the one request it writes.
+_CHANGES = {
+    "pause": (lambda queue, entry_id: queue.pause(), "pause_queue", {}),
+    "resume": (lambda queue, entry_id: queue.resume(), "resume_queue", {}),
+    "pause_entry": (_OF_AN_ENTRY["pause_entry"], "pause_entry", {"entry_id": None}),
+    "resume_entry": (_OF_AN_ENTRY["resume_entry"], "resume_entry", {"entry_id": None}),
+    "start_anyway": (_OF_AN_ENTRY["start_anyway"], "start_anyway", {"entry_id": None}),
+    "move_by": (
+        lambda queue, entry_id: queue.move(entry_id, by=-1),
+        "move",
+        {"entry_id": None, "by": -1},
+    ),
+    "move_to": (
+        lambda queue, entry_id: queue.move(entry_id, to=3),
+        "move",
+        {"entry_id": None, "to": 3},
+    ),
+    "remove": (_OF_AN_ENTRY["remove"], "remove", {"entry_id": None}),
+    "set_cpu_slots": (
+        lambda queue, entry_id: queue.set_cpu_slots(3),
+        "set",
+        {"cpu_slots": 3},
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_CHANGES))
+def test_every_change_is_one_request_and_a_scheduler_that_does_not_answer_is_said(
+    experiment, monkeypatch, name
+):
+    """Each change writes exactly one request, of its kind, with its body, and waits
+    for the answer. Here none comes: the error names the scheduler's log, and nothing
+    was changed on disk, whatever was asked."""
+    change, kind, body = _CHANGES[name]
+    entry, run_dir = _waiting_job(experiment)
+    queue_files.write_queue([entry])
+    before = queue_files.job_record(experiment, "analysis", "an_01")
+    if "entry_id" in body:
+        body = {**body, "entry_id": entry["id"]}
+
+    with queue_files.no_scheduler_answers(monkeypatch):
+        with pytest.raises(QueueNotAnsweringError) as unanswered:
+            change(Queue.local(), entry["id"])
+
+    log = queue_store.queue_dir() / "scheduler.log"
+    assert str(unanswered.value) == (
+        f"The queue on this computer did not answer. See {log} for why."
+    )
+    assert queue_files.requests() == [{"kind": kind, "body": body}]
+    assert queue_files.job_record(experiment, "analysis", "an_01") == before
+    assert queue_files.read_job_json(run_dir)["status"] == "pending"
+
+
+def test_every_change_of_the_queue_is_tried_above():
+    """A public method of ``Queue`` that sends a request is in ``_CHANGES``, or is one
+    of the three that have their own tests: ``cancel``, ``hello`` and ``bye``."""
+    sends = {
+        name
+        for name, member in vars(Queue).items()
+        if not name.startswith("_")
+        and callable(member)
+        and re.search(r"_ask|tell_cancel|send_request", inspect.getsource(member))
+    }
+    tried = {name.removesuffix("_by").removesuffix("_to") for name in _CHANGES}
+    assert sends - {"cancel", "hello", "bye"} == tried
+
+
+def test_a_refusal_is_raised_with_the_schedulers_own_words(experiment, monkeypatch):
+    """An answer ``ok: false`` is a ``QueueRefusedError`` whose message is the
+    scheduler's, unchanged. The answer is written here as a scheduler writes one."""
+    entry, _run_dir = _waiting_job(experiment)
+    queue_files.write_queue([entry])
+    said = "analysis is not waiting for a GPU that another program is using."
+
+    def answered(kind, body=None, *, code=None):
+        request_id = _SEND_REQUEST(kind, body, code=code)
+        queue_files.write_queue(
+            [entry], answers={request_id: {"ok": False, "message": said, "at": ""}}
+        )
+        return request_id
+
+    monkeypatch.setattr(queue_store, "send_request", answered)
+    with queue_files.no_scheduler_answers(monkeypatch):
+        with pytest.raises(QueueRefusedError) as refused:
+            Queue.local().start_anyway(entry["id"])
+    assert str(refused.value) == said
+
+
+_SEND_REQUEST = queue_store.send_request
+
+
+# --------------------------------------------------------------------------- #
+# which run is on a GPU, and the three sentences
+# --------------------------------------------------------------------------- #
+def test_gpu_holder_is_the_entry_with_a_starting_or_running_piece_on_the_gpu(
+    experiment,
+):
+    """``_two_entries``: recording_001 runs on GPU 1, and recording_003 is done and
+    still lists GPU 0, which it no longer has. A piece that is starting has its GPU."""
+    run, job = _two_entries(experiment)
+    run["steps"][0]["pieces"][1].update(state="starting", gpus=[2])
+    queue_files.write_queue([job, run])
+    queue = Queue.local()
+    assert queue.gpu_holder(1) == queue.entry(run["id"])
+    assert queue.gpu_holder(2) == queue.entry(run["id"])
+    assert queue.gpu_holder(0) is None  # a piece that ended holds nothing
+    assert queue.gpu_holder(3) is None
+
+
+def test_the_out_of_memory_text_names_the_run_on_the_gpu_or_leaves_it_out(experiment):
+    run, job = _two_entries(experiment)
+    queue_files.write_queue([run, job])
+    holder = Queue.local().gpu_holder(1)
+    assert api_queue.gpu_memory_text(1, holder) == (
+        "GPU 1 ran out of memory. It is also being used by detection run_014 in "
+        "open_field. Pause the queue, or choose another GPU."
+    )
+    # The memory is another program's: the second sentence is gone.
+    assert api_queue.gpu_memory_text(0, Queue.local().gpu_holder(0)) == (
+        "GPU 0 ran out of memory. Pause the queue, or choose another GPU."
+    )
+
+
+def test_the_start_anyway_question_has_its_four_values():
+    assert api_queue.start_anyway_question("detection", 1, 11.2, 48) == (
+        "GPU 1 is being used by another program (11.2 of 48.0 GB in use). Starting "
+        "detection there may make it, or the other program, run out of memory. Start "
+        "anyway?"
+    )
+    # One decimal, whatever the reading holds.
+    assert "(7.0 of 10.8 GB in use)" in api_queue.start_anyway_question(
+        "training", 0, 7, 10.75
+    )
+
+
+def _gpu(index: int, use: str, used: float | None, total: float | None) -> dict:
+    return {
+        "index": index,
+        "uuid": f"GPU-{index}",
+        "name": "NVIDIA RTX A6000",
+        "memory_gb": total,
+        "memory_used_gb": used,
+        "use": use,
+        "other_pids": [],
+    }
+
+
+_OTHER = {"code": "gpu_other", "text": "waiting for GPU 1, in use by another program"}
+
+
+@pytest.mark.parametrize(
+    "allowed, waiting_for, gpus, figures",
+    [
+        # The lowest-numbered GPU the step may use that another program uses.
+        pytest.param(
+            "any",
+            _OTHER,
+            [
+                _gpu(0, "detail", 3.0, 48.0),
+                _gpu(2, "other", 9.0, 24.0),
+                _gpu(1, "other", 11.2, 48.0),
+            ],
+            (1, 11.2, 48.0),
+            id="any-gpu",
+        ),
+        # A GPU the step may not use does not count, however low its number.
+        pytest.param(
+            [2],
+            _OTHER,
+            [_gpu(1, "other", 11.2, 48.0), _gpu(2, "other", 9.0, 24.0)],
+            (2, 9.0, 24.0),
+            id="its-own-gpus",
+        ),
+        # It waits for another reason: Start anyway does not apply.
+        pytest.param(
+            "any",
+            {"code": "gpu", "text": "waiting for a GPU"},
+            [_gpu(1, "other", 11.2, 48.0)],
+            None,
+            id="not-waiting-for-a-busy-gpu",
+        ),
+        pytest.param("any", None, [_gpu(1, "other", 11.2, 48.0)], None, id="running"),
+        pytest.param(
+            "any", _OTHER, [_gpu(1, "free", 0.0, 48.0)], None, id="no-such-gpu"
+        ),
+        pytest.param(
+            "any", _OTHER, [_gpu(1, "other", None, None)], None, id="no-figures"
+        ),
+    ],
+)
+def test_the_start_anyway_figures_are_read_by_the_schedulers_rule(
+    experiment, allowed, waiting_for, gpus, figures
+):
+    entry = queue_stand_in.run_entry(
+        experiment.dir, run_id="run_001", allowed_gpus=allowed
+    )
+    entry = queue_files.listed(entry, waiting_for=waiting_for)
+    queue_files.write_queue([entry], gpus=gpus)
+    assert api_queue.start_anyway_figures(entry["id"]) == figures
+
+
+def test_the_remove_question_has_two_texts_by_what_the_launch_kept(experiment):
+    new, _run_dir = _waiting_job(experiment)
+    retried = queue_stand_in.run_entry(experiment.dir, run_id="run_001")
+    retried = queue_files.listed(
+        {**retried, "label": "tracking", "record_before": {"status": "failed"}}
+    )
+    queue_files.write_queue([new, retried])
+    assert api_queue.remove_question(new["id"]) == (
+        "Remove analysis from the queue? Nothing has run; its settings are not kept."
+    )
+    assert api_queue.remove_question(retried["id"]) == (
+        "Remove tracking from the queue? Nothing of this retry has run; the run stays "
+        "as it was."
+    )
+
+
+# --------------------------------------------------------------------------- #
+# the two notices
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    "states, app, command",
+    [
+        ("", None, None),
+        ("rwp", None, None),  # a user's own pause is not announced
+        (
+            "wc",
+            "1 run was cut off by a restart. Resume it to run it again.",
+            '1 run was cut off by a restart. Run "detail queue resume" to run it '
+            "again.",
+        ),
+        (
+            "cwc",
+            "2 runs were cut off by a restart. Resume them to run them again.",
+            '2 runs were cut off by a restart. Run "detail queue resume" to run them '
+            "again.",
+        ),
+    ],
+)
+def test_the_restart_notice_has_four_texts(experiment, states, app, command):
+    queue_files.write_queue(
+        _entries_in(experiment, states),
+        # Paused by the user, in the case that has no cut-off run.
+        paused="c" not in states and bool(states),
+        paused_reason="user" if "c" not in states and states else None,
+    )
+    assert Queue.local().restart_notice() == app
+    assert Queue.local().restart_notice(for_command=True) == command
+
+
+def test_the_rebuilt_notice_has_two_texts_while_rebuilt_at_is_set(experiment):
+    scheduler = {"pid": 1, "create_time": 1.0, "started_at": "2026-12-15T09:40:00Z"}
+    queue_files.write_queue(scheduler=scheduler)
+    assert Queue.local().rebuilt_notice() is None  # rebuilt_at is null
+
+    # Put back from the earlier copy: its time, worded as the lock words a time.
+    queue_files.write_queue(scheduler=scheduler, rebuilt_at="2026-12-15T09:39:10Z")
+    at = experiment_lock.format_since(
+        datetime(2026, 12, 15, 9, 39, 10, tzinfo=timezone.utc)
+    )
+    assert Queue.local().rebuilt_notice() == (
+        f"The queue's file could not be read and was put back as it was at {at}. A "
+        "run added after that is not in the queue: add it again."
+    )
+    assert re.fullmatch(r"\d+ [A-Z][a-z]{2} \d\d:\d\d", at)  # not today: with its day
+
+    # Started from nothing: rebuilt_at is that scheduler's own start.
+    queue_files.write_queue(scheduler=scheduler, rebuilt_at=scheduler["started_at"])
+    assert Queue.local().rebuilt_notice() == (
+        "The queue's file could not be read, and no earlier copy of it was found. "
+        "Runs that were waiting are not in the queue: add them again."
+    )
+
+
+def _reads_of_the_queue(monkeypatch) -> list:
+    reads = []
+    read_queue = queue_store.read_queue
+
+    def counted():
+        reads.append(1)
+        return read_queue()
+
+    monkeypatch.setattr(queue_store, "read_queue", counted)
+    return reads
+
+
+def test_a_notice_reads_the_queue_file_once_and_sends_nothing(experiment, monkeypatch):
+    queue_files.write_queue(
+        _entries_in(experiment, "c"), rebuilt_at="2026-12-15T09:39:10Z"
+    )
+    reads = _reads_of_the_queue(monkeypatch)
+    assert Queue.local().restart_notice() is not None
+    assert Queue.local().rebuilt_notice() is not None
+    assert len(reads) == 2
+    assert queue_files.requests() == []
+
+
+def test_a_notice_is_never_an_error_and_makes_no_queue_folder(monkeypatch):
+    """Every command asks for both before it does anything else. No queue folder, a
+    queue file that cannot be read and a computer whose id cannot be read all mean no
+    notice."""
+    folder = queue_store.queue_dir(create=False)
+    assert not folder.exists()
+    assert Queue.local().restart_notice(for_command=True) is None
+    assert Queue.local().rebuilt_notice() is None
+    assert not folder.exists()
+
+    queue_files.spoil_queue()
+    with pytest.raises(UnreadableFileError):
+        Queue.local().state()  # the read itself does say so
+    assert Queue.local().restart_notice() is None
+    assert Queue.local().rebuilt_notice() is None
+
+    def no_id():
+        raise experiment_lock.ComputerIdError("this computer's id cannot be read")
+
+    monkeypatch.setattr(experiment_lock, "computer_id", no_id)
+    assert Queue.local().restart_notice() is None
+    assert Queue.local().rebuilt_notice() is None
+
+
+# --------------------------------------------------------------------------- #
+# hello and bye
+# --------------------------------------------------------------------------- #
+def test_hello_and_bye_write_their_request_start_no_scheduler_and_do_not_wait(
+    monkeypatch,
+):
+    started = []
+    monkeypatch.setattr(
+        queue_store, "ensure_scheduler", lambda code=None: started.append(code)
+    )
+
+    def waited(*args, **kwargs):
+        raise AssertionError("hello and bye wait for no answer")
+
+    monkeypatch.setattr(queue_store, "wait_answer", waited)
+    me = {"pid": os.getpid(), "create_time": processes.process_start(os.getpid())}
+
+    Queue.local().hello("command")
+    Queue.local().bye()
+    Queue.local().hello("app")
+
+    assert queue_files.requests() == [
+        {"kind": "hello", "body": {**me, "kind": "command"}},
+        {"kind": "bye", "body": {**me, "kind": "command"}},
+        {"kind": "hello", "body": {**me, "kind": "app"}},
+    ]
+    assert started == []
+    assert queue_store.read_queue() is None  # and no scheduler wrote a queue
+    # The same seam does start one for a request that is not one of these two.
+    queue_store.send_request("pause_queue")
+    assert started == [None]
+
+
+def test_hello_takes_one_of_two_kinds():
+    with pytest.raises(
+        ValueError, match="'worker' is not a kind of process"
+    ) as refused:
+        Queue.local().hello("worker")
+    assert "app, command" in str(refused.value)
+    assert queue_files.requests() == []
 
 
 # --------------------------------------------------------------------------- #

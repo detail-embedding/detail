@@ -240,18 +240,61 @@ def process_is_ours(pid: int, mark: str) -> bool:
 def _runs_in(pid: int, run_dir: Path) -> bool | None:
     """Whether process ``pid`` is a worker or a coordinator of ``run_dir``: it has that
     folder, whole, as one of its arguments (``… detail.executor.worker <run_dir>``).
-    ``None`` when its command line could not be read.
+    ``None`` when that could not be told: its command line could not be read, or it
+    is a worker run again whose first folder says nothing (:func:`_run_again_in`).
 
     The whole argument, so a program that has a file of the folder open (``tail -f
     <run_dir>/worker.log``), and the run whose folder's name only starts the same, are
-    not taken for it."""
+    not taken for it.
+
+    **A job run again after a restart is its new run's process too.** Its worker was
+    started on the cut-off run's folder and carries on in the new run's, where it
+    writes its pid (``executor/worker.py::_run_again``). Its command line cannot
+    change. Asked of the new folder alone, it passed for another program's: a cancel
+    recorded ``cancelled`` and stopped nothing."""
     arguments = _arguments(pid)
     if arguments is None:
         return None
     mark = str(run_dir)
-    return is_argument(mark, arguments) or is_argument(
-        os.path.realpath(mark), arguments
-    )
+    if is_argument(mark, arguments) or is_argument(os.path.realpath(mark), arguments):
+        return True
+    return _run_again_in(arguments, Path(run_dir))
+
+
+def _run_again_in(arguments: list[str], run_dir: Path) -> bool | None:
+    """Whether a worker with these arguments, started on another run's folder, went
+    on as the worker of ``run_dir``: it was started with ``--restarted`` on the folder
+    of a run of the same kind (a folder beside ``run_dir``), and that run's
+    ``job.json`` says that it was run again as this one (``rundir.RUN_AGAIN_TEXT``,
+    which the worker writes before it writes its pid in the new folder).
+
+    Returns:
+        ``None`` when the folder it was started on can no longer say: it is gone, or
+        its ``job.json`` cannot be read. A caller that asks whether the process lives
+        takes that as yes, and one that asks whether it may stop it as no.
+    """
+    if rundir.RESTARTED_FLAG not in arguments:
+        return False
+    beside = _fold_path(os.path.realpath(run_dir.parent))
+    this = _fold_path(os.path.realpath(run_dir))
+    said = rundir.RUN_AGAIN_TEXT.format(new_id=run_dir.name)
+    cannot_tell = False
+    for argument in arguments:
+        if not os.path.isabs(argument):
+            continue  # the scheduler names a worker's folder in full
+        started_on = os.path.realpath(argument)
+        if _fold_path(os.path.dirname(started_on)) != beside:
+            continue
+        if _fold_path(started_on) == this:
+            continue
+        try:
+            error = rundir.read_envelope(started_on).get("error")
+        except (OSError, StoredFormatError):
+            cannot_tell = True
+            continue
+        if error == said:
+            return True
+    return None if cannot_tell else False
 
 
 def _is_our_worker(pid: int, run_dir: Path) -> bool:
@@ -1310,13 +1353,21 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
     """Add a run that a coordinator runs (a processing run, a distill) to the queue,
     and return the entry's id. Starts nothing.
 
-    In this order: the entry's environment file (``queue_store.write_launch_env``, so
-    the run's processes get this process's environment); the run's libraries reference
-    in ``run_dir``, naming the entry, this computer, this queue's id and what the run
-    will read (``queue_store.where_it_waits``); the ``add`` request, which also makes
-    sure a scheduler runs, started from ``code`` when none does; then the wait for the
-    scheduler's answer. Every launch adds its run here or through
-    ``LocalExecutor.submit``, so none can leave the reference out.
+    In this order: the run's libraries reference in ``run_dir``, naming the entry, this
+    computer, this queue's id and what the run will read
+    (``queue_store.where_it_waits``); the entry's environment file
+    (``queue_store.write_launch_env``, so the run's processes get this process's
+    environment); the ``add`` request, which also makes sure a scheduler runs, started
+    from ``code`` when none does; then the wait for the scheduler's answer. Every launch
+    adds its run here or through ``LocalExecutor.submit``, so none can leave the
+    reference out.
+
+    **The environment file is the last thing written before the request.** A scheduler
+    that starts deletes an environment file that neither an entry nor a waiting ``add``
+    names once it is older than ``REQUEST_PICKUP_S``, as one a killed launch left. The
+    reference lists every installed package and can take that long; written between
+    the two, it let a scheduler that started meanwhile delete the file under a launch
+    that was alive, whose run then ended ``failed`` for a missing environment.
 
     Args:
         run_dir: The run's directory, where its record is.
@@ -1345,7 +1396,7 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
     """
     run_dir = Path(run_dir)
     entry_id = entry["id"]
-    env_file = queue_store.write_launch_env(entry_id)
+    env_file: Path | None = None
     try:
         run_facts.record_libraries(
             run_dir / run_facts.LIBRARIES_FILENAME,
@@ -1355,6 +1406,7 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
             # of this computer, which cannot read this queue.
             waits=queue_store.where_it_waits(entry),
         )
+        env_file = queue_store.write_launch_env(entry_id)
         # The wait is read here, not bound as a default: a test shortens it.
         queue_store.ask("add", entry, code=code, timeout_s=queue_store.ANSWER_WAIT_S)
     except QueueNotAnsweringError:
@@ -1369,7 +1421,8 @@ def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
             raise QueueNotAnsweringError(
                 _added_not_answered(str(entry.get("label")))
             ) from error
-        atomic.unlink(env_file)  # nothing was added, so nothing will ever read it
+        if env_file is not None:
+            atomic.unlink(env_file)  # nothing was added, so nothing will ever read it
         raise
     return entry_id
 
@@ -1425,8 +1478,8 @@ class LocalExecutor(Executor):
         The entry is of kind ``job``: one step of the record's kind, one piece
         (``queue_store.JOB_PIECE``), its ``launch`` from
         ``code.to_launch(runner_modules=...)`` with this executor's runner modules.
-        :func:`add_run` then writes the entry's environment file and the libraries
-        reference, sends the ``add`` and waits.
+        :func:`add_run` then writes the libraries reference and the entry's
+        environment file, sends the ``add`` and waits.
 
         Args:
             job: The job. Its run directory is its runner's.
