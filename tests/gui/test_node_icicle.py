@@ -98,6 +98,48 @@ def test_the_guard_would_catch_the_staircase(icicle, monkeypatch):
     assert icicle.shown_children(10) == [9, 0]
 
 
+def test_a_labelled_chain_cluster_keeps_its_block_and_its_name(icicle, qapp):
+    """**The class: a label the user gave, on a cluster the picture leaves out.** A peel gets no
+    block, so its name was drawn nowhere; most clusters of a real run are peels."""
+    changed = []
+    icicle.extent_changed.connect(lambda: changed.append(True))
+    assert icicle.shown_parent(6) == 10
+    colour = QColor("#336699")
+    under = (0, 1, 2, 3, 4, 5, 6, 7)
+    icicle.set_labels(
+        {8: (colour, True), **{n: (colour, False) for n in under if n > 1}},
+        {8: "Walking"},
+    )
+    assert changed, "the pane is told the rows changed"
+    assert set(icicle.shown_children(10)) == {0, 1, 8}, "the labelled cluster is drawn"
+    assert set(icicle.shown_children(8)) == {2, 3, 6}, "its pieces sit under it"
+    assert icicle.shown_parent(6) == 8
+    icicle.grab()
+    assert 8 in {node for _rect, node in icicle._blocks}
+    icicle.set_labels({}, {})
+    assert set(icicle.shown_children(10)) == {0, 1, 2, 3, 6}, "unlabelled: a peel again"
+
+
+def test_a_block_under_a_label_is_a_pale_of_its_colour_not_a_dark(icicle, qapp):
+    """The covered block's fill is translucent, and the slot under it is the dark gap: painted
+    straight onto it, every block under a label was dark with dark text on it."""
+    colour = QColor("#2ca02c")
+    icicle.set_labels({6: (colour, True), 4: (colour, False)}, {6: "Walking"})
+    icicle.set_selected(10)
+    image = icicle.grab().toImage()
+    ratio = image.devicePixelRatio()
+    rect = next(r for r, node in icicle._blocks if node == 4)
+    at = rect.bottomRight() - QPointF(6, 4)
+    pixel = image.pixelColor(int(at.x() * ratio), int(at.y() * ratio))
+    surface = QColor(node_icicle.plot_theme.current().surface)
+    alpha = 95 / 255
+    for channel in ("red", "green", "blue"):
+        want = getattr(colour, channel)() * alpha + getattr(surface, channel)() * (
+            1 - alpha
+        )
+        assert abs(getattr(pixel, channel)() - want) <= 3, channel
+
+
 def test_a_chain_node_selected_from_the_card_outlines_its_pieces(icicle, qapp):
     """A chain node has no block of its own, and is still the selection: its pieces say so."""
     icicle.set_selected(8)  # the core after two peels: pieces 2, 3 and 6

@@ -2883,7 +2883,7 @@ in the [GUI](gui.md), not the CLI. A few are gaps, and say so:
   The **labeled-data browser** (BROWSE: filtering the labeled instances by label, recording
   and metadata, the clickable ethogram, and playing them) is a GUI surface too; the instances
   themselves are a script's through `run.artifact().instances` and the export commands.
-  *Looking at* what each cluster is: every clip of it playing at once, most typical, least
+  *Looking at* what each cluster is: its clips side by side, most typical, least
   typical or random, and the tree shaded by a filter, is the GUI's interpretation workspace
   (`analysis cluster-montage` writes the same clips as a video, GIFs or a CSV list). The CLI makes the decisions; the frames that inform them live in the
   GUI, like the other clip surfaces.

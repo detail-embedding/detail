@@ -280,9 +280,19 @@ class NodeIcicle(QWidget):
     def set_labels(
         self, fills: dict[int, tuple[QColor, bool]], names: dict[int, str]
     ) -> None:
-        """``fills[node] = (colour, own)`` for every node a label covers; ``names`` for text."""
+        """``fills[node] = (colour, own)`` for every node a label covers; ``names`` for text.
+
+        A labelled cluster is always drawn (:meth:`shown_children`), so a label put on a chain
+        node, or taken off one, changes the rows."""
+        rows_differ = {n for n in self._names if self._names[n]} != {
+            n for n in names if names[n]
+        }
         self._fills = dict(fills)
         self._names = dict(names)
+        if rows_differ:
+            self._parents = None
+            self._depth_cache = None
+            self.extent_changed.emit()
         self.update()
 
     def set_shades(
@@ -672,8 +682,12 @@ class NodeIcicle(QWidget):
         clusters apart. So a merge whose smaller half holds less than ``SPLIT_SHARE`` of it is
         a peel and gets no row: the pieces it is made of stand in for it, opened the same way,
         until each is a merge that really divides something (or a leaf). The pieces a chain
-        shed then sit **side by side** in one row, which is the comparison a user makes. The
-        chain's own nodes are still clusters: the card reaches them (its parent and its two
+        shed then sit **side by side** in one row, which is the comparison a user makes.
+
+        **A labelled cluster is never opened**: it keeps its block, however lopsided its split.
+        Opened, its name was drawn nowhere, only its colour, pale, on pieces reading ``#67``.
+
+        The chain's own nodes are still clusters: the card reaches them (its parent and its two
         halves), and when one is selected its drawn pieces are outlined.
         """
         out: list[int] = []
@@ -704,7 +718,7 @@ class NodeIcicle(QWidget):
         if len(children) != 2 or not self._times[node]:
             return [node]
         smaller = min(self._times[c] for c in children)
-        if smaller / self._times[node] >= SPLIT_SHARE:
+        if smaller / self._times[node] >= SPLIT_SHARE or self._names.get(int(node)):
             return [node]
         return [piece for c in children for piece in self._opened(c)]
 
@@ -732,8 +746,11 @@ class NodeIcicle(QWidget):
             painter.fillRect(rect, faint)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         gap = QColor(GAP_COLOUR)
-        for _rect, node in self._blocks:
+        for rect, node in self._blocks:
             painter.fillRect(self._slots[node], gap)
+            # A pale fill is a translucent one: over the gap's dark it came out dark, under
+            # ink chosen for a pale block.
+            painter.fillRect(rect, QColor(theme.surface))
         kept = self._kept_pieces()
         for rect, node in self._blocks:
             if node in self._tiny:
