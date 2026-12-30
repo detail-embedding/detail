@@ -84,6 +84,13 @@ worker.
   asked at every tick: five seconds a tick for each such experiment, and no request
   of anyone was answered meanwhile. The tick's hold does not wait
   (``hold(wait=False)``); the next tick is the second look.
+- *A file put back from an earlier copy, believed over what has happened since.* A
+  queue file that cannot be read is put back from a copy up to a minute old, which
+  says ``waiting`` of a job that was started since. The scheduler started it a second
+  time, in the run folder its first worker was still writing. After a rebuild, and
+  only then, a waiting piece is looked for as a ``starting`` piece with no pid is: a
+  live worker or coordinator is taken, and a job that has ended since ends with what
+  its ``job.json`` says.
 
 Every wait on another process has a hang detector, and every process started here is
 stopped and reaped by the test that started it.
@@ -3653,6 +3660,76 @@ def test_a_queue_file_that_cannot_be_read_is_set_aside_and_the_queue_put_back(
     assert _send(sched, "cancel", {"entry_id": kept["id"]})["ok"]
     assert sched.tick() is False
     assert _read()["rebuilt_at"] is None and _read()["scheduler"]["exited_at"]
+
+
+def _put_back_from(entries: list) -> None:
+    """The queue's file is damaged, and the copy kept beside it holds ``entries`` as
+    they were when it was made, up to a minute before."""
+    _write_queue(entries, clean_exit=False, settings={"cpu_slots": 8})
+    _queue_path().replace(queue_store.queue_dir() / "queue.prev.json")
+    _queue_path().write_text(
+        '{"schema_version": 1, "entries": [{"id": "q1', encoding="utf-8"
+    )
+
+
+def test_after_a_queue_put_back_what_started_since_the_copy_is_not_started_again(
+    make, exp, tmp_path, ended
+):
+    """The copy the queue is put back from is up to a minute old, and says ``waiting``
+    of a job that was started since. Its worker is at work in its run folder, and
+    the scheduler started a second one there. So after a rebuild a waiting piece is
+    looked for as a ``starting`` piece with no pid is: a live worker is taken as its
+    own, a job that has ended since ends with what its ``job.json`` says, a run's
+    live coordinator is taken, and only what has no process anywhere is started."""
+    runs = queue_stand_in.job_entry(exp, run_id="an_01")
+    ended_since = queue_stand_in.job_entry(exp, run_id="an_02")
+    never_started = queue_stand_in.job_entry(exp, run_id="an_03")
+    run = queue_stand_in.run_entry(exp, ("recording_001",), gpus_wanted=0)
+    worker = queue_stand_in.sleeper(tmp_path, str(queue_stand_in.make_run_dirs(runs)))
+    coordinator = queue_stand_in.sleeper(
+        tmp_path, str(queue_stand_in.make_run_dirs(run))
+    )
+    try:
+        _write_job_json(queue_stand_in.make_run_dirs(ended_since), "complete")
+        _put_back_from([runs, ended_since, never_started, run])
+        sched = make()
+        assert _read()["rebuilt_at"] is not None
+        assert sched.tick()
+        started = [call.args for call in sched.starts.calls]
+        assert started == [
+            [str(Path(never_started["experiment_dir"]) / "analysis" / "an_03")]
+        ], f"started again beside what runs: {started}"
+        (piece,) = _pieces(_entry(runs))
+        assert piece["state"] == "running"
+        assert code_stand_in.is_process(piece["pid"], started=worker.pid)
+        assert _entry(ended_since) is None and ("job", "complete", None) in ended
+        (piece,) = _pieces(_entry(run))
+        assert code_stand_in.is_process(
+            piece["coordinator_pid"], started=coordinator.pid
+        )
+        # Nothing was cut off, so nothing waits for a person.
+        assert not any(entry["paused"] for entry in _read()["entries"])
+    finally:
+        queue_stand_in.stop(worker, coordinator)
+
+
+def test_a_queue_that_was_not_put_back_looks_for_no_process_of_a_waiting_piece(
+    make, exp, tmp_path
+):
+    """Only a file put back from an earlier copy can be older than the processes. A
+    queue file as its scheduler left it says ``starting`` before a process exists,
+    so a waiting piece has none, and a process that merely has the run folder on its
+    command line (a viewer, a ``tail``) is not taken for the job's worker."""
+    waits = queue_stand_in.job_entry(exp, run_id="an_01")
+    other = queue_stand_in.sleeper(tmp_path, str(queue_stand_in.make_run_dirs(waits)))
+    try:
+        _write_queue([waits], clean_exit=False, settings={"cpu_slots": 8})
+        sched = make()
+        assert sched.tick()
+        (start,) = sched.starts.calls
+        assert _pieces(_entry(waits))[0]["pid"] == start.proc.pid != other.pid
+    finally:
+        queue_stand_in.stop(other)
 
 
 def test_a_queue_file_whose_read_is_refused_for_a_moment_is_not_set_aside(make, exp):

@@ -551,6 +551,9 @@ class Scheduler:
         self._idle_exit_s = float(SCHEDULER_IDLE_EXIT_S)
         self._idle_since: float | None = None
         self._restart_pass = False
+        # Whether the queue was put back from an earlier copy (:meth:`_rebuild`):
+        # only then can the file be older than the processes of its runs.
+        self._rebuilt = False
         self._watch: _GpuWatch | None = None
         self._reading = gpu_state.READ_TOO_LONG
         # Experiments: those this scheduler holds, those another computer has (with
@@ -729,6 +732,7 @@ class Scheduler:
                 f"copy of it was found. It is kept as {aside.name}."
             )
         self.queue["rebuilt_at"] = rebuilt_at
+        self._rebuilt = True
 
     def _fill_top(self) -> None:
         """The top of the file, for a new queue or one an older scheduler left."""
@@ -1709,6 +1713,9 @@ class Scheduler:
     def _restart_job(self, entry: dict) -> None:
         for step, piece in _all_pieces(entry):
             state = piece.get("state")
+            if state == "waiting" and self._rebuilt:
+                self._started_since_the_copy(entry, step, piece)
+                continue
             if state not in _ACTIVE:
                 continue
             mark = self._worker_mark(entry, step, piece)
@@ -1721,6 +1728,25 @@ class Scheduler:
             else:
                 self._settle_or_cut(entry, step, piece)
 
+    def _started_since_the_copy(self, entry: dict, step: Mapping, piece: dict) -> None:
+        """A single job's waiting piece in a queue that was put back from an earlier
+        copy. The copy is up to ``QUEUE_PREV_S`` old, and the job may have been
+        started since: a worker that is at work in the run folder is taken as the
+        piece's own, and a job that has ended since ends with what its ``job.json``
+        says. Without this look the job was started a second time, in a folder its
+        first worker was still writing. A launch writes ``job.json`` as ``pending``
+        before its ``add``, so a terminal status there is this attempt's.
+        """
+        run_dir = self._run_dir(entry, step.get("run_dir"))
+        pid = self._find_worker(run_dir)
+        if pid is not None:
+            self._take_as_running(step, piece, pid)
+            self._log(f"{entry.get('id')}: its worker ({pid}) was found running")
+            return
+        wrote = self._terminal(run_dir)
+        if wrote is not None:
+            self._end_piece(piece, *wrote)
+
     @staticmethod
     def _take_as_running(step: Mapping, piece: dict, pid: int) -> None:
         piece["pid"] = pid
@@ -1732,6 +1758,10 @@ class Scheduler:
     def _restart_run(self, entry: dict) -> None:
         active = [p for _s, p in _all_pieces(entry) if p.get("state") in _ACTIVE]
         if not active:
+            if self._rebuilt and self._coordinator_pid(entry) is None:
+                # The copy the queue was put back from may be older than the run's
+                # coordinator: a live one is taken, not joined by a second.
+                self._adopt_coordinator(entry)
             self._forget_coordinator(entry)
             return
         if self._coordinator_pid(entry) is None:

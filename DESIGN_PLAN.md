@@ -3775,6 +3775,15 @@ Pieces whose processes are still alive stay as they are, and their coordinator g
 3. treats what it finds as after a restart (above);
 4. sets `rebuilt_at` in the `queue.json` it writes: the time `queue.prev.json` was last written, or its own start when it started from nothing.
 
+**What was started since the copy is not started again.** `queue.prev.json` is up to `QUEUE_PREV_S` old. A piece it lists as `waiting` may have been started since, and its process may be at work or have ended. So in the pass after such a rebuild, and only there, a waiting piece is looked for as a `starting` piece with no pid is (*Each tick*, the rules):
+
+- **A single job whose worker is alive** (the pid in its `job.json`, or a process found by its run directory): the worker is taken as the piece's own, and the piece is `running` with that pid. `scheduler.log` says `<entry id>: its worker (<pid>) was found running`.
+- **A single job whose `job.json` holds a terminal status** has ended since the copy: the piece is `done` with that status, and the entry leaves. A launch writes `job.json` as `pending` before its `add`, so a terminal status there is this attempt's. A job cancelled since the copy is not started again either.
+- **A run or a distill whose coordinator is alive**, found by the run's directory: it is taken as the entry's coordinator, and no second one is started. Its waiting pieces are given something in their order, and it starts those it is not already working on.
+- Anything else waits and is started as usual.
+
+Without the look, a running job was started a second time in the run folder its first worker was still writing (reproduced). A queue file read as its scheduler left it needs no such look: there a piece is `starting` in the file before its process exists. **Known limits of a rebuilt queue:** a worker taken this way has no `gpus` in the file, since the copy holds none for it, so the GPU it is on can be given to another piece; and a recording that a live coordinator started and finished since the copy is `waiting` in the file, is given something again, and is run again by that coordinator.
+
 While `rebuilt_at` is set, Detail says so with the *Queue put back* text (*The checks and their messages*): the app in the status bar's notice and in the line above Active processes' table, and every command in one line on standard error. The next clean exit of a scheduler clears it, so the sentence stays while that scheduler has work and for as long as the queue then sits idle with it.
 
 A `pending` record that the rebuilt queue does not list is failed by reconcile as `not in the queue`, so nothing waits for ever. A reader that cannot read the file changes nothing (*Reconcile on open*).
