@@ -1350,7 +1350,7 @@ One-off runs that need no experiment ([Tools](tools.md)). The **Quick tools** sc
 
 ### Out of GPU memory in a tool {#out-of-gpu-memory}
 
-A tool runs at once, beside the runs in the queue, so its model can fail to fit on a GPU that a queued run is using. **Test prompts**, **Test detection**, **Test keypoints**, the Distill form's **Test cut-off…** and **Quick segment** then open a window titled **Out of GPU memory**, which names that run: `GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue, or choose another GPU.` The GPU's number is the one `nvidia-smi` shows.
+A tool runs at once, beside the runs in the queue, so its model can fail to fit on a GPU that a queued run is using. **Test prompts**, **Test detection**, **Test keypoints**, the Distill form's **Test cut-off…** and **Quick segment** then open a window titled **Out of GPU memory**, which names that run: `GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue, or choose another GPU. The GPU is free once the running work finishes.` The GPU's number is the one `nvidia-smi` shows.
 
 | Button | What it does |
 |---|---|
