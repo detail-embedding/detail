@@ -77,6 +77,7 @@ stopped and reaped by the test that started it.
 from __future__ import annotations
 
 import calendar
+import itertools
 import json
 import ntpath
 import os
@@ -3589,6 +3590,27 @@ def test_with_no_earlier_copy_either_it_starts_from_an_empty_queue(make):
     assert queue["entries"] == [] and isinstance(queue["rebuilt_at"], str)
     assert len(list(folder.glob("queue.unreadable-*.json"))) == 1
     assert any("no earlier copy of it was found" in line for line in sched.lines)
+
+
+def test_started_from_nothing_rebuilt_at_is_the_schedulers_own_start(make, monkeypatch):
+    """``rebuilt_at`` is "its own start when it started from nothing", and the file
+    has no other member that says which of the two cases it was: a reader tells them
+    apart by that time being the scheduler's ``started_at``
+    (``api/queue.py::Queue.rebuilt_notice``, whose two texts
+    ``tests/api/test_queue.py`` holds). The two were two looks at the clock, a second
+    apart whenever a second ended between them. Here every look is a second later
+    than the last."""
+    seconds = itertools.count()
+
+    def later() -> str:
+        return f"2026-12-15T09:42:{next(seconds):02d}Z"
+
+    monkeypatch.setattr(scheduler, "utc_timestamp", later)
+    _queue_path().write_text("", encoding="utf-8")
+    make()
+    queue = _read()
+    assert isinstance(queue["rebuilt_at"], str)
+    assert queue["rebuilt_at"] == queue["scheduler"]["started_at"]
 
 
 def test_the_earlier_copy_of_the_queue_is_at_most_a_minute_old(make):

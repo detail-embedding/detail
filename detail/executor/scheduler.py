@@ -551,6 +551,9 @@ class Scheduler:
         self._idle_exit_s = float(SCHEDULER_IDLE_EXIT_S)
         self._idle_since: float | None = None
         self._restart_pass = False
+        #: It could read neither ``queue.json`` nor its earlier copy, and started from
+        #: an empty queue: ``rebuilt_at`` is then its own start (:meth:`_name_myself`).
+        self._from_nothing = False
         self._watch: _GpuWatch | None = None
         self._reading = gpu_state.READ_TOO_LONG
         # Experiments: those this scheduler holds, those another computer has (with
@@ -721,6 +724,7 @@ class Scheduler:
             )
         except (OSError, StoredFormatError):
             self.queue = {}
+            self._from_nothing = True
             rebuilt_at = utc_timestamp()
             self._log(
                 f"The queue's file could not be read ({unreadable}), and no earlier "
@@ -765,6 +769,11 @@ class Scheduler:
             "code_key": self._code_key,
         }
         self.queue["scheduler"] = dict(self._me)
+        if self._from_nothing:
+            # "Its own start": the one time, written once. A reader knows a queue that
+            # was started from nothing by these two being equal, and two looks at the
+            # clock are a second apart whenever a second ends between them.
+            self.queue["rebuilt_at"] = self._me["started_at"]
 
     def _note_cut_order(self) -> None:
         """The order the entries have now. It is the order the entries a restart paused
