@@ -859,7 +859,9 @@ then its progress. `process retry`, `train resume` and `distill resume` queue th
 again.
 
 `detection prompt-test`, `keypoints test` and `tools quick-segment` are not queued: they run
-at once, beside queued work.
+at once, beside queued work. Each tells the queue while it runs, so that the queue does
+not take the GPU memory it uses for another program's. If the queue cannot be told, the
+command prints one line saying so, on standard error, and runs all the same.
 
 `ENTRY` names a run in the queue: its queue entry id (the first column of `queue list`), or
 its run id together with `--experiment <dir>`. A run the queue does not hold stops the

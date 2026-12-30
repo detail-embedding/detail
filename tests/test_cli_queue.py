@@ -867,33 +867,113 @@ def _all_commands(group: click.Group = cli.main, prefix: str = ""):
             yield path, command
 
 
+def _queue_that_cannot_be_told(monkeypatch, *, hello=None, bye=None) -> list[str]:
+    """Stand in for ``Queue.hello`` and ``Queue.bye``: each raises what it is given,
+    or is sent. Returns the list each call is noted in."""
+    said: list[str] = []
+
+    def said_hello(self, kind: str) -> None:
+        said.append("hello")
+        if hello is not None:
+            raise hello
+
+    def said_bye(self) -> None:
+        said.append("bye")
+        if bye is not None:
+            raise bye
+
+    monkeypatch.setattr(Queue, "hello", said_hello)
+    monkeypatch.setattr(Queue, "bye", said_bye)
+    return said
+
+
+_CANNOT_SEND = [
+    OSError(errno.ENOSPC, "No space left on device"),
+    experiment_lock.ComputerIdError("this computer's id cannot be read"),
+]
+
+
+@pytest.mark.parametrize("error", _CANNOT_SEND)
+def test_a_tool_runs_when_the_queue_cannot_be_told_it_started(
+    monkeypatch, capsys, error
+):
+    """Telling the queue is a hint, not a gate: without it the queue takes the tool's GPU
+    memory for another program's and queued runs wait, which errs on the safe side. So
+    the tool runs, with one warning line on standard error and nothing on standard
+    output. It used to stop with an error and not run. The closing message is not sent:
+    there is nothing to take back."""
+    from detail import cli_queue
+
+    said = _queue_that_cannot_be_told(monkeypatch, hello=error)
+    ran = []
+    with cli_queue.interactive_tool():
+        ran.append(True)
+
+    assert ran == [True]
+    assert said == ["hello"]
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err.splitlines() == [
+        cli_queue.COULD_NOT_SAY_STARTED.format(reason=error)
+    ]
+    assert not out.err.startswith("Error:")
+
+
+@pytest.mark.parametrize("error", _CANNOT_SEND)
+def test_a_tool_that_finished_is_not_failed_by_the_closing_message(
+    monkeypatch, capsys, error
+):
+    """The tool ran and ended well, and then the queue could not be told it stopped.
+    That is one warning line, not an error after a success: the queue drops a process
+    that is gone by itself."""
+    from detail import cli_queue
+
+    said = _queue_that_cannot_be_told(monkeypatch, bye=error)
+    with cli_queue.interactive_tool():
+        pass
+
+    assert said == ["hello", "bye"]
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err.splitlines() == [
+        cli_queue.COULD_NOT_SAY_STOPPED.format(reason=error)
+    ]
+
+
 @pytest.mark.parametrize(
     "ending", [RuntimeError("the tool's own"), KeyboardInterrupt()]
 )
 def test_a_bye_that_fails_does_not_take_the_place_of_the_tools_own_error(
-    monkeypatch, ending
+    monkeypatch, capsys, ending
 ):
     """The tool failed (or Ctrl-C), and then the queue could not be told it stopped. The
     error the user needs is the tool's: a ``bye`` that raised inside ``finally`` used to
     replace it, so a prompt test that failed said "No space left on device" and not
-    why. With no error in flight, a ``bye`` that fails is still raised, as before."""
+    why."""
     from detail import cli_queue
 
-    said = []
-    monkeypatch.setattr(Queue, "hello", lambda self, kind: said.append("hello"))
-
-    def bye(self) -> None:
-        said.append("bye")
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(Queue, "bye", bye)
+    said = _queue_that_cannot_be_told(
+        monkeypatch, bye=OSError(errno.ENOSPC, "No space left on device")
+    )
     with pytest.raises(type(ending)) as raised:
         with cli_queue.interactive_tool():
             raise ending
     assert raised.value is ending
     assert said == ["hello", "bye"]  # the bye was still tried
+    assert len(capsys.readouterr().err.splitlines()) == 1  # and said, once
 
-    with pytest.raises(OSError, match="No space left"):
+
+@pytest.mark.parametrize("when", ["hello", "bye"])
+def test_any_other_error_of_telling_the_queue_still_stops_the_command(
+    monkeypatch, when
+):
+    """The negative case. Only an error that means "the message could not be sent" is
+    passed over. Anything else is a fault in Detail, and a fault that is passed over is
+    a fault nobody hears of."""
+    from detail import cli_queue
+
+    _queue_that_cannot_be_told(monkeypatch, **{when: RuntimeError("a bug")})
+    with pytest.raises(RuntimeError, match="a bug"):
         with cli_queue.interactive_tool():
             pass
 
