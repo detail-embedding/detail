@@ -596,7 +596,8 @@ screens](../gui.md#active-processes).
 | 3 | **Run details** | Opens the settings the run was made with. |
 | 4 | **Cancel run** | Stops a run that is going. Grayed out while nothing of it has started: use **Remove from queue**. |
 
-The line beside the buttons says why the run waits, and its place in the queue.
+The line beside the buttons says why the run waits, and its place in the queue. The empty bar
+under it fills once the run starts.
 
 ### If a run does not start
 

@@ -948,8 +948,8 @@ and [IoU single tracker](modules/iou_single_tracker.md).
 in the queue ([Active processes](#active-processes)). Under the page's heading, a line says why
 it waits and where it is: `waiting for a GPU · number 3 in the queue`; for a run you paused,
 `paused · number 3 in the queue`. The reasons are listed under
-[Active processes](#active-processes). The page reads the queue every 2 seconds. Its own bars
-start when the run starts; there is no bar for the wait. The line shows on the page of every
+[Active processes](#active-processes). The page reads the queue every 2 seconds. Its own bar
+stays empty until the run starts: nothing is drawn for the wait. The line shows on the page of every
 kind of run the queue lists: a processing run, an analysis, a dataset, a model, a distill and
 an export. Until the queue has answered for a run just added, there is no line.
 {: #while-it-waits }
