@@ -8,7 +8,6 @@ from pathlib import Path
 
 from detail.configs.tracking import DEFAULT_TRACKER, TrackingConfig
 from detail.core.dataclasses import (
-    ACTIVE_STATUSES,
     ComputeTarget,
     TrackingJob,
     TrackingProgressEvent,
@@ -152,15 +151,8 @@ class TrackingModule(ProcessingModule):
             config.get("hyperparams") or {}
         )
 
-        for run_entry in recording_store.run_entries(recording_data, "tracking_runs"):
-            if (
-                run_entry.get("detection_run_id") == detection_run_id
-                and run_entry.get("status") in ACTIVE_STATUSES
-            ):
-                raise ValueError(
-                    f"tracking run {run_entry['id']!r} is already active on detection "
-                    f"run {detection_run_id!r}"
-                )
+        # A second tracking run on a recording is not refused: it waits in the job
+        # queue while one runs there (§6 *Handing out GPUs*, one piece per recording).
         config["arena_ids"] = arena_ids
         return config
 

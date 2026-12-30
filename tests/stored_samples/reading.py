@@ -333,8 +333,28 @@ def export_subjects(experiment) -> list:
     return subjects
 
 
-def export_everything(experiment, parent: Path) -> dict:
+def in_share(index: int, share: tuple[int, int] | None) -> bool:
+    """Whether the export at position ``index`` belongs to ``share``, which is ``(k, n)``:
+    the k-th of n shares, every n-th export starting at the k-th. ``None`` is all of them.
+
+    The n shares together are every export once, and taking every n-th spreads the
+    long ones (a comparison's tables and figures) over the shares.
+    """
+    if share is None:
+        return True
+    k, n = share
+    if not 0 <= k < n:
+        raise ValueError(f"share {k} of {n}")
+    return index % n == k
+
+
+def export_everything(
+    experiment, parent: Path, *, share: tuple[int, int] | None = None
+) -> dict:
     """Export every subject with every target that applies, in process, into ``parent``.
+
+    ``share`` does a part of them (:func:`in_share`): the exports are the long step of
+    using a set, and a test that did all of them was one test of more than a minute.
 
     ``api/exporters.py::write_export`` is the body of the export runner, so no executor run
     starts. A target that ``requires`` a scope (a time range, a cluster) is not asked: this
@@ -347,6 +367,7 @@ def export_everything(experiment, parent: Path) -> dict:
     from detail.core.errors import UserInputError
 
     done: dict = {"exported": [], "refused": {}}
+    index = -1
     for subject in export_subjects(experiment):
         name = f"{subject.kind} {subject.id}"
         try:
@@ -357,6 +378,9 @@ def export_everything(experiment, parent: Path) -> dict:
         for target in targets:
             if target.requires:
                 continue
+            index += 1
+            if not in_share(index, share):
+                continue
             try:
                 exporters.write_export(subject, target, parent)
             except UserInputError as error:
@@ -366,8 +390,13 @@ def export_everything(experiment, parent: Path) -> dict:
     return done
 
 
-def use_without_editing(root: Path, exports: Path) -> dict:
+def use_without_editing(
+    root: Path, exports: Path, *, share: tuple[int, int] | None = None
+) -> dict:
     """Use a placed set the way a user does who edits nothing; returns what was done.
+
+    ``share`` limits the exports to one share of them (:func:`export_everything`);
+    everything else is done whatever the share.
 
     Open; every reconcile; every listing and every run's outputs (:func:`read_experiment`);
     a note written on one run; everything exported with every target that applies, to a
@@ -392,7 +421,7 @@ def use_without_editing(root: Path, exports: Path) -> dict:
     notes.write_notes(experiment.analysis_run_dir(run_id), "read by the rewrite test\n")
 
     exports.mkdir(parents=True, exist_ok=True)
-    done["exports"] = export_everything(experiment, exports)
+    done["exports"] = export_everything(experiment, exports, share=share)
     done["previews"] = experiment.build_previews()
 
     done["cli"] = {}

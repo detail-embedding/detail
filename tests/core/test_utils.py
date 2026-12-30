@@ -11,6 +11,7 @@ from detail.core import gpu_state
 from detail.core import gpus
 from detail.core import utils
 
+from detail.configs.compute import ComputeChoice
 from detail.core.dataclasses import ComputeTarget, PolygonKeyframes
 from detail.core.utils import (
     NS_PER_SECOND,
@@ -101,30 +102,43 @@ def test_best_supported_backend_picks_available_supported_accelerator(monkeypatc
     assert best_supported_backend(["cpu", "mps"]) == "mps"
 
 
-def test_default_compute_names_no_gpu_on_any_backend(monkeypatch):
-    """The default names no GPU: ``device_indices`` is ``None`` for cuda too (it was
-    ``[0]``). A default stored as ``[0]`` could not be told from a typed ``--device 0``,
-    which is found by UUID and refused when ``CUDA_VISIBLE_DEVICES`` hides GPU 0; a run
-    that names no GPU has to keep working there. ``null`` already means "no GPU named" in
-    every record on disk. And it is never "any free GPU": only a scheduler can choose a
-    free GPU for a run and keep the next run off it. #285 moves the default, in the change
-    that makes the queue start every run."""
+def test_default_compute_gives_any_free_gpu_for_cuda(monkeypatch):
+    """**The default for cuda is any free GPU** (#285): the job queue starts every run,
+    so it can give a run a GPU that is free when it starts and keep the next run off it.
+    Before the queue the default named no GPU, which ran on GPU 0 whatever else was on it.
+
+    It is never ``[0]``. A default stored as ``[0]`` could not be told from a typed
+    ``--device 0``, which is found by UUID and refused when ``CUDA_VISIBLE_DEVICES`` hides
+    GPU 0. And it is ``ComputeChoice``'s default, not a second one written here: the
+    command line and the app read the same model."""
     monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
     cuda = default_compute()
-    assert cuda.backend == "cuda"
-    assert cuda.device_indices is None
-    assert cuda.any_free_gpu is False
+    assert cuda == ComputeTarget("cuda", None, None, None, any_free_gpu=True)
     assert cuda.to_dict() == {
         "backend": "cuda",
         "device_indices": None,
         "cloud_provider": None,
         "cloud_instance": None,
+        "any_free_gpu": True,
     }
+    assert default_compute(["cuda", "cpu"]) == cuda
+    assert cuda == ComputeChoice().to_target(["cuda", "mps", "cpu"])
+
+
+def test_default_compute_names_no_gpu_on_mps_and_the_cpu(monkeypatch):
+    """Any free GPU is for cuda only: on a Mac's GPU and on the CPU the default names no
+    GPU and asks for none, so it holds no feature an older Detail would misread."""
     monkeypatch.setattr("detail.core.utils.cuda_available", lambda: False)
     monkeypatch.setattr("detail.core.utils.mps_available", lambda: True)
     mps = default_compute()
-    assert mps.backend == "mps"
-    assert mps.device_indices is None  # a device index is cuda-only
+    assert mps == ComputeTarget("mps", None, None, None)
+    assert mps.any_free_gpu is False and "any_free_gpu" not in mps.to_dict()
+    assert mps == ComputeChoice().to_target(["cuda", "mps", "cpu"])
+    monkeypatch.setattr("detail.core.utils.mps_available", lambda: False)
+    assert default_compute() == ComputeTarget.cpu()
+    # A component that cannot use the GPU this computer has gets the CPU, and no GPU.
+    monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
+    assert default_compute(["cpu"]) == ComputeTarget.cpu()
 
 
 def test_default_compute_respects_supported_backends(monkeypatch):
@@ -570,11 +584,12 @@ _GPU_0_HIDDEN = (
 
 
 def _no_gpu_named(monkeypatch) -> list[ComputeTarget]:
-    """The targets that name no GPU: the default, the old ``null``, an empty list."""
+    """The targets that name no GPU: the ``null`` of every record made before the job
+    queue, and an empty list. The default is not one of them any more: it asks for any
+    free GPU (rule 4)."""
     monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
-    default = default_compute(["cuda"])
-    assert default.backend == "cuda"
-    return [default, _cuda(None), _cuda([])]
+    assert default_compute(["cuda"]).any_free_gpu is True
+    return [_cuda(None), _cuda([])]
 
 
 def test_resolve_device_rule_3_no_gpu_named_is_this_process_own_device_0(
@@ -654,7 +669,7 @@ def test_resolve_device_rule_4_passes_this_process_and_its_children_as_its_own(
     gpu_readings.visible_to_pytorch(monkeypatch, 0, 1)
     asked = []
 
-    def _pick(own_pids):
+    def _pick(own_pids, *, among=None):
         asked.append(own_pids)
         return 1
 
@@ -662,6 +677,38 @@ def test_resolve_device_rule_4_passes_this_process_and_its_children_as_its_own(
     assert resolve_device(_cuda(any_free_gpu=True), ["cuda"]) == "1"
     (own_pids,) = asked
     assert isinstance(own_pids, frozenset) and os.getpid() in own_pids
+
+
+def test_resolve_device_rule_4_picks_among_the_gpus_the_user_left_visible(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    """**A tool the queue did not start keeps working under a ``CUDA_VISIBLE_DEVICES``
+    the user set.** Two idle GPUs and ``CUDA_VISIBLE_DEVICES=1``: picked among every
+    GPU the driver lists, GPU 0 was the pick, and the prompt test, the keypoint
+    preview, Quick segment and the command line's tools failed with "GPU 0 is not
+    visible to this process" from the day "any free GPU" became the default. The pick
+    is among the GPUs this process can use."""
+    _two_a6000s(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    gpu_readings.visible_to_pytorch(monkeypatch, 1)  # GPU 0 is hidden
+    assert resolve_device(_cuda(any_free_gpu=True), ["cuda"]) == "0"
+    assert gpus.shown_device("0") == "GPU 1"
+
+
+def test_resolve_device_rule_4_with_two_gpus_visible_picks_the_emptier_of_them(
+    monkeypatch, tmp_path, no_gpus_given
+):
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0),
+        gpu_readings.gpu(1, used=6 * gib),
+        gpu_readings.gpu(2, used=2 * gib),
+    )
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", f"1,{gpu_readings.uuid(2)}")
+    gpu_readings.visible_to_pytorch(monkeypatch, 1, 2)
+    assert resolve_device(_cuda(any_free_gpu=True), ["cuda"]) == "1"  # GPU 2
 
 
 @pytest.mark.parametrize(
@@ -755,6 +802,39 @@ def test_pick_free_gpu_takes_the_lowest_number_on_a_tie(monkeypatch, tmp_path):
         gpu_readings.gpu(3),
     )
     assert utils.pick_free_gpu(frozenset()) == 1
+
+
+def test_pick_free_gpu_picks_only_among_the_gpus_it_is_given(monkeypatch, tmp_path):
+    """``among`` is the GPUs the caller's process can use. The emptiest GPU of the
+    computer is not one of them, and is not picked."""
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0),
+        gpu_readings.gpu(1, used=3 * gib),
+        gpu_readings.gpu(2, used=1 * gib),
+        gpu_readings.gpu(3, used=40 * gib),
+    )
+    assert utils.pick_free_gpu(frozenset()) == 0
+    assert utils.pick_free_gpu(frozenset(), among=None) == 0  # no limit
+    assert utils.pick_free_gpu(frozenset(), among=[1]) == 1
+    assert utils.pick_free_gpu(frozenset(), among=[1, 2]) == 2
+    assert (
+        utils.pick_free_gpu(frozenset(), among=[2, 1]) == 2
+    )  # its order is not a rank
+    # Every GPU it may use is in use by another program: the emptiest of those.
+    assert utils.pick_free_gpu(frozenset(), among=[3]) == 3
+    # A GPU in use by another program is passed over for a free one, as without a limit.
+    assert utils.pick_free_gpu(frozenset(), among=[3, 1]) == 1
+
+
+def test_pick_free_gpu_is_none_when_it_may_use_no_gpu_of_the_reading(
+    monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
+    assert utils.pick_free_gpu(frozenset(), among=[]) is None
+    assert utils.pick_free_gpu(frozenset(), among=[7]) is None
 
 
 @pytest.mark.parametrize("state", ["none", "unreadable", "skipped"])
@@ -854,8 +934,9 @@ def test_the_backend_messages_come_before_the_checks_of_the_gpus():
 
 def test_targets_that_passed_before_still_pass(monkeypatch):
     """A cuda target with no numbers and no "any free GPU" names no GPU: nobody asked for
-    a number, so it is checked against neither the reading nor PyTorch. So is the default,
-    which names none either, and an empty list reads as no numbers."""
+    a number, so it is checked against neither the reading nor PyTorch. Nor is the default,
+    which asks for any free GPU and names none either, and an empty list reads as no
+    numbers."""
     monkeypatch.setattr("detail.core.utils.cuda_available", lambda: False)
 
     def _no_check(numbers):
@@ -870,4 +951,5 @@ def test_targets_that_passed_before_still_pass(monkeypatch):
     assert _checked(mps) == mps
     assert _checked(ComputeTarget("cpu", [], None, None)).backend == "cpu"
     monkeypatch.setattr("detail.core.utils.cuda_available", lambda: True)
-    assert _checked(None) == _cuda(None)  # the default names no GPU
+    # The default: any free GPU, which names no number to check.
+    assert _checked(None) == _cuda(None, any_free_gpu=True)

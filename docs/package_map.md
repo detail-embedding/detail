@@ -225,6 +225,11 @@ detail/
 │   ├── base.py           # Executor protocol, JobStatus
 │   ├── runners.py        # JOB_RUNNERS + ProcessingModule/PROCESSING_MODULES (§6.5) + AnalysisModule/ANALYSIS_MODULES (§16) + job_params
 │   ├── rundir.py         # run-directory + job.json envelope helpers
+│   ├── queue_link.py     # §6 *The job queue*: a coordinator's side of the queue (QueueLink): the
+│   │                     # pieces the queue gave its step, and the requests it sends about them
+│   ├── job_records.py    # §6 *Adding work*: for each kind of single job, how its record's status
+│   │                     # is set when its worker starts (RunnerSpec.set_record_status), and how
+│   │                     # a job a restart cut off runs again as a new run (RunnerSpec.run_again)
 │   ├── worker.py         # subprocess worker entrypoint
 │   ├── coordinator.py    # detached multi-recording coordinator (§15 durable runs)
 │   ├── distill_coordinator.py
@@ -412,6 +417,12 @@ detail/
 │   ├── clip_export.py    # one mp4 of one frame range of one recording — the clip a player shows
 │   ├── behavior_clips.py # clips for any §19 behavior artifact — one exporter, every producer
 │   ├── active.py         # runs in flight across every experiment (the Active processes mode)
+│   ├── queue.py          # §15 *The job queue in the API, the CLI and the app*: Queue, the read
+│   │                     # side of this computer's job queue (state, entry, find, readers_of;
+│   │                     # every method reads queue.json and none writes it) and its cancel,
+│   │                     # with the four dataclasses a reader gets. Queue.find is what "the
+│   │                     # queue lists this run" means to reconcile, the attach backstops and
+│   │                     # a handle's `waiting`; readers_of is what every delete asks first
 │   ├── tools.py          # experiment-free Tools API (§27): list_tools / run_tool / list|read|delete_tool_run
 │   ├── skeletons.py      # §26: the skeleton library (presets + sk_NN), dependents by live search
 │   ├── keypoints.py      # §26: example sets (a skeleton copied from the library + the frames
@@ -428,6 +439,8 @@ detail/
 ├── cli.py                # click-based CLI; entry point `detail` (or `python -m detail`)
 ├── cli_paths.py          # UserPath: the one path type for every CLI path option (expands `~`)
 ├── cli_compute.py        # --backend / --device for every command; left out, the stage picks
+├── cli_queue.py          # §15 *The job queue in the API, the CLI and the app*: `--no-wait`, one option
+│                         # and one help text for the commands that queue a run
 ├── cli_keypoints.py      # §26: the `keypoints` command group, registered on cli.py's root
 │                         # group — its own module so the keypoint work never edits one region of cli.py
 ├── cli_numbers.py        # the finite float option types every float option in cli*.py uses

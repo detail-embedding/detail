@@ -159,14 +159,14 @@ def test_runner_loads_arena_polygons_and_passes_through(
     assert captured["part_frame_offsets"] == [0]
 
 
-def test_tracking_end_to_end_via_local_executor(tmp_path):
+def test_tracking_end_to_end_via_local_executor(tmp_path, monkeypatch):
     _build_detection_run(tmp_path)
     ex = LocalExecutor(
         tmp_path,
         runner_modules=("detail.pipeline.tracking",),
         poll_interval=0.02,
     )
-    job_id = ex.submit(_tracking_job(), code=code_stand_in.session_copy())
+    job_id = code_stand_in.start_job(ex, _tracking_job(), monkeypatch)
     assert _wait_terminal(ex, job_id) == JobStatus.COMPLETE
 
     track_dir = tmp_path / "recordings" / "recording_001" / "tracking" / "track_01"

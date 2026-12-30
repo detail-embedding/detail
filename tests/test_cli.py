@@ -2947,6 +2947,7 @@ class _FakeRun:
         self._events = events
         self.status = "complete"
         self.id = "run_01"
+        self.waiting = None  # started: a driver asks every handle why it waits first
 
     def progress(self):
         yield from self._events

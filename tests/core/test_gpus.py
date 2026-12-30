@@ -14,6 +14,12 @@ scheduler, had hidden GPU 0 with ``CUDA_VISIBLE_DEVICES``, where before the two 
 were told apart it ran. So the tests of a run that names no GPU hide GPU 0, or put it second
 in PyTorch's order, and a typed GPU 0 in the same setting is still refused.
 
+**A GPU the user hid is still handed out.** The queue's scheduler reads every GPU the
+driver lists, so a ``CUDA_VISIBLE_DEVICES`` the user set would not limit a queued run
+unless the process the user started puts it into what its runs may be given
+(``allowed_gpus``, #285). Each rule of how the variable is read has its case below, and
+each refusal its exact sentence: a guess here runs a job on a GPU the user kept free.
+
 **No test here reaches this computer's GPUs or imports torch.** The reading comes through
 ``DETAIL_GPU_STATE_FILE`` and PyTorch's device list is a stand-in
 (``tests/gpu_readings.py``); the two variables a process is given its GPUs in are set and
@@ -30,6 +36,7 @@ import pytest
 
 from detail.core import gpu_state
 from detail.core import gpus
+from detail.core import utils
 from detail.core.dataclasses import ComputeTarget
 from detail.core.gpus import GrantedGpu
 from tests import gpu_readings
@@ -43,7 +50,12 @@ _RULE_5 = (
 @pytest.fixture(autouse=True)
 def _a_process_given_nothing(monkeypatch):
     """What every test starts from: no GPUs given, none hidden, not started by the queue."""
-    for name in ("CUDA_VISIBLE_DEVICES", "DETAIL_GPUS", gpus.QUEUE_ENTRY_ENV):
+    for name in (
+        "CUDA_VISIBLE_DEVICES",
+        "CUDA_DEVICE_ORDER",
+        "DETAIL_GPUS",
+        gpus.QUEUE_ENTRY_ENV,
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -281,6 +293,124 @@ def test_devices_for_any_free_gpu_is_device_0_when_the_gpus_cannot_be_read(
     assert gpus.devices_for(_cuda(any_free_gpu=True)) == [0]
 
 
+# --- a process the queue did not start picks among the GPUs it can use (#285) -------- #
+def _picks_noted(monkeypatch) -> list:
+    """Note what the pick is asked to choose among, and let it choose."""
+    asked: list = []
+    pick = utils.pick_free_gpu
+
+    def noting(own_pids, *, among=None):
+        asked.append(among)
+        return pick(own_pids, among=among)
+
+    monkeypatch.setattr("detail.core.utils.pick_free_gpu", noting)
+    return asked
+
+
+def test_devices_for_any_free_gpu_never_picks_a_gpu_the_user_hid(monkeypatch, tmp_path):
+    """``CUDA_VISIBLE_DEVICES=1`` on a computer with two idle GPUs. Of every GPU the
+    driver lists, GPU 0 is the pick (the lowest number on a tie), and this process
+    cannot use it: a tool the queue did not start failed with "GPU 0 is not visible to
+    this process", where before "any free GPU" was the default it ran on the one GPU
+    it could see. The pick is among the GPUs the variable names."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1))
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    gpu_readings.visible_to_pytorch(monkeypatch, 1)
+    assert gpus.devices_for(_cuda(any_free_gpu=True)) == [0]  # GPU 1, its device 0
+
+
+def test_devices_for_any_free_gpu_picks_the_emptiest_gpu_the_user_left_visible(
+    monkeypatch, tmp_path
+):
+    """Two of three GPUs are visible, and the hidden one is the emptiest. Of GPU 2 and
+    GPU 1, GPU 1 has more memory free. PyTorch sees them in the variable's order, so
+    GPU 1 is this process's device 1."""
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0),
+        gpu_readings.gpu(1, used=1 * gib),
+        gpu_readings.gpu(2, used=4 * gib),
+    )
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,1")
+    gpu_readings.visible_to_pytorch(monkeypatch, 2, 1)
+    asked = _picks_noted(monkeypatch)
+    assert gpus.devices_for(_cuda(any_free_gpu=True)) == [1]
+    assert asked == [[2, 1]]
+
+
+def test_devices_for_any_free_gpu_with_no_variable_picks_among_every_gpu(
+    monkeypatch, tmp_path
+):
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, used=4 * gib),
+        gpu_readings.gpu(1, used=1 * gib),
+        gpu_readings.gpu(2),
+    )
+    gpu_readings.visible_to_pytorch(monkeypatch, 0, 1, 2)
+    asked = _picks_noted(monkeypatch)
+    assert gpus.devices_for(_cuda(any_free_gpu=True)) == [2]
+    assert asked == [None]  # no limit
+
+
+def test_a_process_given_gpus_uses_them_and_picks_nothing(monkeypatch, tmp_path):
+    """A grant is untouched: with ``DETAIL_GPUS`` set the variable is what the queue
+    gave, and the process uses all of it, whichever GPU is the emptiest."""
+    gib = gpu_readings.GIB
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0),
+        gpu_readings.gpu(1, used=30 * gib),
+        gpu_readings.gpu(2, used=30 * gib),
+    )
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    _given(monkeypatch, f"{gpu_readings.uuid(2)},{gpu_readings.uuid(1)}", "2,1")
+    asked = _picks_noted(monkeypatch)
+    assert gpus.devices_for(_cuda(any_free_gpu=True)) == [0, 1]
+    assert asked == []
+
+
+def test_a_tool_uses_its_own_first_device_where_the_limit_cannot_be_worked_out(
+    monkeypatch, tmp_path
+):
+    """Numbers on GPUs of different models, without ``CUDA_DEVICE_ORDER=PCI_BUS_ID``:
+    only CUDA can say which GPUs they mean. A launch is refused, since it can say what
+    to set. A process the queue did not start is not: it uses the first GPU it can
+    see, as before "any free GPU" was the default, and asks neither the pick nor
+    PyTorch."""
+    _two_models(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    asked = _picks_noted(monkeypatch)
+    assert gpus.devices_for(_cuda(any_free_gpu=True)) == [0]
+    assert asked == []
+    with pytest.raises(ValueError, match="GPUs are of different models"):
+        gpus.allowed_gpus(_cuda(any_free_gpu=True))  # the launch is still refused
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "7", "none", "1,1", "MIG-GPU-00000001-d72c-4106-c12f-20bd9faed9f6/1/0"],
+)
+def test_a_tool_uses_its_own_first_device_where_the_variable_names_no_gpu(
+    value, monkeypatch, tmp_path
+):
+    """The variable names no GPU the queue could hand out. The tool is given its own
+    device 0, and CUDA says what it says for that variable: the pick never names a
+    GPU the variable does not."""
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", value)
+    gpu_readings.pytorch_must_not_be_asked(monkeypatch)
+    asked = _picks_noted(monkeypatch)
+    assert gpus.devices_for(_cuda(any_free_gpu=True)) == [0]
+    assert asked == []
+
+
 def test_devices_for_any_free_gpu_in_a_process_the_queue_started_is_refused(
     monkeypatch, tmp_path
 ):
@@ -330,6 +460,291 @@ def test_own_pids_are_this_process_alone_when_its_children_cannot_be_listed(
 
 def test_own_pids_of_the_real_process_hold_its_own_pid():
     assert os.getpid() in gpus._own_pids()
+
+
+# --- which GPUs a step may be given (#285) -------------------------------------------- #
+def _three_of_one_model(monkeypatch, tmp_path) -> None:
+    gpu_readings.use(monkeypatch, tmp_path, *(gpu_readings.gpu(n) for n in (0, 1, 2)))
+
+
+def _two_models(monkeypatch, tmp_path) -> None:
+    gpu_readings.use(
+        monkeypatch,
+        tmp_path,
+        gpu_readings.gpu(0, name="NVIDIA RTX A6000"),
+        gpu_readings.gpu(1, name="NVIDIA GeForce RTX 2080 Ti"),
+        gpu_readings.gpu(2, name="NVIDIA GeForce RTX 2080 Ti"),
+    )
+
+
+@pytest.mark.parametrize(
+    "compute, allowed",
+    [
+        (_cuda(any_free_gpu=True), "any"),
+        (_cuda([2, 0]), [2, 0]),
+        # A record made before the queue names no GPU, which the queue reads as GPU 0.
+        (_cuda(None), [0]),
+        (_cuda([]), [0]),
+        (ComputeTarget("mps", None, None, None), ["mps"]),
+        (ComputeTarget("cpu", None, None, None), []),
+        (None, []),
+    ],
+    ids=[
+        "any free GPU",
+        "numbers",
+        "no GPU named",
+        "none listed",
+        "mps",
+        "cpu",
+        "none",
+    ],
+)
+def test_allowed_gpus_has_five_answers(compute, allowed, monkeypatch, tmp_path):
+    _three_of_one_model(monkeypatch, tmp_path)
+    assert gpus.allowed_gpus(compute) == allowed
+
+
+def test_allowed_gpus_of_a_step_that_needs_no_gpu_never_reads_the_variable(
+    monkeypatch, tmp_path
+):
+    """A refusal is for a step that needs a GPU. Work on the CPU, and on a Mac's GPU,
+    is added whatever the variable holds."""
+    _two_models(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")  # a number: refused for cuda here
+    assert gpus.allowed_gpus(ComputeTarget("cpu", None, None, None)) == []
+    assert gpus.allowed_gpus(ComputeTarget("mps", None, None, None)) == ["mps"]
+    assert gpus.allowed_gpus(None) == []
+
+
+def test_with_no_variable_set_nothing_is_hidden(monkeypatch, tmp_path):
+    _three_of_one_model(monkeypatch, tmp_path)
+    assert gpus.user_visible_gpus() is None
+
+
+def test_a_grant_is_no_limit(monkeypatch, tmp_path):
+    """With ``DETAIL_GPUS`` set the variable is the GPUs the queue gave this process (a
+    coordinator that adds a run), not something the user hid."""
+    _three_of_one_model(monkeypatch, tmp_path)
+    _given(monkeypatch, gpu_readings.uuid(1), "1")
+    assert gpus.user_visible_gpus() is None
+    assert gpus.allowed_gpus(_cuda(any_free_gpu=True)) == "any"
+    assert gpus.allowed_gpus(_cuda([0])) == [0]
+
+
+@pytest.mark.parametrize(
+    "state, error",
+    [
+        ("skipped", None),  # every Mac
+        ("none", "no NVIDIA driver library (NVML) was found"),
+        ("unreadable", "the driver did not answer"),
+    ],
+)
+def test_no_limit_is_read_where_the_gpus_cannot_be_read(
+    state, error, monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path, state=state, error=error)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    assert gpus.user_visible_gpus() is None
+    assert gpus.allowed_gpus(_cuda(any_free_gpu=True)) == "any"
+
+
+def test_numbers_name_nvidia_smis_gpus_when_every_gpu_is_one_model(
+    monkeypatch, tmp_path
+):
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", " 2, 0 ")
+    assert gpus.user_visible_gpus() == [2, 0]
+
+
+def test_numbers_name_nvidia_smis_gpus_under_pci_bus_order(monkeypatch, tmp_path):
+    _two_models(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,1")
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    assert gpus.user_visible_gpus() == [2, 1]
+
+
+@pytest.mark.parametrize("order", [None, "FASTEST_FIRST"])
+def test_numbers_on_gpus_of_different_models_are_refused_not_guessed(
+    order, monkeypatch, tmp_path
+):
+    """CUDA's own numbers put the fastest GPU first, and only a process that starts
+    CUDA can say which GPUs they mean."""
+    _two_models(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    if order is not None:
+        monkeypatch.setenv("CUDA_DEVICE_ORDER", order)
+    for compute in (_cuda(any_free_gpu=True), _cuda([1]), _cuda(None)):
+        with pytest.raises(ValueError) as refused:
+            gpus.allowed_gpus(compute)
+        assert str(refused.value) == (
+            "CUDA_VISIBLE_DEVICES is 0,1 and this computer's GPUs are of different "
+            "models, so Detail cannot tell which GPUs those numbers mean. Set "
+            "CUDA_DEVICE_ORDER=PCI_BUS_ID as well, or name the GPUs by UUID "
+            "(nvidia-smi -L)."
+        )
+
+
+def test_uuids_name_their_gpus_whatever_the_models_and_the_order(monkeypatch, tmp_path):
+    """As ``nvidia-smi -L`` prints one, without ``GPU-`` in front, in another letter
+    case, or only its start, where that fits a single GPU."""
+    _two_models(monkeypatch, tmp_path)
+    whole = gpu_readings.uuid(2)
+    bare = gpu_readings.uuid(0).removeprefix("GPU-").upper()
+    start = gpu_readings.uuid(1)[: len("GPU-00000001")]
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", f"{whole},{bare},{start}")
+    assert gpus.user_visible_gpus() == [2, 0, 1]
+
+
+@pytest.mark.parametrize(
+    "value, named",
+    [
+        ("1,7,0", [1]),  # 7 is no GPU of this computer
+        ("1,-1,0", [1]),
+        ("1,,0", [1]),
+        ("1,GPU-0000000,0", [1]),  # the start of all three: it fits no single GPU
+        ("1,GPU-,0", [1]),
+        ("1,MIG-GPU-00000000/1/0,0", [1]),  # a MIG device after a GPU ends the reading
+        ("", []),
+        ("none", []),
+        ("7", []),
+    ],
+)
+def test_entries_are_read_up_to_the_first_that_names_no_gpu(
+    value, named, monkeypatch, tmp_path
+):
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", value)
+    assert gpus.user_visible_gpus() == named
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["2,2,0", "2,0,2", f"1,{gpu_readings.uuid(1)}", "0,GPU-00000000"],
+)
+def test_a_gpu_named_twice_shows_no_gpu_as_under_cuda(value, monkeypatch, tmp_path):
+    """CUDA refuses a variable that names one GPU twice, wherever the second naming
+    is, and a process under it sees no GPU (measured: ``0,0``, ``1,1,0`` and ``0,1,0``
+    each give a device count of 0). So the variable names none here either: read up to
+    the repeat, a run would be queued for a GPU that its own process cannot see."""
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", value)
+    assert gpus.user_visible_gpus() == []
+    with pytest.raises(ValueError) as refused:
+        gpus.allowed_gpus(_cuda(any_free_gpu=True))
+    assert str(refused.value) == (
+        f"CUDA_VISIBLE_DEVICES ({value}) hides every GPU of this computer from "
+        "Detail. Start Detail without that variable, or choose the CPU."
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "MIG-GPU-00000001-d72c-4106-c12f-20bd9faed9f6/1/0",  # the older form
+        "MIG-41b44c58-d72c-4106-c12f-20bd9faed9f6",  # a MIG device's own UUID
+        " mig-41b44c58-d72c-4106-c12f-20bd9faed9f6 ,0",
+    ],
+)
+def test_a_mig_device_first_is_refused_in_its_own_words(value, monkeypatch, tmp_path):
+    """A MIG device is a slice of a GPU. The queue hands out whole GPUs, so it cannot
+    give that slice to a run, and "hides every GPU" would be the wrong sentence: the
+    user hid nothing."""
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", value)
+    for compute in (_cuda(any_free_gpu=True), _cuda([0]), _cuda(None)):
+        with pytest.raises(ValueError) as refused:
+            gpus.allowed_gpus(compute)
+        assert str(refused.value) == (
+            f"CUDA_VISIBLE_DEVICES ({value}) names a MIG device, which Detail's queue "
+            "cannot hand out. Start Detail without that variable, or choose the CPU."
+        )
+    with pytest.raises(ValueError, match="names a MIG device"):
+        gpus.user_visible_gpus()
+    # Work that needs no GPU is added all the same.
+    assert gpus.allowed_gpus(ComputeTarget("cpu", None, None, None)) == []
+
+
+def test_any_free_gpu_becomes_the_gpus_the_variable_names_in_its_order(
+    monkeypatch, tmp_path
+):
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,1")
+    assert gpus.allowed_gpus(_cuda(any_free_gpu=True)) == [2, 1]
+
+
+def test_a_run_that_names_no_gpu_gets_the_first_the_variable_names(
+    monkeypatch, tmp_path
+):
+    """In place of GPU 0: the first GPU a process under that variable could see."""
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,1")
+    assert gpus.allowed_gpus(_cuda(None)) == [2]
+
+
+def test_named_gpus_the_variable_lets_through_are_kept_as_named(monkeypatch, tmp_path):
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,1")
+    assert gpus.allowed_gpus(_cuda([1, 2])) == [1, 2]
+
+
+def test_a_named_gpu_the_variable_leaves_out_is_refused(monkeypatch, tmp_path):
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,1")
+    with pytest.raises(ValueError) as refused:
+        gpus.allowed_gpus(_cuda([1, 0]))
+    assert str(refused.value) == (
+        "GPU 0 is hidden from Detail by CUDA_VISIBLE_DEVICES (2,1). Choose one of GPU "
+        "1, 2, or start Detail without that variable."
+    )
+
+
+@pytest.mark.parametrize("value", ["", "7", "none"])
+def test_a_variable_that_names_no_gpu_of_this_computer_refuses_every_gpu_launch(
+    value, monkeypatch, tmp_path
+):
+    _three_of_one_model(monkeypatch, tmp_path)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", value)
+    for compute in (_cuda(any_free_gpu=True), _cuda([0]), _cuda(None)):
+        with pytest.raises(ValueError) as refused:
+            gpus.allowed_gpus(compute)
+        assert str(refused.value) == (
+            f"CUDA_VISIBLE_DEVICES ({value}) hides every GPU of this computer from "
+            "Detail. Start Detail without that variable, or choose the CPU."
+        )
+    # Work that needs no GPU is added all the same.
+    assert gpus.allowed_gpus(ComputeTarget("cpu", None, None, None)) == []
+
+
+# --- the GPUs a worker records in its job.json (#285) --------------------------------- #
+def test_a_worker_records_the_gpus_it_was_given_with_their_names(monkeypatch, tmp_path):
+    _two_models(monkeypatch, tmp_path)
+    _given(monkeypatch, f"{gpu_readings.uuid(2)},{gpu_readings.uuid(0)}", "2,0")
+    assert gpus.job_gpus("cuda") == [
+        {
+            "index": 2,
+            "uuid": gpu_readings.uuid(2),
+            "name": "NVIDIA GeForce RTX 2080 Ti",
+        },
+        {"index": 0, "uuid": gpu_readings.uuid(0), "name": "NVIDIA RTX A6000"},
+    ]
+
+
+def test_a_worker_given_gpus_it_cannot_read_records_them_without_a_name(monkeypatch):
+    _given(monkeypatch, gpu_readings.uuid(1), "1")  # the session's reading: no driver
+    assert gpus.job_gpus("cuda") == [
+        {"index": 1, "uuid": gpu_readings.uuid(1), "name": ""}
+    ]
+
+
+@pytest.mark.parametrize("backend", ["cpu", "cuda", None])
+def test_a_worker_given_no_gpu_records_none(backend, monkeypatch):
+    """Also under a ``CUDA_VISIBLE_DEVICES`` the user set: it is no grant."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", gpu_readings.uuid(0))
+    assert gpus.job_gpus(backend) == []
+
+
+def test_a_worker_on_a_macs_gpu_records_the_one_mps_entry():
+    assert gpus.job_gpus("mps") == [{"index": 0, "uuid": "mps", "name": "Apple GPU"}]
 
 
 # --- and back: the number a record holds and a person reads ---------------------------- #

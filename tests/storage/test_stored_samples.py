@@ -339,16 +339,39 @@ def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
     experiment at 2, and the job queue's two files, which the set built by the queue's
     last part (#287) will hold. An entry's environment file stays: it is a user's own
     environment, so no set holds one. The experiment lock's two files were one until
-    v1.2.0's set."""
+    v1.2.0's set.
+
+    Two lines are a new revision of a number the sets do hold: a worker's ``gpus`` in
+    ``job.json`` and the ``run.yaml`` of a one-recording run, both written from #285
+    on. A set holds such a file at its number, so what is checked for them is the
+    shape: no set's files of the format add up to the revision that waits.
+
+    What a waiting run says of its queue (#285) adds one of each: the queue's id file,
+    one more file of the queue's folder, and a new revision of a run's libraries
+    reference, with the members that say where the run waits."""
     assert sorted(shapes.NO_SAMPLE_YET) == [
         ("experiment_config", 2, 1),
+        ("job_envelope", 1, 3),
+        ("processing_run", 1, 2),
         ("queue_env", 1, 1),
         ("queue_file", 1, 1),
+        ("queue_id", 1, 1),
         ("queue_request", 1, 1),
+        ("run_libraries", 1, 2),
     ]
     found = shapes.units(placed)[0]
-    for name, number, _revision in shapes.NO_SAMPLE_YET:
+    derived = shapes.derive_set(placed)
+    for name, number, revision in shapes.NO_SAMPLE_YET:
         row = formats.get(name)
+        assert row.current == number
+        waiting = shapes.newest(row)
+        assert (waiting.number, waiting.revision) == (number, revision)
+        if shapes.in_a_set(row) != waiting:
+            assert shapes.load(name, waiting) != derived.get(name), (
+                f"a set holds {name} at {number}.{revision}: name the set on its "
+                "ShapeChange and remove the line from NO_SAMPLE_YET"
+            )
+            continue
         held = {
             records.record_number(placed / unit, name)
             for unit, match in found.items()
@@ -358,7 +381,6 @@ def test_the_shapes_no_set_holds_are_named_and_still_missing(placed):
             f"a set holds {name} at {number}: name the set on its ShapeChange and "
             "remove the line from NO_SAMPLE_YET"
         )
-        assert row.current == number
 
 
 def test_a_shape_change_with_no_saved_shape_is_reported():

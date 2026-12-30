@@ -3,13 +3,22 @@ queue*), beside ``tests/code_stand_in.py`` and ``tests/lock_stand_in.py``.
 
 - **Stand-in entries**, built with the one builder of an entry
   (``queue_store.entry_for_run``): a single job (:func:`job_entry`) and a run over
-  recordings (:func:`run_entry`).
+  recordings (:func:`run_entry`). Each is built as a launch leaves one: with the
+  environment of this process saved for it (:func:`env_file`), since the scheduler
+  starts nothing for an entry whose saved environment is missing. A test of that rule
+  takes the file away.
 - **A stand-in start** (:class:`Starts`), for a test that drives a ``Scheduler`` in its
   own process: in place of ``local.start_detached`` it starts a small sleeping Python
   with the run directory on its command line, and writes down the call.
 - **A stand-in job** a real scheduler can start as today's worker
   (:func:`write_job_runner`, :func:`prepare_job`).
 - **A wait for a state of ``queue.json``** (:func:`wait_queue`), with a hang detector.
+- **A launch with no scheduler** (:func:`adds_nothing`): the add to the queue is written
+  down and nothing is sent, for a test of what a launch checks and writes.
+- **A coordinator with no scheduler** (:class:`GivesInTurn`): a stand-in for an
+  orchestrator's link to the queue, which gives its pieces something one after another,
+  for a test that drives ``RunOrchestrator`` or ``DistillOrchestrator`` in its own
+  process.
 - **What a scheduler left running** (:func:`left_running`, :func:`stop_left_running`):
   the body of the fixture that lets no test leave a scheduler behind
   (``conftest._no_scheduler_outlives_its_test``).
@@ -57,6 +66,19 @@ def launch(runner_modules=(), code=None) -> dict:
     return copy.to_launch(runner_modules=runner_modules)
 
 
+def env_file(entry: dict) -> Path:
+    """Where the environment of the launch of ``entry`` is saved in the queue folder."""
+    return queue_store.queue_dir() / queue_store.ENV_DIRNAME / f"{entry['id']}.json"
+
+
+def _as_launched(entry: dict) -> dict:
+    """What every launch does before its ``add``: save this process's environment for
+    the entry (``queue_store.write_launch_env``). The one place a stand-in entry gets
+    its file, so every one has it unless a test takes it away."""
+    queue_store.write_launch_env(entry["id"])
+    return entry
+
+
 def job_entry(
     experiment_dir: Path,
     *,
@@ -78,13 +100,15 @@ def job_entry(
         allowed_gpus=allowed_gpus if gpus_wanted else [],
         pieces=(("job", None, gpus_wanted),),
     )
-    return queue_store.entry_for_run(
-        experiment_dir,
-        "job",
-        [step],
-        label=label,
-        launch=launch() if launch_ is None else launch_,
-        added_from="api",
+    return _as_launched(
+        queue_store.entry_for_run(
+            experiment_dir,
+            "job",
+            [step],
+            label=label,
+            launch=launch() if launch_ is None else launch_,
+            added_from="api",
+        )
     )
 
 
@@ -110,13 +134,15 @@ def run_entry(
         allowed_gpus=allowed_gpus,
         pieces=pieces or tuple((rid, rid, gpus_wanted) for rid in recordings),
     )
-    return queue_store.entry_for_run(
-        experiment_dir,
-        entry_kind,
-        [step],
-        label=module_id,
-        launch=launch(),
-        added_from="api",
+    return _as_launched(
+        queue_store.entry_for_run(
+            experiment_dir,
+            entry_kind,
+            [step],
+            label=module_id,
+            launch=launch(),
+            added_from="api",
+        )
     )
 
 
@@ -125,6 +151,115 @@ def make_run_dirs(entry: dict) -> Path:
     run_dir = Path(entry["experiment_dir"]) / entry["steps"][0]["run_dir"]
     run_dir.mkdir(parents=True, exist_ok=True)
     return run_dir
+
+
+# --- a launch, and a coordinator, with no scheduler ------------------------------------ #
+def adds_nothing(monkeypatch) -> list[dict]:
+    """Stand in for the add to the queue: ``local.add_run``, which every launch adds its
+    run through (``LocalExecutor.submit`` calls it for a single job). The entry is
+    written down and nothing is sent, so no scheduler starts and the run waits for
+    ever, ``pending``. For a test of what a launch checks and writes.
+
+    Returns:
+        The entries added, in order.
+    """
+    added: list[dict] = []
+
+    def add_run(run_dir, entry, *, code) -> str:
+        added.append(dict(entry))
+        return entry["id"]
+
+    monkeypatch.setattr(local, "add_run", add_run)
+    return added
+
+
+def grant(key: str = "job") -> local.Grant:
+    """What a test gives a piece it starts itself: no queue entry, and no GPU."""
+    return local.Grant(None, 1, key, ())
+
+
+class GivesInTurn:
+    """A stand-in for a coordinator's link to the queue
+    (``executor/queue_link.QueueLink``), for a test that drives an orchestrator in its
+    own process, with no scheduler.
+
+    It holds the pieces ``keys`` and gives them something ``at_once`` at a time, in
+    order, as a scheduler hands out one GPU: a piece is ``starting`` when it is given,
+    ``running`` once the orchestrator says ``started``, and ``done`` at its
+    ``finished``, which lets the next one be given. What the orchestrator tells it is in
+    ``told``, as ``(kind, body)``.
+    """
+
+    entry_id = None
+
+    def __init__(self, *keys: str, at_once: int = 1) -> None:
+        self._pieces = [
+            {
+                "key": key,
+                "recording_id": key,
+                "state": "waiting",
+                "gpus": [],
+                "granted_at": None,
+            }
+            for key in keys
+        ]
+        self._at_once = at_once
+        self._given = 0
+        self.told: list[tuple[str, dict]] = []
+
+    def _piece(self, key: str) -> dict | None:
+        return next((p for p in self._pieces if p["key"] == key), None)
+
+    def tell(self, kind: str, **body) -> None:
+        self.told.append((kind, body))
+        piece = self._piece(body.get("key"))
+        if piece is None:
+            return
+        if kind == "started":
+            piece["state"] = "running"
+        elif kind == "finished":
+            piece["state"] = "done"
+            piece["status"] = body.get("status")
+
+    def flush(self) -> bool:
+        return True
+
+    def drain(self, timeout_s: float = 0.0) -> bool:
+        return True
+
+    def cancel(self, key: str) -> None:
+        """Cancel a piece that still waits, as a cancel of one recording does."""
+        self._piece(key)["state"] = "cancelled"
+
+    def ask_cancel(self, key: str) -> None:
+        """Write a cancel on a piece, as the scheduler does for a cancel of one
+        recording that comes once the piece was given something: the piece keeps its
+        state until the orchestrator says ``finished``."""
+        self._piece(key)[queue_store.CANCEL_REQUESTED] = True
+
+    def pieces(self) -> list[dict]:
+        busy = sum(p["state"] in ("starting", "running") for p in self._pieces)
+        for piece in self._pieces:
+            if busy >= self._at_once:
+                break
+            if piece["state"] == "waiting":
+                self._given += 1
+                piece["state"] = "starting"
+                piece["granted_at"] = f"grant {self._given}"
+                busy += 1
+        return [dict(piece) for piece in self._pieces]
+
+    def wait_for_change(self, tick_s: float) -> None:
+        time.sleep(tick_s)
+
+    def grant(self, piece: dict) -> local.Grant:
+        return grant(piece["key"])
+
+    def kinds(self, key: str | None = None) -> list[str]:
+        """The kinds of request told, in order; only those about ``key`` when given."""
+        return [
+            kind for kind, body in self.told if key is None or body.get("key") == key
+        ]
 
 
 # --- stand-in processes ---------------------------------------------------------------- #
@@ -213,6 +348,7 @@ def run(job, run_dir, progress_cb, stop_event):
     run_dir = Path(run_dir)
     told = {
         "pid": os.getpid(),
+        "parent_pid": os.getppid(),
         "python": sys.executable,
         "argv": sys.argv,
         "env": dict(os.environ),
@@ -329,8 +465,11 @@ def stop_left_running(folder: Path) -> list[int]:
     to be gone. Returns what was stopped."""
     left = left_running(folder)
     for pid in left:
-        if os.name != "nt" and os.getpgid(pid) == os.getpgid(0):
-            continue  # in the test runner's own group: stopping its tree would stop us
+        try:
+            if os.name != "nt" and os.getpgid(pid) == os.getpgid(0):
+                continue  # in the test runner's own group: stopping its tree would stop us
+        except ProcessLookupError:
+            continue  # it ended since it was found: nothing is left to stop
         local._kill_tree(pid, force=True)
     deadline = time.monotonic() + WAIT_S
     for pid in left:

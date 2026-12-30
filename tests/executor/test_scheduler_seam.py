@@ -42,6 +42,7 @@ _WRITERS = {
     "save_record",
     "update_record",
     "create_record_exclusive",
+    "create_record_whole",
 }
 _FORBIDDEN_NAME = "import_runner_modules"
 _FORBIDDEN_PACKAGE = "detail.pipeline"
@@ -123,6 +124,7 @@ def test_only_the_scheduler_writes_the_queue_file_and_in_one_place():
         'records.save_record(path, "queue_file", queue)',
         'records.update_record(path, "queue_file", change)',
         '_core.create_record_exclusive(path, "queue_file", body)',
+        'records.create_record_whole(path, "queue_file", body)',
         'records.write_record(path, format="queue_file", body=queue)',
         'records.write_record(\n    path,\n    "queue_file",\n    queue,\n)',
     ],

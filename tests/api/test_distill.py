@@ -14,7 +14,12 @@ import types
 import pytest
 
 from detail.api.experiment import DistillOrchestrator, Experiment
+from detail.api.experiment import distill_allowed_gpus
+from detail.core.errors import QueueRefusedError
+from detail.executor import local
+from detail.executor.queue_link import QueueLink
 from detail.core.dataclasses import (
+    ComputeTarget,
     LabelingClass,
     LabelingProgressEvent,
     TrainingProgressEvent,
@@ -22,9 +27,26 @@ from detail.core.dataclasses import (
 from detail.core.registries import TRAINERS
 from detail.core.utils import default_compute
 from detail.storage import distill_runs as distill_store
+from tests import gpu_readings
+from tests import queue_stand_in
 
 
 # --- fakes / helpers -------------------------------------------------------- #
+@pytest.fixture(autouse=True)
+def _no_scheduler(monkeypatch):
+    """An orchestrator driven in this process has no scheduler behind it. Its two stages
+    are given their pieces at once (``queue_stand_in.GivesInTurn``), so each starts when
+    the orchestrator reaches it, and its looks at the queue come without a wait."""
+    monkeypatch.setattr(
+        QueueLink,
+        "from_environment",
+        classmethod(
+            lambda cls: queue_stand_in.GivesInTurn("label", "train", at_once=2)
+        ),
+    )
+    monkeypatch.setattr("detail.api.experiment.SCHEDULER_TICK_S", 0.01)
+
+
 class _FakeRun:
     """Stand-in for the DatasetRun / ModelRun handle the orchestrator drives."""
 
@@ -157,20 +179,12 @@ def _pass_validation(proj, monkeypatch):
     )
 
 
-def test_distill_reserves_record_then_spawns_the_distill_coordinator(
+def test_distill_writes_its_record_pending_then_adds_the_run_to_the_queue(
     tmp_path, monkeypatch
 ):
     proj = Experiment.create("p", tmp_path)
     _pass_validation(proj, monkeypatch)
-    captured = {}
-
-    def _fake_spawn(
-        run_dir, runner_modules, entrypoint="detail.executor.coordinator", *, code
-    ):
-        captured["entrypoint"] = entrypoint
-        return 4321
-
-    monkeypatch.setattr("detail.api.experiment.spawn_coordinator", _fake_spawn)
+    added = queue_stand_in.adds_nothing(monkeypatch)
     proj.distill(
         "m",
         classes=[LabelingClass(0, "mouse", "a mouse")],
@@ -178,24 +192,47 @@ def test_distill_reserves_record_then_spawns_the_distill_coordinator(
         source_recording_ids=["recording_001"],
         trainer_id="faketrainer",
     )
-    assert captured["entrypoint"] == "detail.executor.distill_coordinator"
+    # One entry of kind distill: one step, its two stages as the pieces. The compute
+    # here is the CPU, so neither piece wants a GPU.
+    [entry] = added
+    [step] = entry["steps"]
+    assert (entry["kind"], entry["label"], step["kind"]) == (
+        "distill",
+        "distill",
+        "distill",
+    )
+    assert (step["run_id"], step["run_dir"]) == ("distill_001", "distill/distill_001")
+    assert [(p["key"], p["gpus_wanted"]) for p in step["pieces"]] == [
+        ("label", 0),
+        ("train", 0),
+    ]
+    assert (step["allowed_gpus"], entry["record_before"]) == ([], None)
+    # It reads its source recordings' video, so none can be deleted while it waits.
+    assert step["inputs"] == [
+        {
+            "recording_id": "recording_001",
+            "module_id": "recording",
+            "run_id": "recording_001",
+        }
+    ]
+    # The launch started nothing: the record waits, and no coordinator has a pid.
     rec = distill_store.read_run(proj.dir, "distill_001")
-    assert rec["status"] == "running"
+    assert rec["status"] == "pending"
     assert rec["stages"]["label"]["status"] == "pending"
     assert rec["stages"]["train"]["status"] == "pending"
     assert rec["config"]["classes"][0]["prompt"] == "a mouse"
-    assert distill_store.read_coordinator_pid(proj.dir, "distill_001") == 4321
+    assert distill_store.read_coordinator_pid(proj.dir, "distill_001") is None
 
 
-def test_distill_spawn_failure_marks_run_failed(tmp_path, monkeypatch):
+def test_a_distill_the_queue_refuses_leaves_no_record(tmp_path, monkeypatch):
     proj = Experiment.create("p", tmp_path)
     _pass_validation(proj, monkeypatch)
 
-    def _boom(*_a, **_k):
-        raise OSError("cannot fork")
+    def _refused(run_dir, entry, *, code):
+        raise QueueRefusedError("an older Detail is still finishing its work")
 
-    monkeypatch.setattr("detail.api.experiment.spawn_coordinator", _boom)
-    with pytest.raises(OSError):
+    monkeypatch.setattr(local, "add_run", _refused)
+    with pytest.raises(QueueRefusedError, match="an older Detail"):
         proj.distill(
             "m",
             classes=[LabelingClass(0, "mouse", "a mouse")],
@@ -203,9 +240,8 @@ def test_distill_spawn_failure_marks_run_failed(tmp_path, monkeypatch):
             source_recording_ids=["recording_001"],
             trainer_id="faketrainer",
         )
-    rec = distill_store.read_run(proj.dir, "distill_001")
-    assert rec["status"] == "failed"
-    assert "coordinator failed to launch" in (rec.get("error") or "")
+    assert distill_store.list_runs(proj.dir) == []
+    assert not distill_store.run_dir(proj.dir, "distill_001").exists()
 
 
 # --- orchestrator: fold + phase order + failure + resume -------------------- #
@@ -221,10 +257,10 @@ def test_orchestrator_folds_progress_and_advances_phases(tmp_path, monkeypatch):
         TrainingProgressEvent(5, 5, {"box_map50": 0.9}, 0.5, 0.0, None),
     ]
     monkeypatch.setattr(
-        proj, "label_dataset", lambda **kw: _FakeRun("dataset_001", label_events)
+        proj, "_start_label_dataset", lambda **kw: _FakeRun("dataset_001", label_events)
     )
     monkeypatch.setattr(
-        proj, "train_model", lambda **kw: _FakeRun("model_001", train_events)
+        proj, "_start_train_model", lambda **kw: _FakeRun("model_001", train_events)
     )
 
     emitted = []
@@ -253,10 +289,10 @@ def test_orchestrator_fails_the_run_when_a_stage_fails(tmp_path, monkeypatch):
     trained = []
     monkeypatch.setattr(
         proj,
-        "label_dataset",
+        "_start_label_dataset",
         lambda **kw: _FakeRun("dataset_001", [], status="failed", error="boom"),
     )
-    monkeypatch.setattr(proj, "train_model", lambda **kw: trained.append(kw))
+    monkeypatch.setattr(proj, "_start_train_model", lambda **kw: trained.append(kw))
 
     DistillOrchestrator(proj, "distill_001", record, lambda _p: None).run()
 
@@ -286,8 +322,8 @@ def test_orchestrator_resume_skips_a_complete_dataset(tmp_path, monkeypatch):
         train_calls.append(kw)
         return _FakeRun("model_002", [TrainingProgressEvent(5, 5, {}, 0.1, 0.0, None)])
 
-    monkeypatch.setattr(proj, "label_dataset", _label)
-    monkeypatch.setattr(proj, "train_model", _train)
+    monkeypatch.setattr(proj, "_start_label_dataset", _label)
+    monkeypatch.setattr(proj, "_start_train_model", _train)
 
     DistillOrchestrator(proj, "distill_001", record, lambda _p: None).run()
 
@@ -446,8 +482,8 @@ def _distill_at_epoch_14(proj, monkeypatch, *, train_eta):
         [(14 * 62.0, TrainingProgressEvent(14, 100, {}, 868.0, train_eta, None))],
         clock,
     )
-    monkeypatch.setattr(proj, "label_dataset", lambda **kw: label)
-    monkeypatch.setattr(proj, "train_model", lambda **kw: train)
+    monkeypatch.setattr(proj, "_start_label_dataset", lambda **kw: label)
+    monkeypatch.setattr(proj, "_start_train_model", lambda **kw: train)
     emitted = []
     DistillOrchestrator(proj, "distill_001", record, emitted.append).run()
     return emitted
@@ -577,7 +613,7 @@ def test_distill_with_no_recordings_named_samples_those_with_video(
             },
         },
     )
-    monkeypatch.setattr("detail.api.experiment.spawn_coordinator", lambda *a, **k: 4321)
+    queue_stand_in.adds_nothing(monkeypatch)
     proj.distill(
         "m",
         classes=[LabelingClass(0, "mouse", "a mouse")],
@@ -595,9 +631,7 @@ def test_a_distill_records_its_negative_prompt_and_labels_with_it(
     """The prompt is recorded on the run and reaches the label stage, which adds the class."""
     proj = Experiment.create("p", tmp_path)
     _pass_validation(proj, monkeypatch)
-    monkeypatch.setattr(
-        "detail.api.experiment.spawn_coordinator", lambda *_a, **_k: 4321
-    )
+    queue_stand_in.adds_nothing(monkeypatch)
     proj.distill(
         "m",
         classes=[LabelingClass(0, "mouse", "a mouse")],
@@ -614,7 +648,7 @@ def test_a_distill_records_its_negative_prompt_and_labels_with_it(
     labelled = {}
     monkeypatch.setattr(
         proj,
-        "label_dataset",
+        "_start_label_dataset",
         lambda **kw: labelled.update(kw) or _FakeRun("dataset_001", [], "failed"),
     )
     DistillOrchestrator(proj, "distill_001", record, lambda _p: None).run()
@@ -628,7 +662,7 @@ def test_a_distill_recorded_before_the_field_labels_without_one(tmp_path, monkey
     labelled = {}
     monkeypatch.setattr(
         proj,
-        "label_dataset",
+        "_start_label_dataset",
         lambda **kw: labelled.update(kw) or _FakeRun("dataset_001", [], "failed"),
     )
     DistillOrchestrator(proj, "distill_001", record, lambda _p: None).run()
@@ -651,7 +685,7 @@ def test_label_dataset_adds_the_negative_class_to_the_job(tmp_path, monkeypatch)
     submitted = []
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job, code: submitted.append(job),
+        lambda self, job, code, entry: submitted.append(job),
     )
     proj.label_dataset(
         "d",
@@ -666,3 +700,200 @@ def test_label_dataset_adds_the_negative_class_to_the_job(tmp_path, monkeypatch)
         (1, "cable", "cable"),
     ]
     assert job.negative_classes == ["cable"]
+
+
+# --- the GPUs a distill's one step may use (§6 *Handing out GPUs*) ------------ #
+# The class: one stage's GPUs named, and the launch refused. A distill has two
+# computes and its step in the queue has one list for both. "Any free GPU" names no
+# number, so it never differs from the numbers the other stage names: since it became
+# what a stage left out means, a refusal there refused `--label-device 0` alone.
+def _cuda(numbers=None, *, any_free_gpu=False) -> ComputeTarget:
+    return ComputeTarget("cuda", numbers, None, None, any_free_gpu=any_free_gpu)
+
+
+_ANY = _cuda(any_free_gpu=True)
+_CPU = ComputeTarget.cpu()
+
+
+@pytest.mark.parametrize(
+    "labeling, training, allowed",
+    [
+        (_ANY, _ANY, "any"),
+        (_cuda([0]), _ANY, [0]),  # --label-device 0, the training device left out
+        (_ANY, _cuda([1, 2]), [1, 2]),  # --train-device 1,2 alone
+        (_cuda([0, 1]), _cuda([0, 1]), [0, 1]),
+        (_cuda(None), _ANY, [0]),  # an old record names no GPU: GPU 0
+        (_cuda(None), _cuda([0]), [0]),
+        (_CPU, _cuda([1]), [1]),  # labeling needs no GPU: the training's
+        (_ANY, _CPU, "any"),
+        (_CPU, _CPU, []),
+        (None, None, []),
+    ],
+)
+def test_a_distills_step_may_use_the_gpus_its_two_computes_name(
+    labeling, training, allowed, monkeypatch
+):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    assert distill_allowed_gpus(labeling, training) == allowed
+
+
+@pytest.mark.parametrize(
+    "labeling, training, named",
+    [
+        (_cuda([0]), _cuda([1]), "labeling GPU 0, training GPU 1"),
+        (_cuda([0, 1]), _cuda([0]), "labeling GPU 0, 1, training GPU 0"),
+        # A record made before the queue names no GPU, which is GPU 0.
+        (_cuda(None), _cuda([1]), "labeling GPU 0, training GPU 1"),
+    ],
+)
+def test_a_distill_whose_computes_name_different_gpu_numbers_is_refused(
+    labeling, training, named, monkeypatch
+):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    with pytest.raises(ValueError) as refused:
+        distill_allowed_gpus(labeling, training)
+    assert str(refused.value) == (
+        "A distill's labeling and its training use the same GPUs, and these differ: "
+        f"{named}. Choose the same for both."
+    )
+
+
+def test_a_cuda_visible_devices_the_user_set_still_limits_a_distill(
+    monkeypatch, tmp_path
+):
+    """The limit is read through ``gpus.allowed_gpus``: any free GPU is then the GPUs
+    the variable names, and a named GPU it hides is refused, also when the other stage
+    says any."""
+    gpu_readings.use(
+        monkeypatch, tmp_path, *(gpu_readings.gpu(number) for number in range(3))
+    )
+    monkeypatch.delenv("DETAIL_GPUS", raising=False)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,0")
+    assert distill_allowed_gpus(_ANY, _ANY) == [2, 0]
+    assert distill_allowed_gpus(_cuda([0]), _ANY) == [0]
+    assert distill_allowed_gpus(_ANY, _cuda([2])) == [2]
+    assert distill_allowed_gpus(_CPU, _ANY) == [2, 0]
+    with pytest.raises(ValueError) as refused:
+        distill_allowed_gpus(_ANY, _cuda([1]))
+    assert str(refused.value) == (
+        "GPU 1 is hidden from Detail by CUDA_VISIBLE_DEVICES (2,0). Choose one of "
+        "GPU 0, 2, or start Detail without that variable."
+    )
+    with pytest.raises(
+        ValueError, match="these differ: labeling GPU 2, training GPU 0"
+    ):
+        distill_allowed_gpus(_cuda([2]), _cuda([0]))
+
+
+# --- a resume counts only the stages that still have to run ------------------- #
+# The class: a rule about a run's two stages, asked of a stage that is done. A distill
+# made before the queue could label on one GPU and train on another. Its step in the
+# queue has one list of GPUs, so two that differ are refused at a launch. A resume
+# whose labeling is complete runs the training alone: asked about both, it could never
+# be resumed, whatever the user chose.
+def _resumed_step(
+    experiment, monkeypatch, *, labeling, training, stages, keypoints=False
+) -> dict:
+    """Resume a failed distill whose record names those two computes, with its stages
+    as given, and return the one step of the entry the resume adds. A keypoint
+    distill's labeling compute is its teacher's."""
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    record = _reserve(experiment, status="failed", stages=stages)
+    record["config"].update(
+        label_compute=labeling.to_dict(), train_compute=training.to_dict()
+    )
+    if keypoints:
+        record["kind"] = "keypoints"
+        record["config"]["teacher"] = {"kind": "model", "compute": labeling.to_dict()}
+    distill_store.write_run(experiment.dir, "distill_001", record)
+    added = queue_stand_in.adds_nothing(monkeypatch)
+    experiment.resume_distill("distill_001")
+    [entry] = added
+    [step] = entry["steps"]
+    return step
+
+
+_LABELED = {"status": "complete", "dataset_id": "dataset_001"}
+
+
+@pytest.mark.parametrize(
+    "labeling, training, allowed",
+    [
+        (_cuda([0]), _cuda([1]), [1]),  # --label-device 0 --train-device 1, before
+        (_cuda([0, 1]), _cuda([2]), [2]),
+        (_cuda([0]), _ANY, "any"),  # not held to the GPU the labeling ran on
+        (_cuda(None), _cuda([1]), [1]),  # an old record names no GPU for labeling
+    ],
+)
+def test_a_distill_whose_labeling_is_done_resumes_on_the_training_compute_alone(
+    tmp_path, monkeypatch, labeling, training, allowed
+):
+    experiment = Experiment.create("p", tmp_path)
+    step = _resumed_step(
+        experiment,
+        monkeypatch,
+        labeling=labeling,
+        training=training,
+        stages={
+            "label": dict(_LABELED),
+            "train": {"status": "failed", "model_id": "model_001"},
+        },
+    )
+    assert step["allowed_gpus"] == allowed
+    assert [(piece["key"], piece["gpus_wanted"]) for piece in step["pieces"]] == [
+        ("train", 1)
+    ]
+    assert distill_store.read_run(experiment.dir, "distill_001")["status"] == "pending"
+
+
+def test_a_distill_with_nothing_left_to_train_resumes_on_no_gpu(tmp_path, monkeypatch):
+    """A keypoint distill that failed at its register stage has no job left to start:
+    neither compute counts, and two that differ refuse nothing."""
+    experiment = Experiment.create("p", tmp_path)
+    step = _resumed_step(
+        experiment,
+        monkeypatch,
+        labeling=_cuda([0]),
+        training=_cuda([1]),
+        stages={
+            "label": dict(_LABELED),
+            "train": {"status": "complete", "model_id": "model_001"},
+            "register": {"status": "failed"},
+        },
+        keypoints=True,
+    )
+    assert step["allowed_gpus"] == []
+    assert [(piece["key"], piece["gpus_wanted"]) for piece in step["pieces"]] == [
+        ("train", 0)
+    ]
+
+
+@pytest.mark.parametrize(
+    "label_stage",
+    [
+        {"status": "failed", "dataset_id": "dataset_001"},
+        {"status": "pending", "dataset_id": None},
+        {"status": "complete", "dataset_id": None},  # complete, and names no dataset
+    ],
+)
+def test_a_distill_whose_labeling_still_has_to_run_is_refused_for_two_gpu_numbers(
+    tmp_path, monkeypatch, label_stage
+):
+    experiment = Experiment.create("p", tmp_path)
+    with pytest.raises(ValueError) as refused:
+        _resumed_step(
+            experiment,
+            monkeypatch,
+            labeling=_cuda([0]),
+            training=_cuda([1]),
+            stages={
+                "label": label_stage,
+                "train": {"status": "pending", "model_id": None},
+            },
+        )
+    assert str(refused.value) == (
+        "A distill's labeling and its training use the same GPUs, and these differ: "
+        "labeling GPU 0, training GPU 1. Choose the same for both."
+    )
+    # Refused with its check: nothing was written, and nothing was added.
+    assert distill_store.read_run(experiment.dir, "distill_001")["status"] == "failed"

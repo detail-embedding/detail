@@ -99,6 +99,7 @@ from detail.gui.status_notice import StatusNotice
 from detail.gui.version_history import BuildLabel, VersionHistoryPopover
 from detail.gui.workers import BackgroundCall, import_progress_fraction
 from detail.storage import experiment_lock
+from detail.storage import queue_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
 
@@ -275,6 +276,14 @@ class StatusFacts:
     code_changed: bool | None
 
 
+def _queue_not_woken(error: BaseException) -> None:
+    """The job queue's scheduler could not be started when the app looked for waiting
+    work: Detail's code changed since the app started, the copy of it could not be
+    made, or the process could not be started. That is logged and stops nothing: the
+    next launch starts a scheduler, or says why it cannot."""
+    _log.warning("the job queue's scheduler could not be started: %s", error)
+
+
 def _status_facts(experiment_dir: Path | None) -> StatusFacts:
     """Each fact through its own API, each in its own ``try``: a fact that cannot be read
     stays ``None`` and is logged. Qt-free; runs off the UI thread."""
@@ -447,6 +456,12 @@ class MainWindow(QMainWindow):
         build_worker = BackgroundCall(buildinfo.build_info, receiver=self)  # off-thread
         build_worker.done.connect(self._show_build)
         build_worker.start()
+        # After a restart of the computer nothing starts the job queue's scheduler by
+        # itself, so the app sets waiting runs going once, when it starts (§6 *Reconcile
+        # on open*). Off the UI thread: a scheduler that has to be started is waited for.
+        wake = BackgroundCall(queue_store.wake, receiver=self)
+        wake.failed.connect(_queue_not_woken)
+        wake.start()
 
         # A page-top `?` beside the context label: help for the current screen. Its topic is
         # the navigated node's kind (PAGE_DOCS); hidden for kinds with no doc.
@@ -1498,6 +1513,23 @@ class MainWindow(QMainWindow):
         read_cache.clear_read_cache()
         recording_store.clear_recording_cache()
         self._experiment = experiment
+
+        # The queue first (§6 *Reconcile on open*): a request whose sender was killed
+        # before a scheduler ran is picked up, and waiting work is set going. Off the UI
+        # thread, like the wake at start: either call may have to start a scheduler,
+        # and then waits for a lock, for the scheduler to name itself and for a copy
+        # of the code. A failure is logged, and the experiment opens all the same.
+        def set_waiting_work_going() -> None:
+            queue_store.pick_up_requests()  # off-thread
+            queue_store.wake()  # off-thread
+
+        woken = BackgroundCall(set_waiting_work_going, receiver=self)
+        woken.failed.connect(_queue_not_woken)
+        woken.start()
+        # The reconcilers do not wait for those two. Each asks the queue before it
+        # fails a record and leaves alone a run the queue lists, and a run is listed
+        # whether or not a scheduler runs: in `queue.json`, or in an `add` request
+        # that nothing has answered yet.
         experiment.reconcile_imports()  # imports whose process is gone → settled (§3, #54)
         experiment.reconcile_runs()  # orphaned runs → real on-disk status (§15)
         experiment.reconcile_job_runs()  # same backstop for every single-job run kind

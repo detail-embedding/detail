@@ -376,3 +376,24 @@ def test_a_unit_that_cannot_be_read_names_its_kind_and_path(tmp_path):
     _write(tmp_path, record, "schema_version: 1\nid: [unclosed\n")
     with pytest.raises(ValueError, match=f"export_run: {record} could not be read"):
         probes.read_all(tmp_path)
+
+
+def test_the_build_waits_for_its_job_queue_before_it_lists_its_files():
+    """Every run of the build goes through the job queue, whose scheduler deletes an
+    entry's saved environment when the entry leaves and exits a while later. A file
+    listed while the queue still worked was gone before it was read, and the samples
+    check failed for it in CI. The build waits until nothing of the queue is left."""
+    from detail.storage import queue_store
+
+    build.let_the_queue_settle(timeout_s=0.2, poll_s=0.02)  # no queue folder at all
+    env = queue_store.queue_dir() / queue_store.ENV_DIRNAME
+    env.mkdir(exist_ok=True)
+    build.let_the_queue_settle(
+        timeout_s=0.2, poll_s=0.02
+    )  # a folder with nothing in it
+    left = env / "q123456.json"
+    left.write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="had not settled after"):
+        build.let_the_queue_settle(timeout_s=0.2, poll_s=0.02)
+    left.unlink()
+    build.let_the_queue_settle(timeout_s=0.2, poll_s=0.02)

@@ -52,20 +52,12 @@ _ORPHANS_WITH_REASONS = {
     "started_code": "reads back what a process recorded of its starting code (§6 *A run "
     "keeps its code*); the tests of the start record and of each entry point read it. "
     "Nothing in detail/ needs to: a launch asks started_fingerprint() and code_changed()",
-    # --- the job queue's store (storage/queue_store.py), built before its callers ------ #
-    # #284 builds the queue as a mechanism nothing launches through yet. Each entry goes
-    # when the part named in it lands.
-    "write_launch_env": "keeps the launching process's environment for a queue entry. "
-    "Every launch calls it before its add request, once launches go through the queue "
-    "(#285)",
-    "entry_for_run": "the one builder of the entry an add request carries. Every launch "
-    "calls it once launches go through the queue (#285)",
-    "ask": "send a request to the queue, wait for the answer, raise on a refusal. The "
-    "launches (#285) and the Queue class (#286) send every request they wait for "
-    "through it",
-    "pick_up_requests": "starts a scheduler for a request whose sender was killed before "
-    "it could. Reconcile on open calls it, on both surfaces, once launches go through "
-    "the queue (#285)",
+    # --- the job queue (§6), built before its callers --------------------------------- #
+    # #284 built the queue as a mechanism nothing launched through. #285 sends every
+    # launch through it, in stages: its groundwork (the executor's submit, start and
+    # add_run, and the worker's start), the launches and coordinators, the queue's read
+    # side, the cancels, reconcile and the delete refusals are in, and each has its
+    # callers.
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",

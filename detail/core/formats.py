@@ -351,6 +351,60 @@ _QUEUE_FIRST = (
         sample_set=_SET_V140,
     ),
 )
+#: What sending every launch through the queue changed in two files that sets already
+#: hold (#285). Neither raises its number, and both wait for the same set as the queue's
+#: own files (``tests/stored_samples/shapes.py``, ``NO_SAMPLE_YET``).
+#:
+#: A worker writes the GPUs it was given into its ``job.json`` when it starts. An older
+#: Detail reads past the key: nothing it computes depends on it.
+_JOB_GPUS = ShapeChange(
+    1,
+    3,
+    "A run's worker records the GPUs it was given in `gpus` when it starts: a list, "
+    "empty for work on the CPU.",
+    raises=False,
+    old_meaning="no `gpus`: made before the job queue; its GPU was what "
+    "`compute.device_indices` named, null meaning GPU 0",
+    sample_set=_SET_V140,
+)
+#: A run of one recording is a processing run like any other, so it has a ``run.yaml``
+#: where it had none. Its ``config`` is the one-recording form of the module's settings,
+#: which names the run it reads by id where a run of several recordings names a spec.
+#: None of it is new to what Detail writes here: every Detail since the first release
+#: stores the settings ``run_processing`` was given as they came, an id in place of a
+#: spec included, and reads them back the same way. So an older Detail lists, retries
+#: and starts from such a run as it does from its own, and the number stays.
+_ONE_RECORDING_RUN = ShapeChange(
+    1,
+    2,
+    "A run of one recording has a run.yaml too. Its `config` names the runs it reads "
+    "by id (`detection_run_id`, `detect_run_id`, `tracking_run_id`, `keypoint_run_id`) "
+    "where a run of several recordings names a spec, and it holds `renderer_spec`.",
+    raises=False,
+    old_meaning="before the job queue only a run started over a selection of "
+    "recordings had a run.yaml; a run of one recording had none",
+    sample_set=_SET_V140,
+)
+
+
+#: A run's libraries reference says which queue its run waits in and what the run will
+#: read (#285; §6 *Two accounts on one computer*). A queue belongs to one user account,
+#: and another account of the same computer cannot read it, so it reads this instead.
+#: An older Detail reads past the three members: it compares ``python`` and
+#: ``libraries`` only, so nothing it computes changes, and the number stays. What it
+#: does not do is leave another account's waiting run alone, which no Detail did before
+#: this. The set the queue's last part builds (#287) is the first to hold one.
+_WAITS_IN_A_QUEUE = ShapeChange(
+    1,
+    2,
+    "A run's libraries reference says where the run waits: this computer's id "
+    "(`computer_id`), the id of the job queue the run was added to (`queue`), and "
+    "what the run will read (`reads`: its `inputs` and the `recordings` it is on).",
+    raises=False,
+    old_meaning="none of the three: written before a reference said where its run "
+    "waits; the run is read as waiting in the reader's own queue",
+    sample_set=_SET_V140,
+)
 
 
 def _x(*patterns: str) -> tuple[tuple[str, str], ...]:
@@ -624,6 +678,19 @@ _ROWS: tuple[Format, ...] = (
         ),
     ),
     Format(
+        "queue_id",
+        "the id of this computer's job queue",
+        "queue id",
+        "yaml",
+        _at("config_dir", _QUEUE_DIR + "/queue_id.yaml"),
+        writer="detail.storage.queue_store:queue_id",
+        readers=("detail.storage.queue_store:queue_id",),
+        spec="6",
+        # Made once with the queue's folder and never rewritten. A random token, and no
+        # name of a person or an account.
+        shapes=_QUEUE_FIRST,
+    ),
+    Format(
         "queue_set_aside",
         "a job queue file that could not be read, set aside",
         "file",
@@ -771,6 +838,7 @@ _ROWS: tuple[Format, ...] = (
                 "recorded",
                 sample_set=_SET_V111,
             ),
+            _JOB_GPUS,
         ),
         pre_release=(
             _old(_DOWNSAMPLED, _C("job", "set", "downsampling_run_id")),
@@ -829,9 +897,14 @@ _ROWS: tuple[Format, ...] = (
         spec="6",
         in_run_folder=True,
         open={"libraries": "the names of installed packages"},
-        # The queue entry the reference belongs to; null in everything written today.
-        column_types={"entry": "null|str"},
-        shapes=_CODE_FIRST,
+        column_types={
+            # The queue entry the reference belongs to; null for a run no entry names.
+            "entry": "null|str",
+            # What the run reads: a run on a recording, or something of the experiment
+            # as a whole (a model, a dataset, an example set), which names none.
+            "reads.inputs[].recording_id": "null|str",
+        },
+        shapes=_CODE_FIRST + (_WAITS_IN_A_QUEUE,),
     ),
     Format(
         "run_machine",
@@ -1138,7 +1211,7 @@ _ROWS: tuple[Format, ...] = (
         rewritten=True,
         in_run_folder=True,
         open={"per_recording": "keyed by recording id"},
-        shapes=_FIRST,
+        shapes=(*_FIRST, _ONE_RECORDING_RUN),
     ),
     Format(
         "run_progress",
@@ -1814,16 +1887,24 @@ _ROWS: tuple[Format, ...] = (
 
 FORMATS: dict[str, Format] = {row.name: row for row in _ROWS}
 
+#: A single job's record, and a distill run's: `pending` at the add to the job queue,
+#: `running` when its worker (a distill's first stage) starts, the outcome after.
 _STATUS = "status adopted by a reconcile"
 
 #: Every file Detail writes into a run folder after the run's own outputs.
 MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
     MayWrite("notes.md", "any", "the user's note"),
+    # The job queue (DESIGN_PLAN.md section 6, *The job queue*, *Stored formats*): a run
+    # waits `pending` from its add; its worker writes its own `pid` and the `gpus` it was
+    # given when it starts; reconcile fails a `pending` run no queue lists; and a run's
+    # coordinator, started again after a restart, settles each recording that was cut
+    # off, which resets the recording's entry as a retry does.
     MayWrite(
         "job.json",
         "keys",
-        "status adopted by a reconcile, a stop or a cancel",
-        ("status", "error", "progress", "pid"),
+        "status adopted by a reconcile, a stop or a cancel; a worker's own pid and the"
+        " GPUs it was given, written at its start",
+        ("status", "error", "progress", "pid", "gpus"),
     ),
     MayWrite(
         "run.yaml",
@@ -1835,7 +1916,8 @@ MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
         "run.yaml",
         "at start: keys",
         "a retry or a resume sets the status back and resets each rerun"
-        " recording's entry",
+        " recording's entry; so does a run's coordinator, started again after a"
+        " restart, for each recording the restart cut off",
         ("status", "per_recording.*"),
     ),
     MayWrite(
@@ -1872,6 +1954,8 @@ MAY_WRITE_IN_RUN: tuple[MayWrite, ...] = (
     MayWrite(".ids.lock", "any", "a lock"),
     MayWrite("cancel", "any", "a request to cancel"),
     MayWrite("stop", "any", "a request to stop"),
+    # Written by the run's coordinator once it holds its experiment, and removed when
+    # the run is queued again.
     MayWrite("coordinator.pid", "any", "live process state"),
     MayWrite("tool.pid", "any", "live process state"),
     MayWrite("progress.json", "any", "live progress"),

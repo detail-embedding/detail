@@ -24,9 +24,24 @@ person named is converted (by UUID, ``utils.cuda_ordinals``). A run that names n
 the process's own device 0, the first GPU it can see, so a ``CUDA_VISIBLE_DEVICES`` the
 user set keeps working.
 
-Nothing gives a process GPUs yet: the scheduler (#284) calls :func:`grant_env` for the
-processes it starts, and sets ``DETAIL_QUEUE_ENTRY`` in them. Until then every process takes
-the nothing-given branch of each function here.
+**Who gives a process its GPUs.** The queue's scheduler calls :func:`grant_env` for a
+single job's worker, and a run's coordinator (``LocalExecutor.start``) for each recording's
+worker; both set ``DETAIL_QUEUE_ENTRY`` in what they start. A process the queue did not
+start (the app running a tool, a script that calls a runner) takes the nothing-given
+branch of each function here.
+
+**Which GPUs a step may be given** is worked out when its run is added to the queue, by
+:func:`allowed_gpus`, from the run's compute choice. A ``CUDA_VISIBLE_DEVICES`` the user
+set limits it (:func:`user_visible_gpus`): a user who hides a GPU from programs means
+Detail's runs too, and the scheduler reads every GPU the driver lists.
+
+**A process the queue did not start picks among the GPUs it can use.** Asked for any free
+GPU, it picks one itself (:func:`devices_for`), and the computer's reading lists every
+GPU, also one the user hid from this process. So the pick is made among the GPUs
+:func:`user_visible_gpus` gives. Where those cannot be worked out, or the variable names
+none, the process uses its own device 0, the first GPU it can see: a launch is refused
+there, since it can say what to set, and an interactive tool keeps working as it did
+before any free GPU was the default.
 """
 
 from __future__ import annotations
@@ -35,6 +50,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import os
 
+from detail.core import gpu_state
 from detail.core import utils
 from detail.core.dataclasses import ComputeTarget
 
@@ -56,6 +72,44 @@ _OWN_FIRST_DEVICE = 0
 _GIVEN_NONE = (
     "this job asks for any free GPU but was given none; it must be started through the "
     "queue"
+)
+
+#: What a step's ``allowed_gpus`` says for any free GPU, and for work on a Mac's GPU.
+ANY_GPU = "any"
+_MPS_ALLOWED = [_MPS_UUID]
+#: The GPU a run that names none is given under the queue: the meaning of every record
+#: written before the queue.
+_UNNAMED_GPU = 0
+#: A Mac's one GPU, as a worker records it.
+_MPS_GPU = {"index": 0, "uuid": _MPS_UUID, "name": "Apple GPU"}
+
+#: CUDA numbers its devices as ``nvidia-smi`` does only under this order.
+_DEVICE_ORDER_ENV = "CUDA_DEVICE_ORDER"
+_BUS_ORDER = "PCI_BUS_ID"
+_UUID_PREFIX = "gpu-"
+#: How an entry that names a MIG device starts: a slice of a GPU, which CUDA takes and
+#: the queue, which hands out whole GPUs, cannot give.
+_MIG_PREFIX = "mig-"
+
+_HIDDEN = (
+    "GPU {number} is hidden from Detail by " + _VISIBLE_ENV + " ({value}). Choose one "
+    "of GPU {visible}, or start Detail without that variable."
+)
+_ALL_HIDDEN = (
+    _VISIBLE_ENV + " ({value}) hides every GPU of this computer from Detail. Start "
+    "Detail without that variable, or choose the CPU."
+)
+_MIG_DEVICE = (
+    _VISIBLE_ENV + " ({value}) names a MIG device, which Detail's queue cannot hand "
+    "out. Start Detail without that variable, or choose the CPU."
+)
+_DIFFERENT_MODELS = (
+    _VISIBLE_ENV + " is {value} and this computer's GPUs are of different models, so "
+    "Detail cannot tell which GPUs those numbers mean. Set "
+    + _DEVICE_ORDER_ENV
+    + "="
+    + _BUS_ORDER
+    + " as well, or name the GPUs by UUID (nvidia-smi -L)."
 )
 
 
@@ -120,11 +174,16 @@ def devices_for(compute: ComputeTarget) -> list[int]:
       process's own numbering decides: a run that names no GPU must keep working under
       a ``CUDA_VISIBLE_DEVICES`` the user, or a cluster's scheduler, set to hide GPU 0.
     - Nothing given, ``any_free_gpu``, in a process the queue did not start: the one GPU
-      ``utils.pick_free_gpu`` names, taking this process and its children as its own;
-      device 0 when the computer's GPUs cannot be read.
+      ``utils.pick_free_gpu`` names, taking this process and its children as its own. It
+      picks among the GPUs a ``CUDA_VISIBLE_DEVICES`` the user set lets this process use
+      (:func:`user_visible_gpus`), and among every GPU with none set. Device 0 when the
+      computer's GPUs cannot be read, when the GPUs that variable names cannot be worked
+      out (numbers on GPUs of different models, a MIG device), and when it names none.
+      Such a process is never refused for the variable: a launch is, which can say what
+      to set.
 
     **"Device 0" has one meaning here**: this process's own device 0, for a run that names
-    no GPU and for a run asked for any free GPU on a computer whose GPUs cannot be read.
+    no GPU and for a run asked for any free GPU where no GPU can be picked by number.
 
     Raises:
         ValueError: ``any_free_gpu``, nothing given, in a process the queue started; and
@@ -141,7 +200,15 @@ def devices_for(compute: ComputeTarget) -> list[int]:
         return [_OWN_FIRST_DEVICE]
     if os.environ.get(QUEUE_ENTRY_ENV):
         raise ValueError(_GIVEN_NONE)
-    picked = utils.pick_free_gpu(_own_pids())
+    try:
+        usable = user_visible_gpus()
+    except ValueError:
+        # Which GPUs the user's variable names cannot be told here. That refuses a
+        # launch, not a tool: it runs on the first GPU it can see.
+        return [_OWN_FIRST_DEVICE]
+    if usable is not None and not usable:
+        return [_OWN_FIRST_DEVICE]  # the variable names no GPU to pick among
+    picked = utils.pick_free_gpu(_own_pids(), among=usable)
     if picked is None:
         return [_OWN_FIRST_DEVICE]
     return utils.cuda_ordinals([picked])
@@ -170,6 +237,162 @@ def pin_child(device: int) -> None:
             f"{len(entries)} GPU(s); it has no device {device}"
         )
     os.environ[_VISIBLE_ENV] = entries[device]
+
+
+def user_visible_gpus() -> list[int] | None:
+    """The GPUs a ``CUDA_VISIBLE_DEVICES`` the user set lets Detail use: the numbers
+    ``nvidia-smi`` shows for the GPUs the variable names, in its order.
+
+    The limit is read by the process the user started: when a run is added to the queue
+    (:func:`allowed_gpus`), and when a tool the queue did not start picks a free GPU
+    (:func:`devices_for`). An empty list means the variable names no GPU of this
+    computer (an empty variable, too).
+
+    **How an entry is read.** A UUID as ``nvidia-smi -L`` prints it, or the start of one
+    that fits a single GPU, with or without ``GPU-`` in front, names that GPU. A number
+    names the GPU ``nvidia-smi`` gives that number when ``CUDA_DEVICE_ORDER`` is
+    ``PCI_BUS_ID``, or when every GPU of this computer is one model: CUDA's own
+    numbering, which puts the fastest GPU first, agrees with ``nvidia-smi``'s then.
+    Entries are read up to the first that names no GPU, as CUDA reads them. **A
+    variable that names one GPU twice names none**: CUDA refuses it, and a process under
+    it sees no GPU at all (``0,0`` and ``0,1,0`` both give a device count of 0).
+
+    Returns:
+        The numbers, or ``None`` when there is no limit to apply: the variable is not
+        set; it is this process's grant from the queue (``DETAIL_GPUS`` is set); or the
+        computer's GPUs cannot be read, which is every Mac (no GPU work is given a
+        numbered GPU then anyway).
+
+    Raises:
+        ValueError: the variable holds a number, the computer's GPUs are of different
+            models and ``CUDA_DEVICE_ORDER`` is not ``PCI_BUS_ID``. Only a process that
+            starts CUDA can say which GPUs such numbers mean, so none is guessed. Or
+            its first entry names a MIG device (``MIG-…``), a slice of a GPU: a process
+            under it can use that slice, and the queue has no whole GPU to hand out.
+            A MIG device after a GPU ends the reading, like any entry that names no GPU.
+    """
+    value = os.environ.get(_VISIBLE_ENV)
+    if value is None or os.environ.get(_GIVEN_ENV):
+        return None
+    reading = gpu_state.read_gpus()
+    if reading.state is not gpu_state.GpuReadingState.READ:
+        return None
+    by_number = {gpu.index: gpu for gpu in reading.gpus}
+    one_numbering = (
+        os.environ.get(_DEVICE_ORDER_ENV) == _BUS_ORDER
+        or len({gpu.name for gpu in reading.gpus}) <= 1
+    )
+    named: list[int] = []
+    for entry in value.split(","):
+        entry = entry.strip()
+        if entry.isascii() and entry.isdigit():
+            if not one_numbering:
+                raise ValueError(_DIFFERENT_MODELS.format(value=value))
+            gpu = by_number.get(int(entry))
+        else:
+            gpu = _gpu_with_uuid(entry, reading.gpus)
+        if gpu is None:
+            if not named and entry.lower().startswith(_MIG_PREFIX):
+                raise ValueError(_MIG_DEVICE.format(value=value))
+            break
+        if gpu.index in named:
+            return []
+        named.append(gpu.index)
+    return named
+
+
+def _uuid_key(uuid: str) -> str:
+    """A GPU's UUID as two spellings of it compare: lower case, no ``GPU-`` in front."""
+    return uuid.strip().lower().removeprefix(_UUID_PREFIX)
+
+
+def _gpu_with_uuid(
+    entry: str, gpus: Sequence[gpu_state.GpuState]
+) -> gpu_state.GpuState | None:
+    """The one GPU whose UUID starts with ``entry``; ``None`` when none does, when
+    several do, and for an entry that holds nothing."""
+    wanted = _uuid_key(entry)
+    if not wanted:
+        return None
+    found = [gpu for gpu in gpus if _uuid_key(gpu.uuid).startswith(wanted)]
+    return found[0] if len(found) == 1 else None
+
+
+def allowed_gpus(compute: ComputeTarget | None) -> str | list[int] | list[str]:
+    """Which GPUs a step may use: what a launch writes as the step's ``allowed_gpus``
+    when it adds its run to the queue.
+
+    ``"any"`` for any free GPU; the listed GPU numbers; ``[0]`` for a cuda target with
+    ``device_indices`` ``None`` and no "any free GPU" (every record made before the
+    queue: such a run names no GPU, which the queue reads as GPU 0); ``["mps"]`` for
+    work on a Mac's GPU; ``[]`` for the CPU or no compute.
+
+    **A ``CUDA_VISIBLE_DEVICES`` the user set limits it** (:func:`user_visible_gpus`).
+    Any free GPU becomes the GPUs the variable names, in its order. A run that names no
+    GPU gets the first GPU the variable names, in place of GPU 0. A GPU number the
+    variable leaves out is refused. A launch calls this with its full check, before it
+    takes its copy of the code, so a refusal here writes nothing.
+
+    Raises:
+        ValueError: a cuda target names a GPU the variable hides; the variable names no
+            GPU of this computer; or what :func:`user_visible_gpus` raises (numbers on
+            GPUs of different models, a MIG device).
+    """
+    if compute is None:
+        return []
+    if compute.backend == "mps":
+        return list(_MPS_ALLOWED)
+    if compute.backend != "cuda":
+        return []
+    listed = list(compute.device_indices or [])
+    visible = user_visible_gpus()
+    if visible is None:
+        if compute.any_free_gpu:
+            return ANY_GPU
+        return listed or [_UNNAMED_GPU]
+    value = os.environ.get(_VISIBLE_ENV, "")
+    if not visible:
+        raise ValueError(_ALL_HIDDEN.format(value=value))
+    if compute.any_free_gpu:
+        return visible
+    for number in listed:
+        if number not in visible:
+            raise ValueError(
+                _HIDDEN.format(
+                    number=number,
+                    value=value,
+                    visible=", ".join(str(shown) for shown in sorted(visible)),
+                )
+            )
+    return listed or [visible[0]]
+
+
+def job_gpus(backend: str | None) -> list[dict]:
+    """The GPUs this process has for its job, as a worker records them in its
+    ``job.json`` (the envelope key ``gpus``) before its runner starts.
+
+    The GPUs it was given, each ``{index, uuid, name}``: the number ``nvidia-smi``
+    shows (``DETAIL_GPUS``), the UUID (``CUDA_VISIBLE_DEVICES``) and the name the
+    computer's reading has for that number, empty when the GPUs cannot be read. For
+    work on a Mac's GPU, which is given through no variable, the one ``mps`` entry.
+    ``[]`` for work that was given no GPU: work on the CPU.
+
+    Args:
+        backend: The backend of the job's compute (``cuda``, ``mps``, ``cpu``), or
+            ``None`` for a job with no compute.
+    """
+    uuids = given_gpus()
+    if uuids is not None:
+        numbers = [int(n) for n in _entries(os.environ.get(_GIVEN_ENV)) if n.isdigit()]
+        reading = gpu_state.read_gpus()
+        names = {gpu.index: gpu.name for gpu in reading.gpus}
+        return [
+            {"index": number, "uuid": uuid, "name": names.get(number, "")}
+            for number, uuid in zip(numbers, uuids)
+        ]
+    if backend == "mps":
+        return [dict(_MPS_GPU)]
+    return []
 
 
 def recorded_number(device: int, unread: int | None = None) -> int:

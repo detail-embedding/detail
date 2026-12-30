@@ -19,8 +19,12 @@ from pydantic import ValidationError as PydanticValidationError
 
 
 from detail.api._runner_modules import PIPELINE_RUNNERS as _PIPELINE_RUNNERS
+from detail.api.queue import ARENA_INPUT
+from detail.api.queue import OtherAccountsRuns
+from detail.api.queue import queued_readers
+from detail.api.queue import refuse_if_read
+from detail.api.queue import waiting_text
 from detail.core import atomic
-from detail.core import codefiles
 from detail.core.dataclasses import (
     ComputeTarget,
     JobStatus,
@@ -41,22 +45,25 @@ from detail.core.visualize import bgr_to_rgb
 from detail.executor import rundir
 from detail.executor.base import RunHandle
 from detail.executor.handles import ExecutorRunHandle
+from detail.executor.local import Grant
 from detail.executor.local import LocalExecutor, cancel_run_dir
 from detail.executor.runners import PROCESSING_MODULES, import_runner_modules
+from detail.executor.runners import launch_runner_modules
 from detail.importers import import_stream_importers
 from detail.models.resolve import resolve_detection_model_auto
 from detail.models.session import ModelSession
 from detail.pipeline import prompt_test as _prompt_test_pipeline
 from detail.pipeline import render_preview as _render_preview_pipeline
 from detail.storage import clocks as clock_store
-from detail.storage import code_copies
 from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
 from detail.storage import id_allocator
 from detail.storage import integrity
+from detail.storage import queue_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
+from detail.storage import runs as runs_store
 from detail.storage import spatial as spatial_store
 from detail.storage import stream_presets
 from detail.storage import unreadable_items
@@ -207,6 +214,13 @@ def _copied_from(origin: dict | None) -> Path | None:
         return None
 
 
+class CancelledBeforeStartError(RuntimeError):
+    """The queue was asked to cancel this recording while its check ran, after the queue
+    had given the recording its GPUs or its slot. Nothing was reserved in
+    ``recording.yaml`` and no worker was started; the run's coordinator records the
+    recording as cancelled before it started."""
+
+
 class _RecordedRun(RunHandle):
     """Run handle that writes its final status back to a recording.yaml run list.
 
@@ -220,11 +234,15 @@ class _RecordedRun(RunHandle):
         recording: "Recording",
         run_id: str,
         runs_key: str,
+        run_dir: Path | None = None,
     ) -> None:
         self._inner = inner
         self._recording = recording
         self.id = run_id
         self._runs_key = runs_key
+        #: The job's own run directory, where its ``job.json`` is, when the handle was
+        #: made by the start that knows it. A run's coordinator tells the queue.
+        self.run_dir = run_dir
 
     @property
     def status(self) -> str:
@@ -285,6 +303,115 @@ class _RecordedRun(RunHandle):
             self._inner.cancel()
         finally:
             self._adopt_status()
+
+
+class RecordingRun(RunHandle):
+    """``Recording.run``'s handle: one recording's run, queued as a processing run
+    (``DESIGN_PLAN.md`` §15 *The job queue in the API, the CLI and the app*).
+
+    The run is a ``run_NNN`` like any other, with one recording, and waits in the job
+    queue until the scheduler gives it its GPUs or its slot. ``processing_run_id`` names
+    it from the start. ``id`` is the per-recording run id (``det_04``) once the queue has
+    started the recording, and ``None`` before: a script that waits first reads it as
+    before, and one that reads it without waiting now gets ``None``.
+
+    It adopts nothing itself: the run's coordinator copies the recording's status into
+    ``recording.yaml``, as it does for every processing run.
+    """
+
+    def __init__(
+        self,
+        experiment_dir: Path | str,
+        recording_id: str,
+        processing_run_id: str,
+        poll_interval: float = 0.25,
+    ) -> None:
+        self._experiment_dir = Path(experiment_dir)
+        self._recording_id = recording_id
+        #: The ``run_NNN`` this recording's run is, from the start.
+        self.processing_run_id = processing_run_id
+        self._poll = poll_interval
+        self._id: str | None = None
+        self._attached = None  # the run's handle, kept between two looks of `ended`
+
+    def _experiment(self):
+        from detail.api.experiment import Experiment
+
+        return Experiment(self._experiment_dir)
+
+    def _record(self) -> dict:
+        return runs_store.read_run(self._experiment_dir, self.processing_run_id)
+
+    def _entry(self) -> dict:
+        """This recording's entry in the run's ``per_recording``; empty before it has
+        one."""
+        return (self._record().get("per_recording") or {}).get(self._recording_id) or {}
+
+    @property
+    def id(self) -> str | None:
+        """The per-recording run id (``det_04``) once the queue has started the
+        recording; ``None`` before."""
+        if self._id is None:
+            self._id = self._entry().get("run_id")
+        return self._id
+
+    @property
+    def owns_worker(self) -> bool:
+        """True: this process launched the run, so Ctrl-C cancels it."""
+        return True
+
+    @property
+    def status(self) -> str:
+        """The processing run's status: ``pending`` while it waits in the queue."""
+        return self._record().get("status")
+
+    @property
+    def error(self) -> str | None:
+        """The recording's error in the run's ``per_recording``, else the run's."""
+        record = self._record()
+        entry = (record.get("per_recording") or {}).get(self._recording_id) or {}
+        return entry.get("error") or record.get("error")
+
+    @property
+    def waiting(self) -> str | None:
+        """The queue's waiting text for the run (``waiting for a GPU``); ``None`` once
+        the run has started, when it has left the queue, and when the queue cannot be
+        read: as every handle answers it (``detail.api.queue.waiting_text``)."""
+        return waiting_text(self._experiment_dir, "run", self.processing_run_id)
+
+    def progress(self) -> Iterator[ProgressEvent]:
+        """The recording's own events (the inner events of the run's progress), until
+        the run ends."""
+        for event in self._experiment().attach_run(self.processing_run_id).progress():
+            if event.inner is not None:
+                yield event.inner
+
+    def ended(self) -> bool:
+        """Whether the run has ended, by one look: ``AttachedRun.ended`` of the
+        processing run.
+
+        For a caller that waits for ``id`` itself, as the one-recording commands do
+        before they say which run of the recording was started. ``id`` stays ``None``
+        for a run that never starts: its entry left the queue with the reason the
+        queue kept, no queue lists it any more, or its coordinator is gone. Such a run
+        is settled by reconcile's rules after two looks in a row, as :meth:`wait`
+        settles it, and this then says so; a plain read of ``status`` never would.
+        """
+        if self._attached is None:
+            self._attached = self._experiment().attach_run(self.processing_run_id)
+        return self._attached.ended()
+
+    def wait(self) -> "RecordingRun":
+        """Wait until the run has ended, through the queue. ``id`` is then the
+        per-recording run id, when the recording was started."""
+        self._experiment().attach_run(self.processing_run_id).wait()
+        self._id = self._entry().get("run_id")
+        return self
+
+    def cancel(self) -> None:
+        """Cancel the run, whether it still waits or runs:
+        ``Experiment.cancel_run(processing_run_id)``."""
+        self._experiment().cancel_run(self.processing_run_id)
 
 
 class Recording:
@@ -731,15 +858,50 @@ class Recording:
             for frame, verts in pk.keyframes
         ]
 
+    def _refuse_while_a_queued_run_reads(self, arena_ids: Sequence[str]) -> None:
+        """Refuse to remove arenas of this recording while an unfinished queue entry
+        lists one among what a step reads here (``api/queue.py::ARENA_INPUT``).
+
+        A tracking run that waits has no entry in ``recording.yaml`` yet, so
+        :meth:`arena_dependents` does not know it. Its region is read when its job
+        starts, and an arena's id is given out again once it is free: cleared and
+        redrawn, the arena comes back under the same id and the run keeps to the new
+        region. Every way an arena is removed or replaced goes through
+        :meth:`clear_arenas` or :meth:`delete_arena`, so both ask here first.
+
+        Raises:
+            ValueError: Queued work reads one of them.
+            StoredFormatError: ``queue.json`` cannot be read.
+        """
+        others = OtherAccountsRuns(self._experiment_dir)
+        # One read of the queue when nothing of this experiment waits.
+        if not arena_ids or not queued_readers(self._experiment_dir, others=others):
+            return
+        for arena_id in arena_ids:
+            refuse_if_read(
+                f"arena {arena_id}",
+                queued_readers(
+                    self._experiment_dir,
+                    recording_id=self.id,
+                    run=(ARENA_INPUT, arena_id),
+                    others=others,
+                ),
+            )
+
     def clear_arenas(self) -> None:
         """Remove all arenas (keyframes + recording.yaml entries) so the recording's
         single arena can be redrawn. Already-computed runs are unaffected.
 
+        **Refused while a queued tracking run will keep to one of them** (§6 *What
+        waits is protected from deletion*): see :meth:`_refuse_while_a_queued_run_reads`.
+
         Raises:
             ValueError: If a tracking run used one of the arenas (see
-                ``arena_dependents``) — delete that run first.
+                ``arena_dependents``) — delete that run first. Or queued work reads
+                one; nothing is removed.
         """
         arenas = recording_store.read_recording(self.dir).get("arenas", [])
+        self._refuse_while_a_queued_run_reads([a["id"] for a in arenas])
         blocked = {
             a["id"]: deps for a in arenas if (deps := self.arena_dependents(a["id"]))
         }
@@ -756,10 +918,14 @@ class Recording:
         """Remove a single arena (keyframes + recording.yaml entry). Already-computed
         runs are unaffected — the polygon was applied at run time.
 
+        **Refused while a queued tracking run will keep to it** (§6 *What waits is
+        protected from deletion*): see :meth:`_refuse_while_a_queued_run_reads`.
+
         Raises:
             ValueError: If a tracking run used this arena (see ``arena_dependents``)
-                — delete that run first.
+                — delete that run first. Or queued work reads it; nothing is removed.
         """
+        self._refuse_while_a_queued_run_reads([arena_id])
         deps = self.arena_dependents(arena_id)
         if deps:
             raise ValueError(
@@ -2420,12 +2586,67 @@ class Recording:
         The caller must ensure nothing depends on it (see ``run_dependents``).
         Idempotent: a missing directory or entry is skipped. A run this Detail cannot
         read is deleted too: a delete never waits on the version that made it.
+
+        **Refused while a queued step reads the run** (``DESIGN_PLAN.md`` §6 *What waits
+        is protected from deletion*); the queue is asked first. A step reads it by
+        naming it, or by naming, as a whole, the processing run it is part of (a
+        dataset from that run, an export of it): the run's entry in ``recording.yaml``
+        says which processing run that is (``processing_run_id``).
+
+        A run that waits in another account's queue on this computer and reads the
+        run refuses the delete too, in the words for that (§6 *Two accounts on one
+        computer*).
+
+        Raises:
+            ValueError: Queued work reads the run; nothing is deleted.
         """
+        self._delete_run(module_id, run_id, OtherAccountsRuns(self._experiment_dir))
+
+    def _delete_run(
+        self, module_id: str, run_id: str, others: OtherAccountsRuns
+    ) -> None:
+        """:meth:`delete_run`, with the caller's look at the runs that wait in another
+        account's queue: the delete of a processing run removes each of its
+        recordings' runs through here, and looks at the experiment's records once for
+        all of them."""
         module = _module_owning_output(module_id)
+        # One read of the queue when nothing of this experiment waits.
+        if queued_readers(self._experiment_dir, others=others):
+            target = f"{module_id} run {run_id}"
+            refuse_if_read(
+                target,
+                queued_readers(
+                    self._experiment_dir,
+                    recording_id=self.id,
+                    run=(module_id, run_id),
+                    others=others,
+                ),
+            )
+            whole = self._processing_run_of(module.runs_key, run_id)
+            if whole is not None:
+                refuse_if_read(
+                    target,
+                    queued_readers(
+                        self._experiment_dir,
+                        run=("processing", whole),
+                        others=others,
+                    ),
+                )
         out_dir = self.dir / module.output_path(run_id).rstrip("/")
         if out_dir.is_dir():
             shutil.rmtree(out_dir)
         recording_store.remove_run_entry(self.dir, module.runs_key, run_id)
+
+    def _processing_run_of(self, runs_key: str, run_id: str) -> str | None:
+        """The processing run one of this recording's runs is part of, as the run's
+        entry in ``recording.yaml`` names it; ``None`` for a run with no entry, and
+        for an entry that names none (a run made before processing runs were)."""
+        data = recording_store.read_recording(self.dir)
+        for entry in recording_store.every_entry(data, runs_key):
+            named = entry.get("processing_run_id")
+            if entry.get("id") == run_id and isinstance(named, str):
+                return named
+        return None
 
     def cancel_run(self, module_id: str, run_id: str) -> str:
         """Stop a per-recording run: kill its worker (graceful-then-force, via the
@@ -2443,12 +2664,22 @@ class Recording:
         recording_store.set_run_status(self.dir, module.runs_key, run_id, status)
         return status
 
-    def run(self, module_id: str, config: dict) -> RunHandle:
-        """Run a processing module (§6.5): validate, submit, record, return a handle.
+    def run(self, module_id: str, config: dict) -> "RecordingRun":
+        """Run a processing module (§6.5) on this recording: a one-recording
+        ``Experiment.run_processing``.
 
         The single backbone behind every ``run_*`` stage method. The module
-        (detection / tracking / embedding, or a future stage)
-        owns validation, job construction, and the recording.yaml record shape.
+        (detection / tracking / embedding, or a future stage) owns validation, job
+        construction, and the recording.yaml record shape. The same checks as any
+        processing run are made, a run record ``run_NNN`` is written ``pending``, and
+        the run is added to this computer's job queue with one piece (§6 *One-recording
+        runs*). It returns at once: the run waits in the queue, and
+        :meth:`RecordingRun.wait` waits for it.
+
+        Returns:
+            A :class:`RecordingRun`. Its ``processing_run_id`` is the ``run_NNN``; its
+            ``id`` is the per-recording run id once the queue has started the recording,
+            and ``None`` before.
 
         Raises:
             ValueError: For an unknown ``module_id`` or any failed pre-run
@@ -2458,9 +2689,50 @@ class Recording:
             CodeChangedError: Detail's code changed since this process started;
                 restart Detail to start new runs.
             CodeCopyError: The run's copy of Detail's code could not be made.
+            QueueRefusedError: The queue on this computer refused the run (an older
+                Detail's scheduler is still finishing its work). Nothing is left of
+                this launch.
+            QueueNotAnsweringError: The run was added and the queue has not answered
+                yet. It starts once the queue answers: do not add it again.
+        """
+        from detail.api.experiment import Experiment
+
+        run = Experiment(self._experiment_dir).run_processing(
+            module_id, [self.id], config
+        )
+        return RecordingRun(self._experiment_dir, self.id, run.id)
+
+    def _start(
+        self, module_id: str, config: dict, grant: Grant, *, code
+    ) -> _RecordedRun:
+        """Start this recording's job now, on what the queue gave it: for a run's
+        coordinator that was given the recording's piece (§6 *Coordinators under the
+        queue*).
+
+        The recording's start path: the lock call, which returns at once in a process
+        that has the experiment; the upstream spec resolved; the full ``validate``; a
+        look at whether the queue was asked to cancel the recording while that check
+        ran; the experiment's number for the checked config (nothing to do: the run's
+        launch raised it); the ``recording.yaml`` entry reserved ``pending`` under a
+        new id; and ``LocalExecutor.start``, which starts the worker from ``code`` with
+        ``grant``'s GPUs.
+
+        Args:
+            module_id: The processing module.
+            config: The run's config, with its ``processing_run_id``.
+            grant: What the queue gave the recording's piece.
+            code: The copy of Detail's code the coordinator runs from
+                (``code_copies.current_copy()``): the worker starts from it.
+
+        Raises:
+            ValueError: For an unknown ``module_id`` or any failed validation: the
+                recording is checked again when it starts.
+            ModelNotReadyError: If a model-backed stage's weights/credentials are not
+                in place.
+            CancelledBeforeStartError: The queue was asked to cancel the recording
+                while its check ran. Nothing was reserved and no worker was started.
         """
         experiment_lock.require_experiment_lock(self._experiment_dir)
-        codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
         module = PROCESSING_MODULES.get(module_id)
         if module is None:
@@ -2474,32 +2746,39 @@ class Recording:
         # with no lineage parent.
         config = module.resolve_upstream_spec(self.dir, data, config)
         config = module.validate(self.dir, data, config)
-
-        # The copy is taken once the launch has passed its checks, and before its first
-        # write in the experiment: a refused launch makes none (§6 *A run keeps its
-        # code*).
-        with code_copies.for_launch() as code:
-            experiment_store.require_features(self._experiment_dir, config)
-            # Reserve the id + record atomically (under the recording lock) so concurrent runs on
-            # this recording — e.g. several embeddings pinned to different GPUs — never collide on the
-            # id or lose-update the record. The record is committed as PENDING, then submitted, then
-            # advanced to its real status; a submit failure marks it failed rather than orphaning it.
-            run_id = self._reserve_run(
-                module.runs_key,
-                module.id_prefix,
-                lambda rid: module.run_record(rid, config, JobStatus.PENDING.value),
+        # A cancel of this one recording that came while the check ran: the queue's
+        # file says so on the recording's piece. Asked here, after the check and
+        # before anything is reserved, so such a recording leaves no run behind. One
+        # that comes after this look is acted on by the coordinator, which stops the
+        # worker it has started (`RunOrchestrator`).
+        if queue_store.piece_cancel_requested(grant.entry_id, grant.step, grant.key):
+            raise CancelledBeforeStartError(
+                f"{self.id} was cancelled while it was starting"
             )
-            executor = LocalExecutor(
-                self._experiment_dir, runner_modules=_PIPELINE_RUNNERS
-            )
-            try:
-                job = module.build_job(self.id, run_id, config)
-                executor.submit(job, code=code)
-            except Exception:
-                self._set_run_status(module.runs_key, run_id, JobStatus.FAILED.value)
-                raise
+        experiment_store.require_features(self._experiment_dir, config)
+        # Reserve the id + record atomically (under the recording lock) so concurrent runs on
+        # this recording — e.g. several embeddings pinned to different GPUs — never collide on the
+        # id or lose-update the record. The record is committed as PENDING, then the worker is
+        # started, then it advances to its real status; a start that fails marks it failed
+        # rather than orphaning it.
+        run_id = self._reserve_run(
+            module.runs_key,
+            module.id_prefix,
+            lambda rid: module.run_record(rid, config, JobStatus.PENDING.value),
+        )
+        executor = LocalExecutor(
+            self._experiment_dir,
+            runner_modules=launch_runner_modules(_PIPELINE_RUNNERS),
+        )
+        try:
+            job = module.build_job(self.id, run_id, config)
+            run_dir = Path(module.run_dir_for(self._experiment_dir, job))
+            executor.start(job, grant, code=code)
+        except Exception:
+            self._set_run_status(module.runs_key, run_id, JobStatus.FAILED.value)
+            raise
         handle = _RecordedRun(
-            ExecutorRunHandle(executor, run_id), self, run_id, module.runs_key
+            ExecutorRunHandle(executor, run_id), self, run_id, module.runs_key, run_dir
         )
         # The worker is running from here on, and this handle is the only thing that can stop
         # it: a raised read or write about the job would leave it running with no handle (#260).
@@ -2561,7 +2840,7 @@ class Recording:
         max_gap_s: float = 0.5,
         mirror_hold_s: float = 1.0,
         facing_camera_ratio: float = 0.5,
-    ) -> RunHandle:
+    ) -> "RecordingRun":
         """Embed the selected tracks through the renderer + model (Section 14).
 
         ``constructor`` is the name the ``renderer_spec`` was resolved from; passing it records the
@@ -2799,7 +3078,7 @@ class Recording:
         model_variant: str | None = None,
         batch_size: int | None = None,
         every_n_frames: int = 1,
-    ) -> RunHandle:
+    ) -> "RecordingRun":
         """Detect on each video part with the given model + prompt (Section 7).
         Thin wrapper over ``run``."""
         return self.run(
@@ -2823,7 +3102,7 @@ class Recording:
         arena_ids: list[str] | None = None,
         arena_name: str | None = None,
         every_n_frames: int | None = None,
-    ) -> RunHandle:
+    ) -> "RecordingRun":
         """Link detections into tracks, optionally arena-filtered (Section 13).
         Thin wrapper over ``run``. ``every_n_frames`` omitted inherits the detection run's.
 
@@ -2864,7 +3143,7 @@ class Recording:
         every_n_frames: int | None = None,
         batch_size: int | None = None,
         compute: ComputeTarget | None = None,
-    ) -> RunHandle:
+    ) -> "RecordingRun":
         """Place a skeleton's points on the animals of a detection run (§26
         ``keypoint_detect``): one row per pose instance, no subject — ``keypoint_track``
         gives each to a tracked subject.
@@ -2941,7 +3220,7 @@ class Recording:
         tracking: str | None = None,
         match_min_inside: float | None = None,
         match_mask_grow: float | None = None,
-    ) -> RunHandle:
+    ) -> "RecordingRun":
         """Give a detect run's instances to a tracking run's subjects and settle them over
         time (§26 ``keypoint_track``).
 

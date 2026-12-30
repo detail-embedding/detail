@@ -488,6 +488,9 @@ def _no_scheduler_outlives_its_test(_isolate_machine_storage, monkeypatch):
     from detail.storage import locations
 
     monkeypatch.setenv("DETAIL_SCHEDULER_IDLE_EXIT_S", "1")
+    # Four cores, so two runs that need no GPU at once: the queue's default goes by the
+    # computer's cores, and which run waits must not differ from one computer to the next.
+    monkeypatch.setenv("DETAIL_CPU_CORES", "4")
     yield
     queues = locations.CONFIG_DIR / "queue"
     if not queues.is_dir():
@@ -1311,6 +1314,24 @@ def _temporal_fit_template(tmp_path_factory):
     return experiment_dir, run.id
 
 
+def _not_copied(_folder: str, names: list[str]) -> list[str]:
+    """What a copy of a template experiment leaves behind: the holder files of the
+    template's own processes, and a file still being written.
+
+    A template is copied right after its run ended, while the run's last process (its
+    worker, or the job queue's scheduler, which holds the experiment until the run's
+    entry has left) may still be letting go: its holder file was there when the folder
+    was listed and gone when it was copied, and the copy failed. The copy is another
+    experiment, which nobody holds.
+    """
+    return [
+        name
+        for name in names
+        if (name.startswith("holder_") and name.endswith(".yaml"))
+        or name.endswith(".tmp")
+    ]
+
+
 @pytest.fixture
 def fitted_temporal(experiment_dir, recording_dir, _temporal_fit_template):
     """A private copy of the session's temporal fit, as ``(experiment, run_id)``."""
@@ -1319,7 +1340,7 @@ def fitted_temporal(experiment_dir, recording_dir, _temporal_fit_template):
     from detail.api.experiment import Experiment
 
     template, run_id = _temporal_fit_template
-    shutil.copytree(template, experiment_dir, dirs_exist_ok=True)
+    shutil.copytree(template, experiment_dir, dirs_exist_ok=True, ignore=_not_copied)
     # Opened, not bare: the app holds an experiment before it builds any page, and a page
     # that settles a run's record on opening (reconcile) only does so where it is held (§6).
     return Experiment.open(experiment_dir), run_id
@@ -1382,7 +1403,7 @@ def session_lengths(tmp_path, _session_lengths_template):
 
     template, run_id, layout = _session_lengths_template
     experiment_dir = tmp_path / "experiment"
-    shutil.copytree(template, experiment_dir)
+    shutil.copytree(template, experiment_dir, ignore=_not_copied)
     return Experiment(experiment_dir), run_id, layout
 
 
@@ -1439,7 +1460,7 @@ def fitted_codebook(experiment_dir, recording_dir, _codebook_fit_template):
     from detail.api.experiment import Experiment
 
     template, run_id = _codebook_fit_template
-    shutil.copytree(template, experiment_dir, dirs_exist_ok=True)
+    shutil.copytree(template, experiment_dir, dirs_exist_ok=True, ignore=_not_copied)
     return Experiment(experiment_dir), run_id
 
 
@@ -1463,6 +1484,6 @@ def fitted_clustering(
     template, run_id = (
         _codebook_fit_template if request.param == "frames" else _temporal_fit_template
     )
-    shutil.copytree(template, experiment_dir, dirs_exist_ok=True)
+    shutil.copytree(template, experiment_dir, dirs_exist_ok=True, ignore=_not_copied)
     proj = Experiment(experiment_dir)
     return proj, proj.authored_run(run_id)

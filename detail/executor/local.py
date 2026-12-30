@@ -1,27 +1,44 @@
 """Subprocess-based local executor (Section 6).
 
 One worker subprocess per job; multi-GPU part-parallelism lives inside the
-detection runner, not here. Communication is filesystem-only: ``submit`` writes
-the run directory's job.json and spawns the worker; ``stream_progress`` polls it.
+detection runner, not here. Communication is filesystem-only: ``stream_progress`` polls
+the run directory's job.json.
+
+**A launch starts nothing** (``DESIGN_PLAN.md`` §6 *Adding work*). ``LocalExecutor.submit``
+writes a single job's job.json (pending) and adds the job to this computer's job queue;
+:func:`add_run` adds a run that a coordinator runs. The queue's scheduler starts the
+job's worker, or the run's coordinator, when it gives the work its GPUs or its slot.
+``LocalExecutor.start`` starts a worker now: only a coordinator that was given a piece
+calls it.
 """
 
-import base64
-import binascii
+import contextlib
+import functools
 import os
 import signal
 import subprocess
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
+from detail.core import atomic
 from detail.core import child_python
 from detail.core import codefiles
+from detail.core import gpus
+from detail.core import processes
 from detail.core.dataclasses import Job, JobStatus, ProgressEvent, job_type_tag
+from detail.core.errors import QueueNotAnsweringError
+from detail.core.errors import QueueRefusedError
+from detail.core.errors import StillRunningError
+from detail.core.errors import StoredFormatError
 from detail.core.errors import UnreadableFileError
+from detail.core.gpus import GrantedGpu
 from detail.executor import rundir
 from detail.executor.base import Executor
 from detail.executor.runners import (
@@ -49,12 +66,6 @@ _TERMINAL = {
 _REAP_TIMEOUT_S = 10.0
 
 
-#: PROCESS_QUERY_LIMITED_INFORMATION — enough access to read exit status, nothing more.
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-#: The sentinel GetExitCodeProcess returns for a process that has not yet terminated.
-_STILL_ACTIVE = 259
-
-
 def _alive(pid: int) -> bool:
     """True if ``pid`` is a running process, queried without side effects.
 
@@ -78,18 +89,7 @@ def _alive(pid: int) -> bool:
     if exited is not None:
         return not exited
     if os.name == "nt":
-        import _winapi
-
-        try:
-            handle = _winapi.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        except PermissionError:
-            return True  # exists, just not queryable by us
-        except OSError:
-            return False  # no such process
-        try:
-            return _winapi.GetExitCodeProcess(handle) == _STILL_ACTIVE
-        finally:
-            _winapi.CloseHandle(handle)
+        return processes.windows_process_running(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -132,17 +132,22 @@ def _kill_tree(pid: int, *, force: bool) -> None:
     POSIX branch."""
     if os.name == "nt":
         flag = ["/F"] if force else []
-        subprocess.run(["taskkill", *flag, "/T", "/PID", str(pid)], capture_output=True)
+        subprocess.run(
+            ["taskkill", *flag, "/T", "/PID", str(pid)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        )
         return
+    stop = signal.SIGKILL if force else signal.SIGTERM
     try:
-        os.killpg(os.getpgid(pid), signal.SIGKILL if force else signal.SIGTERM)
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, stop)
+        else:
+            # Every process Detail starts leads its own group. One that does not is in
+            # somebody else's (a shell's, say), which is not ours to stop.
+            os.kill(pid, stop)
     except (ProcessLookupError, PermissionError):
         pass  # gone, or (recycled pid) not ours to signal — don't crash the caller
-
-
-#: How long to wait for ``ps`` before treating it as unanswerable. Generous: it is a cheap
-#: command, and the cost of being wrong is refusing a legitimate retry, not corrupting anything.
-_PS_TIMEOUT_S = 10
 
 
 #: Letter case (and the slash) folded where the system does not tell two spellings of a
@@ -179,85 +184,89 @@ def is_argument(mark: str, arguments: list[str]) -> bool:
     return any(_fold_path(argument) == wanted for argument in arguments)
 
 
+def _arguments(pid: int) -> list[str] | None:
+    """The command line of process ``pid`` in pieces; empty for a process that is not
+    this user's or has ended, and ``None`` when it could not be read.
+
+    Read in this process (``psutil``), in about a millisecond, on every system. No
+    program is started for it: a PowerShell took 0.6 s at the least, which stopped the
+    queue's scheduler from answering, and a ``ps`` that was missing, failed or hung made
+    every process on the computer pass for a worker.
+
+    **A process this user may not look at is not Detail's.** Every system shows a user
+    the command lines of their own processes, so a refusal is an answer. It was read as
+    "cannot tell, so ours" once: on Windows about one process in five is refused, and a
+    cancel of a job whose number had gone to one of them would have stopped that process
+    and everything below it.
+    """
+    import psutil
+
+    try:
+        process = psutil.Process(pid)
+        try:
+            return process.cmdline()
+        except psutil.AccessDenied:
+            if os.name != "nt" and process.uids().real == os.getuid():
+                return None  # this user's own, and refused all the same (macOS)
+            return []
+    except psutil.Error:  # it ended, or is a zombie
+        return []
+    except OSError:
+        return None
+
+
 def process_is_ours(pid: int, mark: str) -> bool:
-    """Whether ``mark`` is on the command line of process ``pid``.
+    """Whether ``mark`` is on the command line of process ``pid``: for a caller that asks
+    whether its process still **lives**.
 
     A pid alone does not say which process it names: the system gives a stopped
     process's id to a later one. A process Detail starts has something of its own on its
     command line (a worker and a coordinator, their run directory), so a pid whose
     command line does not hold it now belongs to another process. It is how the job
     queue's scheduler believes a pid it stored (``DESIGN_PLAN.md`` §6 *The scheduler
-    process*), and what :func:`_is_our_worker` asks for a run directory.
+    process*).
+
+    **Never the question to ask before stopping a process**: see :func:`_may_stop`.
 
     Returns:
-        ``False`` only when the command line was read and does not hold ``mark``. When
-        it cannot be read (the lookup could not be started, failed, or took too long),
-        ``True``: the caller has already found the pid alive, and taking a live process
-        for a finished one is the dangerous mistake.
+        ``True`` also when the command line could not be read: the caller has already
+        found the pid alive, and taking a live process for a finished one starts a
+        second one on the same files and the same GPU.
     """
-    if os.name == "nt":
-        # Windows has no ``ps``; read the command line via CIM. PowerShell 5.1
-        # (powershell.exe) ships with every Windows install. Base64 of the UTF-8 bytes,
-        # because PowerShell writes a pipe in the console codepage — neither UTF-8 nor
-        # knowable from here — so a run dir under `C:\Users\José` never matched (a live
-        # worker read as "not ours") and a `”` in it left `stdout` None.
-        cmd = [
-            "powershell",
-            "-NoProfile",
-            "-Command",
-            f"$c = [string](Get-CimInstance Win32_Process -Filter 'ProcessId={pid}')"
-            ".CommandLine; [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($c))",
-        ]
-    else:
-        # -ww: unlimited width. Without it, ps truncates the command column at
-        # the (tty-less) default ~80 cols, dropping the run-dir path at the end
-        # of a long command line so the guard never matches (Linux CI).
-        cmd = ["ps", "-ww", "-p", str(pid), "-o", "command="]
-    # Every way of *failing to get an answer* has to give the same answer, and it has to be
-    # the conservative one. This used to treat "ps could not be launched" as "assume it is ours"
-    # and "ps ran and failed" as "not ours" — the same situation, opposite conclusions, and the
-    # second is the dangerous direction: callers ask this to decide whether a worker is still
-    # working (`live_process_pid`), so a False there says a live process is finished and lets a
-    # re-submit stack a second one on the same weights and the same device. That is #280's
-    # incident, reachable from a transient `ps` failure on a loaded box.
-    #
-    # The timeout is the same rule for the same reason: unbounded, a wedged `ps` hangs whoever
-    # asked, and the callers are reconcile and re-submit paths.
-    try:
-        out = subprocess.run(
-            cmd,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_PS_TIMEOUT_S,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return True  # can't check → defer to the active-status guard
-    if out.returncode != 0:
-        # `ps -p` also exits non-zero for "no such process", which sounds like it would now
-        # call a dead pid alive. It cannot: both callers are `_alive(pid) and
-        # _is_our_worker(...)`, so a pid that is already gone never reaches here. What is
-        # left is the gap between those two calls, where "assume still ours" is the
-        # conservative answer and the next poll corrects it.
-        return True  # ps ran and refused to answer — "can't check", not "not ours"
-    command_line = out.stdout
-    if os.name == "nt":
-        try:
-            command_line = base64.b64decode(command_line.strip(), validate=True).decode(
-                "utf-8", errors="replace"
-            )
-        except binascii.Error:
-            return True  # an unreadable answer is "can't check", not "not ours"
-    return on_command_line(mark, command_line)
+    arguments = _arguments(pid)
+    return arguments is None or on_command_line(mark, " ".join(arguments))
+
+
+def _runs_in(pid: int, run_dir: Path) -> bool | None:
+    """Whether process ``pid`` is a worker or a coordinator of ``run_dir``: it has that
+    folder, whole, as one of its arguments (``… detail.executor.worker <run_dir>``).
+    ``None`` when its command line could not be read.
+
+    The whole argument, so a program that has a file of the folder open (``tail -f
+    <run_dir>/worker.log``), and the run whose folder's name only starts the same, are
+    not taken for it."""
+    arguments = _arguments(pid)
+    if arguments is None:
+        return None
+    mark = str(run_dir)
+    return is_argument(mark, arguments) or is_argument(
+        os.path.realpath(mark), arguments
+    )
 
 
 def _is_our_worker(pid: int, run_dir: Path) -> bool:
-    """Best-effort identity guard against PID reuse: the worker is launched as
-    ``… detail.executor.worker <run_dir>``, so its unique run-dir path must
-    appear in the process command line (:func:`process_is_ours`). A recycled pid won't
-    match → we don't kill it (and so never force-kill an unrelated process tree). If the
-    command line can't be read, fall back to the active-status guard."""
-    return process_is_ours(pid, str(run_dir))
+    """Whether ``pid`` is still this run's process, for a caller that asks whether the
+    run's process **lives**. One that cannot be read counts as living, as in
+    :func:`process_is_ours`."""
+    return _runs_in(pid, run_dir) is not False
+
+
+def _may_stop(pid: int, run_dir: Path) -> bool:
+    """Whether ``pid`` may be stopped as this run's process: only when it was just read,
+    and is. **Not knowing is a no here.** The two mistakes are not alike: a process left
+    alone is reported, and can be stopped again; another program's that was stopped
+    cannot be put back."""
+    return _runs_in(pid, run_dir) is True
 
 
 def worker_alive(run_dir: Path | str) -> bool:
@@ -305,24 +314,10 @@ def _group_kwargs(*, windows: bool, no_window: bool = False) -> dict:
     return {"creationflags": flags}
 
 
-_SPAWNED_COORDINATORS: list[subprocess.Popen] = []
-#: Every mutation of the list above happens under this lock. Its readers are the progress
-#: pollers of every surface that follows a run, and the GUI runs one per *opening* of a run
-#: page on its own thread — so two of them routinely finish the same run in the same poll.
+#: Every mutation of the lists of processes this module keeps (``_SPAWNED_SCHEDULERS``,
+#: ``_STARTED_WORKERS``) happens under this lock: more than one thread of a process starts
+#: them.
 _SPAWNED_LOCK = threading.Lock()
-
-
-def _drop_exited_coordinators() -> None:
-    """Forget every retained coordinator that has exited. Call with ``_SPAWNED_LOCK`` held.
-
-    This is a *state* ("keep only the live ones"), not an *action* ("remove this one"), so any
-    number of callers can apply it in any order and each leaves the list correct. The action
-    form — ``list.remove(proc)`` after a snapshot — asserts that the caller is the only one
-    cleaning up, and the second of two readers reaping the same finished run raised
-    ``ValueError: list.remove(x): x not in list`` out of ``AttachedRun.progress`` on the GUI's
-    worker thread, which PyQt turns into a process abort.
-    """
-    _SPAWNED_COORDINATORS[:] = [p for p in _SPAWNED_COORDINATORS if p.poll() is None]
 
 
 #: The two variables of a grant of GPUs, which ``core/gpus.py`` builds and reads
@@ -598,6 +593,9 @@ def start_detached(
         proc = subprocess.Popen(
             command,
             env=child_env,
+            # Never this process's own input: on Windows a child that inherits a pipe
+            # this process is waiting to read does not start until that read returns.
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE if through_launcher else log,
             stderr=log if through_launcher else subprocess.STDOUT,
             **_group_kwargs(
@@ -707,83 +705,11 @@ def _stop_unreturned(proc: subprocess.Popen) -> None:
         proc.stdout.close()  # a launcher's pipe, when its wait was cut short
 
 
-def spawn_coordinator(
-    run_dir: Path | str,
-    runner_modules: tuple[str, ...],
-    entrypoint: str = "detail.executor.coordinator",
-    *,
-    code: CodeCopy,
-) -> int:
-    """Spawn a detached **coordinator** for a durable run and return its pid. Started
-    through :func:`start_detached`, in its own process group, so it survives the launching
-    app exiting; it orchestrates the run's workers and publishes
-    ``<run_dir>/progress.json``. ``entrypoint`` picks which coordinator module runs —
-    the per-recording processing coordinator (default) or the stage-sequencing distill
-    coordinator (``detail.executor.distill_coordinator``); both take the run dir as argv
-    and carry it in their command line so the liveness helpers below can PID-reuse-guard.
-    Its experiment is the run's (``<experiment>/<runs|distill>/<run_id>``), and ``code`` is
-    the launch's copy of Detail's code, which the coordinator and every worker it starts
-    run from. No ``env`` is passed, so one run's libraries record never reaches another.
-    Fire-and-forget by design — the handle is retained module-side only so a still
-    running coordinator isn't GC-warned; exited ones are reaped/dropped."""
-    run_dir = Path(run_dir)
-    # The run's record of the libraries it starts with, which each of its workers
-    # compares its own with before it works (§6 *What each run records*). Written by the
-    # launch, here, so no coordinator records the libraries of its own, later start.
-    run_facts.record_libraries(
-        run_dir / run_facts.LIBRARIES_FILENAME, entry=None, copy_root=code.root
-    )
-    proc = start_detached(
-        entrypoint,
-        [str(run_dir)],
-        code=code,
-        experiment_dir=run_dir.parents[1],
-        runner_modules=runner_modules,
-        log_path=rundir.log_path(run_dir, rundir.COORDINATOR_LOG_FILENAME),
-    )
-    with _SPAWNED_LOCK:
-        _drop_exited_coordinators()
-        _SPAWNED_COORDINATORS.append(proc)
-    return proc.pid
-
-
-def reap_coordinator(pid: int | None) -> None:
-    """Wait on a coordinator this process spawned, once its run is terminal, and drop it.
-
-    A coordinator writes the run's terminal status and *then* exits, so the moment a reader
-    sees ``complete`` the process is usually still on its way out. Its handle was only pruned
-    at the *next* spawn, so the last run of a session left a running coordinator behind — a
-    ``ResourceWarning: subprocess … is still running`` at interpreter exit, five per parallel
-    slow-tier run (#543). This is :meth:`LocalExecutor._reap` for coordinators: bounded for
-    the same reason, since a coordinator wedged after its own last write must not hold the
-    reader open, and a no-op for a pid this process did not spawn (a reattached run).
-
-    **Idempotent under concurrency, like `_reap`.** Every reader of a run's progress reaches
-    this line when the run turns terminal, and a process can hold several readers of one run
-    at once — the GUI starts a poller thread each time a run page is opened and stops none
-    of them. The wait is taken outside the lock (two readers may wait on one process at the
-    same time; `Popen.wait` allows it) and the drop is a prune of everything exited rather
-    than a `remove` of this one handle, so the second reader to arrive finds nothing to do
-    instead of an element that is no longer there.
-    """
-    if pid is None:
-        return
-    with _SPAWNED_LOCK:
-        procs = [p for p in _SPAWNED_COORDINATORS if p.pid == pid]
-    for proc in procs:
-        try:
-            proc.wait(timeout=_REAP_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            pass  # still retained; a warning at exit beats hanging the caller
-    with _SPAWNED_LOCK:
-        _drop_exited_coordinators()
-
-
 def coordinator_alive(run_dir: Path | str, pid: int | None) -> bool:
     """True if the run's recorded coordinator pid is a live process still running
     our coordinator (PID-reuse guarded via the run-dir path in its command line) —
-    the **authoritative** liveness check for reconcile. It shells out to ``ps`` /
-    PowerShell, so hot poll loops should trigger on the cheap :func:`pid_alive` and
+    the **authoritative** liveness check for reconcile. It shells out to ``ps`` on
+    POSIX, so hot poll loops should trigger on the cheap :func:`pid_alive` and
     only fall back to this to confirm a *dead*-looking coordinator."""
     return pid is not None and _alive(pid) and _is_our_worker(pid, Path(run_dir))
 
@@ -833,11 +759,56 @@ def kill_coordinator(run_dir: Path | str, pid: int | None) -> None:
     """Forcefully kill a run's coordinator process group (so it can't launch the next
     recording after a cancel). Force so ``taskkill`` gets ``/F`` on Windows — a graceful
     close a detached console process ignores; the coordinator has no cleanup that must
-    run (``cancel_run`` writes the terminal status). No-op if gone or not ours."""
-    if pid is None or not _is_our_worker(pid, Path(run_dir)):
+    run (``cancel_run`` writes the terminal status). No-op if gone or not ours.
+
+    Returns once it is gone, so what the caller reads next is written by nobody.
+
+    Raises:
+        StillRunningError: it could not be stopped, or not told from another program's.
+    """
+    if pid is not None:
+        run_dir = Path(run_dir)
+        _stop_and_wait(pid, lambda: _may_stop(pid, run_dir), run_dir, forces=(True,))
+
+
+#: How long a process is given to go after each way of stopping it: asked, then forced.
+_STOP_WAIT_S = {False: 2.0, True: 10.0}
+
+
+def _stop_and_wait(
+    pid: int, ours: Callable[[], bool], run_dir: Path, *, forces: Sequence[bool]
+) -> None:
+    """Stop process ``pid`` of ``run_dir`` with everything it started, and wait until it
+    is gone.
+
+    **``ours`` is asked again right before each stop**, with the pid kept from being
+    given to another process meanwhile (``processes.held``). Asked once at the start of
+    a cancel, the answer was up to five seconds old when it was acted on.
+
+    Raises:
+        StillRunningError: the process is still there, or it is there and could not be
+            told from another program's, and was left alone.
+    """
+    for force in forces:
+        with processes.held(pid):
+            if not (_alive(pid) and ours()):
+                break
+            _kill_tree(pid, force=force)
+        deadline = time.monotonic() + _STOP_WAIT_S[force]
+        while _alive(pid) and ours() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    if not _alive(pid):
         return
-    if _alive(pid):
-        _kill_tree(pid, force=True)
+    if ours():
+        raise StillRunningError(
+            f"Process {pid} of {run_dir.name} could not be stopped and still runs. "
+            "Nothing was recorded as cancelled. Try again, or end the process yourself."
+        )
+    if _runs_in(pid, run_dir) is None:
+        raise StillRunningError(
+            f"Detail could not tell whether process {pid} is the one of {run_dir.name}, "
+            "so it was left running. Nothing was recorded as cancelled. Try again."
+        )
 
 
 def request_stop(run_dir: Path | str) -> None:
@@ -889,30 +860,84 @@ def cancel_run_dir(
     there is no reuse to guard against: the pid of a child this process has not reaped cannot
     be recycled, and once it is reaped :func:`_alive` says so. The envelope still gets
     ``cancelled`` if it can be read.
+
+    **The queue is told first** (``DESIGN_PLAN.md`` §6 *Every cancel tells the queue
+    first*): when ``run_dir`` is the run directory of a single job the queue lists, a
+    ``cancel`` is sent for its entry before anything else, so a job cancelled while it
+    waits is never started afterwards. A waiting job has no worker, so it is marked
+    ``cancelled`` at once. A scheduler that does not answer does not stop the cancel:
+    the marker is written all the same, and a worker started later finds it and runs
+    nothing. The folder of one recording's job is no entry's run directory, so nothing
+    is sent for it: the cancel of its run tells the queue.
+
+    A job a restart cut off, and that still says ``running``, ends ``cancelled`` with
+    :data:`CUT_OFF_THEN_CANCELLED`.
+
+    **Nothing on the way to the worker may stop the cancel from reaching it**: not a
+    queue that cannot be read or written, nor a marker that cannot be written (a full
+    disk, which the job may be what is filling), nor a ``job.json`` that cannot be read.
+    And ``cancelled`` is written only once the worker is gone.
+
+    Raises:
+        StillRunningError: the worker could not be stopped, or not told from another
+            program's. Nothing is recorded as cancelled.
+        OSError, StoredFormatError: the worker is stopped, and ``job.json`` could not be
+            read or written to say so.
     """
     run_dir = Path(run_dir)
-    rundir.request_cancel(run_dir)
-    if pid is None:
-        pid = rundir.read_pid(run_dir)
-        # Don't signal a recycled pid that is no longer our worker (PID reuse guard).
-        killable = pid is not None and _is_our_worker(pid, run_dir)
+    entry = _entry_of(run_dir)
+    said = "cancelled by user"
+    if entry is not None:
+        if queue_store.cut_off_pieces(entry):
+            said = CUT_OFF_THEN_CANCELLED
+        # Refused or not, the job is stopped: the marker below is what keeps a worker
+        # the queue starts later from running it.
+        with contextlib.suppress(QueueRefusedError):
+            queue_store.tell_cancel(entry["id"])
+    with contextlib.suppress(OSError):
+        # The status written below says the same to a worker that starts later.
+        rundir.request_cancel(run_dir)
+    unreadable = None
+    if pid is not None:
+        pids, ours = [pid], lambda _pid: True
     else:
-        killable = True
+        # A recorded pid may be another program's by now (:func:`_may_stop`).
+        ours = functools.partial(_may_stop, run_dir=run_dir)
+        try:
+            recorded = rundir.read_pid(run_dir)
+            pids = [] if recorded is None else [recorded]
+        except FileNotFoundError:
+            raise
+        except (OSError, StoredFormatError) as error:
+            unreadable = error
+            pids = _processes_of(run_dir)
     deadline = time.monotonic() + max(grace_s, 0.0)
-    while time.monotonic() < deadline:
-        if not killable or not _alive(pid) or _status_or_none(run_dir) in _TERMINAL:
-            break
-        time.sleep(0.1)
-    if killable and _alive(pid):
-        _kill_tree(pid, force=False)
-        hard = time.monotonic() + 2.0
-        while time.monotonic() < hard and _alive(pid):
+    for each in pids:
+        while (
+            time.monotonic() < deadline
+            and _alive(each)
+            and _status_or_none(run_dir) not in _TERMINAL
+            and ours(each)
+        ):
             time.sleep(0.1)
-        if _alive(pid):
-            _kill_tree(pid, force=True)
+        _stop_and_wait(
+            each, functools.partial(ours, each), run_dir, forces=(False, True)
+        )
+    if unreadable is not None:
+        raise unreadable
     status = _status_or_none(run_dir)
     if status is not None and status not in _TERMINAL:
-        rundir.set_status(run_dir, JobStatus.CANCELLED, error="cancelled by user")
+        rundir.set_status(run_dir, JobStatus.CANCELLED, error=said)
+
+
+def _processes_of(run_dir: Path) -> list[int]:
+    """Every live process of ``run_dir``, looked for among all of this computer's: for a
+    run whose recorded pid cannot be read."""
+    import psutil
+
+    return [
+        pid for pid in psutil.pids() if pid != os.getpid() and _may_stop(pid, run_dir)
+    ]
 
 
 def _status_or_none(run_dir: Path) -> JobStatus | None:
@@ -922,6 +947,276 @@ def _status_or_none(run_dir: Path) -> JobStatus | None:
         return rundir.read_status(run_dir)
     except (OSError, ValueError, KeyError):
         return None
+
+
+#: What a cancel writes for a job that a restart cut off and that still said ``running``
+#: (``DESIGN_PLAN.md`` §6 *Managing the queue*, Cancel run).
+CUT_OFF_THEN_CANCELLED = "cut off by a restart, then cancelled"
+
+
+def _entry_of(run_dir: Path) -> dict | None:
+    """The queue's unfinished entry of the single job in ``run_dir``
+    (``queue_store.entry_of_run_dir``), or ``None``: also when the queue cannot be read
+    or its folder cannot be named, since neither may stop a cancel."""
+    try:
+        return queue_store.entry_of_run_dir(run_dir)
+    except (OSError, StoredFormatError, experiment_lock.ComputerIdError):
+        return None
+
+
+def _queue_lists(run_dir: Path) -> bool:
+    """Whether the queue lists the single job in ``run_dir`` as unfinished: it is then
+    the queue's to settle, and no backstop fails it. A queue file that cannot be read
+    counts as listing it, since it cannot be told. So does a job that waits in another
+    account's queue on this computer (:func:`another_accounts`): it is that account's
+    to settle."""
+    try:
+        listed = queue_store.entry_of_run_dir(run_dir) is not None
+    except (OSError, StoredFormatError):
+        return True
+    except experiment_lock.ComputerIdError:
+        return False  # no queue folder can be named, so no queue lists it
+    return listed or another_accounts(run_dir)
+
+
+def _another_accounts_reference(run_dir: Path | str) -> dict | None:
+    """The libraries reference of the run in ``run_dir`` when the run is another
+    account's (:func:`another_accounts`), else ``None``. The one copy of the rule."""
+    try:
+        reference = run_facts.read_libraries(
+            Path(run_dir) / run_facts.LIBRARIES_FILENAME
+        )
+    except (OSError, StoredFormatError):
+        return None
+    if reference is None:
+        return None
+    computer, queue = reference.get("computer_id"), reference.get("queue")
+    if not isinstance(computer, str) or not isinstance(queue, str) or not queue:
+        return None  # written before a reference said where its run waits
+    try:
+        if computer != experiment_lock.computer_id():
+            return None  # another computer's queue: nothing here waits for it
+        own = queue_store.queue_id(create=False)
+    except experiment_lock.ComputerIdError:
+        return None  # no queue can be named here, so none can be told from another
+    except (OSError, StoredFormatError):
+        # This account's own id cannot be read, so the two cannot be compared. A run
+        # that may be another account's is left to that account.
+        return dict(reference)
+    return None if queue == own else dict(reference)
+
+
+def another_accounts(run_dir: Path | str) -> bool:
+    """Whether the run in ``run_dir`` waits in another account's queue on this
+    computer (``DESIGN_PLAN.md`` §6 *Two accounts on one computer*).
+
+    There is one queue per user account, and an account can ask only its own. A launch
+    writes which queue its run waits in into the run's libraries reference
+    (``queue_store.where_it_waits``). **True when that reference names this computer
+    and a queue that is not this process's.** Such a run is the other account's to
+    settle: no reconciler and no handle fails it, however long ago it was written, and
+    what it reads is not deleted (:func:`another_accounts_reads`).
+
+    False for a run folder with no reference, for a reference that cannot be read, for
+    one with none of the members (written before a reference said where its run waits:
+    this account's own, as before), and for one that names another computer: after a
+    take-over the old computer's waiting runs are failed here as ``not in the queue``,
+    as before.
+
+    It asks nothing about the run's status. A caller asks it of a run that has not
+    ended; the reference of a run that ended still names the queue it ran in.
+
+    Args:
+        run_dir: The folder of the run's record: ``runs/<id>``, ``distill/<id>``, or a
+            single job's run directory.
+    """
+    return _another_accounts_reference(run_dir) is not None
+
+
+def another_accounts_reads(run_dir: Path | str) -> dict | None:
+    """What the run in ``run_dir`` will read, when it waits in another account's queue
+    on this computer: the ``reads`` of its libraries reference. ``None`` when the run
+    is not another account's (:func:`another_accounts`).
+
+    A delete counts it as it counts an entry of its own queue (``DESIGN_PLAN.md`` §6
+    *What waits is protected from deletion*).
+
+    Returns:
+        ``{"inputs": [...], "recordings": [...]}``: the step's ``inputs`` as the run's
+        entry holds them, and the recordings its pieces are on. Either is empty when
+        the reference does not hold it as a list.
+    """
+    reference = _another_accounts_reference(run_dir)
+    if reference is None:
+        return None
+    reads = reference.get("reads")
+    reads = reads if isinstance(reads, Mapping) else {}
+    inputs, recordings = reads.get("inputs"), reads.get("recordings")
+    return {
+        "inputs": [
+            dict(read)
+            for read in (inputs if isinstance(inputs, list) else [])
+            if isinstance(read, Mapping)
+        ],
+        "recordings": [
+            each
+            for each in (recordings if isinstance(recordings, list) else [])
+            if isinstance(each, str)
+        ],
+    }
+
+
+#: What a ``pending`` run is failed with when no queue lists it, its process never ran,
+#: and the queue kept no reason for it (``DESIGN_PLAN.md`` §6 *Reconcile on open and
+#: the attach backstops*).
+NOT_IN_THE_QUEUE = "not in the queue"
+
+
+def added_as(run_dir: Path | str) -> str | None:
+    """The id of the queue entry the run in ``run_dir`` was last added as: the
+    ``entry`` of its libraries reference, which every launch writes just before its
+    ``add``. ``None`` when the folder has no reference, or one that cannot be read or
+    names no entry."""
+    try:
+        reference = run_facts.read_libraries(
+            Path(run_dir) / run_facts.LIBRARIES_FILENAME
+        )
+    except (OSError, StoredFormatError):
+        return None
+    entry_id = None if reference is None else reference.get("entry")
+    return entry_id if isinstance(entry_id, str) and entry_id else None
+
+
+def not_started_reason(
+    experiment_dir: Path | str, step_kind: str, run_id: str, entry_id: str | None
+) -> str | None:
+    """Why the queue could not start the process of a run, as the scheduler kept it
+    (``queue_store.not_started``; ``DESIGN_PLAN.md`` §6 *What it starts*).
+
+    **The row counts only when it is the row of ``entry_id``**, the entry the run was
+    last added as (:func:`added_as`), or, for a coordinator, its own. A run that was
+    queued again has a new entry, and the row of an earlier attempt says nothing
+    about it.
+
+    Args:
+        experiment_dir: The run's experiment.
+        step_kind: The kind of the run's step in ``queue.json``: ``processing``,
+            ``analysis``, ``dataset``, ``model``, ``export`` or ``distill``.
+        run_id: The run record's id.
+        entry_id: The entry whose row counts. ``None`` gives ``None``.
+
+    Returns:
+        The reason, or ``None``: the queue kept none for that entry, or it cannot be
+        told (the queue file cannot be read, or its folder cannot be named).
+    """
+    if entry_id is None:
+        return None
+    try:
+        row = queue_store.not_started(experiment_dir, step_kind, run_id)
+    except (OSError, StoredFormatError, experiment_lock.ComputerIdError):
+        return None
+    if row is None or row.get("entry_id") != entry_id:
+        return None
+    reason = row.get("reason")
+    return reason if isinstance(reason, str) and reason else None
+
+
+def _written_ns(path: Path) -> int | None:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def unstarted_reason(
+    experiment_dir: Path | str,
+    step_kind: str,
+    run_id: str,
+    run_dir: Path | str,
+    written: Path | str,
+) -> str | None:
+    """What a ``pending`` run that no queue lists, and whose process never ran, is
+    failed with now; ``None`` while it is left alone. The caller has asked the queue.
+
+    - **The reason the queue kept, at once** (:func:`not_started_reason`): the queue
+      has said what happened, so there is nothing to wait for.
+    - **Otherwise** :data:`NOT_IN_THE_QUEUE`, **and only once** ``written`` **was last
+      written more than** ``queue_store.NOT_LISTED_AFTER_S`` **ago**, so that a launch
+      between writing its record and sending its ``add`` is never caught.
+
+    A kept reason is used at once only when the run's libraries reference is not older
+    than ``written``. A retry or a resume writes the record ``pending`` first and the
+    reference, with its new entry, a moment later; in between, the reference still
+    names the entry of the earlier attempt, whose row may still be kept. Such a record
+    waits out the minute like any other.
+
+    Args:
+        experiment_dir, step_kind, run_id: As :func:`not_started_reason`.
+        run_dir: The run's directory, where its libraries reference is.
+        written: The file whose age says how long ago the run was last written: the
+            last one its launch writes before its ``add`` (``run.yaml``,
+            ``distill.yaml``, a single job's ``job.json``).
+    """
+    run_dir = Path(run_dir)
+    record_ns = _written_ns(Path(written))
+    if record_ns is None:
+        return None
+    kept = not_started_reason(experiment_dir, step_kind, run_id, added_as(run_dir))
+    reference_ns = _written_ns(run_dir / run_facts.LIBRARIES_FILENAME)
+    if kept is not None and reference_ns is not None and reference_ns >= record_ns:
+        return kept
+    if time.time() - record_ns / 1e9 > queue_store.NOT_LISTED_AFTER_S:
+        return kept or NOT_IN_THE_QUEUE
+    return None
+
+
+def fail_unstarted_job(
+    run_dir: Path | str, *, experiment_dir: Path | str, step_kind: str, run_id: str
+) -> str | None:
+    """Fail the ``pending`` single job in ``run_dir`` that no queue lists and that no
+    worker ever started for, by :func:`unstarted_reason`. Writes ``job.json`` only: the
+    job's record is the caller's.
+
+    The caller has asked the queue, and holds the experiment.
+
+    Returns:
+        The reason the job was failed with, or ``None`` when it was left alone: it is
+        too early to tell, or a worker has started since the caller looked.
+    """
+    run_dir = Path(run_dir)
+    reason = unstarted_reason(
+        experiment_dir, step_kind, run_id, run_dir, run_dir / rundir.JOB_FILENAME
+    )
+    if reason is None:
+        return None
+    # Read again: a worker that started since the caller looked has written its pid.
+    # An envelope that cannot be read now is asked about again at the next look.
+    try:
+        started = (
+            rundir.read_pid(run_dir) is not None
+            or rundir.read_status(run_dir) is not JobStatus.PENDING
+        )
+    except (OSError, KeyError, ValueError):
+        return None
+    if started:
+        return None
+    rundir.set_status(run_dir, JobStatus.FAILED, error=reason)
+    return reason
+
+
+def mark_cut_off_cancelled(run_dir: Path | str) -> None:
+    """End the job in ``run_dir`` ``cancelled`` with :data:`CUT_OFF_THEN_CANCELLED`:
+    for the job of a piece a restart cut off, when its run is cancelled.
+
+    Its worker went with the restart and wrote no terminal status, so its ``job.json``
+    still says ``running``. A job that holds a terminal status keeps it, and one whose
+    worker is in fact alive is left to the cancel that follows.
+    """
+    run_dir = Path(run_dir)
+    status = _status_or_none(run_dir)
+    if status is None or status in _TERMINAL or worker_alive(run_dir):
+        return
+    rundir.set_status(run_dir, JobStatus.CANCELLED, error=CUT_OFF_THEN_CANCELLED)
 
 
 def _run_libraries_file() -> str | None:
@@ -945,6 +1240,147 @@ def _run_libraries_file() -> str | None:
     return named
 
 
+@dataclass(frozen=True)
+class Grant:
+    """What the queue gave one piece: which piece it is, and its GPUs.
+
+    ``entry_id`` is ``None`` only for a worker started on a hand-built run folder with
+    no scheduler (a test): it then gets the GPUs and none of the queue's variables, so
+    it sends the queue nothing. Nothing in ``detail/`` passes ``None``.
+    """
+
+    entry_id: str | None
+    step: int
+    key: str  # the piece
+    gpus: tuple[GrantedGpu, ...]  # () for a piece that needs no GPU
+
+
+@dataclass(frozen=True)
+class QueueEntrySpec:
+    """What the queue needs of a single job beyond the job and its copy of the code."""
+
+    experiment_dir: Path
+    record_kind: str  # "analysis" | "dataset" | "model" | "export"
+    run_id: str
+    label: str  # what the queue's What column says
+    gpus_wanted: int
+    # "any", GPU numbers, [] or ["mps"], read off the job's compute (gpus.allowed_gpus)
+    allowed_gpus: str | list[int] | list[str]
+    inputs: list[dict]  # the existing runs it reads: {recording_id, module_id, run_id}
+    # resume_training: the job runs again in its own, existing run directory
+    resume: bool = False
+    # What a resume replaced in the run's record, so that it can be put back; None for a
+    # new run.
+    record_before: Mapping | None = None
+
+
+#: The process kinds (``experiment_lock.set_process_kind``) of the app and of a command,
+#: as an entry's ``added_from`` names them. A script, or anything else, is ``api``.
+_ADDED_FROM = {"app": "gui", "command": "cli"}
+
+
+def added_from() -> str:
+    """Which surface a launch in this process comes from, for an entry's
+    ``added_from``: ``gui`` in the app, ``cli`` in a command, ``api`` in anything else.
+    Read off the process kind every surface already sets."""
+    return _ADDED_FROM.get(experiment_lock.process_kind(), "api")
+
+
+def _added_not_answered(label: str) -> str:
+    """What a launch is told when the scheduler has not answered its ``add``: the run
+    was added, and must not be added a second time."""
+    return (
+        f"{label} was added, but the queue on this computer has not answered yet. It "
+        "starts once the queue answers: do not add it again. See "
+        f"{queue_store.scheduler_log_path()} for why."
+    )
+
+
+def add_run(run_dir: Path, entry: Mapping, *, code: CodeCopy) -> str:
+    """Add a run that a coordinator runs (a processing run, a distill) to the queue,
+    and return the entry's id. Starts nothing.
+
+    In this order: the entry's environment file (``queue_store.write_launch_env``, so
+    the run's processes get this process's environment); the run's libraries reference
+    in ``run_dir``, naming the entry, this computer, this queue's id and what the run
+    will read (``queue_store.where_it_waits``); the ``add`` request, which also makes
+    sure a scheduler runs, started from ``code`` when none does; then the wait for the
+    scheduler's answer. Every launch adds its run here or through
+    ``LocalExecutor.submit``, so none can leave the reference out.
+
+    Args:
+        run_dir: The run's directory, where its record is.
+        entry: The entry, as ``queue_store.entry_for_run`` built it.
+        code: The run's copy of Detail's code (``code_copies.for_launch``). It has no
+            default: a launch path that takes no copy can add nothing.
+
+    **Whatever it raises says whether the run was added**, so that a caller can undo
+    its record for every error but one. When nothing was added, the entry's
+    environment file is deleted first, and the caller undoes its record.
+
+    Raises:
+        QueueNotAnsweringError: **the run was added**, and has no answer yet, with the
+            text of an ``add``: it starts once a scheduler answers, and must not be
+            added again. The record stays ``pending`` and the request stays in the
+            folder. That is no answer in ``ANSWER_WAIT_S``, and also any error raised
+            once the request file was written (the scheduler could not be started, the
+            queue's file could not be read for the answer): the error is this one's
+            cause.
+        QueueRefusedError: the scheduler refused the ``add`` (an older Detail's
+            scheduler is still finishing its work); the message is the scheduler's.
+            Nothing was added.
+        Exception: anything else was raised before the request file was written (the
+            libraries reference, the request itself), and is raised as it is. Nothing
+            was added.
+    """
+    run_dir = Path(run_dir)
+    entry_id = entry["id"]
+    env_file = queue_store.write_launch_env(entry_id)
+    try:
+        run_facts.record_libraries(
+            run_dir / run_facts.LIBRARIES_FILENAME,
+            entry=entry_id,
+            copy_root=code.root,
+            # Which queue the run waits in and what it will read, for another account
+            # of this computer, which cannot read this queue.
+            waits=queue_store.where_it_waits(entry),
+        )
+        # The wait is read here, not bound as a default: a test shortens it.
+        queue_store.ask("add", entry, code=code, timeout_s=queue_store.ANSWER_WAIT_S)
+    except QueueNotAnsweringError:
+        raise QueueNotAnsweringError(
+            _added_not_answered(str(entry.get("label")))
+        ) from None
+    except Exception as error:  # raised again, as it is or as "added, not answered"
+        refused = isinstance(error, QueueRefusedError)
+        if not refused and queue_store.add_is_queued(entry_id):
+            # The request was written before this was raised: the run is queued, and
+            # the raw error would invite a second launch of it.
+            raise QueueNotAnsweringError(
+                _added_not_answered(str(entry.get("label")))
+            ) from error
+        atomic.unlink(env_file)  # nothing was added, so nothing will ever read it
+        raise
+    return entry_id
+
+
+#: The pid of each worker this process started through ``LocalExecutor.start``, by its
+#: run directory. Written under ``_SPAWNED_LOCK``.
+_STARTED_WORKERS: dict[str, int] = {}
+
+
+def started_worker_pid(run_dir: Path | str) -> int | None:
+    """The pid of the worker this process started in ``run_dir`` through
+    ``LocalExecutor.start``, or ``None`` when it started none there.
+
+    A coordinator sends it in the ``started`` request of the piece it has just started
+    (``DESIGN_PLAN.md`` §6 *Request files*): the worker writes its own pid into its
+    ``job.json`` only once it runs, and the queue is told before that.
+    """
+    with _SPAWNED_LOCK:
+        return _STARTED_WORKERS.get(str(Path(run_dir)))
+
+
 class LocalExecutor(Executor):
     """Runs jobs as local subprocesses (zero Qt dependency)."""
 
@@ -959,29 +1395,117 @@ class LocalExecutor(Executor):
         self._poll_interval = poll_interval
         self._runs: dict[str, Path] = {}
         self._procs: dict[str, subprocess.Popen] = {}
+        #: The step's kind and the run's id of each job :meth:`submit` added to the
+        #: queue: what the queue's kept reason for a job is found by.
+        self._queued: dict[str, tuple[str, str]] = {}
         import_runner_modules(self._runner_modules)
 
-    def submit(self, job: Job, *, code: CodeCopy) -> str:
+    def _run_dir(self, job: Job) -> Path:
         tag = job_type_tag(job)
         spec = JOB_RUNNERS.get(tag)
         if spec is None:
             raise ValueError(f"no runner registered for job type {tag!r}")
-        run_dir = Path(spec.run_dir_for(self._experiment_root, job))
+        return Path(spec.run_dir_for(self._experiment_root, job))
+
+    def submit(self, job: Job, *, code: CodeCopy, entry: QueueEntrySpec) -> str:
+        """Write the run directory's job.json (pending) and the job's libraries
+        reference, and add the job to the queue; wait for the scheduler's answer.
+        Starts nothing: the scheduler starts the job's worker.
+
+        The entry is of kind ``job``: one step of the record's kind, one piece
+        (``queue_store.JOB_PIECE``), its ``launch`` from
+        ``code.to_launch(runner_modules=...)`` with this executor's runner modules.
+        :func:`add_run` then writes the entry's environment file and the libraries
+        reference, sends the ``add`` and waits.
+
+        Args:
+            job: The job. Its run directory is its runner's.
+            code: The job's copy of Detail's code. It has no default.
+            entry: What the queue needs beyond the job and its copy. With
+                ``entry.resume`` the job.json already in the run directory is kept: its
+                status goes back to pending and its pid is removed.
+
+        Raises:
+            ValueError: no runner is registered for the job's type.
+            QueueNotAnsweringError: the job was added, and has no answer yet, as
+                :func:`add_run` raises it.
+            QueueRefusedError, Exception: nothing was added, as :func:`add_run`
+                raises them; and whatever writing ``job.json`` or building the entry
+                raises. The caller undoes its record.
+        """
+        run_dir = self._run_dir(job)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        if entry.resume:
+            rundir.set_status(run_dir, JobStatus.PENDING)
+            # It waits with no process: not with the pid of its earlier attempt.
+            rundir.clear_pid(run_dir)
+        else:
+            rundir.init_run_dir(run_dir, job)
+        step = queue_store.StepSpec(
+            kind=entry.record_kind,
+            module_id=job_type_tag(job),
+            run_id=entry.run_id,
+            run_dir=run_dir.relative_to(self._experiment_root).as_posix(),
+            allowed_gpus=entry.allowed_gpus,
+            pieces=((queue_store.JOB_PIECE, None, entry.gpus_wanted),),
+            inputs=tuple(entry.inputs),
+        )
+        queued = queue_store.entry_for_run(
+            entry.experiment_dir,
+            "job",
+            [step],
+            label=entry.label,
+            launch=code.to_launch(runner_modules=self._runner_modules),
+            added_from=added_from(),
+            record_before=entry.record_before,
+        )
+        add_run(run_dir, queued, code=code)
+        self._runs[job.job_id] = run_dir
+        self._queued[job.job_id] = (entry.record_kind, entry.run_id)
+        return job.job_id
+
+    def start(self, job: Job, grant: Grant, *, code: CodeCopy) -> str:
+        """Write job.json and start the worker now, through
+        ``start_detached(code=code, ...)``, with the grant's GPUs and the queue's
+        variables in its environment.
+
+        Only a coordinator that was given a piece calls this; ``code`` is the copy the
+        coordinator runs from. It writes no libraries reference: the worker checks
+        against the one its run's launch wrote, which the coordinator names in its
+        environment and which is passed on by name. It writes no pid either: the worker
+        writes its own when it starts.
+
+        Args:
+            job: The piece's job.
+            grant: What the queue gave the piece. Its GPUs reach the worker as
+                ``gpus.grant_env`` builds them, and its entry, step and piece as the
+                queue's variables, so that what the worker's process is found by, and
+                what it may use, are the queue's.
+            code: The copy the worker runs from. It has no default.
+
+        Raises:
+            ValueError: no runner is registered for the job's type.
+            RuntimeError: this process runs from a run's copy and names no libraries
+                reference for its workers. Nothing is written.
+        """
+        run_dir = self._run_dir(job)
         # A job started by a run's own process (a coordinator starting a recording, a
         # distill coordinator its labeling and training) is a piece of that run: its
         # worker checks its libraries against the run's record, which that process
         # names in its environment and which is the one thing passed on by name.
         # Whether this is such a process is read from the code it runs, never from the
-        # variable: a run's process runs from a copy. A shell, a script or a notebook
-        # that happens to hold the variable starts a run of its own, with its own record.
+        # variable: a run's process runs from a copy.
         libraries = _run_libraries_file()
         run_dir.mkdir(parents=True, exist_ok=True)
         rundir.init_run_dir(run_dir, job)
-        if libraries is None:
-            # A run of its own: its record, in its own run folder, before its worker.
-            run_facts.record_libraries(
-                run_dir / run_facts.LIBRARIES_FILENAME, entry=None, copy_root=code.root
-            )
+        env = dict(gpus.grant_env(grant.gpus))
+        if grant.entry_id is not None:
+            env[queue_store.QUEUE_DIR_ENV] = str(queue_store.queue_dir(create=False))
+            env[queue_store.QUEUE_ENTRY_ENV] = grant.entry_id
+            env[queue_store.QUEUE_STEP_ENV] = str(grant.step)
+            env[queue_store.QUEUE_PIECE_ENV] = grant.key
+        if libraries:
+            env[rundir.LIBRARIES_FILE_ENV] = libraries
         proc = start_detached(
             "detail.executor.worker",
             [str(run_dir)],
@@ -989,16 +1513,12 @@ class LocalExecutor(Executor):
             experiment_dir=self._experiment_root,
             runner_modules=self._runner_modules,
             log_path=rundir.log_path(run_dir),
-            env={rundir.LIBRARIES_FILE_ENV: libraries} if libraries else None,
+            env=env or None,
         )
-        try:
-            rundir.set_pid(run_dir, proc.pid)  # so a later/restarted cancel can find it
-        except BaseException:
-            # No handle leaves this call, so nothing else could ever stop this worker (#260).
-            _stop_unreturned(proc)
-            raise
         self._runs[job.job_id] = run_dir
         self._procs[job.job_id] = proc
+        with _SPAWNED_LOCK:
+            _STARTED_WORKERS[str(run_dir)] = proc.pid
         return job.job_id
 
     def status(self, job_id: str) -> JobStatus:
@@ -1018,6 +1538,7 @@ class LocalExecutor(Executor):
         run_dir = self._runs[job_id]
         proc = self._procs.get(job_id)
         last = None
+        unstarted = 0
         while True:
             # A poll that cannot read the envelope learns nothing this tick and re-reads on the
             # next. `read_envelope` already retries the Windows sharing violation; when that
@@ -1042,8 +1563,8 @@ class LocalExecutor(Executor):
                 return
             if proc is not None and proc.poll() is not None:
                 # the worker exited without ever writing a terminal status
-                self._settle_exited_worker(run_dir)
-                return
+                if self._settle_exited_worker(run_dir):
+                    return
             # A run this executor did not spawn — a reattach (§15), or any handle built in
             # a process that is not the launcher — has no Popen to poll, so the branch above
             # can never fire and a terminal status becomes this loop's *only* exit. A worker
@@ -1052,35 +1573,94 @@ class LocalExecutor(Executor):
             # identity guard asks for, and `worker_alive` pays for `ps` only once it looks
             # dead, so a recycled pid is never mistaken for our live worker.
             #
-            # Guarded on `pid is not None`: a coordinator-backed durable run records no
-            # worker pid at all (only `submit` calls `set_pid`), so an absent pid means
-            # "nothing to conclude from", not "dead".
+            # Guarded on `pid is not None`: a job that waits in the queue has no worker
+            # yet, and a worker writes its pid only once it has started, so an absent pid
+            # means "nothing to conclude from", not "dead".
             #
             # Read only without a Popen, the one case that uses it. Read on every poll, it
             # was the read outside the guard above, so one failed read of a healthy worker's
             # envelope ended the wait, and a driver that cannot wait stops its job (#260).
             # Here it may still raise: with no Popen, a pid this loop cannot read leaves it
             # nothing that could ever end it.
+            #
+            # The queue is asked before the process list: a job it lists (cut off by a
+            # restart, say) is the queue's to settle and keeps being polled, and that
+            # read costs less than asking for a command line at every poll.
+            #
+            # **Nothing waits for ever.** A job that is still ``pending`` with no pid
+            # usually waits in the queue. One that no queue lists will never be
+            # started: its worker could not be started, or the queue's file was put
+            # back from before it was added. After two such reads in a row it is
+            # settled (:meth:`_settle_unstarted`).
             pid = None if proc is not None else rundir.read_pid(run_dir)
             if pid is not None and not pid_alive(pid):
-                if not worker_alive(run_dir):
-                    self._settle_exited_worker(run_dir)
-                    return
+                unstarted = 0
+                if not _queue_lists(run_dir) and not worker_alive(run_dir):
+                    if self._settle_exited_worker(run_dir):
+                        return
+            elif pid is None and proc is None and status is JobStatus.PENDING:
+                unstarted += 1
+                if unstarted >= 2:
+                    unstarted = 0
+                    if self._settle_unstarted(job_id, run_dir):
+                        return
+            else:
+                unstarted = 0
             time.sleep(self._poll_interval)
 
-    def _settle_exited_worker(self, run_dir: Path) -> None:
+    def _settle_unstarted(self, job_id: str, run_dir: Path) -> bool:
+        """Fail a job this executor added to the queue that is still ``pending``, that
+        no queue lists, and that no worker ever started for (§6, rule 7: nothing waits
+        for ever): with the reason the queue kept when its worker could not be
+        started, at once, or as ``not in the queue`` once its ``job.json`` is older
+        than ``NOT_LISTED_AFTER_S`` (:func:`fail_unstarted_job`).
+
+        Only where this process holds the experiment, as every backstop. It writes
+        ``job.json``; the handle that waits through this copies the status into the
+        job's record.
+
+        Returns:
+            Whether the wait for the job is over.
+        """
+        queued = self._queued.get(job_id)
+        if queued is None or _queue_lists(run_dir):
+            return False
+        if not experiment_lock.held_here(self._experiment_root):
+            return False
+        step_kind, run_id = queued
+        failed = fail_unstarted_job(
+            run_dir,
+            experiment_dir=self._experiment_root,
+            step_kind=step_kind,
+            run_id=run_id,
+        )
+        return failed is not None
+
+    def _settle_exited_worker(self, run_dir: Path) -> bool:
         """Fail a run whose worker exited without writing a terminal status, only where this
         process holds the experiment (§6, *Reconcile writes only where the experiment is
         held*). Elsewhere the record is the holding computer's to settle: a worker refused at
         start, or one that gave up after its hold was lost, exits without writing, and this
-        process lost the experiment with it."""
+        process lost the experiment with it.
+
+        **The queue is asked first** (§6 *Reconcile on open and the attach backstops*): a
+        job this computer's queue lists as unfinished is the queue's to settle, so it is
+        left as it is.
+
+        Returns:
+            Whether the wait for the job is over. ``False`` for a job the queue lists:
+            the caller keeps polling it.
+        """
         if rundir.read_status(run_dir) in _TERMINAL:
-            return
+            return True
+        if _queue_lists(run_dir):
+            return False
         if not experiment_lock.held_here(self._experiment_root):
-            return
+            return True
         rundir.set_status(
             run_dir, JobStatus.FAILED, error="worker exited without completing"
         )
+        return True
 
     def _reap(self, job_id: str) -> None:
         """Wait on the worker process so it is not left unreaped (avoids a

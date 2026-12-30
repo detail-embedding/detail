@@ -18,6 +18,7 @@ from detail.core.protocols import DetectionModel, ModelNotReadyError
 from detail.core.registries import MODELS, register_model
 from detail.storage import recording as recording_store
 from detail.storage import runs as runs_store
+from tests import queue_stand_in
 
 
 def _fake_model(readiness: ModelReadiness):
@@ -295,34 +296,6 @@ def test_run_processing_batch(tmp_path):
         assert stage.get("created_at")
 
 
-def test_a_finished_run_leaves_no_coordinator_behind(tmp_path):
-    """The class (#543): **a detached child whose handle is dropped while it still runs.** A
-    coordinator writes the run's terminal status and then exits, so `wait()` returns while the
-    process is on its way out — and its handle was only pruned at the *next* spawn. The last run
-    of a session left a live coordinator at interpreter exit: `ResourceWarning: subprocess … is
-    still running`, fired inside `Popen.__del__` where `filterwarnings = error` cannot see it,
-    so the run exited 0 with five of them per parallel slow tier.
-
-    Asserted on the retained handle rather than on the process: whether the coordinator has
-    exited by the time the test looks is a race, while "nothing still holds it" is not.
-    """
-    from detail.executor import local
-    from detail.storage import runs as runs_store
-
-    proj = Experiment.create("proj", tmp_path)
-    _video_recording(proj, "recording_001")
-    run = proj.run_processing("tracking", ["recording_001"], dict(TRACKING_CONFIG))
-    run.wait()
-    pid = runs_store.read_coordinator_pid(proj.dir, run.id)
-
-    assert pid is not None, "the run recorded no coordinator, so this checks nothing"
-    held = [p for p in local._SPAWNED_COORDINATORS if p.pid == pid]
-    assert not held, (
-        f"the finished run's coordinator (pid {pid}) is still held unreaped, so it is dropped "
-        "while running when the process exits"
-    )
-
-
 def test_a_batch_run_records_the_defaults_it_was_launched_with(tmp_path):
     """The stored config names every setting, including the ones nobody typed.
 
@@ -442,12 +415,13 @@ def test_coordinator_restores_typed_config_before_recording_run(tmp_path, monkey
 
     captured = {}
 
-    def _capture(self, module_id, config):
+    def _capture(self, module_id, config, grant, *, code):
         captured["config"] = config
         raise RuntimeError("stop before spawning a worker")
 
-    monkeypatch.setattr(Recording, "run", _capture)
-    orch._run_recording("recording_001")  # isolation boundary records, does not raise
+    monkeypatch.setattr(Recording, "_start", _capture)
+    # isolation boundary records, does not raise
+    orch._run_recording("recording_001", queue_stand_in.grant("recording_001"))
 
     cfg = captured["config"]
     assert isinstance(cfg["compute"], ComputeTarget)
@@ -526,8 +500,9 @@ def test_coordinator_resolves_detection_spec_per_recording(tmp_path, monkeypatch
     orch = RunOrchestrator(
         proj, "run_001", "tracking", ["s1", "s2"], config, lambda p: None, ""
     )
-    orch._run_recording("s1")  # isolation boundary: records, does not raise
-    orch._run_recording("s2")
+    # isolation boundary: records, does not raise
+    orch._run_recording("s1", queue_stand_in.grant("s1"))
+    orch._run_recording("s2", queue_stand_in.grant("s2"))
 
     assert captured == {"s1": "det_02", "s2": "det_01"}  # each resolved its own ordinal
     # the shared config still carries the spec — never mutated across recordings
@@ -556,7 +531,7 @@ def test_coordinator_isolates_recording_missing_the_spec(tmp_path):
     orch = RunOrchestrator(
         proj, "run_001", "tracking", ["s2"], config, lambda p: None, ""
     )
-    orch._run_recording("s2")
+    orch._run_recording("s2", queue_stand_in.grant("s2"))
     assert orch._per_recording["s2"]["status"] == "failed"
     assert "matching the selected spec" in orch._per_recording["s2"]["error"]
 
@@ -665,20 +640,23 @@ def test_run_processing_survives_launcher_exit(tmp_path):
         assert (proj.get_recording(sid).dir / "tracking" / rid / "tracks.zarr").is_dir()
 
 
-def test_run_processing_spawn_failure_marks_run_failed(tmp_path, monkeypatch):
-    # If the coordinator can't be spawned, the reserved record must be marked failed,
-    # not left stuck "running" — reconcile can't recover a run with no coordinator pid.
-    def _boom(*_a, **_k):
-        raise OSError("cannot fork")
+def test_a_run_the_queue_refuses_leaves_no_record(tmp_path, monkeypatch):
+    # A launch starts nothing: it adds its run to the job queue. When the queue refuses
+    # the add (an older Detail's scheduler is still finishing its work), the record the
+    # launch wrote goes with it, so nothing waits `pending` for a start that never comes.
+    from detail.core.errors import QueueRefusedError
+    from detail.executor import local
 
-    monkeypatch.setattr("detail.api.experiment.spawn_coordinator", _boom)
+    def _refused(run_dir, entry, *, code):
+        raise QueueRefusedError("an older Detail is still finishing its work")
+
+    monkeypatch.setattr(local, "add_run", _refused)
     proj = Experiment.create("proj", tmp_path)
     _video_recording(proj, "recording_001")
-    with pytest.raises(OSError):
+    with pytest.raises(QueueRefusedError, match="an older Detail"):
         proj.run_processing("tracking", ["recording_001"], dict(TRACKING_CONFIG))
-    rec = proj.processing_runs[0]
-    assert rec["status"] == "failed"
-    assert "coordinator failed to launch" in (rec.get("error") or "")
+    assert proj.processing_runs == []
+    assert not (proj.dir / "runs" / "run_001").exists()
 
 
 def test_cancel_run_kills_coordinator(tmp_path):
@@ -696,7 +674,7 @@ def test_cancel_run_kills_coordinator(tmp_path):
     # A stand-in coordinator that sleeps, carrying the run-dir path in its argv so the
     # PID-reuse guard (_is_our_worker) matches and it is killable.
     stub = sp.Popen(
-        [_sys.executable, "-c", f"import time; time.sleep(30)  # {run_dir}"],
+        [_sys.executable, "-c", "import time; time.sleep(30)", str(run_dir)],
         **new_process_group_kwargs(),
     )
     try:
@@ -746,6 +724,51 @@ def test_cancel_run_cancels_all_inflight_recordings(tmp_path):
         assert rec["per_recording"][sid]["status"] == "cancelled"
         rd = experiment.get_recording(sid).dir / "tracking" / f"track_{sid}"
         assert rundir.read_status(rd).value == "cancelled"
+
+
+def test_a_recording_that_cannot_be_stopped_keeps_none_of_the_others_running(
+    tmp_path, monkeypatch
+):
+    """And the run stays active, so that its cancel can be asked for again: a record that
+    says ``cancelled`` over a live worker is one no surface offers to stop."""
+    import pathlib
+
+    from detail.api import recording as api_recording
+    from detail.core.errors import StillRunningError
+    from detail.executor import rundir
+
+    experiment = Experiment.create("proj", tmp_path)
+    sids = ["recording_001", "recording_002", "recording_003"]
+    per_recording = {}
+    for sid in sids:
+        experiment.create_recording(sid)
+        folder = experiment.get_recording(sid).dir / "tracking" / f"track_{sid}"
+        _write_job_json(folder, "running")
+        per_recording[sid] = {"run_id": f"track_{sid}", "status": "running"}
+    _write_run_record(experiment.dir, "run_001", "tracking", per_recording)
+    cancel, broken = api_recording.cancel_run_dir, [True]
+
+    def one_will_not_stop(run_dir, *args, **kwargs):
+        if broken and pathlib.Path(run_dir).name == "track_recording_001":
+            raise StillRunningError("still runs")
+        return cancel(run_dir, *args, **kwargs)
+
+    monkeypatch.setattr(api_recording, "cancel_run_dir", one_will_not_stop)
+
+    with pytest.raises(StillRunningError):
+        experiment.cancel_run("run_001")
+
+    def ended(sid):
+        folder = experiment.get_recording(sid).dir / "tracking" / f"track_{sid}"
+        return rundir.read_status(folder).value
+
+    assert [ended(sid) for sid in sids] == ["running", "cancelled", "cancelled"]
+    assert runs_store.read_run(experiment.dir, "run_001")["status"] == "running"
+
+    broken.clear()
+    experiment.cancel_run("run_001")
+    assert ended("recording_001") == "cancelled"
+    assert runs_store.read_run(experiment.dir, "run_001")["status"] == "cancelled"
 
 
 def test_delete_run_removes_outputs_and_record(tmp_path):
@@ -2271,10 +2294,11 @@ def test_resume_training_proceeds_once_that_worker_is_gone(tmp_path, monkeypatch
     rundir.set_pid(mdir, proc.pid)
     monkeypatch.setattr(
         "detail.api.experiment.LocalExecutor.submit",
-        lambda self, job, code: job.model_id,
+        lambda self, job, code, entry: job.model_id,
     )
     proj.resume_training("model_001")  # must not raise
-    assert models_store.read_model_yaml(mdir)["status"] == "running"
+    # Queued again: it waits, `pending`, until the queue starts its worker.
+    assert models_store.read_model_yaml(mdir)["status"] == "pending"
 
 
 def test_resume_training_allows_a_worker_that_already_reported_its_outcome(tmp_path):
@@ -2378,6 +2402,7 @@ def test_a_failed_terminal_write_does_not_escape_to_the_coordinator(
     orchestrator._per_recording = {"recording_001": {"status": "complete"}}
     orchestrator._recording_ids = ["recording_001"]
     orchestrator._cancelled = threading.Event()
+    orchestrator._left_queue = False
     orchestrator._status = "running"
     monkeypatch.setattr(
         RunOrchestrator,

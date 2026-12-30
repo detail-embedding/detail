@@ -54,16 +54,34 @@ worker.
   long as that program ran. Only a process the scheduler believes is the piece's
   own is noted, and a start that was noted is never replaced by another.
 
+- *A reason that leaves with the only thing that held it.* An entry whose first
+  process could not be started leaves the queue in the tick that tried, and the
+  reason was on its pieces: it went with them, and the run's record waited with
+  nothing to say why. The reason is kept in ``not_started``, a row for each run.
+- *A run started with another launch's environment.* With no saved environment for
+  its entry, a process was started with the scheduler's own, which is that of
+  whatever launch started the scheduler. It is not started at all now.
+
+- *A request that waits for the clock.* With a tick every half second alone, every
+  launch waited up to that long for the scheduler to look, and nothing was wrong at
+  any line. Between two ticks the scheduler lists its requests folder, and a request
+  that arrived starts a tick at once. The tests of that run the whole loop with a tick
+  of thirty seconds, so an answer that comes in time cannot have come from a tick. The
+  other half is a look that says "arrived" when nothing did: the loop would tick at
+  every look. So a request the last tick left in the folder does not count.
+
 Every wait on another process has a hang detector, and every process started here is
 stopped and reaped by the test that started it.
 """
 
 from __future__ import annotations
 
+import calendar
 import json
 import ntpath
 import os
 import posixpath
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -73,6 +91,7 @@ import pytest
 import yaml
 
 from detail.core import atomic
+from detail.core import child_python
 from detail.core import gpu_state
 from detail.core import processes
 from detail.core.errors import QueueNotAnsweringError
@@ -90,6 +109,7 @@ from tests import lock_stand_in
 from tests import queue_stand_in
 from tests.file_handles import link_folder
 from tests.file_handles import read_refused
+from tests.module_clock import patch_module_time
 
 GIB = gpu_readings.GIB
 _OLDER = (
@@ -98,6 +118,9 @@ _OLDER = (
 )
 _STOPPED = "the process stopped without reporting (it may have been killed)"
 _COPY_MISSING = "This run's copy of Detail's code is missing ({key}), so it was not started. Start the run again."
+_ENV_MISSING = "this run's saved environment is missing. Start the run again."
+_NOT_STARTED = "the process could not be started: [Errno 2] No such file or directory"
+_NO_RUN_DIR = "the entry names no run directory"
 
 
 # --------------------------------------------------------------------------- #
@@ -200,12 +223,13 @@ def make(monkeypatch, tmp_path):
     monkeypatch.setattr(scheduler, "_start_process", starts)
     made = []
 
-    def _make(*, expect: int | None = None) -> scheduler.Scheduler:
+    def _make(*, expect: int | None = None, start: bool = True) -> scheduler.Scheduler:
         lines: list[str] = []
         new = scheduler.Scheduler(queue_store.queue_dir(), log=lines.append)
         new.starts, new.lines = starts, lines
         made.append(new)
-        assert new.start() == expect
+        if start:  # not for a test of the whole loop: ``run`` starts it itself
+            assert new.start() == expect
         return new
 
     yield _make
@@ -293,6 +317,7 @@ def test_a_new_queue_holds_every_key_of_the_tables(make, exp, monkeypatch, tmp_p
         "interactive",
         "entries",
         "answers",
+        "not_started",
     }
     assert queue["computer"] == "test-computer"
     assert queue["scheduler"]["pid"] == os.getpid()
@@ -323,6 +348,7 @@ def test_a_new_queue_holds_every_key_of_the_tables(make, exp, monkeypatch, tmp_p
     ]
     assert queue["gpu_reading"] == {"state": "read", "error": None}
     assert (queue["interactive"], queue["entries"], queue["answers"]) == ([], [], {})
+    assert queue["not_started"] == []
 
     sent = queue_stand_in.run_entry(exp, ("recording_001", "recording_002"))
     listed = _add(sched, sent)
@@ -745,6 +771,95 @@ def test_an_entry_whose_every_recording_was_cancelled_before_it_started_leaves(
     body = {"entry_id": entry["id"], "recording_id": "recording_001"}
     assert _send(sched, "cancel", body)["ok"]
     assert _entry(entry) is None
+
+
+def test_cancel_of_a_recording_that_is_starting_keeps_its_gpu_until_its_coordinator_ends_it(
+    make, exp, monkeypatch, tmp_path
+):
+    """A piece that was given its GPU may have a worker at any moment: its coordinator
+    is starting it. Ended at the cancel, its GPU would go to the next piece while that
+    worker may still come up on it. So the cancel is written on the piece, which keeps
+    its state and its GPU, and the coordinator's ``finished`` is what ends it."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    sched = make()
+    run = queue_stand_in.run_entry(exp, ("recording_001", "recording_002"))
+    job = queue_stand_in.job_entry(exp, gpus_wanted=1)
+    first, second = _pieces(_add(sched, run))
+    assert (first["state"], first["gpus"], second["state"]) == (
+        "starting",
+        [0],
+        "waiting",
+    )
+    assert "cancel_requested" not in first
+    _add(sched, job)
+    body = {"entry_id": run["id"], "recording_id": "recording_001"}
+    assert _send(sched, "cancel", body)["ok"]
+    first, second = _pieces(_entry(run))
+    assert (first["state"], first["gpus"], first["status"], first["ended_at"]) == (
+        "starting",
+        [0],
+        None,
+        None,
+    )
+    assert first["cancel_requested"] is True
+    # Only the piece of that recording, and nothing is given meanwhile, tick after
+    # tick: not to the run's other recording, not to the job behind it.
+    assert second["state"] == "waiting" and "cancel_requested" not in second
+    assert sched.tick() and _states_of(run) == ["starting", "waiting"]
+    assert _states_of(job) == ["waiting"]
+    # The coordinator started no worker for it, and says so: the piece ends, and its
+    # GPU goes to the next piece in the queue's order.
+    finished = {
+        "entry_id": run["id"],
+        "step": 1,
+        "key": "recording_001",
+        "status": "cancelled",
+        "error": "not run: cancelled before it started",
+    }
+    assert _send(sched, "finished", finished)["ok"]
+    first, second = _pieces(_entry(run))
+    assert (first["state"], first["status"], first["reason"]) == (
+        "done",
+        "cancelled",
+        "not run: cancelled before it started",
+    )
+    assert (second["state"], second["gpus"]) == ("starting", [0])
+    assert _states_of(job) == ["waiting"]
+
+
+def test_a_cancelled_starting_recording_whose_worker_was_started_keeps_its_gpu_for_it(
+    make, exp, monkeypatch, tmp_path
+):
+    """The coordinator had started the worker before it read the cancel. Its
+    ``started`` names the worker, the cancel stays on the piece, and after its
+    ``finished`` the GPU still waits for that worker to be gone."""
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    sched = make()
+    run = queue_stand_in.run_entry(exp, ("recording_001", "recording_002"))
+    _add(sched, run)
+    piece = {"entry_id": run["id"], "step": 1, "key": "recording_001"}
+    body = {"entry_id": run["id"], "recording_id": "recording_001"}
+    assert _send(sched, "cancel", body)["ok"]
+    worker = queue_stand_in.sleeper(tmp_path)
+    try:
+        assert _send(sched, "started", {**piece, "pid": worker.pid})["ok"]
+        first, second = _pieces(_entry(run))
+        assert (first["state"], first["gpus"], first["pid"]) == (
+            "running",
+            [0],
+            worker.pid,
+        )
+        assert first["cancel_requested"] is True
+        assert second["state"] == "waiting"
+        done = {**piece, "status": "cancelled", "error": "cancelled before it started"}
+        assert _send(sched, "finished", done)["ok"]
+        assert _states_of(run) == ["done", "waiting"]
+        assert sched.tick() and _states_of(run) == ["done", "waiting"]
+        assert _waiting_for(run) == _leaving(0, worker.pid)
+    finally:
+        queue_stand_in.stop(worker)
+    assert sched.tick() and _gpus_of(run) == [[0], [0]]
+    assert _states_of(run) == ["done", "starting"]
 
 
 def test_set_changes_the_setting_and_refuses_what_the_model_refuses(make):
@@ -1565,6 +1680,55 @@ def test_the_macs_one_gpu_is_given_to_one_piece_at_a_time(
     assert "CUDA_VISIBLE_DEVICES" not in env and "DETAIL_GPUS" not in env
 
 
+def test_details_own_processes_are_looked_up_only_where_a_listed_one_has_a_figure(
+    make, monkeypatch, tmp_path
+):
+    """Whose memory is whose changes a GPU's use only where the driver gives a listed
+    process a memory figure. A Windows desktop lists programs with no figure in every
+    reading: the look at every process of the computer is then left out."""
+    no_figure = gpu_readings.gpu(0, used=GIB, processes=((_free_pid(), None),))
+    reading = gpu_readings.use(monkeypatch, tmp_path, no_figure)
+    sched = make()
+    looks = []
+    own_pids = sched._own_pids
+    monkeypatch.setattr(sched, "_own_pids", lambda: looks.append(1) or own_pids())
+    assert sched.tick()
+    assert looks == [] and _read()["gpus"][0]["use"] == "free"
+    # With a figure, it is asked: the figure is taken off only when the process is ours.
+    mine, other = os.getpid(), _free_pid()
+    gpu_readings.write(
+        reading,
+        gpu_readings.gpu(0, used=40 * GIB, processes=((mine, 30 * GIB), (other, None))),
+    )
+    _reread_gpus(sched)
+    assert sched.tick()
+    assert looks == [1] and _read()["gpus"][0]["use"] == "other"
+
+
+def test_details_own_processes_are_found_without_asking_each_one_for_its_parent(
+    make, monkeypatch
+):
+    """On Windows the parent of one process is read off the whole list of processes, so
+    asking each of 880 took one tick 18 seconds. One look finds every descendant."""
+    sched = make()
+    child = subprocess.Popen(
+        [child_python.interpreter(), "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.DEVNULL,
+        **local.new_process_group_kwargs(),
+    )
+    asked = []
+    ppid = psutil.Process.ppid
+    monkeypatch.setattr(
+        psutil.Process, "ppid", lambda self: asked.append(self.pid) or ppid(self)
+    )
+    try:
+        assert {os.getpid(), child.pid} <= sched._own_pids()
+    finally:
+        local._kill_tree(child.pid, force=True)
+        child.wait(timeout=60)
+    assert asked == []
+
+
 def test_a_gpu_another_program_uses_is_not_given_until_the_user_says_start_anyway(
     make, exp, monkeypatch, tmp_path
 ):
@@ -1622,35 +1786,6 @@ def test_a_gpu_another_program_uses_is_not_given_until_the_user_says_start_anywa
     gpu_readings.write(reading, gpu_readings.gpu(0))
     _reread_gpus(sched)
     assert sched.tick() and _gpus_of(second) == [[0]]
-
-
-@pytest.mark.parametrize("file", ["missing", "unreadable", "no variables"])
-def test_a_process_started_with_no_environment_file_gets_no_secret_of_the_schedulers(
-    make, exp, monkeypatch, file
-):
-    """A run gets the same environment either way: what a launch leaves out of the
-    file is left out of the scheduler's own as well."""
-    monkeypatch.setenv("HF_TOKEN", "hf_the-schedulers-own")
-    monkeypatch.setenv("ONLY_THE_SCHEDULER_HAS_THIS", "1")
-    sched = make()
-    entry = queue_stand_in.job_entry(exp)
-    if file != "missing":
-        path = queue_store.write_launch_env(entry["id"])
-        body = "{not json" if file == "unreadable" else '{"schema_version": 1}'
-        path.write_text(body, encoding="utf-8")
-    _add(sched, entry)
-    (start,) = sched.starts.calls
-    given = start.kwargs["base_env"]
-    assert "HF_TOKEN" not in given and "hf_the-schedulers-own" not in given.values()
-    assert given["ONLY_THE_SCHEDULER_HAS_THIS"] == "1"
-    assert (
-        sched.lines.count(
-            f"{entry['id']}: no environment was kept for this entry, so its process "
-            "starts with the scheduler's own, less the variables whose names say they "
-            "are secrets"
-        )
-        == 1
-    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1722,6 +1857,63 @@ def test_a_finished_pieces_gpu_is_not_given_until_its_process_is_gone(
     _one_gpu_in_use_by(path, None)
     _reread_gpus(sched)
     assert sched.tick() and _gpus_of(b) == [[0]]
+
+
+def test_a_reading_older_than_its_process_end_does_not_make_a_gpu_another_programs(
+    make, exp, monkeypatch, tmp_path
+):
+    """The GPUs are read every two seconds and looked at every half second, so the
+    tick that finds a worker gone still has a reading that lists it. In that reading
+    its memory is Detail's own: the GPU is free and given at once, and the piece that
+    waited is never told that another program uses it."""
+    path = gpu_readings.use(
+        monkeypatch, tmp_path, gpu_readings.gpu(0, total=11 * GIB, used=0)
+    )
+    sched = make()
+    a = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    b = queue_stand_in.job_entry(exp, run_id="an_02", gpus_wanted=1)
+    worker = _add(sched, a)["steps"][0]["pieces"][0]["pid"]
+    _one_gpu_in_use_by(path, worker)
+    _reread_gpus(sched)
+    _add(sched, b)
+    done = {"entry_id": a["id"], "step": 1, "key": "job", "status": "complete"}
+    assert _send(sched, "finished", done)["ok"]
+    assert _waiting_for(b) == _leaving(0, worker)
+    _process_ends(sched, worker)
+    assert sched.tick()  # with the reading that was taken while the worker ran
+    assert _gpus_of(b) == [[0]]
+    assert _read()["gpus"][0]["other_pids"] == []
+
+
+def test_a_reading_taken_just_after_its_process_end_does_not_either(
+    make, exp, monkeypatch, tmp_path
+):
+    """A process reads as gone from the moment its first thread has ended, and the
+    driver lists it, with its memory, until that memory is given back: a quarter of a
+    second later for 4.3 GB on a real GPU. A reading taken in between is still read
+    with that memory as Detail's own. One taken ``GONE_GPU_PROCESS_S`` later is not:
+    a pid it lists is another program's by then."""
+    path = gpu_readings.use(
+        monkeypatch, tmp_path, gpu_readings.gpu(0, total=11 * GIB, used=0)
+    )
+    sched = make()
+    a = queue_stand_in.job_entry(exp, run_id="an_01", gpus_wanted=1)
+    worker = _add(sched, a)["steps"][0]["pieces"][0]["pid"]
+    _one_gpu_in_use_by(path, worker)
+    _reread_gpus(sched)
+    done = {"entry_id": a["id"], "step": 1, "key": "job", "status": "complete"}
+    assert _send(sched, "finished", done)["ok"]
+    _process_ends(sched, worker)
+    assert sched.tick()  # finds the worker gone
+    _reread_gpus(sched)  # a reading that began after that, and still lists it
+    assert sched.tick()
+    gpu = _read()["gpus"][0]
+    assert (gpu["use"], gpu["other_pids"]) == ("free", [])
+    monkeypatch.setattr(scheduler, "GONE_GPU_PROCESS_S", 0.0)  # as if that long later
+    _reread_gpus(sched)
+    assert sched.tick()
+    gpu = _read()["gpus"][0]
+    assert (gpu["use"], gpu["other_pids"]) == ("other", [worker])
 
 
 def test_a_piece_that_started_and_ended_between_two_ticks_keeps_its_gpu_as_well(
@@ -1888,6 +2080,36 @@ def test_a_gpu_another_piece_has_explains_a_wait_before_one_a_leaving_process_is
     assert _entry(waits)["waiting_for"] is None
 
 
+def test_the_log_says_how_each_process_the_scheduler_started_ended(make, exp):
+    """On Windows a job's worker once stopped between its result and its last status,
+    with no traceback in its log and no crash recorded, and nothing said how: the
+    scheduler ended its piece and forgot the process. Whether it returned, was killed
+    or crashed is its exit code, which only its starter can read."""
+    sched = make()
+    entry = queue_stand_in.job_entry(exp, run_id="an_01")
+    worker = _pieces(_add(sched, entry))[0]["pid"]
+    said = f"{entry['id']}: detail.executor.worker ({worker}) "
+    assert sched.tick()
+    assert not [line for line in sched.lines if line.startswith(said)]
+    _process_ends(sched, worker)  # killed outright
+    assert sched.tick() and sched.tick()
+    how = "ended with exit code 1" if os.name == "nt" else "was ended by signal 9"
+    assert [line for line in sched.lines if line.startswith(said)] == [said + how]
+
+
+@pytest.mark.parametrize(
+    "code, text",
+    [
+        (0, "ended with exit code 0"),
+        (15, "ended with exit code 15"),
+        (-9, "was ended by signal 9"),
+        (3221225477, "ended with exit code 3221225477 (0xC0000005)"),
+    ],
+)
+def test_how_a_process_ended_reads_as_a_signal_a_code_or_a_windows_status(code, text):
+    assert scheduler._exit_text(code) == text
+
+
 # --------------------------------------------------------------------------- #
 # starting a process
 # --------------------------------------------------------------------------- #
@@ -1981,6 +2203,7 @@ def test_what_a_coordinator_is_started_with_once_for_its_entry(
     pieces = (
         (("label", None, 1), ("train", None, 1)) if entry_kind == "distill" else None
     )
+    monkeypatch.setenv("ONLY_THE_LAUNCHER_HAS_THIS", "1")
     entry = queue_stand_in.run_entry(
         exp,
         ("recording_001", "recording_002"),
@@ -1988,6 +2211,8 @@ def test_what_a_coordinator_is_started_with_once_for_its_entry(
         entry_kind=entry_kind,
         pieces=pieces,
     )
+    monkeypatch.delenv("ONLY_THE_LAUNCHER_HAS_THIS")
+    monkeypatch.setenv("ONLY_THE_SCHEDULER_HAS_THIS", "1")
     listed = _add(sched, entry)
     (start,) = sched.starts.calls  # one, though two pieces were given a GPU
     run_dir = Path(entry["experiment_dir"]) / folder / "r_007"
@@ -2001,9 +2226,13 @@ def test_what_a_coordinator_is_started_with_once_for_its_entry(
         "DETAIL_QUEUE_ENTRY": entry["id"],
         "DETAIL_QUEUE_STEP": "1",
     }
-    # No file was kept for this entry: the scheduler's own environment, and it says so.
-    assert start.kwargs["base_env"] == local.without_secrets(os.environ)
-    assert any("no environment was kept" in line for line in sched.lines)
+    # The environment its launch saved, as the file holds it, and not this process's.
+    given = start.kwargs["base_env"]
+    assert given == queue_store.read_launch_env(entry["id"])
+    assert given["ONLY_THE_LAUNCHER_HAS_THIS"] == "1"
+    assert "ONLY_THE_SCHEDULER_HAS_THIS" not in given
+    assert not any("saved environment" in line for line in sched.lines)
+    assert _read()["not_started"] == []
     assert [(p["state"], p["pid"], p["coordinator_pid"]) for p in _pieces(listed)] == [
         ("starting", None, start.proc.pid)
     ] * 2
@@ -2045,6 +2274,306 @@ def test_a_process_that_cannot_be_started_fails_its_piece(make, exp, ended):
             "the process could not be started: [Errno 2] No such file or directory",
         )
     ]
+
+
+@pytest.mark.parametrize(
+    "file", ["missing", "unreadable", "no variables member", "no variable in it"]
+)
+@pytest.mark.parametrize("entry_kind", ["job", "run"])
+def test_an_entry_whose_saved_environment_is_missing_starts_nothing(
+    make, exp, ended, monkeypatch, entry_kind, file
+):
+    """Every launch saves its environment before its ``add``. With no such file the
+    scheduler's own is that of whatever launch started it: the run is not started
+    with it, less its secrets or not."""
+    monkeypatch.setenv("ONLY_THE_SCHEDULER_HAS_THIS", "1")
+    sched = make()
+    if entry_kind == "job":
+        entry = queue_stand_in.job_entry(exp)
+    else:
+        entry = queue_stand_in.run_entry(exp, ("recording_001",), gpus_wanted=0)
+    path = queue_stand_in.env_file(entry)
+    assert queue_store.read_launch_env(entry["id"])  # as a launch left it
+    if file == "missing":
+        path.unlink()
+    else:
+        body = {
+            "unreadable": "{not json",
+            "no variables member": '{"schema_version": 1}',
+            "no variable in it": '{"schema_version": 1, "variables": {}}',
+        }[file]
+        path.write_text(body, encoding="utf-8")
+    assert _add(sched, entry) is None
+    # The reason names no folder (it is copied into the run's record); the log does.
+    text = _ENV_MISSING
+    assert [(status, reason) for _key, status, reason in ended] == [("failed", text)]
+    assert sched.starts.calls == []
+    assert sched.lines.count(f"{entry['id']}: {text} ({path})") == 1
+    assert [row["reason"] for row in _read()["not_started"]] == [text]
+    assert not path.exists()  # it goes with its entry, whatever it held
+
+
+def _make_unstartable(case: str, sched, entry: dict, tmp_path: Path) -> str:
+    """Make the first process of ``entry`` impossible to start, in one of the ways
+    *What it starts* names, and return the reason its pieces must end with."""
+    if case == "the copy is gone":
+        entry["launch"].update(pythonpath=str(tmp_path / "gone"), code_key="c" * 16)
+        return _COPY_MISSING.format(key="c" * 16)
+    if case == "the start fails":
+        sched.starts.refuse = FileNotFoundError(2, "No such file or directory")
+        return _NOT_STARTED
+    if case == "no run directory":
+        entry["steps"][0]["run_dir"] = None
+        return _NO_RUN_DIR
+    assert case == "no saved environment", case
+    path = queue_stand_in.env_file(entry)
+    path.unlink()
+    return _ENV_MISSING
+
+
+_UNSTARTABLE = (
+    "the copy is gone",
+    "the start fails",
+    "no run directory",
+    "no saved environment",
+)
+#: entry kind -> (the step's kind, how many pieces end).
+_ENTRIES_THAT_START_SOMETHING = {"job": ("analysis", 1), "run": ("processing", 2)}
+_ENTRIES_THAT_START_SOMETHING["distill"] = ("distill", 2)
+
+
+def _entry_of_kind(exp: Path, entry_kind: str) -> dict:
+    if entry_kind == "job":
+        return queue_stand_in.job_entry(exp, run_id="an_07", label="location")
+    pieces = None
+    if entry_kind == "distill":
+        pieces = (("label", None, 0), ("train", None, 0))
+    return queue_stand_in.run_entry(
+        exp,
+        ("recording_001", "recording_002"),
+        run_id="r_007",
+        gpus_wanted=0,
+        entry_kind=entry_kind,
+        pieces=pieces,
+    )
+
+
+@pytest.mark.parametrize("case", _UNSTARTABLE)
+@pytest.mark.parametrize("entry_kind", sorted(_ENTRIES_THAT_START_SOMETHING))
+def test_why_a_process_could_not_be_started_is_kept_for_the_runs_record(
+    make, exp, ended, tmp_path, entry_kind, case
+):
+    """The entry leaves in the tick that tried, and the scheduler writes no record:
+    the row is all that is left of the reason."""
+    sched = make()
+    step_kind, pieces = _ENTRIES_THAT_START_SOMETHING[entry_kind]
+    entry = _entry_of_kind(exp, entry_kind)
+    step = entry["steps"][0]
+    reason = _make_unstartable(case, sched, entry, tmp_path)
+    before = time.time()
+    assert _add(sched, entry) is None
+    assert sched.starts.calls == []
+    assert [(status, text) for _key, status, text in ended] == [
+        ("failed", reason)
+    ] * pieces
+    (row,) = _read()["not_started"]
+    at = row.pop("at")
+    assert row == {
+        "entry_id": entry["id"],
+        "experiment_dir": entry["experiment_dir"],
+        "step_kind": step_kind,
+        "run_id": step["run_id"],
+        "label": entry["label"],
+        "reason": reason,
+    }
+    assert list(row) == [
+        "entry_id",
+        "experiment_dir",
+        "step_kind",
+        "run_id",
+        "label",
+        "reason",
+    ]
+    written = calendar.timegm(time.strptime(at, "%Y-%m-%dT%H:%M:%SZ"))
+    assert before - 2 <= written <= time.time() + 2
+    # What reconcile asks, with the experiment's folder as a person spells it.
+    found = queue_store.not_started(exp, step_kind, step["run_id"])
+    assert found == {**row, "at": at}
+    assert queue_store.not_started(exp, step_kind, "another_run") is None
+    # The row stays through the ticks that follow, with the entry long gone.
+    assert sched.tick() and _read()["not_started"] == [{**row, "at": at}]
+
+
+def test_an_entry_that_starts_keeps_no_reason(make, exp):
+    sched = make()
+    job = queue_stand_in.job_entry(exp)
+    run = queue_stand_in.run_entry(exp, ("recording_001",), gpus_wanted=0)
+    assert _add(sched, job) is not None and _add(sched, run) is not None
+    assert len(sched.starts.calls) == 2 and _read()["not_started"] == []
+    # A process the scheduler saw die is no process that could not be started.
+    sched.starts.stop_all()
+    assert sched.tick() and _read()["entries"] == []
+    assert _read()["not_started"] == []
+
+
+def test_each_step_that_names_a_run_has_its_row_and_an_entry_has_its_rows_once(
+    make, exp
+):
+    """No entry this Detail adds has more than one step. The scheduler takes the steps
+    of any entry: one that names no run has no row, and a second process of the same
+    entry that cannot be started adds no second set."""
+    sched = make()
+    sched.starts.refuse = FileNotFoundError(2, "No such file or directory")
+    steps = [
+        queue_store.StepSpec(
+            kind=kind,
+            module_id="location",
+            run_id=run_id,
+            run_dir=f"{folder}/{run_id}",
+            allowed_gpus=[],
+            pieces=(("job", None, 0),),
+        )
+        for kind, folder, run_id in (
+            ("analysis", "analysis", "an_01"),
+            ("export", "exports", None),
+            ("model", "models", "model_002"),
+        )
+    ]
+    entry = queue_store.entry_for_run(
+        exp,
+        "job",
+        steps,
+        label="three steps",
+        launch=queue_stand_in.launch(),
+        added_from="api",
+    )
+    queue_store.write_launch_env(entry["id"])
+    assert _send(sched, "set", {"cpu_slots": 3})["ok"]
+    assert _add(sched, entry) is None
+    rows = _read()["not_started"]
+    assert [(row["step_kind"], row["run_id"]) for row in rows] == [
+        ("analysis", "an_01"),
+        ("model", "model_002"),
+    ]
+    assert {row["entry_id"] for row in rows} == {entry["id"]}
+    assert {row["reason"] for row in rows} == {_NOT_STARTED}
+    assert queue_store.not_started(exp, "model", "model_002") == rows[1]
+    assert queue_store.not_started(exp, "export", "model_002") is None
+
+
+def test_a_run_whose_new_coordinator_cannot_be_started_keeps_the_reason_while_it_is_listed(
+    make, exp, ended, tmp_path
+):
+    """A run whose coordinator was lost to a restart, with one worker still running.
+    The coordinator its next piece needs cannot be started: that piece ends, the
+    reason is kept at once, and the entry stays for the worker that runs."""
+    run = queue_stand_in.run_entry(
+        exp, ("recording_001", "recording_002"), gpus_wanted=0
+    )
+    worker = queue_stand_in.sleeper(tmp_path, str(Path(run["experiment_dir"]) / "d_1"))
+    try:
+        _set_piece(
+            run,
+            "recording_001",
+            state="running",
+            pid=worker.pid,
+            run_dir="d_1",
+            coordinator_pid=_free_pid(),
+            granted_at="2026-12-15T09:43:11Z",
+            started_at="2026-12-15T09:43:14Z",
+        )
+        _set_piece(run, "recording_002", coordinator_pid=_free_pid())
+        _write_queue([run], clean_exit=False)
+        sched = make()
+        sched.starts.refuse = FileNotFoundError(2, "No such file or directory")
+        assert sched.tick()
+        assert ended == [("recording_002", "failed", _NOT_STARTED)]
+        assert _states_of(run) == ["running", "done"]
+        (row,) = _read()["not_started"]
+        assert (row["entry_id"], row["reason"]) == (run["id"], _NOT_STARTED)
+    finally:
+        queue_stand_in.stop(worker)
+    assert sched.tick() and _entry(run) is None
+    assert _read()["not_started"] == [row]
+
+
+def _row(exp: Path, run_id: str, at: str, **members) -> dict:
+    """A row of ``not_started`` as a scheduler wrote it at ``at``."""
+    return {
+        "entry_id": "q0a0b0c",
+        "experiment_dir": queue_store.experiment_key(exp),
+        "step_kind": "analysis",
+        "run_id": run_id,
+        "label": "location",
+        "reason": _NOT_STARTED,
+        "at": at,
+        **members,
+    }
+
+
+def _utc(seconds_ago: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds_ago))
+
+
+def test_a_kept_reason_goes_after_a_week_at_a_start_and_in_a_tick(
+    make, exp, monkeypatch
+):
+    keep = queue_store.NOT_STARTED_KEEP_S
+    assert keep == 7 * 24 * 3600
+    old = _row(exp, "an_01", _utc(keep + 60))
+    unreadable = _row(exp, "an_02", "last Tuesday")
+    young = _row(exp, "an_03", _utc(keep - 3600), from_a_later_detail=[1])
+    new = _row(exp, "an_04", _utc(5))
+    _write_queue(not_started=[old, "no row", unreadable, young, new])
+    # At a start: what is older than a week, and what no time can be read of.
+    sched = make()
+    assert _read()["not_started"] == [young, new]
+    assert sched.tick() and _read()["not_started"] == [young, new]
+    assert queue_store.not_started(exp, "analysis", "an_01") is None
+    assert queue_store.not_started(exp, "analysis", "an_03") == young
+    # In a tick: the scheduler has run on, and the younger of the two is a week old.
+    monkeypatch.setattr(queue_store, "NOT_STARTED_KEEP_S", keep - 7200)
+    assert sched.tick() and _read()["not_started"] == [new]
+    assert _read()["schema_version"] == 1
+
+
+@pytest.mark.parametrize("left", ["no member", "not a list"])
+def test_a_queue_file_an_older_scheduler_left_gets_an_empty_list(make, exp, left):
+    waiting = queue_stand_in.job_entry(exp)
+    waiting.update(paused=True, paused_reason="user")
+    top = {} if left == "no member" else {"not_started": {"an_01": "a reason"}}
+    _write_queue([waiting], **top)
+    assert queue_store.not_started(exp, "analysis", "an_01") is None
+    sched = make()
+    assert _read()["not_started"] == [] and _entry(waiting) is not None
+    assert sched.tick() and _read()["not_started"] == []
+
+
+def test_a_run_that_is_added_again_is_no_longer_one_that_could_not_be_started(
+    make, exp, tmp_path
+):
+    """Kept, the row of the first attempt would be read as the reason of the second,
+    were the second's process to be lost later."""
+    sched = make()
+    other = queue_stand_in.experiment(tmp_path / "another")
+    first = queue_stand_in.job_entry(exp, run_id="an_01")
+    same_id_elsewhere = queue_stand_in.job_entry(other, run_id="an_01")
+    another_run = queue_stand_in.job_entry(exp, run_id="an_02")
+    sched.starts.refuse = FileNotFoundError(2, "No such file or directory")
+    for entry in (first, same_id_elsewhere, another_run):
+        assert _add(sched, entry) is None
+    assert len(_read()["not_started"]) == 3
+    sched.starts.refuse = None
+    again = queue_stand_in.job_entry(exp, run_id="an_01")
+    assert again["id"] != first["id"] and _add(sched, again) is not None
+    assert [row["entry_id"] for row in _read()["not_started"]] == [
+        same_id_elsewhere["id"],
+        another_run["id"],
+    ]
+    assert queue_store.not_started(exp, "analysis", "an_01") is None
+    assert queue_store.not_started(other, "analysis", "an_01")["entry_id"] == (
+        same_id_elsewhere["id"]
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -2699,6 +3228,233 @@ def test_an_exit_that_leaves_an_entry_it_does_not_act_on_is_followed_by_the_rest
 
 
 # --------------------------------------------------------------------------- #
+# between two ticks: a request is applied when it arrives
+# --------------------------------------------------------------------------- #
+#: A tick so far off that nothing a test waits for can have come from one.
+_NO_TICK_S = 30.0
+#: How long a test gives what must happen within a few looks. Far below _NO_TICK_S.
+_AT_ONCE_S = 5.0
+
+
+class _Loop:
+    """A scheduler's whole loop (``run``) on a thread of the test's: when each tick
+    ended, what ``run`` returned, and a way to end it."""
+
+    def __init__(self, sched: scheduler.Scheduler, *, ticks: int | None = None) -> None:
+        self.sched = sched
+        self.ticked: list[float] = []
+        self.returned: list[int] = []
+        self._ticks = ticks
+        self._over = False
+        self._tick = sched.tick
+        sched.tick = self._counted
+        self._thread = threading.Thread(
+            target=lambda: self.returned.append(sched.run()), daemon=True
+        )
+        self._thread.start()
+
+    def _counted(self) -> bool:
+        if self._over:
+            return False  # the test is over: nothing more is read or written
+        going = self._tick()
+        self.ticked.append(time.monotonic())
+        return going and len(self.ticked) != self._ticks
+
+    def after_ticks(self, count: int) -> None:
+        """Wait until the loop has made ``count`` ticks: it is in its wait by then."""
+        code_stand_in.until(
+            lambda: len(self.ticked) >= count, f"tick {count} of the loop"
+        )
+
+    def ended(self, within: float) -> bool:
+        self._thread.join(within)
+        return not self._thread.is_alive()
+
+    def end(self) -> None:
+        """End the loop in place of its next tick, and wake it for that with a
+        request. A loop that no request wakes ends when its wait does, and does
+        nothing more."""
+        self._over = True
+        if self._thread.is_alive():
+            queue_store.send_request("hello", {"pid": os.getpid(), "kind": "app"})
+            self._thread.join(_AT_ONCE_S)
+
+
+def test_a_request_that_arrives_between_two_ticks_is_answered_at_once(
+    make, monkeypatch
+):
+    """The next tick is thirty seconds off. The scheduler finds the request in its
+    folder at one of its looks and ticks for it. With the tick alone, as before, the
+    sender's wait ends with no answer."""
+    monkeypatch.setattr(scheduler, "SCHEDULER_TICK_S", _NO_TICK_S)
+    loop = _Loop(make(start=False))
+    try:
+        loop.after_ticks(1)
+        sent = time.monotonic()
+        answer = queue_store.ask("pause_queue", timeout_s=_AT_ONCE_S)
+        assert answer["ok"] is True and time.monotonic() - sent < _AT_ONCE_S
+        assert _read()["paused"] is True
+        # Each request is its own tick: the second is not kept for the next full one.
+        assert queue_store.ask("resume_queue", timeout_s=_AT_ONCE_S)["ok"] is True
+        assert _read()["paused"] is False
+    finally:
+        loop.end()
+    assert loop.returned == [0]
+
+
+def test_with_no_request_a_tick_comes_every_tick_and_none_sooner(make, monkeypatch):
+    """The looks between two ticks start none by themselves: three ticks are each a
+    whole ``SCHEDULER_TICK_S`` after the one before, and each of them does come."""
+    monkeypatch.setattr(scheduler, "SCHEDULER_TICK_S", 0.2)
+    sched = make(start=False)
+    looks = []
+    arrived = sched._a_request_arrived
+
+    def look() -> bool:
+        looks.append(arrived())
+        return looks[-1]
+
+    sched._a_request_arrived = look
+    loop = _Loop(sched, ticks=3)
+    assert loop.ended(queue_stand_in.WAIT_S) and loop.returned == [0]
+    first, second, third = loop.ticked
+    assert second - first >= 0.2 and third - second >= 0.2
+    # It looked between the ticks, every REQUEST_LOOK_S, and found nothing.
+    assert scheduler.REQUEST_LOOK_S == queue_store.REQUEST_LOOK_S == 0.02
+    assert len(looks) >= 4 and not any(looks)
+
+
+def test_a_tick_that_a_request_started_does_not_put_the_next_full_tick_off(
+    make, monkeypatch
+):
+    """The full ticks keep their pace, and a request's tick is one more. A stand-in
+    clock that only the waits move, and a look that finds a request at the times
+    given: each wait ends at a request, or when the full tick was already due.
+
+    Counted again from every request's tick, the half second would make whatever a
+    tick does by the clock later than it was: the GPU of a job that said ``finished``
+    is given on at the first tick that finds its process gone."""
+    sched = make()
+    now_ms = [100_000]
+    arrivals = {100_200, 100_260, 101_340}
+
+    def sleep(seconds: float) -> None:
+        now_ms[0] += max(1, round(seconds * 1000))
+
+    patch_module_time(
+        monkeypatch, scheduler, monotonic=lambda: now_ms[0] / 1000, sleep=sleep
+    )
+    sched._a_request_arrived = lambda: now_ms[0] in arrivals
+    assert scheduler.SCHEDULER_TICK_S == 0.5
+    ended = []
+    for _ in range(6):
+        sched._wait_for_the_next_tick()
+        ended.append(now_ms[0])
+    # Two requests, the full tick that was due at 100.5 all the same, the next full
+    # tick half a second after it, a request, and the full tick due at 101.5.
+    assert ended == [100_200, 100_260, 100_500, 101_000, 101_340, 101_500]
+
+
+def test_a_request_the_last_tick_left_in_the_folder_starts_no_tick_at_every_look(make):
+    """A request whose read the system refuses stays in the folder for up to
+    ``REQUEST_READ_TRY_S``, and its sender's later ones behind it. They are read again
+    at each full tick, as before. Counted as arrived, they would start a tick every
+    ``REQUEST_LOOK_S`` for as long as they stay. A new one does count, once."""
+    sched = make()
+    assert not sched._a_request_arrived()
+    queue_store.send_request("pause_queue")
+    queue_store.send_request("resume_queue")
+    assert sched._a_request_arrived()  # nothing was opened to say so
+    first, second = _request_files()
+    with read_refused(first):
+        assert sched._a_request_arrived()
+        assert sched.tick()
+        assert first.exists() and second.exists()
+        assert not sched._a_request_arrived()
+        queue_store.send_request("set", {"cpu_slots": 3})
+        assert sched._a_request_arrived()
+        assert sched.tick()
+        assert not sched._a_request_arrived()
+    assert sched.tick()
+    assert _request_files() == [] and not sched._a_request_arrived()
+
+
+def test_a_look_at_a_requests_folder_that_cannot_be_listed_starts_no_tick(
+    make, tmp_path
+):
+    """The full tick meets the folder next, as before: the look decides nothing. And
+    a file in the folder that is no request (the doorway's temporary file, anything
+    else) is none to the look either."""
+    sched = make()
+    folder = Path(sched._requests_dir)
+    assert folder == queue_store.queue_dir() / "requests"
+    (folder / "notes.txt").write_text("{}", encoding="utf-8")
+    (folder / f"{'1' * 20}_12_abcdef.json.tmp").write_text("{}", encoding="utf-8")
+    assert not sched._a_request_arrived()
+    queue_store.send_request("pause_queue")
+    assert sched._a_request_arrived()
+    no_folder = tmp_path / "a file, not a folder"
+    no_folder.write_text("", encoding="utf-8")
+    sched._requests_dir = str(no_folder)
+    assert not sched._a_request_arrived()
+    sched._requests_dir = str(tmp_path / "nothing here")
+    assert not sched._a_request_arrived()
+
+
+def test_the_loop_exits_once_idle_and_lets_go_of_the_folder(make, monkeypatch):
+    """The exit is decided at a tick, by the clock, and the looks between the ticks
+    neither start it early nor put it off: the loop ends by itself after the idle
+    time, with a clean exit in the file and the lock let go (``stop``)."""
+    monkeypatch.setattr(scheduler, "SCHEDULER_TICK_S", 0.05)
+    sched = make(start=False)
+    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "0.3")
+    began = time.monotonic()
+    loop = _Loop(sched)
+    assert loop.ended(queue_stand_in.WAIT_S) and loop.returned == [0]
+    assert time.monotonic() - began >= 0.3
+    assert isinstance(_read()["scheduler"]["exited_at"], str)
+    assert sched.lines[-1] == f"scheduler {os.getpid()} exits: the queue is empty"
+    assert not queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
+
+
+def test_a_request_that_finds_the_queue_taken_by_another_scheduler_ends_the_loop(
+    make, monkeypatch, tmp_path
+):
+    """The tick a request starts makes the same check before it writes as any tick.
+    The file names another live scheduler: this one writes nothing, leaves the request
+    for the other, and its loop ends and lets go of everything (``stop``), without
+    waiting for the next full tick."""
+    monkeypatch.setattr(scheduler, "SCHEDULER_TICK_S", _NO_TICK_S)
+    sched = make(start=False)
+    loop = _Loop(sched)
+    other = queue_stand_in.sleeper(tmp_path)
+    try:
+        loop.after_ticks(1)
+        taken = _read()
+        taken["scheduler"] = {
+            "pid": other.pid,
+            "create_time": processes.process_start(other.pid),
+            "started_at": "2026-12-15T09:42:03Z",
+            "code": None,
+            "code_key": None,
+        }
+        _queue_path().write_text(json.dumps(taken), encoding="utf-8")
+        queue_store.send_request("pause_queue")
+        (request,) = _request_files()
+        assert loop.ended(_AT_ONCE_S) and loop.returned == [0]
+        assert json.loads(_queue_path().read_text(encoding="utf-8-sig")) == taken
+        assert request.exists()
+        assert (
+            sched.lines[-1]
+            == f"another scheduler took this queue ({other.pid}); this one is stopping"
+        )
+        assert not queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
+    finally:
+        loop.end()
+        queue_stand_in.stop(other)
+
+
+# --------------------------------------------------------------------------- #
 # a queue file that cannot be read
 # --------------------------------------------------------------------------- #
 def test_a_queue_file_that_cannot_be_read_is_set_aside_and_the_queue_put_back(
@@ -3064,7 +3820,7 @@ def test_a_log_that_cannot_be_written_does_not_end_the_reader_of_the_gpus():
         code_stand_in.until(said_or_ended, "the line, at a read after the refusal")
         assert watch._thread.is_alive()
         assert refused == lines == ["the GPUs could not be read: the driver fell over"]
-        reading = watch.latest()
+        reading, _began = watch.latest()
         assert reading.state is gpu_state.GpuReadingState.UNREADABLE
         assert reading.error == "the driver fell over"
     finally:
@@ -3189,9 +3945,9 @@ def test_a_sender_is_told_when_the_queue_does_not_answer_and_its_request_stays(m
 def test_a_real_job_is_started_from_its_copy_with_its_gpu_and_its_launchers_environment(
     real, exp, monkeypatch, tmp_path
 ):
-    """Today's worker, started by a real scheduler for a stand-in job. It sends no
-    request yet, so the scheduler settles the piece from its ``job.json`` when the
-    process ends."""
+    """The worker, started by a real scheduler for a stand-in job. It reports its own
+    end (``finished``, ``tests/executor/test_worker_start.py``); a worker that died
+    first would be settled from its ``job.json`` once its process was gone."""
     gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(3))
     stand_ins = queue_stand_in.write_job_runner(tmp_path / "stand_ins")
     monkeypatch.setenv(
@@ -3205,14 +3961,16 @@ def test_a_real_job_is_started_from_its_copy_with_its_gpu_and_its_launchers_envi
     )
     first_dir = queue_stand_in.prepare_job(first, hold=True)
     second_dir = queue_stand_in.prepare_job(second)
-    # What the launch does before its add: the environment of the launching process.
-    monkeypatch.setenv("ONLY_THE_LAUNCHER_HAS_THIS", "yes")
+    # What the launch does right before its add: it writes the environment of the
+    # launching process. Not both files before the first add: a scheduler deletes one
+    # that nothing names after 5 s, which its own start may take on a busy computer.
     for entry in (first, second):
-        queue_store.write_launch_env(entry["id"])
-    monkeypatch.delenv("ONLY_THE_LAUNCHER_HAS_THIS")
-    monkeypatch.setenv("ONLY_THE_SCHEDULER_HAS_THIS", "yes")
-    assert queue_store.ask("add", first, code=code)["ok"]
-    assert queue_store.ask("add", second, code=code)["ok"]
+        with monkeypatch.context() as launcher:
+            launcher.delenv("ONLY_THE_SCHEDULER_HAS_THIS", raising=False)
+            launcher.setenv("ONLY_THE_LAUNCHER_HAS_THIS", "yes")
+            queue_store.write_launch_env(entry["id"])
+        monkeypatch.setenv("ONLY_THE_SCHEDULER_HAS_THIS", "yes")
+        assert queue_store.ask("add", entry, code=code)["ok"]
 
     code_stand_in.until((first_dir / "told.json").exists, "the first job to run")
     told = code_stand_in.read_json(first_dir / "told.json")

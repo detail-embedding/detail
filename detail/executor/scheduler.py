@@ -30,6 +30,13 @@ read and written back whole, so a key this scheduler does not know is kept. An e
 that holds a value this scheduler does not know, in a member that says what a scheduler
 must do, is never given anything, started, cut off or settled (:func:`knows`).
 
+**Why a process could not be started is kept, not written.** The scheduler writes no
+record of a run. An entry whose first process cannot be started (its copy is gone, its
+saved environment is missing, it names no run directory, the start fails) has nothing
+left to run and leaves the queue in the tick that tried, so the reason is kept in
+``queue.json``'s ``not_started`` for ``queue_store.NOT_STARTED_KEEP_S``, and reconcile
+copies it into the run's record (``queue_store.not_started``).
+
 **Kept thin for tests.** ``main`` is the copy guard, then a :class:`Scheduler` whose
 ``start``, ``tick`` and ``stop`` hold everything else, so a test can drive the rules in
 its own process. The one call that starts a process is a name of this module's own
@@ -73,7 +80,10 @@ from detail.storage import queue_store
 from detail.storage import records
 from detail.storage.code_copies import CodeCopy
 
-SCHEDULER_TICK_S = 0.5  # one pass of the loop
+SCHEDULER_TICK_S = 0.5  # one pass of the loop, whatever arrives
+#: Between two passes, how often the requests folder is looked at. A request that has
+#: arrived starts a pass at once.
+REQUEST_LOOK_S = queue_store.REQUEST_LOOK_S
 GPU_READ_S = 2  # how often the GPUs are read
 GPU_READ_TIMEOUT_S = gpu_state.GPU_READ_TIMEOUT_S  # a read this long: UNREADABLE
 SCHEDULER_LOCK_TRY_S = 2  # how long a starting scheduler tries scheduler.lock
@@ -98,10 +108,20 @@ OLDER_QUEUE_TEXT = (
 STOPPED_TEXT = "the process stopped without reporting (it may have been killed)"
 #: Why the pieces of a run that had not started ended, when the run's coordinator died.
 COORDINATOR_STOPPED_TEXT = "not run: the run's coordinator stopped"
+#: Why the pieces of an entry whose step names no run directory ended.
+NO_RUN_DIR_TEXT = "the entry names no run directory"
+#: Why a piece ended, when the environment its launch saved for its entry is not there,
+#: cannot be read or holds no variable. ``{path}`` is the file in the queue folder.
+#: It names no folder: the text is copied into the run's record, which holds no path of
+#: this computer. The log line beside it says where the file should be.
+ENV_MISSING_TEXT = "this run's saved environment is missing. Start the run again."
 #: A piece's ``reason`` once a restart cut it off. It stays on the piece while the piece
 #: waits again after a resume, and is how the scheduler knows to start a single job's
 #: worker with ``--restarted``.
-CUT_OFF_REASON = "cut off by a restart"
+CUT_OFF_REASON = queue_store.CUT_OFF_REASON
+#: A piece's member that carries a cancel of one recording that came while the piece
+#: was ``starting`` (``_apply_cancel``).
+CANCEL_REQUESTED = queue_store.CANCEL_REQUESTED
 
 #: The one call that starts a process of a run, and the one that starts the scheduler
 #: that takes over at an exit. Names of this module's own, so a test can stand in.
@@ -112,6 +132,11 @@ _QUEUE_FORMAT = "queue_file"
 _REQUEST_FORMAT = "queue_request"
 #: How far a process's start may be from the one a record gives for its pid.
 _START_SLACK_S = 1.0
+#: For how long after a process of a GPU piece was found gone a reading may still list
+#: it, with its memory. A process reads as gone (a zombie) from the moment its first
+#: thread has ended, and the driver lists it until its memory is given back: 0.21 s
+#: and 0.26 s later for 4.3 GB on a 2080 Ti, measured under load.
+GONE_GPU_PROCESS_S = 5.0
 
 # The values format 1 gives the members that say what a scheduler must do. A value
 # outside its list was written by a newer Detail. ``chain``, the step states ``waiting``
@@ -154,9 +179,30 @@ def _on_windows() -> bool:
     return os.name == "nt"
 
 
+def _exit_text(code: int) -> str:
+    """How a process ended, for the log: by a signal where ``Popen`` gives one (a
+    negative code), else its exit code, in hex as well where it is a status Windows
+    gives a crash (``0xC0000005``)."""
+    if code < 0:
+        return f"was ended by signal {-code}"
+    if code > 255:
+        return f"ended with exit code {code} (0x{code:08X})"
+    return f"ended with exit code {code}"
+
+
 def _whole(value: object) -> bool:
     """Whether ``value`` is a whole number (and not ``True`` or ``False``)."""
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _seconds_since(at: object, now: datetime) -> float | None:
+    """How long before ``now`` the time ``at`` was, as ``utc_timestamp()`` writes one.
+    ``None`` for what is no such time."""
+    try:
+        written = datetime.strptime(str(at), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return (now - written.replace(tzinfo=timezone.utc)).total_seconds()
 
 
 # --------------------------------------------------------------------------- #
@@ -392,6 +438,7 @@ class _GpuWatch:
         self._wake = threading.Event()
         self._stopped = False
         self._last: gpu_state.GpuReading | None = None
+        self._last_began = float("-inf")
         self._reading_since: float | None = None
         self._reads = 0
         self._thread = threading.Thread(
@@ -407,9 +454,11 @@ class _GpuWatch:
                 if self._stopped:
                     return
                 self._reading_since = time.monotonic()
+                began = self._reading_since
             reading, failed = self._read_once()
             with self._read:
                 self._last = reading
+                self._last_began = began
                 self._reading_since = None
                 self._reads += 1
                 self._read.notify_all()
@@ -451,14 +500,18 @@ class _GpuWatch:
             self._wake.set()
             self._read.wait_for(lambda: self._reads >= wanted, timeout=timeout_s)
 
-    def latest(self) -> gpu_state.GpuReading:
+    def latest(self) -> tuple[gpu_state.GpuReading, float]:
         """The last reading, or ``READ_TOO_LONG`` while a read is taking too long or
-        none has returned yet."""
+        none has returned yet, and when the read that gave it began
+        (``time.monotonic``): a process that ended after then may still be in it.
+        ``-inf`` with ``READ_TOO_LONG``."""
         with self._lock:
             since = self._reading_since
             if since is not None and time.monotonic() - since > GPU_READ_TIMEOUT_S:
-                return gpu_state.READ_TOO_LONG
-            return self._last if self._last is not None else gpu_state.READ_TOO_LONG
+                return gpu_state.READ_TOO_LONG, float("-inf")
+            if self._last is None:
+                return gpu_state.READ_TOO_LONG, float("-inf")
+            return self._last, self._last_began
 
     def stop(self) -> None:
         with self._lock:
@@ -510,6 +563,13 @@ class Scheduler:
         self._reasons: dict[tuple[str, object, str], dict] = {}
         self._just_given: set[tuple[str, object, str]] = set()
         self._seen_requests: set[str] = set()
+        # The names of the request files the last tick found in the folder: the look
+        # between two ticks asks only whether there is one that is not among them.
+        self._listed_requests: frozenset[str] = frozenset()
+        # As text, worked out once: the look is made fifty times a second.
+        self._requests_dir = os.fspath(self.dir / queue_store.REQUESTS_DIRNAME)
+        # When the next full tick is due, whatever arrives before it (monotonic).
+        self._tick_due = 0.0
         # The name of a request file whose read the system refuses -> since when.
         self._refused_reads: dict[str, float] = {}
         # Kept between ticks, and lost with the process: nothing depends on them after
@@ -521,7 +581,13 @@ class Scheduler:
         # pid -> (its start, the GPUs its piece was given): the processes that keep
         # their GPUs taken until they are gone, whatever became of their piece.
         self._gpu_processes: dict[int, tuple[float, frozenset[int]]] = {}
-        self._children: list = []
+        # pid -> when one of those was found gone (``time.monotonic``). A reading that
+        # began before then, or up to GONE_GPU_PROCESS_S after, may still list it, and
+        # there its memory is Detail's own.
+        self._gone_gpu_processes: dict[int, float] = {}
+        #: Each process this scheduler started that has not been seen ended: its
+        #: ``Popen``, its entry's id and its module (:meth:`_note_ended_children`).
+        self._children: list[tuple] = []
         self._progress_at: dict[str, float] = {}
         self._progress_text: dict[str, str] = {}
         self._cut_order: dict[str, int] = {}
@@ -561,6 +627,7 @@ class Scheduler:
             self._locks.close()
             return 1
         self._fill_top()
+        self._drop_old_not_started()
         self._name_myself()
         # At once: whoever started this scheduler waits for the file to name it, and
         # from here on the file's last scheduler is one that did not exit yet.
@@ -676,7 +743,13 @@ class Scheduler:
         settings.setdefault("cpu_slots", QueueSettings().cpu_slots)
         queue.setdefault("gpus", [])
         queue.setdefault("gpu_reading", {"state": "unreadable", "error": None})
-        for name, empty in (("interactive", []), ("entries", []), ("answers", {})):
+        # ``not_started`` is the last: a file an older scheduler wrote has none.
+        for name, empty in (
+            ("interactive", []),
+            ("entries", []),
+            ("answers", {}),
+            ("not_started", []),
+        ):
             if not isinstance(queue.get(name), type(empty)):
                 queue[name] = empty
 
@@ -741,10 +814,66 @@ class Scheduler:
             return status
         try:
             while self.tick():
-                time.sleep(SCHEDULER_TICK_S)
+                self._wait_for_the_next_tick()
         finally:
             self.stop()
         return 0
+
+    def _wait_for_the_next_tick(self) -> None:
+        """Sleep until the next tick: the full tick, ``SCHEDULER_TICK_S`` after the
+        last full one, or sooner, as soon as a request arrives (``DESIGN_PLAN.md`` §6
+        *The scheduler process*, a request is applied when it arrives).
+
+        Every ``REQUEST_LOOK_S`` the requests folder is listed, and no file is opened.
+
+        **A tick that a request started does not put the next full tick off.** The
+        full ticks keep the pace they had, and a request's tick is one more. Were the
+        half second counted again from every request's tick, whatever a tick does by
+        the clock would come later than it did: a worker says ``finished`` and then
+        ends, its GPU is given on at the first tick that finds its process gone, and
+        that tick would always be a whole half second after the one its ``finished``
+        started (measured: 0.63 to 0.67 s from one job's end to the next one's start,
+        where it had been 0.28 to 0.55 s).
+        """
+        now = time.monotonic()
+        due = now + SCHEDULER_TICK_S
+        if now < self._tick_due < due:
+            due = self._tick_due  # the tick that just ran was a request's
+        self._tick_due = due
+        while True:
+            left = due - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(REQUEST_LOOK_S, left))
+            if self._a_request_arrived():
+                return
+
+    def _a_request_arrived(self) -> bool:
+        """Whether the requests folder holds a request file that the last tick did not
+        find there: one listing of the folder, and no file is opened.
+
+        A request the last tick found and left (its read was refused, or it waits
+        behind one whose read was) does not count. It is read again at the next full
+        tick, as before, and counting it would start a tick at every look for as long
+        as it stays.
+
+        **A listing, not the folder's modification time.** The time is one system call
+        where a listing is five, and measured here it is half the cost (35 against 74
+        millionths of a second a look, in a process that sleeps in between). But a
+        file system dates a folder in steps (a millisecond on this computer's, more on
+        others), and two changes within one step look like one: a sender's temporary
+        file and the request it is renamed to can fall in the same step. The names
+        say what is there on every file system.
+        """
+        try:
+            names = os.listdir(self._requests_dir)
+        except OSError:
+            return False  # the next full tick meets the folder, and says what is wrong
+        seen = self._listed_requests
+        return any(
+            name not in seen and queue_store.REQUEST_NAME.fullmatch(name)
+            for name in names
+        )
 
     def tick(self) -> bool:
         """One pass, in the order ``DESIGN_PLAN.md`` §6 *Each tick* gives.
@@ -772,6 +901,7 @@ class Scheduler:
         self._hand_out()  # 5
         self._describe()
         self._drop_old_answers()  # 6
+        self._drop_old_not_started()
         if not self._write_if_changed(force=bool(applied)):
             return False
         for path in applied:  # 7
@@ -816,9 +946,12 @@ class Scheduler:
         for kept in (self._progress_at, self._progress_text, self._cut_order):
             kept.pop(entry_id, None)
         self._resumed_first.discard(entry_id)
-        env_file = self.dir / queue_store.ENV_DIRNAME / f"{entry_id}.json"
         with contextlib.suppress(OSError):
-            atomic.unlink(env_file)
+            atomic.unlink(self._env_file(entry_id))
+
+    def _env_file(self, entry_id: str) -> Path:
+        """Where the launch of an entry saved its environment."""
+        return self.dir / queue_store.ENV_DIRNAME / f"{entry_id}.json"
 
     def _once(self, text: str) -> None:
         """Log ``text`` the first time only: a tick repeats what it finds."""
@@ -852,6 +985,7 @@ class Scheduler:
         self._seen_requests = set()
         paths = queue_store.request_paths()
         there = {path.name for path in paths}
+        self._listed_requests = frozenset(there)
         self._refused_reads = {
             name: since for name, since in self._refused_reads.items() if name in there
         }
@@ -1035,6 +1169,7 @@ class Scheduler:
             entries.insert(min(max(position, 1), len(entries) + 1) - 1, entry)
         else:
             entries.append(entry)
+        self._forget_not_started(entry)
         return True, None
 
     def _apply_pause_queue(self, body: dict) -> tuple[bool, str | None]:
@@ -1162,13 +1297,21 @@ class Scheduler:
             return False, OLDER_QUEUE_TEXT
         now = utc_timestamp()
         for _step, piece in _all_pieces(entry):
-            if piece.get("state") != "waiting":
-                continue
             if recording_id is not None and piece.get("recording_id") != recording_id:
                 continue
-            piece["state"] = "cancelled"
-            piece["status"] = "cancelled"
-            piece["ended_at"] = now
+            state = piece.get("state")
+            if state == "waiting":
+                piece["state"] = "cancelled"
+                piece["status"] = "cancelled"
+                piece["ended_at"] = now
+            elif state == "starting" and recording_id is not None:
+                # Given, and its coordinator may be starting its worker at this
+                # moment. Ended here, its GPUs would go to the next piece while that
+                # worker may still come up on them. So the piece keeps its state and
+                # its GPUs, and carries the cancel for its coordinator to read: the
+                # coordinator starts no worker for it, or stops the one it started,
+                # and ends the piece with its `finished`.
+                piece[CANCEL_REQUESTED] = True
         if recording_id is None:
             # At once, as the design text says: a piece of it that still runs is the
             # caller's to stop, and its GPUs stay taken until its process is gone
@@ -1439,8 +1582,28 @@ class Scheduler:
         else:
             self._end_piece(piece, *wrote)
 
+    def _note_ended_children(self) -> None:
+        """Forget each process this scheduler started that has ended, and say in the
+        log how it ended.
+
+        A worker that stops without reporting leaves nothing that says why: its piece
+        ends as ``STOPPED_TEXT``, and its own log may hold no traceback. How it ended
+        separates the cases: it returned (0), something ended it (a signal, or a
+        kill's code on Windows), or it crashed (a large code on Windows). Only this
+        scheduler's own starts have that to read: a single job's worker and a run's
+        coordinator. A worker its coordinator started, and a process taken over from
+        an earlier scheduler, have none here."""
+        alive = []
+        for child, entry_id, module in self._children:
+            code = child.poll()
+            if code is None:
+                alive.append((child, entry_id, module))
+            else:
+                self._log(f"{entry_id}: {module} ({child.pid}) {_exit_text(code)}")
+        self._children = alive
+
     def _look_at_processes(self) -> None:
-        self._children = [child for child in self._children if child.poll() is None]
+        self._note_ended_children()
         for entry in self._acted():
             if entry.get("kind") == "job":
                 for step, piece in _all_pieces(entry):
@@ -1587,13 +1750,37 @@ class Scheduler:
     # ----------------------------------------------------------- 3: the GPUs
     def _take_reading(self) -> None:
         """The last reading of the GPUs, and each GPU's ``use`` for ``queue.json``."""
-        reading = self._watch.latest() if self._watch is not None else self._reading
+        if self._watch is not None:
+            reading, began = self._watch.latest()
+        else:
+            reading, began = self._reading, float("inf")  # given, never an older read
         self._reading = reading
         self._forget_gone_gpu_processes()
+        # A worker that was found gone is still in the readings for a moment, with its
+        # memory. The GPUs are read less often than they are looked at, so the tick
+        # that finds it gone has a reading from before; and the driver lists a process
+        # until its memory is given back, a little after it reads as gone. Counted as
+        # another program's, that memory made the GPU read `other` at a hand-over, and
+        # the next piece was told to wait for a program that was never there. It is
+        # Detail's own in every reading that began up to GONE_GPU_PROCESS_S after the
+        # worker was found gone.
+        self._gone_gpu_processes = {
+            pid: gone
+            for pid, gone in self._gone_gpu_processes.items()
+            if began <= gone + GONE_GPU_PROCESS_S
+        }
         taken = self._taken_gpus()
-        # Whose memory is whose matters only where the driver lists a process.
-        listed = any(gpu.compute_processes for gpu in reading.gpus)
-        own = self._own_pids() if listed else frozenset()
+        # Whose memory is whose matters only where the driver gives a listed process a
+        # figure: nothing else is taken off a GPU's memory in use (`in_use_by_others`).
+        # A Windows desktop lists programs with no figure in every reading, and the look
+        # at every process of the computer cost 34 ms a tick there, for nothing.
+        figured = any(
+            process.used_memory_bytes is not None
+            for gpu in reading.gpus
+            for process in gpu.compute_processes
+        )
+        own = self._own_pids() if figured else frozenset()
+        own |= frozenset(self._gone_gpu_processes)
         rows = []
         for gpu in reading.gpus:
             mps = gpu.uuid == "mps"
@@ -1759,37 +1946,33 @@ class Scheduler:
 
     def _forget_gone_gpu_processes(self) -> None:
         """Let go of the GPUs of a remembered process that is gone, or whose pid now
-        belongs to another process. One whose start cannot be read stays."""
+        belongs to another process. One whose start cannot be read stays.
+
+        When it was found gone is kept, for the readings that may still list it
+        (:meth:`_take_reading`)."""
         for pid, (started, _numbers) in list(self._gpu_processes.items()):
             now = processes.process_start(pid)
             if now is None or not self._same_start(started, now):
                 del self._gpu_processes[pid]
+                self._gone_gpu_processes[pid] = time.monotonic()
 
     def _own_pids(self) -> frozenset[int]:
         """Detail's own processes, whose GPU memory is not "another program's": this
         scheduler, the worker and the coordinator of every starting or running piece,
-        all their descendants, and every interactive tool."""
-        import psutil
+        all their descendants, and every interactive tool.
 
-        roots = {os.getpid()}
+        This scheduler comes first: what it started is below it, and
+        ``processes.with_descendants`` asks the first root in one look."""
+        roots = [os.getpid()]
         for entry in self._acted():
             for _step, piece in _all_pieces(entry):
                 if piece.get("state") in _ACTIVE:
-                    roots.update(
+                    roots.extend(
                         pid
                         for pid in (piece.get("pid"), piece.get("coordinator_pid"))
                         if _whole(pid)
                     )
-        children: dict[int, list[int]] = {}
-        for process in psutil.process_iter(["pid", "ppid"]):
-            children.setdefault(process.info["ppid"], []).append(process.info["pid"])
-        own = set()
-        stack = list(roots)
-        while stack:
-            pid = stack.pop()
-            if pid not in own:
-                own.add(pid)
-                stack.extend(children.get(pid, ()))
+        own = processes.with_descendants(roots)
         own.update(row["pid"] for row in self._interactive() if _whole(row.get("pid")))
         return frozenset(own)
 
@@ -2116,14 +2299,76 @@ class Scheduler:
                 continue
             answer = answers[request_id]
             at = answer.get("at") if isinstance(answer, Mapping) else None
-            try:
-                written = datetime.strptime(str(at), "%Y-%m-%dT%H:%M:%SZ")
-            except ValueError:
+            age = _seconds_since(at, now)
+            if age is None or age > queue_store.ANSWER_KEEP_S:
                 del answers[request_id]
+
+    # ------------------------------------- why a process could not be started
+    def _keep_not_started(self, entry: Mapping, reason: str) -> None:
+        """Keep why a process of ``entry`` could not be started: one row of
+        ``not_started`` for each step of the entry that names a run.
+
+        The scheduler writes no record of a run, and an entry with nothing left to
+        run leaves the queue, its pieces' reasons with it. The row is what is left:
+        reconcile reads it (``queue_store.not_started``) and fails the run's record
+        with ``reason`` in place of ``not in the queue``. An entry has its rows
+        once: a later reason for the same entry replaces them.
+        """
+        entry_id = entry.get("id")
+        rows = [
+            row
+            for row in self.queue["not_started"]
+            if not (isinstance(row, Mapping) and row.get("entry_id") == entry_id)
+        ]
+        at = utc_timestamp()
+        for step in _steps(entry):
+            run_id = step.get("run_id")
+            if not isinstance(run_id, str) or not run_id:
                 continue
-            age = (now - written.replace(tzinfo=timezone.utc)).total_seconds()
-            if age > queue_store.ANSWER_KEEP_S:
-                del answers[request_id]
+            rows.append(
+                {
+                    "entry_id": entry_id,
+                    "experiment_dir": entry.get("experiment_dir"),
+                    "step_kind": step.get("kind"),
+                    "run_id": run_id,
+                    "label": entry.get("label"),
+                    "reason": reason,
+                    "at": at,
+                }
+            )
+        self.queue["not_started"] = rows
+
+    def _forget_not_started(self, entry: Mapping) -> None:
+        """A run that is added again is no longer one whose process could not be
+        started: the rows that name a run of ``entry`` go. Kept, the row of an
+        earlier attempt would be read as the reason of this one, were this one's
+        process to be lost later."""
+        experiment = entry.get("experiment_dir")
+        named = {(step.get("kind"), step.get("run_id")) for step in _steps(entry)}
+        self.queue["not_started"] = [
+            row
+            for row in self.queue["not_started"]
+            if not (
+                isinstance(row, Mapping)
+                and row.get("experiment_dir") == experiment
+                and (row.get("step_kind"), row.get("run_id")) in named
+            )
+        ]
+
+    def _drop_old_not_started(self) -> None:
+        """A row of ``not_started`` goes once it is older than
+        ``NOT_STARTED_KEEP_S``, and so does one whose time cannot be read: nothing
+        would ever drop it."""
+        now = datetime.now(timezone.utc)
+        kept = []
+        for row in self.queue["not_started"]:
+            age = (
+                _seconds_since(row.get("at"), now) if isinstance(row, Mapping) else None
+            )
+            if age is not None and age <= queue_store.NOT_STARTED_KEEP_S:
+                kept.append(row)
+        if len(kept) != len(self.queue["not_started"]):
+            self.queue["not_started"] = kept
 
     def _names_another(self, on_disk: Mapping) -> int | None:
         """The pid of another live scheduler that ``queue.json`` names, or ``None``."""
@@ -2238,7 +2483,7 @@ class Scheduler:
                 self._take_as_running(step, piece, found)
                 return
         if run_dir is None:
-            self._end_piece(piece, "failed", "the entry names no run directory")
+            self._could_not_start(entry, [piece], NO_RUN_DIR_TEXT)
             return
         args = [str(run_dir)]
         if piece.get("reason") == CUT_OFF_REASON:
@@ -2250,7 +2495,7 @@ class Scheduler:
         module, log_name = _WORKER
         proc = self._start(entry, step, module, args, run_dir / log_name, env)
         if isinstance(proc, str):
-            self._end_piece(piece, "failed", proc)
+            self._could_not_start(entry, [piece], proc)
             return
         piece["state"] = "running"
         piece["pid"] = proc.pid
@@ -2263,7 +2508,7 @@ class Scheduler:
             if self._adopt_coordinator(entry):
                 return
         run_dir = self._run_dir(entry, step.get("run_dir"))
-        refused = "the entry names no run directory"
+        refused = NO_RUN_DIR_TEXT
         if run_dir is not None:
             module, log_name = _COORDINATORS[entry["kind"]]
             proc = self._start(
@@ -2274,9 +2519,17 @@ class Scheduler:
                     piece["coordinator_pid"] = proc.pid
                 return
             refused = proc
-        for piece in _pieces(step):
-            if piece.get("state") in ("waiting", "starting"):
-                self._end_piece(piece, "failed", refused)
+        not_run = [
+            p for p in _pieces(step) if p.get("state") in ("waiting", "starting")
+        ]
+        self._could_not_start(entry, not_run, refused)
+
+    def _could_not_start(self, entry: Mapping, pieces: list[dict], reason: str) -> None:
+        """End ``pieces`` ``failed`` as a process that could not be started, and keep
+        the reason for the run's record (:meth:`_keep_not_started`)."""
+        for piece in pieces:
+            self._end_piece(piece, "failed", reason)
+        self._keep_not_started(entry, reason)
 
     def _granted(self, piece: Mapping) -> list[gpus.GrantedGpu]:
         rows = {row["index"]: row for row in self.queue["gpus"]}
@@ -2299,6 +2552,12 @@ class Scheduler:
     ):
         """Start one process of an entry, from the entry's copy, with the environment
         its launcher had. Returns the process, or the text of why nothing was started.
+
+        Nothing is started from the installed code, and nothing with an environment
+        that is not the entry's own: every launch saves its environment before its
+        ``add``, so a file that is not there, cannot be read or holds no variable
+        means something went wrong, and the scheduler's own environment is another
+        launch's.
         """
         launch = entry.get("launch") or {}
         entry_id = str(entry.get("id"))
@@ -2311,15 +2570,9 @@ class Scheduler:
             base_env = queue_store.read_launch_env(entry_id)
         except (OSError, StoredFormatError):
             base_env = None
-        if base_env is None:
-            self._log(
-                f"{entry_id}: no environment was kept for this entry, so its process "
-                "starts with the scheduler's own, less the variables whose names say "
-                "they are secrets"
-            )
-            # Less what a launch would have left out of the file, so that a run gets
-            # no secret either way.
-            base_env = local.without_secrets(os.environ)
+        if not base_env:
+            self._log(f"{entry_id}: {ENV_MISSING_TEXT} ({self._env_file(entry_id)})")
+            return ENV_MISSING_TEXT
         try:
             proc = _start_process(
                 module,
@@ -2339,7 +2592,7 @@ class Scheduler:
         except OSError as failed:
             self._log(f"{entry_id}: {module} could not be started: {failed}")
             return f"the process could not be started: {failed}"
-        self._children.append(proc)
+        self._children.append((proc, entry_id, module))
         self._log(f"{entry_id}: started {module} as {proc.pid}")
         return proc
 

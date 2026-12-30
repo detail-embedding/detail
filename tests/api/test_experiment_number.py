@@ -55,9 +55,11 @@ from detail.core.dataclasses import TextCue
 from detail.core.dataclasses import job_to_dict
 from detail.core.errors import CodeCopyError
 from detail.core.errors import NewerFormatError
+from detail.core.errors import QueueNotAnsweringError
 from detail.core.protocols import DetectionModel
 from detail.core.registries import TRAINERS
 from detail.core.registries import register_model
+from detail.executor import local
 from detail.executor.runners import PROCESSING_MODULES
 from detail.executor.runners import ProcessingModule
 from detail.storage import code_copies
@@ -66,6 +68,7 @@ from detail.storage import experiment as experiment_store
 from detail.storage import records
 from detail.storage import runs as runs_store
 from tests import lock_stand_in
+from tests import queue_stand_in
 from tests.experiments import add_video_parts
 
 SENTENCE = "This experiment was made by a newer Detail. Update Detail to open it."
@@ -458,8 +461,12 @@ def test_a_body_it_cannot_read_is_refused_and_nothing_is_raised(
 _GIB = 2**30
 
 
-class _Stopped(Exception):
-    """Raised by a stand-in where a launch would start its process."""
+class _Stopped(QueueNotAnsweringError):
+    """Raised by a stand-in where a launch would start its process.
+
+    As the error of an ``add`` that was made and has no answer yet, after which a
+    launch keeps its record: these tests read that record. Any other error from the
+    add says that nothing was added, and the launch takes its record back."""
 
 
 class _StandInDetector(DetectionModel):
@@ -528,31 +535,71 @@ def study(experiment_dir, recording_dir, two_gpus):
 
 
 @pytest.fixture
-def launched(study, monkeypatch) -> dict:
-    """Follows a one-recording launch and starts nothing.
+def added(monkeypatch) -> dict:
+    """The add to the job queue, stood in: a launch stops there, so its record is
+    written and no scheduler starts. ``run_dirs``: the run folders launches asked to
+    add. ``entries``: the queue entries they built."""
+    seen = {"run_dirs": [], "entries": []}
 
-    ``numbers``: the experiment's number each time the launch reserved its run, read
-    before the run record was written. ``jobs``: the jobs it handed its executor, which
-    is stood in and stops the launch there.
+    def stop(run_dir, entry, *, code):
+        seen["run_dirs"].append(run_dir)
+        seen["entries"].append(dict(entry))
+        raise _Stopped
+
+    monkeypatch.setattr(local, "add_run", stop)
+    monkeypatch.setattr(api_experiment, "SCHEDULER_TICK_S", 0.01)
+    return seen
+
+
+@pytest.fixture
+def launched(study, added, monkeypatch) -> dict:
+    """Follows a one-recording run and starts nothing.
+
+    The launch stops at its add to the queue (``added``). ``copies``: the experiment's
+    number each time a launch took its copy of the code. ``records``: the number each
+    time a launch wrote its run's record, read before the record was written.
+
+    What the run's coordinator then does with the recording is ``_drive``.
+    ``numbers``: the experiment's number each time it reserved the recording's own run.
+    ``jobs``: the jobs it handed its executor, which is stood in and stops it there.
     """
-    seen = {"numbers": [], "jobs": []}
+    seen = {"copies": [], "records": [], "numbers": [], "jobs": []}
     reserve = Recording._reserve_run
+    for_launch = code_copies.for_launch
+    write_run = runs_store.write_run
 
     def reserve_after_reading_the_number(self, key, prefix, make_record):
         seen["numbers"].append(_number(study.dir))
         return reserve(self, key, prefix, make_record)
 
+    @contextlib.contextmanager
+    def copy_after_reading_the_number(progress=None):
+        with for_launch(progress) as code:
+            seen["copies"].append(_number(study.dir))
+            yield code
+
+    def write_after_reading_the_number(experiment_dir, run_id, record):
+        if not seen["jobs"] and not seen["numbers"]:  # the launch's own write
+            seen["records"].append(_number(study.dir))
+        return write_run(experiment_dir, run_id, record)
+
     class NoProcess:
         def __init__(self, *args, **kwargs) -> None:
             pass
 
-        def submit(self, job, *, code) -> None:
+        def start(self, job, grant, *, code) -> None:
             seen["jobs"].append(job)
             raise _Stopped
 
     monkeypatch.setattr(Recording, "_reserve_run", reserve_after_reading_the_number)
+    monkeypatch.setattr(code_copies, "for_launch", copy_after_reading_the_number)
+    monkeypatch.setattr(runs_store, "write_run", write_after_reading_the_number)
     monkeypatch.setattr(api_recording, "LocalExecutor", NoProcess)
     return seen
+
+
+def _nothing_followed(launched: dict) -> bool:
+    return not any(launched.values())
 
 
 def _detect(study, compute, prompt=None) -> None:
@@ -563,10 +610,16 @@ def _detect(study, compute, prompt=None) -> None:
 
 
 def test_a_launch_asked_for_any_free_gpu_raises_the_number_first(study, launched):
-    """``FEATURE_CASES``' case for ``compute_field``: the number is 2 before the launch's
-    run record exists, and the job it then writes is one that holds the feature."""
+    """``FEATURE_CASES``' case for ``compute_field``: the number is raised after the
+    launch has its copy of the code and before its run record exists, and the job the
+    run's coordinator then writes is one that holds the feature."""
     with pytest.raises(_Stopped):
         _detect(study, ANY_FREE_GPU)
+    # Still 1 when the copy was taken: a launch refused its copy raises nothing. And 2
+    # before the record: no file holds the feature in an experiment at 1.
+    assert launched["copies"] == [1]
+    assert launched["records"] == [2]
+    _drive(study, "run_001")
     assert launched["numbers"] == [2]
     (job,) = launched["jobs"]
     assert job.compute == ANY_FREE_GPU
@@ -587,8 +640,55 @@ def test_a_launch_asked_for_any_free_gpu_raises_the_number_first(study, launched
 def test_the_same_launch_on_the_cpu_or_named_gpus_stays_at_1(study, launched, compute):
     with pytest.raises(_Stopped):
         _detect(study, compute)
+    assert (launched["copies"], launched["records"]) == ([1], [1])
+    _drive(study, "run_001")
     assert launched["numbers"] == [1]
     (job,) = launched["jobs"]
+    assert stored_features.job_features(job_to_dict(job)) == set()
+    assert _number(study.dir) == 1
+
+
+def test_a_launch_with_nothing_chosen_writes_any_free_gpu_and_raises_the_number_first(
+    study, launched, added
+):
+    """**The default is any free GPU from #285 on**, so the first GPU run an experiment
+    makes with nothing chosen holds the feature. No compute is named here. The
+    recording's check fills in the default, and the launch raises the number from that
+    checked config: after it has its copy of the code, and before its record exists.
+    The job the run's coordinator then writes says ``any_free_gpu: true``, in an
+    experiment already at 2, and the queue is told the run may have any GPU."""
+    with pytest.raises(_Stopped):
+        _detect(study, None)
+    assert launched["copies"] == [1]
+    assert launched["records"] == [2]
+    (entry,) = added["entries"]
+    assert entry["steps"][0]["allowed_gpus"] == "any"
+    # The run's own record names no compute: only the recording's checked config does.
+    assert runs_store.read_run(study.dir, "run_001")["config"]["compute"] is None
+    _drive(study, "run_001")
+    assert launched["numbers"] == [2]
+    (job,) = launched["jobs"]
+    assert job.compute == ANY_FREE_GPU
+    assert job_to_dict(job)["compute"]["any_free_gpu"] is True
+    assert stored_features.job_features(job_to_dict(job)) == {"compute_field"}
+    assert _number(study.dir) == 2
+
+
+def test_the_same_launch_where_pytorch_sees_no_gpu_runs_on_the_cpu_and_stays_at_1(
+    study, launched, added, monkeypatch
+):
+    """The default is the fastest backend the computer has, and any free GPU only on
+    cuda: with no NVIDIA GPU the run is on the CPU, holds no feature, and an experiment
+    used only there stays one an older Detail opens."""
+    monkeypatch.setattr(core_utils, "cuda_available", lambda: False)
+    with pytest.raises(_Stopped):
+        _detect(study, None)
+    assert (launched["copies"], launched["records"]) == ([1], [1])
+    (entry,) = added["entries"]
+    assert entry["steps"][0]["allowed_gpus"] == []
+    _drive(study, "run_001")
+    (job,) = launched["jobs"]
+    assert job.compute == ComputeTarget.cpu()
     assert stored_features.job_features(job_to_dict(job)) == set()
     assert _number(study.dir) == 1
 
@@ -599,7 +699,7 @@ def test_a_launch_its_check_refuses_raises_nothing(study, launched):
     before = (study.dir / "config.yaml").read_bytes()
     with pytest.raises(ValueError, match="requires at least one prompt target"):
         _detect(study, ANY_FREE_GPU, prompt=Prompt(targets=[]))
-    assert launched == {"numbers": [], "jobs": []}
+    assert _nothing_followed(launched)
     assert (study.dir / "config.yaml").read_bytes() == before
     assert _number(study.dir) == 1
 
@@ -616,7 +716,7 @@ def test_a_launch_refused_its_copy_raises_nothing(study, launched, monkeypatch):
     monkeypatch.setattr(code_copies, "for_launch", no_copy)
     with pytest.raises(CodeCopyError):
         _detect(study, ANY_FREE_GPU)
-    assert launched == {"numbers": [], "jobs": []}
+    assert _nothing_followed(launched)
     assert _number(study.dir) == 1
 
 
@@ -630,21 +730,15 @@ def _config(compute) -> dict:
 
 
 @pytest.fixture
-def no_coordinator(monkeypatch) -> list:
-    """The coordinator's start, stood in: the run folders a launch asked one for."""
-    asked = []
-
-    def stop(run_dir, *args, **kwargs):
-        asked.append(run_dir)
-        raise _Stopped
-
-    monkeypatch.setattr(api_experiment, "spawn_coordinator", stop)
-    return asked
+def no_coordinator(added) -> list:
+    """No coordinator is ever started: a launch stops at its add to the queue
+    (``added``). The run folders launches asked to add."""
+    return added["run_dirs"]
 
 
 def _launch_over_the_recording(study, module_id: str, config: dict) -> None:
-    """A launch over the study's one recording, which stops where its coordinator would
-    start (``no_coordinator``): the record is written and no process starts. The one
+    """A launch over the study's one recording, which stops at its add to the queue
+    (``no_coordinator``): the record is written and no process starts. The one
     place this file calls the launch, so none of its tests is a real run."""
     with pytest.raises(_Stopped):
         study.run_processing(module_id, ["recording_001"], config)
@@ -662,6 +756,8 @@ def _drive(study, run_id: str) -> None:
         lambda progress: None,
         record.get("created_at", ""),
         per_recording=record.get("per_recording") or {},
+        # No scheduler: each recording is given its piece in turn.
+        queue=queue_stand_in.GivesInTurn(*record["recording_ids"]),
     ).run()
 
 
@@ -712,7 +808,7 @@ def _stored_run(study, compute: dict, run_id: str = "run_001") -> str:
 
 
 def test_a_retry_of_a_run_stored_with_a_null_gpu_builds_jobs_for_gpu_0(
-    study, launched, no_coordinator
+    study, launched, no_coordinator, added
 ):
     """**The guard that ``device_indices: null`` keeps its meaning.** Every cuda run
     stored before #283 that named no GPU holds ``null``, and it ran on GPU 0. "Any free
@@ -723,6 +819,10 @@ def test_a_retry_of_a_run_stored_with_a_null_gpu_builds_jobs_for_gpu_0(
     with pytest.raises(_Stopped):
         study.retry_run(run_id)
     assert runs_store.read_run(study.dir, run_id)["config"]["compute"] == OLD_NULL
+    # The queue is told the same: the retry's step may use GPU 0 and no other.
+    (entry,) = added["entries"]
+    assert entry["steps"][0]["allowed_gpus"] == [0]
+    assert entry["record_before"]["status"] == "failed"
     _drive(study, run_id)
     (job,) = launched["jobs"]
     assert job.compute == ComputeTarget("cuda", None, None, None)
@@ -750,9 +850,10 @@ def test_a_retry_of_a_run_stored_with_any_free_gpu_raises_the_number(
 # what was left out: its compute, for one. Handed the shared config, ``require_features``
 # never saw that compute, so once a check fills in "any free GPU" (the default from #285
 # on) the run's jobs would hold the feature in an experiment still at 1. So each launch
-# passes what it will store after every default is filled in. Nothing fills in "any free
-# GPU" yet, so the default is stood in here: a module whose check fills it in, and
-# ``default_compute`` itself for the launches that resolve it.
+# passes what it will store after every default is filled in. "Any free GPU" is the
+# default from #285 on (``core.utils.default_compute``): the distill launches below resolve
+# the real one, and a stand-in module's check fills it in for the launches over
+# recordings, so those do not depend on a real stage.
 
 
 @dataclasses.dataclass
@@ -916,14 +1017,13 @@ def _distill(study, **compute) -> None:
     )
 
 
-def test_a_distill_left_to_a_default_of_any_free_gpu_raises_the_number_first(
-    study, distill_records, no_coordinator, monkeypatch
+def test_a_distill_left_to_the_default_of_any_free_gpu_raises_the_number_first(
+    study, distill_records, no_coordinator
 ):
     """Neither stage's compute is named. The launch resolves both, and passes them as
-    resolved, never the ``None`` the caller gave: with the default stood in as "any free
-    GPU", the number is 2 before the run's record exists, and the record holds the
-    choice for both stages."""
-    monkeypatch.setattr(core_utils, "default_compute", lambda supported: ANY_FREE_GPU)
+    resolved, never the ``None`` the caller gave: the default is "any free GPU", so the
+    number is 2 before the run's record exists, and the record holds the choice for both
+    stages."""
     with pytest.raises(_Stopped):
         _distill(study)
     assert distill_records[0] == 2
@@ -936,9 +1036,8 @@ def test_a_distill_left_to_a_default_of_any_free_gpu_raises_the_number_first(
 
 @pytest.mark.parametrize("left_out", ["label_compute", "train_compute"])
 def test_one_distill_stage_left_to_the_default_is_enough(
-    study, distill_records, no_coordinator, monkeypatch, left_out
+    study, distill_records, no_coordinator, left_out
 ):
-    monkeypatch.setattr(core_utils, "default_compute", lambda supported: ANY_FREE_GPU)
     named = {"label_compute": ComputeTarget.cpu(), "train_compute": ComputeTarget.cpu()}
     del named[left_out]
     with pytest.raises(_Stopped):
@@ -946,16 +1045,19 @@ def test_one_distill_stage_left_to_the_default_is_enough(
     assert distill_records[0] == 2
 
 
-def test_a_distill_left_to_todays_default_stays_at_1(
-    study, distill_records, no_coordinator
+def test_a_distill_left_to_the_default_where_pytorch_sees_no_gpu_stays_at_1(
+    study, distill_records, no_coordinator, monkeypatch
 ):
-    """Today's default names no GPU and is not "any free GPU": nothing is raised."""
+    """The default is any free GPU only on cuda. On a computer with no NVIDIA GPU both
+    stages resolve to the CPU, which holds no feature: nothing is raised."""
+    monkeypatch.setattr(core_utils, "cuda_available", lambda: False)
     with pytest.raises(_Stopped):
         _distill(study)
     assert set(distill_records) == {1}
     (run_dir,) = no_coordinator
     stored = distill_store.read_run(study.dir, run_dir.name)["config"]
-    assert stored["train_compute"] == ComputeTarget("cuda", None, None, None).to_dict()
+    assert stored["label_compute"] == ComputeTarget.cpu().to_dict()
+    assert stored["train_compute"] == ComputeTarget.cpu().to_dict()
     assert _number(study.dir) == 1
 
 

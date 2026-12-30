@@ -34,6 +34,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from dataclasses import field
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -139,6 +140,7 @@ def _read_machine_id(source: str) -> str | None:
         try:
             out = subprocess.run(
                 ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -557,6 +559,15 @@ class _Hold:
     token: str
     lost: bool = False
     taken_by: str = "another computer"
+    #: Taken while this hold's files are written: by a refresh, and by the release. The
+    #: keeper lists the holds and then refreshes each, so a hold let go of in between was
+    #: refreshed all the same: its holder file was put back and the lock marked held again,
+    #: and the experiment read as in use for as long as the process lived. A process that
+    #: lets go of an experiment and lives on is rare (the app, between two experiments) but
+    #: for the job queue's scheduler, which does it for every run that ends.
+    writing: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False
+    )
 
 
 _state_lock = threading.RLock()
@@ -881,7 +892,8 @@ def release(experiment_dir: Path | str) -> None:
     if hold_ is None or hold_.lost:
         return
     try:
-        _clean_stop(experiment_dir, hold_, computer_id())
+        with hold_.writing:  # a refresh of this hold has ended, or will write nothing
+            _clean_stop(experiment_dir, hold_, computer_id())
     except OSError:
         if lock_dir(experiment_dir).exists():
             raise
@@ -1038,13 +1050,20 @@ class LockKeeper(threading.Thread):
         if outcome == "gone":
             if not experiment_dir.exists():
                 raise FileNotFoundError(experiment_dir)
-            # Nothing holds the experiment (its lock folder was removed): take it again.
-            with _state_lock:
-                if _holds.get(experiment_dir) is hold_:
+            # Nothing holds the experiment (its lock folder was removed): take it again,
+            # unless this process let go of it since this pass listed it.
+            with hold_.writing:
+                with _state_lock:
+                    if _holds.get(experiment_dir) is not hold_:
+                        return
                     del _holds[experiment_dir]
-            with contextlib.suppress(ExperimentInUseError):
-                hold(experiment_dir)
+                with contextlib.suppress(ExperimentInUseError):
+                    hold(experiment_dir)
             return
-        _write_holder(experiment_dir, cid, _kind)
-        _set_released(experiment_dir, hold_.token, False)
-        _prune_own_computer(experiment_dir, cid)
+        with hold_.writing:
+            with _state_lock:
+                if _holds.get(experiment_dir) is not hold_:
+                    return  # let go of since this pass listed it: nothing is written
+            _write_holder(experiment_dir, cid, _kind)
+            _set_released(experiment_dir, hold_.token, False)
+            _prune_own_computer(experiment_dir, cid)

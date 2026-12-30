@@ -102,6 +102,13 @@ FILE_TIER = {
     "tests/scripts/test_run_python.py": "slow",
     # A Quick tools run and an import in a fresh interpreter each, killed outright: ~4s.
     "tests/api/test_killed_owner.py": "slow",
+    # Each launches through a real scheduler, which starts real processes of stand-in
+    # jobs: the launch order of every launch method, and one recording's queued run.
+    "tests/api/test_queue_launch.py": "slow",
+    "tests/api/test_recording_run_queued.py": "slow",
+    # The one-recording commands, each run in a process of its own against a real
+    # scheduler, a real coordinator and a real worker of a stand-in stage.
+    "tests/test_cli_one_recording.py": "slow",
     # Real second processes: computers racing for one experiment, a killed holder, and a
     # holder taken by force (#189): ~40s.
     "tests/storage/test_experiment_lock_processes.py": "slow",
@@ -183,15 +190,10 @@ FILE_TIER = {
     "tests/gui/test_readiness_guide.py": "unit",
     "tests/gui/test_import_cycles.py": "unit",
     "tests/gui/test_table_width.py": "unit",
-    # --- lives under tests/executor but never spawns -------------------------------- #
-    # `test_liveness_guard` monkeypatches `subprocess.run` and never lets one start; it is
-    # the identity guard's decision table, which costs a millisecond and guards a re-submit
-    # stacking onto a live process, so it belongs where it runs at every stage.
+    # --- lives under tests/executor but runs no job --------------------------------- #
+    # `test_liveness_guard` says which process Detail may stop: see its UNIT_EXEMPTIONS
+    # entry for the stand-ins it starts.
     "tests/executor/test_liveness_guard.py": "unit",
-    # `test_coordinator_reap` drives `reap_coordinator` over stand-in exited handles from two
-    # threads held at a barrier — no process is spawned; the race it pins is deterministic
-    # and costs milliseconds, and it guards a GUI abort, so it runs at every stage.
-    "tests/executor/test_coordinator_reap.py": "unit",
     # `test_process_liveness` does spawn — see its UNIT_EXEMPTIONS entry for why and what it costs.
     "tests/executor/test_process_liveness.py": "unit",
     "tests/executor/test_base.py": "unit",
@@ -439,7 +441,6 @@ GUARD_FILES = frozenset(
         "tests/gui/test_empty_states.py",
         "tests/gui/test_pydantic_form_defaults.py",
         "tests/executor/test_liveness_guard.py",
-        "tests/executor/test_coordinator_reap.py",
         "tests/executor/test_process_liveness.py",
         # Every process of a run is started by `start_detached` from the run's copy of
         # the code, and asks first whether the copy is what it runs.
@@ -589,10 +590,13 @@ UNIT_EXEMPTIONS = {
     "tests/core/test_resource_peaks.py": "two `python -c` stand-ins: one holds a 200 MB block "
     "so the sampler must count a child's memory, one proves nothing imports torch — no "
     "workload, ~1 s for the file",
+    "tests/executor/test_liveness_guard.py": "a sleeping `python -c` stand-in for each test "
+    "that a cancel really stops the worker: only a real process can show that it is gone. No "
+    "workload; about 11 s for the file on Windows, and a cancel that stops another program, or "
+    "nothing, has to be caught at every stage",
     "tests/executor/test_process_liveness.py": "a `python -c sleep` stand-in per test — "
     "the liveness probe is only wrong against a real process, so nothing smaller tests it; "
-    "no workload. 4.7 s for the file on Windows (three PowerShell CIM lookups ~0.6 s each, "
-    "two repo-wide AST scans ~1 s each)",
+    "no workload. Most of its time is two repo-wide AST scans, ~1 s each on Windows",
     "tests/executor/test_scheduler_seam.py": "two `python -c` stand-ins that import a "
     "module and print what was loaded: only a fresh interpreter can show that importing "
     "the scheduler loads no pipeline module (#284). No workload; about 1 s for the file "

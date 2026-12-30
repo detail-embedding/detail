@@ -8,13 +8,22 @@ its device number stayed live on a Mac.
 
 Not a QWidget: it adds its two rows to the caller's ``QFormLayout`` so the labels keep the
 form's own label column. Build it, ``add_to`` a form, then read ``compute_target()``.
+
+**The device box starts on "Any free GPU"**, the default of ``ComputeChoice`` (the one model
+of the compute choice; ``DESIGN_PLAN.md`` §6 *The compute choice*), so the app, the command
+line and the Python API mean the same when nobody names a GPU: the job queue gives the run
+a GPU that is free when it starts. The box wrote GPU number 0 before, as a number somebody
+named. A named number is found among the computer's GPUs and refused when the user has
+hidden that GPU from programs (``CUDA_VISIBLE_DEVICES``), so every run started from the app
+named GPU 0 without the user having chosen it. Stepping the box up from "Any free GPU"
+names one GPU number, as before. The control that lists the computer's GPUs is #287's.
 """
 
 from __future__ import annotations
 
 from PyQt6.QtWidgets import QComboBox, QFormLayout
 
-from detail.core import gpus
+from detail.configs.compute import ComputeChoice
 from detail.core.dataclasses import ComputeTarget
 from detail.core.utils import available_backends, best_supported_backend
 from detail.gui.help_ui import help_button, label_with
@@ -22,33 +31,31 @@ from detail.gui.spin import IntSpin
 
 _ALL_BACKENDS = ["cuda", "mps", "cpu"]
 _MAX_DEVICE_INDEX = 8
+#: The device box's lowest value, shown as :data:`ANY_FREE_GPU_TEXT` and never sent as a
+#: number: it stands for ``ComputeChoice``'s ``gpus="any"``.
+_ANY_FREE_GPU = -1
+#: What the device box says while no GPU number is named.
+ANY_FREE_GPU_TEXT = "Any free GPU"
 _NONE_AVAILABLE = "(none available)"
 
 
-def _first_gpu() -> int:
-    """The GPU number the device box starts on: the first GPU this process can see, which
-    is what a run that names no GPU uses, by the number ``nvidia-smi`` shows.
-
-    The box always names a GPU, so starting on 0 would name ``nvidia-smi``'s GPU 0 for a
-    user who chose nothing: refused where ``CUDA_VISIBLE_DEVICES`` hides that GPU, and the
-    slower card on a computer where it is not the one PyTorch puts first.
-    """
-    return gpus.recorded_number(0) if "cuda" in available_backends() else 0
-
-
 class ComputeTargetRow:
-    """A backend combo plus its CUDA device number.
+    """A backend combo plus its CUDA device: any free GPU, or one GPU number.
 
-    Starts on the best backend this machine has. Call ``set_backends`` when the choice
-    narrows to what a selected model supports; leave it alone for a form that offers all
-    three.
+    Starts on the best backend this machine has, and on ``ComputeChoice``'s default for
+    the GPUs: any free GPU. Call ``set_backends`` when the choice narrows to what a
+    selected model supports; leave it alone for a form that offers all three.
     """
 
     def __init__(self) -> None:
         self.backend = QComboBox()
         self.device = IntSpin()
-        self.device.setRange(0, _MAX_DEVICE_INDEX)
-        self.device.setValue(_first_gpu())
+        self.device.setRange(_ANY_FREE_GPU, _MAX_DEVICE_INDEX)
+        self.device.setSpecialValueText(ANY_FREE_GPU_TEXT)
+        self.device.setToolTip(ComputeChoice.model_fields["gpus"].description)
+        # The model's default, not a number written here: "any" is the box's lowest value.
+        default = ComputeChoice().gpus
+        self.device.setValue(_ANY_FREE_GPU if default == "any" else default[0])
         self.backend.currentTextChanged.connect(self._sync_device_enabled)
         self.set_backends(_ALL_BACKENDS)
 
@@ -90,13 +97,14 @@ class ComputeTargetRow:
         return self.backend.currentText() if self.backend.isEnabled() else ""
 
     def compute_target(self) -> ComputeTarget:
+        """The target the two rows name. On cuda it is ``ComputeChoice``'s: any free
+        GPU, or the one GPU number the box names. Any other backend names no GPU."""
         backend = self.current_backend()
-        return ComputeTarget(
-            backend,
-            [self.device.value()] if backend == "cuda" else None,
-            None,
-            None,
-        )
+        if backend != "cuda":
+            return ComputeTarget(backend, None, None, None)
+        number = self.device.value()
+        gpus = "any" if number == _ANY_FREE_GPU else [number]
+        return ComputeChoice(backend=backend, gpus=gpus).to_target([backend])
 
     def _sync_device_enabled(self) -> None:
         # Greyed rather than hidden, per the GUI style rule.

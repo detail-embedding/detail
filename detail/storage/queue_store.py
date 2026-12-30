@@ -6,6 +6,7 @@ There is one queue per user account on each computer. Its folder::
     <CONFIG_DIR>/queue/<computer_id>/     DETAIL_QUEUE_DIR names it in a process the
                                           scheduler started
       queue.json                    the queue; only the scheduler writes it
+      queue_id.yaml                 the queue's id: made once, never rewritten
       requests/                     one file per request: <sent_ns:020d>_<pid>_<rand6>.json
       env/<entry_id>.json           the environment of the process that launched an entry
       scheduler.lock                locked by the live scheduler
@@ -29,16 +30,24 @@ computer's own and never part of an experiment, so its files may hold absolute p
 copies of Detail, so a reader here takes the keys it knows by name and ignores the rest,
 at every level.
 
+**A queue has an id** (:func:`queue_id`): a random token, made once with the folder and
+kept in it. A run's libraries reference records it, so that another account of this
+computer, which has a queue of its own and cannot read this one, can tell that the run
+waits somewhere and leaves it alone (§6 *Two accounts on one computer*). It is no name
+of a person or of an account.
+
 **An entry's shape has one writer besides the scheduler:** :func:`entry_for_run`, with
 :func:`step_entry`. A launch builds the entry its ``add`` request carries with them and
 with nothing else (guard: ``tests/executor/test_spawn_seam.py``).
 
 **A scheduler is started when work is added, and is never missing while a request
 waits.** Every request but ``hello`` and ``bye`` is followed, right after its file is
-written, by :func:`ensure_scheduler`, the one place a scheduler is started from. Two
-more calls make up for what that cannot cover: :func:`pick_up_requests`, for a request
-whose sender was killed before it got that far, and :func:`wake`, after a restart of
-the computer.
+written, by :func:`ensure_scheduler`, the one place a scheduler is started from. Three
+more calls make up for what that cannot cover: a sender that waits for its answer
+looks about once a second whether a scheduler runs (:func:`wait_answer`), for a start
+that was skipped while a killed scheduler's lock was still taken;
+:func:`pick_up_requests`, for a request whose sender was killed before it got that
+far; and :func:`wake`, after a restart of the computer.
 """
 
 from __future__ import annotations
@@ -58,6 +67,7 @@ from detail.core import atomic
 from detail.core import gpus
 from detail.core import processes
 from detail.core.errors import CodeChangedError
+from detail.core.errors import CodeCopyError
 from detail.core.errors import CodeCopyMissingError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
@@ -78,13 +88,42 @@ QUEUE_DIR_ENV = "DETAIL_QUEUE_DIR"
 QUEUE_ENTRY_ENV = gpus.QUEUE_ENTRY_ENV
 QUEUE_STEP_ENV = "DETAIL_QUEUE_STEP"
 QUEUE_PIECE_ENV = "DETAIL_QUEUE_PIECE"
+#: The key of a single job's one piece, and so the ``DETAIL_QUEUE_PIECE`` of its worker.
+#: It is how a worker knows it reports its own end: a recording's worker has its
+#: recording's id there, and its coordinator reports for it.
+JOB_PIECE = "job"
 
 ANSWER_WAIT_S = 10  # how long a sender waits for its answer
 ANSWER_KEEP_S = 600  # how long the scheduler keeps an answer in queue.json
+#: How long ``queue.json`` keeps why a run's process could not be started
+#: (``not_started``, :func:`not_started`): long enough for the next reconcile of the
+#: run's experiment to copy the reason into the run's record.
+NOT_STARTED_KEEP_S = 7 * 24 * 3600
+#: A request is applied when it arrives, not at the scheduler's next tick. This is the
+#: pace of the three looks that make it so: the scheduler's at its requests folder
+#: between two ticks, a sender's for its answer in the first second of its wait
+#: (:func:`wait_answer`), and a coordinator's at ``queue.json`` between two reads
+#: (``executor/queue_link.py``).
+REQUEST_LOOK_S = 0.02
 REQUEST_PICKUP_S = 5  # a request this old with no scheduler alive was left behind
 SCHEDULER_START_WAIT_S = 10  # how long a new scheduler has to name itself
+#: How long a scheduler's lock that no live scheduler explains is given to come free,
+#: before a start is given up (:func:`_a_scheduler_has_the_folder`).
+SCHEDULER_LOCK_WAIT_S = 2
+#: How often a sender that waits for its answer looks whether a scheduler still runs,
+#: and starts one when none does (:func:`wait_answer`).
+SCHEDULER_LOOK_S = 1.0
+#: A ``pending`` record that no queue lists is failed as ``not in the queue`` only when
+#: its file was last written more than this long ago: a launch writes its record first
+#: and sends its ``add`` a moment later.
+NOT_LISTED_AFTER_S = 60
+
+#: How long a process that finds the queue's id file made, and no id in it yet, gives
+#: the process that is writing it (:func:`queue_id`).
+QUEUE_ID_WAIT_S = 2
 
 QUEUE_FILENAME = "queue.json"
+QUEUE_ID_FILENAME = "queue_id.yaml"
 QUEUE_PREV_FILENAME = "queue.prev.json"
 REQUESTS_DIRNAME = "requests"
 ENV_DIRNAME = "env"
@@ -106,9 +145,16 @@ KINDS_THAT_START_NOTHING = frozenset({"hello", "bye"})
 _QUEUE_FORMAT = "queue_file"
 _REQUEST_FORMAT = "queue_request"
 _ENV_FORMAT = "queue_env"
+_ID_FORMAT = "queue_id"
+#: A queue's id: 16 hexadecimal characters.
+_QUEUE_ID = re.compile(r"[0-9a-f]{16}")
 _PRIVATE_FOLDER = 0o700
 _PRIVATE_FILE = 0o600
 _ANSWER_POLL_S = 0.1
+#: For how long a sender looks for its answer every ``REQUEST_LOOK_S``, before it looks
+#: every ``_ANSWER_POLL_S``: a running scheduler answers within a few looks.
+_ANSWER_FAST_S = 1.0
+_LOCK_POLL_S = 0.02
 #: How far a process's start may be from the one ``queue.json`` gives for the scheduler.
 _START_SLACK_S = 1.0
 #: What a read of a queue file raises when the file cannot be read: it is damaged or a
@@ -159,6 +205,15 @@ def scheduler_log_path() -> Path:
     return queue_dir(create=False) / SCHEDULER_LOG_FILENAME
 
 
+def queue_file_path() -> Path:
+    """Where this process's ``queue.json`` is. Creates nothing.
+
+    Raises:
+        ComputerIdError: the queue folder cannot be named.
+    """
+    return queue_dir(create=False) / QUEUE_FILENAME
+
+
 def experiment_key(path: Path | str) -> str:
     """The one spelling of an experiment in the queue's files.
 
@@ -168,6 +223,117 @@ def experiment_key(path: Path | str) -> str:
     one experiment.
     """
     return os.path.normcase(os.path.realpath(path))
+
+
+# --------------------------------------------------------------------------- #
+# the queue's id
+# --------------------------------------------------------------------------- #
+def _read_queue_id(path: Path) -> str | None:
+    """The id in the queue id file at ``path``, or ``None`` when there is no file.
+
+    Raises:
+        StoredFormatError: the file is there and cannot be read, or holds no id.
+        OSError: the system refused the read.
+    """
+    try:
+        found = records.read_record(path, _ID_FORMAT).get("id")
+    except FileNotFoundError:
+        return None
+    if not isinstance(found, str) or not _QUEUE_ID.fullmatch(found):
+        raise UnreadableFileError(
+            f"{path} cannot be read: it holds no queue id. Delete the file: the "
+            "queue is given a new id when a run is next added.",
+            path=str(path),
+            format=_ID_FORMAT,
+        )
+    return found
+
+
+def queue_id(*, create: bool = True) -> str | None:
+    """The id of this process's queue: a random token, made once with the queue's
+    folder and kept in it (``queue_id.yaml``).
+
+    It says which queue a run waits in, and nothing else: it is no name of a person or
+    of an account. A process the scheduler started reads the id of the folder
+    ``DETAIL_QUEUE_DIR`` names, which is its scheduler's.
+
+    **Two processes that make it at once agree on one id.** The file is created only
+    when it is missing, whole (``records.create_record_whole``: written beside its
+    name and given the name by a hard link, which the file system grants to one
+    process), and it is never rewritten. So a process that stops while it makes the id
+    leaves no empty file to fail every later launch. Every caller returns what the
+    file holds, whoever wrote it. Where the file system has no hard links the file is
+    made and then written, and a process that finds it made and not yet written waits
+    for the writer, up to :data:`QUEUE_ID_WAIT_S`.
+
+    Args:
+        create: Make the folder and the id when they are missing. With ``False``
+            nothing is created and nothing is waited for.
+
+    Returns:
+        The id; ``None`` only with ``create`` false, for a queue that has none yet.
+
+    Raises:
+        StoredFormatError: the id's file is there and cannot be read, or holds no id.
+        OSError: the system refused the read.
+        ComputerIdError: the queue folder cannot be named.
+    """
+    path = queue_dir(create=create) / QUEUE_ID_FILENAME
+    if not create:
+        return _read_queue_id(path)
+    deadline = time.monotonic() + QUEUE_ID_WAIT_S
+    while True:
+        try:
+            found = _read_queue_id(path)
+        except _CANNOT_READ:
+            # Made a moment ago by another process, which has not written it yet.
+            if time.monotonic() >= deadline:
+                raise
+            _sleep(_LOCK_POLL_S)
+            continue
+        if found is not None:
+            return found
+        # Whoever loses this create reads the winner's id at the next turn.
+        with contextlib.suppress(FileExistsError):
+            records.create_record_whole(path, _ID_FORMAT, {"id": secrets.token_hex(8)})
+
+
+def where_it_waits(entry: Mapping) -> dict:
+    """What a run's libraries reference says of the queue its run waits in, for the
+    entry a launch is about to add (``DESIGN_PLAN.md`` §6 *Two accounts on one
+    computer*).
+
+    Another account of this computer has a queue of its own and cannot read this one.
+    It reads this in the experiment instead: that the run waits in a queue, and what
+    it will read.
+
+    Returns:
+        ``computer_id``: this computer's, as the experiment lock writes it. ``queue``:
+        this process's queue's id (:func:`queue_id`), made now when the queue has none.
+        ``reads``: ``{inputs, recordings}``, the ``inputs`` of the entry's steps as the
+        entry holds them, and the recordings its pieces are on.
+
+    Raises:
+        ComputerIdError: this computer's id cannot be read.
+        StoredFormatError, OSError: the queue's id cannot be read.
+    """
+    inputs: list[dict] = []
+    recordings: list[str] = []
+    for step in _steps_of(entry):
+        reads = step.get("inputs")
+        for read in reads if isinstance(reads, list) else []:
+            if isinstance(read, Mapping):
+                inputs.append(dict(read))
+        pieces = step.get("pieces")
+        for piece in pieces if isinstance(pieces, list) else []:
+            on = piece.get("recording_id") if isinstance(piece, Mapping) else None
+            if isinstance(on, str) and on not in recordings:
+                recordings.append(on)
+    return {
+        "computer_id": experiment_lock.computer_id(),
+        "queue": queue_id(),
+        "reads": {"inputs": inputs, "recordings": recordings},
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -190,9 +356,32 @@ def read_queue() -> dict | None:
         ComputerIdError: the queue folder cannot be named.
     """
     try:
-        return _read_queue_file(queue_dir(create=False) / QUEUE_FILENAME)
+        return _read_queue_file(queue_file_path())
     except FileNotFoundError:
         return None
+
+
+def queue_file_stamp(path: Path | str) -> tuple[int, int, int] | None:
+    """What one look at the ``queue.json`` at ``path`` says of it without opening it:
+    its modification time, its size and its file number. ``None`` when there is no
+    file, or it cannot be looked at.
+
+    The scheduler moves a new file into place at every write, so the stamp of a file
+    that was written again differs from the one taken before. That is how a
+    coordinator learns between two reads that there is something new to read
+    (``executor/queue_link.py``). Two stamps that are equal do not prove that nothing
+    was written: a reader that relies on them still reads at its own pace.
+
+    Args:
+        path: :func:`queue_file_path`, which the caller asks for once: this is called
+            fifty times a second, and working the path out each time cost more than
+            the look (measured: 122 against 35 millionths of a second a look).
+    """
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return (found.st_mtime_ns, found.st_size, found.st_ino)
 
 
 def scheduler_alive() -> bool:
@@ -333,22 +522,78 @@ def _answer(request_id: str) -> dict | None:
     return dict(answer) if isinstance(answer, Mapping) else None
 
 
-def wait_answer(request_id: str, timeout_s: float = ANSWER_WAIT_S) -> dict:
+def _start_a_missing_scheduler(code: CodeCopy | None) -> None:
+    """Make sure a scheduler runs again when ``queue.json`` names no live one: what a
+    sender does while it waits for its answer. One read of the file when a scheduler
+    runs. It raises nothing: the wait goes on, and ends as it would have.
+
+    The start that follows a request is skipped when the scheduler's lock is taken and
+    stays taken for longer than ``SCHEDULER_LOCK_WAIT_S`` (a killed scheduler whose
+    lock the system is slow to let go of). Nothing else would start a scheduler until
+    the next request, and this sender would be told the queue did not answer.
+    """
+    try:
+        if not scheduler_alive():
+            ensure_scheduler(code)
+    except (
+        OSError,
+        CodeChangedError,
+        CodeCopyError,
+        CodeCopyMissingError,
+        experiment_lock.ComputerIdError,
+    ):
+        return  # the sender's wait says what it is told; scheduler.log says why
+
+
+def wait_answer(
+    request_id: str,
+    timeout_s: float = ANSWER_WAIT_S,
+    *,
+    code: CodeCopy | None = None,
+    starts: bool = True,
+) -> dict:
     """The scheduler's answer to a request, ``{ok, message, at}``, read from
     ``queue.json``.
+
+    **It looks every ``REQUEST_LOOK_S`` for its first second**, then every
+    ``_ANSWER_POLL_S``: a running scheduler applies a request when it arrives, so the
+    answer is there within a few looks, and a sender that waited a tenth of a second
+    for each look would be the slowest part of a launch.
+
+    **While it waits, it makes sure a scheduler runs.** About once a second
+    (``SCHEDULER_LOOK_S``), when ``queue.json`` names no live scheduler, it calls
+    :func:`ensure_scheduler` again, with ``code`` when the sender has a copy (an
+    ``add``). So a start that was skipped right after the request was written, for a
+    lock that took too long to come free, is made up for by the sender that waits, and
+    its one request is answered. An error of that start is not raised from here.
+
+    Args:
+        request_id: The request, as :func:`send_request` returned it.
+        timeout_s: How long to wait. A start made meanwhile can make the wait longer.
+        code: The copy a scheduler is started from when none runs, as for
+            :func:`send_request`.
+        starts: False for a request that never starts a scheduler (``hello``,
+            ``bye``): its wait starts none either.
 
     Raises:
         QueueNotAnsweringError: no answer within ``timeout_s``. The request stays in
             the folder: the next scheduler applies it.
     """
-    deadline = time.monotonic() + timeout_s
+    asked_at = time.monotonic()
+    deadline = asked_at + timeout_s
+    look_at = asked_at + SCHEDULER_LOOK_S
     while True:
         answer = _answer(request_id)
         if answer is not None:
             return answer
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if now >= deadline:
             raise QueueNotAnsweringError(not_answering_text())
-        _sleep(_ANSWER_POLL_S)
+        if starts and now >= look_at:
+            _start_a_missing_scheduler(code)
+            look_at = time.monotonic() + SCHEDULER_LOOK_S
+            continue  # the start may have taken a while: look for the answer first
+        _sleep(REQUEST_LOOK_S if now - asked_at < _ANSWER_FAST_S else _ANSWER_POLL_S)
 
 
 def ask(
@@ -359,14 +604,21 @@ def ask(
     timeout_s: float = ANSWER_WAIT_S,
 ) -> dict:
     """Send a request, wait for its answer, and return it: the one copy of "send, wait,
-    raise" for a sender that needs the outcome.
+    raise" for a sender that needs the outcome. While it waits it makes sure a
+    scheduler runs, as :func:`wait_answer` does, but for ``hello`` and ``bye``, which
+    never start one.
 
     Raises:
         QueueRefusedError: the scheduler answered ``ok: false``; the message is the
             scheduler's.
         QueueNotAnsweringError: no answer within ``timeout_s``.
     """
-    answer = wait_answer(send_request(kind, body, code=code), timeout_s)
+    answer = wait_answer(
+        send_request(kind, body, code=code),
+        timeout_s,
+        code=code,
+        starts=kind not in KINDS_THAT_START_NOTHING,
+    )
     if not answer.get("ok"):
         raise QueueRefusedError(str(answer.get("message") or ""))
     return answer
@@ -391,6 +643,28 @@ def _lock_taken(path: Path) -> bool:
             return False
     except _LockTaken:
         return True
+
+
+def _a_scheduler_has_the_folder(folder: Path) -> bool:
+    """Whether a scheduler runs for ``folder``, or is starting: its lock is taken.
+
+    A lock that is taken while ``queue.json`` names no live scheduler is one of two
+    things. A scheduler that is starting has the lock and has not named itself yet. Or
+    a scheduler was killed, and the system has not let go of its lock yet: a process's
+    locks go when its last thread has ended, which on a busy computer is a moment after
+    the process stops being listed as running. A start skipped for the second would
+    leave the queue with no scheduler and nothing to start one (:func:`wake` runs once,
+    when Detail is opened). So the lock is tried again, for up to
+    :data:`SCHEDULER_LOCK_WAIT_S`: it comes free and a scheduler is started, or a live
+    scheduler names itself and none is needed.
+    """
+    lock = folder / SCHEDULER_LOCK_FILENAME
+    deadline = time.monotonic() + SCHEDULER_LOCK_WAIT_S
+    while _lock_taken(lock):
+        if scheduler_alive() or time.monotonic() >= deadline:
+            return True
+        _sleep(_LOCK_POLL_S)
+    return False
 
 
 def _unfinished_entries() -> list[Mapping]:
@@ -473,8 +747,8 @@ def ensure_scheduler(code: CodeCopy | None = None) -> None:
 
     folder = queue_dir()
     with atomic.file_lock(folder / START_LOCK_FILENAME):
-        if _lock_taken(folder / SCHEDULER_LOCK_FILENAME):
-            return  # a scheduler runs
+        if _a_scheduler_has_the_folder(folder):
+            return
         with contextlib.ExitStack() as held:
             if code is None:
                 code = _copy_the_queue_names()
@@ -717,6 +991,310 @@ def entry_for_run(
         "steps": [step_entry(index, spec) for index, spec in enumerate(steps, 1)],
         "chain": None,
     }
+
+
+# --------------------------------------------------------------------------- #
+# which entry a run has, and telling the queue of a cancel
+# --------------------------------------------------------------------------- #
+def _waiting_adds() -> list[dict]:
+    """The entry of every ``add`` request still waiting in the requests folder: a
+    launch that no scheduler has applied yet. A request that is gone by the time it is
+    read was applied meanwhile, and one that cannot be read adds nothing."""
+    entries = []
+    for path in request_paths():
+        try:
+            request = read_request(path)
+        except (FileNotFoundError, StoredFormatError):
+            continue
+        body = request.get("body")
+        if request.get("kind") != "add" or not isinstance(body, Mapping):
+            continue
+        # ``position`` says where the entry goes; it is no member of the entry.
+        entries.append({k: v for k, v in body.items() if k != "position"})
+    return entries
+
+
+def listed_entries() -> tuple[list[dict], list[dict]]:
+    """Every unfinished entry this computer's queue lists, in two lists: those of
+    ``queue.json``, in queue order, and those of the ``add`` requests still waiting that
+    the file does not hold yet (a launch no scheduler has answered).
+
+    The requests are read first. A scheduler deletes a request only after the write of
+    ``queue.json`` that holds its entry, so an entry read in this order is found in one
+    of the two, whenever the scheduler applies its request.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    waiting = _waiting_adds()
+    queue = read_queue()
+    entries = [] if queue is None else queue.get("entries")
+    listed = [dict(entry) for entry in entries or [] if isinstance(entry, Mapping)]
+    known = {entry.get("id") for entry in listed}
+    return listed, [entry for entry in waiting if entry.get("id") not in known]
+
+
+def add_is_queued(entry_id: str) -> bool:
+    """Whether the ``add`` of the entry ``entry_id`` reached this computer's queue: its
+    request still waits in the requests folder, or ``queue.json`` holds the entry.
+
+    For a launch whose ``add`` raised: only this says whether the run was added. An
+    error raised once the request file is written (a scheduler that cannot be started,
+    a queue file that cannot be read for the answer) leaves a run that is queued and
+    will start, and must not be added again; one raised before leaves nothing. The
+    requests are read first, as :func:`listed_entries` reads them. A queue file that
+    cannot be read holds no entry that can be told, so only the request counts then.
+    """
+    if any(entry.get("id") == entry_id for entry in _waiting_adds()):
+        return True
+    return any(entry.get("id") == entry_id for entry in _unfinished_entries())
+
+
+def _steps_of(entry: Mapping) -> list[Mapping]:
+    steps = entry.get("steps")
+    if not isinstance(steps, list):
+        return []
+    return [step for step in steps if isinstance(step, Mapping)]
+
+
+def find_listed(
+    experiment_dir: Path | str, step_kind: str, run_id: str
+) -> tuple[dict, int] | None:
+    """:func:`find_entry`, with the entry's place in the queue: from 1 in
+    ``queue.json``'s order, and 0 for an entry found only in a waiting ``add`` request,
+    which has no place yet.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    key = experiment_key(experiment_dir)
+    queued, waiting = listed_entries()
+    places = list(range(1, len(queued) + 1)) + [0] * len(waiting)
+    for entry, place in zip(queued + waiting, places):
+        if entry.get("experiment_dir") != key:
+            continue
+        for step in _steps_of(entry):
+            if step.get("kind") == step_kind and step.get("run_id") == run_id:
+                return entry, place
+    return None
+
+
+def find_entry(experiment_dir: Path | str, step_kind: str, run_id: str) -> dict | None:
+    """The unfinished entry whose step of that kind names ``run_id`` in this experiment.
+
+    It is looked for in ``queue.json``, and in the ``add`` requests still waiting in the
+    requests folder (a launch no scheduler has answered yet). The experiment is compared
+    by :func:`experiment_key`, so any spelling of its folder finds it. It is what "the
+    queue lists this run" means: reconcile and every cancel ask it.
+
+    Args:
+        experiment_dir: The experiment the run is in.
+        step_kind: The kind of the step, as ``queue.json`` names it: ``processing``,
+            ``analysis``, ``dataset``, ``model``, ``export`` or ``distill``.
+        run_id: The run record's id (``run_014``, ``an_03``, ``model_002``).
+
+    Returns:
+        The entry, or ``None`` when the queue lists none for that run.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    found = find_listed(experiment_dir, step_kind, run_id)
+    return None if found is None else found[0]
+
+
+def entry_of_run_dir(run_dir: Path | str) -> dict | None:
+    """The unfinished single-job entry whose run directory this is, or ``None``.
+
+    The same two places are searched as for :func:`find_entry`. Only an entry of kind
+    ``job`` has a run directory of its own to be found by: the folder of one recording's
+    job in a processing run is no entry's run directory, so it gives ``None``.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    wanted = experiment_key(run_dir)
+    queued, waiting = listed_entries()
+    for entry in queued + waiting:
+        experiment_dir = entry.get("experiment_dir")
+        if entry.get("kind") != "job" or not isinstance(experiment_dir, str):
+            continue
+        if not wanted.startswith(experiment_dir):
+            continue  # another experiment's: nothing of it is looked up on disk
+        for step in _steps_of(entry):
+            relative = step.get("run_dir")
+            if not isinstance(relative, str) or not relative:
+                continue
+            if experiment_key(Path(experiment_dir) / relative) == wanted:
+                return entry
+    return None
+
+
+def not_started(experiment_dir: Path | str, step_kind: str, run_id: str) -> dict | None:
+    """Why the process of a run could not be started, as the scheduler kept it.
+
+    An entry whose first process cannot be started leaves the queue at once, and the
+    scheduler writes no record of a run. It keeps the reason in ``queue.json``'s
+    ``not_started`` for :data:`NOT_STARTED_KEEP_S`, one row for each run of the entry,
+    and reconcile copies it into the run's record. The experiment is compared by
+    :func:`experiment_key`, so any spelling of its folder finds the row.
+
+    Args:
+        experiment_dir: The experiment the run is in.
+        step_kind: The kind of the run's step, as for :func:`find_entry`.
+        run_id: The run record's id (``run_014``, ``an_03``, ``model_002``).
+
+    Returns:
+        The row, ``{entry_id, experiment_dir, step_kind, run_id, label, reason, at}``:
+        the last one kept, when several name the run. ``None`` when the queue keeps
+        none for it: its process was started, the row was dropped for its age, the
+        queue's file was put back from an earlier one, or there is no queue file.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+    """
+    queue = read_queue()
+    rows = None if queue is None else queue.get("not_started")
+    if not isinstance(rows, list):
+        return None  # an older scheduler's file: it kept no reason
+    key = experiment_key(experiment_dir)
+    found = None
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("step_kind") != step_kind or row.get("run_id") != run_id:
+            continue
+        folder = row.get("experiment_dir")
+        if isinstance(folder, str) and experiment_key(folder) == key:
+            found = dict(row)
+    return found
+
+
+def tell_cancel(entry_id: str, *, recording_id: str | None = None) -> bool:
+    """Tell the queue that an entry, or one recording of it, is cancelled, and wait for
+    the scheduler's answer (:func:`ask` of a ``cancel`` request).
+
+    Every cancel calls it first, so that a run cancelled while it waits is never
+    started afterwards. With no ``recording_id`` the entry's waiting pieces become
+    ``cancelled`` and the entry leaves the queue; with one, that recording's waiting
+    piece does, and the entry stays for the others. A piece of that recording that
+    was already given its GPUs or its slot (``starting``) keeps them and carries
+    ``cancel_requested`` from then on, for its run's coordinator to act on
+    (:func:`piece_cancel_requested`).
+
+    **A scheduler that does not answer does not stop a cancel.** The caller still
+    writes the run's cancel marker, and a worker or a coordinator started later finds it
+    and runs nothing.
+
+    Returns:
+        ``False``, and nothing is raised, when no scheduler took the request: none
+        answered in ``ANSWER_WAIT_S`` (the request stays in the folder for the next
+        scheduler), or none runs and none can be started from this process's code,
+        which changed since the process started (the request is not sent). For a whole
+        entry, also when the queue cannot be reached at all: its folder cannot be
+        written, or no scheduler can be started. The cancel of a run then goes on to the
+        run's own processes and records.
+
+    Raises:
+        QueueRefusedError: the scheduler refused the request; the message is its own.
+        OSError, CodeCopyError, ComputerIdError: the queue cannot be reached, for one
+            recording of an entry. Nothing else would keep that recording from running.
+    """
+    body = {"entry_id": entry_id}
+    if recording_id is not None:
+        body["recording_id"] = recording_id
+    try:
+        # The wait is read here, not bound as a default: a test shortens it.
+        ask("cancel", body, timeout_s=ANSWER_WAIT_S)
+    except (QueueNotAnsweringError, CodeChangedError):
+        return False
+    except (OSError, CodeCopyError, experiment_lock.ComputerIdError):
+        if recording_id is not None:
+            raise
+        return False
+    return True
+
+
+#: The ``reason`` of a piece a restart cut off. The piece keeps it while it waits again
+#: after a resume, and loses it when it starts.
+CUT_OFF_REASON = "cut off by a restart"
+
+
+def _piece_keys(entry: Mapping | None, wanted) -> frozenset[str]:
+    keys = set()
+    for step in _steps_of(entry or {}):
+        pieces = step.get("pieces")
+        for piece in pieces if isinstance(pieces, list) else []:
+            if not isinstance(piece, Mapping) or not wanted(piece):
+                continue
+            if isinstance(piece.get("key"), str):
+                keys.add(piece["key"])
+    return frozenset(keys)
+
+
+def cut_off_pieces(entry: Mapping | None) -> frozenset[str]:
+    """The keys of an entry's pieces that a restart cut off: those in the state
+    ``cut_off``, and those that wait again after a resume and still carry the reason.
+    Their processes are gone and their records still say ``running``; a cancel that
+    reaches them says so. None for no entry."""
+    return _piece_keys(
+        entry,
+        lambda piece: piece.get("state") == "cut_off"
+        or (piece.get("state") == "waiting" and piece.get("reason") == CUT_OFF_REASON),
+    )
+
+
+def cancelled_pieces(entry: Mapping | None) -> frozenset[str]:
+    """The keys of an entry's pieces that were cancelled one by one before they
+    started (the state ``cancelled``). None for no entry."""
+    return _piece_keys(entry, lambda piece: piece.get("state") == "cancelled")
+
+
+#: A piece's member, in ``queue.json``, that says the queue was asked to cancel the
+#: piece's recording after the piece was given its GPUs or its slot (``starting``).
+#: True, or absent: absent means false. The scheduler sets it and gives the piece's
+#: GPUs to nothing else; the run's coordinator reads it and ends the piece.
+CANCEL_REQUESTED = "cancel_requested"
+
+
+def piece_cancel_requested(entry_id: str | None, step: int | str, key: str) -> bool:
+    """Whether the queue was asked to cancel one piece after the piece was given its
+    GPUs or its slot: the piece's ``cancel_requested`` in ``queue.json``, read now.
+
+    A run's coordinator asks, for the piece it is starting: before it reserves the
+    recording's run, and again once it has started the worker. A cancel of one
+    recording whose piece is ``starting`` cannot end the piece in the queue's file,
+    since the coordinator may be starting its worker at that moment, so the scheduler
+    writes the cancel on the piece and the coordinator acts on it.
+
+    Args:
+        entry_id: The piece's entry; ``None`` for a piece no queue gave anything.
+        step: The step's number in the entry, or its digits as text.
+        key: The piece's key.
+
+    Returns:
+        False when that cannot be told: no entry is named, there is no queue file or
+        it cannot be read, or it lists no such piece. Nothing is raised: the coordinator
+        asks again at its next look at the queue.
+    """
+    if entry_id is None:
+        return False
+    try:
+        queue = read_queue()
+    except (*_CANNOT_READ, experiment_lock.ComputerIdError):
+        return False
+    entries = (queue or {}).get("entries")
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, Mapping) or entry.get("id") != entry_id:
+            continue
+        for each in _steps_of(entry):
+            if str(each.get("index")) != str(step):
+                continue
+            pieces = each.get("pieces")
+            for piece in pieces if isinstance(pieces, list) else []:
+                if isinstance(piece, Mapping) and piece.get("key") == key:
+                    return piece.get(CANCEL_REQUESTED) is True
+    return False
 
 
 # --------------------------------------------------------------------------- #

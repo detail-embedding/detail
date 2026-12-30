@@ -11,11 +11,11 @@ without a failing behaviour test, since the run still works, on the installed co
   the copy's interpreter, nor its folder on the path, nor the in-use file that keeps
   the copy;
 - a ``code`` parameter given a default, so that a launch path which takes no copy can
-  start a process anyway;
+  start a process, or add a run to the job queue, anyway;
 - a ``main`` that imports its runner modules, or holds its experiment, before it has
   asked whether it runs the copy, or that never asks.
 
-The job queue (§6 *The job queue*) adds two processes that are no run's, and three ways
+The job queue (§6 *The job queue*) adds two processes that are no run's, and four ways
 to break the same thing:
 
 - its scheduler, and the launcher that starts the scheduler on Windows
@@ -27,7 +27,18 @@ to break the same thing:
 - an entry of the queue says how its processes are started, in its ``launch`` member:
   the Python, the copy and the runner modules. A second place that writes one could
   name the installed code. So a mapping with a ``launch`` key is built in
-  ``queue_store.entry_for_run`` and in the scheduler, and nowhere else in ``detail/``.
+  ``queue_store.entry_for_run`` and in the scheduler, and nowhere else in ``detail/``;
+- **a launch that starts a process itself.** A launch adds its run to the queue and
+  starts nothing: only the scheduler starts a run's first process, and only a
+  coordinator that was given a piece starts that piece's worker. A launch method that
+  called ``start_detached`` or ``LocalExecutor.start`` would run its work at once, beside
+  whatever the queue had given the GPU to, and every test of the launch would still
+  pass. So those two are called only in ``executor/local.py``, in the scheduler, and in
+  the start forms a coordinator calls (:data:`_STARTS_A_WORKER`).
+
+One more rule covers every process ``detail/`` starts, a run's or not: **it is given an
+input of its own** (:func:`starts_with_the_callers_input`). On Windows a child that
+inherits a pipe its starter is reading does not start.
 
 What the scan reads as "starts a process", and as "names a Python", is in
 :func:`process_starts` and :func:`python_references`. Nothing is started here, so the
@@ -81,8 +92,6 @@ _OS_FAMILIES = ("spawn", "exec", "posix_spawn")
 _OTHER_STARTS = {
     # `taskkill /T /PID`, Windows' way to stop a process and its children.
     (_LOCAL, "_kill_tree", "subprocess.run"): 1,
-    # `ps`, or PowerShell on Windows: reads one process's command line.
-    (_LOCAL, "process_is_ours", "subprocess.run"): 1,
 }
 
 #: The three modules a run's processes are, by the function each starts in.
@@ -434,14 +443,23 @@ def required_keyword(function, name: str) -> bool:
     "function",
     [
         local.start_detached,
-        local.spawn_coordinator,
+        # The job queue (§6 *Adding work*): the two functions every launch adds its run
+        # through, and the one a coordinator starts a worker with.
+        local.add_run,
         local.LocalExecutor.submit,
+        local.LocalExecutor.start,
         base.Executor.submit,
     ],
     ids=lambda function: function.__qualname__,
 )
 def test_the_copy_is_a_keyword_with_no_default(function):
     assert required_keyword(function, "code")
+
+
+def test_what_the_queue_needs_of_a_single_job_has_no_default_either():
+    """``LocalExecutor.submit`` adds to the queue and starts nothing, so a call that
+    says nothing of the entry could only be one that meant to start a worker."""
+    assert required_keyword(local.LocalExecutor.submit, "entry")
 
 
 def test_the_signature_check_would_catch_a_default_and_a_missing_parameter():
@@ -454,6 +472,128 @@ def test_the_signature_check_would_catch_a_default_and_a_missing_parameter():
     assert required_keyword(required, "code")
     for function in (defaulted, positional, absent, swallowed):
         assert not required_keyword(function, "code"), function.__name__
+
+
+# --- no launch starts a process: only the queue does --------------------------------- #
+
+_START = "start_detached"
+#: The files that hold the mechanism: ``start_detached`` itself, with ``LocalExecutor``,
+#: and the scheduler, which starts every run's first process.
+_STARTS_ANYTHING = (_LOCAL, "detail/executor/scheduler.py")
+#: The start forms: what a run's coordinator calls for a piece the queue gave something.
+#: Each starts that piece's worker through ``LocalExecutor.start``, and is no launch.
+_STARTS_A_WORKER = {
+    ("detail/api/recording.py", "_start"),
+    ("detail/api/experiment.py", "_start_label_dataset"),
+    ("detail/api/experiment.py", "_start_train_model"),
+    ("detail/api/experiment.py", "_start_resume_training"),
+    ("detail/api/keypoint_distill.py", "_start_keypoint_dataset"),
+}
+
+
+def process_starts_outside_the_queue(source: str) -> list[tuple[str, int]]:
+    """``(function, line)`` for each place ``source`` starts a detached process of a
+    run: a use of the name ``start_detached``, under any prefix and also where it is
+    only given another name, and a call of a method ``start`` that is handed the copy
+    (``code=``), which only ``LocalExecutor.start`` takes."""
+    found = []
+    for function, node in _functions(ast.parse(source)):
+        for child in _own_nodes(node):
+            names_it = (
+                isinstance(child, (ast.Name, ast.Attribute))
+                and _name_of(child) == _START
+            ) or (isinstance(child, ast.alias) and _name_of(child) == _START)
+            starts_a_worker = (
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr == "start"
+                and any(keyword.arg == "code" for keyword in child.keywords)
+            )
+            if names_it or starts_a_worker:
+                found.append((function, child.lineno))
+    return sorted(set(found))
+
+
+def starts_by_a_launch(
+    starts: dict[str, list[tuple[str, int]]],
+) -> list[tuple[str, str, int]]:
+    """Each ``(file, function, line)`` of ``starts`` (file ->
+    :func:`process_starts_outside_the_queue`) that is neither in the mechanism's own
+    files nor in a start form a coordinator calls."""
+    return sorted(
+        (path, function, line)
+        for path, found in starts.items()
+        if path not in _STARTS_ANYTHING
+        for function, line in found
+        if (path, function) not in _STARTS_A_WORKER
+    )
+
+
+def test_no_launch_starts_a_process_itself():
+    from tests.api.test_experiment_open_lock import LAUNCHES
+
+    sources = _package_sources()
+    starts = {
+        path: process_starts_outside_the_queue(source)
+        for path, source in sources.items()
+    }
+    # The scan reads the mechanism, and finds every start form.
+    assert starts[_LOCAL]
+    found = {(path, function) for path in starts for function, _ in starts[path]}
+    assert _STARTS_A_WORKER <= found, sorted(_STARTS_A_WORKER - found)
+    assert starts_by_a_launch(starts) == []
+    # None of the launch methods is a start form.
+    launches = {name for _owner, name in LAUNCHES}
+    assert not launches & {function for _path, function in _STARTS_A_WORKER}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "proc = local.start_detached('detail.executor.worker', [run_dir], code=code)",
+        "proc = start_detached('detail.executor.coordinator', [run_dir], code=code)",
+        "start = local.start_detached",
+        "from detail.executor.local import start_detached",
+        "from detail.executor.local import start_detached as begin",
+        "executor.start(job, grant, code=code)",
+        "LocalExecutor(root).start(job, Grant(None, 1, 'job', ()), code=code)",
+    ],
+)
+def test_the_start_scan_would_catch_a_launch_that_starts_a_process(source):
+    assert process_starts_outside_the_queue(source) == [("<module>", 1)]
+    in_a_launch = (
+        f"def run_analysis(self, config):\n{textwrap.indent(source, '    ')}\n"
+    )
+    found = {"detail/api/experiment.py": process_starts_outside_the_queue(in_a_launch)}
+    assert starts_by_a_launch(found) == [
+        ("detail/api/experiment.py", "run_analysis", 2)
+    ]
+
+
+def test_the_start_scan_passes_the_mechanism_the_start_forms_and_other_starts():
+    start = (
+        "def _start(self, module_id, config, grant, *, code):\n"
+        "    executor.start(job, grant, code=code)\n"
+    )
+    found = process_starts_outside_the_queue(start)
+    assert found == [("_start", 2)]
+    assert starts_by_a_launch({"detail/api/recording.py": found}) == []
+    # The same call in another function of the file, or the same name in another file,
+    # is a start by something that is no start form.
+    assert starts_by_a_launch({"detail/api/experiment.py": found}) == [
+        ("detail/api/experiment.py", "_start", 2)
+    ]
+    for path in _STARTS_ANYTHING:
+        assert starts_by_a_launch({path: found}) == []
+    # A thread, a sampler and a process pool are started too, and none is handed a copy.
+    others = (
+        "def run(self):\n"
+        "    threading.Thread(target=work, daemon=True).start()\n"
+        "    peaks = PeakSampler().start()\n"
+        "    self._keeper.start()\n"
+        "    executor.submit(job, code=code, entry=entry)\n"
+    )
+    assert process_starts_outside_the_queue(others) == []
 
 
 # --- every process of a run asks first ---------------------------------------------- #
@@ -989,3 +1129,82 @@ def test_the_launch_scan_passes_the_two_writers_and_every_reader():
         "    return entry_for_run(experiment_dir, kind, steps, launch=launch)\n"
     )
     assert launch_mappings(readers) == []
+
+
+# --------------------------------------------------------------------------- #
+# no process Detail starts reads its starter's input
+# --------------------------------------------------------------------------- #
+#: The starts that pass this process's own input on, by ``(file, function)``, and why.
+_SHARES_ITS_INPUT = {
+    ("detail/cli.py", "docs_cmd"): "`detail docs --serve` runs in the user's terminal",
+    ("detail/gui/pages.py", "_open_terminal"): "a terminal for the user to type in",
+}
+
+
+def starts_with_the_callers_input(source: str) -> list[str]:
+    """The functions of ``source`` that start a process with ``subprocess`` and do not
+    say what its standard input is.
+
+    On Windows a program that inherits a pipe its starter is waiting to read does not
+    start until that read returns: its C runtime asks about the handle first, and the
+    question waits behind the read. So under a program that drives Detail through a
+    pipe, a launch gave up after 30 seconds with no scheduler started. A Python and a
+    ``git`` both hang so, and no test that starts from a terminal or a file shows it.
+
+    Two answers are strict on purpose. A start whose arguments come from ``**more`` is
+    found even when that dict holds ``stdin``: the scan cannot see inside it, and failing
+    is the safe mistake, so name ``stdin`` in the call. ``subprocess.getoutput`` and
+    ``getstatusoutput`` are found always, since they take no ``stdin``: use
+    ``subprocess.run``.
+    """
+    tree = ast.parse(source)
+    names = _imported_names(tree)
+    found = []
+    for function, scope in _functions(tree):
+        for node in _own_nodes(scope):
+            if not isinstance(node, ast.Call):
+                continue
+            dotted = _dotted(node.func)
+            if dotted is None:
+                continue
+            first, _, rest = dotted.partition(".")
+            real = ".".join(part for part in (names.get(first, first), rest) if part)
+            if not real.startswith("subprocess.") or not _starts_a_process(real):
+                continue
+            if not {"stdin", "input"} & {keyword.arg for keyword in node.keywords}:
+                found.append(function)
+    return found
+
+
+def test_every_process_is_started_with_an_input_of_its_own():
+    found = {
+        (path, function)
+        for path, source in _package_sources().items()
+        for function in starts_with_the_callers_input(source)
+    }
+    assert found == set(_SHARES_ITS_INPUT), (
+        "a process is started with this process's own input: pass "
+        "`stdin=subprocess.DEVNULL`, or it may never start on Windows"
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import subprocess\ndef f():\n    subprocess.run(['git'], capture_output=True)\n",
+        "import subprocess as sp\ndef f():\n    sp.Popen(['x'], env={}, **more)\n",
+        "from subprocess import check_output\ndef f():\n    check_output(['x'])\n",
+    ],
+)
+def test_the_input_scan_would_catch_a_start_that_does_not_say(source):
+    assert starts_with_the_callers_input(source) == ["f"]
+
+
+def test_the_input_scan_passes_a_start_that_says():
+    source = (
+        "import subprocess\n"
+        "def f():\n"
+        "    subprocess.run(['x'], stdin=subprocess.DEVNULL)\n"
+        "    subprocess.run(['x'], input=b'')\n"
+    )
+    assert starts_with_the_callers_input(source) == []

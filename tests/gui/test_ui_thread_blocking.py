@@ -34,6 +34,15 @@ nothing said so. Every launch method is a seam now. They are not a hand-kept lis
 callers, as ``tests/gui/test_launch_refusals.py`` does, so a launch added to the API is
 scanned the day it is added or is listed in ``_LAUNCHES_NOT_SEAMS`` with the reason.
 ``tests/gui/test_launch_windows.py`` is the behaviour, through the six windows.
+
+**A fourth class: a call that can wait for another process** (#285). The job queue's
+``pick_up_requests`` and ``wake`` look like reads of one small file, and most of the time
+they are. When the queue holds work and no scheduler runs they start one, and then they
+wait: for a lock another process has, for the new scheduler to name itself (seconds, each),
+and for a copy of Detail's code to be made. The app called both inside the open of an
+experiment, so the window could stand still for that long with nothing said. They are seams
+now, with ``ensure_scheduler``, the call under both that does the waiting.
+``tests/gui/test_queue_on_open.py`` is the behaviour.
 """
 
 import re
@@ -196,14 +205,31 @@ _SEAMS = (
     "retry_run(",
     "run_comparison(",
     "keypoint_dataset(",
+    # The job queue's calls that can start a scheduler and wait for it (the fourth class
+    # above). `queue_store.wake(` is module-qualified so that no other `wake(` is taken
+    # for it. The app's wake at start hands the function itself to a `BackgroundCall`,
+    # with no parentheses, so it is no call on that line.
+    "pick_up_requests(",
+    "queue_store.wake(",
+    "ensure_scheduler(",
 )
 
 #: Launch methods this scan does not look for, and why. An entry that is no longer a launch
 #: fails (`test_every_launch_method_is_a_seam`).
 _LAUNCHES_NOT_SEAMS: dict[str, str] = {
-    "run": (
-        "`Recording.run`. Every thread and worker has a `run`; the app starts a recording's "
-        "run through `run_processing`"
+    "_queue_job": (
+        "`Experiment._queue_job`, private: the shared end of the single-job launches "
+        "(the copy, the record, the `add`). A window reaches it only through a public "
+        "launch method, each of which is a seam"
+    ),
+    "_add_distill": (
+        "`Experiment._add_distill`, private: the shared end of the distill launches. A "
+        "window reaches it only through `distill`, `distill_keypoints` or "
+        "`resume_distill`, each of which is a seam"
+    ),
+    "_start": (
+        "`Recording._start`, private: what a run's coordinator calls to start one "
+        "recording's worker on the GPUs the queue gave it. No window calls it"
     ),
     "run_export": (
         "four windows call `gui/animation_export.run_export`, another function of the same "
@@ -380,6 +406,30 @@ def test_the_scan_would_catch_an_inline_launch():
     assert (
         _seams_in("            self._experiment.delete_distill(self._run_id)") == set()
     )
+
+
+def test_the_scan_would_catch_a_queue_call_inside_an_open_or_a_click():
+    """The two calls as the app's open of an experiment made them before #285, and
+    the call under both."""
+    assert _seams_in("            queue_store.pick_up_requests()") == {
+        "pick_up_requests("
+    }
+    assert _seams_in("            queue_store.wake()") == {"queue_store.wake("}
+    assert _seams_in("        queue_store.ensure_scheduler(code)") == {
+        "ensure_scheduler("
+    }
+    # ...and not on the two ways they are handed to a thread: the function itself, and
+    # a call inside the function a `BackgroundCall` runs.
+    assert (
+        _seams_in("        wake = BackgroundCall(queue_store.wake, receiver=self)")
+        == set()
+    )
+    assert (
+        _seams_in("            queue_store.pick_up_requests()  # off-thread") == set()
+    )
+    assert _seams_in("            queue_store.wake()  # off-thread") == set()
+    # Another object's `wake(` is not the queue's.
+    assert _seams_in("        self._timer.wake()") == set()
 
 
 def test_every_launch_method_is_a_seam():
