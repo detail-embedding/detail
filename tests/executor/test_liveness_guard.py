@@ -95,8 +95,10 @@ def stopped(monkeypatch):
 
 
 @pytest.fixture
-def worker(tmp_path):
-    """A live stand-in worker of a run folder, that ignores the cancel marker."""
+def worker(tmp_path, monkeypatch):
+    """A live stand-in worker of a run folder, that ignores the cancel marker. It is
+    given a moment, not two seconds, to end by itself before it is forced."""
+    monkeypatch.setattr(local, "_STOP_WAIT_S", {False: 0.1, True: 10.0})
     run_dir = tmp_path / "run_001"
     proc = queue_stand_in.sleeper(tmp_path, str(run_dir))
     queue_files.write_job_json(run_dir, "running", pid=proc.pid)
@@ -356,7 +358,7 @@ def test_every_stop_of_a_process_is_one_that_was_judged():
     found = {
         (path.relative_to(package).as_posix(), function)
         for path in package.rglob("*.py")
-        for function in _stops_in(path.read_text(encoding="utf-8"))
+        for function in _stops_in(path.read_text(encoding="utf-8-sig"))
     }
     assert found == set(_MAY_STOP), (
         "a process is stopped by its number somewhere new. Stop it through "
@@ -364,7 +366,7 @@ def test_every_stop_of_a_process_is_one_that_was_judged():
     )
 
 
-def test_the_scan_sees_a_stop():
+def test_the_scan_would_catch_a_stop():
     assert _stops_in("def f():\n    os.kill(pid, 9)") == {"f"}
     assert _stops_in("def f():\n    psutil.Process(pid).terminate()") == {"f"}
     assert _stops_in("def f():\n    read(pid)") == set()
