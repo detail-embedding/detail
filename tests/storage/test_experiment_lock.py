@@ -339,6 +339,34 @@ def test_a_hold_that_does_not_wait_counts_the_wait_for_a_renamed_lock_over_its_c
     assert slept == [] and el._moved_seen == {}
 
 
+def test_a_renamed_lock_that_cannot_be_deleted_is_refused_and_not_asked_about_for_ever(
+    exp, monkeypatch
+):
+    """The delete of a dead taker's file can fail (a program has it open). A caller
+    that does not wait is refused once more, and the count starts again: it never
+    stands in the call trying."""
+    el.lock_dir(exp).mkdir()
+    moved = el.lock_dir(exp) / "lock.yaml.old-1a2b3c4d"
+    moved.write_text("schema_version: 1\ncomputer_id: x\ntoken: t\n", encoding="utf-8")
+    now, slept = _own_clock(monkeypatch)
+    with pytest.raises(el.ExperimentInUseError, match="being opened"):
+        el.hold(exp, wait=False)
+    now[0] += el.UNREADABLE_WAIT_S
+
+    def refused(path):
+        raise PermissionError(13, "in use", str(path))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(el.atomic, "unlink", refused)
+        with pytest.raises(el.ExperimentInUseError, match="being opened"):
+            el.hold(exp, wait=False)
+    assert moved.exists() and slept == [] and list(el._moved_seen) == [moved]
+    assert el._moved_seen[moved] == now[0]  # counted again from that call
+    now[0] += el.UNREADABLE_WAIT_S
+    el.hold(exp, wait=False)
+    assert _lock(exp)["computer_id"] == HERE and not moved.exists()
+
+
 def test_a_renamed_lock_whose_take_over_was_finished_is_forgotten(exp, monkeypatch):
     """Else a later take-over's renamed file of the same name would be cleared at
     once, as one met long ago."""

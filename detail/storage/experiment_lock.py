@@ -845,7 +845,10 @@ def _hold(
                     if now - first_seen >= UNREADABLE_WAIT_S:
                         with contextlib.suppress(OSError):
                             atomic.unlink(moved_lock)
-                        moved_seen.pop(moved_lock, None)
+                        if not wait:
+                            # Counted again from the next call, should it still be
+                            # there. A waiting call tries it again at its next look.
+                            moved_seen.pop(moved_lock, None)
                         cleared = True
                 if wait:
                     time.sleep(_RETRY_S)
