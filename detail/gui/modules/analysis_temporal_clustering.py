@@ -137,6 +137,9 @@ class _TemporalClusteringConfig(ConfigWidget):
         self._advice = QLabel("")
         self._advice.setWordWrap(True)
         form.addRow(self._advice)
+        # Every row is built: close the form, which also connects each input to `changed`
+        # (`forms.watch_inputs`). This form was the one that never called it.
+        form.finish()
 
     @staticmethod
     def _build_method_fields(method_id: str) -> dict:

@@ -46,6 +46,7 @@ from PyQt6.QtWidgets import (
     QLayout,
     QLineEdit,
     QPushButton,
+    QScrollBar,
     QSizePolicy,
     QSpinBox,
     QToolButton,
@@ -100,22 +101,54 @@ def row_value(widget: QWidget | None):
 
 
 # Whichever of these a widget has is how it announces an edit. First match wins — a spin box
-# has valueChanged, a check box toggled, a composite row its own ``changed``.
+# has valueChanged, a check box toggled, a composite row its own ``changed``, a list of
+# tick boxes (an analysis form's upstream picker) its ``itemChanged``.
 _CHANGE_SIGNALS = (
     "valueChanged",
     "toggled",
     "currentIndexChanged",
     "textChanged",
     "changed",
+    "itemChanged",
 )
 
+#: The dynamic property that marks a widget :func:`watch_inputs` has connected.
+_WATCHED = "detail_form_input_watched"
 
-def _on_change(widget: QWidget, slot) -> None:
+
+def connect_change(widget: QWidget, slot) -> bool:
+    """Call ``slot()`` whenever ``widget`` announces an edit, by the first signal of
+    :data:`_CHANGE_SIGNALS` it has. Returns whether it has one: a label has none."""
     for name in _CHANGE_SIGNALS:
         signal = getattr(widget, name, None)
         if signal is not None and hasattr(signal, "connect"):
             signal.connect(lambda *_args: slot())
-            return
+            return True
+    return False
+
+
+def watch_inputs(host: QWidget) -> None:
+    """Make ``host.changed`` fire when any input below ``host`` changes.
+
+    Every widget below ``host`` that announces an edit (:func:`connect_change`) is
+    connected, once per widget, so calling this again after a form rebuilt its rows
+    connects only the new ones. It is what lets a launch window grey **Run** with the
+    form's reason and give it back when the reason clears, without any form writing
+    signal code: ``ConfigForm.finish`` calls it for a form hosted by a ``ConfigWidget``.
+
+    A widget inside a composite row is connected as well as the row, so one edit may fire
+    ``changed`` more than once. That is fine for what listens: it reads the form again.
+    A scroll bar is not an input (its ``valueChanged`` is a list being scrolled).
+    """
+
+    def announce() -> None:
+        host.changed.emit()
+
+    for widget in host.findChildren(QWidget):
+        if widget.property(_WATCHED) or isinstance(widget, QScrollBar):
+            continue
+        if connect_change(widget, announce):
+            widget.setProperty(_WATCHED, True)
 
 
 def _rule(shadow: QFrame.Shadow, width: int = 1) -> QFrame:
@@ -292,7 +325,7 @@ class AdvancedSection(QFrame):
                 self._baseline[widget] = value
             if widget not in self._connected:
                 self._connected.add(widget)
-                _on_change(widget, self._sync_header)
+                connect_change(widget, self._sync_header)
         for rule, form in self._groups.values():
             rule.setVisible(bool(form.rowCount()))
         self._sync_header()
@@ -384,6 +417,7 @@ class ConfigForm:
         self._main = QFormLayout()
         self._box.addLayout(self._main)
         self._model_cls = model_cls
+        self._host = host if isinstance(host, QWidget) else None
         self._advanced: AdvancedSection | None = None
 
     # -- rows ---------------------------------------------------------------- #
@@ -475,11 +509,21 @@ class ConfigForm:
     def finish(self) -> None:
         """Close the form: hide the section if it ended up empty, and take the baseline the
         "changed" count is measured against. Call it once the opening values are set — and
-        again after a rebuild that replaces the section's rows."""
+        again after a rebuild that replaces the section's rows.
+
+        For a module's form (a ``ConfigWidget``) it also connects every input to the form's
+        ``changed`` signal (:func:`watch_inputs`), the rows a rebuild added included."""
+        self._watch_inputs()
         if self._advanced is None:
             return
         self._advanced.setVisible(bool(self._advanced.labeled_rows()))
         self._advanced.snapshot()
+
+    def _watch_inputs(self) -> None:
+        from detail.gui.modules.registry import ConfigWidget
+
+        if isinstance(self._host, ConfigWidget):
+            watch_inputs(self._host)
 
     def mark_baseline(self) -> None:
         """Re-take the baseline, for a form whose rows are populated after construction (the
