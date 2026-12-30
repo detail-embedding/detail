@@ -53,7 +53,7 @@ RESTARTED_FLAG = rundir.RESTARTED_FLAG
 #: The error of a job that was cancelled while it waited in the queue.
 CANCELLED_BEFORE_START = "cancelled before it started"
 #: The error of a cut-off job that runs again as a new run, in its record and its
-#: job.json.
+#: job.json. Written here and read back by nothing (``rundir.RUN_AGAIN_TEXT``).
 RUN_AGAIN_TEXT = rundir.RUN_AGAIN_TEXT
 
 _TERMINAL = (
@@ -292,6 +292,29 @@ def _libraries_changed(run_dir) -> str | None:
     return None
 
 
+def _started_on(run_dir, experiment_root: Path) -> str:
+    """The folder this worker's process was started on, as the new run's ``job.json``
+    names it: a POSIX path from the experiment's folder, links resolved on both sides
+    so that two spellings of one folder give one answer.
+
+    Raises:
+        ValueError: the folder is not in the experiment, so no path from the
+            experiment could name it, and an absolute path is never stored.
+    """
+    try:
+        inside = Path(os.path.realpath(run_dir)).relative_to(
+            os.path.realpath(experiment_root)
+        )
+    except ValueError:
+        raise ValueError(
+            f"{run_dir} is not in the experiment {experiment_root}, so its new run "
+            "could not say which folder its worker was started on. Start a worker "
+            f"with {RESTARTED_FLAG} on a run folder of the experiment that "
+            f"{EXPERIMENT_DIR_ENV} names."
+        ) from None
+    return inside.as_posix()
+
+
 def _run_again(run_dir, experiment_dir: str):
     """A cut-off job that cannot resume in its own folder: make its new run, and return
     the new run directory, which this worker carries on in. A job whose runner resumes
@@ -301,13 +324,23 @@ def _run_again(run_dir, experiment_dir: str):
     The cut-off run is marked ``failed``, in its ``job.json`` and its record, naming the
     new run; ``moved`` tells the queue that the entry's step is the new run; and the
     worker writes its pid and ``build.yaml`` again, in the new folder.
+
+    **The new run's own ``job.json`` says which folder this process was started on**
+    (``rundir.set_started_on``), and says it before it holds this worker's pid. This
+    process's command line keeps the cut-off run's folder for good, so a later cancel
+    of the new run could not know the process by the new run's folder. It was known by
+    what the cut-off run's ``job.json`` said, once: that run is ``failed``, a user
+    deleted it, and no cancel of the new run stopped anything.
     """
     global _job_dir
     spec = JOB_RUNNERS.get(rundir.read_envelope(run_dir)["job"]["type"])
     if spec is None or spec.run_again is None:
         return run_dir
     experiment_root = Path(experiment_dir)
+    # Before anything is made: a folder no path from the experiment names makes no run.
+    started_on = _started_on(run_dir, experiment_root)
     new_dir = Path(spec.run_again(experiment_root, Path(run_dir)))
+    rundir.set_started_on(new_dir, started_on)
     said = RUN_AGAIN_TEXT.format(new_id=new_dir.name)
     rundir.set_status(run_dir, JobStatus.FAILED, error=said)
     _set_record_status(spec, run_dir, JobStatus.FAILED, said)

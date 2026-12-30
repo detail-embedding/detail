@@ -48,6 +48,7 @@ from detail.executor.runners import (
     import_runner_modules,
 )
 from detail.storage import code_copies
+from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
 from detail.storage import queue_store
 from detail.storage import run_facts
@@ -241,7 +242,7 @@ def _runs_in(pid: int, run_dir: Path) -> bool | None:
     """Whether process ``pid`` is a worker or a coordinator of ``run_dir``: it has that
     folder, whole, as one of its arguments (``… detail.executor.worker <run_dir>``).
     ``None`` when that could not be told: its command line could not be read, or it
-    is a worker run again whose first folder says nothing (:func:`_run_again_in`).
+    may be a worker run again and the run cannot say (:func:`_run_again_in`).
 
     The whole argument, so a program that has a file of the folder open (``tail -f
     <run_dir>/worker.log``), and the run whose folder's name only starts the same, are
@@ -263,38 +264,67 @@ def _runs_in(pid: int, run_dir: Path) -> bool | None:
 
 def _run_again_in(arguments: list[str], run_dir: Path) -> bool | None:
     """Whether a worker with these arguments, started on another run's folder, went
-    on as the worker of ``run_dir``: it was started with ``--restarted`` on the folder
-    of a run of the same kind (a folder beside ``run_dir``), and that run's
-    ``job.json`` says that it was run again as this one (``rundir.RUN_AGAIN_TEXT``,
-    which the worker writes before it writes its pid in the new folder).
+    on as the worker of ``run_dir``: it was started with ``--restarted`` and has, as
+    one whole argument, the folder that **this run's own** ``job.json`` names in
+    ``started_on`` (``rundir.set_started_on``, which the worker writes before it
+    writes its pid here).
+
+    ``started_on`` is a path from the experiment's folder (no experiment file holds
+    an absolute path), so it is put under the experiment's folder
+    (:func:`_experiment_of`) and compared as a run's own folder is: links resolved,
+    letter case folded where the system folds it.
+
+    **Nothing here reads another run's folder, and no error text is matched.** The
+    worker was known by what the cut-off run's ``job.json`` said (``run again as
+    {this run}``) once. The cut-off run is ``failed``, so a user deletes it: with it
+    gone nothing could say whose the process was, and every cancel of the new run
+    raised and stopped nothing until the run ended by itself.
 
     Returns:
-        ``None`` when the folder it was started on can no longer say: it is gone, or
-        its ``job.json`` cannot be read. A caller that asks whether the process lives
-        takes that as yes, and one that asks whether it may stop it as no.
+        ``False`` for a run that names no folder (it is not the new run of a job run
+        again) and for a folder with no ``job.json`` (a run's coordinator's, a
+        tool's): a process started on another folder is not theirs. ``None`` when
+        this run cannot say: its ``job.json`` cannot be read, what it names is not a
+        path from the experiment's folder, or no experiment's folder is above it. A
+        caller that asks whether the process lives takes that as yes, and one that
+        asks whether it may stop it as no.
     """
     if rundir.RESTARTED_FLAG not in arguments:
         return False
-    beside = _fold_path(os.path.realpath(run_dir.parent))
-    this = _fold_path(os.path.realpath(run_dir))
-    said = rundir.RUN_AGAIN_TEXT.format(new_id=run_dir.name)
-    cannot_tell = False
-    for argument in arguments:
-        if not os.path.isabs(argument):
-            continue  # the scheduler names a worker's folder in full
-        started_on = os.path.realpath(argument)
-        if _fold_path(os.path.dirname(started_on)) != beside:
-            continue
-        if _fold_path(started_on) == this:
-            continue
-        try:
-            error = rundir.read_envelope(started_on).get("error")
-        except (OSError, StoredFormatError):
-            cannot_tell = True
-            continue
-        if error == said:
-            return True
-    return None if cannot_tell else False
+    try:
+        named = rundir.read_started_on(run_dir)
+    except FileNotFoundError:
+        return False
+    except (OSError, StoredFormatError):
+        return None
+    if named is None:
+        return False
+    if not isinstance(named, str) or not named or os.path.isabs(named):
+        return None
+    experiment = _experiment_of(run_dir)
+    if experiment is None:
+        return None
+    started_on = _fold_path(os.path.realpath(os.path.join(experiment, named)))
+    return any(
+        # The scheduler names a worker's folder in full.
+        os.path.isabs(argument) and _fold_path(os.path.realpath(argument)) == started_on
+        for argument in arguments
+    )
+
+
+def _experiment_of(run_dir: Path) -> str | None:
+    """The folder of the experiment ``run_dir`` is in, links resolved: the nearest
+    folder above the run's that holds an experiment's ``config.yaml``
+    (``core/records.py::display_path`` finds a file's experiment the same way).
+    ``None`` when no folder above it does."""
+    folder = os.path.dirname(os.path.realpath(run_dir))
+    while True:
+        if os.path.isfile(os.path.join(folder, experiment_store.CONFIG_FILENAME)):
+            return folder
+        above = os.path.dirname(folder)
+        if above == folder:
+            return None
+        folder = above
 
 
 def _is_our_worker(pid: int, run_dir: Path) -> bool:

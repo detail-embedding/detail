@@ -106,6 +106,11 @@ def derive_set(root: Path) -> dict[str, dict[str, dict]]:
 #: setting a one-recording run brings. The set #287 builds holds them, and takes the two
 #: lines out.
 #:
+#: ``job.json``'s waiting revision also names ``started_on``, which only the new run of a
+#: job that a restart cut off holds (``core/formats.py``, ``_JOB_UNDER_THE_QUEUE``). No
+#: build runs a job again after a restart, so no build's ``job.json`` holds it and the
+#: saved shape does not list it: a build still matches the shape as it was saved.
+#:
 #: Two more come with what a waiting run says of its queue (#285, *Two accounts on one
 #: computer*). The queue's id file is one more file of the queue's folder, and waits for
 #: its saved shape like the queue's others. A run's libraries reference has a new

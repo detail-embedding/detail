@@ -669,6 +669,10 @@ def test_a_cut_off_job_that_cannot_resume_runs_again_as_a_new_run(
     at_start = call["envelope"]
     assert (at_start["status"], at_start["pid"]) == ("running", os.getpid())
     assert at_start["gpus"] == [] and call["build"]
+    # And the folder this process was started on, from the experiment: its command
+    # line keeps the cut-off run's folder, and only the new run's own job.json says so.
+    assert at_start["started_on"] == "analysis/an_01"
+    assert "started_on" not in rundir.read_envelope(cut_off)
     assert (call["record"]["id"], call["record"]["status"]) == ("an_02", "running")
     assert call["record"]["recording_ids"] == ["recording_001"]
     # The same click: the cut-off run's reference, unchanged.
@@ -692,6 +696,68 @@ def test_a_cut_off_job_that_cannot_resume_runs_again_as_a_new_run(
     assert rundir.read_status(new_dir) == JobStatus.COMPLETE
 
 
+def test_the_new_run_names_the_folder_before_it_holds_the_workers_pid(
+    tmp_path, monkeypatch, no_scheduler
+):
+    """A cancel knows the worker of a job run again by ``started_on`` (``local.py``,
+    ``_run_again_in``). A pid written first would be, for a moment, the pid of a
+    process no look could tell from another program's: ``started_on`` is the first
+    thing written into the new run's ``job.json``, before ``moved`` and before the pid.
+    """
+    _stand_in_analysis()
+    root = queue_stand_in.experiment(tmp_path / "study")
+    cut_off = _cut_off_analysis(root, monkeypatch)
+    new_dir = analysis_store.analysis_dir(root, "an_02")
+    seen = []
+
+    def envelope_at(what):
+        def note(*_args, **_kwargs) -> None:
+            envelope = rundir.read_envelope(new_dir) if new_dir.is_dir() else {}
+            seen.append((what, envelope.get("started_on"), envelope.get("pid")))
+
+        return note
+
+    set_pid, tell = rundir.set_pid, worker._tell_queue
+
+    def pid_written(run_dir, pid) -> None:
+        if Path(run_dir) == new_dir:
+            envelope_at("pid")()
+        set_pid(run_dir, pid)
+
+    def queue_told(kind, **body):
+        if kind == "moved":
+            envelope_at("moved")()
+        return tell(kind, **body)
+
+    monkeypatch.setattr(rundir, "set_pid", pid_written)
+    monkeypatch.setattr(worker, "_tell_queue", queue_told)
+
+    assert worker.main([str(cut_off), "--restarted"]) == 0
+
+    assert seen == [("moved", "analysis/an_01", None), ("pid", "analysis/an_01", None)]
+    assert rundir.read_pid(new_dir) == os.getpid()
+
+
+def test_a_cut_off_folder_outside_the_experiment_makes_no_new_run(
+    tmp_path, monkeypatch, no_scheduler
+):
+    """``started_on`` is a path from the experiment's folder, and no experiment file
+    holds an absolute path. A worker started by hand on a folder of another experiment
+    has no such path to write: it says so before it makes anything."""
+    calls = _stand_in_analysis()
+    root = queue_stand_in.experiment(tmp_path / "study")
+    cut_off = _cut_off_analysis(root, monkeypatch)
+    elsewhere = queue_stand_in.experiment(tmp_path / "another_study")
+    monkeypatch.setenv(EXPERIMENT_DIR_ENV, str(elsewhere))
+
+    with pytest.raises(ValueError, match="is not in the experiment"):
+        worker._run_again(cut_off, str(elsewhere))
+
+    assert calls == [] and _analysis_runs(root) == ["an_01"]
+    assert _analysis_runs(elsewhere) == []
+    assert rundir.read_status(cut_off) == JobStatus.RUNNING
+
+
 def test_a_job_started_for_the_first_time_makes_no_new_run(
     tmp_path, monkeypatch, no_scheduler
 ):
@@ -707,6 +773,7 @@ def test_a_job_started_for_the_first_time_makes_no_new_run(
     assert worker.main([str(run_dir)]) == 0
 
     assert _analysis_runs(root) == ["an_01"] and calls[0]["run_dir"] == run_dir
+    assert "started_on" not in calls[0]["envelope"]  # only a job run again names one
     # The record turned running when the worker started, before its runner.
     assert calls[0]["record"]["status"] == "running"
     assert _requests() == [_finished("complete", None)]
@@ -788,6 +855,8 @@ def test_a_cut_off_training_runs_on_in_its_own_run_directory(
     assert worker.main([str(model_dir), "--restarted"]) == 0
 
     assert calls == [(model_dir, model_id)]
+    # Its command line names its own folder, so it has no other folder to name.
+    assert "started_on" not in rundir.read_envelope(model_dir)
     assert models_store.read_model_yaml(model_dir)["status"] == "running"
     assert [path.name for path in (root / "models").iterdir() if path.is_dir()] == [
         model_id
