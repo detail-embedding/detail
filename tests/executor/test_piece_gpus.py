@@ -14,10 +14,18 @@ right for as long as the driver answers, which is every test and nearly every ti
 reading that fails between the give and the start (the driver does not answer for a
 moment, a GPU drops out of the list) has no rows, so the grant was built with no GPU
 and said nothing. The worker then started with neither ``CUDA_VISIBLE_DEVICES`` nor
-``DETAIL_GPUS`` while the queue's file said the piece had GPU 0: a run asked for any
-free GPU failed with "was given none", and a run that named its GPUs, or named none,
-loaded on GPUs by its own count, with every GPU of the computer in view, beside
-whatever the queue had given those to. Its ``job.json`` recorded ``gpus: []``.
+``DETAIL_GPUS`` while the queue's file said the piece had GPU 0, and an empty grant
+does not mean "no GPU" to a worker. It means "nothing was given", and the worker
+goes by what its run asked for (``gpus.devices_for``):
+
+- a run on any free GPU failed: "this job asks for any free GPU but was given none";
+- **a run that names GPUs 0 and 1, and was given GPU 0 because GPU 1 was another
+  run's or another program's, loaded on both**: every GPU the run may use, not the
+  one it was given;
+- a run that names no GPU loaded on the first GPU it could see, whichever GPU the
+  queue had given it.
+
+Each worker saw every GPU of the computer, and its ``job.json`` recorded ``gpus: []``.
 
 **The rule.** What is given is written down whole at the give, and read from there.
 

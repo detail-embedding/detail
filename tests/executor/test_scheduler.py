@@ -133,6 +133,7 @@ from detail.core import processes
 from detail.core.errors import GrantIdentityError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
+from detail.core.dataclasses import ComputeTarget
 from detail.core.gpus import GrantedGpu
 from detail.executor import local
 from detail.executor import rundir
@@ -3351,12 +3352,32 @@ def test_the_search_for_a_process_folds_a_path_by_the_one_rule(
 # a piece keeps the identity of each GPU it was given
 # --------------------------------------------------------------------------- #
 _GPU_NAME = "NVIDIA RTX A6000"
+#: Another program has most of this GPU's memory: it is not free, and is given to nothing.
+_IN_USE = 40 * GIB
 #: The reading at the moment a worker is started, after its piece was given GPU 0: the
-#: driver does not answer, or the reading no longer lists that GPU.
+#: driver does not answer, the reading lists no GPU, or it no longer lists that one.
 _LATER_READINGS = {
-    "the driver does not answer": {"state": "unreadable", "error": "Driver Not Loaded"},
-    "the reading lists no GPU": {"state": "read"},
+    "the driver does not answer": ((), {"state": "unreadable", "error": "Not Loaded"}),
+    "the reading lists no GPU": ((), {}),
+    "the reading lacks that GPU": ((gpu_readings.gpu(1, used=_IN_USE),), {}),
 }
+#: What a run asked for: ``(allowed_gpus, gpus_wanted, the compute its job carries)``.
+#: Both are given GPU 0 alone, since GPU 1 is in use by another program at the give.
+_RUNS = {
+    "any free GPU": (
+        "any",
+        1,
+        ComputeTarget("cuda", None, None, None, any_free_gpu=True),
+    ),
+    "GPUs 0 and 1, of which one is free": (
+        [0, 1],
+        2,
+        ComputeTarget("cuda", [0, 1], None, None),
+    ),
+}
+_BOTH = pytest.mark.parametrize(
+    ("later", "run"), list(itertools.product(sorted(_LATER_READINGS), sorted(_RUNS)))
+)
 
 
 def _held(index: int) -> dict:
@@ -3364,71 +3385,105 @@ def _held(index: int) -> dict:
     return {"index": index, "uuid": gpu_readings.uuid(index), "name": _GPU_NAME}
 
 
+def _two_gpus_one_free(monkeypatch, tmp_path) -> None:
+    gpu_readings.use(
+        monkeypatch, tmp_path, gpu_readings.gpu(0), gpu_readings.gpu(1, used=_IN_USE)
+    )
+
+
 def _the_next_reading(sched, monkeypatch, tmp_path, later: str) -> None:
-    gpu_readings.use(monkeypatch, tmp_path, **_LATER_READINGS[later])
+    listed, how = _LATER_READINGS[later]
+    gpu_readings.use(monkeypatch, tmp_path, *listed, **how)
     _reread_gpus(sched)
 
 
-@pytest.mark.parametrize("later", sorted(_LATER_READINGS))
+def _gpus_the_worker_uses(monkeypatch, tmp_path, env: dict, run: str) -> list[str]:
+    """The GPUs, by uuid, that a worker started by the queue with ``env`` loads its
+    job on (``gpus.devices_for``, as every runner asks). The driver answers again by
+    then, and a process with no ``CUDA_VISIBLE_DEVICES`` sees both GPUs."""
+    for name in ("CUDA_VISIBLE_DEVICES", "DETAIL_GPUS"):
+        if name in env:
+            monkeypatch.setenv(name, env[name])
+        else:
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DETAIL_QUEUE_ENTRY", "q-the-entry")
+    _two_gpus_one_free(monkeypatch, tmp_path)
+    gpu_readings.visible_to_pytorch(monkeypatch, 0, 1)
+    devices = core_gpus.devices_for(_RUNS[run][2])
+    given = core_gpus.given_gpus()
+    seen = [gpu_readings.uuid(0), gpu_readings.uuid(1)] if given is None else given
+    return [seen[device] for device in devices]
+
+
+@_BOTH
 def test_a_single_job_started_a_tick_after_it_was_given_its_gpu_still_gets_that_gpu(
-    make, exp, monkeypatch, tmp_path, later
+    make, exp, monkeypatch, tmp_path, later, run
 ):
     """The single job's path. The write of the tick that gave the job GPU 0 fails, so
     the tick stops before it starts the worker (*Each tick*, a write that fails). By
-    the next tick the GPUs cannot be read. The worker that tick starts is the job's,
-    on the GPU the job was given: the grant was built from that tick's reading, which
-    has no GPU, and the worker started with none."""
-    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    the next tick the reading does not have that GPU. The worker that tick starts is
+    on GPU 0 and on no other. Its grant was built from that tick's reading, and was
+    empty: a job on any free GPU then failed with "was given none", and a job that
+    names GPUs 0 and 1 loaded on both, GPU 1 being another program's."""
+    _two_gpus_one_free(monkeypatch, tmp_path)
     sched = make()
     real = scheduler.write_queue_file
-    entry = queue_stand_in.job_entry(exp, gpus_wanted=1)
+    allowed, wanted, _compute = _RUNS[run]
+    entry = queue_stand_in.job_entry(exp, gpus_wanted=wanted, allowed_gpus=allowed)
     queue_store.send_request("add", entry)
     monkeypatch.setattr(scheduler, "write_queue_file", _no_space)
     assert sched.tick() is True and sched.starts.calls == []
     _the_next_reading(sched, monkeypatch, tmp_path, later)
     monkeypatch.setattr(scheduler, "write_queue_file", real)
     assert sched.tick() is True
-    assert _read()["gpus"] == []  # this tick's reading names no GPU
+    assert 0 not in [row["index"] for row in _read()["gpus"]]  # this tick's reading
     (start,) = sched.starts.calls
-    given = {
-        name: start.kwargs["env"].get(name)
-        for name in ("CUDA_VISIBLE_DEVICES", "DETAIL_GPUS")
-    }
-    assert given == {"CUDA_VISIBLE_DEVICES": gpu_readings.uuid(0), "DETAIL_GPUS": "0"}
     piece = _pieces(_entry(entry))[0]
     assert (piece["state"], piece["gpus"]) == ("running", [0])
+    env = start.kwargs["env"]
+    assert _gpus_the_worker_uses(monkeypatch, tmp_path, env, run) == [
+        gpu_readings.uuid(0)
+    ]
+    given = {name: env.get(name) for name in ("CUDA_VISIBLE_DEVICES", "DETAIL_GPUS")}
+    assert given == {"CUDA_VISIBLE_DEVICES": gpu_readings.uuid(0), "DETAIL_GPUS": "0"}
     assert piece["granted_gpus"] == [_held(0)]
 
 
-@pytest.mark.parametrize("later", sorted(_LATER_READINGS))
+@_BOTH
 def test_a_coordinator_that_reads_its_piece_after_the_gpus_could_not_be_read_still_gets_the_gpu(
-    make, exp, monkeypatch, tmp_path, later
+    make, exp, monkeypatch, tmp_path, later, run
 ):
     """The coordinator's path. The scheduler gives a recording GPU 0 and starts the
     run's coordinator, which takes a second or more to come up. Meanwhile a reading
-    fails, and the file the coordinator first reads says ``starting`` of its piece
-    beside a reading with no GPU. The grant it builds for the recording's worker
-    names GPU 0 all the same: built from that reading, it named none."""
-    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    does not have that GPU, and the file the coordinator first reads says ``starting``
+    of its piece beside that reading. The grant it builds for the recording's worker
+    is GPU 0 and no other: built from that reading it named none, and the worker did
+    what a worker with no grant does (the single job's test says what)."""
+    _two_gpus_one_free(monkeypatch, tmp_path)
     sched = make()
-    entry = queue_stand_in.run_entry(exp, ("recording_001",))
+    allowed, wanted, _compute = _RUNS[run]
+    entry = queue_stand_in.run_entry(
+        exp, ("recording_001",), gpus_wanted=wanted, allowed_gpus=allowed
+    )
     _add(sched, entry)
     assert [call.module for call in sched.starts.calls] == [
         "detail.executor.coordinator"
     ]
     _the_next_reading(sched, monkeypatch, tmp_path, later)
     assert sched.tick() is True
-    assert _read()["gpus"] == []
+    assert 0 not in [row["index"] for row in _read()["gpus"]]
     link = QueueLink(entry["id"], 1)
     (piece,) = link.pieces()
     assert (piece["state"], piece["gpus"]) == ("starting", [0])
-    assert piece["granted_gpus"] == [_held(0)]
     grant = link.grant(piece)
+    # What ``LocalExecutor.start`` puts in the worker's environment for this grant.
+    env = core_gpus.grant_env(grant.gpus)
+    assert _gpus_the_worker_uses(monkeypatch, tmp_path, env, run) == [
+        gpu_readings.uuid(0)
+    ]
     assert grant.gpus == (GrantedGpu(0, gpu_readings.uuid(0), _GPU_NAME),)
-    assert core_gpus.grant_env(grant.gpus) == {
-        "CUDA_VISIBLE_DEVICES": gpu_readings.uuid(0),
-        "DETAIL_GPUS": "0",
-    }
+    assert env == {"CUDA_VISIBLE_DEVICES": gpu_readings.uuid(0), "DETAIL_GPUS": "0"}
+    assert piece["granted_gpus"] == [_held(0)]
 
 
 def test_a_pieces_gpus_and_their_identity_are_written_together_from_the_add_to_the_end(
