@@ -58,6 +58,22 @@ _ORPHANS_WITH_REASONS = {
     # add_run, and the worker's start), the launches and coordinators, the queue's read
     # side, the cancels, reconcile and the delete refusals are in, and each has its
     # callers.
+    # #286 builds the queue's actions in two parts. The first is the API: the rest of
+    # `Queue`, the sentences both surfaces say, and the listing. Their callers are the
+    # second part (the `detail queue` commands and the three interactive commands) and
+    # the app (#287). Whoever wires one takes its line out.
+    "gpu_memory_text": "the out-of-memory sentence of an interactive tool (§6 "
+    "*Interactive tools*); its callers are the three commands that run a model in their "
+    "own process (#286, the commands) and the app's dialog (#287)",
+    "start_anyway_question": "the question before Start anyway (§6 *Managing the "
+    "queue*); its callers are `detail queue start-anyway` (#286, the commands) and the "
+    "app's button (#287)",
+    "start_anyway_figures": "the three figures of that question, read by the "
+    "scheduler's rule so no surface works them out; same callers as the question",
+    "remove_question": "the question the app asks before Remove from queue (§15); its "
+    "caller is the run's page in the app (#287). `detail queue remove` does not ask",
+    "waiting_ids": "the pending runs of one experiment (§6 *The listing*); its caller "
+    "is the app's quit prompt (#287), which tells waiting work from running work",
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",
