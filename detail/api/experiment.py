@@ -1113,8 +1113,8 @@ class RunOrchestrator:
             try:
                 pieces = self._queue.pieces()
             except NotInQueueError:
-                # Cancelled as a whole (the cancel's marker follows the queue's answer),
-                # or the queue's file was put back from before this run was added.
+                # Cancelled as a whole (its marker was written before the queue was
+                # told), or the queue's file was put back from before this run was added.
                 self._left_queue = True
                 self._cancel_requested()
                 break
@@ -5368,12 +5368,8 @@ class Experiment:
         if record.get("status") not in ACTIVE_STATUSES:
             return
         cut_off = queue_store.cut_off_pieces(
-            self._tell_queue_of_cancel("distill", run_id)
+            self._tell_queue_of_cancel("distill", run_id, distill_store.request_cancel)
         )
-        with contextlib.suppress(
-            OSError
-        ):  # a full disk: the processes are stopped below
-            distill_store.request_cancel(self._dir, run_id)
         # Each process of the run is stopped, whatever happened to the one before it.
         failed: list[Exception] = []
         try:
@@ -6827,7 +6823,8 @@ class Experiment:
         the GUI was closed, so its results aren't hidden); see :func:`roll_up_run_status`.
         No-op once terminal.
 
-        **The queue is told first** (§6 *Every cancel tells the queue first*): the run's
+        **The queue is told first** (§6 *Every cancel tells the queue first*), right
+        after the run's cancel marker is written: the run's
         waiting recordings are cancelled there and nothing more of it is started. So a
         run that still waits is cancelled too: it has no coordinator and no worker, and
         ends ``cancelled`` with each recording ``not run: the run was cancelled first``.
@@ -6843,15 +6840,29 @@ class Experiment:
         record = runs_store.read_run(self._dir, run_id)
         if record.get("status") not in ACTIVE_STATUSES:
             return
-        entry = self._tell_queue_of_cancel("processing", run_id)
+        entry = self._tell_queue_of_cancel(
+            "processing", run_id, runs_store.request_cancel
+        )
         self._end_run_cancelled(
             run_id,
             cut_off=queue_store.cut_off_pieces(entry),
             not_started=queue_store.cancelled_pieces(entry),
         )
 
-    def _tell_queue_of_cancel(self, step_kind: str, run_id: str) -> dict | None:
-        """Tell the queue that a run is cancelled, before anything else of the cancel.
+    def _tell_queue_of_cancel(
+        self,
+        step_kind: str,
+        run_id: str,
+        request_cancel: Callable[[Path, str], None],
+    ) -> dict | None:
+        """Write a run's cancel marker (``request_cancel``) and tell the queue that the
+        run is cancelled, before anything else of the cancel.
+
+        **The marker first.** The queue drops the entry as soon as it is told, and the
+        run's coordinator may see that before this process goes on. With no marker to
+        find, it took the run for one that had left the queue by itself and ended it
+        ``failed`` as ``not in the queue``. What the queue starts between the two finds
+        the marker and runs nothing.
 
         Returns:
             The run's entry as the queue had it, for what it says of the run's pieces
@@ -6862,7 +6873,9 @@ class Experiment:
         try:
             entry = queue_store.find_entry(self.dir, step_kind, run_id)
         except (OSError, StoredFormatError, experiment_lock.ComputerIdError):
-            return None
+            entry = None
+        with contextlib.suppress(OSError):  # a full disk: the caller stops the run
+            request_cancel(self._dir, run_id)
         if entry is not None:
             # Refused or not, the run's own processes are stopped and its marker written.
             with contextlib.suppress(QueueRefusedError):
@@ -6872,7 +6885,7 @@ class Experiment:
     def _end_run_cancelled(
         self, run_id: str, *, cut_off: frozenset[str], not_started: frozenset[str]
     ) -> None:
-        """A processing run's cancel once the queue was told: the cancel marker, the
+        """A processing run's cancel once the queue was told: the
         coordinator, each live recording, and the roll-up of the run's record.
 
         Args:
@@ -6900,10 +6913,9 @@ class Experiment:
         record = runs_store.read_run(self._dir, run_id)
         if record.get("status") not in ACTIVE_STATUSES:
             return
-        with contextlib.suppress(
-            OSError
-        ):  # a full disk: the processes are stopped below
-            # cooperative stop for the coordinator
+        with contextlib.suppress(OSError):
+            # cooperative stop for the coordinator. `cancel_run` wrote it before it
+            # told the queue; the cancel of a run's last recording comes only here.
             runs_store.request_cancel(self._dir, run_id)
         failed: list[Exception] = []
         coordinator_stopped = True

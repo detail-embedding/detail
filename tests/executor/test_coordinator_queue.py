@@ -66,6 +66,16 @@ coordinator. A worker the coordinator started in between is in no record the can
 read. So one test holds a real coordinator right after it has started a worker, cancels
 the run, and lets the worker go: it must run nothing. The other has the coordinator
 record the recording between the cancel's read and its kill.
+
+**A coordinator that finds its entry gone and cannot know why** is asked last. The
+class: **a sign taken away before the reason for it is written**. The queue drops the
+entry of a cancelled run at once, and the run's coordinator, which looks at the queue
+all the time, sees that within moments. A cancel that wrote its marker only after the
+queue had answered left the coordinator a moment in which the run had left the queue
+and nobody had cancelled it: it ended the run ``failed: not in the queue``, and the
+cancel then found a run that was not active any more. So the marker is written before
+the queue is told, and the test has the coordinator end between the queue's answer and
+the rest of the cancel.
 """
 
 from __future__ import annotations
@@ -1904,6 +1914,86 @@ def test_a_distill_whose_entry_left_the_queue_fails_with_the_reason_kept_for_its
     stored = distill_store.read_run(experiment.dir, "distill_001")
     assert stored["status"] == "failed"
     assert stored["error"] == said
+
+
+def _the_queue_drops_the_entry_and(monkeypatch, coordinator_ends) -> list[str]:
+    """Stand in for the scheduler's answer to a ``cancel``: the entry has left the
+    queue, and the run's coordinator sees that and ends before the caller, which waits
+    for that answer, goes on. Returns the ids of the entries it was told of."""
+    told = []
+
+    def tell(entry_id, **_kwargs) -> bool:
+        told.append(entry_id)
+        coordinator_ends()
+        return True
+
+    monkeypatch.setattr(queue_store, "tell_cancel", tell)
+    return told
+
+
+def test_a_run_whose_coordinator_sees_its_entry_gone_during_a_cancel_ends_cancelled(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("detail.api.experiment.SCHEDULER_TICK_S", 0.01)
+    experiment = Experiment.create("study", tmp_path)
+    experiment.create_recording("recording_001")
+    queue_files.processing_run(experiment, "run_001", ("recording_001",))
+    entry = queue_stand_in.run_entry(experiment.dir, run_id="run_001")
+    queue_files.write_queue([queue_files.listed(entry)])
+    coordinator = RunOrchestrator(
+        experiment,
+        "run_001",
+        "tracking",
+        ["recording_001"],
+        {},
+        lambda _p: None,
+        "2026-01-01T00:00:00Z",
+        queue=_GoneFromTheQueue(),
+    )
+    told = _the_queue_drops_the_entry_and(monkeypatch, coordinator.run)
+
+    experiment.cancel_run("run_001")
+
+    assert told == [entry["id"]]
+    stored = runs_store.read_run(experiment.dir, "run_001")
+    assert stored["status"] == "cancelled"
+    assert stored["per_recording"] == {
+        "recording_001": {
+            "run_id": None,
+            "status": "cancelled",
+            "error": "not run: the run was cancelled first",
+        }
+    }
+
+
+def test_a_distill_whose_coordinator_sees_its_entry_gone_during_a_cancel_ends_cancelled(
+    tmp_path, stages, monkeypatch
+):
+    experiment = Experiment.create("study", tmp_path)
+    record = _distill_record()
+    distill_store.write_run(experiment.dir, "distill_001", record)
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        run_id="distill_001",
+        entry_kind="distill",
+        module_id="distill",
+        pieces=(("label", None, 0), ("train", None, 0)),
+    )
+    queue_files.write_queue([queue_files.listed(entry)])
+    coordinator = DistillOrchestrator(
+        experiment,
+        "distill_001",
+        record,
+        lambda _p: None,
+        queue=_GoneFromTheQueue(),
+    )
+    told = _the_queue_drops_the_entry_and(monkeypatch, coordinator.run)
+
+    experiment.cancel_distill("distill_001")
+
+    assert told == [entry["id"]] and stages == []
+    stored = distill_store.read_run(experiment.dir, "distill_001")
+    assert (stored["status"], stored.get("error")) == ("cancelled", None)
 
 
 # --------------------------------------------------------------------------- #

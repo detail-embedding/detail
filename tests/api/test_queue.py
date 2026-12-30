@@ -1103,7 +1103,8 @@ def test_cancel_run_of_a_run_that_still_waits_tells_the_queue_first(
     real = queue_store.tell_cancel
 
     def tell(entry_id, **kwargs):
-        # The queue is told before the run's record or its cancel marker is written.
+        # The queue is told before the run's record is written, and after its cancel
+        # marker: a coordinator that sees the entry gone must find why.
         seen.append(
             (
                 runs_store.read_run(experiment.dir, "run_001")["status"],
@@ -1116,7 +1117,7 @@ def test_cancel_run_of_a_run_that_still_waits_tells_the_queue_first(
     queue_files.write_queue([queue_files.listed(entry)])
     with queue_files.no_scheduler_answers(monkeypatch):
         experiment.cancel_run("run_001")
-    assert seen == [("pending", False)]
+    assert seen == [("pending", True)]
     assert _cancels_sent() == [{"entry_id": entry["id"]}]
     record = runs_store.read_run(experiment.dir, "run_001")
     assert record["status"] == "cancelled"
