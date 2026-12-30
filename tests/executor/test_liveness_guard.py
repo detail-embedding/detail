@@ -677,7 +677,9 @@ def test_the_text_of_a_cut_off_run_is_written_and_never_read_back():
         "the text of a cut-off run is named somewhere new. What a run or a process "
         "is, is read from a member of the run's own file, never from an error text"
     )
-    worker_source = pathlib.Path(executor_worker.__file__).read_text(encoding="utf-8")
+    worker_source = pathlib.Path(executor_worker.__file__).read_text(
+        encoding="utf-8-sig"
+    )
     assert f"{_TEXT}.format(" in worker_source and f"== {_TEXT}" not in worker_source
 
 
