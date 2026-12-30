@@ -39,6 +39,7 @@ from typing import Literal
 from PyQt6.QtCore import QObject
 from PyQt6.QtCore import Qt
 from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtGui import QResizeEvent
 from PyQt6.QtGui import QShowEvent
 from PyQt6.QtWidgets import QCheckBox
 from PyQt6.QtWidgets import QComboBox
@@ -166,6 +167,7 @@ class GpuChoice(QWidget):
         self._any.setChecked(not any(box.isChecked() for box in self._boxes.values()))
         self._syncing = False
         self._sync_tooltips()
+        self._fit_height()
         self.updateGeometry()
         if self.value() != before:
             self.changed.emit()
@@ -177,6 +179,23 @@ class GpuChoice(QWidget):
 
     def has_reading(self) -> bool:
         return self._has_reading
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 — Qt's name
+        super().resizeEvent(event)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        """Ask for the height the tick boxes need at this width.
+
+        A row that wraps is taller than its size hint, which is one line of everything.
+        A form inside a window's scroll is sized from hints, so without this a window
+        with two lines of GPUs was one line short, and every row of the form was
+        squeezed to make it up (a wrapped note above lost its second line). The height
+        is worked out from the width alone, so asking again settles.
+        """
+        needed = self._flow.heightForWidth(self.width())
+        if needed != self.minimumHeight():
+            self.setMinimumHeight(needed)
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 — Qt's name
         """Shown with no reading yet: ask the window for its one reading. This is what

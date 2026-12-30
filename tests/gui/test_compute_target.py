@@ -608,6 +608,45 @@ def test_a_page_asks_for_its_rows_before_they_are_on_screen(
     host.close()
 
 
+def test_the_quick_segment_page_has_its_gpus_read_when_the_shell_shows_it(
+    qapp, monkeypatch, tmp_path, reads
+):
+    """Reached as a user reaches it: Quick tools, then Quick segment. The page is not a
+    dialog, so the shell asks for its rows when it shows the page. The reading is taken
+    once, off the UI thread, and is there before Advanced settings, where the row sits,
+    is opened."""
+    from detail.gui import pages as gui_pages
+    from detail.gui.app import MainWindow
+    from detail.storage import locations
+
+    monkeypatch.setattr(locations, "experiments_root", lambda: tmp_path)
+    _use_two_gpus(monkeypatch, tmp_path)
+    window = MainWindow()
+    window.resize(1440, 810)
+    window.show()
+    window._banner.button("tools").click()
+    window._open_tool("quick_segment")
+    page = window._content.currentWidget()
+    assert isinstance(page, gui_pages.ToolRunPage)
+    (row,) = page.findChildren(ComputeTargetRow)
+    assert not row.gpus.isVisible()  # under Advanced settings, which is closed
+    drain_until(qapp, row.has_reading)
+    assert len(reads) == 1 and reads[0] is not threading.main_thread()
+    for section in page.findChildren(AdvancedSection):
+        section.set_expanded(True)
+    qapp.processEvents()
+    assert _box_texts(row.gpus) == [
+        "Any free GPU",
+        "GPU 0 · NVIDIA RTX A6000",
+        "GPU 1 · NVIDIA GeForce RTX 2080 Ti",
+    ]
+    assert row.gpus.isVisible() and len(reads) == 1
+    _nothing_cut(row.gpus)
+    if _RENDER_DIR:
+        window.grab().save(str(pathlib.Path(_RENDER_DIR) / "quick_segment_page.png"))
+    window.close()
+
+
 def test_gpus_that_could_not_be_read_are_read_again_for_a_new_row(
     qapp, monkeypatch, tmp_path, reads
 ):

@@ -68,7 +68,7 @@ def probe() -> ProbeResult:
     asks NVML for the driver and for the GPUs, which are listed from the one reading of
     them (``gpu_state.read_gpus``) and never from PyTorch."""
     driver = hostinfo.nvidia_driver()
-    reading = gpu_state.read_gpus()
+    reading = gpu_state.read_gpus()  # off-thread: the page runs this probe in a worker
     devices, gpu_reason = _listed(reading)
     try:
         import torch
