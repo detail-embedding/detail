@@ -4568,6 +4568,29 @@ def test_a_folder_that_goes_away_while_its_run_waits_keeps_the_run_waiting(
     assert _states_of(waits[0]) == ["running"] and experiment_lock.held_here(away)
 
 
+def test_a_folder_that_went_away_is_let_go_of_with_its_last_entry(make, tmp_path):
+    """A hold kept with no work left there would be refreshed again once the drive is
+    back, and tell other computers that the experiment is in use here for as long as
+    this scheduler lives. The try that finds the folder gone forgets the hold."""
+    away = queue_stand_in.experiment(tmp_path / "away")
+    entry = queue_stand_in.job_entry(away)
+    sched = make()
+    assert _send(sched, "pause_queue")["ok"]
+    _add(sched, entry)
+    away.rename(tmp_path / "moved")
+    assert sched.tick()
+    assert _waiting_for(entry)[0] == "experiment_unreachable"
+
+    assert _send(sched, "remove", {"entry_id": entry["id"]})["ok"]
+    assert sched.tick()
+    (tmp_path / "moved").rename(away)
+    assert sched.tick()
+    assert not experiment_lock.held_here(away)
+    assert queue_store.experiment_key(away) not in {
+        str(folder) for folder in experiment_lock._holds
+    }
+
+
 def test_an_experiment_that_is_slow_to_refuse_is_not_tried_at_every_tick(
     make, exp, tmp_path, monkeypatch
 ):
