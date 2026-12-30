@@ -422,6 +422,7 @@ def test_a_new_queue_holds_every_key_of_the_tables(make, exp, monkeypatch, tmp_p
             "gpus_wanted",
             "state",
             "gpus",
+            "granted_gpus",
             "pid",
             "coordinator_pid",
             "stage_run_id",
