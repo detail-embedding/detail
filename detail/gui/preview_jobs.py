@@ -51,6 +51,10 @@ class PreviewQueue(QObject):
         #: was read when the build started, so a tracking run that finished since would
         #: otherwise get no masks until the experiment was reopened.
         self._again: set[str] = set()
+        #: Since the queue was last idle: the recordings whose build ended, and those of
+        #: them that were built (:meth:`counts`).
+        self._ended = 0
+        self._built = 0
 
     @property
     def experiment(self):
@@ -59,6 +63,18 @@ class PreviewQueue(QObject):
     @property
     def busy(self) -> bool:
         return self.current is not None
+
+    def counts(self) -> tuple[int, int]:
+        """How far this stretch of builds is: the recordings built, and the total, since
+        the queue was last idle.
+
+        The total is every recording whose build has ended in this stretch, the one in
+        hand and those waiting, so it grows when recordings are queued while others
+        build. A build that failed or was stopped counts in the total and not among the
+        built. ``(0, 0)`` while the queue is idle. Kept in memory: asking reads no file.
+        """
+        in_hand = 1 if self.current is not None else 0
+        return self._built, self._ended + in_hand + len(self.pending)
 
     def queue(self, recording_ids=None) -> None:
         """Add recordings to the back of the queue (``None``: every recording) and start."""
@@ -118,6 +134,7 @@ class PreviewQueue(QObject):
     def _next(self) -> None:
         if self.current is not None or not self.pending or self._closed:
             if self.current is None and not self.pending:
+                self._ended = self._built = 0
                 self.idle.emit()
             return
         recording_id = self.pending.pop(0)
@@ -147,6 +164,7 @@ class PreviewQueue(QObject):
 
     def _finish(self) -> str:
         recording_id, self.current, self._worker = self.current, None, None
+        self._ended += 1
         if recording_id in self._again:
             self._again.discard(recording_id)
             if recording_id not in self.pending and not self._closed:
@@ -155,6 +173,7 @@ class PreviewQueue(QObject):
 
     def _on_done(self, report) -> None:
         recording_id = self._finish()
+        self._built += 1
         for task, why in getattr(report, "failed", ()):
             self.failed.emit(
                 recording_id, f"part {task.part_index + 1} {task.kind}: {why}"

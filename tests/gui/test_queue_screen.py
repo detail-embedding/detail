@@ -1,240 +1,176 @@
-"""The queue's screens in the app against a real scheduler (``DESIGN_PLAN.md`` §15 *The
-job queue in the API, the CLI and the app*, the table **In the app**).
+"""The queue's screen beside a real scheduler (#287; ``DESIGN_PLAN.md`` §15 *In the app*).
 
-``tests/gui/test_run_queue.py`` holds a waiting run's page against hand-written queue
-files, with the ``Queue`` methods spied. **Here a scheduler answers.** Each test lets
-``Queue`` start a real one, and the page's own buttons send its requests: what each
-then reads back is what the scheduler wrote.
+``tests/gui/test_active_processes.py`` holds what Active processes shows and which request
+each button sends, over a hand-written queue file with the ``Queue`` methods spied. **Here
+a scheduler answers.** The page's own buttons are clicked; each sends its request from the
+page's own thread to a real scheduler, which the request itself starts, and which runs
+stand-in jobs as real worker processes (``tests/queue_stand_in.py``) on a stand-in
+computer's one GPU (``tests/gpu_readings.py``). No test calls ``run_processing`` or
+``run_analysis``.
 
-**The class this holds: a screen that passes against its stand-in and not against the
-queue.** A spied ``remove`` deletes the record the test tells it to. The real one opens
-the run's experiment, asks the scheduler, and undoes what the launch wrote, on another
-thread of the app, which holds that experiment and may be streaming that run. So the
-page is followed here through the real call: the request, the record on disk, the
-stream of the run that is removed, and what the page then shows.
+**The class this holds.** *A screen that is right about a queue file and wrong about the
+queue.* A spied method cannot tell that a request sent from a ``QThread`` reaches the
+scheduler, that the scheduler's answer comes back to the click that asked, or that the
+page's next read shows what ``queue.json`` then holds. Each step here ends on both: the
+file as the scheduler wrote it, and the screen as the page read it.
 
-The queue is paused first, so that nothing is given a GPU or a slot: no worker is
-started, and no test here starts an executor run.
+The steps of this file that are the run page's (**Remove from queue**, #287 step 6) are
+added with that page.
 
-**What a change selects this file through** (``tests/impact.py`` reads a test file for
-the modules it names): ``detail.gui.run_queue``, ``detail.gui.pages``,
-``detail.api.queue``, ``detail.executor.scheduler`` and ``detail.storage.queue_store``.
+**What a change selects this file through** (``tests/impact.py`` reads a test file for the
+modules it names): ``detail.gui.active_processes``, ``detail.api.queue``,
+``detail.executor.scheduler`` and ``detail.storage.queue_store``.
 """
 
 from __future__ import annotations
 
-import threading
+import os
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("PyQt6")
 
-from PyQt6.QtWidgets import QMessageBox  # noqa: E402
-from PyQt6.QtWidgets import QPushButton  # noqa: E402
-
 from detail.api.experiment import Experiment  # noqa: E402
-from detail.api.queue import Queue  # noqa: E402
-from detail.gui import pages as gui_pages  # noqa: E402
-from detail.gui.run_queue import QueueRunRow  # noqa: E402
+from detail.gui import active_processes  # noqa: E402
+from detail.gui.active_processes import ActiveProcessesPage  # noqa: E402
 from detail.storage import queue_store  # noqa: E402
-from detail.storage import run_facts  # noqa: E402
-from detail.storage import runs as runs_store  # noqa: E402
 from tests import code_stand_in  # noqa: E402
+from tests import gpu_readings  # noqa: E402
 from tests import lock_stand_in  # noqa: E402
 from tests import queue_files  # noqa: E402
 from tests import queue_stand_in  # noqa: E402
-from tests import waits  # noqa: E402
-from tests.gui.conftest import drain_busy_calls  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
-
-#: What a waiting run's line says while the queue is paused.
-QUEUE_PAUSED = "waiting: the queue is paused"
-
-RECORDINGS = ("recording_001", "recording_002", "recording_003")
 
 
 @pytest.fixture(autouse=True)
 def _nothing_is_left_running():
-    """At a test's end the scheduler of its queue folder is stopped and reaped, and
-    this process's holds are forgotten."""
+    """At a test's end the scheduler of its queue folder, and everything it started, is
+    stopped and reaped, and this process's holds are forgotten."""
     yield
     queue_stand_in.stop_left_running(queue_store.queue_dir(create=False))
     lock_stand_in.forget_holds()
 
 
 @pytest.fixture
-def experiment(tmp_path) -> Experiment:
-    """An experiment this process holds, as the app holds the one it has open."""
-    made = Experiment.create("open_field", tmp_path)
-    for recording_id in RECORDINGS:
-        made.create_recording(recording_id)
-    return made
+def experiment(tmp_path, monkeypatch) -> Experiment:
+    """An experiment this process holds, in the one folder experiments are listed from."""
+    from detail.storage import locations
+
+    monkeypatch.setattr(locations, "experiments_root", lambda: tmp_path)
+    return Experiment.create("open_field", tmp_path)
 
 
-def _add(entry: dict) -> None:
+@pytest.fixture
+def stand_in(tmp_path, monkeypatch) -> dict:
+    """The stand-in runner, on the import path of every process this test's queue
+    starts. Returns the ``launch`` of an entry whose worker imports it."""
+    folder = queue_stand_in.write_job_runner(tmp_path / "stand_ins")
+    monkeypatch.setenv(
+        "PYTHONPATH", code_stand_in.path_with(folder, os.environ.get("PYTHONPATH"))
+    )
+    return queue_stand_in.launch((queue_stand_in.JOB_RUNNER,))
+
+
+def _add(experiment, launch: dict, run_id: str) -> tuple[dict, Path]:
+    """Add a stand-in job that wants the one GPU and runs until its ``hold`` file is
+    removed, with the record its launch would have written, so the listing has its row.
+    Returns its entry and its run directory."""
+    entry = queue_stand_in.job_entry(
+        experiment.dir, run_id=run_id, gpus_wanted=1, launch_=launch
+    )
+    run_dir = queue_stand_in.prepare_job(entry, hold=True)
+    queue_files.JOB_KINDS["analysis"][1](
+        run_dir,
+        {
+            "id": run_id,
+            "module_id": "location",
+            "status": "pending",
+            "created_at": "2026-12-28T09:00:00Z",
+        },
+    )
     answer = queue_store.ask("add", entry, code=code_stand_in.session_copy())
     assert answer["ok"], answer
+    return entry, run_dir
 
 
-def _page(qapp, experiment, run_id: str, left: list):
-    """The run's page as the shell opens it: streaming the waiting run, shown, with
-    its row read once."""
-    page = gui_pages.RunDetailPage(
-        experiment,
-        run_id,
-        live=experiment.attach_active_run(run_id),
-        on_deleted=lambda: left.append(True),
-    )
-    page.resize(1100, 700)
-    page.show()
-    qapp.processEvents()
-    row = page.findChild(QueueRunRow)
-    drain_until(qapp, lambda: row._read_once)
-    row._timer.stop()  # each step below starts its own read
-    return page, row
+def _order() -> list[str]:
+    queue = queue_store.read_queue() or {}
+    return [entry["id"] for entry in queue.get("entries", [])]
 
 
-def _click(qapp, row, text: str) -> None:
-    """Click a button of the row, and wait for the queue's answer and the read after it."""
-    [button] = [
-        b
-        for b in row.findChildren(QPushButton)
-        if b.text() == text and b.isVisibleTo(row)
+def _rows(page) -> list[tuple[str, str, str]]:
+    """Each row of the Runs table as shown: its place, its run and its status."""
+    model = page._runs.view.model()
+    return [
+        tuple(model.index(r, c).data() or "" for c in (0, 3, 4))
+        for r in range(model.rowCount())
     ]
-    assert button.isEnabled(), (text, button.toolTip())
-    button.click()
-    drain_until(qapp, lambda: not row._asking, timeout_ms=60_000)
-    drain_busy_calls(qapp)
-    drain_until(qapp, lambda: not row._awaited)
 
 
-def _answer_yes(monkeypatch) -> list[str]:
-    asked: list[str] = []
-
-    def question(_parent, _title, text, *_more, **_kw):
-        asked.append(text)
-        return QMessageBox.StandardButton.Yes
-
-    def critical(_parent, title, text, *_more, **_kw):
-        raise AssertionError(f"a refusal was shown: {title}: {text}")
-
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
-    monkeypatch.setattr(QMessageBox, "critical", staticmethod(critical))
-    return asked
-
-
-def test_pause_resume_and_remove_on_a_waiting_runs_page_change_the_queue(
-    qapp, experiment, monkeypatch
-):
-    queue = Queue.local()
-    queue.pause()
-    ahead = queue_stand_in.job_entry(experiment.dir, run_id="an_01")
-    queue_stand_in.prepare_job(ahead)
-    _add(ahead)
-    record = queue_files.processing_run(experiment, "run_001", RECORDINGS[:2])
-    entry = queue_stand_in.run_entry(experiment.dir, RECORDINGS[:2], run_id="run_001")
-    queue_files.added_as(record.parent, entry)
-    _add(entry)
-    asked = _answer_yes(monkeypatch)
-    left: list = []
-    page, row = _page(qapp, experiment, "run_001", left)
-    stream = page._worker
-    ui_thread = threading.get_ident()
-
-    assert row.isVisibleTo(page)
-    assert row._line.text() == f"{QUEUE_PAUSED} · number 2 in the queue"
-
-    # Pause: the scheduler pauses this one entry, and the row reads it back.
-    _click(qapp, row, "Pause")
-    listed = queue.entry(entry["id"])
-    assert (listed.paused, listed.paused_reason) == (True, "user")
-    assert row._line.text() == "paused · number 2 in the queue"
-    assert queue.entry(ahead["id"]).paused is False
-
-    # Resume: it takes its place again.
-    _click(qapp, row, "Resume")
-    assert queue.entry(entry["id"]).paused is False
-    assert row._line.text() == f"{QUEUE_PAUSED} · number 2 in the queue"
-    assert stream.isRunning(), "the page stopped streaming its waiting run"
-
-    # Remove from queue: the entry and the launch's record go, and the page is left.
-    folder = runs_store.run_dir(experiment.dir, "run_001")
-    assert folder.is_dir()
-    _click(qapp, row, "Remove from queue")
-    drain_until(qapp, lambda: left == [True])
-
-    assert asked == [
-        "Remove detection from the queue? Nothing has run; its settings are not kept."
-    ]
-    assert [each.id for each in queue.state().entries] == [ahead["id"]]
-    assert not folder.exists(), "the launch's record is still there"
-    assert experiment.processing_runs == []
-    # The stream of the removed run ended by itself, and raised nothing on its thread.
-    waits.finished(stream, "the stream of the removed run")
-    qapp.processEvents()
-    assert threading.get_ident() == ui_thread
-    page.close()
-
-
-def test_removing_a_retrys_entry_on_its_page_puts_the_run_back_and_stays(
-    qapp, experiment, monkeypatch
-):
-    """The run holds results. Its page asks the retry's question, the real remove puts
-    the record and its libraries reference back, and the page stays, on a run that is
-    failed again and can be retried or deleted."""
-    Queue.local().pause()
-    failed = {
-        "run_id": "track_01",
-        "status": "failed",
-        "error": "ValueError: no frames",
-    }
-    per_recording = {"recording_001": dict(failed)}
-    queue_files.processing_run(
-        experiment, "run_001", RECORDINGS, status="failed", per_recording=per_recording
-    )
-    run_dir = runs_store.run_dir(experiment.dir, "run_001")
-    reference = queue_files.added_as(run_dir, "q0ld000")
-    was = runs_store.read_run(experiment.dir, "run_001"), reference.read_bytes()
-    before = {
-        "status": "failed",
-        "per_recording": {"recording_001": dict(failed)},
-        "libraries": run_facts.read_libraries(reference),
-    }
-    # What ``retry_run`` then writes: every incomplete recording is pending again.
-    record = runs_store.read_run(experiment.dir, "run_001")
-    for recording_id in RECORDINGS:
-        record["per_recording"][recording_id] = {"run_id": None, "status": "pending"}
-    record["status"] = "pending"
-    runs_store.write_run(experiment.dir, "run_001", record)
-    entry = queue_stand_in.run_entry(
-        experiment.dir, RECORDINGS, run_id="run_001", module_id="tracking"
-    )
-    queue_files.added_as(run_dir, entry)
-    _add({**entry, "record_before": before})
-    asked = _answer_yes(monkeypatch)
-    left: list = []
-    page, row = _page(qapp, experiment, "run_001", left)
-    stream = page._worker
-    assert row._line.text() == f"{QUEUE_PAUSED} · number 1 in the queue"
-
-    _click(qapp, row, "Remove from queue")
-    drain_until(qapp, lambda: row.isHidden())
-
-    assert asked == [
-        "Remove tracking from the queue? Nothing of this retry has run; the run stays "
-        "as it was."
-    ]
-    assert Queue.local().state().entries == ()
-    assert left == [], "the page of a run that still holds results was left"
-    assert runs_store.read_run(experiment.dir, "run_001") == was[0]
-    assert reference.read_bytes() == was[1]
-    waits.finished(stream, "the stream of the run that is failed again")
+def _read_again(qapp, page) -> None:
+    """The page's next read, as its timer asks for it, landed with any scan it started."""
+    page._tick()
     drain_until(
         qapp,
-        lambda: "Delete run"
-        in [b.text() for b in page._body_widgets if isinstance(b, QPushButton)],
+        lambda: not (page._reading_queue or page._scanning)
+        and page._scanned == page._signature,
     )
-    texts = [b.text() for b in page._body_widgets if isinstance(b, QPushButton)]
-    assert "Retry 3 incomplete recordings" in texts
-    assert "Cancel run" not in texts
-    page.close()
+
+
+def test_pause_queue_then_move_down_change_the_queue_and_the_page_shows_it(
+    qapp, experiment, stand_in, monkeypatch, tmp_path
+):
+    gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
+    running, running_dir = _add(experiment, stand_in, "an_01")
+    queue_stand_in.wait_queue(
+        lambda q: queue_stand_in.piece_of(q, running["id"])["state"] == "running",
+        "an_01 to run",
+    )
+    second, _second_dir = _add(experiment, stand_in, "an_02")
+    third, _third_dir = _add(experiment, stand_in, "an_03")
+
+    page = ActiveProcessesPage(on_open=lambda _run: None)
+    page.resize(1400, 760)
+    page.show()
+    drain_until(qapp, lambda: page._state is not None and not page._reading)
+    page._timer.stop()
+    _read_again(qapp, page)
+    assert page._bar.headline() == "Queue: running. 1 running, 2 waiting."
+    assert [(place, run) for place, run, _status in _rows(page)] == [
+        ("1", "an_01"),
+        ("2", "an_02"),
+        ("3", "an_03"),
+    ]
+
+    # Pause queue: the real request, answered by the scheduler it reaches.
+    page._bar.pause.click()
+    drain_until(qapp, lambda: not page._busy, timeout_ms=60_000)
+    assert queue_store.read_queue()["paused"] is True
+    _read_again(qapp, page)
+    assert page._bar.headline() == "Queue is paused. 2 waiting."
+    assert page._bar.pause.text() == "Resume queue"
+    assert _rows(page)[1] == ("2", "an_02", "waiting: the queue is paused")
+
+    # Move down on a waiting run: the queue's order changes, and the rows follow it
+    # with the run still selected.
+    page._runs.view.selectRow(1)
+    qapp.processEvents()
+    assert page._runs.selected().run_id == "an_02"
+    page._move_down.click()
+    drain_until(qapp, lambda: not page._busy, timeout_ms=60_000)
+    assert _order() == [running["id"], third["id"], second["id"]]
+    _read_again(qapp, page)
+    assert [(place, run) for place, run, _status in _rows(page)] == [
+        ("1", "an_01"),
+        ("2", "an_03"),
+        ("3", "an_02"),
+    ]
+    assert page._runs.selected().run_id == "an_02"
+    assert not page._move_down.isEnabled()
+    assert page._move_down.toolTip() == active_processes.ALREADY_LAST
+    # Nothing was stopped by any of it: what ran goes on running.
+    assert queue_stand_in.piece_of(queue_store.read_queue(), running["id"])[
+        "state"
+    ] == ("running")
+    assert (running_dir / "hold").exists()

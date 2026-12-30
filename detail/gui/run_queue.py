@@ -382,9 +382,9 @@ class QueueRunRow(QWidget):
         def ask() -> None:
             queue = Queue.local()  # off-thread: `run_busy` runs this
             if resume:
-                queue.resume_entry(entry_id)
+                queue.resume_entry(entry_id)  # off-thread
             else:
-                queue.pause_entry(entry_id)
+                queue.pause_entry(entry_id)  # off-thread
 
         self._set_asking(True)
         run_busy(

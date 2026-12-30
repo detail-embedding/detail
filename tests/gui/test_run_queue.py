@@ -24,7 +24,7 @@ The page's own cancel button is greyed while nothing of the run has started.
 
 No test here starts a scheduler: the queue file is written as a scheduler would have
 left it (``tests/queue_files.py``), with entries the one builder of an entry made
-(``tests/queue_stand_in.py``). ``tests/gui/test_queue_screen.py`` is the same page
+(``tests/queue_stand_in.py``). ``tests/gui/test_run_queue_scheduler.py`` is the same page
 against a real scheduler.
 
 The pictures are written to ``DETAIL_QUEUE_RENDER_DIR`` when it is set, for the change's

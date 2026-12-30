@@ -1776,6 +1776,12 @@ _CONFIRMATIONS: dict[str, str] = {
         "starts an unbounded segmentation that 'can take hours'; the cost is invisible until "
         "it is already being paid"
     ),
+    # Start anyway (the job queue, `DESIGN_PLAN.md` §6 *Managing the queue*). The run may
+    # then run out of memory, or make the other program do so, and neither is undone by
+    # changing one's mind: the choice lasts for the rest of that run.
+    "active_processes.py:ActiveProcessesPage._confirm_start_anyway": (
+        "starts a run on a GPU another program is using"
+    ),
 }
 
 #: Dialogs deliberately opened non-modally, and why. A run config is modal so the window it

@@ -559,6 +559,12 @@ class _Hold:
     token: str
     lost: bool = False
     taken_by: str = "another computer"
+    #: How many calls of ``hold`` this hold has answered: the one that took it, and each
+    #: later one that found it held. A hold is not counted for ``release`` (one release
+    #: lets go, whoever asked); this is only how a caller that took a hold for one piece
+    #: of work learns that something else asked for the experiment meanwhile
+    #: (:func:`release_unless_asked_again`).
+    asked: int = 1
     #: Taken while this hold's files are written: by a refresh, and by the release. The
     #: keeper lists the holds and then refreshes each, so a hold let go of in between was
     #: refreshed all the same: its holder file was put back and the lock marked held again,
@@ -809,6 +815,9 @@ def _hold(
         existing = _holds.get(experiment_dir)
     if existing is not None and not existing.lost:
         if _check_hold(experiment_dir, existing, cid) == "ok":
+            with _state_lock:
+                if _holds.get(experiment_dir) is existing:
+                    existing.asked += 1
             return
     with _state_lock:
         _holds.pop(experiment_dir, None)
@@ -925,6 +934,11 @@ def release(experiment_dir: Path | str) -> None:
     experiment_dir = _key(experiment_dir)
     with _state_lock:
         hold_ = _holds.pop(experiment_dir, None)
+    _let_go(experiment_dir, hold_)
+
+
+def _let_go(experiment_dir: Path, hold_: _Hold | None) -> None:
+    """Write the clean stop of a hold that was just taken out of ``_holds``."""
     if hold_ is None or hold_.lost:
         return
     try:
@@ -933,6 +947,40 @@ def release(experiment_dir: Path | str) -> None:
     except OSError:
         if lock_dir(experiment_dir).exists():
             raise
+
+
+def release_unless_asked_again(experiment_dir: Path | str) -> bool:
+    """Let go of an experiment that was taken for one piece of work, unless something
+    else in this process has asked for it since it was taken.
+
+    For a caller that opens an experiment this process did not hold, works in it and
+    lets go again: the app cancelling a run of an experiment it does not have open. A
+    hold is one for each folder for the whole process and is not counted, so when the
+    user opens that experiment in the app while the work still runs, the app's ``hold``
+    finds this hold and takes none. A plain ``release`` at the end of the work then let
+    go of the experiment the app showed as open, and another computer could take it
+    over while the app wrote in it. Here the check and the letting go are one step:
+    a ``hold`` from another thread either came before, and nothing is let go of, or
+    comes after, and takes the experiment anew.
+
+    Known limits, both on the side of holding too long, never too short. Two such
+    callers at work in one experiment at once each see the other's ask, so neither
+    lets go: the experiment stays held until this process opens and closes it, or
+    exits. And a caller whose own work asks for the experiment a second time does not
+    let go either.
+
+    Returns:
+        True when the experiment is not held by this process any more (it was let go
+        of, or was not held); False when it was kept for whoever asked.
+    """
+    experiment_dir = _key(experiment_dir)
+    with _state_lock:
+        hold_ = _holds.get(experiment_dir)
+        if hold_ is not None and not hold_.lost and hold_.asked > 1:
+            return False
+        hold_ = _holds.pop(experiment_dir, None)
+    _let_go(experiment_dir, hold_)
+    return True
 
 
 def _release_all() -> None:

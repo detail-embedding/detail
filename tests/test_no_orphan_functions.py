@@ -65,11 +65,6 @@ _ORPHANS_WITH_REASONS = {
     "gpu_memory_text": "the out-of-memory sentence of an interactive tool (§6 "
     "*Interactive tools*); its callers are the three commands that run a model in their "
     "own process (#286, the commands) and the app's dialog (#287)",
-    "start_anyway_question": "the question before Start anyway (§6 *Managing the "
-    "queue*); its callers are `detail queue start-anyway` (#286, the commands) and the "
-    "app's button (#287)",
-    "start_anyway_figures": "the three figures of that question, read by the "
-    "scheduler's rule so no surface works them out; same callers as the question",
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",
