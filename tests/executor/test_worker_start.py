@@ -43,11 +43,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from detail.api.experiment import Experiment
 from detail.core.dataclasses import _JOB_TAGS
 from detail.core.dataclasses import _JOB_TYPES
 from detail.core.dataclasses import ComputeTarget
 from detail.core.dataclasses import DetectionJob
 from detail.core.dataclasses import JobStatus
+from detail.core.dataclasses import LabelingJob
 from detail.core.dataclasses import Prompt
 from detail.core.dataclasses import PromptTarget
 from detail.core.dataclasses import TextCue
@@ -64,6 +66,8 @@ from detail.executor.runners import AnalysisModule
 from detail.executor.runners import register_analysis_module
 from detail.executor.runners import register_runner
 from detail.storage import analysis_runs as analysis_store
+from detail.storage import datasets as datasets_store
+from detail.storage import distill_runs as distill_store
 from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock as el
 from detail.storage import models as models_store
@@ -428,6 +432,145 @@ def test_a_recording_whose_own_run_was_not_cancelled_runs(
     assert worker.main([str(run_dir)]) == 0
 
     assert len(runner.calls) == 1
+    assert rundir.read_status(run_dir) == JobStatus.COMPLETE
+
+
+# --------------------------------------------------------------------------- #
+# a stage of a distill that was cancelled runs nothing
+# --------------------------------------------------------------------------- #
+# The same class, for the other run that has a coordinator. A distill's coordinator
+# starts a stage's worker and then writes the stage in the distill's record; a cancel
+# that kills it between the two finds no stage to cancel, and the training ran on, on a
+# GPU the queue then gave to the next run. No entry names the run a stage's job is
+# part of: its worker knows it from its environment, by the libraries reference its
+# coordinator names.
+_STAGE_FOLDERS = {
+    "label": ("labeling", datasets_store.dataset_dir, "dataset_001"),
+    "train": ("training", models_store.model_dir, "model_001"),
+}
+
+
+def _stage_job(stage: str):
+    cpu = ComputeTarget("cpu", None, None, None)
+    made = "2026-01-01T00:00:00Z"
+    if stage == "train":
+        return TrainingJob(
+            job_id="model_001",
+            model_id="model_001",
+            dataset_id="dataset_001",
+            trainer_id="ultralytics_yolo",
+            base_model="yolo11s-seg.pt",
+            hyperparams={"epochs": 3},
+            compute=cpu,
+            created_at=made,
+        )
+    return LabelingJob(
+        job_id="dataset_001",
+        dataset_id="dataset_001",
+        name="labels",
+        source_recording_ids=[],
+        classes=[],
+        n_frames=2,
+        logit_threshold=0.5,
+        min_contour_area=100,
+        val_split=0.0,
+        compute=cpu,
+        created_at=made,
+    )
+
+
+def _a_stages_job(
+    root: Path, monkeypatch, stage: str, *, of_distill: str | None
+) -> tuple[Path, list]:
+    """A stage's job as its distill's coordinator leaves it just after it started the
+    worker: ``job.json`` pending, and the stage not yet in the distill's record. Two
+    distill runs have records, ``distill_001`` and ``distill_002``. This process is then
+    the stage's worker, given the libraries reference of ``of_distill`` as a coordinator
+    gives it (``None``: a single job, which is given none). Returns the job's folder and
+    what its runner was called with."""
+    for run_id in ("distill_001", "distill_002"):
+        distill_store.write_run(
+            root,
+            run_id,
+            {
+                "id": run_id,
+                "name": "m",
+                "status": "running",
+                "created_at": "2026-01-01T00:00:00Z",
+                "config": {},
+                "stages": {
+                    "label": {"status": "pending", "dataset_id": None},
+                    "train": {"status": "pending", "model_id": None},
+                },
+                "resume": False,
+            },
+        )
+    tag, folder, art_id = _STAGE_FOLDERS[stage]
+    run_dir = folder(root, art_id)
+    calls = []
+    register_runner(tag, run_dir_for=lambda _root, _job: run_dir)(
+        lambda job, *_rest: calls.append(job.job_id)
+    )
+    run_dir.mkdir(parents=True)
+    rundir.init_run_dir(run_dir, _stage_job(stage))
+    code_stand_in.prepare_run(run_dir, monkeypatch)
+    if of_distill is not None:
+        reference = code_stand_in.give_libraries(
+            distill_store.run_dir(root, of_distill).resolve()
+        )
+        monkeypatch.setenv(rundir.LIBRARIES_FILE_ENV, str(reference))
+    monkeypatch.setenv(EXPERIMENT_DIR_ENV, str(root))
+    _started_by_the_queue(
+        monkeypatch, piece=queue_store.JOB_PIECE if of_distill is None else stage
+    )
+    return run_dir, calls
+
+
+@pytest.mark.parametrize("stage", sorted(_STAGE_FOLDERS))
+def test_a_stage_whose_distill_was_cancelled_runs_nothing_and_ends_cancelled(
+    stage, tmp_path, monkeypatch, no_scheduler
+):
+    """The distill is cancelled between the start of the stage's worker and the stage's
+    record, by the real cancel: it has no stage to stop."""
+    root = queue_stand_in.experiment(tmp_path / "study")
+    run_dir, calls = _a_stages_job(root, monkeypatch, stage, of_distill="distill_001")
+    Experiment.open(root).cancel_distill("distill_001")
+    assert distill_store.read_run(root, "distill_001")["status"] == "cancelled"
+    assert not rundir.cancel_requested(run_dir)
+    assert rundir.read_status(run_dir) == JobStatus.PENDING
+
+    assert worker.main([str(run_dir)]) == 1
+
+    assert calls == []
+    envelope = rundir.read_envelope(run_dir)
+    assert (envelope["status"], envelope["error"]) == (
+        "cancelled",
+        "cancelled before it started",
+    )
+    assert "gpus" not in envelope
+    assert not (run_dir / run_facts.BUILD_FILENAME).exists()
+    assert _requests() == []  # a stage's worker tells the queue nothing
+
+
+@pytest.mark.parametrize(
+    "of_distill, cancelled",
+    [
+        ("distill_001", None),
+        ("distill_001", "distill_002"),
+        (None, "distill_001"),  # a training of its own is no distill's stage
+    ],
+)
+def test_a_stage_whose_own_distill_was_not_cancelled_runs(
+    of_distill, cancelled, tmp_path, monkeypatch, no_scheduler
+):
+    root = queue_stand_in.experiment(tmp_path / "study")
+    run_dir, calls = _a_stages_job(root, monkeypatch, "train", of_distill=of_distill)
+    if cancelled is not None:
+        distill_store.request_cancel(root, cancelled)
+
+    assert worker.main([str(run_dir)]) == 0
+
+    assert calls == ["model_001"]
     assert rundir.read_status(run_dir) == JobStatus.COMPLETE
 
 
