@@ -7,6 +7,8 @@ view (EmbeddingRunPreview) shows coverage + a PCA point cloud. Runs need a model
 backend (DINOv3) — install it with `pip install -e '.[torch]'`.
 """
 
+import time
+
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -57,10 +59,17 @@ from detail.gui.run_preview import InputImageScrubber
 from detail.transforms.constructors import CONSTRUCTORS, DEFAULT_CONSTRUCTOR
 from detail.transforms.constructors import surfaced_constructors
 
+#: How long the embedding form believes its last look at whether the selected model is
+#: installed (seconds). Long enough that typing in the form reads the disk once, short
+#: enough that a model installed in the Model manager is seen on coming back.
+_INSTALL_LOOK_S = 2.0
+
 
 class _EmbeddingConfig(ConfigWidget):
     def __init__(self):
         super().__init__()
+        # (what was asked, when, the answer) of the last look: :meth:`_not_installed`.
+        self._install_look: tuple[tuple, float, str | None] | None = None
         self._model_names: dict = {}  # {model_id: name}; filled by on_experiment_set
         import_runner_modules(
             PIPELINE_RUNNERS
@@ -223,19 +232,35 @@ class _EmbeddingConfig(ConfigWidget):
             self._model.setCurrentIndex(index)
 
     def _not_installed(self) -> str | None:
-        """Why the selected model or size cannot run here, or ``None`` when it can."""
+        """Why the selected model or size cannot run here, or ``None`` when it can.
+
+        Whether a model is installed is a look in the model cache on disk
+        (``unavailable_reason``). The launch window reads ``validation_error`` again at
+        every change of any input, so asked each time that was a disk read on the UI
+        thread for every keystroke of the track ids box. The last answer is believed
+        for ``_INSTALL_LOOK_S``, for the same model and size; after that the next call
+        looks again, so a model installed in the Model manager meanwhile is seen.
+        """
         model_id = selected_model_id(self._model)
-        reason = unavailable_reason(model_id) if model_id else None
-        if reason is None and not variant_available(self._variant):
-            reason = "not installed"
-        if reason is None:
-            return None
         size = self._variant.currentData()
-        name = f"{model_id} {size}" if size else str(model_id)
-        return (
-            f"{name}: {reason}. Install it from the Model manager, or choose an "
-            "installed model or size."
-        )
+        asked = (model_id, size, variant_available(self._variant))
+        now = time.monotonic()
+        if self._install_look is not None:
+            last_asked, looked_at, answer = self._install_look
+            if last_asked == asked and now - looked_at < _INSTALL_LOOK_S:
+                return answer
+        reason = unavailable_reason(model_id) if model_id else None
+        if reason is None and not asked[2]:
+            reason = "not installed"
+        answer = None
+        if reason is not None:
+            name = f"{model_id} {size}" if size else str(model_id)
+            answer = (
+                f"{name}: {reason}. Install it from the Model manager, or choose an "
+                "installed model or size."
+            )
+        self._install_look = (asked, now, answer)
+        return answer
 
     def _sync_tracks_enabled(self) -> None:
         self._tracks.setEnabled(not self._all_tracks.isChecked())

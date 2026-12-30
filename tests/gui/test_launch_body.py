@@ -432,6 +432,35 @@ def test_the_processing_window_still_greys_what_its_upstream_run_does_not_cover(
 
 
 @pytest.mark.parametrize("family", FAMILIES)
+def test_a_start_from_pick_marks_the_rows_for_the_new_forms_upstream_run(
+    qapp, tmp_path, family
+):
+    """A Start from pick replaces the form with a new one. Each old window marked its
+    rows again at the end of that rebuild; the one window marks them only when the new
+    form says its coverage changed, so this pins that it does. The rows must follow the
+    NEW form's chosen upstream run, which need not be the one chosen before the pick:
+    rows left as they were would grey the wrong recording."""
+    dialog = _open(family, tmp_path)
+    _check(dialog, "first", "second")
+    assert len(dialog._selected_recordings()) == 1
+    old_form = dialog._body.form
+
+    dialog._body.load(dialog._body.launch_config())  # what a Start from pick does
+
+    assert dialog._body.form is not old_form  # the pick did rebuild the form
+    covered = dialog._body.covered_recording_ids()
+    assert covered is not None and len(covered) == 1  # the new form's own answer
+    (inside,) = covered
+    outside = "second" if inside == "first" else "first"
+    item, enabled = _row(dialog, outside)
+    assert not enabled
+    assert item.text() == f"{outside}   (not in the selected run)"
+    item, enabled = _row(dialog, inside)
+    assert enabled and item.text() == inside
+    assert dialog._selected_recordings() == [inside]
+
+
+@pytest.mark.parametrize("family", FAMILIES)
 def test_a_recording_that_is_not_checked_is_never_greyed_for_coverage(
     qapp, tmp_path, family
 ):
