@@ -72,6 +72,7 @@ from detail.api import exporters as api_exporters
 from detail.api import tools as api_tools
 from detail.api.experiment import Experiment
 from detail.api.exporters import ExportSubject
+from detail.api.queue import Queue
 from detail.api.readiness import ReadinessSignals
 from detail.core import buildinfo
 from detail.core import codefiles
@@ -227,8 +228,30 @@ def _anything_survives_quit(active: dict[str, list[str]]) -> bool:
     )
 
 
-def _quit_message(active: dict[str, list[str]]) -> str:
+def _waiting_line(count: int) -> str:
+    """The quit prompt's line about the runs that wait in the job queue
+    (``DESIGN_PLAN.md`` §6 *Restarts, the scheduler stopping, the app closing*)."""
+    if count == 1:
+        return (
+            "1 run is waiting in the queue. It starts when a GPU is free, with Detail "
+            "closed."
+        )
+    return (
+        f"{count} runs are waiting in the queue. They start when a GPU is free, with "
+        "Detail closed."
+    )
+
+
+def _quit_message(
+    active: dict[str, list[str]], waiting: dict[str, list[str]] | None = None
+) -> str:
     """What the quit prompt says about the work in flight, given ``{kind: [ids]}``.
+
+    ``waiting`` is those of ``active`` that wait in the job queue
+    (``api.active.waiting_ids``). They are not "in progress": nothing of them runs, and
+    they start by themselves with Detail closed. So they are counted in a line of their
+    own (:func:`_waiting_line`) and in no other sentence. With none waiting the message
+    is what it was before the queue.
 
     It used to say one thing — *"They keep running in the background if you quit without
     cancelling them"* — which was true of every family on the day it was written and became
@@ -243,27 +266,34 @@ def _quit_message(active: dict[str, list[str]]) -> str:
     Module-level and pure: this is the sentence worth asserting, and a test should not have to
     build a window and a message box to read it.
     """
+    queued = sum(len(ids) for ids in (waiting or {}).values())
     ephemeral = sum(
         len(active.get(spec.kind, []))
         for spec in api_active.RUN_KINDS
         if not spec.survives_quit
     )
-    total = sum(len(ids) for ids in active.values())
+    total = sum(len(ids) for ids in active.values()) - queued
     detached = total - ephemeral
-    if not ephemeral:
-        return (
+    lines = []
+    if detached and not ephemeral:
+        lines.append(
             f"{total} run(s) are still in progress. They keep running in the "
             "background if you quit without cancelling them."
         )
-    if not detached:
-        return (
+    elif ephemeral and not detached:
+        lines.append(
             f"{ephemeral} import(s) are still in progress. Imports stop when you quit "
             "and cannot be resumed — the recordings will be marked failed."
         )
-    return (
-        f"{total} process(es) are still in progress. {detached} run(s) keep going in the "
-        f"background if you quit; {ephemeral} import(s) stop and cannot be resumed."
-    )
+    elif ephemeral and detached:
+        lines.append(
+            f"{total} process(es) are still in progress. {detached} run(s) keep going "
+            f"in the background if you quit; {ephemeral} import(s) stop and cannot be "
+            "resumed."
+        )
+    if queued:
+        lines.append(_waiting_line(queued))
+    return "\n\n".join(lines)
 
 
 #: How often the app checks the facts it cannot be told about (§6, *The experiment lock*).
@@ -279,6 +309,12 @@ class StatusFacts:
     #: Whether Detail's code differs from what this app started with (§15); ``None``: it
     #: could not be read. A fact about the app: it holds with no experiment open too.
     code_changed: bool | None
+    #: What the job queue of this computer has to say (§15, *In the app*): the sentence
+    #: about runs a restart cut off, then the one about a queue file that was put back,
+    #: whichever of them holds. ``""``: the queue was read and has nothing to say;
+    #: ``None``: it could not be read. Like the code fact it is about the computer, and
+    #: holds with no experiment open too.
+    queue_notice: str | None = None
 
 
 def _queue_not_woken(error: BaseException) -> None:
@@ -303,7 +339,31 @@ def _status_facts(experiment_dir: Path | None) -> StatusFacts:
         code_changed = codefiles.code_changed()
     except Exception:  # noqa: BLE001 — one unreadable fact must not hide the others
         _log.exception("could not check Detail's code for a change")
-    return StatusFacts(held=held, code_changed=code_changed)
+    queue_notice = None
+    try:
+        queue_notice = _queue_notice()
+    except Exception:  # noqa: BLE001 — one unreadable fact must not hide the others
+        _log.exception("could not read the job queue for its notice")
+    return StatusFacts(held=held, code_changed=code_changed, queue_notice=queue_notice)
+
+
+def _queue_notice() -> str:
+    """The queue's notice: the restart sentence, then the *Queue put back* sentence,
+    whichever of them holds; ``""`` when neither does. Qt-free; runs off the UI thread.
+
+    Both sentences are the API's (``Queue.restart_notice``, ``Queue.rebuilt_notice``),
+    and each answers ``None`` for a queue file that cannot be read, as it does for one
+    with nothing to say. So the file is read once here first: a file that cannot be
+    read raises, the caller logs it, and the notice on show stays as it was.
+
+    Raises:
+        StoredFormatError: ``queue.json`` cannot be read.
+        ComputerIdError, OSError: the queue folder cannot be named or read.
+    """
+    queue_store.read_queue()  # off-thread
+    queue = Queue.local()  # off-thread
+    said = (queue.restart_notice(), queue.rebuilt_notice())
+    return " ".join(text for text in said if text)
 
 
 #: Rail node kinds whose payload is an experiment, and those whose payload starts with one.
@@ -528,6 +588,13 @@ class MainWindow(QMainWindow):
         #: the app has closed, and starts Detail again.
         self.restart_wanted = False
         right_layout.addWidget(self._code_notice)
+        # News about the job queue of this computer (§15, *In the app*): runs a restart
+        # cut off, and a queue file that was put back. Beside the code notice for the
+        # reason that one is here: it holds on every page, with an experiment open or
+        # with none, for as long as it is true.
+        self._queue_notice = StatusNotice("Show Active processes →")
+        self._queue_notice.routed.connect(lambda: self._switch_mode("runs"))
+        right_layout.addWidget(self._queue_notice)
         right_layout.addWidget(self._export_notice)
         # The context bar stays put; only the page below it scrolls. A header that scrolled
         # away would take the "which run am I looking at" line with it.
@@ -1622,6 +1689,10 @@ class MainWindow(QMainWindow):
             self._code_notice.set_text(
                 codefiles.UPDATED_TEXT if facts.code_changed else None
             )
+        # The queue fact is about the computer too. A read that failed leaves the
+        # notice as it was.
+        if facts.queue_notice is not None:
+            self._queue_notice.set_text(facts.queue_notice or None)
         # An answer about an experiment the user has since left is ignored.
         if self._experiment is None or self._experiment.dir != experiment_dir:
             return
@@ -2308,7 +2379,7 @@ class MainWindow(QMainWindow):
             self._let_go_of_experiment()
             super().closeEvent(event)
             return
-        choice = self._confirm_quit(active)
+        choice = self._confirm_quit(active, self._waiting_runs())
         if choice == "dont":
             event.ignore()
             return
@@ -2386,16 +2457,22 @@ class MainWindow(QMainWindow):
         if self._preview_queue is not None:
             self._preview_queue.shutdown()
 
-    def _confirm_quit(self, active: dict[str, list[str]]) -> str:
+    def _confirm_quit(
+        self, active: dict[str, list[str]], waiting: dict[str, list[str]] | None = None
+    ) -> str:
         """Ask how to handle in-flight runs on quit. Returns ``"cancel_quit"`` |
-        ``"leave"`` | ``"dont"`` (the default; also when the dialog is dismissed)."""
+        ``"leave"`` | ``"dont"`` (the default; also when the dialog is dismissed).
+
+        ``waiting`` is those of ``active`` that wait in the job queue: "Leave running &
+        quit" leaves them queued, and "Cancel runs & quit" cancels them with the rest.
+        """
         box = QMessageBox(self)
         # "Runs in progress" and "Leave running" were both true of every family until one of
         # them stopped being a run that keeps running. The body text is not the only thing in a
         # dialog a user reads — a button is the thing they act on, and offering to "leave
         # running" something that is about to stop is the same false promise one line down.
         box.setWindowTitle("Still in progress")
-        box.setText(_quit_message(active))
+        box.setText(_quit_message(active, waiting))
         cancel_quit = box.addButton(
             "Cancel runs && quit", QMessageBox.ButtonRole.AcceptRole
         )
@@ -2428,6 +2505,15 @@ class MainWindow(QMainWindow):
         if self._experiment is None:
             return {}
         return api_active.active_ids(self._experiment)
+
+    def _waiting_runs(self) -> dict[str, list[str]]:
+        """Those of :meth:`_active_runs` that wait in the job queue, keyed by run kind:
+        the quit prompt says of them that they start with Detail closed. A second look
+        at the same records, at the one moment `_active_runs` reads them on this thread.
+        """
+        if self._experiment is None:
+            return {}
+        return api_active.waiting_ids(self._experiment)
 
     def _cancel_all_active(self, active: dict[str, list[str]]) -> None:
         """Cancel every active run (blocking — we're quitting, so the workers must

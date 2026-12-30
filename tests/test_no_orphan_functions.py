@@ -70,8 +70,6 @@ _ORPHANS_WITH_REASONS = {
     "app's button (#287)",
     "start_anyway_figures": "the three figures of that question, read by the "
     "scheduler's rule so no surface works them out; same callers as the question",
-    "waiting_ids": "the pending runs of one experiment (§6 *The listing*); its caller "
-    "is the app's quit prompt (#287), which tells waiting work from running work",
     "merge_shapes": _SHAPES,
     "shape_matches": _SHAPES,
     "match_curve": "called by evaluation drivers kept outside this repository",

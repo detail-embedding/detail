@@ -166,6 +166,172 @@ def test_the_quit_dialog_offers_to_leave_running_only_what_survives(qapp, monkey
 
 
 # --------------------------------------------------------------------------- #
+# The quit prompt and the job queue (DESIGN_PLAN.md §6 *Restarts*)
+# --------------------------------------------------------------------------- #
+#
+# **The same class, a second time.** A run that waits in the queue is not "still in progress":
+# nothing of it runs, and it starts by itself with Detail closed. Counted among the runs that
+# "keep running in the background", it is a sentence about an outcome the code does not produce.
+# So the waiting runs have a line of their own, and are counted in no other sentence.
+
+ONE_WAITING = (
+    "1 run is waiting in the queue. It starts when a GPU is free, with Detail closed."
+)
+THREE_WAITING = "3 runs are waiting in the queue. They start when a GPU is free, with Detail closed."
+TWO_RUNNING = (
+    "2 run(s) are still in progress. They keep running in the background if you quit "
+    "without cancelling them."
+)
+ONE_IMPORTING = (
+    "1 import(s) are still in progress. Imports stop when you quit and cannot be "
+    "resumed — the recordings will be marked failed."
+)
+MIXED = (
+    "3 process(es) are still in progress. 1 run(s) keep going in the background if you "
+    "quit; 2 import(s) stop and cannot be resumed."
+)
+
+#: What is in flight, which of it waits in the queue, and the whole message.
+_QUIT_MIXES = {
+    "one waiting": ({"run": ["run_03"]}, {"run": ["run_03"]}, ONE_WAITING),
+    "three waiting, of two kinds": (
+        {"run": ["run_03", "run_04"], "model": ["model_002"]},
+        {"run": ["run_03", "run_04"], "model": ["model_002"]},
+        THREE_WAITING,
+    ),
+    "running and one waiting": (
+        {"run": ["run_01", "run_02", "run_03"]},
+        {"run": ["run_03"]},
+        f"{TWO_RUNNING}\n\n{ONE_WAITING}",
+    ),
+    "running and three waiting": (
+        {"run": ["run_01", "run_03", "run_04"], "analysis_run": ["an_01", "an_02"]},
+        {"run": ["run_03", "run_04"], "analysis_run": ["an_02"]},
+        f"{TWO_RUNNING}\n\n{THREE_WAITING}",
+    ),
+    "importing and one waiting": (
+        {"import": ["rec_01"], "run": ["run_03"]},
+        {"run": ["run_03"]},
+        f"{ONE_IMPORTING}\n\n{ONE_WAITING}",
+    ),
+    "running, importing and one waiting": (
+        {"run": ["run_01", "run_03"], "import": ["rec_01", "rec_02"]},
+        {"run": ["run_03"]},
+        f"{MIXED}\n\n{ONE_WAITING}",
+    ),
+    # None waiting: the sentences are what they were before the queue.
+    "running, none waiting": ({"run": ["run_01", "run_02"]}, {}, TWO_RUNNING),
+    "importing, none waiting": ({"import": ["rec_01"]}, {}, ONE_IMPORTING),
+    "running and importing, none waiting": (
+        {"run": ["run_01"], "import": ["rec_01", "rec_02"]},
+        {},
+        MIXED,
+    ),
+}
+
+
+@pytest.mark.parametrize("mix", sorted(_QUIT_MIXES))
+def test_the_quit_prompt_counts_waiting_runs_in_a_line_of_their_own(mix):
+    in_flight, waiting, said = _QUIT_MIXES[mix]
+    assert _quit_message(in_flight, waiting) == said
+    if not waiting:
+        assert _quit_message(in_flight) == said, "one argument says what it always did"
+
+
+def _a_record(experiment, run_id: str, status: str) -> None:
+    from detail.storage import runs as runs_store
+
+    runs_store.write_run(
+        experiment.dir,
+        run_id,
+        {
+            "id": run_id,
+            "module_id": "detection",
+            "recording_ids": [],
+            "per_recording": {},
+            "config": {},
+            "status": status,
+            "created_at": "2026-01-01T00:00:00Z",
+        },
+    )
+
+
+def test_quitting_asks_with_the_waiting_runs_told_apart(qapp, tmp_path, monkeypatch):
+    """Through the close of the window: the prompt's own text, from the records of the open
+    experiment. An import that waits in the app's own import queue also reads ``pending``;
+    it is not in the job queue, and is not said to start with Detail closed."""
+    from PyQt6.QtGui import QCloseEvent
+    from PyQt6.QtWidgets import QMessageBox
+
+    from detail.gui.app import MainWindow
+    from detail.storage import locations
+
+    monkeypatch.setattr(locations, "experiments_root", lambda: tmp_path)
+    experiment = Experiment.create("p", tmp_path)
+    _a_record(experiment, "run_001", "running")
+    _a_record(experiment, "run_002", "pending")
+    recording = experiment.create_recording("recording_001")
+    recording_store.set_import_status(recording.dir, "queued")  # it reads `pending`
+    assert active.active_ids(experiment)["import"] == ["recording_001"]
+    assert active.waiting_ids(experiment) == {"run": ["run_002"]}
+    window = MainWindow()
+    window._status_timer.stop()
+    window._experiment = experiment
+    shown = {}
+
+    def capture(box):
+        shown["text"] = box.text()
+        shown["buttons"] = [button.text() for button in box.buttons()]
+        return 0  # dismissed: "Don't quit"
+
+    monkeypatch.setattr(QMessageBox, "exec", capture)
+    event = QCloseEvent()
+    window.closeEvent(event)
+
+    assert not event.isAccepted()
+    assert shown["text"] == (
+        "2 process(es) are still in progress. 1 run(s) keep going in the background if "
+        f"you quit; 1 import(s) stop and cannot be resumed.\n\n{ONE_WAITING}"
+    )
+    assert any("Leave running" in text for text in shown["buttons"])
+    window._experiment = None  # nothing left to ask about when the test closes it
+    window.close()
+
+
+@pytest.mark.parametrize(
+    "choice, cancelled", [("leave", []), ("cancel_quit", ["run_001", "run_002"])]
+)
+def test_leaving_keeps_the_waiting_runs_queued_and_cancelling_cancels_them_too(
+    qapp, tmp_path, monkeypatch, choice, cancelled
+):
+    from PyQt6.QtGui import QCloseEvent
+
+    from detail.gui.app import MainWindow
+    from detail.storage import locations
+
+    monkeypatch.setattr(locations, "experiments_root", lambda: tmp_path)
+    experiment = Experiment.create("p", tmp_path)
+    _a_record(experiment, "run_001", "running")
+    _a_record(experiment, "run_002", "pending")
+    window = MainWindow()
+    window._status_timer.stop()
+    window._experiment = experiment
+    asked, called = [], []
+    monkeypatch.setattr(experiment, "cancel_run", called.append)
+    monkeypatch.setattr(
+        MainWindow,
+        "_confirm_quit",
+        lambda self, in_flight, waiting: asked.append((in_flight, waiting)) or choice,
+    )
+    event = QCloseEvent()
+    window.closeEvent(event)
+
+    assert event.isAccepted()
+    assert asked == [({"run": ["run_001", "run_002"]}, {"run": ["run_002"]})]
+    assert called == cancelled
+
+
+# --------------------------------------------------------------------------- #
 # The page
 # --------------------------------------------------------------------------- #
 
