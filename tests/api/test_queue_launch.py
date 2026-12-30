@@ -1037,7 +1037,7 @@ def test_a_launch_says_everything_its_step_reads(
         assert step["inputs"] == reads
 
 
-def test_a_stage_reads_the_runs_it_builds_on_a_trained_model_and_an_example_set():
+def test_a_stage_reads_the_runs_it_builds_on_its_own_model_and_an_example_set():
     """Each real stage, by what it declares (``lineage_ref`` and ``aux_refs``) and the
     two things a config names beside runs. What a config leaves empty is not read."""
     import_runner_modules(api_experiment._PIPELINE_RUNNERS)
@@ -1049,6 +1049,20 @@ def test_a_stage_reads_the_runs_it_builds_on_a_trained_model_and_an_example_set(
         on,
         {"weights_source": "trained", "model_id": "model_004"},
     ) == [_read(None, "model", "model_004")]
+    # A model of the computer's catalog, imported or promoted, is read the same.
+    for module_id in ("detection", "keypoint_detect"):
+        config = {"weights_source": "imported", "model_id": "rat_v2"}
+        assert _read(None, "model", "rat_v2") in reads(
+            PROCESSING_MODULES[module_id], on, config
+        )
+    assert (
+        reads(
+            PROCESSING_MODULES["detection"],
+            on,
+            {"weights_source": "pretrained", "model_id": "sam3"},
+        )
+        == []
+    )
     assert reads(
         PROCESSING_MODULES["tracking"], on, {"detection_run_id": "det_02"}
     ) == [_read(on, "detection", "det_02")]

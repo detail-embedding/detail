@@ -230,6 +230,50 @@ def test_restore_from_zip_brings_a_keypoint_model_back_and_names_its_skeleton(
     assert "rat_pose" in _cells(page._your, 0)  # the table was refreshed
 
 
+@pytest.mark.parametrize("surface", ["manager", "detail page", "experiment"])
+def test_a_model_queued_work_will_use_is_kept_and_the_page_says_why(
+    qapp, tmp_path, monkeypatch, surface
+):
+    """The three buttons that remove a catalog model: each shows the refusal, and the
+    model stays. Raised out of the click, it would end the app."""
+    from types import SimpleNamespace
+
+    from detail.models import imported as imported_store
+
+    _import_stub_model(tmp_path, monkeypatch, name="operant_v2")
+    refusal = "model operant_v2 is used by detection run_015 waiting in the queue"
+
+    def refuse(model_id):
+        raise ValueError(refusal)
+
+    monkeypatch.setattr(api_models, "remove_imported_model", refuse)
+    said = []
+    monkeypatch.setattr(
+        pages.QMessageBox, "question", lambda *a: pages.QMessageBox.StandardButton.Yes
+    )
+    monkeypatch.setattr(pages.QMessageBox, "critical", lambda *a: said.append(a[2]))
+    if surface == "manager":
+        page = pages.ModelManagerPage(
+            None, lambda m: None, lambda k: None, lambda h: None
+        )
+        page._your.view.selectRow(0)
+        page._delete_selected()
+    elif surface == "detail page":
+        left = []
+        page = pages.GlobalModelDetailPage(
+            "operant_v2", on_deleted=lambda: left.append(1)
+        )
+        page._delete()
+        assert left == []
+    else:
+        row = SimpleNamespace(id="operant_v2", source="imported")
+        page = pages.GlobalModelsPage()
+        monkeypatch.setattr(page, "_selected", lambda: row)
+        page._remove_imported()
+    assert said == [refusal]
+    assert "operant_v2" in imported_store.discover()
+
+
 def test_restoring_a_model_whose_skeleton_is_known_says_it_matched(
     qapp, tmp_path, monkeypatch
 ):

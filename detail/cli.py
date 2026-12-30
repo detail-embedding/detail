@@ -5890,7 +5890,7 @@ def model_remove(model_id: str) -> None:
 
     try:
         api_models.remove_imported_model(model_id)
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         raise click.ClickException(str(e))
     click.echo(f"removed imported model: {model_id}")
 

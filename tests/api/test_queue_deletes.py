@@ -51,6 +51,11 @@ changed what waiting work reads without being one of the deletes that asked:
 reads, as every export lists its subject, and the delete of an analysis asked only
 whether the analysis itself waits. It went ahead, and the export found nothing to write.
 
+**A model of the computer's catalog was another.** A detection run or a keypoint run
+that names an imported or a promoted model said nothing of it to the queue: only a model
+trained in the experiment was listed. And the catalog's own delete asked nobody. It
+belongs to no experiment, so it asks about the queued work of all of them.
+
 One test for each row of the design text's table (:data:`ROWS`). Each writes
 ``queue.json`` by hand with the entry that reads the target, as its launch would have
 added it, and the record of that entry's run (``tests/queue_files.py``). No scheduler
@@ -65,14 +70,19 @@ from pathlib import Path
 
 import pytest
 
+from detail.api import experiment as api_experiment
+from detail.api import models as api_models
 from detail.api import queue as api_queue
 from detail.api.experiment import Experiment
 from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.errors import UnreadableFileError
 from detail.core.skeleton import Skeleton
+from detail.executor.runners import PROCESSING_MODULES
+from detail.models import imported as imported_store
 from detail.storage import example_sets as example_store
 from detail.storage import export as export_store
 from detail.storage import locations
+from detail.storage import models as models_store
 from detail.executor import local
 from detail.storage import queue_store
 from detail.storage import spatial as spatial_store
@@ -658,6 +668,72 @@ def test_a_delete_asks_the_queue_by_any_spelling_of_the_experiment(
     with pytest.raises(ValueError, match="waiting in the queue"):
         Experiment(experiment.dir.name).delete_dataset("dataset_001")
     assert target.exists()
+
+
+# --------------------------------------------------------------------------- #
+# a model of the computer's catalog, which no experiment holds
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def catalog_model() -> Path:
+    """A model of the catalog, as an import or a promote leaves it."""
+    folder = imported_store.model_dir("rat_v2")
+    models_store.write_model_yaml(folder, {"id": "rat_v2", "status": "complete"})
+    return folder
+
+
+def _a_detection_with_the_catalog_model(experiment: Experiment) -> dict:
+    """The entry of a detection run that will use it, its ``inputs`` made as its launch
+    makes them, from the recording's checked config."""
+    reads = api_experiment._processing_inputs(
+        PROCESSING_MODULES["detection"],
+        "recording_001",
+        {"weights_source": "imported", "model_id": "rat_v2"},
+    )
+    entry = _a_queued_detection(experiment)
+    entry["steps"][0]["inputs"] = reads
+    return entry
+
+
+@pytest.mark.parametrize("remove", ["the catalog's", "the experiment's"])
+def test_a_catalog_model_is_not_removed_while_queued_work_will_use_it(
+    experiment, catalog_model, remove
+):
+    entry = _a_detection_with_the_catalog_model(experiment)
+    _detection_record(experiment, "pending")
+    queue_files.write_queue([queue_files.listed(entry)])
+    delete = (
+        api_models.remove_imported_model
+        if remove == "the catalog's"
+        else experiment.remove_imported_model
+    )
+    with pytest.raises(ValueError) as refused:
+        delete("rat_v2")
+    assert str(refused.value) == (
+        "model rat_v2 is used by detection run_015 waiting in the queue (detection)."
+        + _FIRST
+    )
+    assert catalog_model.exists()
+
+    _detection_record(experiment, "cancelled")  # its entry is still listed for a tick
+    delete("rat_v2")
+    assert not catalog_model.exists()
+
+
+def test_a_catalog_model_is_kept_for_the_queued_work_of_every_experiment(
+    experiment, catalog_model, tmp_path
+):
+    """The model that goes is every experiment's, so the first entry that uses it
+    refuses, whichever experiment it is of; and one that uses another does not."""
+    another = Experiment.create("another", tmp_path)
+    unrelated = _a_queued_detection(experiment, (None, "model", "mouse_v1"))
+    entry = _a_detection_with_the_catalog_model(experiment)
+    entry["experiment_dir"] = queue_store.experiment_key(another.dir)
+    queue_files.write_queue([queue_files.listed(unrelated), queue_files.listed(entry)])
+    with pytest.raises(ValueError, match="model rat_v2 is used by detection run_015"):
+        api_models.remove_imported_model("rat_v2")
+    queue_files.write_queue([queue_files.listed(unrelated)])
+    api_models.remove_imported_model("rat_v2")
+    assert not catalog_model.exists()
 
 
 # --------------------------------------------------------------------------- #

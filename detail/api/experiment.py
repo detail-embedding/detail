@@ -458,8 +458,9 @@ def _reads_recordings(recording_ids: Iterable[str]) -> list[dict]:
 def _processing_inputs(module, recording_id: str | None, checked: Mapping) -> list:
     """What one recording's job of a processing run reads, off its checked config: the
     run of each stage the module builds on (its ``lineage_ref`` and ``aux_refs``, the
-    one declaration ``api/run_spec.py`` resolves a run's inputs through), a trained
-    model the config names, an example set it names (a keypoint run keeps a copy
+    one declaration ``api/run_spec.py`` resolves a run's inputs through), a model of
+    the user's that the config names (trained in the experiment, or of this computer's
+    catalog, imported or promoted: the two never share an id), an example set it names (a keypoint run keeps a copy
     of the set's marks, and reads its frames from the set when it starts), and the
     arenas it names in that recording (``arena_ids``, a tracking run's).
 
@@ -478,7 +479,8 @@ def _processing_inputs(module, recording_id: str | None, checked: Mapping) -> li
         for upstream, ref_field in refs
         if checked.get(ref_field)
     ]
-    if checked.get("weights_source") == "trained" and checked.get("model_id"):
+    own_model = checked.get("weights_source") in ("trained", "imported")
+    if own_model and checked.get("model_id"):
         reads.append(_reads(None, "model", checked["model_id"]))
     if checked.get("example_set_id"):
         reads.append(_reads(None, EXAMPLE_SET_INPUT, checked["example_set_id"]))
@@ -8051,5 +8053,6 @@ class Experiment:
         return api_models.imported_models()
 
     def remove_imported_model(self, model_id: str) -> None:
-        """Delete a machine-global imported model (raises if absent)."""
+        """Delete a machine-global imported model (raises if absent, and while queued
+        work of any experiment will use it)."""
         api_models.remove_imported_model(model_id)

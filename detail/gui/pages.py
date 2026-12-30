@@ -3261,8 +3261,19 @@ class ModelManagerPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        api_models.remove_imported_model(model.id)
-        self.refresh()
+        if _remove_catalog_model(self, "Delete model", model.id):
+            self.refresh()
+
+
+def _remove_catalog_model(widget: QWidget, title: str, model_id: str) -> bool:
+    """Delete a model of the catalog, for each page that offers it. A refusal (queued
+    work will use the model) is shown, and the answer is whether the model went."""
+    try:
+        api_models.remove_imported_model(model_id)
+    except (ValueError, FileNotFoundError) as exc:
+        QMessageBox.critical(widget, title, str(exc))
+        return False
+    return True
 
 
 def _export_model_dialog(widget: QWidget, model_id: str) -> None:
@@ -3786,7 +3797,8 @@ class GlobalModelDetailPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        api_models.remove_imported_model(self._model_id)
+        if not _remove_catalog_model(self, "Delete model", self._model_id):
+            return
         if self._on_deleted is not None:
             self._on_deleted()
 
@@ -4578,8 +4590,8 @@ class GlobalModelsPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        api_models.remove_imported_model(row.id)
-        self._rebuild_table()
+        if _remove_catalog_model(self, "Remove model", row.id):
+            self._rebuild_table()
 
 
 class _ImportSpatialDialog(Dialog):

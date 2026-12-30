@@ -4646,6 +4646,7 @@ There is one queue per user account, and the experiment lock is per computer, so
 | `Recording.delete_arena`, `Recording.clear_arenas` (every way an arena is removed or replaced: the app's save of a redrawn arena clears first) | a queued tracking run will keep to the arena in that recording: its launch lists the `arena_ids` of each recording's checked config. The region is read when the job starts, and until then no tracking run in `recording.yaml` locks the arena (`Recording.arena_dependents`). An arena's id is given out again once it is free, so an arena cleared and redrawn under a waiting run came back under the same id and the run kept to the new region without a word |
 | `Experiment.delete_dataset` | a queued training reads it; or a distill run that has not ended names it as the dataset its labeling made (*What a distill makes*, below) |
 | `Experiment.delete_model` | a queued detection, training resume or keypoint run uses it; or a distill run that has not ended names it as the model its training made |
+| `remove_imported_model` (`api/models.py` and `Experiment`): a model of the computer's catalog, imported or promoted | a queued detection or keypoint run **of any experiment** uses it. It is an input like a model trained in the experiment, `{recording_id: null, module_id: "model", run_id: model id}`: a catalog id is never `model_NNN`, so the two are never taken for each other. Only this account's queue is asked: another account's runs are found through their experiment, and the catalog knows of none |
 | `Experiment.delete_analysis` | a queued export reads it |
 | `Experiment.delete_analysis`, `delete_export`, `delete_distill` | their own entry is unfinished (cancel or remove it first) |
 | `Experiment.delete`, and an import that replaces the experiment (`Experiment.import_archive(replace=True)`) | any unfinished entry belongs to the experiment. The import deletes the same folder, so it asks the same question (`_refuse_while_work_is_queued`), where it asks the lock: before its extract, and again just before it deletes |
@@ -4659,7 +4660,7 @@ There is one queue per user account, and the experiment lock is per computer, so
 
 The message, in the style of today's refusals: `{target} is used by {what} waiting in the queue ({entry_label}). Remove that work from the queue, or let it finish, first.`
 
-One call answers every row: `Queue.readers_of(experiment_dir, *, recording_id=None, run=None) -> list[QueueEntry]`, the unfinished entries that read the target: a step whose `inputs` name the run (`run` is `(module_id, run_id)`, or a single job's `(kind, run_id)`), or, for a recording, any unfinished piece on it. A step's `inputs` are resolved at the add by the one resolver of what a run reads (`api/run_spec.py`, through each module's `lineage_ref` and `aux_refs`), so a later change to how a record names the run it reads changes `inputs` with it.
+One call answers every row: `Queue.readers_of(experiment_dir, *, recording_id=None, run=None) -> list[QueueEntry]` (`experiment_dir=None` for every experiment), the unfinished entries that read the target: a step whose `inputs` name the run (`run` is `(module_id, run_id)`, or a single job's `(kind, run_id)`), or, for a recording, any unfinished piece on it. A step's `inputs` are resolved at the add by the one resolver of what a run reads (`api/run_spec.py`, through each module's `lineage_ref` and `aux_refs`), so a later change to how a record names the run it reads changes `inputs` with it.
 
 #### When a copy is removed, with the queue
 
@@ -8832,7 +8833,7 @@ class Queue:
     def cancel(self, entry_id: str, *, recording_id: str | None = None) -> None: ...
     def set_cpu_slots(self, n: int) -> None: ...
     def gpu_holder(self, gpu_index: int) -> QueueEntry | None: ...
-    def readers_of(self, experiment_dir: Path | str, *, recording_id: str | None = None,
+    def readers_of(self, experiment_dir: Path | str | None, *, recording_id: str | None = None,
                    run: tuple[str, str] | None = None) -> list[QueueEntry]: ...
     def restart_notice(self, *, for_command: bool = False) -> str | None: ...
     def rebuilt_notice(self) -> str | None: ...
