@@ -59,6 +59,8 @@ from detail.configs.queue import QueueSettings
 from detail.configs.queue import default_cpu_slots
 from detail.core import processes
 from detail.core.dataclasses import ACTIVE_STATUSES
+from detail.core.errors import CodeChangedError
+from detail.core.errors import CodeCopyError
 from detail.core.errors import QueueError
 from detail.core.errors import StoredFormatError
 from detail.executor import local
@@ -1152,8 +1154,17 @@ class Queue:
                 experiment = held.enter_context(self._experiment_of(raw))
             except (OSError, ValueError, experiment_lock.ExperimentInUseError):
                 # Its records cannot be written from here. The queue is still told,
-                # so nothing more of the entry is started on this computer.
-                queue_store.tell_cancel(entry_id, recording_id=recording_id)
+                # so nothing more of the entry is started on this computer. An error
+                # of the telling (for one recording it can raise) must not take the
+                # place of the first: the caller is told why nothing was cancelled.
+                with contextlib.suppress(
+                    OSError,
+                    QueueError,
+                    CodeChangedError,
+                    CodeCopyError,
+                    experiment_lock.ComputerIdError,
+                ):
+                    queue_store.tell_cancel(entry_id, recording_id=recording_id)
                 raise
             if recording_id is None:
                 self._cancel_whole(experiment, entry_id, step)
