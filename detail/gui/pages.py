@@ -6640,9 +6640,10 @@ class RunDetailPage(QWidget):
             if spec is not None:
                 seed["upstream_specs"] = {module_id: spec}
         dialog = LaunchRunDialog(self._experiment, parent=self, seed=seed)
+        # Accepted with no handle is a run that was added while the queue did not answer:
+        # the shell refreshes its lists and opens no run page for it.
         if (
             dialog.exec() == QDialog.DialogCode.Accepted
-            and dialog.run_handle is not None
             and self._on_run_launched is not None
         ):
             self._on_run_launched(dialog.run_handle)

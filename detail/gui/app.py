@@ -958,6 +958,29 @@ class MainWindow(QMainWindow):
                     self._tree.setCurrentItem(child)
                     return
 
+    def _refresh_lists_after_queued(self) -> None:
+        """A launch window closed with no handle: the run was added and the queue had not
+        answered yet (``launch.launch_in_background``). Its record exists, so the rail
+        and the list on screen show it; no run page is opened, since nothing has started.
+
+        A list page that cannot re-read itself in place is shown again.
+        """
+        self._refresh_active_experiment()
+        page = self._content.currentWidget()
+        if isinstance(page, gui_pages.ExperimentRunsPage):
+            self._show(
+                gui_pages.ExperimentRunsPage(
+                    self._experiment, self._open_run, self._on_run_launched
+                ),
+                self._experiment.name,
+            )
+        elif isinstance(page, gui_pages.ExperimentAnalysisPage):
+            self._open_analysis()
+        elif isinstance(page, gui_pages.DatasetsPage):
+            self._open_datasets()
+        else:
+            self._refresh_shown()
+
     def _refresh_training(self) -> None:
         """A dataset, model or distill run was added or removed: re-read the rail's Datasets
         and Models folders, and the page on screen if it lists them (the Models page, the
@@ -1793,6 +1816,7 @@ class MainWindow(QMainWindow):
 
     def _on_run_launched(self, handle) -> None:
         if handle is None:
+            self._refresh_lists_after_queued()
             return
         self._refresh_active_experiment()  # the new run appears under Runs
         self._show(
@@ -1870,6 +1894,7 @@ class MainWindow(QMainWindow):
 
     def _on_dataset_launched(self, handle) -> None:
         if handle is None:
+            self._refresh_lists_after_queued()
             return
         self._refresh_training()  # the new dataset appears under Datasets
         self._show(
@@ -1884,6 +1909,7 @@ class MainWindow(QMainWindow):
 
     def _on_model_launched(self, handle) -> None:
         if handle is None:
+            self._refresh_lists_after_queued()
             return
         self._refresh_training()  # the new model appears under Models
         self._show(
@@ -1969,6 +1995,7 @@ class MainWindow(QMainWindow):
 
     def _on_distill_launched(self, handle) -> None:
         if handle is None:
+            self._refresh_lists_after_queued()
             return
         # A distill can be launched for any experiment from the machine-global Distill
         # surface — switch to the run's experiment so its Distill subtree follows it.
@@ -2032,6 +2059,7 @@ class MainWindow(QMainWindow):
 
     def _on_analysis_launched(self, handle) -> None:
         if handle is None:
+            self._refresh_lists_after_queued()
             return
         self._refresh_active_experiment()  # the new run appears under Analysis
         self._show(
