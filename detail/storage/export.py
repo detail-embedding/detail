@@ -1018,8 +1018,11 @@ def _connect_found_video(staged: Path, found: list[_FoundRoot]) -> None:
 
     renamed: dict[str, tuple[str, Path]] = {}
     for root in found:
-        if not root.taken:
-            video_roots.register_video_root(root.alias, root.directory)
+        # `taken` is what the search saw, which can be minutes old: a name it found free is
+        # asked for again in the step that registers it, never re-pointed.
+        if not root.taken and video_roots.register_video_root_if_free(
+            root.alias, root.directory
+        ):
             continue
         alias = video_roots.resolve_or_register_root(root.directory)
         inside = root.directory.resolve().relative_to(
@@ -1231,6 +1234,15 @@ def import_experiment(
             STAGE_PLACING,
             "replacing the existing experiment" if dest.exists() else experiment_id,
         )
+        # Whether the target is free was asked before the extract, which can be minutes ago:
+        # asked again here, where it is acted on, and before a root is registered. Without
+        # `replace`, an experiment made in the meantime is someone's, never deleted.
+        if dest.exists() and not replace:
+            raise ExperimentExistsError(
+                f"experiment {experiment_id!r} already exists; it was created while this "
+                "import was working. Pass replace=True to overwrite it",
+                replace_losses(manifest, dest),
+            )
         _connect_found_video(staged, found)
         if dest.exists():
             experiment_lock.refuse_if_held_elsewhere(dest)

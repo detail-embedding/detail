@@ -2062,6 +2062,48 @@ def test_relink_registers_the_parts_root_when_this_machine_lacks_it(
     assert [r.verify_videos() for r in recs] == [[], []]
 
 
+def test_relink_never_repoints_a_root_registered_while_it_looked(tmp_path, monkeypatch):
+    # The part's root was not registered here when Locate looked; before Locate registers it,
+    # another process (an import of a local folder of the same name) does. Re-pointing the
+    # name would move that import's recordings into this folder, so the located file gets a
+    # root of its own. The class is in tests/storage/test_video_roots.py.
+    from detail.storage import video_roots
+
+    root = _register_root(tmp_path, monkeypatch)
+    src = root / "day1" / "m0.mp4"
+    _write_video(src, n_frames=4)
+    recording = _make_recording(tmp_path)
+    recording.add_video_part(src, storage="reference", video_root="nas")
+    _forget_video_roots(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "mounted" / "library"
+    elsewhere.parent.mkdir()
+    root.rename(elsewhere)
+    theirs = tmp_path / "local" / "nas"
+    theirs.mkdir(parents=True)
+    real = video_roots.list_video_roots
+    looked = []
+
+    def look_then_another_process_registers():
+        found = real()
+        if not looked:
+            video_roots.register_video_root("nas", theirs)
+        looked.append(found)
+        return found
+
+    monkeypatch.setattr(
+        video_roots, "list_video_roots", look_then_another_process_registers
+    )
+
+    registered = recording.relink_video_part(0, elsewhere / "day1" / "m0.mp4")
+
+    assert looked[0] == {}, "the root was registered before Locate looked"
+    assert video_roots.video_root("nas") == theirs.resolve()
+    assert registered == "day1"
+    part = recording_store.read_recording(recording.dir)["video"]["files"][0]
+    assert part["source"] == {"root": "day1", "rel": "m0.mp4"}
+    assert recording.verify_videos() == []
+
+
 def test_relink_registers_the_new_folder_when_no_root_holds_it(tmp_path, monkeypatch):
     root = _register_root(tmp_path, monkeypatch)
     src = root / "m.mp4"

@@ -141,7 +141,7 @@ detail/
 │   │                     # forget_document(path): a writer drops its own entry
 │   ├── locations.py      # this machine's folders (§2); read_storage() is the sole reader of
 │   │                     # storage.yaml — one parse per change on disk, a stat per lookup
-│   ├── roots.py          # the alias maps in storage.yaml; register_root is its only writer
+│   ├── roots.py          # the alias maps in storage.yaml; _editing is its only writer
 │   ├── dirscan.py        # one enumeration per listing, instead of a stat per field;
 │   │                     # Listing / UnreadableEntry: what a listing read and what it could not
 │   ├── unreadable_items.py # every item of an experiment that cannot be read, by kind
