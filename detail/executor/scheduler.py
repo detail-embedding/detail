@@ -98,6 +98,9 @@ SCHEDULER_LOG_MAX_BYTES = 5 * 1024 * 1024
 PROGRESS_EVERY_S = 2  # a progress request sets an entry's text at most this often
 QUEUE_READ_TRY_S = 5  # how long a starting scheduler tries a queue.json it is refused
 REQUEST_READ_TRY_S = 30  # how long a request whose read is refused is tried again
+#: An experiment whose hold took longer than a tick to fail is left alone for this many
+#: times as long, so that it takes at most a tenth of the scheduler's time.
+SLOW_HOLD_REST = 10
 
 #: Read at start: replaces :data:`SCHEDULER_IDLE_EXIT_S`. The seam that lets a test's
 #: scheduler exit soon.
@@ -593,6 +596,8 @@ class Scheduler:
         # reason their entries wait for), and those whose hold the keeper found lost.
         self._held: set[str] = set()
         self._not_taken: dict[str, dict] = {}
+        # An experiment whose hold was slow to fail -> when it is tried again.
+        self._hold_again: dict[str, float] = {}
         self._lost: set[str] = set()
         self._lost_lock = threading.Lock()
         # What one tick decides and the next steps of the same tick read.
@@ -2120,12 +2125,20 @@ class Scheduler:
         seconds before it refuses it, and asked at every tick that was five seconds a
         tick for each such experiment, in which no request of anyone was answered. The
         next tick is the second look.
+
+        **An experiment that is slow to refuse is not tried at each tick.** A folder on
+        a network path that is gone answers after 21 s (measured on Windows). After a
+        try that failed and took longer than a tick, it is left alone for
+        ``SLOW_HOLD_REST`` times as long.
         """
         wanted = {str(entry.get("experiment_dir")) for entry in self._acted()}
         with self._lost_lock:
             lost, self._lost = self._lost, set()
         self._held -= lost
         for key in sorted(wanted - self._held):
+            asked_at = time.monotonic()
+            if asked_at < self._hold_again.get(key, 0.0):
+                continue
             try:
                 experiment_lock.hold(key, wait=False)
             except experiment_lock.ExperimentInUseError as refused:
@@ -2144,10 +2157,15 @@ class Scheduler:
             else:
                 self._held.add(key)
                 self._not_taken.pop(key, None)
+                continue
+            now = time.monotonic()
+            if now - asked_at > SCHEDULER_TICK_S:
+                self._hold_again[key] = now + SLOW_HOLD_REST * (now - asked_at)
         for key in sorted(self._held - wanted):
             self._release(key)
         for key in set(self._not_taken) - wanted:
             del self._not_taken[key]
+            self._hold_again.pop(key, None)
 
     @staticmethod
     def _holder(key: str) -> experiment_lock.LockHolder | None:

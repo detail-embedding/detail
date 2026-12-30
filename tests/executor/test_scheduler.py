@@ -4530,6 +4530,58 @@ def test_an_experiment_whose_folder_cannot_be_reached_says_so_with_its_path(
     assert _states_of(entry) == ["running"] and experiment_lock.held_here(away)
 
 
+def test_an_experiment_that_is_slow_to_refuse_is_not_tried_at_every_tick(
+    make, exp, tmp_path, monkeypatch
+):
+    """A folder on a network path that is gone answers after 21 s (measured on
+    Windows). Tried at every tick, it took the scheduler's whole time, and every
+    request of every other experiment waited behind it. It now takes a tenth at most;
+    a folder that refuses at once is still tried at each tick."""
+    dead = queue_stand_in.experiment(tmp_path / "dead")
+    gone = queue_stand_in.experiment(tmp_path / "gone")
+    now, tried = [1000.0], []
+    hold = experiment_lock.hold
+    takes = {
+        queue_store.experiment_key(dead): 21.0,
+        queue_store.experiment_key(gone): 0.0,
+    }
+
+    def held(key, **kwargs):
+        if key not in takes:
+            return hold(key, **kwargs)
+        tried.append(Path(key).name)
+        now[0] += takes[key]
+        raise OSError(errno.EHOSTDOWN, "Host is down")
+
+    sched = make()
+    # Every wait of the scheduler is by this clock, which only the slow folder moves.
+    patch_module_time(monkeypatch, scheduler, monotonic=lambda: now[0])
+    monkeypatch.setattr(experiment_lock, "hold", held)
+    waits = queue_stand_in.job_entry(dead)
+    _add(sched, waits)
+    _add(sched, queue_stand_in.job_entry(gone))
+    ours = queue_stand_in.job_entry(exp, run_id="an_02")
+    _add(sched, ours)
+    assert tried.count("dead") == 1 and tried.count("gone") == 2
+    assert now[0] == 1021.0 and _states_of(ours) == ["running"]
+    # It goes on saying why it waits, and is tried again later: 210 s after the try.
+    assert _waiting_for(waits)[0] == "experiment_unreachable"
+    now[0] = 1021.0 + 209.0
+    assert sched.tick() and tried.count("dead") == 1
+    now[0] += 2.0
+    assert sched.tick() and tried.count("dead") == 2
+    # An entry that is added again once the last one left is tried at once.
+    assert _send(sched, "remove", {"entry_id": waits["id"]})["ok"]
+    waits = queue_stand_in.job_entry(dead)
+    _add(sched, waits)
+    assert tried.count("dead") == 3
+    # Back, it is taken at the next try.
+    del takes[queue_store.experiment_key(dead)]
+    now[0] += 211.0
+    assert sched.tick()
+    assert _states_of(waits) == ["running"]
+
+
 def test_a_hold_that_is_lost_stops_the_giving(make, exp):
     sched = make()
     assert _send(sched, "pause_queue")["ok"]
