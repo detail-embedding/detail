@@ -26,9 +26,12 @@ user set keeps working.
 
 **Who gives a process its GPUs.** The queue's scheduler calls :func:`grant_env` for a
 single job's worker, and a run's coordinator (``LocalExecutor.start``) for each recording's
-worker; both set ``DETAIL_QUEUE_ENTRY`` in what they start. A process the queue did not
-start (the app running a tool, a script that calls a runner) takes the nothing-given
-branch of each function here.
+worker; both set ``DETAIL_QUEUE_ENTRY`` in what they start. Both build the grant from
+what the piece holds in the queue's file since it was given (``queue_store.granted_gpus``),
+never from a reading taken when the worker is started: that reading may have failed, and
+a grant with no GPU starts a worker that the nothing-given branches below then send to
+GPUs by its own count. A process the queue did not start (the app running a tool, a
+script that calls a runner) takes the nothing-given branch of each function here.
 
 **Which GPUs a step may be given** is worked out when its run is added to the queue, by
 :func:`allowed_gpus`, from the run's compute choice. A ``CUDA_VISIBLE_DEVICES`` the user

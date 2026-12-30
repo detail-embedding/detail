@@ -69,6 +69,7 @@ from detail.core import processes
 from detail.core.errors import CodeChangedError
 from detail.core.errors import CodeCopyError
 from detail.core.errors import CodeCopyMissingError
+from detail.core.errors import GrantIdentityError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
 from detail.core.errors import StoredFormatError
@@ -1259,6 +1260,72 @@ def cancelled_pieces(entry: Mapping | None) -> frozenset[str]:
     """The keys of an entry's pieces that were cancelled one by one before they
     started (the state ``cancelled``). None for no entry."""
     return _piece_keys(entry, lambda piece: piece.get("state") == "cancelled")
+
+
+#: A piece's member, in ``queue.json``, that holds which GPUs the piece was given: for
+#: each, ``{index, uuid, name}`` as the reading it was given by had them. The scheduler
+#: writes it together with the piece's ``gpus`` (the same GPUs by number), at the give,
+#: in one place (``scheduler._hold_gpus``), and :func:`granted_gpus` reads it.
+GRANTED_GPUS = "granted_gpus"
+
+
+def granted_gpus(piece: Mapping) -> tuple[gpus.GrantedGpu, ...]:
+    """The GPUs a piece of ``queue.json`` was given, in the order given, from what the
+    piece itself holds. The one place a grant's GPUs are read off the queue's file.
+
+    **Nothing here looks at a reading of the computer's GPUs**, the file's own
+    ``gpus`` rows included: those are the scheduler's latest reading, and a worker is
+    started after the give, by which time a reading may have failed or changed. Looked
+    up there, a GPU the reading no longer listed was left out, and the worker started
+    with no GPU assigned while the queue's file said it had one
+    (``tests/executor/test_piece_gpus.py``).
+
+    Args:
+        piece: A piece, as ``queue.json`` holds it.
+
+    Raises:
+        GrantIdentityError: the numbers the piece lists (``gpus``) and the GPUs it
+            holds the identity of (``granted_gpus``) are not the same, one for one.
+            Only a file that a Detail from before the identity was kept wrote, or
+            that was edited by hand, holds such a piece.
+    """
+    listed = piece.get("gpus")
+    numbers = [
+        number
+        for number in (listed if isinstance(listed, list) else [])
+        if isinstance(number, int) and not isinstance(number, bool)
+    ]
+    rows = piece.get(GRANTED_GPUS)
+    held = [
+        gpus.GrantedGpu(index=row["index"], uuid=row["uuid"], name=row["name"])
+        for row in (rows if isinstance(rows, list) else [])
+        if _names_a_gpu(row)
+    ]
+    if [gpu.index for gpu in held] == numbers:
+        return tuple(held)
+    key = piece.get("key")
+    if numbers:
+        raise GrantIdentityError(
+            f"the queue lists GPU {', '.join(str(number) for number in numbers)} for "
+            f"{key} and does not hold which GPUs those are, so nothing was started "
+            "on them. Start the run again."
+        )
+    raise GrantIdentityError(
+        f"the queue lists no GPU for {key} and holds the identity of GPU "
+        f"{', '.join(str(gpu.index) for gpu in held)}, so nothing was started on "
+        "them. Start the run again."
+    )
+
+
+def _names_a_gpu(row: object) -> bool:
+    """Whether a row of a piece's ``granted_gpus`` says which GPU it is: a whole
+    number, a uuid and a name."""
+    if not isinstance(row, Mapping):
+        return False
+    index, uuid, name = row.get("index"), row.get("uuid"), row.get("name")
+    if isinstance(index, bool) or not isinstance(index, int):
+        return False
+    return isinstance(uuid, str) and bool(uuid) and isinstance(name, str)
 
 
 #: A piece's member, in ``queue.json``, that says the queue was asked to cancel the

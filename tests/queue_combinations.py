@@ -1093,6 +1093,10 @@ def _read(scene: Scene, case: Case, queue: dict, processes: dict) -> Reading:
     for each in queue.get("entries") or []:
         for step in each.get("steps") or []:
             for piece in step.get("pieces") or []:
+                # Whatever a case did to it, a piece's GPUs by number are those it
+                # holds the identity of (``tests/executor/test_piece_gpus.py``).
+                held = [gpu["index"] for gpu in piece.get("granted_gpus") or []]
+                assert held == (piece.get("gpus") or []), (case.name, piece)
                 if piece.get("state") not in ("done", "cancelled"):
                     taken.update(piece.get("gpus") or [])
     use = {row["index"]: row["use"] for row in queue.get("gpus") or []}
