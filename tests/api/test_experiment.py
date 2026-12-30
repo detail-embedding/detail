@@ -763,12 +763,55 @@ def test_a_recording_that_cannot_be_stopped_keeps_none_of_the_others_running(
         return rundir.read_status(folder).value
 
     assert [ended(sid) for sid in sids] == ["running", "cancelled", "cancelled"]
-    assert runs_store.read_run(experiment.dir, "run_001")["status"] == "running"
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["status"] == "running"
+    # What was stopped is in the run's record before the error is raised. It was
+    # written only at the end, which the error skips: the two stopped recordings went
+    # on saying ``running`` beside jobs that said ``cancelled``.
+    assert [record["per_recording"][sid]["status"] for sid in sids] == [
+        "running",
+        "cancelled",
+        "cancelled",
+    ], "the record does not say what the cancel stopped"
 
     broken.clear()
     experiment.cancel_run("run_001")
     assert ended("recording_001") == "cancelled"
     assert runs_store.read_run(experiment.dir, "run_001")["status"] == "cancelled"
+
+
+def test_a_cancel_whose_coordinator_cannot_be_stopped_leaves_the_record_to_it(
+    tmp_path, monkeypatch
+):
+    """The coordinator is alive, and it is the record's writer: it records each
+    recording as its worker ends. A second writer beside it would lose one of the two
+    writes. So here the cancel stops the recordings and writes nothing of them."""
+    from detail.api import experiment as api_experiment
+    from detail.core.errors import StillRunningError
+    from detail.executor import rundir
+
+    experiment = Experiment.create("proj", tmp_path)
+    sids = ["recording_001", "recording_002"]
+    per_recording = {}
+    for sid in sids:
+        experiment.create_recording(sid)
+        folder = experiment.get_recording(sid).dir / "tracking" / f"track_{sid}"
+        _write_job_json(folder, "running")
+        per_recording[sid] = {"run_id": f"track_{sid}", "status": "running"}
+    _write_run_record(experiment.dir, "run_001", "tracking", per_recording)
+
+    def still_runs(*_args):
+        raise StillRunningError("still runs")
+
+    monkeypatch.setattr(api_experiment, "kill_coordinator", still_runs)
+    with pytest.raises(StillRunningError):
+        experiment.cancel_run("run_001")
+
+    for sid in sids:
+        folder = experiment.get_recording(sid).dir / "tracking" / f"track_{sid}"
+        assert rundir.read_status(folder).value == "cancelled"
+    record = runs_store.read_run(experiment.dir, "run_001")
+    assert record["status"] == "running" and record["per_recording"] == per_recording
 
 
 def test_delete_run_removes_outputs_and_record(tmp_path):

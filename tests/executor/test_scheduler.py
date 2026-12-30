@@ -3074,6 +3074,39 @@ def test_the_loop_goes_on_through_a_write_that_fails(make, exp, monkeypatch):
         loop.end()
 
 
+def test_a_cancel_left_with_no_scheduler_is_applied_before_anything_is_started(
+    make, exp, monkeypatch
+):
+    """A run was cancelled while no scheduler ran and none could be started (a full
+    disk): its processes were stopped and its record says ``cancelled``, and the
+    file still lists its entry, which only a scheduler can take out. The cancel's
+    request stayed in the folder. The scheduler that starts next applies it in its
+    first tick, before it gives anything: the entry leaves and nothing is started
+    for it. That holds when the run was queued again since: the retry's ``add`` is a
+    later request, and its entry is the only one of the run that is started."""
+    cancelled = queue_stand_in.run_entry(exp, ("recording_001",), gpus_wanted=0)
+    _write_queue([cancelled], clean_exit=False, settings={"cpu_slots": 8})
+
+    def no_space(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(local, "start_scheduler", no_space)
+        assert queue_store.tell_cancel(cancelled["id"]) is False
+    assert [queue_store.read_request(p)["kind"] for p in _request_files()] == ["cancel"]
+    retried = queue_stand_in.run_entry(exp, ("recording_001",), gpus_wanted=0)
+    assert retried["id"] != cancelled["id"]
+    with monkeypatch.context() as patched:
+        patched.setattr(queue_store, "ensure_scheduler", lambda code=None: None)
+        queue_store.send_request("add", retried)
+    sched = make()
+    assert sched.tick()
+    assert _entry(cancelled) is None and _request_files() == []
+    (start,) = sched.starts.calls
+    assert start.kwargs["env"][queue_store.QUEUE_ENTRY_ENV] == retried["id"]
+    assert _states_of(retried) == ["starting"]
+
+
 def test_a_request_whose_answer_is_there_is_skipped_and_never_applied_twice(
     make, exp, monkeypatch
 ):
