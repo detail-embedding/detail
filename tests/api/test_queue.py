@@ -995,6 +995,28 @@ def test_a_one_recording_cancel_the_queue_was_not_told_of_is_an_error(
     assert runs_store.cancel_requested(experiment.dir, "run_001")
 
 
+def test_a_one_recording_cancel_of_an_experiment_that_cannot_be_opened_says_that(
+    experiment, tmp_path, monkeypatch
+):
+    """The entry's experiment cannot be opened, and the queue cannot be told either
+    (no scheduler runs, and none can be started from code that changed). The error
+    the caller gets is the first one, about the experiment: the second, raised while
+    the first was being handled, used to take its place."""
+    entry = queue_stand_in.run_entry(
+        experiment.dir,
+        ("recording_001", "recording_002"),
+        run_id="run_001",
+        module_id="tracking",
+    )
+    entry["experiment_dir"] = str(tmp_path / "deleted")
+    queue_files.write_queue([queue_files.listed(entry)])
+    updated = "Detail was updated. Restart Detail to start new runs."
+    monkeypatch.setattr(queue_store, "ask", _raises(CodeChangedError(updated)))
+
+    with pytest.raises(FileNotFoundError):
+        Queue.local().cancel(entry["id"], recording_id="recording_002")
+
+
 def test_a_run_cancelled_with_no_entry_is_cancelled_by_the_user(experiment):
     """The same records, and no queue that says a restart cut them off: today's cancel,
     in today's words."""
