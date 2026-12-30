@@ -215,7 +215,13 @@ def test_a_cut_off_job_that_is_cancelled_says_what_cut_it_off(tmp_path, monkeypa
     """A restart took its worker, and its ``job.json`` still says ``running``."""
     entry, run_dir = _waiting_job(tmp_path)
     queue_files.write_job_json(run_dir, "running", pid=queue_files.dead_pid())
-    cut = {"job": {"state": "cut_off", "reason": "cut off by a restart"}}
+    cut = {
+        "job": {
+            "state": "cut_off",
+            "reason": "cut off by a restart",
+            "was_cut_off": True,
+        }
+    }
     queue_files.write_queue([queue_files.listed(entry, state="cut_off", pieces=cut)])
     with queue_files.no_scheduler_answers(monkeypatch):
         cancel_run_dir(run_dir)

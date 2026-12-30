@@ -138,7 +138,13 @@ def _cut_off(entry: dict) -> dict:
             "text": "cut off by a restart; resume it to run it again",
         },
         status_text="cut off by a restart; resume it to run it again",
-        pieces={first: {"state": "cut_off", "reason": "cut off by a restart"}},
+        pieces={
+            first: {
+                "state": "cut_off",
+                "reason": "cut off by a restart",
+                "was_cut_off": True,
+            }
+        },
     )
 
 

@@ -1815,17 +1815,19 @@ def _with_pieces(experiment_dir, **pieces) -> dict:
 
 def test_the_pieces_a_restart_cut_off_and_those_cancelled_alone(experiment_dir):
     """What a cancel of the run needs of its entry. A cut-off piece that was resumed
-    waits again and keeps its reason until it starts: its job still says ``running``."""
-    cut = {"reason": queue_store.CUT_OFF_REASON}
+    waits again and keeps the mark until it starts: its job still says ``running``.
+    The mark is a member of its own: the reason is a sentence for a person, and a piece
+    is not told by its words."""
+    cut = {queue_store.WAS_CUT_OFF: True, "reason": "worded another way"}
     entry = _with_pieces(
         experiment_dir,
         recording_001={"state": "cut_off", **cut},
         recording_002={"state": "waiting", **cut},
-        recording_003={"state": "waiting", "reason": None},
+        recording_003={"state": "waiting", "reason": queue_store.CUT_OFF_REASON},
         recording_004={
             "state": "running",
             **cut,
-        },  # it started again: the reason is stale
+        },  # it started again: the mark is stale
         recording_005={"state": "cancelled", "status": "cancelled"},
         recording_006={"state": "done", "status": "cancelled"},
     )
@@ -1837,13 +1839,25 @@ def test_the_pieces_a_restart_cut_off_and_those_cancelled_alone(experiment_dir):
         assert queue_store.cancelled_pieces(nothing) == frozenset()
 
 
-def test_the_scheduler_writes_the_reason_a_cancel_reads():
-    """One text: the scheduler marks a cut-off piece with it, and a cancel tells a
-    cut-off piece that waits again by it."""
-    from detail.executor import scheduler
-
-    assert scheduler.CUT_OFF_REASON is queue_store.CUT_OFF_REASON
-    assert queue_store.CUT_OFF_REASON == "cut off by a restart"
+def test_nothing_is_decided_by_the_words_of_a_cut_off_piece():
+    """The class: a sentence written for a person, compared to decide something. The
+    scheduler and a cancel told a cut-off piece that waits again by its ``reason``, so
+    a changed wording would have run a cut-off job again in its old folder and lost a
+    cancel. The sentence is written in one place and compared nowhere."""
+    package = Path(queue_store.__file__).resolve().parents[1]
+    named = re.compile(r"(?:==|!=|\bin\b)\s*(?:\w+\.)?CUT_OFF_REASON\b")
+    compared = [
+        f"{path.name}:{number}"
+        for path in sorted(package.rglob("*.py"))
+        for number, line in enumerate(
+            path.read_text(encoding="utf-8-sig").splitlines(), start=1
+        )
+        if named.search(line)
+    ]
+    assert compared == []
+    # The scan would catch the two that were there.
+    assert named.search('if piece.get("reason") == CUT_OFF_REASON:')
+    assert named.search('and piece.get("reason") == queue_store.CUT_OFF_REASON),')
 
 
 def test_a_record_is_not_failed_as_unlisted_in_its_first_minute():
