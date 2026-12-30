@@ -618,10 +618,19 @@ def test_a_queue_file_that_cannot_be_read_leaves_the_row_as_it_was(
         _read_again(qapp, row)
 
     assert row.isVisibleTo(page) and _line(row) == WAITING_LINE
-    assert not _button(page, "Cancel run").isEnabled()
+    # The page's own cancel is given back: "nothing has started yet" was the last good
+    # reading's, and the run may have started since. The cancel does not need the queue.
+    cancel = _button(page, "Cancel run")
+    assert cancel.isEnabled() and cancel.toolTip() != NOTHING_STARTED
     said = [r for r in caplog.records if "could not read the job queue" in r.message]
     assert len(said) == 1, "one reason, logged once and not at every read"
     assert "run run_014" in said[0].getMessage()
+
+    # A reading that lands again and still says nothing has started greys it again.
+    queue_files.write_queue([queue_files.listed(entry)])
+    _read_again(qapp, row)
+    cancel = _button(page, "Cancel run")
+    assert not cancel.isEnabled() and cancel.toolTip() == NOTHING_STARTED
     page.close()
 
 
@@ -1051,15 +1060,17 @@ class _GoneHandle:
     error = None
 
 
-@pytest.mark.parametrize(
-    "worker", [workers.RunProgressWorker, workers.FitProgressWorker]
-)
-def test_a_stream_ends_when_its_runs_record_is_gone(qapp, worker):
-    """The record of a removed run is deleted while a page streams the run. That ends
-    the stream as a run that ended does. Raised on the worker's thread, it reached the
-    app's "Something went wrong" box from a thread that may open no box."""
+_WORKERS = [workers.RunProgressWorker, workers.FitProgressWorker]
+
+
+@pytest.mark.parametrize("worker", _WORKERS)
+def test_a_stream_ends_when_its_runs_record_is_gone(qapp, tmp_path, worker):
+    """The record of a removed run is deleted while a page streams the run: the run's
+    folder is gone. That ends the stream as a run that ended does. Raised on the
+    worker's thread, it reached the app's "Something went wrong" box from a thread that
+    may open no box."""
     receiver = QLabel()
-    stream = worker(_GoneHandle(), receiver=receiver)
+    stream = worker(_GoneHandle(), receiver=receiver, record_dir=tmp_path / "removed")
     finished = []
     stream.finished_run.connect(lambda *error: finished.append(error))
     stream.start()
@@ -1069,17 +1080,36 @@ def test_a_stream_ends_when_its_runs_record_is_gone(qapp, worker):
     assert finished[0] in ((), ("",))
 
 
-def test_the_streams_only_end_on_a_record_that_is_gone(qapp):
+@pytest.mark.parametrize("worker", _WORKERS)
+@pytest.mark.parametrize("known", [True, False])
+def test_a_missing_file_of_a_run_that_is_still_there_does_not_end_its_stream(
+    tmp_path, worker, known
+):
+    """A handle reads several files (the record, the progress file, a pid file), and a
+    ``FileNotFoundError`` from any of them was taken for "the run was removed": the
+    stream ended as finished and the page read "finished" from disk while the run went
+    on, with nothing left streaming it. It ends the stream only when the run's own
+    folder is gone. With the folder there, or when the worker was not told the folder,
+    the error leaves ``run`` as any other error does."""
+    there = tmp_path / "run_014"
+    there.mkdir()
+    stream = worker(_GoneHandle(), receiver=None, record_dir=there if known else None)
+    with pytest.raises(FileNotFoundError):
+        stream.run()
+
+
+def test_the_streams_only_end_on_a_record_that_is_gone(tmp_path):
     """The negative case: any other error of a handle is not taken for a record that
-    is gone. It still leaves the worker's ``run``."""
+    is gone, even when the run's folder is. It still leaves the worker's ``run``."""
 
     class _Broken(_GoneHandle):
         def progress(self):
             raise PermissionError("the share refused the read")
             yield  # pragma: no cover
 
-    assert not issubclass(PermissionError, workers._RECORD_GONE)
-    stream = workers.RunProgressWorker(_Broken(), receiver=None)
+    stream = workers.RunProgressWorker(
+        _Broken(), receiver=None, record_dir=tmp_path / "removed"
+    )
     with pytest.raises(PermissionError):
         stream.run()
 

@@ -105,6 +105,7 @@ from detail.gui.tables import SortCell, num_cell
 from detail.gui.tables import MIN_VISIBLE_ROWS
 from detail.gui import requirements
 from detail.api import models as api_models
+from detail.api import queue as api_queue
 from detail.api import skeletons as api_skeletons
 from detail.api.spatial_categories import CATEGORIES_BY_KEY, SPATIAL_CATEGORIES
 from detail.gui.arena import SPATIAL_KINDS
@@ -6541,7 +6542,11 @@ class RunDetailPage(QWidget):
         copies drifted: Retry never connected `progress`, so a retried run's per-recording rows
         sat still under a moving bar.
         """
-        self._worker = RunProgressWorker(handle, receiver=self)
+        self._worker = RunProgressWorker(
+            handle,
+            receiver=self,
+            record_dir=api_queue.run_folder(self._experiment.dir, "run", self._run_id),
+        )
         self._worker.tick.connect(self._on_tick)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_run.connect(self._on_done)
@@ -7248,7 +7253,12 @@ class _FitDetailPage(QWidget):
         # A new attempt (Resume) counts epochs afresh; the last one seen belongs to the old run
         # and would swallow the first redraw of this one if it happened to match.
         self._curve_epoch_key = None
-        self._worker = FitProgressWorker(handle, receiver=self)
+        run = self._queue_run()
+        self._worker = FitProgressWorker(
+            handle,
+            receiver=self,
+            record_dir=run and api_queue.run_folder(self._experiment.dir, *run),
+        )
         self._worker.tick.connect(self._on_tick)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_run.connect(self._on_done)
