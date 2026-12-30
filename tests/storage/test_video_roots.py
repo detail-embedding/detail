@@ -27,7 +27,12 @@ what is written. ``register_root`` alone re-points an alias in use, for a user w
 
 Each guard below lands the other process's write between the look and the registration by
 hand: two real threads do not reproduce the window (each one's path is far shorter than the
-interpreter's switch interval).
+interpreter's switch interval). The two callers are guarded through their own entry points:
+``test_relink_never_repoints_a_root_registered_while_it_looked`` in
+``tests/api/test_recording.py``, and
+``test_a_root_name_taken_while_the_import_looked_for_video_is_not_repointed`` in
+``tests/storage/test_export.py``. That file also holds the same shape on another thing, an
+import's target folder: ``test_an_experiment_made_while_the_import_worked_is_not_deleted``.
 """
 
 import pytest
