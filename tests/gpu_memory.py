@@ -43,7 +43,8 @@ OTHER_GPU = 2
 NO_HOLDER_TEXT = "GPU 1 ran out of memory. Pause the queue, or choose another GPU."
 HOLDER_TEXT = (
     "GPU 1 ran out of memory. It is also being used by detection run_014 in {name}. "
-    "Pause the queue, or choose another GPU."
+    "Pause the queue, or choose another GPU. The GPU is free once the running work "
+    "finishes."
 )
 #: What a command adds after it.
 PAUSE_SENTENCE = 'Run "detail queue pause" to pause the queue.'

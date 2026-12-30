@@ -2303,7 +2303,7 @@ one of them can run out of memory on a GPU that a queued run is using. The comma
 stops with one line that names that run:
 
 ```
-Error: GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue, or choose another GPU. Run "detail queue pause" to pause the queue.
+Error: GPU 1 ran out of memory. It is also being used by detection run_014 in study. Pause the queue, or choose another GPU. The GPU is free once the running work finishes. Run "detail queue pause" to pause the queue.
 ```
 
 - **Pause the queue**: `detail queue pause`. A pause stops nothing midway, so the GPU is free
