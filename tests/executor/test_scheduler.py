@@ -70,6 +70,15 @@ worker.
   other half is a look that says "arrived" when nothing did: the loop would tick at
   every look. So a request the last tick left in the folder does not count.
 
+- *A process that nothing starts again, ended by an error that passes.* Nothing that
+  waits in the queue starts a scheduler: a request does, and Detail being opened. A
+  write of ``queue.json`` the system refused once (a full disk) left ``tick`` as an
+  ``OSError`` and ended the process, and every run that waited said ``waiting for a
+  GPU`` until Detail was next opened. The tick stops at such a write and the next one
+  writes again; no request is deleted and nothing is started meanwhile, an exit whose
+  write fails is no exit, and the tick's listing of the requests folder is held to
+  the same rule.
+
 Every wait on another process has a hang detector, and every process started here is
 stopped and reaped by the test that started it.
 """
@@ -2920,12 +2929,130 @@ def test_a_request_file_is_deleted_only_after_the_write_that_records_it(
     monkeypatch.setattr(scheduler, "write_queue_file", fail)
     queue_store.send_request("resume_queue")
     (path,) = _request_files()
-    with pytest.raises(OSError, match="No space left"):
-        sched.tick()
+    assert sched.tick()
     assert path.exists() and _read()["paused"] is True
     monkeypatch.setattr(scheduler, "write_queue_file", real)
     assert sched.tick()
     assert not path.exists() and _read()["paused"] is False
+
+
+def _no_space(target, queue):
+    raise OSError(28, "No space left on device")
+
+
+_NOT_WRITTEN = (
+    "could not write queue.json, trying again at each tick: [Errno 28] No space "
+    "left on device"
+)
+
+
+def test_a_write_of_the_queue_file_that_fails_stops_the_tick_and_not_the_scheduler(
+    make, exp, monkeypatch
+):
+    """A full disk for a moment. The tick stops at the write: the request is not
+    deleted and nothing is started, since neither is in the file. The next tick
+    writes again, and goes on from there. Before, the error left ``tick`` and ended
+    the process, and nothing that waits starts another scheduler."""
+    sched = make()
+    real = scheduler.write_queue_file
+    entry = queue_stand_in.job_entry(exp)
+    request_id = queue_store.send_request("add", entry)
+    (path,) = _request_files()
+    monkeypatch.setattr(scheduler, "write_queue_file", _no_space)
+    assert sched.tick() is True and sched.tick() is True
+    assert path.exists() and sched.starts.calls == []
+    assert _read()["entries"] == [] and request_id not in _read()["answers"]
+    assert sched.lines.count(_NOT_WRITTEN) == 1  # said once, not at every tick
+    monkeypatch.setattr(scheduler, "write_queue_file", real)
+    assert sched.tick() is True
+    assert not path.exists() and _read()["answers"][request_id]["ok"] is True
+    assert _states_of(entry) == ["running"] and len(sched.starts.calls) == 1
+    assert sched.lines[-2] == "queue.json was written again"
+    # Said again when it fails again.
+    monkeypatch.setattr(scheduler, "write_queue_file", _no_space)
+    queue_store.send_request("pause_queue")
+    assert sched.tick() is True
+    assert sched.lines.count(_NOT_WRITTEN) == 2
+
+
+def test_a_write_that_fails_after_a_start_keeps_the_pid_for_the_next_write(
+    make, exp, monkeypatch
+):
+    """The second write of a tick, with the pids of what was started (step 9). The
+    process is there, and the file says ``starting`` with no pid, which is what a
+    scheduler that died there leaves. The next tick writes the pid and starts
+    nothing again."""
+    sched = make()
+    real = scheduler.write_queue_file
+    writes = []
+
+    def second_fails(target, queue):
+        writes.append(1)
+        if len(writes) == 2:
+            _no_space(target, queue)
+        real(target, queue)
+
+    entry = queue_stand_in.job_entry(exp)
+    queue_store.send_request("add", entry)
+    monkeypatch.setattr(scheduler, "write_queue_file", second_fails)
+    assert sched.tick() is True
+    (call,) = sched.starts.calls
+    (piece,) = _pieces(_entry(entry))
+    assert (piece["state"], piece["pid"]) == ("starting", None)
+    assert sched.tick() is True
+    (piece,) = _pieces(_entry(entry))
+    assert (piece["state"], piece["pid"]) == ("running", call.proc.pid)
+    assert len(sched.starts.calls) == 1
+
+
+def test_an_exit_whose_write_fails_is_no_exit(make, monkeypatch):
+    """The idle exit writes ``exited_at``. When that write fails the scheduler has
+    not exited: it keeps the folder, and the next write does not say it is gone."""
+    monkeypatch.setenv(scheduler.IDLE_EXIT_ENV, "0")
+    sched = make()
+    real = scheduler.write_queue_file
+    monkeypatch.setattr(scheduler, "write_queue_file", _no_space)
+    assert sched.tick() is True
+    assert "exited_at" not in sched.queue["scheduler"]
+    assert queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
+    sched._idle_exit_s = 3600.0
+    monkeypatch.setattr(scheduler, "write_queue_file", real)
+    assert queue_store.send_request("pause_queue") and sched.tick() is True
+    assert "exited_at" not in _read()["scheduler"] and queue_store.scheduler_alive()
+    sched._idle_exit_s = 0.0
+    assert queue_store.send_request("resume_queue") and sched.tick() is True
+    assert sched.tick() is False
+    assert isinstance(_read()["scheduler"]["exited_at"], str)
+
+
+def test_the_loop_goes_on_through_a_write_that_fails(make, exp, monkeypatch):
+    """The whole loop (``run``): a write that fails ends no scheduler, and the
+    request that met it is answered once the file can be written."""
+    monkeypatch.setattr(scheduler, "SCHEDULER_TICK_S", 0.05)
+    loop = _Loop(make(start=False))
+    real = scheduler.write_queue_file
+    failed = []
+
+    def fail(target, queue):
+        failed.append(1)
+        _no_space(target, queue)
+
+    try:
+        loop.after_ticks(1)
+        monkeypatch.setattr(scheduler, "write_queue_file", fail)
+        request_id = queue_store.send_request("pause_queue")
+        code_stand_in.until(
+            lambda: len(failed) >= 3 or loop.ended(0), "three writes that fail"
+        )
+        assert not loop.ended(0) and loop.returned == []
+        monkeypatch.setattr(scheduler, "write_queue_file", real)
+        code_stand_in.until(
+            lambda: request_id in _read()["answers"], "the answer once it can write"
+        )
+        assert _read()["paused"] is True and _request_files() == []
+    finally:
+        monkeypatch.setattr(scheduler, "write_queue_file", real)
+        loop.end()
 
 
 def test_a_request_whose_answer_is_there_is_skipped_and_never_applied_twice(
@@ -2976,6 +3103,39 @@ def test_no_answer_is_dropped_while_a_requests_read_is_refused(make, monkeypatch
     with read_refused(path):
         assert sched.tick()
         assert request_id in sched.queue["answers"]
+    assert sched.tick()
+    assert _request_files() == [] and _read()["paused"] is False
+
+
+def test_a_requests_folder_that_cannot_be_listed_stops_no_scheduler_and_drops_no_answer(
+    make, monkeypatch
+):
+    """The other file operation every tick makes in the queue folder. A listing the
+    system refuses for a moment reads no request in that tick, and the next tick
+    lists again. No answer is dropped meanwhile: the file of a request already
+    applied may be in the folder, and its answer is what keeps it from being applied
+    again."""
+    sched = make()
+    with monkeypatch.context() as patched:
+        patched.setattr(atomic, "unlink", lambda path: None)  # never deleted
+        request_id = queue_store.send_request("pause_queue")
+        assert sched.tick()
+    assert len(_request_files()) == 1
+    sched.queue["answers"][request_id]["at"] = "2020-01-01T00:00:00Z"
+    sched.queue["paused"] = False  # what a second application would change
+
+    def refused():
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(queue_store, "request_paths", refused)
+        assert sched.tick() is True and sched.tick() is True
+        assert request_id in sched.queue["answers"]
+    said = (
+        "could not list the requests folder, trying again at each tick: [Errno 5] "
+        "Input/output error"
+    )
+    assert sched.lines.count(said) == 1
     assert sched.tick()
     assert _request_files() == [] and _read()["paused"] is False
 

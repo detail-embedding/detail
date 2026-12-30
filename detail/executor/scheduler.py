@@ -593,6 +593,8 @@ class Scheduler:
         self._cut_order: dict[str, int] = {}
         self._resumed_first: set[str] = set()
         self._said: set[str] = set()
+        # Whether the last write of ``queue.json`` failed: said once, not every tick.
+        self._write_failing = False
         self._stopped = False
 
     # ------------------------------------------------------------------ start
@@ -902,15 +904,21 @@ class Scheduler:
         self._describe()
         self._drop_old_answers()  # 6
         self._drop_old_not_started()
-        if not self._write_if_changed(force=bool(applied)):
-            return False
+        written = self._write_if_changed(force=bool(applied))
+        if not written:
+            # ``None``: the write failed, and the tick stops here. No request is
+            # deleted and nothing is started, since neither is in the file; the
+            # next tick finds both as they are and writes again.
+            return written is None
         for path in applied:  # 7
             with contextlib.suppress(OSError):
                 atomic.unlink(path)
         if self._start_given():  # 8
             self._describe()
-            if not self._write_if_changed():  # 9
-                return False
+            written = self._write_if_changed()  # 9
+            if not written:
+                # ``None``: the pids stay in memory and the next tick writes them.
+                return written is None
         return not self._exit_if_idle(had_requests=bool(applied))
 
     def stop(self) -> None:
@@ -982,8 +990,18 @@ class Scheduler:
         """
         answers = self.queue["answers"]
         applied: list[Path] = []
+        try:
+            paths = queue_store.request_paths()
+        except OSError as refused:
+            # As a write that fails (:meth:`_write_if_changed`): it ends no
+            # scheduler. No request is read in this tick, and what the last listing
+            # found stays noted, so no answer of a request still in the folder goes.
+            self._once(
+                "could not list the requests folder, trying again at each tick: "
+                f"{refused}"
+            )
+            return applied
         self._seen_requests = set()
-        paths = queue_store.request_paths()
         there = {path.name for path in paths}
         self._listed_requests = frozenset(there)
         self._refused_reads = {
@@ -2389,15 +2407,23 @@ class Scheduler:
             return None
         return pid if abs(started - created) <= _START_SLACK_S else None
 
-    def _write_if_changed(self, *, force: bool = False) -> bool:
+    def _write_if_changed(self, *, force: bool = False) -> bool | None:
         """Write ``queue.json`` when what is held differs from what was last written.
 
         Before the write, the file's ``scheduler`` member is read: when it names
         another live scheduler, this one writes nothing and stops. A file that cannot
         be read at this check is still this scheduler's alone, and is written over.
 
+        **A write the system refuses does not end the scheduler** (a full disk, a
+        folder that is away for a moment). Nothing that waits in the queue starts
+        another one, so a scheduler that ended there left its runs waiting until
+        Detail was next opened. The file is as it was, what was to be written is
+        still held in memory, and the caller stops its tick: the next tick writes
+        again. It is said in the log when it begins and when it is over.
+
         Returns:
-            False when another scheduler took the queue.
+            True when the file holds what this scheduler holds. False when another
+            scheduler took the queue. ``None`` when the write failed.
         """
         now = json.dumps(self.queue, sort_keys=True)
         if now == self._written and not force:
@@ -2421,7 +2447,18 @@ class Scheduler:
                 )
                 return False
             self._keep_previous(path)
-        write_queue_file(path, self.queue)
+        try:
+            write_queue_file(path, self.queue)
+        except OSError as failed:
+            if not self._write_failing:
+                self._write_failing = True
+                self._log(
+                    f"could not write {path.name}, trying again at each tick: {failed}"
+                )
+            return None
+        if self._write_failing:
+            self._write_failing = False
+            self._log(f"{path.name} was written again")
         self._written = now
         return True
 
@@ -2617,13 +2654,21 @@ class Scheduler:
             if queue_store.request_paths():
                 self._idle_since = None
                 return False
+            rebuilt_at = self.queue["rebuilt_at"]
             if all(knows(entry) for entry in self._entries()):
                 self.queue["scheduler"]["exited_at"] = utc_timestamp()
             # Else an entry this scheduler does not act on remains, and no scheduler
             # that acts on it saw what became of its processes: with no ``exited_at``
             # the one that follows makes the pass after a restart for it.
             self.queue["rebuilt_at"] = None
-            if not self._write_if_changed(force=True):
+            written = self._write_if_changed(force=True)
+            if written is None:
+                # The exit was not written, so this scheduler has not exited: it
+                # must not say it has in a later write.
+                self.queue["scheduler"].pop("exited_at", None)
+                self.queue["rebuilt_at"] = rebuilt_at
+                return False
+            if not written:
                 return True
             self._log(f"scheduler {self._me['pid']} exits: the queue is empty")
             self.stop()
