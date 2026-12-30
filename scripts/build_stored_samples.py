@@ -1250,7 +1250,8 @@ def build_settings(build: Build) -> None:
 @step("queue")
 def build_queue(build: Build) -> None:
     """The runs that ask the job queue for a GPU. The queue's own files are there since
-    the first run of the build; :func:`leave_a_request` adds the request."""
+    the first run of the build; :func:`leave_a_request` adds the request. Not on box_a:
+    tests name the runs it holds."""
     from detail.core.dataclasses import ComputeTarget
 
     any_free = ComputeTarget("cuda", None, None, None, any_free_gpu=True)
@@ -1264,7 +1265,7 @@ def build_queue(build: Build) -> None:
             after.callback(os.environ.pop, standins.SEES_GPUS_ENV)
         run = build.experiment.run_processing(
             "detection",
-            [build.made["box_a"], build.made["box_b"]],
+            [build.made["box_c"], build.made["box_d"]],
             {
                 "model_id": "sam3",
                 "prompt": prompt,
@@ -1274,7 +1275,7 @@ def build_queue(build: Build) -> None:
         )
         finished(run, "detection on any free GPU")
         build.made["detection_any_free_gpu"] = run.id
-        named = recording(build, "box_a").run_detection(
+        named = recording(build, "box_c").run_detection(
             "sam3", prompt, compute=second, every_n_frames=4
         )
         finished(named, "detection on GPU 1")

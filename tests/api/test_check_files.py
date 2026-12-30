@@ -69,6 +69,12 @@ def _by_path(report) -> dict:
     return {result.path: result for result in report.files}
 
 
+def _number(experiment_dir: Path) -> int:
+    """The experiment's number: 2 from the set that first holds a feature on."""
+    config = (experiment_dir / "config.yaml").read_text(encoding="utf-8-sig")
+    return yaml.safe_load(config)["schema_version"]
+
+
 def test_every_committed_set_is_read_whole_and_nothing_is_written(placed):
     with reading.machine_at(placed):
         for config in sorted(placed.rglob("config.yaml")):
@@ -81,7 +87,8 @@ def test_every_committed_set_is_read_whole_and_nothing_is_written(placed):
             assert counts["ok"] + counts["listed"] == len(report.files) > 500
             assert counts["ok"] > 200 and counts["listed"] > 0
             assert report.experiment == config.parent.name
-            assert report.experiment_number == 1
+            assert report.experiment_number == _number(config.parent)
+            assert (report.experiment_number == 2) == bool(report.features)
             assert report.detail_version.startswith("v")
             assert _state(config.parent) == before
 
@@ -273,10 +280,14 @@ PLANTED = formats.ExperimentFeature(
 def test_a_feature_found_below_number_2_is_a_feature_problem(
     experiment_dir, monkeypatch
 ):
+    held = file_check.check_experiment_files(experiment_dir).features
     monkeypatch.setitem(formats.EXPERIMENT_FEATURES, PLANTED.id, PLANTED)
+    _edit(experiment_dir / "config.yaml", lambda body: body.update(schema_version=1))
     report = file_check.check_experiment_files(experiment_dir)
-    assert report.features == ("planted_feature",)
-    (problem,) = report.feature_problems
+    assert report.features == (*held, "planted_feature")
+    # One problem for each feature: what the set holds itself is below its number too.
+    *_, problem = report.feature_problems
+    assert len(report.feature_problems) == len(held) + 1
     assert problem.startswith(
         "a planted feature in recordings/recording_000/detections/"
     )
@@ -286,10 +297,12 @@ def test_a_feature_found_below_number_2_is_a_feature_problem(
 
 
 def test_the_same_feature_at_number_2_is_no_problem(experiment_dir, monkeypatch):
+    held = file_check.check_experiment_files(experiment_dir).features
     monkeypatch.setitem(formats.EXPERIMENT_FEATURES, PLANTED.id, PLANTED)
     _edit(experiment_dir / "config.yaml", lambda body: body.update(schema_version=2))
     report = file_check.check_experiment_files(experiment_dir)
-    assert report.features == ("planted_feature",) and report.feature_problems == ()
+    assert report.features == (*held, "planted_feature")
+    assert report.feature_problems == ()
     assert report.ok and report.experiment_number == 2
 
 
@@ -358,7 +371,8 @@ def test_report_text(experiment_dir):
     report = file_check.check_experiment_files(experiment_dir)
     count, listed = len(report.files), report.counts["listed"]
     assert file_check.report_text(report).splitlines() == [
-        f"Checked {count:,} files in samples (experiment number 1) "
+        f"Checked {count:,} files in samples "
+        f"(experiment number {_number(experiment_dir)}) "
         f"with Detail {report.detail_version}",
         f"  {count - 3 - listed:,} read · {listed:,} listed only · "
         "1 not Detail files · 1 made by a newer Detail · 1 cannot be read",
