@@ -132,7 +132,6 @@ _LAUNCH_TIMEOUT_S = 90.0
 _CUT_OFF = "cut off: the computer restarted or Detail stopped while it ran"
 
 _MODULE = """
-import datetime
 import json
 import os
 import sys
@@ -250,7 +249,6 @@ class QueueProbe(ProcessingModule):
 #: argv: the experiment's folder, the file to write the run's id to, and what to launch
 #: (JSON). One launch, then the launcher lets go of the experiment and ends.
 _LAUNCHER = """
-import datetime
 import json
 import sys
 from pathlib import Path
@@ -1339,7 +1337,6 @@ _DISTILL_MODULE_NAME = "queue_probe_distill_module"
 #: answer. The two runners are stood in too: each writes down what its worker was given,
 #: and labeling waits while a file ``hold-label`` is in the signals folder.
 _DISTILL_MODULE = """
-import datetime
 import json
 import os
 import time
