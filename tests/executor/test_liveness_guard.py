@@ -30,6 +30,16 @@ And the other half: whatever fails on the way to the worker (the queue, the mark
 ``job.json``) must not keep the cancel from it, and ``cancelled`` is written only once the
 worker is gone.
 
+**A process known by the folder it was started on, after it moved to another.** A job a
+restart cut off that cannot resume in its own folder runs again as a new run: its worker was
+started on the cut-off run's folder, makes the new run, and carries on there, where it
+writes its pid. Its command line cannot change. Asked of the new folder alone it was "any
+other process": a cancel of the new run recorded ``cancelled`` and stopped nothing, and a
+backstop would have taken a running job for a dead one. The cut-off run's ``job.json``
+names the run it was run again as, and that is what such a worker is known by
+(``local._run_again_in``). With that folder gone, it cannot be told: the process counts as
+alive, is not stopped, and the cancel says so.
+
 **No test here may stop a process it did not start.** Where another process is involved,
 ``_kill_tree`` is replaced by a recorder.
 """

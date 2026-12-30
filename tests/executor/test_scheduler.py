@@ -62,6 +62,12 @@ worker.
   its entry, a process was started with the scheduler's own, which is that of
   whatever launch started the scheduler. It is not started at all now.
 
+- *A request answered ``ok`` for a state its handler has no branch for.* A cancel of
+  one recording ended a piece that waited and marked one that was starting. A piece a
+  restart had cut off was neither: the answer was ``ok``, the piece stayed ``cut_off``,
+  and the next resume ran the recording that had been cancelled. Its process is gone,
+  so it ends like one that waits.
+
 - *A request that waits for the clock.* With a tick every half second alone, every
   launch waited up to that long for the scheduler to look, and nothing was wrong at
   any line. Between two ticks the scheduler lists its requests folder, and a request
