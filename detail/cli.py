@@ -4629,7 +4629,25 @@ def queue_cancel(
     remove" is the one that leaves nothing). It is also the way out of a run a restart
     cut off, beside "detail queue resume"."""
     found = _queue_entry(entry, experiment_dir)
-    proj = _open_experiment(found.experiment_dir)
+    try:
+        proj = _open_experiment(found.experiment_dir)
+    except click.ClickException as refused:
+        if recording_ref is not None:
+            # A recording is named by what its experiment calls it: with the experiment
+            # closed to this computer there is none to name to the queue.
+            raise
+        # Every cancel tells the queue first (§6): the run's records cannot be written
+        # from here (another computer has the experiment, or its folder is gone), but
+        # nothing more of the run is to start on this computer. ``Queue.cancel`` tells
+        # the queue for exactly this case, then raises the opening's error, which the
+        # line above has already worded for a command.
+        try:
+            api_queue.Queue.local().cancel(found.id)
+        except (OSError, ValueError, ExperimentInUseError, ComputerIdError):
+            raise refused from None
+        # It opened at this second try: the run is cancelled after all.
+        click.echo(f"cancelled: {_queued_run(found)}")
+        return
     if recording_ref is None:
         api_queue.Queue.local().cancel(found.id)
         click.echo(f"cancelled: {_queued_run(found)}")
@@ -4638,11 +4656,13 @@ def queue_cancel(
     try:
         api_queue.Queue.local().cancel(found.id, recording_id=recording.id)
     except OSError as e:
-        # The queue could not be told (its folder cannot be written), and nothing but
-        # the queue keeps one recording of a run from starting: the recording was not
-        # cancelled and will still run. One Error line, in the error's own words, and
-        # never the line below. A CodeChangedError or a CodeCopyError means the same,
-        # and the root group prints it.
+        # One Error line, in the error's own words, and never the line below. When it
+        # is the queue that could not be told (its folder cannot be written), nothing
+        # else keeps one recording of a run from starting: it was not cancelled and
+        # will still run. A CodeChangedError or a CodeCopyError means the same, and the
+        # root group prints it. An error raised after the queue was told (the run's
+        # record could not be read or written) lands here too, so the line does not say
+        # which: "detail queue show" does.
         raise click.ClickException(user_os_error_message(e) or str(e))
     click.echo(f"cancelled: {_queued_run(found)}, recording {recording.name}")
 

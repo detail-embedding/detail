@@ -24,6 +24,7 @@ from collections.abc import Iterator
 import click
 
 from detail.api.queue import Queue
+from detail.storage.experiment_lock import ComputerIdError
 
 #: The help of every ``--no-wait``.
 NO_WAIT_HELP = (
@@ -51,15 +52,22 @@ def interactive_tool() -> Iterator[None]:
 
     **The one place the three commands share** (``detection prompt-test``, ``keypoints
     test``, ``tools quick-segment``), so what a command does when the queue cannot be
-    told is decided here and nowhere else. Today the error is let through.
+    told is decided here and nowhere else. Today the error is let through, with one
+    exception: **a ``bye`` that fails never takes the place of the command's own
+    error.** When the block is already ending with an error (the tool failed, or
+    Ctrl-C), that error is the one the user needs, and the failed ``bye`` is dropped.
 
     Raises:
         ComputerIdError, OSError: the queue folder cannot be named or written
-            (``Queue.hello``, ``Queue.bye``).
+            (``Queue.hello``; ``Queue.bye`` when the block itself ended without an
+            error).
     """
     queue = Queue.local()
     queue.hello("command")
     try:
         yield
-    finally:
-        queue.bye()
+    except BaseException:
+        with contextlib.suppress(OSError, ComputerIdError):
+            queue.bye()
+        raise
+    queue.bye()

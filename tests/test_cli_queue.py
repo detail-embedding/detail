@@ -516,7 +516,13 @@ def test_a_change_by_run_id_is_refused_while_another_computer_has_the_experiment
         "Error: This experiment is in use on other-pc since"
     )
     assert len(result.output.strip().splitlines()) == 1
-    assert queue_files.requests() == []
+    # Nothing is written in the experiment by any of them. A cancel still tells the
+    # queue (below); the others send nothing.
+    assert queue_files.requests() == (
+        [{"kind": "cancel", "body": {"entry_id": entry["id"]}}]
+        if command == "cancel"
+        else []
+    )
     assert lock_stand_in.tree_bytes(experiment.dir) == before
 
 
@@ -532,6 +538,61 @@ def test_remove_and_cancel_open_the_entrys_experiment_by_entry_id_too(
     lock_stand_in.other_takes_over(experiment.dir, age=5)
 
     result = _detail("queue", command, entry["id"])
+    assert result.exit_code == 1
+    assert result.output.startswith(
+        "Error: This experiment is in use on other-pc since"
+    )
+    assert queue_files.requests() == (
+        [{"kind": "cancel", "body": {"entry_id": entry["id"]}}]
+        if command == "cancel"
+        else []
+    )
+
+
+@pytest.mark.parametrize("gone", ["another computer has it", "its folder is gone"])
+def test_a_cancel_whose_experiment_cannot_be_opened_still_tells_the_queue(
+    gone, experiment, no_scheduler
+):
+    """Every cancel tells the queue first (``DESIGN_PLAN.md`` §6). The run's records
+    cannot be written from here, so the command stops with the one line that says why,
+    and prints no ``cancelled`` line. But the queue is told, as ``Queue.cancel`` tells
+    it in Python, so that nothing more of the run starts on this computer. The command
+    used to open the experiment itself first, and stop before the queue heard of it:
+    a run cancelled from a terminal could still start."""
+    entry = queue_files.listed(_run_entry(experiment, "run_001", "detection"))
+    queue_files.write_queue([entry])
+    experiment.close()
+    lock_stand_in.forget_holds()
+    if gone == "another computer has it":
+        lock_stand_in.other_takes_over(experiment.dir, age=5)
+    else:
+        experiment.dir.rename(experiment.dir.with_name("moved_away"))
+
+    result = _detail("queue", "cancel", entry["id"])
+
+    assert result.exit_code == 1
+    assert result.output.startswith("Error: ")
+    assert "cancelled:" not in result.output
+    assert queue_files.requests("cancel") == [
+        {"kind": "cancel", "body": {"entry_id": entry["id"]}}
+    ]
+
+
+def test_a_one_recording_cancel_whose_experiment_cannot_be_opened_sends_nothing(
+    experiment, no_scheduler
+):
+    """A recording is named by what the experiment calls it, so with the experiment
+    closed to this computer there is no recording to name to the queue: the command
+    stops with the lock's line and sends nothing. The run goes on on the computer that
+    has it."""
+    entry = queue_files.listed(_run_entry(experiment, "run_001", "detection"))
+    queue_files.write_queue([entry])
+    experiment.close()
+    lock_stand_in.forget_holds()
+    lock_stand_in.other_takes_over(experiment.dir, age=5)
+
+    result = _detail("queue", "cancel", entry["id"], "--recording", "cage_a")
+
     assert result.exit_code == 1
     assert result.output.startswith(
         "Error: This experiment is in use on other-pc since"
@@ -804,6 +865,37 @@ def _all_commands(group: click.Group = cli.main, prefix: str = ""):
             yield from _all_commands(command, path)
         else:
             yield path, command
+
+
+@pytest.mark.parametrize(
+    "ending", [RuntimeError("the tool's own"), KeyboardInterrupt()]
+)
+def test_a_bye_that_fails_does_not_take_the_place_of_the_tools_own_error(
+    monkeypatch, ending
+):
+    """The tool failed (or Ctrl-C), and then the queue could not be told it stopped. The
+    error the user needs is the tool's: a ``bye`` that raised inside ``finally`` used to
+    replace it, so a prompt test that failed said "No space left on device" and not
+    why. With no error in flight, a ``bye`` that fails is still raised, as before."""
+    from detail import cli_queue
+
+    said = []
+    monkeypatch.setattr(Queue, "hello", lambda self, kind: said.append("hello"))
+
+    def bye(self) -> None:
+        said.append("bye")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Queue, "bye", bye)
+    with pytest.raises(type(ending)) as raised:
+        with cli_queue.interactive_tool():
+            raise ending
+    assert raised.value is ending
+    assert said == ["hello", "bye"]  # the bye was still tried
+
+    with pytest.raises(OSError, match="No space left"):
+        with cli_queue.interactive_tool():
+            pass
 
 
 def test_the_three_interactive_commands_say_hello_through_the_one_context_manager():

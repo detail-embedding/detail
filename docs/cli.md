@@ -907,8 +907,11 @@ detail queue show run_014 --experiment $PROJ
   it is deleted. Refused for a run that has started, or that a restart cut off.
 - `queue cancel ENTRY [--recording <name>]`: cancel a run, waiting or running, or one
   recording of it. It is also the way out of a run a restart cut off, beside
-  `queue resume`. If `cancel --recording` stops with an `Error:` line, the recording was
-  not cancelled and will still run.
+  `queue resume`. If `cancel --recording` stops with an `Error:` line, the recording may
+  not have been cancelled: `detail queue show ENTRY` says whether it still waits or
+  runs. When the experiment cannot be opened (another computer has it, or its folder is
+  missing), `queue cancel ENTRY` stops with that error and changes nothing in the
+  experiment, but the queue is told, so nothing more of the run starts on this computer.
 - `queue set --cpu-slots N`: how many runs that need no GPU may run at once. The default
   goes by this computer's cores; `--help` has the range.
 
@@ -2346,6 +2349,9 @@ For a script that must run the same way on every machine, pass `--backend`.
   command prints this line, on standard error, after the queue's file was damaged and
   Detail went back to its earlier copy. A run added after that time is not in the queue:
   add it again.
+- **`The queue's file could not be read, and no earlier copy of it was found.`** The same,
+  when there was no earlier copy to go back to: the queue starts empty. Runs that were
+  waiting are not in the queue: add them again.
 - **A run listed as `cannot be read`** has a record Detail can't read. If the machine lost
   power or crashed while writing it, the record can be left empty or full of zero bytes.
   Lists (in the app and here) show that run after the others, with the reason, so the rest
