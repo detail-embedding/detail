@@ -574,7 +574,9 @@ _state_lock = threading.RLock()
 _holds: dict[Path, _Hold] = {}
 #: For ``hold(wait=False)``: when each renamed ``lock.yaml`` was first met (monotonic). A
 #: caller that does not wait in the call still counts ``UNREADABLE_WAIT_S`` for it, over
-#: its own calls.
+#: its own calls. Read and changed outside ``_state_lock``: its one caller is the job
+#: queue's scheduler, from the one thread that makes its ticks. A second caller on
+#: another thread would need the lock.
 _moved_seen: dict[Path, float] = {}
 _kind = "script"
 _lost_handler: Callable[[Path], None] | None = None
