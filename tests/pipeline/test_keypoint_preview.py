@@ -305,7 +305,7 @@ def _record_an_example_set(experiment_dir, monkeypatch) -> None:
     from detail.pipeline import keypoint_detect
 
     (record,) = experiment_dir.rglob("kd_01/detect.yaml")
-    body = yaml.safe_load(record.read_text(encoding="utf-8"))
+    body = yaml.safe_load(record.read_text(encoding="utf-8-sig"))
     body["example_set"] = {"id": "ex_01"}
     record.write_text(yaml.safe_dump(body, sort_keys=False), encoding="utf-8")
     monkeypatch.setattr(

@@ -37,7 +37,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from detail.core.errors import GpuMemoryError
 from detail.core.visualize import draw_keypoints
+from detail.gui import gpu_memory
 from detail.gui.busy import run_progress
 from detail.gui.confidence import ConfidenceRow
 from detail.gui.dialog import Dialog
@@ -299,8 +301,21 @@ class KeypointTestDialog(Dialog):
 
     def _failed(self, exc: BaseException) -> None:
         self._running = False
+        if isinstance(exc, GpuMemoryError):
+            # Told by the error's type, never by its text: say which run of the queue
+            # is using that GPU, and run again on the GPU chosen there.
+            self._summary.setText("")
+            self._sync()
+            gpu_memory.offer(self, exc, self._run_on_gpu, said=self._summary.setText)
+            return
         self._summary.setText(f"The test could not run: {exc}")
         self._sync()
+
+    def _run_on_gpu(self, gpu: int) -> None:
+        # For every test this window runs from now on: a detect-run teacher's held-out
+        # check takes its compute under the same keyword.
+        self._teacher["label_compute"] = gpu_memory.on_gpu(gpu)
+        self.run()
 
     def _redraw(self) -> None:
         result = self._result

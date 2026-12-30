@@ -68,11 +68,15 @@ RUNS_OUT_AT = ("load", "predict")
 DETECTION_MODEL_ID = "runs_out_of_memory"
 
 
-def detection_model(monkeypatch, at: str | None, error=out_of_memory) -> list[str]:
+def detection_model(
+    monkeypatch, at: str | None, error=out_of_memory, *, only_on: str | None = None
+) -> list[str]:
     """Register a stand-in open-vocabulary detector, :data:`DETECTION_MODEL_ID`, that
     runs on cuda and raises ``error()`` from its ``load`` or its ``predict`` (``at``,
-    one of :data:`RUNS_OUT_AT`); with ``at`` ``None`` it runs. Returns the list of the
-    devices it was loaded on, in order."""
+    one of :data:`RUNS_OUT_AT`); with ``at`` ``None`` it runs. With ``only_on`` it runs
+    out only when it was loaded on that device (a ``utils.resolve_device`` string), and
+    runs on any other: a GPU a queued run fills, beside one that is free. Returns the
+    list of the devices it was loaded on, in order."""
     import numpy as np
 
     from detail.core.dataclasses import Detection
@@ -95,14 +99,15 @@ def detection_model(monkeypatch, at: str | None, error=out_of_memory) -> list[st
 
         def load(self, device):
             loaded_on.append(device)
-            if at == "load":
+            self.runs_out = only_on is None or device == only_on
+            if at == "load" and self.runs_out:
                 raise error()
 
         def set_conf_threshold(self, threshold):
             pass
 
         def predict(self, frame, prompt):
-            if at == "predict":
+            if at == "predict" and self.runs_out:
                 raise error()
             height, width = frame.shape[:2]
             mask = np.zeros((height, width), dtype=bool)
@@ -118,18 +123,64 @@ def detection_model(monkeypatch, at: str | None, error=out_of_memory) -> list[st
     return loaded_on
 
 
-def two_numberings(monkeypatch, tmp_path: pathlib.Path) -> None:
+def two_numberings(
+    monkeypatch, tmp_path: pathlib.Path, *, used: dict[int, int] | None = None
+) -> None:
     """Make this test's computer one with three GPUs that PyTorch numbers its own way:
     its device 0 is the GPU ``nvidia-smi`` numbers 1, its device 1 is GPU 2 and its
-    device 2 is GPU 0."""
+    device 2 is GPU 0. ``used`` is the memory in use on a GPU, in bytes, by its
+    ``nvidia-smi`` number; a GPU it leaves out is empty."""
+    used = used or {}
     gpu_readings.use(
         monkeypatch,
         tmp_path,
-        gpu_readings.gpu(0),
-        gpu_readings.gpu(1),
-        gpu_readings.gpu(2),
+        *(gpu_readings.gpu(index, used=used.get(index, 0)) for index in range(3)),
     )
     gpu_readings.visible_to_pytorch(monkeypatch, 1, 2, 0)
+
+
+#: On the computer of :func:`two_numberings` with :data:`GPU_0_NEARLY_FULL`, the GPU
+#: ``pick_free_gpu`` answers among the tool's other GPUs (0 and 2), and this process's
+#: own device number for it. Not the lowest-numbered other GPU, so a window that ticks
+#: it took the answer and did not count.
+GPU_0_NEARLY_FULL = {0: 40 * gpu_readings.GIB}
+FREE_GPU = 2
+FREE_GPUS_DEVICE = "1"
+
+
+def a_holder(experiment_name: str = "open_field") -> api_queue.QueueEntry:
+    """A run of the queue that is on :data:`TOOL_GPU`, as ``Queue.gpu_holder`` returns
+    one: a detection run, ``run_014``, one recording of which is running there. For a
+    test that hands a window its holder and writes no queue file."""
+    pieces = (
+        api_queue.QueuePiece(
+            "recording_001", "recording_001", "running", (TOOL_GPU,), "det_04", None,
+            None,
+        ),
+        api_queue.QueuePiece(
+            "recording_002", "recording_002", "waiting", (), None, None, None
+        ),
+    )  # fmt: skip
+    step = api_queue.QueueStep(0, "detection", "run_014", "running", 0, 2, pieces)
+    return api_queue.QueueEntry(
+        id="q3f9a1c",
+        position=1,
+        kind="run",
+        experiment_dir=pathlib.Path(experiment_name),
+        experiment_name=experiment_name,
+        label="detection",
+        run_id="run_014",
+        state="running",
+        status_text="detection · 0 of 2",
+        waiting_for=("gpu", "waiting for a GPU"),
+        gpus=(TOOL_GPU,),
+        paused=False,
+        paused_reason=None,
+        use_busy_gpus=False,
+        added_at="2026-12-15T09:43:00Z",
+        started_at="2026-12-15T09:43:14Z",
+        steps=(step,),
+    )
 
 
 @contextlib.contextmanager

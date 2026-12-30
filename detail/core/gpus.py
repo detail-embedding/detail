@@ -42,6 +42,15 @@ GPU, also one the user hid from this process. So the pick is made among the GPUs
 none, the process uses its own device 0, the first GPU it can see: a launch is refused
 there, since it can say what to set, and an interactive tool keeps working as it did
 before any free GPU was the default.
+
+**An interactive tool that runs out of GPU memory says so by the number a person
+reads.** Such a tool runs beside queued work, so the GPU it ran out on may be one a
+queued run is using, and the message has to name that run (§6 *Interactive tools, and
+running out of GPU memory*). :class:`GpuMemoryGuard` is the one place the GPU library's
+out-of-memory error is told, by its type, and turned into ``GpuMemoryError`` with the
+number ``nvidia-smi`` shows for the device the tool's model was on.
+:func:`pick_free_gpu_among` is the free GPU among some, for the tool to run on in its
+place.
 """
 
 from __future__ import annotations
@@ -215,6 +224,34 @@ def devices_for(compute: ComputeTarget) -> list[int]:
     if picked is None:
         return [_OWN_FIRST_DEVICE]
     return utils.cuda_ordinals([picked])
+
+
+def pick_free_gpu_among(numbers: Sequence[int]) -> int | None:
+    """The GPU a tool of this process picks among ``numbers`` alone: the answer of
+    ``utils.pick_free_gpu``, taking this process and its children as its own.
+
+    What the window an interactive tool opens when it runs out of GPU memory ticks
+    under *Choose another GPU* (``gui/gpu_memory.py``), ``numbers`` being the other
+    GPUs. Like the pick of :func:`devices_for`, it is made among the GPUs a
+    ``CUDA_VISIBLE_DEVICES`` the user set lets this process use; where those cannot be
+    worked out (numbers on GPUs of different models, a MIG device), among every GPU of
+    ``numbers``.
+
+    Args:
+        numbers: The GPUs to pick among, by the numbers ``nvidia-smi`` shows.
+
+    Returns:
+        The number, or ``None`` when the computer's GPUs cannot be read, or none of
+        ``numbers`` is a GPU this process can use.
+    """
+    try:
+        usable = user_visible_gpus()
+    except ValueError:
+        usable = None
+    among = [number for number in numbers if usable is None or number in usable]
+    if not among:
+        return None
+    return utils.pick_free_gpu(_own_pids(), among=among)
 
 
 def pin_child(device: int) -> None:

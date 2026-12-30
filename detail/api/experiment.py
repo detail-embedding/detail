@@ -6074,7 +6074,8 @@ class Experiment:
         """Test a keypoint teacher on about a dozen frames drawn the way a distill would, with
         the held-out check against the example clicks; writes nothing (§12, *Test
         cut-off…*). Takes ``distill_keypoints``'s teacher keywords plus ``n_frames`` and
-        ``seed``. Returns a ``TeacherTest``."""
+        ``seed``. Returns a ``TeacherTest``. Raises ``GpuMemoryError``, with the GPU's
+        number, when the teacher's model runs out of memory on an NVIDIA GPU."""
         from detail.api import keypoint_distill as _kd
 
         return _kd.keypoint_test(self, detect_runs, **options)

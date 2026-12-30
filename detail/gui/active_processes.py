@@ -154,12 +154,12 @@ HAS_ENDED = "This run has ended."
 #: the app lists is one: ``tests/gui/test_active_processes.py`` holds both tables together.
 NO_CANCEL = "Detail has no cancel for this kind of run."
 #: While a request waits for the queue's answer: the busy label, and why every button of
-#: the queue is greyed meanwhile.
-WAITING_FOR_QUEUE = "Waiting for the queue…"
+#: the queue is greyed meanwhile. One text with the out-of-memory window's
+#: (``gui/gpu_memory.py``), which cannot import this module, so it is kept where both
+#: can read it.
+WAITING_FOR_QUEUE = run_queue.WAITING_FOR_QUEUE
 #: What Queue settings says when it is closed while its request still waits.
-STILL_WAITING = (
-    "Still waiting for the queue to answer. This window closes when it does."
-)
+STILL_WAITING = run_queue.STILL_WAITING
 
 
 def not_waiting_for_a_busy_gpu(label: str) -> str:
