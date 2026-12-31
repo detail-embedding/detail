@@ -77,6 +77,7 @@ def test_cancel_still_kills(tmp_path, monkeypatch):
     monkeypatch.setattr(local, "_kill_tree", lambda pid, force: killed.append(force))
     monkeypatch.setattr(local, "_runs_in", lambda pid, run_dir: True)
     monkeypatch.setattr(local, "_alive", lambda pid: not killed)
+    monkeypatch.setattr(local, "_still_there", lambda pid: not killed)
     rundir.init_run_dir(tmp_path, _job())
     rundir.set_pid(tmp_path, 424242)
 
