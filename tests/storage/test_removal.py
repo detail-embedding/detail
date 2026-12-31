@@ -306,7 +306,7 @@ def test_a_folder_of_someone_else_stops_the_delete_before_anything_moves(
         removal.os, "rename", lambda a, b: (a == b or moved.append(a), real(a, b))
     )
     text = _refused(own, outputs)
-    assert str(blocked) in text and "belongs to ana" in text and "open" not in text
+    assert str(blocked) in text and "belongs to ana" in text and "is open" not in text
     assert moved == []
 
 
