@@ -986,12 +986,12 @@ class AttachedJobRun(RunHandle):
                 dead_strikes += 1
                 if dead_strikes >= 2:
                     if experiment_lock.held_here(self._experiment_dir):
-                        rundir.set_status(
+                        ended = rundir.settle(
                             self._run_dir,
                             JobStatus.FAILED,
                             error="worker exited without completing",
                         )
-                        self._finalize(JobStatus.FAILED.value)
+                        self._finalize(ended.value)
                         return
                     dead_strikes = 0  # another computer's, or only being read (§6)
             else:
@@ -3017,7 +3017,19 @@ class Experiment:
             return None
         reason = "worker exited without completing (reconciled on open)"
         with contextlib.suppress(Exception):
-            rundir.set_status(out_dir, JobStatus.FAILED, error=reason)
+            return rundir.settle(out_dir, JobStatus.FAILED, error=reason).value
+        return JobStatus.FAILED.value
+
+    @staticmethod
+    def _status_once_gone(run_dir: Path | None) -> str:
+        """How a job ended whose worker was just found gone: the status it wrote, read
+        again because it may have finished after the caller's first read, else ``failed``.
+        """
+        if run_dir is not None:
+            with contextlib.suppress(FileNotFoundError, KeyError, ValueError):
+                status = rundir.read_status(run_dir).value
+                if status not in ACTIVE_STATUSES:
+                    return status
         return JobStatus.FAILED.value
 
     def _reconcile_run(self, record: dict) -> bool:
@@ -3062,8 +3074,11 @@ class Experiment:
             if status is None or status in ACTIVE_STATUSES:
                 if status is not None and worker_alive(sess_run_dir):
                     continue  # a detached recording worker still finishing — leave it
-                status = JobStatus.FAILED.value
-                entry["error"] = "interrupted: coordinator gone (reconciled on open)"
+                status = self._status_once_gone(sess_run_dir)
+                if status == JobStatus.FAILED.value:
+                    entry["error"] = (
+                        "interrupted: coordinator gone (reconciled on open)"
+                    )
             entry["status"] = status
             changed = True
             with contextlib.suppress(FileNotFoundError, ValueError, KeyError):
@@ -3906,10 +3921,11 @@ class Experiment:
                     alive = True  # a detached stage worker still finishing — leave it
                     stages[name] = stage
                     continue
-                stage["status"] = JobStatus.FAILED.value
-                stage.setdefault(
-                    "error", "interrupted: coordinator gone (reconciled on open)"
-                )
+                stage["status"] = self._status_once_gone(run_dir)
+                if stage["status"] == JobStatus.FAILED.value:
+                    stage.setdefault(
+                        "error", "interrupted: coordinator gone (reconciled on open)"
+                    )
             else:
                 stage["status"] = status
             changed = True
@@ -5009,8 +5025,11 @@ class Experiment:
         pid = rundir.read_pid(run_dir)
         if pid is not None and not pid_alive(pid):
             reason = "worker exited without completing"
-            rundir.set_status(run_dir, JobStatus.FAILED, error=reason)
-            set_status(run_dir, JobStatus.FAILED.value, reason)
+            ended = rundir.settle(run_dir, JobStatus.FAILED, error=reason).value
+            if ended != JobStatus.FAILED.value:
+                # It finished between the two reads above: its own outcome is adopted.
+                reason = rundir.read_envelope(run_dir).get("error")
+            set_status(run_dir, ended, reason)
             return True
         return False
 

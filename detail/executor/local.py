@@ -561,6 +561,11 @@ def cancel_run_dir(
     worker's process group (SIGTERM, then SIGKILL). Writes ``cancelled`` only if
     the worker didn't already land a terminal status (preserves a clean partial).
 
+    **A final status does not end the wait; only the worker's exit does.** The worker writes
+    its status first and then describes the computer it ran on (``run_facts.record``), so a
+    kill at the status would cost a cancelled job those files. It has the rest of
+    ``grace_s`` for that, not more.
+
     ``pid`` is for the process that spawned the worker (:meth:`LocalExecutor.cancel`), which
     knows it without reading the envelope. Then a worker whose ``job.json`` cannot be read is
     still stopped, where the envelope's pid would raise before killing anything (#260), and
@@ -578,7 +583,7 @@ def cancel_run_dir(
         killable = True
     deadline = time.monotonic() + max(grace_s, 0.0)
     while time.monotonic() < deadline:
-        if not killable or not _alive(pid) or _status_or_none(run_dir) in _TERMINAL:
+        if not killable or not _alive(pid):
             break
         time.sleep(0.1)
     if killable and _alive(pid):
@@ -588,9 +593,8 @@ def cancel_run_dir(
             time.sleep(0.1)
         if _alive(pid):
             _kill_tree(pid, force=True)
-    status = _status_or_none(run_dir)
-    if status is not None and status not in _TERMINAL:
-        rundir.set_status(run_dir, JobStatus.CANCELLED, error="cancelled by user")
+    if _status_or_none(run_dir) is not None:
+        rundir.settle(run_dir, JobStatus.CANCELLED, error="cancelled by user")
 
 
 def _status_or_none(run_dir: Path) -> JobStatus | None:
@@ -778,7 +782,7 @@ class LocalExecutor(Executor):
             return
         if not experiment_lock.held_here(self._experiment_root):
             return
-        rundir.set_status(
+        rundir.settle(
             run_dir, JobStatus.FAILED, error="worker exited without completing"
         )
 

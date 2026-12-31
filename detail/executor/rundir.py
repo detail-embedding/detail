@@ -19,6 +19,7 @@ from typing import BinaryIO
 from detail.core import atomic
 from detail.core import progress as core_progress
 from detail.core.dataclasses import (
+    ACTIVE_STATUSES,
     Job,
     JobStatus,
     ProgressEvent,
@@ -177,6 +178,30 @@ def set_status(
             envelope["error"] = error
 
     _change_envelope(run_dir, change)
+
+
+def settle(run_dir: Path | str, status: JobStatus, error: str) -> JobStatus:
+    """Record ``status`` for a job whose worker is gone, only if the job has no final status
+    yet, and return the status the envelope then holds.
+
+    For every process that decides how *another* process's job ended. It read an active
+    status and then found the worker gone; the worker may have written its outcome between
+    the two, and that outcome wins. So the status is read again here, under the lock the
+    worker's own :func:`set_status` takes.
+    """
+    held = status
+
+    def change(envelope: dict) -> None:
+        nonlocal held
+        recorded = envelope.get("status")
+        if recorded not in ACTIVE_STATUSES:
+            held = JobStatus(recorded)
+            return
+        envelope["status"] = status.value
+        envelope["error"] = error
+
+    _change_envelope(run_dir, change)
+    return held
 
 
 def set_pid(run_dir: Path | str, pid: int) -> None:
