@@ -331,6 +331,13 @@ else:
 WAIT_POLL_S = 0.25
 
 
+def try_lock(fd: int) -> bool:
+    """Take an exclusive lock on the open file ``fd`` without waiting; whether it was taken.
+    For a holder that keeps the lock past one block; closing ``fd`` lets go of it, and so
+    does the process ending."""
+    return _try_lock(fd)
+
+
 @contextlib.contextmanager
 def file_lock(lock_path: Path | str, *, waiting: Callable[[], None] | None = None):
     """Hold an exclusive advisory lock on ``lock_path`` for the block.
