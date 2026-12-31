@@ -12,8 +12,10 @@ The rule: an item's folder is deleted through ``storage/removal.py``, which move
 first.
 """
 
+import ast
 import contextlib
 import os
+import re
 import time
 from pathlib import Path
 
@@ -376,6 +378,7 @@ def test_files_that_could_not_be_cleared_are_a_warning_that_names_them(
 _IN_PLACE = {
     "detail/api/experiment.py::Experiment.delete": "the next change (#295)",
     "detail/api/experiment.py::Experiment.delete_recording": "the next change (#295)",
+    "detail/api/recording.py::Recording._delete_run": "the next change (#295)",
     "detail/models/imported.py::remove": "the next change (#295)",
     "detail/storage/comparisons.py::delete_comparison": "the next change (#295)",
     "detail/storage/example_sets.py::delete_set": "the next change (#295)",

@@ -138,6 +138,7 @@ def test_the_dataclasses_have_the_design_texts_members_in_its_order():
         "paused",
         "paused_reason",
         "use_busy_gpus",
+        "why_not_removed",
         "added_at",
         "started_at",
         "steps",
@@ -145,6 +146,7 @@ def test_the_dataclasses_have_the_design_texts_members_in_its_order():
     assert names(QueueState) == [
         "paused_reason",
         "cut_off",
+        "removing",
         "scheduler_alive",
         "headline",
         "entries",
@@ -219,6 +221,9 @@ def _expected(experiment, run: dict, job: dict) -> tuple[QueueEntry, QueueEntry]
             paused=False,
             paused_reason=None,
             use_busy_gpus=False,
+            why_not_removed=(
+                "detection has started, so it cannot be removed. Cancel it instead."
+            ),
             added_at=run["added_at"],
             started_at="2026-12-15T09:43:11Z",
             steps=(
@@ -276,6 +281,9 @@ def _expected(experiment, run: dict, job: dict) -> tuple[QueueEntry, QueueEntry]
             paused=True,
             paused_reason="restart",
             use_busy_gpus=True,
+            why_not_removed=(
+                "location has started, so it cannot be removed. Cancel it instead."
+            ),
             added_at=job["added_at"],
             started_at=None,
             steps=(
@@ -336,6 +344,7 @@ def test_state_gives_every_member_of_the_queue_and_of_its_entries(experiment):
     assert Queue.local().state() == QueueState(
         paused_reason=None,
         cut_off=1,
+        removing=0,
         scheduler_alive=False,
         headline="Queue: running. 1 running, 0 waiting. 1 run was cut off by a restart.",
         entries=_expected(experiment, run, job),
@@ -365,6 +374,7 @@ def test_with_no_queue_file_the_queue_is_empty_and_has_this_computers_slots():
     assert Queue.local().state() == QueueState(
         paused_reason=None,
         cut_off=0,
+        removing=0,
         scheduler_alive=False,
         headline="Queue: running. 0 running, 0 waiting.",
         entries=(),
@@ -820,8 +830,7 @@ def test_cancel_of_an_entry_whose_experiment_is_gone_still_tells_the_queue(
     entry["experiment_dir"] = str(tmp_path / "deleted")
     queue_files.write_queue([queue_files.listed(entry)])
     with queue_files.no_scheduler_answers(monkeypatch):
-        with pytest.raises(FileNotFoundError):
-            Queue.local().cancel(entry["id"])
+        Queue.local().cancel(entry["id"])  # it has no record left to end
     assert _cancels_sent() == [{"entry_id": entry["id"]}]
 
 
@@ -1059,7 +1068,7 @@ def test_a_one_recording_cancel_the_queue_was_not_told_of_is_an_error(
 
 
 def test_a_one_recording_cancel_of_an_experiment_that_cannot_be_opened_says_that(
-    experiment, tmp_path, monkeypatch
+    experiment, monkeypatch
 ):
     """The entry's experiment cannot be opened, and the queue cannot be told either
     (no scheduler runs, and none can be started from code that changed). The error
@@ -1071,12 +1080,13 @@ def test_a_one_recording_cancel_of_an_experiment_that_cannot_be_opened_says_that
         run_id="run_001",
         module_id="tracking",
     )
-    entry["experiment_dir"] = str(tmp_path / "deleted")
     queue_files.write_queue([queue_files.listed(entry)])
     updated = "Detail was updated. Restart Detail to start new runs."
     monkeypatch.setattr(queue_store, "ask", _raises(CodeChangedError(updated)))
+    in_use = experiment_lock.ExperimentInUseError("in use on another computer")
+    monkeypatch.setattr(Queue, "_experiment_of", _raises(in_use))
 
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(experiment_lock.ExperimentInUseError):
         Queue.local().cancel(entry["id"], recording_id="recording_002")
 
 
@@ -1446,7 +1456,7 @@ _OF_AN_ENTRY = {
 }
 #: The two functions beside the class that take an entry.
 _FUNCTIONS_OF_AN_ENTRY = {
-    "start_anyway_figures": api_queue.start_anyway_figures,
+    "start_anyway_offer": api_queue.start_anyway_offer,
     "remove_question": api_queue.remove_question,
 }
 
@@ -1519,7 +1529,7 @@ _CHANGES = {
     "move_by": (
         lambda queue, entry_id: queue.move(entry_id, by=-1),
         "move",
-        {"entry_id": None, "by": -1},
+        {"entry_id": None, "to": 1},  # as a place: sent twice, it moves once
     ),
     "move_to": (
         lambda queue, entry_id: queue.move(entry_id, to=3),
@@ -1554,12 +1564,16 @@ def test_every_change_is_one_request_and_a_scheduler_that_does_not_answer_is_sai
             change(Queue.local(), entry["id"])
 
     log = queue_store.queue_dir() / "scheduler.log"
-    assert str(unanswered.value) == (
-        f"The queue on this computer did not answer. See {log} for why."
+    # What becomes of the request is said with it: it stays, and is applied later.
+    still = (
+        "The run may still show as being removed. Remove it again to finish."
+        if kind == "remove"
+        else "It does what you asked as soon as it answers: do not ask again."
     )
-    # A removal has a second half, which the remover does: it is taken back.
-    left = [] if kind == "remove" else [{"kind": kind, "body": body}]
-    assert queue_files.requests() == left
+    assert str(unanswered.value) == (
+        f"The queue on this computer did not answer. {still} See {log} for why."
+    )
+    assert queue_files.requests() == [{"kind": kind, "body": body}]
     assert queue_files.job_record(experiment, "analysis", "an_01") == before
     assert queue_files.read_job_json(run_dir)["status"] == "pending"
 
@@ -1636,18 +1650,6 @@ def test_the_out_of_memory_text_names_the_run_on_the_gpu_or_leaves_it_out(experi
     )
 
 
-def test_the_start_anyway_question_has_its_four_values():
-    assert api_queue.start_anyway_question("detection", 1, 11.2, 48) == (
-        "GPU 1 is being used by another program (11.2 of 48.0 GB in use). Starting "
-        "detection there may make it, or the other program, run out of memory. Start "
-        "anyway?"
-    )
-    # One decimal, whatever the reading holds.
-    assert "(7.0 of 10.8 GB in use)" in api_queue.start_anyway_question(
-        "training", 0, 7, 10.75
-    )
-
-
 def _gpu(index: int, use: str, used: float | None, total: float | None) -> dict:
     return {
         "index": index,
@@ -1660,58 +1662,142 @@ def _gpu(index: int, use: str, used: float | None, total: float | None) -> dict:
     }
 
 
-_OTHER = {"code": "gpu_other", "text": "waiting for GPU 1, in use by another program"}
+@pytest.mark.parametrize(
+    "used, total, in_use",
+    [
+        (11.2, 48, " (11.2 of 48.0 GB in use)"),
+        (7, 10.75, " (7.0 of 10.8 GB in use)"),  # one decimal, whatever the reading
+        (None, None, ""),  # a reading that gave no figures
+    ],
+)
+def test_the_start_anyway_question_names_the_gpu_the_scheduler_would_give(
+    experiment, used, total, in_use
+):
+    """The scheduler wrote the GPU down; nothing here chooses one again."""
+    entry = queue_stand_in.run_entry(experiment.dir, run_id="run_001")
+    entry = queue_files.listed({**entry, "label": "detection"}, start_anyway_gpu=1)
+    gpus = [_gpu(0, "other", 40.0, 48.0), _gpu(1, "other", used, total)]
+    queue_files.write_queue([entry], gpus=gpus)
+    offer = api_queue.start_anyway_offer(entry["id"])
+    assert (offer.entry_id, offer.gpu_index) == (entry["id"], 1)
+    assert offer.question == (
+        f"GPU 1 is being used by another program{in_use}. Starting detection there "
+        "may make it, or the other program, run out of memory. Start anyway?"
+    )
 
 
 @pytest.mark.parametrize(
-    "allowed, waiting_for, gpus, figures",
+    "members, top, text",
     [
-        # The lowest-numbered GPU the step may use that another program uses.
-        pytest.param(
-            "any",
-            _OTHER,
-            [
-                _gpu(0, "detail", 3.0, 48.0),
-                _gpu(2, "other", 9.0, 24.0),
-                _gpu(1, "other", 11.2, 48.0),
-            ],
-            (1, 11.2, 48.0),
-            id="any-gpu",
+        (
+            {"start_anyway_gpu": None},
+            {},
+            "detection is not waiting for a GPU that another program is using.",
         ),
-        # A GPU the step may not use does not count, however low its number.
-        pytest.param(
-            [2],
-            _OTHER,
-            [_gpu(1, "other", 11.2, 48.0), _gpu(2, "other", 9.0, 24.0)],
-            (2, 9.0, 24.0),
-            id="its-own-gpus",
+        ({}, {}, "detection is not waiting for a GPU that another program is using."),
+        (
+            {"start_anyway_gpu": 1},
+            {"paused": True},
+            "The queue is paused. Resume it first.",
         ),
-        # It waits for another reason: Start anyway does not apply.
-        pytest.param(
-            "any",
-            {"code": "gpu", "text": "waiting for a GPU"},
-            [_gpu(1, "other", 11.2, 48.0)],
-            None,
-            id="not-waiting-for-a-busy-gpu",
-        ),
-        pytest.param("any", None, [_gpu(1, "other", 11.2, 48.0)], None, id="running"),
-        pytest.param(
-            "any", _OTHER, [_gpu(1, "free", 0.0, 48.0)], None, id="no-such-gpu"
-        ),
-        pytest.param(
-            "any", _OTHER, [_gpu(1, "other", None, None)], None, id="no-figures"
+        (
+            {"start_anyway_gpu": 1, "paused": True},
+            {},
+            "detection is paused. Resume it first.",
         ),
     ],
+    ids=["not-busy", "not-said", "queue-paused", "run-paused"],
 )
-def test_the_start_anyway_figures_are_read_by_the_schedulers_rule(
-    experiment, allowed, waiting_for, gpus, figures
+def test_start_anyway_is_refused_before_it_is_asked_in_the_schedulers_words(
+    experiment, members, top, text
 ):
-    entry = queue_stand_in.run_entry(
-        experiment.dir, run_id="run_001", allowed_gpus=allowed
+    entry = queue_stand_in.run_entry(experiment.dir, run_id="run_001")
+    entry = queue_files.listed({**entry, "label": "detection"}, **members)
+    queue_files.write_queue([entry], **top)
+    with pytest.raises(QueueRefusedError) as refused:
+        api_queue.start_anyway_offer(entry["id"])
+    assert str(refused.value) == text
+
+
+def test_an_entry_says_itself_whether_it_may_be_removed(experiment):
+    """The rule the scheduler refuses by, so that no surface offers what it refuses. A
+    run that was cut off, resumed and waits again has started."""
+    waits = queue_files.listed(queue_stand_in.job_entry(experiment.dir, run_id="an_01"))
+    again = queue_files.listed(
+        queue_stand_in.job_entry(experiment.dir, run_id="an_02"),
+        pieces={"job": {"reason": "cut off by a restart"}},
     )
-    entry = queue_files.listed(entry, waiting_for=waiting_for)
-    queue_files.write_queue([entry], gpus=gpus)
-    assert api_queue.start_anyway_figures(entry["id"]) == figures
+    removing = queue_files.listed(
+        queue_stand_in.job_entry(experiment.dir, run_id="an_03"), removing=True
+    )
+    queue_files.write_queue([waits, again, removing])
+    first, second, third = Queue.local().state().entries
+    assert first.why_not_removed is None and third.why_not_removed is None
+    assert second.why_not_removed == (
+        "analysis has started, so it cannot be removed. Cancel it instead."
+    )
+    assert (first.state, third.state) == ("waiting", "removing")
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"kind": ["analysis"], "run_id": "an_01"},
+        {"kind": "analysis", "run_id": ["an_01"]},
+        {"kind": {}, "run_id": {}, "pieces": "none"},
+    ],
+)
+def test_one_damaged_entry_hides_no_other(experiment, step):
+    """Every listing of runs asks the queue: a member of a type that is no key ended
+    them all."""
+    good = queue_files.listed(queue_stand_in.job_entry(experiment.dir, run_id="an_07"))
+    bad = {"id": "q000bad", "experiment_dir": good["experiment_dir"], "steps": [step]}
+    queue_files.write_queue([bad, good])
+    (key,) = api_queue.listed_runs()
+    assert key == (good["experiment_dir"], "analysis_run", "an_07")
+    found = Queue.local().readers_of(experiment.dir)
+    assert [entry.id for entry in found] == ["q000bad", good["id"]]
+
+
+def test_a_run_that_is_being_removed_protects_nothing_from_a_delete(experiment):
+    entry = queue_stand_in.run_entry(experiment.dir, ("recording_001",))
+    queue_files.write_queue([queue_files.listed(entry)])
+    queue = Queue.local()
+    assert queue.readers_of(experiment.dir, recording_id="recording_001")
+    queue_files.write_queue([queue_files.listed(entry, removing=True)])
+    assert queue.readers_of(experiment.dir, recording_id="recording_001") == []
+
+
+@pytest.mark.parametrize(
+    "piece, text",
+    [
+        (
+            {},
+            "model m is used by tracking run_001 waiting in the queue (tracking). "
+            "Remove that work from the queue, or let it finish, first.",
+        ),
+        (
+            {"state": "running", "granted_at": "x"},
+            "model m is used by tracking run_001 (tracking), which has started. Cancel "
+            "that run, or let it finish, first.",
+        ),
+    ],
+    ids=["waits", "runs"],
+)
+def test_a_delete_is_told_what_can_be_done_about_the_run_that_reads(
+    experiment, piece, text
+):
+    """Of work that runs it said to remove it from the queue, which is refused."""
+    entry = queue_stand_in.run_entry(
+        experiment.dir, ("recording_001",), run_id="run_001"
+    )
+    entry = queue_files.listed(
+        {**entry, "label": "tracking"}, pieces={"recording_001": piece}
+    )
+    queue_files.write_queue([entry])
+    with pytest.raises(ValueError) as refused:
+        api_queue.refuse_if_read("model m", Queue.local().state().entries)
+    assert str(refused.value) == text
 
 
 def test_the_remove_question_has_two_texts_by_what_the_launch_kept(experiment):
@@ -1861,7 +1947,7 @@ def test_hello_and_bye_write_their_request_start_no_scheduler_and_do_not_wait(
 
     assert queue_files.requests() == [
         {"kind": "hello", "body": {**me, "kind": "command"}},
-        {"kind": "bye", "body": {**me, "kind": "command"}},
+        {"kind": "bye", "body": {"pid": os.getpid()}},
         {"kind": "hello", "body": {**me, "kind": "app"}},
     ]
     assert started == []
