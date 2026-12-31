@@ -548,7 +548,7 @@ def test_a_record_somebody_wrote_since_is_not_put_back_over(tmp_path):
     record.write_bytes(b"old")
     with pytest.raises(ItemInUseError, match="no longer named in .*record"):
         with removal.removing("x") as deleting:
-            with deleting.editing(record):
+            with deleting.restorable(record):
                 record.write_bytes(b"edited")
             record.write_bytes(b"somebody else's")
             raise RuntimeError("a later record failed")

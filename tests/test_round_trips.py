@@ -175,8 +175,9 @@ def test_no_test_counts_file_checks_by_patching_os_stat_alone():
         if path != Path(__file__).resolve()
         and _OWN_COUNTER.search(path.read_text(encoding="utf-8-sig"))
     ]
-    # `round_trips.py` names it in its docstring, which says not to.
-    assert offenders == ["round_trips.py"], (
+    # `round_trips.py` names it in its docstring, which says not to. `full_disk.py` counts
+    # nothing: it makes every write fail, and patches `open` under both of its names.
+    assert offenders == ["full_disk.py", "round_trips.py"], (
         "count or watch file checks, opens and listings through tests/round_trips.py "
         "(`counting`, `patched_stats`), not by patching os.stat, io.open or os.scandir: "
         f"{offenders}"

@@ -149,7 +149,7 @@ class Removal:
         self._when_gone.append(then)
 
     @contextlib.contextmanager
-    def editing(
+    def restorable(
         self, record: Path, lock: _Lock = contextlib.nullcontext
     ) -> Iterator[None]:
         """Edit one of several records in this block. When a later one cannot be written (a

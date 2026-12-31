@@ -3143,7 +3143,7 @@ class Experiment:
             r.gone_before = "its place in the runs and its grouping variables"
             for record in pruned:
                 folder = runs_store.run_dir(self._dir, record["id"])
-                with r.editing(folder / runs_store.RUN_FILENAME):
+                with r.restorable(folder / runs_store.RUN_FILENAME):
                     runs_store.write_run(self._dir, record["id"], record)
             # Last, so nothing after it can fail and ask for it back.
             metadata_store.remove_row(self._dir, recording_id)  # grouping vars (§11)
@@ -4708,7 +4708,7 @@ class Experiment:
                 *(rec.run_output_dir(module_id, stage) for rec, stage in made)
             )
             for rec, stage in made:
-                with deleting.editing(
+                with deleting.restorable(
                     rec.dir / recording_store.RECORDING_FILENAME,
                     functools.partial(recording_store.recording_lock, rec.dir),
                 ):
