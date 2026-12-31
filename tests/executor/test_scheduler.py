@@ -119,6 +119,7 @@ from __future__ import annotations
 import calendar
 import io
 import errno
+import itertools
 import json
 import ntpath
 import os
