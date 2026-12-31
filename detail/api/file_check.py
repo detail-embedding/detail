@@ -55,6 +55,7 @@ from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
 from detail.storage import format_shapes
 from detail.storage import records
+from detail.storage import removal
 from detail.storage import unreadable_items
 from detail.storage import zarr_store
 
@@ -311,6 +312,7 @@ def _walk(root: Path) -> Iterable[str]:
     for folder, dirs, names in os.walk(root):
         if Path(folder) == root and experiment_lock.LOCK_DIRNAME in dirs:
             dirs.remove(experiment_lock.LOCK_DIRNAME)
+        dirs[:] = [name for name in dirs if not removal.is_moved_aside(name)]
         for name in names:
             yield (Path(folder) / name).relative_to(root).as_posix()
 
@@ -323,7 +325,9 @@ def _folders_with_no_record(experiment_dir: Path) -> list[FileResult]:
         parent = folder_of(experiment_dir, "_").parent
         with_record = set(discover(experiment_dir))
         for folder in dirscan.child_dirs(parent):
-            if folder.name not in with_record:
+            if folder.name not in with_record and not removal.is_moved_aside(
+                folder.name
+            ):
                 rel = folder.relative_to(experiment_dir).as_posix() + "/"
                 found.append(FileResult(rel, None, None, NOT_DETAIL, "", NO_RECORD))
     return found
