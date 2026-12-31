@@ -235,14 +235,14 @@ _SEAMS = (
     # requests (`pause`, `resume`, `move`, `remove`, `cancel`), whose names alone would
     # match half the package (`.move(`, `.remove(`, `.cancel(`, `.find(`). The rest are the
     # methods and functions whose names are the queue's own, for a call through a name the
-    # queue was bound to: the two entry requests, Start anyway and the figures of its
+    # queue was bound to: the two entry requests, Start anyway and the offer with its
     # question, the setting, the GPU's holder and the two notices. `.start_anyway(` is
     # dotted so that a method named `_confirm_start_anyway(` is not taken for it.
     "Queue.local(",
     "pause_entry(",
     "resume_entry(",
     ".start_anyway(",
-    "start_anyway_figures(",
+    "start_anyway_offer(",
     "set_cpu_slots(",
     "gpu_holder(",
     "restart_notice(",
@@ -479,8 +479,8 @@ def test_the_scan_would_catch_a_queue_request_or_read_on_the_ui_thread():
         "            queue.resume_entry(entry.id)": {"resume_entry("},
         "        notice = queue.rebuilt_notice()": {"rebuilt_notice("},
         "        holder = queue.gpu_holder(gpu)": {"gpu_holder("},
-        "        figures = api_queue.start_anyway_figures(entry.id)": {
-            "start_anyway_figures("
+        "        offer = api_queue.start_anyway_offer(entry.id)": {
+            "start_anyway_offer("
         },
         "        reading = gpu_state.read_gpus()": {"read_gpus("},
     }
@@ -495,7 +495,7 @@ def test_the_scan_would_catch_a_queue_request_or_read_on_the_ui_thread():
     # nor on a function that runs off the UI thread as a whole and says so,
     assert _seams_in("    queue = Queue.local()  # off-thread") == set()
     # nor on the page's own method that asks the question before Start anyway.
-    assert _seams_in("        self._confirm_start_anyway(entry, figures)") == set()
+    assert _seams_in("        self._confirm_start_anyway(offer)") == set()
 
 
 def test_the_scan_would_catch_a_queue_call_inside_an_open_or_a_click():

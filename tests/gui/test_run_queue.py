@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import threading
 from pathlib import Path
 
@@ -396,6 +397,13 @@ def _entry_as(experiment, how: str) -> dict:
         )
     if how == "cut off":
         return _cut_off(entry)
+    if how == "being removed":
+        return queue_files.listed(
+            entry,
+            removing=True,
+            waiting_for={"code": "removing", "text": "being removed"},
+            status_text="being removed",
+        )
     if how == "a recording cancelled":
         return queue_files.listed(entry, pieces=_first_piece(entry, state="cancelled"))
     raise AssertionError(how)
@@ -440,6 +448,8 @@ _STATES = {
         HAS_CANCELLED,
         False,
     ),
+    # A removal that stopped half way: Remove is what is left, and finishes it.
+    "being removed": ("being removed · number 3 in the queue", "Pause", None, True),
 }
 
 
@@ -448,7 +458,12 @@ def test_each_state_of_an_entry_has_its_line_and_its_greyed_buttons(
     qapp, experiment, how
 ):
     line, pause_text, remove_greyed, cancel_greyed = _STATES[how]
-    nothing_started = how in ("waiting", "paused", "a recording cancelled")
+    nothing_started = how in (
+        "waiting",
+        "paused",
+        "a recording cancelled",
+        "being removed",
+    )
     status = "pending" if nothing_started else "running"
     queue_files.processing_run(
         experiment, "run_014", ("recording_001", "recording_002"), status=status
@@ -467,7 +482,8 @@ def test_each_state_of_an_entry_has_its_line_and_its_greyed_buttons(
     assert _line(row) == line
     assert row._line.toolTip() == "", "a line shown whole needs no tooltip"
     pause = _button(row, pause_text)
-    assert pause.isEnabled()
+    pause_greyed = queue_store.BEING_REMOVED_TEXT if how == "being removed" else ""
+    assert (pause.isEnabled(), pause.toolTip()) == (not pause_greyed, pause_greyed)
     remove = _button(row, "Remove from queue")
     assert remove.isEnabled() is (remove_greyed is None)
     assert remove.toolTip() == (remove_greyed or "")
@@ -1001,7 +1017,7 @@ def test_remove_leaves_each_kind_of_page_through_its_own_way_out(
     assert folder.is_dir()
 
     def removed(entry_id) -> None:
-        api_queue._RECORD_DELETES[api_queue.STEP_KINDS[kind]](experiment.dir, run_id)
+        shutil.rmtree(api_queue.run_folder(experiment.dir, kind, run_id))
         queue_files.write_queue([])
 
     _spy(monkeypatch, "remove", does=removed)
@@ -1025,7 +1041,7 @@ def test_a_page_with_no_way_out_shows_that_its_run_is_gone(
     row.removed.connect(lambda: gone.append(True))
 
     def removed(entry_id) -> None:
-        api_queue._RECORD_DELETES[api_queue.STEP_KINDS[kind]](experiment.dir, run_id)
+        shutil.rmtree(api_queue.run_folder(experiment.dir, kind, run_id))
         queue_files.write_queue([])
 
     _spy(monkeypatch, "remove", does=removed)
@@ -1133,7 +1149,7 @@ def test_a_page_streaming_a_removed_run_ends_its_stream(
     _boxes(monkeypatch)
 
     def removed(entry_id) -> None:
-        api_queue._RECORD_DELETES[api_queue.STEP_KINDS[kind]](experiment.dir, run_id)
+        shutil.rmtree(api_queue.run_folder(experiment.dir, kind, run_id))
         queue_files.write_queue([])
 
     _spy(monkeypatch, "remove", does=removed)
@@ -1190,7 +1206,7 @@ def test_the_shell_opens_a_waiting_runs_page_with_its_row(
     _boxes(monkeypatch)
 
     def removed(entry_id) -> None:
-        api_queue._RECORD_DELETES[api_queue.STEP_KINDS[kind]](experiment.dir, run_id)
+        shutil.rmtree(api_queue.run_folder(experiment.dir, kind, run_id))
         queue_files.write_queue([])
 
     _spy(monkeypatch, "remove", does=removed)

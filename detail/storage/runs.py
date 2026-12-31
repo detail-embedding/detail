@@ -8,7 +8,6 @@ this is only the cross-recording index + status.
 """
 
 import contextlib
-import shutil
 from pathlib import Path
 
 
@@ -18,6 +17,7 @@ from detail.storage import dirscan
 from detail.storage import id_allocator
 from detail.core.errors import StoredFormatError
 from detail.storage import records
+from detail.storage import removal
 
 RUN_FILENAME = "run.yaml"
 CANCEL_FILENAME = "cancel"
@@ -91,9 +91,7 @@ def read_run(experiment_dir: Path | str, run_id: str) -> dict:
 
 def delete_run(experiment_dir: Path | str, run_id: str) -> None:
     """Remove the experiment-level ``runs/<run_id>/`` record directory (idempotent)."""
-    rdir = run_dir(experiment_dir, run_id)
-    if rdir.is_dir():
-        shutil.rmtree(rdir)
+    removal.remove_folder(run_dir(experiment_dir, run_id), f"run {run_id}")
 
 
 def discover_runs(experiment_dir: Path | str) -> list[str]:
