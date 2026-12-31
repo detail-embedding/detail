@@ -3259,7 +3259,7 @@ the app / a command / a script   (holds the experiment)
 | `requests/*.json` | any Detail process, one file per request, atomically | the scheduler, which deletes each once applied |
 | `env/<entry_id>.json` | the launch, once, before its `add`; deleted by the scheduler when the entry leaves the queue | the scheduler, when it starts a process of that entry |
 | `scheduler.lock` | kept open and locked by the live scheduler | `ensure_scheduler`, under `start.lock` |
-| `start.lock` | taken briefly by a sender that starts a scheduler, and by a scheduler deciding to exit | nothing |
+| `start.lock` | taken briefly by a sender that starts a scheduler, by a scheduler deciding to exit, and by both sides of a removal: the scheduler that applies it and the sender that takes it back (*Managing the queue*) | nothing |
 | `queue.prev.json` | the scheduler: the last good `queue.json`, at most a minute old | a scheduler whose `queue.json` cannot be read |
 | `scheduler.log` | the scheduler | people |
 | run records, `recording.yaml`, `job.json` | as today: the API, the coordinators, the workers. The scheduler writes no experiment file except the header line of the log of a process it starts, and its own holder files in `.detail_lock/` (*The experiment lock*) | as today |
@@ -3275,7 +3275,7 @@ A **piece** is the unit the scheduler hands a GPU or a slot to: one recording of
   requests/                     one file per request: <sent_ns:020d>_<pid>_<rand6>.json (format 1)
   env/<entry_id>.json           the environment of the process that launched an entry (format 1)
   scheduler.lock                locked by the live scheduler
-  start.lock                    taken while a scheduler is started or decides to exit
+  start.lock                    taken while a scheduler is started or decides to exit, or a removal is settled
   queue.prev.json               the queue as it was up to a minute ago
   queue.unreadable-<utc>.json   a queue.json that could not be read, set aside by a starting scheduler
   scheduler.log                 the scheduler's output; one header line per start, as rundir.open_log writes
@@ -3369,6 +3369,7 @@ Format 1.
   "paused_reason": null,
   "paused_at": null,
   "rebuilt_at": null,
+  "rebuilt_from_nothing": false,
   "settings": {"cpu_slots": 2},
   "gpus": [
     {"index": 0, "uuid": "GPU-8932f937-…", "name": "NVIDIA RTX A6000",
@@ -3423,6 +3424,7 @@ Format 1.
 | `paused_reason` | `"user"` or null | why the whole queue is paused. A restart pauses no queue: it pauses the entries it cut off (an entry's own `paused_reason`) |
 | `paused_at` | str or null | UTC |
 | `rebuilt_at` | str or null | UTC; set by a scheduler that could not read `queue.json` and started from `queue.prev.json` or from nothing: the time of the state it started from. Cleared by the next clean exit of a scheduler (*The scheduler process*, a queue file that cannot be read) |
+| `rebuilt_from_nothing` | bool | true when `rebuilt_at` is set and there was no earlier copy to start from. It says which text the user gets; cleared with `rebuilt_at` |
 | `settings.cpu_slots` | int, 1 to 64; the default goes by the computer's cores | how many pieces that need no GPU may run at once (*The queue's settings*) |
 | `gpus[]` | list | the last reading (*Reading the GPUs*): `index` (the number `nvidia-smi` shows), `uuid`, `name`, `memory_gb` (the GPU's memory) and `memory_used_gb` (the memory in use at the reading), each a float rounded to one decimal, `use` (`free`, `detail`, `other`), `other_pids`. On a Mac with Apple silicon, one entry: `{"index": 0, "uuid": "mps", "name": "Apple GPU", "memory_gb": null, "memory_used_gb": null, "use": "free" or "detail", "other_pids": []}` |
 | `gpu_reading` | object | `state`: `read`, `none` (no NVIDIA driver library), `unreadable`, `skipped` (macOS: no busy check); and `error` (str or null) |
@@ -3681,7 +3683,7 @@ REQUEST_READ_TRY_S = 30         # how long a request whose read is refused is tr
 4. **Take the experiment of every unfinished entry** (`experiment_lock.hold(key, wait=False)`, process kind `scheduler`; no hold waits inside a tick, below), and let go of one that has no entry left. A paused entry is unfinished: its experiment stays this computer's for as long as the pause lasts.
 5. **Hand out GPUs and slots**, in memory (*Handing out GPUs*): a piece that is given something becomes `starting`, with its `gpus` and `granted_at`. Then each entry's `state`, `waiting_for` and `status_text` are worked out for readers.
 6. **Write `queue.json`**, if anything changed or a request file was read, after the check that the file still names this scheduler. Before the write, when `queue.prev.json` is older than `QUEUE_PREV_S`, the current `queue.json` is copied over it (a copy, moved into place with `core.atomic.replace`), provided the check could read it.
-7. **Delete the request files it applied or skipped.** Their effects and answers are now in the file.
+7. **Delete the request files it applied or skipped**, and the environment files of the entries that left. Their effects and answers are now in the file. **A `remove` is applied here, in one with steps 6 and 7 and under `start.lock`**, not at step 1: its sender may take it back until then. What the same sender sent after its removals waits for the next tick. One whose write is refused is taken out of memory again.
 8. **Start what was given** in step 5 and needs a process from the scheduler (*What it starts*).
 9. **Write `queue.json` again**, when anything was started, with the pids of what it started. Whether to exit (*Exit*) is looked at after this step.
 
@@ -3773,7 +3775,7 @@ Pieces whose processes are still alive stay as they are, and their coordinator g
 1. renames it `queue.unreadable-<utc>.json`. When that fails, the scheduler writes nothing, says so in `scheduler.log` and stops: a queue that was not kept is not written over;
 2. starts from `queue.prev.json` when that reads, and from an empty queue when it does not;
 3. treats what it finds as after a restart (above);
-4. sets `rebuilt_at` in the `queue.json` it writes: the time `queue.prev.json` was last written, or its own start when it started from nothing.
+4. sets `rebuilt_at` in the `queue.json` it writes: the time `queue.prev.json` was last written, or the time it did this when it started from nothing, and then `rebuilt_from_nothing` too.
 
 **What was started since the copy is not started again.** `queue.prev.json` is up to `QUEUE_PREV_S` old. A piece it lists as `waiting` may have been started since, and its process may be at work or have ended. So in the pass after such a rebuild, and only there, a waiting piece is looked for as a `starting` piece with no pid is (*Each tick*, the rules):
 
@@ -4520,6 +4522,7 @@ On every surface: see what is running, waiting and failed, in order, and which G
 
 - **The confirmation's figures** are those of GPU `{n}` in `queue.json`'s `gpus[]`: `{used}` is its `memory_used_gb` and `{total}` its `memory_gb`, each with one decimal (`11.2 of 48.0 GB`). `{n}` is the GPU of the entry's waiting text.
 - **There is no standing "ignore other programs" setting.** Start anyway is said for one entry, after the confirmation, and ends with that run.
+- **A removal happens whole or not at all.** It has two halves: the scheduler drops the entry, and the remover undoes in the experiment what the launch wrote. Applied after the remover had stopped waiting, its second half would be done by nobody, and the next reconcile would fail the run as `not in the queue`, over the error and the link to its results that a retry had kept to put back. So a remover that gets no answer within `ANSWER_WAIT_S` takes its request back (`queue_store.take_back`, under `start.lock`), and finds one of two things: the request was applied and has its answer, and the remover does its half; or it was not, never will be, and the error says that nothing was changed. The lock is what makes it one of the two: a scheduler can have read the request and stand still on something slow before it writes. A remover that is killed between the two halves still leaves a `pending` record, which the next reconcile fails.
 - **What Remove from queue undoes.** Only a record that the removed launch itself created is deleted: `runs_store.delete_run` or the single-job delete, which are allowed for a `pending` record whose job never started, and nothing else of it is on disk. An entry made by `retry_run`, `resume_training` or `resume_distill` is of a run that already holds results: Remove drops the entry and puts the record back as it was before that retry or resume was added, from the entry's `record_before` (the record's status; each reset recording's `per_recording` entry; a single job's `job.json` status). **The libraries reference is put back too**: the click replaced the run's `libraries.yaml`, so Remove writes `record_before.libraries` back through the one writer of a copied reference (`run_facts.copy_libraries`, with the `entry` it named), or deletes the file when the run had none. The cancel marker that `retry_run` cleared is not put back; that is harmless, because the record is terminal again and nothing reads the marker of a terminal run. The run's outputs are never touched.
 - **Cancel run is the other way out of a cut-off entry**, beside Resume, and the app offers it. It sends `cancel`, then today's cancel of the run, which finds no process to stop. What still says `running` ends `cancelled` with `cut off by a restart, then cancelled`: each cut-off recording's entry in `recording.yaml`, the run's record, and a single job's `job.json`. Waiting recordings end `cancelled` with today's `not run: the run was cancelled first`. The entry leaves the queue.
 - **A remove reaches the scheduler first and the disk second:** the scheduler first, so that nothing can start; the record second. A record left `pending` with no entry (the API process died between the two) is failed by reconcile with `not in the queue`.

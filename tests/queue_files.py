@@ -88,6 +88,7 @@ def write_queue(entries=(), **changes) -> Path:
         "paused_reason": None,
         "paused_at": None,
         "rebuilt_at": None,
+        "rebuilt_from_nothing": False,
         "settings": {"cpu_slots": 2},
         "gpus": [],
         "gpu_reading": {"state": "none", "error": None},
