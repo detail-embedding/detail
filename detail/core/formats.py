@@ -563,7 +563,12 @@ _ROWS: tuple[Format, ...] = (
         + _at("model_cache", "**/*.lock")
         + _at("preview_cache", "**/*.lock")
         + _at("code_copies", "code.lock")
-        + _at("config_dir", _QUEUE_DIR + "/scheduler.lock", _QUEUE_DIR + "/start.lock"),
+        + _at(
+            "config_dir",
+            _QUEUE_DIR + "/scheduler.lock",
+            _QUEUE_DIR + "/start.lock",
+            _QUEUE_DIR + "/remove.lock",
+        ),
         spec="6",
     ),
     Format(

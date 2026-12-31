@@ -124,6 +124,7 @@ import json
 import ntpath
 import os
 import posixpath
+import shutil
 import subprocess
 import sys
 import threading
@@ -156,6 +157,7 @@ from detail.storage.code_copies import CodeCopy
 from tests import code_stand_in
 from tests import gpu_readings
 from tests import lock_stand_in
+from tests import queue_files
 from tests import queue_stand_in
 from tests.file_handles import link_folder
 from tests.file_handles import read_refused
@@ -164,7 +166,7 @@ from tests.module_clock import patch_module_time
 GIB = gpu_readings.GIB
 _OLDER = (
     "The queue on this computer is run by an older Detail that is still finishing its "
-    "work. Add this again when that work is done."
+    "work, and it cannot do this. Try again when that work is done."
 )
 _STOPPED = "the process stopped without reporting (it may have been killed)"
 _COPY_MISSING = "This run's copy of Detail's code is missing ({key}), so it was not started. Start the run again."
@@ -419,6 +421,7 @@ def test_a_new_queue_holds_every_key_of_the_tables(make, exp, monkeypatch, tmp_p
         "state",
         "waiting_for",
         "status_text",
+        "start_anyway_gpu",
         "steps",
         "chain",
     }
@@ -751,7 +754,7 @@ def test_an_add_may_say_where_the_entry_goes(make, exp):
     assert all("position" not in entry for entry in _read()["entries"])
 
 
-def test_remove_drops_a_waiting_entry_and_refuses_one_that_started(
+def test_remove_takes_two_steps_and_refuses_one_that_started(
     make, exp, monkeypatch, tmp_path
 ):
     gpu_readings.use(monkeypatch, tmp_path, gpu_readings.gpu(0))
@@ -771,8 +774,72 @@ def test_remove_drops_a_waiting_entry_and_refuses_one_that_started(
     assert _entry(running) is not None
     env_file = queue_store.queue_dir() / "env" / f"{waiting['id']}.json"
     assert env_file.exists()
+    # The first marks it: it stays listed, with what it would be started from.
+    assert _send(sched, "removed", {"entry_id": waiting["id"]})["ok"] is False
     assert _send(sched, "remove", {"entry_id": waiting["id"]})["ok"]
+    held = _entry(waiting)
+    assert held["removing"] is True and held["state"] == "removing"
+    assert _waiting_for(waiting) == ("removing", "being removed")
+    assert held["status_text"] == "being removed" and env_file.exists()
+    # Asked again, it is answered the same: that is how one is finished.
+    assert _send(sched, "remove", {"entry_id": waiting["id"]})["ok"]
+    assert _send(sched, "removed", {"entry_id": waiting["id"]})["ok"]
     assert _entry(waiting) is None and not env_file.exists()
+    assert _send(sched, "removed", {"entry_id": waiting["id"]})["ok"]
+
+
+def test_nothing_of_a_run_that_is_being_removed_is_started_or_changed(make, exp):
+    """Also not in the tick that reads the removal, when a slot comes free in the same
+    one: the mark comes before the hand-out."""
+    sched = make()
+    assert _send(sched, "pause_queue")["ok"]
+    entry = queue_stand_in.job_entry(exp)
+    _add(sched, entry)
+    queue_store.send_request("remove", {"entry_id": entry["id"]})
+    queue_store.send_request("resume_queue")
+    assert sched.tick() and sched.tick()
+    assert _states_of(entry) == ["waiting"] and sched.starts.calls == []
+    text = "This run is being removed from the queue. Remove it again to finish."
+    for kind in ("pause_entry", "resume_entry", "start_anyway", "move"):
+        answer = _send(sched, kind, {"entry_id": entry["id"], "to": 1})
+        assert (answer["ok"], answer["message"]) == (False, text), kind
+    # A cancel ends it: its records are the canceller's to end.
+    assert _send(sched, "cancel", {"entry_id": entry["id"]})["ok"]
+    assert _entry(entry) is None
+
+
+def test_a_run_that_is_being_removed_holds_nothing_and_keeps_no_scheduler(
+    make, exp, monkeypatch
+):
+    """Its remover may never come back. The experiment is let go of, the scheduler
+    exits, opening Detail starts none for it, and the next scheduler finds it as it
+    was left."""
+    sched = make()
+    entry = _waits_paused(sched, exp)
+    assert experiment_lock.held_here(exp)
+    assert _send(sched, "remove", {"entry_id": entry["id"]})["ok"]
+    assert not experiment_lock.held_here(exp)
+    sched._idle_exit_s = 0.0
+    assert sched.tick() is False
+    assert _read()["scheduler"]["exited_at"] and _entry(entry)["removing"] is True
+    started = []
+    with monkeypatch.context() as opening:
+        opening.setattr(queue_store, "ensure_scheduler", lambda *a: started.append(a))
+        # The one that exited was this process, which is alive.
+        opening.setattr(queue_store, "scheduler_alive", lambda: False)
+        queue_store.wake()
+    assert started == []
+    again = make()
+    assert again.tick() and _entry(entry)["state"] == "removing"
+    assert again.starts.calls == []
+
+
+def test_a_queue_file_with_no_word_of_removing_reads_as_before(make, exp):
+    entry = queue_files.listed(queue_stand_in.job_entry(exp))
+    assert "removing" not in entry
+    _write_queue([entry], clean_exit=True)
+    sched = make()
+    assert sched.tick() and _states_of(entry) == ["running"]
 
 
 def test_remove_of_an_entry_with_a_cancelled_recording_is_refused_in_its_own_words(
@@ -1236,6 +1303,7 @@ def test_an_entry_it_does_not_know_can_still_be_moved_removed_and_cancelled(make
     assert _send(sched, "move", {"entry_id": runs["id"], "to": 1})["ok"]
     assert _read()["entries"][0]["id"] == runs["id"]
     assert _send(sched, "remove", {"entry_id": waits["id"]})["ok"]
+    assert _send(sched, "removed", {"entry_id": waits["id"]})["ok"]
     assert _entry(waits) is None
     for entry in (runs, later_state, waits_again):
         answer = _send(sched, "remove", {"entry_id": entry["id"]})
@@ -1779,6 +1847,78 @@ def test_details_own_processes_are_found_without_asking_each_one_for_its_parent(
         local._kill_tree(child.pid, force=True)
         child.wait(timeout=60)
     assert asked == []
+
+
+def test_start_anyway_starts_on_the_gpu_it_named(make, exp, monkeypatch, tmp_path):
+    """Two GPUs are in use by other programs. The one the waiting text and the question
+    name is the one the run would be given, and the only one it may take: the user was
+    told of that program, and of no other."""
+    held = _free_pid()
+
+    def readings(first: int, second: int) -> None:
+        gpu_readings.use(
+            monkeypatch,
+            tmp_path,
+            *(
+                gpu_readings.gpu(index, used=gib * GIB, processes=((held, gib * GIB),))
+                for index, gib in ((0, first), (1, second))
+            ),
+        )
+
+    readings(40, 10)
+    sched = make()
+    entry = queue_stand_in.job_entry(exp, gpus_wanted=1)
+    _add(sched, entry)
+    assert _waiting_for(entry) == (
+        "gpu_other",
+        "waiting for GPU 1, in use by another program",
+    )
+    assert _entry(entry)["start_anyway_gpu"] == 1
+    assert queue_store.why_not_started_anyway(_read(), _entry(entry)) is None
+    # The other program on GPU 1 grew since the question was asked.
+    readings(20, 40)
+    _reread_gpus(sched)
+    assert _send(sched, "start_anyway", {"entry_id": entry["id"], "gpu": 1})["ok"]
+    assert _pieces(_entry(entry))[0]["gpus"] == [1]
+
+
+def test_start_anyway_passes_over_no_pause(make, exp, monkeypatch, tmp_path):
+    """One rule says whether it applies, for the scheduler and for whoever asks first."""
+    used = ((_free_pid(), 20 * GIB),)
+    gpu_readings.use(
+        monkeypatch, tmp_path, gpu_readings.gpu(0, used=20 * GIB, processes=used)
+    )
+    sched = make()
+    entry = queue_stand_in.job_entry(exp, gpus_wanted=1, label="training")
+    _add(sched, entry)
+    for pause, resume, body, text in (
+        ("pause_queue", "resume_queue", {}, "The queue is paused. Resume it first."),
+        (
+            "pause_entry",
+            "resume_entry",
+            {"entry_id": entry["id"]},
+            "training is paused. Resume it first.",
+        ),
+    ):
+        assert _send(sched, pause, body)["ok"]
+        answer = _send(sched, "start_anyway", {"entry_id": entry["id"]})
+        assert (answer["ok"], answer["message"]) == (False, text)
+        assert queue_store.why_not_started_anyway(_read(), _entry(entry)) == text
+        assert _send(sched, resume, body)["ok"]
+    assert _send(sched, "start_anyway", {"entry_id": entry["id"]})["ok"]
+
+
+def test_a_paused_run_with_a_recording_at_work_says_running(make, exp):
+    """Its waiting recordings are held back; the run is no waiting one."""
+    sched = make()
+    entry = queue_stand_in.run_entry(
+        exp, ("recording_001", "recording_002"), gpus_wanted=0
+    )
+    assert _send(sched, "set", {"cpu_slots": 1})["ok"]
+    _add(sched, entry)
+    assert _send(sched, "pause_entry", {"entry_id": entry["id"]})["ok"]
+    held = _entry(entry)
+    assert (held["state"], held["paused"]) == ("running", True)
 
 
 def test_a_gpu_another_program_uses_is_not_given_until_the_user_says_start_anyway(
@@ -3179,71 +3319,24 @@ def _env_file(entry: dict) -> Path:
     return queue_store.queue_dir() / queue_store.ENV_DIRNAME / f"{entry['id']}.json"
 
 
-def test_a_removal_taken_back_during_the_tick_that_read_it_is_not_applied(
+def test_a_removals_step_whose_write_fails_is_written_by_the_next_tick(
     make, exp, monkeypatch
 ):
-    """What a remover that gave up meets: a scheduler that has read its request and
-    stands still on something slow (a drive that is gone took 21 s). Applied when it was
-    read, the entry left the queue after the remover was told that nothing changed."""
+    """A full disk at either step. The request stays in the folder and nothing is
+    answered; the entry's environment file goes only with the write that drops it."""
     sched = make()
     entry = _waits_paused(sched, exp)
     queue_store.write_launch_env(entry["id"])
-    request_id = queue_store.send_request("remove", {"entry_id": entry["id"]})
-    hold = sched._hold_experiments
-
-    def slow():
-        assert queue_store.take_back(request_id) is None
-        hold()
-
-    with monkeypatch.context() as stands_still:
-        stands_still.setattr(sched, "_hold_experiments", slow)
+    for kind in ("remove", "removed"):
+        request_id = queue_store.send_request(kind, {"entry_id": entry["id"]})
+        with monkeypatch.context() as full:
+            full.setattr(scheduler, "write_queue_file", _no_space)
+            assert sched.tick()
+        assert request_id not in _read()["answers"] and len(_request_files()) == 1
+        assert _env_file(entry).is_file() and _entry(entry) is not None
         assert sched.tick()
-    assert _request_files() == [] and sched.tick()
-    assert _states_of(entry) == ["waiting"] and _env_file(entry).is_file()
-    assert request_id not in _read()["answers"]
-
-
-def test_the_removals_of_one_sender_share_a_tick_and_what_follows_them_waits(make, exp):
-    """One sender's requests are applied in the order it sent them. A removal is applied
-    at the end of the tick, so another request sent after it waits for the next; one
-    removal a tick would answer the last of twenty after ten seconds."""
-    sched = make()
-    assert _send(sched, "pause_queue")["ok"]
-    entries = [queue_stand_in.job_entry(exp, run_id=f"an_0{n}") for n in (1, 2, 3)]
-    for entry in entries:
-        _add(sched, entry)
-    for entry in entries[:2]:
-        queue_store.send_request("remove", {"entry_id": entry["id"]})
-    resumed = queue_store.send_request("resume_queue")
-    assert sched.tick()
-    assert [_entry(entry) for entry in entries[:2]] == [None, None]
-    assert resumed not in _read()["answers"] and _states_of(entries[2]) == ["waiting"]
-    assert sched.tick()
-    assert _read()["answers"][resumed]["ok"] and _states_of(entries[2]) == ["running"]
-
-
-def test_a_removal_whose_write_fails_can_still_be_taken_back(make, exp, monkeypatch):
-    """A full disk at the write: the removal is not in the file, so it is not applied in
-    memory either, and the entry's environment file is still there to start it with."""
-    sched = make()
-    entry = _waits_paused(sched, exp)
-    queue_store.write_launch_env(entry["id"])
-    request_id = queue_store.send_request("remove", {"entry_id": entry["id"]})
-    with monkeypatch.context() as full:
-        full.setattr(scheduler, "write_queue_file", _no_space)
-        assert sched.tick()
-    assert _env_file(entry).is_file()
-    assert queue_store.take_back(request_id) is None
-    assert sched.tick() and _states_of(entry) == ["waiting"]
-    assert _env_file(entry).is_file()  # nor deleted by a later write
-    # Not taken back, it is applied once the disk has room.
-    request_id = queue_store.send_request("remove", {"entry_id": entry["id"]})
-    with monkeypatch.context() as full:
-        full.setattr(scheduler, "write_queue_file", _no_space)
-        assert sched.tick()
-    assert sched.tick() and _entry(entry) is None
-    assert not _env_file(entry).exists()
-    assert queue_store.take_back(request_id)["ok"] is True
+        assert _read()["answers"][request_id]["ok"] and _request_files() == []
+    assert _entry(entry) is None and not _env_file(entry).exists()
 
 
 def test_a_copy_of_the_queue_that_cannot_be_kept_is_said_once(make, exp, monkeypatch):
@@ -3319,6 +3412,22 @@ def test_an_exit_whose_write_fails_is_no_exit(make, monkeypatch):
     assert queue_store.send_request("resume_queue") and sched.tick() is True
     assert sched.tick() is False
     assert isinstance(_read()["scheduler"]["exited_at"], str)
+
+
+def test_an_exit_waits_for_nobody_who_has_start_lock(make):
+    """A sender the system has suspended while it starts a scheduler has the lock for as
+    long as it is suspended. The idle scheduler stood still for it, and answered nobody.
+    """
+    sched = make()
+    sched._idle_exit_s = 0.0
+    with atomic.file_lock(queue_store.queue_dir() / queue_store.START_LOCK_FILENAME):
+        began = time.monotonic()
+        assert sched.tick() is True and sched.tick() is True
+        assert time.monotonic() - began < _AT_ONCE_S
+        asked = _left("pause_queue", {"id": "none"})  # its sender needs that lock too
+        assert sched.tick() and _read()["answers"][asked]["ok"]
+        assert "exited_at" not in _read()["scheduler"]
+    assert sched.tick() is False
 
 
 @pytest.mark.parametrize("refused", ["the listing", "start.lock"])
@@ -4314,6 +4423,8 @@ def test_after_a_queue_put_back_what_started_since_the_copy_is_not_started_again
     coordinator = queue_stand_in.sleeper(
         tmp_path, str(queue_stand_in.make_run_dirs(run))
     )
+    for each in (runs, ended_since, never_started, run):
+        queue_files.added_as(queue_stand_in.make_run_dirs(each), each)
     try:
         _write_job_json(queue_stand_in.make_run_dirs(ended_since), "complete")
         _put_back_from([runs, ended_since, never_started, run])
@@ -4336,6 +4447,89 @@ def test_after_a_queue_put_back_what_started_since_the_copy_is_not_started_again
         assert not any(entry["paused"] for entry in _read()["entries"])
     finally:
         queue_stand_in.stop(worker, coordinator)
+
+
+def test_after_a_queue_put_back_a_run_removed_since_the_copy_is_not_started(
+    make, exp, tmp_path, monkeypatch
+):
+    """The copy says ``waiting`` of a run that was removed after it was made. What says
+    so is the run's folder: it is gone, or it names no entry or another one, as after a
+    retry was undone or the run was queued again. A folder that cannot be asked, or an
+    experiment that is not there, is no such word."""
+    runs = {
+        name: queue_stand_in.job_entry(exp, run_id=f"an_0{n}")
+        for n, name in enumerate(("gone", "undone", "again", "unreadable", "waits"), 1)
+    }
+    away = queue_stand_in.job_entry(queue_stand_in.experiment(tmp_path / "away"))
+    folders = {
+        name: queue_stand_in.make_run_dirs(entry)
+        for name, entry in runs.items()
+        if name != "gone"
+    }
+    queue_files.added_as(folders["again"], "q0a0b0c")
+    queue_files.added_as(folders["waits"], runs["waits"])
+    queue_files.added_as(folders["unreadable"], runs["unreadable"]).write_bytes(b"{")
+    shutil.rmtree(away["experiment_dir"])
+    _put_back_from([*runs.values(), away])
+    sched = make()
+    assert sched.tick()
+    left = [entry["id"] for entry in _read()["entries"]]
+    assert left == [runs["unreadable"]["id"], runs["waits"]["id"], away["id"]]
+    started = {Path(call.args[0]).name for call in sched.starts.calls}
+    assert started == {"an_04", "an_05"}
+    assert (
+        sum("was removed after the queue's file" in line for line in sched.lines) == 3
+    )
+
+
+@pytest.mark.parametrize("kind", ["resume_queue", "resume_entry"])
+def test_a_resume_that_waited_for_the_next_scheduler_resumes_what_was_cut_off(
+    make, exp, kind
+):
+    """The scheduler was killed, and the user's next click is Resume: that request is
+    what starts the next scheduler. Applied before the pass that finds out what was cut
+    off, it was answered with a yes and resumed nothing."""
+    entry = queue_stand_in.job_entry(exp)
+    _set_piece(entry, state="running", pid=_free_pid(), granted_at="x")
+    _write_queue([entry], clean_exit=False)
+    request_id = _left(kind, entry)
+    sched = make()
+    assert sched.tick()
+    assert _read()["answers"][request_id]["ok"] and _entry(entry)["paused"] is False
+    assert len(sched.starts.calls) == 1
+
+
+def test_a_pause_and_a_recordings_cancel_that_waited_act_on_what_was_cut_off(make, exp):
+    recordings = ("recording_001", "recording_002")
+    entry = queue_stand_in.run_entry(exp, recordings)
+    for piece in _pieces(entry):
+        piece.update(state="running", pid=_free_pid(), granted_at="x")
+    paused = queue_stand_in.job_entry(exp)
+    _write_queue([entry, paused], clean_exit=False)
+    cancelled = _left("cancel", entry, recording_id="recording_001")
+    _left("pause_entry", paused)
+    sched = make()
+    assert sched.tick() and _read()["answers"][cancelled]["ok"]
+    assert _states_of(entry) == ["cancelled", "cut_off"]
+    assert _entry(paused)["paused_reason"] == "user" and sched.starts.calls == []
+
+
+def test_what_a_process_reported_is_applied_before_the_pass(make, exp):
+    """A worker that ended while no scheduler ran said so: it was not cut off."""
+    entry = queue_stand_in.job_entry(exp)
+    _set_piece(entry, state="running", pid=_free_pid(), granted_at="x")
+    _write_queue([entry], clean_exit=False)
+    _left("finished", entry, step=1, key="job", status="complete", error=None)
+    sched = make()
+    assert sched.tick() and _entry(entry) is None
+    assert not any("was cut off" in line for line in sched.lines)
+
+
+def _left(kind: str, entry: dict, **more) -> str:
+    """A request in the folder with no scheduler to apply it."""
+    with pytest.MonkeyPatch.context() as none_starts:
+        none_starts.setattr(queue_store, "ensure_scheduler", lambda code=None: None)
+        return queue_store.send_request(kind, {"entry_id": entry["id"], **more})
 
 
 def test_a_queue_that_was_not_put_back_looks_for_no_process_of_a_waiting_piece(

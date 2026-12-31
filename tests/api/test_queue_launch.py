@@ -46,11 +46,13 @@ import types
 from pathlib import Path
 
 import pytest
+import yaml
 
 from detail.api import experiment as api_experiment
 from detail.api import exporters
 from detail.api import keypoint_distill
 from detail.api.experiment import Experiment
+from detail.api.queue import Queue
 from detail.api.recording import Recording
 from detail.configs.labeling import LabelingConfig
 from detail.core import atomic
@@ -61,14 +63,15 @@ from detail.core.dataclasses import JobStatus
 from detail.core.dataclasses import LabelingClass
 from detail.core.dataclasses import TrainingJob
 from detail.core.errors import QueueNotAnsweringError
+from detail.core.errors import ItemInUseError
 from detail.core.errors import QueueRefusedError
 from detail.executor import local
 from detail.executor import rundir
 from detail.executor.runners import ANALYSIS_MODULES
-from detail.executor.runners import PROCESSING_MODULES
 from detail.executor.runners import AnalysisModule
-from detail.executor.runners import ProcessingModule
 from detail.executor.runners import import_runner_modules
+from detail.executor.runners import PROCESSING_MODULES
+from detail.executor.runners import ProcessingModule
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import code_copies
 from detail.storage import datasets as datasets_store
@@ -650,8 +653,12 @@ def _failed_distill_record() -> dict:
     }
 
 
-def _launch_resume_distill(experiment, followed, monkeypatch):
+def _write_failed_distill(experiment) -> None:
     distill_store.write_run(experiment.dir, "distill_001", _failed_distill_record())
+
+
+def _launch_resume_distill(experiment, followed, monkeypatch):
+    _write_failed_distill(experiment)
     followed.steps.clear()
     _noting_the_last_check(followed, monkeypatch)
     return experiment.resume_distill("distill_001")
@@ -774,10 +781,11 @@ def test_each_launch_writes_its_record_pending_and_says_what_its_step_may_use(
 def test_a_run_queued_again_says_what_it_replaced(experiment, followed, monkeypatch):
     _launch_retry_run(experiment, followed, monkeypatch)
     [entry] = followed.entries
-    # The record's status, each reset recording's entry as it was, and the runs the
-    # record said its recordings read.
+    # The record's status and error, each reset recording's entry as it was, and the
+    # runs the record said its recordings read.
     assert entry["record_before"] == {
         "status": "failed",
+        "error": None,
         "per_recording": {
             "recording_000": {
                 "run_id": "probe_01",
@@ -1308,7 +1316,7 @@ def refused(monkeypatch):
     """The scheduler refuses every ``add``, as an older Detail's does."""
     text = (
         "The queue on this computer is run by an older Detail that is still finishing "
-        "its work. Add this again when that work is done."
+        "its work, and it cannot do this. Try again when that work is done."
     )
     asked = []
 
@@ -1333,6 +1341,20 @@ def test_a_refused_add_leaves_no_record_of_a_new_run(experiment, probe_module, r
     # The record the launch made is gone, with the libraries reference beside it.
     assert runs_store.list_runs(experiment.dir) == []
     assert not runs_store.run_dir(experiment.dir, "run_001").exists()
+
+
+def test_a_refused_add_is_the_error_also_when_the_new_run_cannot_be_deleted(
+    experiment, probe_module, refused, monkeypatch
+):
+    """Another program has a file of it open. The delete says so now, and it is not why
+    the run was not added."""
+
+    def in_use(*_args):
+        raise ItemInUseError("a file in it is open")
+
+    monkeypatch.setattr(runs_store, "delete_run", in_use)
+    with pytest.raises(QueueRefusedError):
+        _processing_run(experiment, probe_module, ["recording_000"], {})
 
 
 def test_a_refused_add_puts_a_retried_run_back_as_it_was(
@@ -1377,6 +1399,73 @@ def test_a_refused_add_puts_a_resumed_training_back_as_it_was(
     assert rundir.read_status(mdir) == JobStatus.FAILED
     assert not (mdir / run_facts.LIBRARIES_FILENAME).exists()
     assert _env_files() == []
+
+
+# --------------------------------------------------------------------------- #
+# a run queued again and then removed from the queue: the real launch, the real queue
+# --------------------------------------------------------------------------- #
+# What a launch keeps of the record it replaces is what a removal puts back. Written by
+# hand in the removal's own tests, it said what those tests expect; here the launch
+# writes it. A retry and a resumed distill took the run's error away and kept no word of
+# it, so a run that was queued again and removed had failed for no reason.
+@pytest.fixture
+def paused_queue():
+    """A real queue that gives nothing: its scheduler and what it started end with the
+    test."""
+    queue = Queue.local()
+    queue.pause()
+    yield queue
+    queue_stand_in.stop_left_running(queue_store.queue_dir(create=False))
+
+
+def _bytes_of(folder: Path) -> dict[str, bytes]:
+    """Every file of a run that a launch may change."""
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in folder.rglob("*")
+        if path.suffix in (".yaml", ".json") and path.name != "progress.json"
+    }
+
+
+@pytest.mark.parametrize("libraries", [True, False], ids=["with-reference", "without"])
+@pytest.mark.parametrize("launch", ["retry_run", "resume_training", "resume_distill"])
+def test_a_run_queued_again_and_removed_is_as_it_was(
+    experiment, probe_module, paused_queue, monkeypatch, launch, libraries
+):
+    if launch == "retry_run":
+        _failed_run(experiment, probe_module)
+        folder, run_id = runs_store.run_dir(experiment.dir, "run_001"), "run_001"
+        record = runs_store.read_run(experiment.dir, run_id)
+        runs_store.write_run(
+            experiment.dir, run_id, {**record, "error": "the run failed"}
+        )
+    elif launch == "resume_training":
+        folder, run_id = _failed_model(experiment), "model_001"
+        models_store.set_model_status(folder, "failed", error="it failed")
+        rundir.clear_pid(folder)  # of a process that is gone: a removal leaves it out
+        monkeypatch.setattr(
+            Experiment,
+            "_check_resume_training",
+            lambda self, model_id: (folder, "failed", _training_job()),
+        )
+    else:
+        run_id = "distill_001"
+        folder = distill_store.run_dir(experiment.dir, run_id)
+        _write_failed_distill(experiment)
+    if libraries:
+        code_stand_in.give_libraries(folder)
+    before = _bytes_of(folder)
+
+    getattr(experiment, launch)(run_id)
+    (entry,) = paused_queue.state().entries
+    assert entry.run_id == run_id and _bytes_of(folder) != before
+
+    paused_queue.remove(entry.id)
+    assert paused_queue.state().entries == ()
+    after = _bytes_of(folder)
+    assert {name: yaml.safe_load(text) for name, text in after.items()} == {
+        name: yaml.safe_load(text) for name, text in before.items()
+    }
 
 
 # --------------------------------------------------------------------------- #

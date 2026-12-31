@@ -1632,11 +1632,13 @@ Imports …        (and one row for the open experiment's preview builds)
   |---|---|---|---|
   | **Move up** / **Move down** | `E` exists and is not first / last | `Only work in the queue can be moved.` · `Already first in the queue.` / `Already last in the queue.` | `Queue.move(E.id, by=-1)` / `by=1` |
   | **Pause** / **Resume** (one button; its text follows `E.paused`) | `E` exists | `Only work in the queue can be paused.` | `Queue.pause_entry` / `Queue.resume_entry` |
-  | **Start anyway** | the code of `E.waiting_for` is `gpu_other` (the app goes by the code, never by the sentence) | `{label} is not waiting for a GPU that another program is using.` | the question below, then `Queue.start_anyway(E.id)` |
-  | **Cancel run** | anything of `E` ever left `waiting` (`_has_started`); or the row is an active run that is not in the queue | `Nothing has started yet; Remove from queue takes it out.` · `This run has ended.` | `pages._confirm_and_cancel` with the question that run's own page asks (`pages.CANCEL_QUESTIONS`), then `Queue.cancel(E.id)`; for a row not in the queue, the cancel its kind names in `api.active.RUN_KINDS` |
+  | **Start anyway** | the code of `E.waiting_for` is `gpu_other` (the app goes by the code, never by the sentence) | `{label} is not waiting for a GPU that another program is using.` | the question below, then `Queue.start_anyway` |
+  | **Cancel run** | `Remove` is refused for `E` (`E.why_not_removed`); or the row is an active run that is not in the queue | `Nothing has started yet; Remove from queue takes it out.` · `This run has ended.` | `pages._confirm_and_cancel` with the question that run's own page asks (`pages.CANCEL_QUESTIONS`), then `Queue.cancel(E.id)`; for a row not in the queue, the cancel its kind names in `api.active.RUN_KINDS` |
 
-- **Start anyway asks first**, with `api.queue.start_anyway_question` and the three figures
-  of `api.queue.start_anyway_figures`, read off the UI thread before the question is shown.
+- **A run that is being removed** (`E.state` is `removing`) greys every button with
+  `queue_store.BEING_REMOVED_TEXT`: its Remove, on its own page, is what is left.
+- **Start anyway asks first**, with the question of `api.queue.start_anyway_offer`, read off
+  the UI thread, and a yes is for the GPU the question named (`Queue.start_anyway(E.id, gpu)`).
   The question is declared in `requirements._CONFIRMATIONS`.
 - **Remove from queue is not under the table** (§1.1): it is on the run's page (4.19).
 - **Every change is a request another process answers**, within up to ten seconds, so each

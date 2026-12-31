@@ -73,6 +73,101 @@ def test_cancel_kills_live_worker_and_sets_status(tmp_path):
     assert rundir.cancel_requested(tmp_path)
 
 
+#: argv: run folder, seconds before it stops, seconds it takes to leave. A worker that stops
+#: when it is asked to: it writes how it ended, and then leaves, letting go of what it holds.
+_STOPS_WHEN_ASKED = """
+import json, sys, time
+from pathlib import Path
+folder, before, after = Path(sys.argv[1]), float(sys.argv[2]), float(sys.argv[3])
+while not (folder / "cancel").exists():
+    time.sleep(0.01)
+time.sleep(before)
+job = json.loads((folder / "job.json").read_text(encoding="utf-8-sig"))
+(folder / "job.json").write_text(json.dumps({**job, "status": "partial"}), encoding="utf-8")
+time.sleep(after)
+(folder / "let_go").touch()
+"""
+
+
+@pytest.mark.parametrize(
+    "before, after", [(0.0, 0.6), (0.7, 1.2)], ids=["at-once", "at-the-end-of-the-wait"]
+)
+def test_a_worker_that_stopped_when_asked_is_let_leave(tmp_path, before, after):
+    """The class: a stop that is sent because the work has ended, to a process that is
+    still leaving. A worker that obeyed the cancel was killed the moment its status said
+    so. It never let go of the experiment, so the lock went on saying that this computer
+    has it, and another computer was refused until it read as left open."""
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            _STOPS_WHEN_ASKED,
+            str(tmp_path),
+            str(before),
+            str(after),
+        ],
+        **local_mod.new_process_group_kwargs(),
+    )
+    _envelope(tmp_path, pid=proc.pid)
+    cancel_run_dir(tmp_path, grace_s=1.0)
+    assert proc.wait(timeout=5) == 0 and (tmp_path / "let_go").exists()
+    assert rundir.read_status(tmp_path).value == "partial"
+
+
+def test_a_stopped_process_is_waited_for_until_it_is_gone(tmp_path, monkeypatch):
+    """A process that is being killed loses its command line before it is gone. Asked
+    then whose it is, it was nobody's, and the wait ended: the caller let go of the
+    experiment beside a worker that still read as alive, and so did not mark it free."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(tmp_path)],
+        **local_mod.new_process_group_kwargs(),
+    )
+    killed, looks = [], []
+    kill, alive = local_mod._kill_tree, local_mod._alive
+
+    def leaving_slowly(pid):
+        if not killed:
+            return alive(pid)
+        looks.append(1)
+        return len(looks) < 8
+
+    monkeypatch.setattr(
+        local_mod, "_kill_tree", lambda pid, **how: (killed.append(1), kill(pid, **how))
+    )
+    monkeypatch.setattr(local_mod, "_alive", leaving_slowly)
+    monkeypatch.setattr(local_mod.processes, "process_start", lambda pid: 1.0)
+    try:
+        local_mod._stop_and_wait(proc.pid, lambda: not killed, tmp_path, forces=(True,))
+        assert len(looks) >= 8, "it stopped waiting while the process was still there"
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps no ended process listed")
+@pytest.mark.parametrize("force", [False, True], ids=["asked", "forced"])
+def test_a_process_that_ended_and_was_not_collected_is_gone(
+    tmp_path, monkeypatch, force
+):
+    """The queue's scheduler starts the workers, so it is the one that collects them, up
+    to a tick after they end. Until then the number still answers. The wait took such a
+    process for gone and the check after it for running: a cancel said that it could not
+    be stopped."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", str(tmp_path)],
+        **local_mod.new_process_group_kwargs(),
+    )
+    # As for whoever is not its parent: nothing here collects it.
+    monkeypatch.setattr(local_mod, "_own_child_exited", lambda pid: None)
+    try:
+        local_mod._stop_and_wait(proc.pid, lambda: True, tmp_path, forces=(force,))
+        assert local_mod.processes.process_start(proc.pid) is None
+        assert local_mod._alive(proc.pid), "its number does still answer"
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
 def test_cancel_no_pid_just_marks_cancelled(tmp_path):
     _envelope(tmp_path)  # no pid (worker already gone)
     cancel_run_dir(tmp_path, grace_s=0.0)
