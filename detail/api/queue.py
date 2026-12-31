@@ -949,6 +949,10 @@ class Queue:
         work leaves a ``pending`` record with no entry, which the next reconcile of
         its experiment fails as ``not in the queue``.
 
+        **It can take longer than** ``queue_store.ANSWER_WAIT_S``: a scheduler that
+        stands still while it writes is waited for, so that what this says of the
+        entry is true. Not for the app's own thread.
+
         Args:
             entry_id: The entry's id.
 
@@ -959,8 +963,8 @@ class Queue:
                 instead.``; or a recording of it was cancelled while it waited:
                 ``{label} has a cancelled recording, so it cannot be removed. Cancel
                 the run instead.`` Nothing is changed.
-            QueueNotAnsweringError: the scheduler did not answer. Nothing is changed
-                on disk; the request stays for the next scheduler.
+            QueueNotAnsweringError: the scheduler did not answer. Nothing is changed,
+                in the queue or on disk, and the request is taken back.
             ExperimentInUseError: another computer has the entry's experiment. No
                 request is sent.
             CodeChangedError, CodeCopyError: no scheduler runs, and none can be
@@ -973,7 +977,11 @@ class Queue:
             raise QueueError(f"{entry_id} is not in the queue.")
         steps = _mappings(raw.get("steps"))
         with self._experiment_of(raw) as experiment:
-            self._ask("remove", {"entry_id": entry_id})
+            # Taken back when it is not answered: applied later, the entry would go
+            # with nobody left to undo what its launch wrote.
+            queue_store.ask_or_take_back(
+                "remove", {"entry_id": entry_id}, timeout_s=queue_store.ANSWER_WAIT_S
+            )
             for step in steps:
                 _undo_launch(experiment, step, raw.get("record_before"))
 
@@ -1056,8 +1064,8 @@ class Queue:
             ``The queue's file could not be read and was put back as it was at
             {time}. A run added after that is not in the queue: add it again.``,
             ``{time}`` being ``rebuilt_at`` worded as the experiment lock's ``{since}``
-            is. When there was no earlier file to start from (``rebuilt_at`` is the
-            start of the scheduler the file names): ``The queue's file could not be
+            is. When there was no earlier file to start from
+            (``rebuilt_from_nothing``): ``The queue's file could not be
             read, and no earlier copy of it was found. Runs that were waiting are not
             in the queue: add them again.`` ``None`` while ``rebuilt_at`` is not set,
             and when that cannot be told (as for :meth:`restart_notice`).
@@ -1066,11 +1074,7 @@ class Queue:
         rebuilt_at = None if queue is None else _text(queue.get("rebuilt_at"))
         if rebuilt_at is None:
             return None
-        scheduler = queue.get("scheduler")
-        started_at = (
-            scheduler.get("started_at") if isinstance(scheduler, Mapping) else None
-        )
-        if rebuilt_at == started_at:
+        if queue.get("rebuilt_from_nothing"):
             return _NO_EARLIER_COPY_TEXT
         return (
             "The queue's file could not be read and was put back as it was at "

@@ -424,6 +424,11 @@ def _next_sent_ns() -> int:
         return _last_sent_ns
 
 
+#: The file of each request this process sent, by the request's id: what
+#: :func:`take_back` deletes.
+_SENT: dict[str, Path] = {}
+
+
 def send_request(
     kind: str, body: Mapping | None = None, *, code: CodeCopy | None = None
 ) -> str:
@@ -466,6 +471,7 @@ def send_request(
             "body": dict(body or {}),
         },
     )
+    _SENT[request_id] = path
     if kind not in KINDS_THAT_START_NOTHING:
         try:
             ensure_scheduler(code)
@@ -623,6 +629,63 @@ def ask(
     if not answer.get("ok"):
         raise QueueRefusedError(str(answer.get("message") or ""))
     return answer
+
+
+def ask_or_take_back(
+    kind: str, body: Mapping | None = None, *, timeout_s: float = ANSWER_WAIT_S
+) -> dict:
+    """:func:`ask`, for a sender that has the other half of the work to do once the
+    request is applied: a removal, whose remover then undoes on disk what the launch
+    wrote. Applied after the sender had left, its other half would be done by nobody.
+
+    So when no answer comes the request is taken back (:func:`take_back`), and what
+    comes of it is one of two: the request was applied, and its answer is returned like
+    any other; or it was not and never will be, and this raises.
+
+    Raises:
+        QueueRefusedError: the scheduler answered ``ok: false``.
+        QueueNotAnsweringError: no answer within ``timeout_s``. Nothing was changed, and
+            the request is gone.
+    """
+    request_id = send_request(kind, body)
+    try:
+        answer = wait_answer(request_id, timeout_s)
+    except QueueNotAnsweringError:
+        answer = take_back(request_id)
+        if answer is None:
+            raise
+    if not answer.get("ok"):
+        raise QueueRefusedError(str(answer.get("message") or ""))
+    return answer
+
+
+def take_back(request_id: str) -> dict | None:
+    """Delete a request that was not answered, unless it was applied after all.
+
+    Under ``start.lock``, which the scheduler has while it applies a removal, writes
+    ``queue.json`` and deletes the request, in one: so the request is found either
+    before all of that, and the scheduler no longer finds it, or after it, with its
+    answer in the file. A lock the system refuses (a full disk) is done without: the
+    scheduler applies no removal without it.
+
+    Args:
+        request_id: A request this process sent.
+
+    Returns:
+        The answer of a request that was applied. ``None`` when it was taken back.
+
+    Raises:
+        OSError: the request file could not be deleted: it stays, and may be applied.
+    """
+    with contextlib.ExitStack() as held:
+        with contextlib.suppress(OSError):
+            held.enter_context(
+                atomic.file_lock(queue_dir(create=False) / START_LOCK_FILENAME)
+            )
+        answer = _answer(request_id)
+        if answer is None:
+            atomic.unlink(_SENT[request_id])
+        return answer
 
 
 # --------------------------------------------------------------------------- #

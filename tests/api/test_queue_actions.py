@@ -40,6 +40,7 @@ import pytest
 from detail.api import queue as api_queue
 from detail.api.experiment import Experiment
 from detail.api.queue import Queue
+from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
 from detail.executor import local
 from detail.executor import rundir
@@ -553,6 +554,103 @@ def test_removing_a_retrys_or_a_resumes_entry_deletes_nothing_and_puts_the_run_b
     assert after[weights] == outputs[weights] == b"\x00checkpoint\x01"
     job = "recordings/recording_001/tracking/track_01/job.json"
     assert after[job] == outputs[job]
+
+
+def test_a_removal_from_an_experiment_that_cannot_be_opened_never_reaches_the_queue(
+    experiment, monkeypatch
+):
+    """What the launch wrote is undone in the experiment, so it is opened first: asked
+    first, the queue would drop the entry and nothing could undo the rest."""
+    queue = Queue.local()
+    queue.pause()
+    entry, _was = _a_retried_run(experiment)
+    assert queue_store.ask("add", entry, code=code_stand_in.session_copy())["ok"]
+    before = _files(experiment.dir)
+
+    def in_use(_raw):
+        raise experiment_lock.ExperimentInUseError("in use on another computer")
+
+    monkeypatch.setattr(queue, "_experiment_of", in_use)
+    with pytest.raises(experiment_lock.ExperimentInUseError):
+        queue.remove(entry["id"])
+
+    assert [listed.id for listed in queue.state().entries] == [entry["id"]]
+    assert _files(experiment.dir) == before
+
+
+def _is_as_it_was(experiment, was: dict) -> bool:
+    """Whether the retried run's record and libraries reference are as before it."""
+    run_dir = runs_store.run_dir(experiment.dir, "run_001")
+    return (
+        runs_store.read_run(experiment.dir, "run_001") == was["record"]
+        and (run_dir / run_facts.LIBRARIES_FILENAME).read_bytes() == was["reference"]
+    )
+
+
+# The class: a request given up on by the one who would have done the other half of it.
+# Remove is two halves: the queue drops the entry, and the remover undoes on disk what
+# the launch wrote. When the answer did not come in time the remover left, its request
+# stayed, and the queue applied it later: the entry was gone and nobody undid anything.
+# The next reconcile then failed the run as `not in the queue`, over the error and the
+# results' link the retry had kept to put back. Both halves happen now, or neither.
+def test_a_removal_answered_too_late_is_undone_on_disk_all_the_same(
+    experiment, monkeypatch
+):
+    """The queue applied it, and the remover's wait ended just before it could see so."""
+    queue = Queue.local()
+    queue.pause()
+    entry, was = _a_retried_run(experiment)
+    assert queue_store.ask("add", entry, code=code_stand_in.session_copy())["ok"]
+    wait = queue_store.wait_answer
+
+    def seen_too_late(request_id, *args, **kwargs):
+        assert wait(request_id, *args, **kwargs)["ok"]
+        raise QueueNotAnsweringError("too late")
+
+    monkeypatch.setattr(queue_store, "wait_answer", seen_too_late)
+    queue.remove(entry["id"])
+
+    assert queue.state().entries == () and _is_as_it_was(experiment, was)
+
+
+def test_a_removal_nobody_answers_is_taken_back_and_changes_nothing(
+    experiment, monkeypatch
+):
+    """No scheduler applied it while the remover waited. The error says that nothing
+    changed, and that stays true: the next scheduler finds no request."""
+    queue = Queue.local()
+    queue.pause()
+    entry, _was = _a_retried_run(experiment)
+    assert queue_store.ask("add", entry, code=code_stand_in.session_copy())["ok"]
+    queue_stand_in.stop_left_running(queue_store.queue_dir())
+    before = _files(experiment.dir)
+
+    with queue_files.no_scheduler_answers(monkeypatch):
+        with pytest.raises(QueueNotAnsweringError):
+            queue.remove(entry["id"])
+
+    assert queue_store.request_paths() == []
+    assert [listed.id for listed in queue.state().entries] == [entry["id"]]
+    assert _files(experiment.dir) == before
+
+
+def test_a_request_that_cannot_be_deleted_is_not_called_taken_back(
+    experiment, monkeypatch
+):
+    """Left in the folder it may still be applied, so the remover is not told that
+    nothing was changed."""
+    with queue_files.no_scheduler_answers(monkeypatch):
+        request_id = queue_store.send_request("remove", {"entry_id": "q0a0b0c"})
+
+        def held_open(_path):
+            raise PermissionError(13, "in use by another process")
+
+        with monkeypatch.context() as held:
+            held.setattr(queue_store.atomic, "unlink", held_open)
+            with pytest.raises(PermissionError):
+                queue_store.take_back(request_id)
+        assert queue_store.take_back(request_id) is None
+        assert queue_store.request_paths() == []
 
 
 def test_remove_of_another_experiments_entry_lets_go_of_that_experiment(
