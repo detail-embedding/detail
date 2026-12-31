@@ -8,7 +8,6 @@ mutable list (the same pattern as recordings, runs, and analysis §16); each
 ``dataset.yaml`` is the source of truth.
 """
 
-import shutil
 from pathlib import Path
 
 import yaml
@@ -18,6 +17,7 @@ from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
 from detail.storage import records
+from detail.storage import removal
 
 DATASET_FILENAME = "dataset.yaml"
 
@@ -80,7 +80,9 @@ def set_dataset_status(
 def delete_dataset(experiment_dir: Path | str, dataset_id: str) -> None:
     """Remove a dataset's directory and everything it owns. Idempotent — a
     missing directory is a no-op (the store owns its dir ops, like runs)."""
-    shutil.rmtree(dataset_dir(experiment_dir, dataset_id), ignore_errors=True)
+    removal.remove_folder(
+        dataset_dir(experiment_dir, dataset_id), f"dataset {dataset_id}"
+    )
 
 
 def write_data_yaml(

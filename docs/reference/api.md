@@ -86,12 +86,12 @@ if entries:
 ::: detail.core.errors.QueueNotAnsweringError
 
 Two questions go with two of the changes, each made in one place so that every surface asks
-the same words: `start_anyway_question` (with `start_anyway_figures` for its numbers) before
+the same words: `start_anyway_offer` (its `question`, and the GPU it is about) before
 `Queue.start_anyway`, and `remove_question` before `Queue.remove`.
 
-::: detail.api.queue.start_anyway_question
+::: detail.api.queue.start_anyway_offer
 
-::: detail.api.queue.start_anyway_figures
+::: detail.api.queue.StartAnywayOffer
 
 ::: detail.api.queue.remove_question
 

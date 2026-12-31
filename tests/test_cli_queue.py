@@ -638,9 +638,25 @@ def test_remove_and_cancel_open_the_entrys_experiment_by_entry_id_too(
     )
 
 
-@pytest.mark.parametrize("gone", ["another computer has it", "its folder is gone"])
+def test_a_cancel_of_a_run_whose_experiment_folder_is_gone_takes_it_out(
+    experiment, tmp_path
+):
+    """No record is left to end, so telling the queue is the whole cancel."""
+    queue = Queue.local()
+    queue.pause()
+    entry = _run_entry(experiment, "run_001", "detection")
+    queue_files.added_as(runs_store.run_dir(experiment.dir, "run_001"), entry)
+    assert queue_store.ask("add", entry, code=code_stand_in.session_copy())["ok"]
+    experiment.close()
+    lock_stand_in.forget_holds()
+    experiment.dir.rename(tmp_path / "unplugged")
+
+    assert _ok("queue", "cancel", entry["id"]) == "cancelled: detection run_001\n"
+    assert queue.state().entries == ()
+
+
 def test_a_cancel_whose_experiment_cannot_be_opened_still_tells_the_queue(
-    gone, experiment, no_scheduler
+    experiment, no_scheduler
 ):
     """Every cancel tells the queue first (``DESIGN_PLAN.md`` §6). The run's records
     cannot be written from here, so the command stops with the one line that says why,
@@ -652,10 +668,7 @@ def test_a_cancel_whose_experiment_cannot_be_opened_still_tells_the_queue(
     queue_files.write_queue([entry])
     experiment.close()
     lock_stand_in.forget_holds()
-    if gone == "another computer has it":
-        lock_stand_in.other_takes_over(experiment.dir, age=5)
-    else:
-        experiment.dir.rename(experiment.dir.with_name("moved_away"))
+    lock_stand_in.other_takes_over(experiment.dir, age=5)
 
     result = _detail("queue", "cancel", entry["id"])
 
@@ -700,7 +713,8 @@ def test_a_scheduler_that_does_not_answer_is_one_error_line(
     assert result.exit_code == 1
     log = queue_store.queue_dir() / "scheduler.log"
     assert result.output == (
-        f"Error: The queue on this computer did not answer. See {log} for why.\n"
+        "Error: The queue on this computer did not answer. It does what you asked as "
+        f"soon as it answers: do not ask again. See {log} for why.\n"
     )
     assert [request["body"] for request in queue_files.requests("pause_entry")] == [
         {"entry_id": waiting["id"]}
@@ -1292,26 +1306,101 @@ def test_start_anyway_asks_first_and_no_sends_nothing(
     assert queue.entry(wanted["id"]).use_busy_gpus is True
     _let_finish(wanted, wanted_dir)
 
-    # A run in a paused queue, on that same GPU: the queue says it waits for the
-    # pause, so there are no figures and no question, and nothing is sent without one.
-    # (The scheduler would take the request: the run's piece waits for that GPU.)
-    not_asked = (
-        "Error: analysis is not waiting for a GPU that another program is using.\n"
-    )
+    # A run in a paused queue, on that same GPU: a pause is the user's own word, so
+    # there is no question, and nothing is sent without one.
     queue.pause()
     other, _other_dir = _add(experiment, stand_in, "an_02", gpus=1)
     assert queue.entry(other["id"]).waiting_for[0] == "queue_paused"
     del sent[:]
+    paused = "Error: The queue is paused. Resume it first.\n"
     refused = _detail("queue", "start-anyway", other["id"])
-    assert (refused.exit_code, refused.output) == (1, not_asked)
+    assert (refused.exit_code, refused.output) == (1, paused)
     assert sent == [] and queue.entry(other["id"]).use_busy_gpus is False
-    # A run that needs no GPU, with --yes: the scheduler refuses it in the same words.
+    # With --yes the scheduler refuses it in the same words.
+    refused = _detail("queue", "start-anyway", other["id"], "--yes")
+    assert (refused.exit_code, refused.output) == (1, paused)
+    assert sent == ["start_anyway"]
+    assert queue.entry(other["id"]).use_busy_gpus is False
+    # A run that needs no GPU.
     no_gpu, _no_gpu_dir = _add(experiment, stand_in, "an_03")
+    queue.pause_entry(other["id"])  # it would take the GPU at the resume, or not
+    queue.pause_entry(no_gpu["id"])
+    queue.resume()
     del sent[:]
     refused = _detail("queue", "start-anyway", no_gpu["id"], "--yes")
-    assert (refused.exit_code, refused.output) == (1, not_asked)
-    assert sent == ["start_anyway"]
+    assert (refused.exit_code, refused.output) == (
+        1,
+        "Error: analysis is paused. Resume it first.\n",
+    )
     assert queue.entry(no_gpu["id"]).use_busy_gpus is False
+
+
+def test_start_anyway_of_a_run_that_waits_for_no_gpu_says_so(no_scheduler, experiment):
+    entry = queue_files.listed(_run_entry(experiment, "run_001", "detection"))
+    queue_files.write_queue([entry])
+    refused = _detail("queue", "start-anyway", entry["id"])
+    assert (refused.exit_code, refused.output) == (
+        1,
+        f"Error: {entry['label']} is not waiting for a GPU that another program is "
+        "using.\n",
+    )
+    assert queue_files.requests() == []
+
+
+def test_the_answer_goes_with_the_gpu_the_question_named(
+    no_scheduler, experiment, monkeypatch
+):
+    """The queue may name another GPU by the time the user answers: a yes is for the one
+    they read about."""
+    entry = queue_files.listed(_run_entry(experiment, "run_001", "detection"))
+    queue_files.write_queue([{**entry, "start_anyway_gpu": 2}])
+    sent = []
+    monkeypatch.setattr(
+        Queue, "start_anyway", lambda self, entry_id, gpu: sent.append((entry_id, gpu))
+    )
+    yes = _detail("queue", "start-anyway", entry["id"], answer="y\n")
+    assert yes.exit_code == 0, yes.output
+    assert "GPU 2 is being used by another program." in yes.output
+    assert sent == [(entry["id"], 2)]
+
+
+def test_remove_finishes_what_was_left_half_done_and_show_says_it(experiment):
+    """A removal that stopped after the queue had marked the run."""
+    queue = Queue.local()
+    queue.pause()
+    analysis_dir = queue_files.job_run(experiment, "analysis", "analysis_001")
+    entry = queue_files.job_entry(experiment, "analysis", "analysis_001")
+    queue_files.added_as(analysis_dir, entry)
+    assert queue_store.ask("add", entry, code=code_stand_in.session_copy())["ok"]
+    assert queue_store.ask("remove", {"entry_id": entry["id"]})["ok"]
+
+    shown = _ok("queue", "show", entry["id"])
+    assert "  status: being removed\n" in shown
+    assert " 1 being removed." in _ok("queue", "list")
+    assert analysis_dir.exists()
+    removed = _ok("queue", "remove", entry["id"])
+    assert removed == "removed from the queue: analysis analysis_001\n"
+    assert not analysis_dir.exists() and queue.state().entries == ()
+
+
+def test_remove_of_a_run_whose_experiment_folder_is_gone_takes_it_out(
+    experiment, tmp_path
+):
+    """There is nothing to undo then, and nothing else takes the run out of the list."""
+    queue = Queue.local()
+    queue.pause()
+    entry = queue_files.job_entry(experiment, "analysis", "analysis_001")
+    queue_files.added_as(
+        queue_files.job_run(experiment, "analysis", "analysis_001"), entry
+    )
+    assert queue_store.ask("add", entry, code=code_stand_in.session_copy())["ok"]
+    experiment.close()
+    lock_stand_in.forget_holds()
+    experiment.dir.rename(tmp_path / "unplugged")
+
+    removed = _ok("queue", "remove", entry["id"])
+    assert removed == "removed from the queue: analysis analysis_001\n"
+    assert queue.state().entries == ()
 
 
 def test_start_anyway_answered_yes_sends_it(

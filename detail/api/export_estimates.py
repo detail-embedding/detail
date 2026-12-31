@@ -37,6 +37,7 @@ from pathlib import Path
 from detail.api import clip_render
 from detail.api.exporters import Estimate, ExportScope, ExportSubject, format_size
 from detail.storage import dirscan
+from detail.storage import removal
 
 # --------------------------------------------------------------------------- #
 # Measured constants: timing the real `write_export` on one real recording, with
@@ -371,7 +372,13 @@ def bundle(subject: ExportSubject, scope: ExportScope, options: dict) -> Estimat
 def metadata(subject: ExportSubject, scope: ExportScope, options: dict) -> Estimate:
     recordings = subject.experiment_dir / "recordings"
     count = (
-        sum(1 for p in recordings.iterdir() if p.is_dir()) if recordings.is_dir() else 0
+        sum(
+            1
+            for p in recordings.iterdir()
+            if p.is_dir() and not removal.is_moved_aside(p.name)
+        )
+        if recordings.is_dir()
+        else 0
     )
     return _small(f"one row for each of {count:,} recordings", 300 * count + 400, 0.2)
 

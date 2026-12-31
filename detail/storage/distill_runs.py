@@ -10,7 +10,6 @@ model keep their own ``datasets/<id>/`` / ``models/<id>/`` records; this only in
 sequences the run.
 """
 
-import shutil
 from pathlib import Path
 
 from detail.core import atomic
@@ -18,6 +17,7 @@ from detail.core.errors import StoredFormatError
 from detail.storage import dirscan
 from detail.storage import id_allocator
 from detail.storage import records
+from detail.storage import removal
 
 DISTILL_FILENAME = "distill.yaml"
 CANCEL_FILENAME = "cancel"
@@ -69,9 +69,7 @@ def delete_run(experiment_dir: Path | str, run_id: str) -> None:
 
     Prunes only the index — never the produced dataset, trained model, or a promoted
     global model."""
-    rdir = run_dir(experiment_dir, run_id)
-    if rdir.is_dir():
-        shutil.rmtree(rdir)
+    removal.remove_folder(run_dir(experiment_dir, run_id), f"distill run {run_id}")
 
 
 def discover_runs(experiment_dir: Path | str) -> list[str]:
