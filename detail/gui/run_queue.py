@@ -64,6 +64,7 @@ from detail.gui.busy import run_busy
 from detail.gui.lifetime import alive
 from detail.gui.refusals import show_refusal
 from detail.gui.workers import BackgroundCall
+from detail.storage import queue_store
 
 _log = logging.getLogger(__name__)
 
@@ -83,30 +84,6 @@ NOTHING_STARTED = "Nothing has started yet; Remove from queue takes it out."
 #: Why both buttons are greyed between a click and the scheduler's answer.
 ASKING = "Waiting for the queue to answer."
 
-#: A piece in one of these states has not started and was not cancelled: it waits.
-_WAITING = "waiting"
-
-
-def nothing_started(entry: QueueEntry) -> bool:
-    """Whether no piece of the entry ever left ``waiting``: what Remove from queue
-    takes, and what a page's own cancel button is greyed for."""
-    return all(piece.state == _WAITING for step in entry.steps for piece in step.pieces)
-
-
-def remove_refusal(entry: QueueEntry) -> str | None:
-    """Why Remove from queue does not apply to an entry, in the words the scheduler
-    refuses it with (§6 *The checks and their messages*: *Started*, *Cancelled
-    recording*); ``None`` when it applies."""
-    states = {piece.state for step in entry.steps for piece in step.pieces}
-    if states <= {_WAITING}:
-        return None
-    if states <= {_WAITING, "cancelled"}:
-        return (
-            f"{entry.label} has a cancelled recording, so it cannot be removed. "
-            "Cancel the run instead."
-        )
-    return f"{entry.label} has started, so it cannot be removed. Cancel it instead."
-
 
 def queue_line(entry: QueueEntry) -> str:
     """The queue's line for an entry: its waiting text, then its place in the queue
@@ -121,10 +98,10 @@ def queue_line(entry: QueueEntry) -> str:
 
 def _facts(entry: QueueEntry | None) -> tuple | None:
     """What a page's record follows of an entry: which entry it is, its state, and
-    whether anything of it has started."""
+    whether Remove from queue still takes it."""
     if entry is None:
         return None
-    return entry.id, entry.state, nothing_started(entry)
+    return entry.id, entry.state, entry.why_not_removed is None
 
 
 class _Line(QLabel):
@@ -330,9 +307,12 @@ class QueueRunRow(QWidget):
                 sizing.set_available(self._remove, False, ASKING)
                 sizing.set_available(self._pause, False, ASKING)
             else:
-                refusal = remove_refusal(entry)
+                refusal = entry.why_not_removed
                 sizing.set_available(self._remove, refusal is None, refusal or "")
-                sizing.set_available(self._pause, True, "")
+                # A removal that stopped half way: only Remove is left, to finish it.
+                removing = entry.state == "removing"
+                why = queue_store.BEING_REMOVED_TEXT if removing else ""
+                sizing.set_available(self._pause, not removing, why)
         self._grey_cancel()
 
     def govern_cancel(self, button: QPushButton) -> None:
@@ -354,7 +334,7 @@ class QueueRunRow(QWidget):
         if (
             self._entry is not None
             and not self._unread
-            and nothing_started(self._entry)
+            and self._entry.why_not_removed is None
         ):
             sizing.set_available(button, False, NOTHING_STARTED)
             return

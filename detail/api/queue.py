@@ -12,9 +12,10 @@ move, a remove, the one setting, and a cancel.
 
 **Three sentences are made here and nowhere else**, so that the command line and the
 app say the same words: what an interactive tool says when it runs out of GPU memory
-(:func:`gpu_memory_text`), the question before Start anyway
-(:func:`start_anyway_question`, with its figures from :func:`start_anyway_figures`),
-and the question before Remove from queue (:func:`remove_question`).
+(:func:`gpu_memory_text`), the question before Start anyway (:func:`start_anyway_offer`),
+and the question before Remove from queue (:func:`remove_question`). Whether Start anyway
+and Remove apply, and why not, are ``storage/queue_store.py``'s, which the scheduler
+refuses by.
 
 **"The queue lists this run"** is :meth:`Queue.find`, everywhere: reconcile, the attach
 backstops, a handle's ``waiting``. It also finds a run whose ``add`` no scheduler has
@@ -59,18 +60,25 @@ from detail.configs.queue import QueueSettings
 from detail.configs.queue import default_cpu_slots
 from detail.core import processes
 from detail.core.dataclasses import ACTIVE_STATUSES
+from detail.core.dataclasses import JobStatus
 from detail.core.errors import CodeChangedError
 from detail.core.errors import CodeCopyError
+from detail.core.errors import ItemInUseError
 from detail.core.errors import QueueError
+from detail.core.errors import QueueNotAnsweringError
+from detail.core.errors import QueueRefusedError
 from detail.executor import local
 from detail.storage import analysis_runs as analysis_store
 from detail.storage import datasets as datasets_store
 from detail.storage import dirscan
 from detail.storage import distill_runs as distill_store
+from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
 from detail.storage import export_runs as export_runs_store
 from detail.storage import models as models_store
 from detail.storage import queue_store
+from detail.storage import removal
+from detail.storage import run_facts
 from detail.storage import runs as runs_store
 
 if TYPE_CHECKING:
@@ -156,20 +164,6 @@ _KIND_LABELS = {
 #: running on it.
 _AT_WORK = ("starting", "running")
 
-#: The kind of an entry's step → the storage delete of a record of that kind: what
-#: Remove from queue does to a record the removed launch itself created
-#: (``DESIGN_PLAN.md`` §6 *Managing the queue*, what Remove from queue undoes). These
-#: are the storage functions: ``Experiment.delete_run`` and its siblings refuse a
-#: ``pending`` record.
-_RECORD_DELETES = {
-    "processing": runs_store.delete_run,
-    "analysis": analysis_store.delete_analysis,
-    "dataset": datasets_store.delete_dataset,
-    "model": models_store.delete_model,
-    "export": export_runs_store.delete_export,
-    "distill": distill_store.delete_run,
-}
-
 #: The kind of an entry's step → the ``Experiment`` method that puts a record of that
 #: kind back as it was before a launch queued its run again, from the entry's
 #: ``record_before``: a retry of a processing run, a resumed training, a resumed
@@ -183,9 +177,6 @@ _RECORD_PUT_BACKS = {
 #: The two kinds of process that say ``hello`` (``DESIGN_PLAN.md`` §6 *Interactive
 #: tools*).
 HELLO_KINDS = ("app", "command")
-
-#: What :meth:`Queue.hello` last said this process is, for its :meth:`Queue.bye`.
-_said_hello_as: str | None = None
 
 #: *Queue put back*, when there was no earlier file to start from.
 _NO_EARLIER_COPY_TEXT = (
@@ -232,7 +223,7 @@ class QueueEntry:
     experiment_name: str
     label: str  # "detection"
     run_id: str | None  # the step's run
-    state: str  # waiting | running | paused | cut_off
+    state: str  # waiting | running | paused | cut_off | removing
     status_text: str
     # why it waits: the code and the text; None when it does not wait
     waiting_for: tuple[str, str] | None
@@ -240,6 +231,9 @@ class QueueEntry:
     paused: bool
     paused_reason: str | None  # "user" | "restart" | None
     use_busy_gpus: bool  # Start anyway was said for this entry
+    #: Why Remove from queue is refused for it, as the user reads it; None: it may be
+    #: removed, or its removal may be finished.
+    why_not_removed: str | None
     added_at: str
     started_at: str | None  # the earliest start among its pieces
     steps: tuple[QueueStep, ...]
@@ -260,6 +254,7 @@ class QueueState:
 
     paused_reason: str | None  # "user" | None: a restart pauses no queue
     cut_off: int  # the entries a restart paused
+    removing: int  # the entries that are being removed
     scheduler_alive: bool
     headline: str  # "Queue: running. 1 running, 4 waiting."
     entries: tuple[QueueEntry, ...]
@@ -341,7 +336,11 @@ def _entry(raw: Mapping, position: int) -> QueueEntry:
         experiment_name=_text(raw.get("experiment_name")) or "",
         label=_text(raw.get("label")) or "",
         run_id=steps[0].run_id if steps else None,
-        state=_text(raw.get("state")) or "waiting",
+        state=(
+            "removing"
+            if queue_store.is_removing(raw)
+            else _text(raw.get("state")) or "waiting"
+        ),
         status_text=_text(raw.get("status_text")) or "",
         waiting_for=reason,
         gpus=tuple(
@@ -357,6 +356,9 @@ def _entry(raw: Mapping, position: int) -> QueueEntry:
         paused=bool(raw.get("paused")),
         paused_reason=_text(raw.get("paused_reason")),
         use_busy_gpus=bool(raw.get("use_busy_gpus")),
+        why_not_removed=(
+            None if queue_store.is_removing(raw) else queue_store.why_not_removed(raw)
+        ),
         added_at=_text(raw.get("added_at")) or "",
         # Every start is a UTC time in one form, so the earliest is the least.
         started_at=min(starts) if starts else None,
@@ -364,16 +366,21 @@ def _entry(raw: Mapping, position: int) -> QueueEntry:
     )
 
 
-def _headline(*, paused: bool, running: int, waiting: int, cut_off: int) -> str:
+def _headline(
+    *, paused: bool, running: int, waiting: int, cut_off: int, removing: int
+) -> str:
     """The queue in one line: ``Queue: running. 1 running, 4 waiting.``, or
     ``Queue is paused. 4 waiting.`` while the user's pause holds. While a restart has
-    paused entries it ends by saying how many runs were cut off."""
+    paused entries it says how many runs were cut off, and it ends with how many are being
+    removed, when any is."""
     if paused:
         text = f"Queue is paused. {waiting} waiting."
     else:
         text = f"Queue: running. {running} running, {waiting} waiting."
     if cut_off:
         text += f" {_cut_off_text(cut_off)}"
+    if removing:
+        text += f" {removing} being removed."
     return text
 
 
@@ -395,7 +402,11 @@ def _entries_of(queue: Mapping) -> tuple[QueueEntry, ...]:
 def _cut_off(entries: Sequence[QueueEntry]) -> list[QueueEntry]:
     """Those of the entries that a restart paused. A user's own pause is not one."""
     return [
-        entry for entry in entries if entry.paused and entry.paused_reason == "restart"
+        entry
+        for entry in entries
+        if entry.paused
+        and entry.paused_reason == "restart"
+        and entry.state != "removing"
     ]
 
 
@@ -489,7 +500,7 @@ def _run_has_ended(experiment_dir: Path | str, raw: Mapping) -> bool:
     read has not ended: what cannot be told still protects what the entry reads.
     """
     named = [
-        (step.get("kind"), run_id)
+        (_text(step.get("kind")), run_id)
         for step in _mappings(raw.get("steps"))
         if (run_id := _text(step.get("run_id")))
     ]
@@ -645,7 +656,8 @@ class Queue:
 
     - ``QueueRefusedError``, with the scheduler's own message, when it answered no;
     - ``QueueNotAnsweringError`` when it did not answer:
-      ``The queue on this computer did not answer. See {log} for why.``;
+      ``The queue on this computer did not answer.``, whether what was asked will still
+      happen, and where to look for why;
     - ``CodeChangedError`` or ``CodeCopyError`` when no scheduler runs and none can be
       started from this process's code (``Detail was updated. Restart Detail to start
       new runs.``).
@@ -673,6 +685,12 @@ class Queue:
                 return raw
         return None
 
+    def _raw_or_refuse(self, entry_id: str) -> dict:
+        raw = self._raw(entry_id)
+        if raw is None:
+            raise QueueError(f"{entry_id} is not in the queue.")
+        return raw
+
     def state(self) -> QueueState:
         """The queue as ``queue.json`` last said it; an empty queue when there is no
         file yet.
@@ -690,17 +708,20 @@ class Queue:
             for entry in entries
             if entry.state == "running" and entry not in cut_off
         ]
+        removing = [entry for entry in entries if entry.state == "removing"]
         settings = queue.get("settings")
         cpu_slots = settings.get("cpu_slots") if isinstance(settings, Mapping) else None
         return QueueState(
             paused_reason=(_text(queue.get("paused_reason")) if paused else None),
             cut_off=len(cut_off),
+            removing=len(removing),
             scheduler_alive=queue_store.scheduler_alive(),
             headline=_headline(
                 paused=paused,
                 running=len(running),
-                waiting=len(entries) - len(running) - len(cut_off),
+                waiting=len(entries) - len(running) - len(cut_off) - len(removing),
                 cut_off=len(cut_off),
+                removing=len(removing),
             ),
             entries=entries,
             gpus=tuple(dict(gpu) for gpu in _mappings(queue.get("gpus"))),
@@ -789,6 +810,7 @@ class Queue:
             _entry(raw, place)
             for raw, place in self._listed()
             if raw.get("experiment_dir") == key
+            and not queue_store.is_removing(raw)  # it will never read anything
             and _reads(raw, recording_id, run)
             and not _run_has_ended(experiment_dir, raw)
         ]
@@ -804,8 +826,6 @@ class Queue:
             QueueRefusedError: the scheduler answered ``ok: false``; the message is
                 its own, unchanged.
             QueueNotAnsweringError: no answer within ``queue_store.ANSWER_WAIT_S``.
-            CodeChangedError, CodeCopyError: no scheduler runs, and none can be
-                started from this process's code.
         """
         # The wait is read here, not bound as a default: a test shortens it.
         queue_store.ask(kind, body, timeout_s=queue_store.ANSWER_WAIT_S)
@@ -821,12 +841,6 @@ class Queue:
 
         Running pieces finish; nothing is stopped midway. A piece that was already
         given its GPU (``starting``) keeps it.
-
-        Raises:
-            QueueRefusedError: the scheduler refused the request.
-            QueueNotAnsweringError: the scheduler did not answer.
-            CodeChangedError, CodeCopyError: no scheduler runs, and none can be
-                started from this process's code.
         """
         self._ask("pause_queue")
 
@@ -835,12 +849,6 @@ class Queue:
 
         Every run a restart cut off is released too, and those go to the front, in
         the order they had.
-
-        Raises:
-            QueueRefusedError: the scheduler refused the request.
-            QueueNotAnsweringError: the scheduler did not answer.
-            CodeChangedError, CodeCopyError: no scheduler runs, and none can be
-                started from this process's code.
         """
         self._ask("resume_queue")
 
@@ -854,10 +862,6 @@ class Queue:
         Raises:
             QueueError: the queue does not have the entry: ``{entry} is not in the
                 queue.`` No request is sent.
-            QueueRefusedError: the scheduler refused the request.
-            QueueNotAnsweringError: the scheduler did not answer.
-            CodeChangedError, CodeCopyError: no scheduler runs, and none can be
-                started from this process's code.
         """
         self._ask_of_entry("pause_entry", entry_id)
 
@@ -870,34 +874,28 @@ class Queue:
 
         Raises:
             QueueError: the queue does not have the entry. No request is sent.
-            QueueRefusedError: the scheduler refused the request.
-            QueueNotAnsweringError: the scheduler did not answer.
-            CodeChangedError, CodeCopyError: no scheduler runs, and none can be
-                started from this process's code.
         """
         self._ask_of_entry("resume_entry", entry_id)
 
-    def start_anyway(self, entry_id: str) -> None:
+    def start_anyway(self, entry_id: str, gpu_index: int | None = None) -> None:
         """Let a run that waits for a GPU another program is using start on it.
 
-        The entry's pieces may then take such a GPU, for the rest of this run. It is
-        still one Detail piece per GPU, and a retry of the run does not keep it.
-        **This method does not ask.** The caller shows the question first
-        (:func:`start_anyway_question`, with :func:`start_anyway_figures`).
+        The entry's pieces may then take that GPU, for the rest of this run. It is still
+        one Detail piece per GPU, and a retry of the run does not keep it. **This method
+        does not ask.** The caller shows the question of :func:`start_anyway_offer`
+        first, and gives the GPU that the question named.
 
         Args:
             entry_id: The entry's id.
+            gpu_index: The GPU. ``None``: the one the entry's waiting text names now.
 
         Raises:
             QueueError: the queue does not have the entry. No request is sent.
-            QueueRefusedError: no piece of the entry waits for a GPU that another
-                program is using: ``{label} is not waiting for a GPU that another
-                program is using.``
-            QueueNotAnsweringError: the scheduler did not answer.
-            CodeChangedError, CodeCopyError: no scheduler runs, and none can be
-                started from this process's code.
+            QueueRefusedError: it does not apply: the queue or the run is paused, or no
+                piece of the run waits for a GPU that another program is using.
         """
-        self._ask_of_entry("start_anyway", entry_id)
+        more = {} if gpu_index is None else {"gpu": gpu_index}
+        self._ask_of_entry("start_anyway", entry_id, **more)
 
     def move(
         self, entry_id: str, *, by: int | None = None, to: int | None = None
@@ -915,75 +913,67 @@ class Queue:
             QueueError: both of ``by`` and ``to`` were given, or neither: ``Give a
                 move either by or to, and only one of them.``; or the queue does not
                 have the entry. No request is sent.
-            QueueRefusedError: the scheduler refused the request.
-            QueueNotAnsweringError: the scheduler did not answer.
-            CodeChangedError, CodeCopyError: no scheduler runs, and none can be
-                started from this process's code.
         """
         if (by is None) == (to is None):
             raise QueueError("Give a move either by or to, and only one of them.")
-        place = {"by": by} if to is None else {"to": to}
-        self._ask_of_entry("move", entry_id, **place)
+        place = self.entry(entry_id).position
+        if to is None:
+            # Asked as a place, worked out from what the user sees now: asked twice (an
+            # answer that did not come), it moves the run once.
+            last = len(queue_store.listed_entries()[0]) + 1
+            to = max(1, (place or last) + by)
+        self._ask("move", {"entry_id": entry_id, "to": to})
 
     def remove(self, entry_id: str) -> None:
         """Take a run that has not started out of the queue, and undo what its launch
-        wrote.
+        wrote (``DESIGN_PLAN.md`` §6 *Managing the queue*).
 
-        **The scheduler first, the disk second**, so that nothing can start between
-        the two. The scheduler drops the entry only when none of its pieces ever left
-        ``waiting``; a refusal changes nothing on disk. Then, by what the entry's
-        launch kept (``record_before`` in ``queue.json``):
+        **In two steps, so that what stops half way can be finished.** The scheduler
+        marks the entry as being removed: from then on nothing of it is started. Then
+        what the launch wrote is undone (:func:`_undo_launch`), and the scheduler drops
+        the entry. A removal that is interrupted, or whose undo fails, leaves the run
+        listed as being removed, and removing it again goes on from there.
 
-        - *the launch created the run's record*: the record is deleted. Nothing else
-          of the run is on disk.
-        - *the entry was made by a retry or a resume* of a run that already holds
-          results: nothing is deleted. The record is put back as it was before that
-          retry or resume (its status; for a retry, each reset recording's entry; for
-          a resumed training, the status of its ``job.json``), and so is the run's
-          libraries reference, or the reference is deleted when the run had none. The
-          run's outputs are never touched.
+        The entry's experiment is opened for this, before anything is asked, and let go
+        of afterwards when this process did not have it before. When the experiment's
+        folder is gone there is nothing to undo, and the entry just leaves.
 
-        The entry's experiment is opened for this (``Experiment.open``), before the
-        request is sent, and let go of afterwards when this process did not have it
-        before. A process that stops between the scheduler's answer and the record
-        work leaves a ``pending`` record with no entry, which the next reconcile of
-        its experiment fails as ``not in the queue``.
-
-        **It can take longer than** ``queue_store.ANSWER_WAIT_S``: a scheduler that
-        stands still while it writes is waited for, so that what this says of the
-        entry is true. Not for the app's own thread.
+        It waits for the scheduler twice: not for the app's own thread.
 
         Args:
             entry_id: The entry's id.
 
         Raises:
-            QueueError: the queue does not have the entry. No request is sent.
-            QueueRefusedError: the entry has started, a run a restart cut off
-                included: ``{label} has started, so it cannot be removed. Cancel it
-                instead.``; or a recording of it was cancelled while it waited:
-                ``{label} has a cancelled recording, so it cannot be removed. Cancel
-                the run instead.`` Nothing is changed.
-            QueueNotAnsweringError: the scheduler did not answer. Nothing is changed,
-                in the queue or on disk, and the request is taken back.
-            ExperimentInUseError: another computer has the entry's experiment. No
-                request is sent.
-            CodeChangedError, CodeCopyError: no scheduler runs, and none can be
-                started from this process's code.
-            StoredFormatError, OSError: ``queue.json`` cannot be read
-                (``queue_store.CANNOT_READ``).
+            QueueError: the queue does not have the entry; another process is removing a
+                run; or a program has a file of the run open. In the last two the run is
+                still listed.
+            QueueRefusedError: the entry has started (a run a restart cut off included),
+                or a recording of it was cancelled. Nothing is changed.
+            QueueNotAnsweringError: the scheduler did not answer. Nothing was undone.
+            ExperimentInUseError: another computer has the entry's experiment. Nothing
+                was asked.
+            StoredFormatError, OSError: a file of the run, or ``queue.json``, could not
+                be read or written.
         """
-        raw = self._raw(entry_id)
-        if raw is None:
-            raise QueueError(f"{entry_id} is not in the queue.")
-        steps = _mappings(raw.get("steps"))
-        with self._experiment_of(raw) as experiment:
-            # Taken back when it is not answered: applied later, the entry would go
-            # with nobody left to undo what its launch wrote.
-            queue_store.ask_or_take_back(
-                "remove", {"entry_id": entry_id}, timeout_s=queue_store.ANSWER_WAIT_S
-            )
-            for step in steps:
-                _undo_launch(experiment, step, raw.get("record_before"))
+        raw = self._raw_or_refuse(entry_id)
+        with contextlib.ExitStack() as held:
+            experiment = None
+            if _experiment_is_there(raw):
+                experiment = held.enter_context(self._experiment_of(raw))
+            self._ask("remove", {"entry_id": entry_id})
+            held.enter_context(queue_store.remove_lock())
+            # Read again now that nobody else removes: another process may have finished
+            # this removal while this one waited, and the run may be queued again.
+            raw = self._raw(entry_id)
+            if raw is None:
+                return
+            if not queue_store.is_removing(raw):
+                raise QueueError("The run is still in the queue. Remove it again.")
+            if experiment is not None:
+                _undo_launch(experiment, raw)
+            # Not answered: the request stays, and the entry leaves when it is applied.
+            with contextlib.suppress(QueueNotAnsweringError):
+                self._ask("removed", {"entry_id": entry_id})
 
     def set_cpu_slots(self, n: int) -> None:
         """Change the queue's one setting: how many runs that need no GPU may run at
@@ -995,10 +985,6 @@ class Queue:
         Raises:
             ValueError: ``n`` is outside the setting's range (pydantic's
                 ``ValidationError``, from the settings model). No request is sent.
-            QueueRefusedError: the scheduler refused the request.
-            QueueNotAnsweringError: the scheduler did not answer.
-            CodeChangedError, CodeCopyError: no scheduler runs, and none can be
-                started from this process's code.
         """
         settings = QueueSettings(cpu_slots=n)
         self._ask("set", {"cpu_slots": settings.cpu_slots})
@@ -1036,13 +1022,9 @@ class Queue:
                 resume``, in place of the app's.
 
         Returns:
-            ``1 run was cut off by a restart. Resume it to run it again.``, or
-            ``{c} runs were cut off by a restart. Resume them to run them again.``;
-            with ``for_command``, ``1 run was cut off by a restart. Run "detail queue
-            resume" to run it again.``, or ``{c} runs were cut off by a restart. Run
-            "detail queue resume" to run them again.`` ``None`` when no entry is
-            paused by a restart, and when that cannot be told: there is no queue
-            file, it cannot be read, or the queue folder cannot be named.
+            ``None`` when no entry is paused by a restart, and when that cannot be told:
+            there is no queue file, it cannot be read, or the queue folder cannot be
+            named.
         """
         queue = _queue_for_a_notice()
         count = 0 if queue is None else len(_cut_off(_entries_of(queue)))
@@ -1061,14 +1043,9 @@ class Queue:
         copy, or from nothing. It reads ``queue.json`` alone, once.
 
         Returns:
-            ``The queue's file could not be read and was put back as it was at
-            {time}. A run added after that is not in the queue: add it again.``,
-            ``{time}`` being ``rebuilt_at`` worded as the experiment lock's ``{since}``
-            is. When there was no earlier file to start from
-            (``rebuilt_from_nothing``): ``The queue's file could not be
-            read, and no earlier copy of it was found. Runs that were waiting are not
-            in the queue: add them again.`` ``None`` while ``rebuilt_at`` is not set,
-            and when that cannot be told (as for :meth:`restart_notice`).
+            One of two sentences, by whether there was an earlier copy to start from
+            (``rebuilt_from_nothing``). ``None`` while ``rebuilt_at`` is not set, and when
+            that cannot be told (as for :meth:`restart_notice`).
         """
         queue = _queue_for_a_notice()
         rebuilt_at = None if queue is None else _text(queue.get("rebuilt_at"))
@@ -1097,14 +1074,16 @@ class Queue:
             ValueError: ``kind`` is neither.
             ComputerIdError, OSError: the queue folder cannot be named or written.
         """
-        global _said_hello_as
         if kind not in HELLO_KINDS:
             raise ValueError(
                 f"{kind!r} is not a kind of process that says hello; give one of "
                 f"{', '.join(HELLO_KINDS)}"
             )
-        queue_store.send_request("hello", _this_process(kind))
-        _said_hello_as = kind
+        pid = os.getpid()
+        queue_store.send_request(
+            "hello",
+            {"pid": pid, "create_time": processes.process_start(pid), "kind": kind},
+        )
 
     def bye(self) -> None:
         """Tell the queue that this process has stopped running interactive tools:
@@ -1114,9 +1093,7 @@ class Queue:
         Raises:
             ComputerIdError, OSError: the queue folder cannot be named or written.
         """
-        global _said_hello_as
-        queue_store.send_request("bye", _this_process(_said_hello_as))
-        _said_hello_as = None
+        queue_store.send_request("bye", {"pid": os.getpid()})
 
     def cancel(self, entry_id: str, *, recording_id: str | None = None) -> None:
         """Cancel an entry, or one recording of a processing run's entry.
@@ -1142,7 +1119,6 @@ class Queue:
         not have is not an error: there is nothing left to cancel.
 
         Raises:
-            QueueRefusedError: the scheduler refused the request.
             ExperimentInUseError: another computer has the entry's experiment. The
                 queue was told all the same, so nothing more of the entry starts here.
             CodeChangedError, CodeCopyError, OSError: for one recording, the queue
@@ -1156,6 +1132,10 @@ class Queue:
         """
         raw = self._raw(entry_id)
         if raw is None:
+            return
+        if not _experiment_is_there(raw):
+            # Moved or deleted: it has no record to end, and nothing of it can run.
+            queue_store.tell_cancel(entry_id, recording_id=recording_id)
             return
         steps = _mappings(raw.get("steps"))
         step = steps[0] if steps else {}
@@ -1211,7 +1191,7 @@ class Queue:
             for kind in active.RUN_KINDS
             if kind.kind in STEP_KINDS
         }
-        cancel = cancels.get(step.get("kind"))
+        cancel = cancels.get(_text(step.get("kind")))
         if cancel is not None and run_id is not None:
             # It tells the queue first, then ends the record.
             with contextlib.suppress(FileNotFoundError):
@@ -1229,6 +1209,11 @@ class Queue:
         recording_id: str,
     ) -> None:
         queue_store.tell_cancel(entry_id, recording_id=recording_id)
+        # As the queue has it now, too: the scheduler that answered may have been started
+        # by this request, and only then found out that a restart had cut the run off.
+        cut_off = queue_store.cut_off_pieces(raw) | _cut_off_then_cancelled(
+            self._raw(entry_id) or raw
+        )
         run_id = _text(step.get("run_id"))
         if step.get("kind") != "processing" or run_id is None:
             return
@@ -1239,9 +1224,10 @@ class Queue:
         if record.get("status") not in ACTIVE_STATUSES:
             return
         told = (record.get("per_recording") or {}).get(recording_id) or {}
-        if recording_id in queue_store.cut_off_pieces(raw):
+        if recording_id in cut_off:
             # A restart cut it off: its worker is gone, and so is the coordinator
-            # that would have copied how it ended into the run's record.
+            # that would have copied how it ended into the run's record. Also when the
+            # queue was told by an earlier cancel that could not write the record.
             experiment._end_cut_off_recording_cancelled(run_id, recording_id)
         elif told.get("status") in ACTIVE_STATUSES and told.get("run_id"):
             # It runs: today's cancel of one recording's run. The run's coordinator
@@ -1265,35 +1251,71 @@ class Queue:
             )
 
 
-def _undo_launch(experiment: "Experiment", step: Mapping, before: object) -> None:
-    """Undo what the launch of a removed entry wrote in its experiment
+def _experiment_is_there(raw: Mapping) -> bool:
+    folder = Path(str(raw.get("experiment_dir")))
+    return (folder / experiment_store.CONFIG_FILENAME).is_file()
+
+
+def _cut_off_then_cancelled(raw: Mapping) -> frozenset[str]:
+    """The recordings of an entry that a restart cut off and that were then cancelled in
+    the queue: cancelled, and given a GPU or a slot before."""
+    return frozenset(
+        str(piece.get("recording_id"))
+        for step in _mappings(raw.get("steps"))
+        for piece in _mappings(step.get("pieces"))
+        if piece.get("state") == "cancelled" and piece.get("granted_at") is not None
+    )
+
+
+def _undo_launch(experiment: "Experiment", raw: Mapping) -> None:
+    """Undo what the launch of an entry that is being removed wrote in its experiment
     (``DESIGN_PLAN.md`` §6 *Managing the queue*, what Remove from queue undoes).
 
-    ``before`` is the entry's ``record_before``. Null: the launch created the record
-    of the step's run, and the record is deleted (:data:`_RECORD_DELETES`). An
-    object: the launch queued an existing run again, and the record and its libraries
-    reference are put back from it (:data:`_RECORD_PUT_BACKS`); nothing is deleted.
-    Anything else cannot be read as either, so nothing is done: the record stays
-    ``pending``, and reconcile fails it as ``not in the queue``.
+    By the entry's ``record_before``. Null: the launch created the run, and its folder is
+    taken away. An object: the launch queued an existing run again, and its record and
+    its libraries reference are put back; nothing is deleted. Anything else cannot be
+    read as either, so nothing is done: the record stays ``pending``, and reconcile fails
+    it as ``not in the queue``.
+
+    **Only what this entry's launch wrote is undone.** The run's folder has to name this
+    entry as the one it was last added as, and its record has to be ``pending`` still. So
+    a removal may be asked again after it stopped anywhere, and never touches a run that
+    was queued again since, or one that ran.
+
+    Raises:
+        QueueError: the run's folder cannot be taken away, or cannot say which entry it
+            was added as.
+        StoredFormatError, OSError: a file of the run could not be read or written.
     """
-    step_kind, run_id = step.get("kind"), _text(step.get("run_id"))
-    if run_id is None:
-        return
-    if before is None:
-        delete = _RECORD_DELETES.get(step_kind)
-        if delete is not None:
-            delete(experiment.dir, run_id)
-    elif isinstance(before, Mapping):
-        put_back = _RECORD_PUT_BACKS.get(step_kind)
-        if put_back is not None:
-            getattr(experiment, put_back)(run_id, before)
-
-
-def _this_process(kind: str | None) -> dict:
-    """What a ``hello`` and a ``bye`` say of this process: its pid, when it started,
-    and its kind."""
-    pid = os.getpid()
-    return {"pid": pid, "create_time": processes.process_start(pid), "kind": kind}
+    label, before = _text(raw.get("label")) or "", raw.get("record_before")
+    for step in _mappings(raw.get("steps")):
+        kind, run_id = _text(step.get("kind")), _text(step.get("run_id"))
+        folder = None if run_id is None else _step_folder(experiment.dir, kind, run_id)
+        if folder is None:
+            continue
+        name = folder.relative_to(experiment.dir).as_posix()
+        ours = local.launched_as(folder, str(raw.get("id")))
+        if ours is None:
+            raise QueueError(
+                f"{label} {run_id} was not removed: {name}/"
+                f"{run_facts.LIBRARIES_FILENAME} cannot be read. Remove it again when "
+                "it can."
+            )
+        if not ours:
+            continue
+        if isinstance(before, Mapping):
+            put_back = _RECORD_PUT_BACKS.get(kind)
+            if put_back is not None:
+                getattr(experiment, put_back)(run_id, before)
+        elif before is None and _record_status(experiment.dir, kind, run_id) == (
+            JobStatus.PENDING.value
+        ):
+            try:
+                removal.remove_folder(folder, f"{label} {run_id}")
+            except ItemInUseError as in_use:
+                raise QueueError(
+                    f"{in_use} Until then the run is listed as being removed."
+                ) from in_use
 
 
 # --------------------------------------------------------------------------- #
@@ -1309,11 +1331,7 @@ def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
             or ``None`` when none is: the memory is another program's.
 
     Returns:
-        ``GPU {n} ran out of memory. It is also being used by {module} {run_id} in
-        {experiment}. Pause the queue, or choose another GPU.``, ``{module}`` being
-        the module of the entry's active step, ``{run_id}`` its run and
-        ``{experiment}`` its experiment's name. With no ``holder`` the second
-        sentence is left out.
+        The sentence. With no ``holder`` it names no run.
     """
     text = f"GPU {gpu_index} ran out of memory."
     if holder is not None:
@@ -1327,87 +1345,53 @@ def gpu_memory_text(gpu_index: int, holder: QueueEntry | None) -> str:
     return f"{text} Pause the queue, or choose another GPU."
 
 
-def start_anyway_question(
-    label: str, gpu_index: int, used_gb: float, total_gb: float
-) -> str:
-    """The question a surface asks before Start anyway (``DESIGN_PLAN.md`` §6
-    *Managing the queue*). :func:`start_anyway_figures` gives the three figures.
+@dataclass(frozen=True)
+class StartAnywayOffer:
+    """What Start anyway would do for an entry: the GPU it starts on, and the question
+    every surface asks first (``DESIGN_PLAN.md`` §6 *Managing the queue*)."""
 
-    Args:
-        label: The entry's label (``QueueEntry.label``).
-        gpu_index: The GPU of the entry's waiting text.
-        used_gb: That GPU's memory in use, in GB (``memory_used_gb``).
-        total_gb: That GPU's memory, in GB (``memory_gb``).
+    entry_id: str
+    label: str
+    gpu_index: int
+    used_gb: float | None
+    total_gb: float | None
 
-    Returns:
-        ``GPU {n} is being used by another program ({used} of {total} GB in use).
-        Starting {label} there may make it, or the other program, run out of memory.
-        Start anyway?``, the two figures with one decimal (``11.2 of 48.0 GB``).
-    """
-    return (
-        f"GPU {gpu_index} is being used by another program ({used_gb:.1f} of "
-        f"{total_gb:.1f} GB in use). Starting {label} there may make it, or the "
-        "other program, run out of memory. Start anyway?"
-    )
-
-
-def _may_use(step: Mapping, gpu: Mapping) -> bool:
-    """Whether a step may use a GPU of ``queue.json``'s ``gpus``, by the step's
-    ``allowed_gpus``: ``"any"``, ``["mps"]`` or GPU numbers, as the scheduler reads
-    them."""
-    allowed = step.get("allowed_gpus")
-    if allowed == "any":
-        return True
-    if allowed == ["mps"]:
-        return gpu.get("uuid") == "mps"
-    return isinstance(allowed, list) and gpu.get("index") in allowed
+    @property
+    def question(self) -> str:
+        in_use = ""
+        if self.used_gb is not None and self.total_gb is not None:
+            in_use = f" ({self.used_gb:.1f} of {self.total_gb:.1f} GB in use)"
+        return (
+            f"GPU {self.gpu_index} is being used by another program{in_use}. Starting "
+            f"{self.label} there may make it, or the other program, run out of memory. "
+            "Start anyway?"
+        )
 
 
-def start_anyway_figures(entry_id: str) -> tuple[int, float, float] | None:
-    """The three figures of the Start anyway question for an entry, so that no
-    surface works them out, or reads the GPU's number out of the waiting text.
-
-    Read from ``queue.json`` by the rule the scheduler made the entry's waiting text
-    with: the lowest-numbered GPU the entry's step may use whose ``use`` is
-    ``other``, and that GPU's ``memory_used_gb`` and ``memory_gb``.
-
-    Args:
-        entry_id: The entry's id.
-
-    Returns:
-        ``(gpu_index, used_gb, total_gb)``, for :func:`start_anyway_question`.
-        ``None`` when Start anyway does not apply: the entry does not wait for a GPU
-        that another program is using (its ``waiting_for`` code is not
-        ``gpu_other``), or ``queue.json`` lists no such GPU with both figures.
+def start_anyway_offer(entry_id: str) -> StartAnywayOffer:
+    """What Start anyway would do for an entry, from ``queue.json``: the one call a
+    surface makes before :meth:`Queue.start_anyway`, which it gives ``gpu_index``.
 
     Raises:
         QueueError: the queue does not have the entry.
+        QueueRefusedError: it does not apply, in the words the scheduler would use
+            (``queue_store.why_not_started_anyway``).
         StoredFormatError, OSError: ``queue.json`` cannot be read
             (``queue_store.CANNOT_READ``).
     """
+    raw = Queue.local()._raw_or_refuse(entry_id)
     queue = queue_store.read_queue() or {}
-    for raw in _mappings(queue.get("entries")):
-        if raw.get("id") == entry_id:
-            break
-    else:
-        Queue.local().entry(entry_id)  # QueueError, unless it waits in an add
-        return None
-    waiting_for = raw.get("waiting_for")
-    if not isinstance(waiting_for, Mapping) or waiting_for.get("code") != "gpu_other":
-        return None
-    found = sorted(
-        (gpu["index"], gpu.get("memory_used_gb"), gpu.get("memory_gb"))
-        for gpu in _mappings(queue.get("gpus"))
-        if _whole(gpu.get("index"))
-        and gpu.get("use") == "other"
-        and any(_may_use(step, gpu) for step in _mappings(raw.get("steps")))
+    why = queue_store.why_not_started_anyway(queue, raw)
+    if why is not None:
+        raise QueueRefusedError(why)
+    index = raw["start_anyway_gpu"]
+    gpu = next(
+        (row for row in _mappings(queue.get("gpus")) if row.get("index") == index), {}
     )
-    if not found:
-        return None
-    index, used, total = found[0]
-    if not all(isinstance(each, (int, float)) for each in (used, total)):
-        return None
-    return index, float(used), float(total)
+    figures = (gpu.get("memory_used_gb"), gpu.get("memory_gb"))
+    known = all(isinstance(each, (int, float)) for each in figures)
+    used, total = (float(each) for each in figures) if known else (None, None)
+    return StartAnywayOffer(entry_id, _text(raw.get("label")) or "", index, used, total)
 
 
 def remove_question(entry_id: str) -> str:
@@ -1420,19 +1404,15 @@ def remove_question(entry_id: str) -> str:
         entry_id: The entry's id.
 
     Returns:
-        For a run whose record the launch created: ``Remove {label} from the queue?
-        Nothing has run; its settings are not kept.`` For a retry or a resume:
-        ``Remove {label} from the queue? Nothing of this retry has run; the run stays
-        as it was.``
+        That nothing has run and the settings are not kept, for a run whose record the
+        launch created; for a retry or a resume, that the run stays as it was.
 
     Raises:
         QueueError: the queue does not have the entry.
         StoredFormatError, OSError: ``queue.json`` cannot be read
             (``queue_store.CANNOT_READ``).
     """
-    raw = Queue.local()._raw(entry_id)
-    if raw is None:
-        raise QueueError(f"{entry_id} is not in the queue.")
+    raw = Queue.local()._raw_or_refuse(entry_id)
     label = _text(raw.get("label")) or ""
     if raw.get("record_before") is None:
         return (
@@ -1468,7 +1448,8 @@ def listed_runs() -> dict[tuple[str, str, str], QueueEntry]:
     for place, raw in enumerate(_mappings(queue.get("entries")), 1):
         entry = None
         for step in _mappings(raw.get("steps")):
-            kind, run_id = kinds.get(step.get("kind")), _text(step.get("run_id"))
+            kind, run_id = (_text(step.get(name)) for name in ("kind", "run_id"))
+            kind = kinds.get(kind)
             if kind is None or run_id is None:
                 continue
             entry = entry or _entry(raw, place)
@@ -1582,9 +1563,14 @@ def refuse_if_read(target: str, readers: Sequence[QueueEntry]) -> None:
             f"{target} is used by {what} {IN_ANOTHER_QUEUE} ({entry.label}). "
             "Cancel that run, or let it finish, first."
         )
+    if entry.why_not_removed is None:
+        raise ValueError(
+            f"{target} is used by {what} waiting in the queue ({entry.label}). Remove "
+            "that work from the queue, or let it finish, first."
+        )
     raise ValueError(
-        f"{target} is used by {what} waiting in the queue ({entry.label}). Remove "
-        "that work from the queue, or let it finish, first."
+        f"{target} is used by {what} ({entry.label}), which has started. Cancel that "
+        "run, or let it finish, first."
     )
 
 
