@@ -118,7 +118,6 @@ from __future__ import annotations
 
 import calendar
 import io
-import itertools
 import json
 import ntpath
 import os
@@ -360,6 +359,7 @@ def test_a_new_queue_holds_every_key_of_the_tables(make, exp, monkeypatch, tmp_p
         "paused_reason",
         "paused_at",
         "rebuilt_at",
+        "rebuilt_from_nothing",
         "settings",
         "gpus",
         "gpu_reading",
@@ -3165,6 +3165,85 @@ def test_a_log_on_the_same_full_disk_ends_no_scheduler_and_loses_no_pid(
     assert (piece["state"], piece["pid"]) == ("running", call.proc.pid)
 
 
+def _waits_paused(sched, exp) -> dict:
+    """An entry that waits, in a queue that is paused."""
+    assert _send(sched, "pause_queue")["ok"]
+    entry = queue_stand_in.job_entry(exp)
+    _add(sched, entry)
+    return entry
+
+
+def _env_file(entry: dict) -> Path:
+    return queue_store.queue_dir() / queue_store.ENV_DIRNAME / f"{entry['id']}.json"
+
+
+def test_a_removal_taken_back_during_the_tick_that_read_it_is_not_applied(
+    make, exp, monkeypatch
+):
+    """What a remover that gave up meets: a scheduler that has read its request and
+    stands still on something slow (a drive that is gone took 21 s). Applied when it was
+    read, the entry left the queue after the remover was told that nothing changed."""
+    sched = make()
+    entry = _waits_paused(sched, exp)
+    queue_store.write_launch_env(entry["id"])
+    request_id = queue_store.send_request("remove", {"entry_id": entry["id"]})
+    hold = sched._hold_experiments
+
+    def slow():
+        assert queue_store.take_back(request_id) is None
+        hold()
+
+    with monkeypatch.context() as stands_still:
+        stands_still.setattr(sched, "_hold_experiments", slow)
+        assert sched.tick()
+    assert _request_files() == [] and sched.tick()
+    assert _states_of(entry) == ["waiting"] and _env_file(entry).is_file()
+    assert request_id not in _read()["answers"]
+
+
+def test_the_removals_of_one_sender_share_a_tick_and_what_follows_them_waits(make, exp):
+    """One sender's requests are applied in the order it sent them. A removal is applied
+    at the end of the tick, so another request sent after it waits for the next; one
+    removal a tick would answer the last of twenty after ten seconds."""
+    sched = make()
+    assert _send(sched, "pause_queue")["ok"]
+    entries = [queue_stand_in.job_entry(exp, run_id=f"an_0{n}") for n in (1, 2, 3)]
+    for entry in entries:
+        _add(sched, entry)
+    for entry in entries[:2]:
+        queue_store.send_request("remove", {"entry_id": entry["id"]})
+    resumed = queue_store.send_request("resume_queue")
+    assert sched.tick()
+    assert [_entry(entry) for entry in entries[:2]] == [None, None]
+    assert resumed not in _read()["answers"] and _states_of(entries[2]) == ["waiting"]
+    assert sched.tick()
+    assert _read()["answers"][resumed]["ok"] and _states_of(entries[2]) == ["running"]
+
+
+def test_a_removal_whose_write_fails_can_still_be_taken_back(make, exp, monkeypatch):
+    """A full disk at the write: the removal is not in the file, so it is not applied in
+    memory either, and the entry's environment file is still there to start it with."""
+    sched = make()
+    entry = _waits_paused(sched, exp)
+    queue_store.write_launch_env(entry["id"])
+    request_id = queue_store.send_request("remove", {"entry_id": entry["id"]})
+    with monkeypatch.context() as full:
+        full.setattr(scheduler, "write_queue_file", _no_space)
+        assert sched.tick()
+    assert _env_file(entry).is_file()
+    assert queue_store.take_back(request_id) is None
+    assert sched.tick() and _states_of(entry) == ["waiting"]
+    assert _env_file(entry).is_file()  # nor deleted by a later write
+    # Not taken back, it is applied once the disk has room.
+    request_id = queue_store.send_request("remove", {"entry_id": entry["id"]})
+    with monkeypatch.context() as full:
+        full.setattr(scheduler, "write_queue_file", _no_space)
+        assert sched.tick()
+    assert sched.tick() and _entry(entry) is None
+    assert not _env_file(entry).exists()
+    assert queue_store.take_back(request_id)["ok"] is True
+
+
 def test_a_copy_of_the_queue_that_cannot_be_kept_is_said_once(make, exp, monkeypatch):
     """The system's words name the staged file, whose name is another each time, so
     the line was a new one at every tick, on a disk that is full already."""
@@ -3219,13 +3298,16 @@ def test_an_exit_whose_write_fails_is_no_exit(make, monkeypatch):
     sched = make()
     real = scheduler.write_queue_file
     rebuilt_at = sched.queue["rebuilt_at"] = "2026-12-29T10:00:00Z"
+    sched.queue["rebuilt_from_nothing"] = True
     assert sched.tick() is True and _read()["rebuilt_at"] == rebuilt_at
     # Nothing is left to write but the exit.
     sched._idle_exit_s = 0.0
     monkeypatch.setattr(scheduler, "write_queue_file", _no_space)
     assert sched.tick() is True
     assert "exited_at" not in sched.queue["scheduler"]
-    assert sched.queue["rebuilt_at"] == rebuilt_at  # said until an exit is written
+    # Said until an exit is written.
+    assert sched.queue["rebuilt_at"] == rebuilt_at
+    assert sched.queue["rebuilt_from_nothing"] is True
     assert queue_store._lock_taken(queue_store.queue_dir() / "scheduler.lock")
     sched._idle_exit_s = 3600.0
     monkeypatch.setattr(scheduler, "write_queue_file", real)
@@ -4133,6 +4215,7 @@ def test_a_queue_file_that_cannot_be_read_is_set_aside_and_the_queue_put_back(
     assert _send(sched, "cancel", {"entry_id": kept["id"]})["ok"]
     assert sched.tick() is False
     assert _read()["rebuilt_at"] is None and _read()["scheduler"]["exited_at"]
+    assert _read()["rebuilt_from_nothing"] is False
 
 
 def _put_back_from(entries: list) -> None:
@@ -4259,25 +4342,24 @@ def test_with_no_earlier_copy_either_it_starts_from_an_empty_queue(make):
     assert any("no earlier copy of it was found" in line for line in sched.lines)
 
 
-def test_started_from_nothing_rebuilt_at_is_the_schedulers_own_start(make, monkeypatch):
-    """``rebuilt_at`` is "its own start when it started from nothing", and the file
-    has no other member that says which of the two cases it was: a reader tells them
-    apart by that time being the scheduler's ``started_at``
-    (``api/queue.py::Queue.rebuilt_notice``, whose two texts
-    ``tests/api/test_queue.py`` holds). The two were two looks at the clock, a second
-    apart whenever a second ended between them. Here every look is a second later
-    than the last."""
-    seconds = itertools.count()
-
-    def later() -> str:
-        return f"2026-12-15T09:42:{next(seconds):02d}Z"
-
-    monkeypatch.setattr(scheduler, "utc_timestamp", later)
+def test_a_queue_started_from_nothing_says_so_to_the_scheduler_after_it_too(make):
+    """Which of the two it was, an earlier copy or nothing, was told by ``rebuilt_at``
+    being the scheduler's own start. A scheduler that then ended without a clean exit
+    left that time beside the next one's start, and the user was told that the queue
+    was put back as it was at that moment, when nothing had been put back."""
     _queue_path().write_text("", encoding="utf-8")
-    make()
+    first = make()
+    said = _read()
+    assert isinstance(said["rebuilt_at"], str) and said["rebuilt_from_nothing"] is True
+    first.stop()  # its lock is let go of, and no exit is written
+    second = make()
     queue = _read()
-    assert isinstance(queue["rebuilt_at"], str)
-    assert queue["rebuilt_at"] == queue["scheduler"]["started_at"]
+    assert queue["rebuilt_at"] == said["rebuilt_at"]
+    assert queue["rebuilt_from_nothing"] is True
+    # The next clean exit takes both back.
+    second._idle_exit_s = 0.0
+    assert second.tick() is False
+    assert _read()["rebuilt_at"] is None and _read()["rebuilt_from_nothing"] is False
 
 
 def test_the_earlier_copy_of_the_queue_is_at_most_a_minute_old(make):
