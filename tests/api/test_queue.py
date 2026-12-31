@@ -985,6 +985,69 @@ def test_cancel_of_one_cut_off_recording_ends_that_recording_saying_so(
     assert not runs_store.cancel_requested(experiment.dir, "run_001")
 
 
+def _cancels_one(experiment, monkeypatch, entry) -> None:
+    with queue_files.no_scheduler_answers(monkeypatch):
+        Queue.local().cancel(entry["id"], recording_id="recording_001")
+
+
+def test_that_cancel_leaves_the_runs_record_to_a_coordinator_that_lives(
+    experiment, monkeypatch
+):
+    """The record has one writer. A coordinator that is there copies the recording's
+    end itself, and a write from here could take back what it had just written."""
+    entry, job_dir = _cut_off_run(experiment)
+    queue_files.write_queue([entry])
+    before = runs_store.read_run(experiment.dir, "run_001")
+    monkeypatch.setattr("detail.api.experiment.coordinator_alive", lambda *_a: True)
+    _cancels_one(experiment, monkeypatch, entry)
+    assert queue_files.read_job_json(job_dir)["status"] == "cancelled"
+    assert runs_store.read_run(experiment.dir, "run_001") == before
+
+
+def test_that_cancel_writes_over_nothing_the_record_says_by_then(
+    experiment, monkeypatch
+):
+    """Stopping the recording takes a while, so the record is read again before it is
+    written: what another recording's end added meanwhile stays."""
+    entry, _job_dir = _cut_off_run(experiment)
+    queue_files.write_queue([entry])
+    stop = Experiment._cancel_recording_of_run
+
+    def meanwhile(self, *args, **kwargs):
+        stop(self, *args, **kwargs)
+        record = runs_store.read_run(self.dir, "run_001")
+        record["per_recording"]["recording_002"] = {"run_id": None, "status": "failed"}
+        runs_store.write_run(self.dir, "run_001", record)
+
+    monkeypatch.setattr(Experiment, "_cancel_recording_of_run", meanwhile)
+    _cancels_one(experiment, monkeypatch, entry)
+    recordings = runs_store.read_run(experiment.dir, "run_001")["per_recording"]
+    assert recordings["recording_001"]["status"] == "cancelled"
+    assert recordings["recording_002"] == {"run_id": None, "status": "failed"}
+
+
+def test_that_cancel_leaves_another_attempt_at_the_recording_alone(
+    experiment, monkeypatch
+):
+    """The recording runs again by then, as another run of its own: that one was not
+    cancelled."""
+    entry, _job_dir = _cut_off_run(experiment)
+    queue_files.write_queue([entry])
+    stop = Experiment._cancel_recording_of_run
+    again = {"run_id": "track_02", "status": "running"}
+
+    def meanwhile(self, *args, **kwargs):
+        stop(self, *args, **kwargs)
+        record = runs_store.read_run(self.dir, "run_001")
+        record["per_recording"]["recording_001"] = dict(again)
+        runs_store.write_run(self.dir, "run_001", record)
+
+    monkeypatch.setattr(Experiment, "_cancel_recording_of_run", meanwhile)
+    _cancels_one(experiment, monkeypatch, entry)
+    recordings = runs_store.read_run(experiment.dir, "run_001")["per_recording"]
+    assert recordings["recording_001"] == again
+
+
 def _raises(error):
     def fail(*_args, **_kwargs):
         raise error
@@ -1524,7 +1587,9 @@ def test_every_change_is_one_request_and_a_scheduler_that_does_not_answer_is_sai
     assert str(unanswered.value) == (
         f"The queue on this computer did not answer. See {log} for why."
     )
-    assert queue_files.requests() == [{"kind": kind, "body": body}]
+    # A removal has a second half, which the remover does: it is taken back.
+    left = [] if kind == "remove" else [{"kind": kind, "body": body}]
+    assert queue_files.requests() == left
     assert queue_files.job_record(experiment, "analysis", "an_01") == before
     assert queue_files.read_job_json(run_dir)["status"] == "pending"
 
@@ -1537,7 +1602,9 @@ def test_every_change_of_the_queue_is_tried_above():
         for name, member in vars(Queue).items()
         if not name.startswith("_")
         and callable(member)
-        and re.search(r"_ask|tell_cancel|send_request", inspect.getsource(member))
+        and re.search(
+            r"_ask|\bask_|tell_cancel|send_request", inspect.getsource(member)
+        )
     }
     tried = {name.removesuffix("_by").removesuffix("_to") for name in _CHANGES}
     assert sends - {"cancel", "hello", "bye"} == tried
@@ -1743,8 +1810,12 @@ def test_the_rebuilt_notice_has_two_texts_while_rebuilt_at_is_set(experiment):
     )
     assert re.fullmatch(r"\d+ [A-Z][a-z]{2} \d\d:\d\d", at)  # not today: with its day
 
-    # Started from nothing: rebuilt_at is that scheduler's own start.
-    queue_files.write_queue(scheduler=scheduler, rebuilt_at=scheduler["started_at"])
+    # Started from nothing, whichever scheduler runs by now.
+    queue_files.write_queue(
+        scheduler=scheduler,
+        rebuilt_at="2026-12-15T09:39:10Z",
+        rebuilt_from_nothing=True,
+    )
     assert Queue.local().rebuilt_notice() == (
         "The queue's file could not be read, and no earlier copy of it was found. "
         "Runs that were waiting are not in the queue: add them again."
