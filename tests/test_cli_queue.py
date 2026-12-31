@@ -893,15 +893,9 @@ def test_the_queue_put_back_line_is_printed_while_rebuilt_at_is_set(no_scheduler
         "The queue's file could not be read and was put back as it was at "
     )
     assert err.endswith("A run added after that is not in the queue: add it again.\n")
-    # No earlier copy: the scheduler started from nothing, at its own start.
+    # No earlier copy: the scheduler started from nothing, and said so.
     queue_files.write_queue(
-        [],
-        rebuilt_at="2026-01-01T09:30:00Z",
-        scheduler={
-            "pid": queue_files.dead_pid(),
-            "create_time": 1.0,
-            "started_at": "2026-01-01T09:30:00Z",
-        },
+        [], rebuilt_at="2026-01-01T09:30:00Z", rebuilt_from_nothing=True
     )
     assert _version()[2] == (
         "The queue's file could not be read, and no earlier copy of it was found. "
