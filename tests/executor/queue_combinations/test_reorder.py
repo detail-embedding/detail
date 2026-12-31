@@ -47,6 +47,9 @@ import pytest
 from tests import queue_combinations as qc
 
 _MOMENTS = ("held", "moved", "given", "end")
+#: For the waits in which many runs start at once. On a busy Windows computer they took
+#: more than the usual wait; the scene's own budget still ends one that hangs.
+_LONG_WAIT_S = qc.SCENE_BUDGET_S
 
 
 def _held_once_it_runs(case: qc.Case) -> qc.Case:
@@ -114,7 +117,11 @@ def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
     # A GPU: the blocker ends, and the GPUs go to the run that is now ahead.
     for case in on_a_gpu:
         case.unblock()
-    scene.wait({case: _all_started for case in on_a_gpu}, "be given its GPUs")
+    scene.wait(
+        {case: _all_started for case in on_a_gpu},
+        "be given its GPUs",
+        timeout=_LONG_WAIT_S,
+    )
 
     # A slot: one at a time, to the first piece of the queue's order that waits.
     by_entry = {case.entry_id: case for case in for_a_slot}
@@ -134,6 +141,7 @@ def play(scene: qc.Scene) -> dict[tuple[str, str], qc.Case]:
         scene.wait(
             {case: lambda c, _look, key=key: _has_started(c, key)},
             f"be given a slot for {key}",
+            timeout=_LONG_WAIT_S,
         )
         given.append([(c.name, k) for c, k in pieces if _has_started(c, k)])
     scene.wait_for_a_tick()

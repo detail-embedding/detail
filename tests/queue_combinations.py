@@ -88,6 +88,8 @@ SURFACE_MODULE = "tests.queue_combination_surface"
 #: Hang detector for one stretch of a scene: every case reaches the next moment in a
 #: few seconds, and a case that has not by then never will.
 WAIT_S = 60.0
+#: How long a process may take between the two steps of letting go of an experiment.
+LET_GO_S = 2.0
 #: And for a whole scene, from its start: past it no wait is longer than a moment, so a
 #: scene in which everything is stuck still ends, with each case's problem written
 #: down, before the suite's own per-test watchdog (``faulthandler_timeout``) ends the
@@ -1147,6 +1149,18 @@ def _read(scene: Scene, case: Case, queue: dict, processes: dict) -> Reading:
         for kind, procs in processes.items()
     }
     holder = experiment_lock.read_holder(experiment)
+    # A process that lets go deletes its holder file and then marks the lock, so a
+    # reading can fall between the two. One that was killed never marks it: that is
+    # looked at again for a while, and then believed.
+    settled_at = time.monotonic() + LET_GO_S
+    while (
+        holder is not None
+        and not holder.released
+        and not _holders(experiment)
+        and time.monotonic() < settled_at
+    ):
+        time.sleep(0.05)
+        holder = experiment_lock.read_holder(experiment)
     return Reading(
         entry=entry,
         gpu_use={number: use.get(number, "missing") for number in case.gpus},
