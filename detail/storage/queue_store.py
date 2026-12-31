@@ -425,6 +425,11 @@ def _next_sent_ns() -> int:
         return _last_sent_ns
 
 
+#: The file of each request this process sent, by the request's id: what
+#: :func:`take_back` deletes.
+_SENT: dict[str, Path] = {}
+
+
 def send_request(
     kind: str, body: Mapping | None = None, *, code: CodeCopy | None = None
 ) -> str:
@@ -467,6 +472,7 @@ def send_request(
             "body": dict(body or {}),
         },
     )
+    _SENT[request_id] = path
     if kind not in KINDS_THAT_START_NOTHING:
         try:
             ensure_scheduler(code)
@@ -663,8 +669,14 @@ def take_back(request_id: str) -> dict | None:
     answer in the file. A lock the system refuses (a full disk) is done without: the
     scheduler applies no removal without it.
 
+    Args:
+        request_id: A request this process sent.
+
     Returns:
         The answer of a request that was applied. ``None`` when it was taken back.
+
+    Raises:
+        OSError: the request file could not be deleted: it stays, and may be applied.
     """
     with contextlib.ExitStack() as held:
         with contextlib.suppress(OSError):
@@ -673,13 +685,7 @@ def take_back(request_id: str) -> dict | None:
             )
         answer = _answer(request_id)
         if answer is None:
-            for path in request_paths():
-                try:
-                    found = read_request(path).get("id")
-                except (OSError, StoredFormatError):
-                    continue
-                if found == request_id:
-                    atomic.unlink(path)
+            atomic.unlink(_SENT[request_id])
         return answer
 
 
