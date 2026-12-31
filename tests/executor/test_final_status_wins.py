@@ -148,7 +148,7 @@ def test_a_newer_attempt_in_the_folder_keeps_its_own_files(tmp_path, monkeypatch
         assert run_job(run_dir) == JobStatus.COMPLETE
 
     for name in (run_facts.MACHINE_FILENAME, run_facts.RESOURCES_FILENAME):
-        assert (run_dir / name).read_text(encoding="utf-8") == "new\n"
+        assert (run_dir / name).read_text(encoding="utf-8-sig") == "new\n"
 
 
 def test_a_folder_deleted_meanwhile_does_not_come_back(tmp_path, monkeypatch):
@@ -409,7 +409,7 @@ def _unguarded(sources: dict[str, str]) -> list[str]:
 def test_only_a_jobs_own_worker_writes_its_status_unasked():
     package = Path(local_mod.__file__).resolve().parents[1]
     sources = {
-        p.relative_to(package).as_posix(): p.read_text(encoding="utf-8")
+        p.relative_to(package).as_posix(): p.read_text(encoding="utf-8-sig")
         for p in package.rglob("*.py")
     }
     assert "executor/worker.py" in sources
