@@ -13,6 +13,7 @@ from detail.api.experiment import Experiment  # noqa: E402
 from detail.core.skeleton import Skeleton  # noqa: E402
 from detail.gui import example_set_picker as mod  # noqa: E402
 from detail.gui import keypoint_labeling  # noqa: E402
+from tests.gui.conftest import drain_busy_calls  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
 
 TWO = Skeleton(names=("a", "b"))
@@ -116,14 +117,16 @@ def test_delete_asks_and_a_set_a_run_lists_is_refused(qapp, proj, monkeypatch):
     )
     warned = []
     monkeypatch.setattr(
-        QMessageBox, "warning", lambda _p, _t, text: warned.append(text)
+        QMessageBox, "critical", lambda _p, _t, text: warned.append(text)
     )
     picker._delete.click()
+    drain_busy_calls(qapp)
     assert warned and "kd_01" in warned[0]
     assert proj.example_sets()[0].id == made.id
 
     monkeypatch.setattr(store, "runs_using", lambda _d, _s: [])
     picker._delete.click()
+    drain_busy_calls(qapp)
     drain_until(qapp, lambda: not picker._reading)
     assert proj.example_sets() == [] and picker.set_id() is None
 

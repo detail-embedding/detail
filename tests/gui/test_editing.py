@@ -20,6 +20,7 @@ from detail.api.experiment import Experiment  # noqa: E402
 from detail.gui import pages as gui_pages  # noqa: E402
 from detail.gui.editing import confirm_leave  # noqa: E402
 from detail.storage import locations  # noqa: E402
+from tests.gui.conftest import drain_busy_calls  # noqa: E402
 
 
 class _Page(QWidget):
@@ -321,6 +322,7 @@ def test_deleting_an_experiment_leaves_a_usable_window(qapp, tmp_path, monkeypat
         b for b in page.findChildren(QPushButton) if b.text() == "Delete experiment"
     )
     delete.click()  # the real button, not the private handler
+    drain_busy_calls(qapp)
 
     assert not experiment.dir.exists()  # the delete itself still happens
     assert window._experiment is None
