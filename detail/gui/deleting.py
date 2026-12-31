@@ -6,10 +6,10 @@ item takes as long as its files do, so none runs inside the click (``storage/rem
 
 from collections.abc import Callable
 
-from PyQt6.QtWidgets import QMessageBox
 from PyQt6.QtWidgets import QWidget
 
 from detail.gui.busy import run_busy
+from detail.gui.refusals import show_refusal
 
 
 def run_delete(
@@ -26,7 +26,7 @@ def run_delete(
     """
 
     def refused(exc: BaseException) -> None:
-        QMessageBox.critical(page, title, str(exc) or type(exc).__name__)
+        show_refusal(page, title, exc)
 
     run_busy(
         page.window(),

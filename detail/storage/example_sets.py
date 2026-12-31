@@ -46,6 +46,7 @@ from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
 from detail.storage import read_cache
 from detail.storage import records
+from detail.storage import removal
 
 EXAMPLES_FILENAME = "examples.yaml"
 FRAMES_DIR = "frames"
@@ -272,4 +273,4 @@ def delete_set(experiment_dir: Path | str, set_id: str) -> None:
             f"example set {set_id!r} is listed by keypoint runs {names}; it is kept so "
             "those runs stay reproducible"
         )
-    shutil.rmtree(set_dir(experiment_dir, set_id))
+    removal.remove_folder(set_dir(experiment_dir, set_id), f"example set {set_id}")

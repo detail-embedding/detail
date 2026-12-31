@@ -12,6 +12,7 @@ from detail.gui import sections as gui_sections
 from detail.gui import pages  # noqa: E402
 from detail.storage import locations  # noqa: E402
 from detail.storage import runs as runs_store  # noqa: E402
+from tests.gui.conftest import drain_busy_calls  # noqa: E402
 
 
 def _seed_run(experiment, run_id, status):
@@ -95,6 +96,7 @@ def test_overview_absorbs_the_data_tab(qapp, tmp_path, monkeypatch):
         lambda *a, **k: pages.QMessageBox.StandardButton.Yes,
     )
     page._delete_experiment()
+    drain_busy_calls(qapp)
     assert deleted == [True]
 
 

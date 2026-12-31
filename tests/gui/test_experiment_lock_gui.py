@@ -36,6 +36,7 @@ from detail.storage import experiment_lock as el  # noqa: E402
 from detail.storage import locations  # noqa: E402
 from tests import lock_stand_in as other  # noqa: E402
 from tests.gui.conftest import pump_for  # noqa: E402
+from tests.gui.conftest import drain_busy_calls  # noqa: E402
 
 #: Where the rendered boxes go, when the author asks for them.
 _RENDER_DIR = os.environ.get("DETAIL_LOCK_RENDER_DIR")
@@ -460,7 +461,7 @@ def test_quitting_releases_the_open_experiment(window, mine, boxes):
 
 
 def test_delete_experiment_says_who_has_it_and_deletes_nothing(
-    window, mine, boxes, monkeypatch
+    qapp, window, mine, boxes, monkeypatch
 ):
     """The overview is still on screen for the seconds before the app notices a take-over.
     Delete experiment there is refused in words, not as a traceback out of the slot."""
@@ -474,9 +475,11 @@ def test_delete_experiment_says_who_has_it_and_deletes_nothing(
     page._on_deleted = lambda: deleted.append(1)
 
     page._delete_experiment()
+    drain_busy_calls(qapp)
 
-    [(kind, title, text)] = boxes.static
-    assert (kind, title) == ("critical", "Delete experiment")
+    # The app's own check may answer meanwhile, with its box about the take-over.
+    [(kind, text)] = [(k, x) for k, t, x in boxes.static if t == "Delete experiment"]
+    assert kind == "critical"
     assert "in use on other-pc" in text
     assert mine.dir.is_dir() and deleted == []
 

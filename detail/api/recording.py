@@ -791,8 +791,7 @@ class Recording:
                 f"cannot edit/clear arena(s) used by tracking runs: {detail} "
                 "— delete those runs first"
             )
-        for arena in arenas:
-            spatial_store.delete_arena(self.dir, arena["id"])
+        spatial_store.delete_defs(self.dir, "arena", [a["id"] for a in arenas])
 
     def delete_arena(self, arena_id: str) -> None:
         """Remove a single arena (keyframes + recording.yaml entry). Already-computed

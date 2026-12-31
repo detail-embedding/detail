@@ -23,6 +23,7 @@ from detail.gui.tables import stamp_row_id  # noqa: E402
 from detail.storage import runs as runs_store  # noqa: E402
 from detail.storage import recording as recording_store  # noqa: E402
 from tests.gui.conftest import drain_until  # noqa: E402
+from tests.gui.conftest import drain_busy_calls  # noqa: E402
 
 #: `QModelIndex` holds a raw pointer into its model's C++ side; a model built and
 #: dropped inside `_row()` gets collected the moment that function returns (nothing else
@@ -403,6 +404,7 @@ def test_experiment_data_page_deletes_experiment(qapp, tmp_path, monkeypatch):
         proj, on_open_section=lambda k: None, on_deleted=lambda: deleted.append(True)
     )
     page._delete_experiment()
+    drain_busy_calls(qapp)
     assert deleted == [True]  # navigates home via on_deleted
     assert not pdir.exists()  # the experiment is gone
 
@@ -422,6 +424,7 @@ def test_recording_detail_deletes_recording(qapp, tmp_path, monkeypatch):
         recording, on_deleted=lambda: deleted.append(True), experiment=proj
     )
     page._delete_recording()
+    drain_busy_calls(qapp)
     assert deleted == [True]  # navigated back via on_deleted
     assert {s.id for s in proj.recordings} == set()  # recording is gone
 
@@ -456,13 +459,14 @@ def test_recording_detail_refuses_to_delete_a_recording_a_run_is_using(
     )
     warnings = []
     monkeypatch.setattr(
-        QMessageBox, "warning", lambda parent, title, text: warnings.append(text)
+        QMessageBox, "critical", lambda parent, title, text: warnings.append(text)
     )
     deleted = []
     page = RecordingDetailPage(
         recording, on_deleted=lambda: deleted.append(True), experiment=proj
     )
     page._delete_recording()
+    drain_busy_calls(qapp)
     assert deleted == []
     assert len(warnings) == 1 and "run_001" in warnings[0]
     assert {s.id for s in proj.recordings} == {"s1"}

@@ -11,7 +11,6 @@ is a one-number edit that never rewrites data. All paths are recording-relative.
 
 import csv
 import re
-import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,6 +19,7 @@ from detail.core import atomic
 from detail.core.errors import UserInputError
 from detail.storage import clocks
 from detail.storage import recording as recording_store
+from detail.storage import removal
 
 # An importer's ``type`` (events/sampled) → the ``shape`` axis (Section 3), for an importer
 # that gives no shape of its own. Every stream is written with its shape; one that carries
@@ -225,9 +225,6 @@ def list_streams(recording_dir: Path | str) -> list[dict]:
 def delete_stream(recording_dir: Path | str, name: str) -> None:
     """Remove a stream's directory + its recording.yaml entry (idempotent), one this
     Detail cannot read included: a delete never waits on the version that made it."""
-    sdir = stream_dir(recording_dir, name)
-    if sdir.is_dir():
-        shutil.rmtree(sdir)
 
     def change(data: dict) -> None:
         data["streams"] = [
@@ -236,9 +233,11 @@ def delete_stream(recording_dir: Path | str, name: str) -> None:
             if not (isinstance(s, dict) and s.get("name") == name)
         ]
 
-    recording_store.update_recording(
-        recording_dir, change, removing=(recording_store.STREAMS_LIST, name)
-    )
+    with removal.removing(f"stream {name}") as r:
+        r.outputs(stream_dir(recording_dir, name))
+        recording_store.update_recording(
+            recording_dir, change, removing=(recording_store.STREAMS_LIST, name)
+        )
 
 
 def stream_offset_ns(manifest: dict) -> int:

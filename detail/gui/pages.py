@@ -109,7 +109,6 @@ from detail.api.spatial_categories import CATEGORIES_BY_KEY, SPATIAL_CATEGORIES
 from detail.gui.arena import SPATIAL_KINDS
 from detail.storage import locations
 from detail.storage.experiment_lock import ComputerIdError
-from detail.storage.experiment_lock import ExperimentInUseError
 from detail.storage import metadata as metadata_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
@@ -1829,12 +1828,12 @@ class ToolRunDetailPage(QWidget):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        try:
-            api_tools.delete_tool_run(self._run_id)
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Delete failed", str(exc))
-            return
-        self._on_deleted()
+        run_delete(
+            self,
+            "Delete run",
+            lambda: api_tools.delete_tool_run(self._run_id),
+            self._on_deleted,
+        )
 
 
 class DocumentationPage(QWidget):
@@ -2861,15 +2860,9 @@ class ExperimentOverviewPage(QWidget):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self._experiment.delete()
-        # Another computer took it over since this page was shown (the app notices within
-        # `STATUS_CHECK_S`): said in words, and nothing is deleted.
-        except ExperimentInUseError as exc:
-            show_refusal(self, "Delete experiment", exc)
-            return
-        if self._on_deleted is not None:
-            self._on_deleted()
+        # Refused in words when another computer took it over since this page was shown (the
+        # app notices within `STATUS_CHECK_S`); nothing is deleted then.
+        run_delete(self, "Delete experiment", self._experiment.delete, self._on_deleted)
 
 
 class ModelManagerPage(QWidget):
@@ -3646,9 +3639,12 @@ class GlobalModelDetailPage(QWidget):
             != QMessageBox.StandardButton.Yes
         ):
             return
-        api_models.remove_imported_model(self._model_id)
-        if self._on_deleted is not None:
-            self._on_deleted()
+        run_delete(
+            self,
+            "Delete model",
+            lambda: api_models.remove_imported_model(self._model_id),
+            self._on_deleted,
+        )
 
 
 def _skeleton_form(skeleton, skeleton_ref: dict | None) -> QWidget:
@@ -5418,13 +5414,13 @@ class RecordingDetailPage(QWidget):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self._experiment.delete_recording(self._recording.id)
-        except ValueError as exc:  # a run is still using it — the message names the run
-            QMessageBox.warning(self, "Delete recording", str(exc))
-            return
-        if self._on_deleted is not None:
-            self._on_deleted()
+        # Refused while a run is still using it: the message names the run.
+        run_delete(
+            self,
+            "Delete recording",
+            lambda: self._experiment.delete_recording(self._recording.id),
+            self._on_deleted,
+        )
 
     def _save_name(self) -> None:
         name = self._name.text().strip()
@@ -5938,8 +5934,12 @@ class RecordingDetailPage(QWidget):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        self._recording.delete_stream(name)
-        self._rebuild_streams()
+        run_delete(
+            self,
+            "Delete stream",
+            lambda: self._recording.delete_stream(name),
+            self._rebuild_streams,
+        )
 
     def _rebuild_parts(self) -> None:
         parts = self._recording.video_parts

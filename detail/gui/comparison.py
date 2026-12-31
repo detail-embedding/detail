@@ -75,6 +75,7 @@ from detail.gui._pydantic_form import (
 )
 from detail.gui.forms import ConfigForm
 from detail.gui.busy import run_busy
+from detail.gui.deleting import run_delete
 from detail.gui.help_ui import help_button, label_with
 from detail.gui.pages import (
     MONO,
@@ -2367,12 +2368,12 @@ class ComparisonDetailPage(QWidget):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self._experiment.delete_comparison(self._comparison.id)
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Delete failed", str(exc))
-            return
-        self._on_deleted()
+        run_delete(
+            self,
+            "Delete comparison",
+            lambda: self._experiment.delete_comparison(self._comparison.id),
+            self._on_deleted,
+        )
 
 
 def _clear_layout(box) -> None:

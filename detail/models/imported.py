@@ -36,6 +36,7 @@ from detail.core.utils import utc_timestamp
 from detail.models.hf_access import model_cache_dir
 from detail.storage import dirscan
 from detail.storage import models as models_store
+from detail.storage import removal
 from detail.storage import skeleton_library
 
 WEIGHTS_RELPATH = "weights/best.pt"
@@ -123,7 +124,7 @@ def unfinished() -> list[str]:
 
 def remove(model_id: str) -> None:
     """Delete an imported model's catalog directory (idempotent)."""
-    shutil.rmtree(model_dir(model_id), ignore_errors=True)
+    removal.remove_folder(model_dir(model_id), f"model {model_id}")
 
 
 def import_model(

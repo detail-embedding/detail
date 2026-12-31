@@ -9,7 +9,6 @@ import contextlib
 import logging
 import os
 import re
-import shutil
 import threading
 import time
 
@@ -3124,10 +3123,7 @@ class Experiment:
                 f"cannot delete recording {recording_id!r} while a run is using it — "
                 "cancel it or let it finish first:\n" + "\n".join(blockers)
             )
-        shutil.rmtree(sdir)
-        metadata_store.remove_row(
-            self._dir, recording_id
-        )  # prune its grouping vars (§11)
+        pruned, emptied = [], []
         for record in runs_store.list_runs(self._dir):
             per = record.get("per_recording", {})
             planned = list(record.get("recording_ids") or [])
@@ -3137,9 +3133,16 @@ class Experiment:
             record["recording_ids"] = [sid for sid in planned if sid != recording_id]
             if per or record["recording_ids"]:
                 record["per_recording"] = per
-                runs_store.write_run(self._dir, record["id"], record)
+                pruned.append(record)
             else:
-                runs_store.delete_run(self._dir, record["id"])
+                emptied.append(runs_store.run_dir(self._dir, record["id"]))
+        name = self.recording_names().get(recording_id, recording_id)
+        with removal.removing(f"recording {name}") as r:
+            r.own_folder(*emptied, sdir)
+            r.gone_before = "its place in the runs and its grouping variables"
+            for record in pruned:
+                runs_store.write_run(self._dir, record["id"], record)
+            metadata_store.remove_row(self._dir, recording_id)  # grouping vars (§11)
 
     def _active_runs_reading(self, recording_id: str) -> list[str]:
         """One line per run still using ``recording_id`` — empty when it may be deleted.
@@ -3224,11 +3227,14 @@ class Experiment:
         if not self._dir.is_dir():
             raise FileNotFoundError(f"experiment not found: {self._dir}")
         experiment_lock.refuse_if_held_elsewhere(self._dir)
-        shutil.rmtree(self._dir)
-        # The lock folder went with it. A hold this process had is let go (nothing to
-        # write), or the next experiment made at this path would wait for that lock.yaml
-        # to come back (`UNREADABLE_WAIT_S`), as after an import that replaces one.
-        experiment_lock.release(self._dir)
+        with removal.removing(f"experiment {self._dir.name}") as r:
+            r.own_folder(self._dir)
+            # The lock folder goes with it. A hold this process had is let go (nothing to
+            # write), or the next experiment made at this path would wait for that
+            # lock.yaml to come back (`UNREADABLE_WAIT_S`), as after an import that
+            # replaces one. Before the files are cleared: that can take minutes, and the
+            # keeper would find the folder gone meanwhile.
+            r.when_gone(lambda: experiment_lock.release(self._dir))
 
     # --- Processing runs over a recording selection (§15) --------------------- #
     def run_processing(

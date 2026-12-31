@@ -40,6 +40,7 @@ from detail.core.registries import register_model  # noqa: E402
 from detail.gui import pages  # noqa: E402
 from detail.gui.tools.registry import TOOL_GUIS, import_tool_uis  # noqa: E402
 from detail.storage import locations  # noqa: E402
+from tests.gui.conftest import drain_busy_calls  # noqa: E402
 from tests.tools.test_quick_segment import (  # noqa: E402
     _StubDetector,
     _VariedConfidenceDetector,
@@ -327,6 +328,7 @@ def test_run_detail_page_hosts_result_then_deletes(qapp, complete_run, monkeypat
         lambda *a, **k: pages.QMessageBox.StandardButton.Yes,
     )
     page._delete()
+    drain_busy_calls(qapp)
     assert deleted == [True] and api_tools.list_tool_runs() == []
 
 

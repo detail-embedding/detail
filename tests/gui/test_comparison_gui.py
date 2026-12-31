@@ -572,6 +572,7 @@ def test_deleting_asks_first_and_goes_back(qapp, tmp_path, monkeypatch):
         staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes),
     )
     page._delete()
+    drain_busy_calls(qapp)
 
     assert exp.comparisons == []
     assert went_back == [True]

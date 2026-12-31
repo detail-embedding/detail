@@ -16,6 +16,8 @@ from detail.gui import pages  # noqa: E402
 from detail.storage import removal  # noqa: E402
 from tests.api.test_run_delete import _run  # noqa: E402
 from tests.gui.conftest import drain_busy_calls  # noqa: E402
+from tests.gui.conftest import drain_until  # noqa: E402
+from tests.gui.conftest import pump_for  # noqa: E402
 
 
 @pytest.fixture
@@ -87,3 +89,64 @@ def test_a_run_whose_outputs_are_gone_has_a_page_and_can_be_deleted(
     drain_busy_calls(qapp)
     assert left == [1] and boxes == [] and not own.exists()
     assert not [p for p in proj.dir.rglob("*") if removal.is_moved_aside(p.name)]
+
+
+def test_deleting_the_open_experiment_is_not_taken_for_a_take_over(
+    qapp, tmp_path, boxes, monkeypatch
+):
+    """The app checks every few seconds that it still holds its experiment. While a large
+    one is being cleared it holds nothing: the check must not say another computer has it.
+    """
+    from detail.gui.app import MainWindow
+    from detail.storage import locations
+
+    monkeypatch.setattr(locations, "experiments_root", lambda: tmp_path)
+    warned = []
+    monkeypatch.setattr(
+        pages.QMessageBox, "warning", lambda *a, **k: warned.append(a[1:])
+    )
+    window = MainWindow()
+    window._status_timer.stop()
+    proj = Experiment.create("p", tmp_path)
+    assert window._open_experiment(Experiment(proj.dir)) is True
+    checking, checked = threading.Event(), threading.Event()
+    real = removal._clear
+
+    def clear(holder):
+        checking.set()
+        assert checked.wait(30)
+        return real(holder)
+
+    monkeypatch.setattr(removal, "_clear", clear)
+    page = window._content.widget(0)
+    page._delete_experiment()
+    assert checking.wait(30)
+    window._check_status()
+    drain_until(qapp, lambda: not window._status_call.isRunning())
+    pump_for(qapp, 50)
+    assert warned == [] and window._experiment is not None
+    checked.set()
+    drain_busy_calls(qapp)
+    assert warned == [] and boxes == [] and window._experiment is None
+    assert not proj.dir.exists()
+    window._status_timer.stop()
+
+
+def test_a_recording_whose_stream_lost_its_files_opens_and_can_drop_it(
+    qapp, tmp_path, boxes
+):
+    """What a delete that died leaves: the stream is listed and its folder is not there."""
+    from tests.api.test_item_deletes import _stream
+
+    proj = Experiment.create("p", tmp_path)
+    recording = proj.create_recording("rec")
+    folder = _stream(recording, tmp_path)
+    holder = folder.with_name(f"{removal.REMOVING}{folder.name}-abc123")
+    holder.mkdir()
+    (holder / removal._MARKER).touch()
+    os.rename(folder, holder / folder.name)
+    page = pages.RecordingDetailPage(recording, experiment=proj)
+    page.show()
+    drain_busy_calls(qapp)
+    recording.delete_stream("events")
+    assert boxes == [] and not holder.exists()

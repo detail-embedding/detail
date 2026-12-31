@@ -472,20 +472,6 @@ def test_a_refused_delete_does_not_do_what_follows(tmp_path, held):
 
 
 # --- the guard ------------------------------------------------------------------ #
-#: Deletes that still remove a folder in place, each with why. This table only gets shorter.
-_IN_PLACE = {
-    "detail/api/experiment.py::Experiment.delete": "the next change (#295)",
-    "detail/api/experiment.py::Experiment.delete_recording": "the next change (#295)",
-    "detail/models/imported.py::remove": "the next change (#295)",
-    "detail/storage/comparisons.py::delete_comparison": "the next change (#295)",
-    "detail/storage/example_sets.py::delete_set": "the next change (#295)",
-    "detail/storage/skeleton_library.py::remove": "the next change (#295)",
-    "detail/storage/spatial.py::delete_def": "the next change (#295)",
-    "detail/storage/streams.py::delete_stream": "the next change (#295)",
-    "detail/storage/tool_runs.py::delete_tool_run": "the next change (#295)",
-}
-
-
 def _deletes_in_place(source: str) -> set[str]:
     """The functions of ``source`` named as a delete or a remove that call ``rmtree`` themselves."""
     found = set()
@@ -517,7 +503,7 @@ def test_every_delete_of_an_item_moves_it_aside_first():
         for path in (root / "detail").rglob("*.py")
         for name in _deletes_in_place(path.read_text(encoding="utf-8-sig"))
     }
-    assert found == set(_IN_PLACE), "delete through storage/removal.py"
+    assert found == set(), "delete through storage/removal.py"
 
 
 def test_the_scan_finds_a_delete_in_place():
