@@ -21,6 +21,7 @@ with the code, so a reinstall under a running run is caught there instead.
 from __future__ import annotations
 
 import platform
+from collections.abc import Callable
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -52,15 +53,26 @@ LIBRARIES_UNREADABLE = (
 
 
 @core_progress.best_effort("run facts")
-def record(run_dir: Path | str, sampler: "resource_peaks.PeakSampler") -> None:
+def record(
+    run_dir: Path | str,
+    sampler: "resource_peaks.PeakSampler",
+    *,
+    still_ours: Callable[[], bool],
+) -> None:
     """Stop ``sampler`` and write both files. Best-effort: a report about the job must never
     fail the job, so the probes and the writes all sit inside the guard.
 
     Read at the end rather than the start, so a GPU job's torch is already loaded and is
     described, while a CPU-only job is not made to import one (``load_torch=False``).
+
+    The job's status is already final by then (``executor/worker.py::run_job``), so another
+    attempt may have started in this folder while the machine was being described.
+    ``still_ours`` is asked right before writing, and nothing is written when it says no.
     """
     resources = sampler.stop()
     machine = hostinfo.collect(load_torch=False)
+    if not still_ours():
+        return
     state_yaml.write_state_yaml(
         Path(run_dir) / MACHINE_FILENAME, machine, "run_machine"
     )

@@ -12,6 +12,7 @@ import time
 import traceback
 
 from detail.core import resource_peaks
+from detail.core.dataclasses import ACTIVE_STATUSES
 from detail.core.dataclasses import JobStatus
 from detail.core.errors import LibrariesChangedError
 from detail.executor import rundir
@@ -116,26 +117,53 @@ def run_job(run_dir, experiment_dir: str | None = None) -> JobStatus:
 
     peaks = resource_peaks.PeakSampler().start()
     try:
+        try:
+            status, error = _run_to_outcome(
+                spec, job, run_dir, publish, stop_event, experiment_dir
+            )
+        finally:
+            _JOB_ENDED.set()
+            stop_event.set()
+            # Whatever the outcome, the log ends when the job did, not at the last row its
+            # throttle kept (#32). Before the status: a resume may start in this folder, and
+            # write this log, as soon as the status is final.
+            log.finish(elapsed_s=time.monotonic() - start)
+        rundir.set_status(run_dir, status, error=error)
+    finally:
+        # Last, for every outcome. Describing the computer calls into Windows and the GPU
+        # driver, and a crash in there ends this process with no Python handler run: with
+        # the status already written, it costs these two files and never the result.
+        run_facts.record(run_dir, peaks, still_ours=lambda: _no_newer_attempt(run_dir))
+    return status
+
+
+def _no_newer_attempt(run_dir) -> bool:
+    """Whether ``run_dir`` is still this worker's to write in. Once a status is final another
+    attempt may start in the same folder (a resumed training), which makes it active again;
+    its files must not be replaced by this one's."""
+    return rundir.read_status(run_dir).value not in ACTIVE_STATUSES
+
+
+def _run_to_outcome(
+    spec, job, run_dir, publish, stop_event: threading.Event, experiment_dir
+) -> tuple[JobStatus, str | None]:
+    """Run the job and return ``(status, error)``, the outcome to record. Writes nothing:
+    :func:`run_job` records it at one place, so no outcome has an order of its own."""
+    try:
         spec.run(job, run_dir, publish, stop_event)
     except KeyboardInterrupt:
         # Ctrl-C reaches the worker directly (shared process group). Record a
         # terminal status before exiting so the run isn't left stuck "running"
         # and blocking the next run (the parent's stream_progress guard can't —
         # Ctrl-C kills it too).
-        rundir.set_status(run_dir, JobStatus.CANCELLED, error="interrupted (SIGINT)")
-        return JobStatus.CANCELLED
+        return JobStatus.CANCELLED, "interrupted (SIGINT)"
     except Exception as exc:  # isolation boundary (CLAUDE.md): record and exit
         # The envelope records only `Type: message`, so without this the traceback — the
         # part that says *where* it failed — is discarded at the one moment it is wanted.
         # It goes to stderr, which `LocalExecutor.submit` points at run_dir/worker.log.
         traceback.print_exc()
         if _HOLD_LOST.is_set():
-            rundir.set_status(
-                run_dir,
-                JobStatus.CANCELLED,
-                error=experiment_lock.lost_hold_text(experiment_dir),
-            )
-            return JobStatus.CANCELLED
+            return JobStatus.CANCELLED, experiment_lock.lost_hold_text(experiment_dir)
         # A runner without resume that raised because the stop reached it (detection fails a
         # stopped part) was cancelled, not broken; the reason stays in `error`.
         status = (
@@ -144,34 +172,17 @@ def run_job(run_dir, experiment_dir: str | None = None) -> JobStatus:
             and rundir.cancel_requested(run_dir)
             else JobStatus.FAILED
         )
-        rundir.set_status(run_dir, status, error=f"{type(exc).__name__}: {exc}")
-        return status
-    finally:
-        _JOB_ENDED.set()
-        stop_event.set()
-        run_facts.record(run_dir, peaks)
-        # Whatever the outcome, the log ends when the job did, not at the last row its
-        # throttle kept (#32).
-        log.finish(elapsed_s=time.monotonic() - start)
+        return status, f"{type(exc).__name__}: {exc}"
 
     # A stop-and-keep alone is a finish the user chose, so it lands COMPLETE; only a cancel is
     # an interruption. (A cancel wins if both were asked.) An interruption is `partial`
     # (resumable) only for a runner that can resume (`RunnerSpec.cancel_status`).
     if _HOLD_LOST.is_set():
         # Not `partial`: a resume here would write to another computer's experiment.
-        rundir.set_status(
-            run_dir,
-            JobStatus.CANCELLED,
-            error=experiment_lock.lost_hold_text(experiment_dir),
-        )
-        return JobStatus.CANCELLED
-    status = (
-        (spec.cancel_status or JobStatus.PARTIAL)
-        if rundir.cancel_requested(run_dir)
-        else JobStatus.COMPLETE
-    )
-    rundir.set_status(run_dir, status)
-    return status
+        return JobStatus.CANCELLED, experiment_lock.lost_hold_text(experiment_dir)
+    if rundir.cancel_requested(run_dir):
+        return spec.cancel_status or JobStatus.PARTIAL, None
+    return JobStatus.COMPLETE, None
 
 
 def main(argv: list[str] | None = None) -> int:
