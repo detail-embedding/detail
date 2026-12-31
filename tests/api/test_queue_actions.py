@@ -634,6 +634,25 @@ def test_a_removal_nobody_answers_is_taken_back_and_changes_nothing(
     assert _files(experiment.dir) == before
 
 
+def test_a_request_that_cannot_be_deleted_is_not_called_taken_back(
+    experiment, monkeypatch
+):
+    """Left in the folder it may still be applied, so the remover is not told that
+    nothing was changed."""
+    with queue_files.no_scheduler_answers(monkeypatch):
+        request_id = queue_store.send_request("remove", {"entry_id": "q0a0b0c"})
+
+        def held_open(_path):
+            raise PermissionError(13, "in use by another process")
+
+        with monkeypatch.context() as held:
+            held.setattr(queue_store.atomic, "unlink", held_open)
+            with pytest.raises(PermissionError):
+                queue_store.take_back(request_id)
+        assert queue_store.take_back(request_id) is None
+        assert queue_store.request_paths() == []
+
+
 def test_remove_of_another_experiments_entry_lets_go_of_that_experiment(
     experiment, tmp_path
 ):
