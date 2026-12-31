@@ -7,6 +7,7 @@ process (two computers taking at once, a killed holder, a holder taken by force)
 ``test_experiment_lock_processes.py``, in the slow tier.
 """
 
+import errno
 import os
 import shutil
 import tarfile
@@ -22,6 +23,7 @@ import pytest
 import yaml
 
 from detail.api.experiment import Experiment
+from detail.core import records as core_records
 from detail.storage import experiment_lock as el
 from detail.storage import export as export_store
 from tests.file_handles import delete_refused_for
@@ -286,6 +288,324 @@ def test_a_renamed_lock_left_by_a_taker_that_died_is_cleared(exp, monkeypatch):
     ), "it did not wait for the take-over to finish"
     assert _lock(exp)["computer_id"] == HERE
     assert not moved.exists()
+
+
+# --- a lock.yaml that holds no lock ------------------------------------------ #
+# The class: a file made and then written. A process that stopped between the two (a full
+# disk, a kill) left an empty lock.yaml, and every later open of the experiment, by every
+# computer and with a take-over too, was refused as "being opened" until the file was
+# deleted by hand.
+_OLD = el.LOCK_STALE_AFTER_S + 5
+_OLD_TO_A_READER = _OLD + el.LOCK_CLOCK_MARGIN_S
+
+
+def _no_lock(exp, *, age, text=b"", other_holder=False):
+    """A ``lock.yaml`` that holds no lock, last touched ``age`` seconds ago."""
+    el.lock_dir(exp).mkdir(exist_ok=True)
+    path = el._lock_path(exp)
+    path.write_bytes(text)
+    _age(path, age)
+    if other_holder:
+        holder = el._holder_path(exp, OTHER, OTHER_PID)
+        holder.write_text("schema_version: 1\npid: 4242\nkind: app\n", encoding="utf-8")
+        _age(holder, age)
+    return path
+
+
+def _probes(monkeypatch):
+    """The ages the file system's clock is asked for, counted."""
+    asked = []
+    real = el._probe_now
+    monkeypatch.setattr(
+        el, "_probe_now", lambda *args: asked.append(args) or real(*args)
+    )
+    return asked
+
+
+def _disk_full(monkeypatch):
+    def full(_fd):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(core_records.os, "fsync", full)
+
+
+def _no_hard_links(monkeypatch):
+    def no_links(_source, _name):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", no_links)
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["hard-links", "no-hard-links"])
+def test_a_lock_that_cannot_be_written_leaves_no_file(exp, monkeypatch, links):
+    with monkeypatch.context() as patch:
+        if not links:
+            _no_hard_links(patch)
+        _disk_full(patch)
+        with pytest.raises(OSError, match="No space left"):
+            el.hold(exp)
+    assert list(el.lock_dir(exp).iterdir()) == []
+    el.hold(exp)  # there is space again
+    assert el.held_here(exp)
+
+
+def test_there_is_no_lock_until_its_text_is_written(exp, monkeypatch):
+    """A process killed while it writes cleans nothing up. So the name is given last,
+    and what a kill leaves is a sibling file that no reader takes for a lock."""
+    real_fsync, seen = os.fsync, []
+
+    def written(fd):
+        seen.append(el._lock_path(exp).exists())
+        real_fsync(fd)
+
+    monkeypatch.setattr(core_records.os, "fsync", written)
+    el._create_lock(exp, HERE, "here-pc")
+    assert seen == [False] and _lock(exp)["computer_id"] == HERE
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["hard-links", "no-hard-links"])
+@pytest.mark.parametrize("force", [True, False], ids=["forced", "left-open"])
+def test_a_take_over_that_cannot_write_its_lock_puts_the_old_one_back(
+    exp, monkeypatch, links, force
+):
+    """It had renamed the other computer's lock away and then failed: that computer's
+    lock was gone, by a take-over that did not happen."""
+    _other_holds(exp, age=0 if force else _OLD_TO_A_READER)
+    before = el._lock_path(exp).read_bytes()
+    real_fsync, calls = os.fsync, []
+
+    def full_once(fd):
+        calls.append(fd)
+        if len(calls) == 1:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real_fsync(fd)
+
+    with monkeypatch.context() as patch:
+        if not links:
+            _no_hard_links(patch)
+        patch.setattr(core_records.os, "fsync", full_once)
+        with pytest.raises(OSError, match="No space left"):
+            el.hold(exp, take_over=True, force=force)
+    assert el._lock_path(exp).read_bytes() == before
+    assert el._holder_path(exp, OTHER, OTHER_PID).exists()
+    assert _no_leftovers(exp)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"",
+        b"\x00" * 40,
+        b"schema_version: 1\ncomputer: other-pc\n",
+        b"{ not yaml",
+        b"\xff\xfe\x00",
+        b"[computer_id, token]\n",
+    ],
+    ids=["empty", "zeros", "no-token", "not-yaml", "not-text", "not-a-mapping"],
+)
+def test_an_old_file_that_holds_no_lock_is_a_free_experiment(exp, monkeypatch, text):
+    """Nobody got past making it: the holder file is written right after the lock."""
+    monkeypatch.setattr(el, "UNREADABLE_WAIT_S", 0.3)
+    _no_lock(exp, age=_OLD, text=text)
+    el.hold(exp)
+    assert _lock(exp)["computer_id"] == HERE and el.held_here(exp)
+    assert _no_leftovers(exp)
+
+
+def test_a_young_file_that_holds_no_lock_is_still_being_opened(exp, monkeypatch):
+    monkeypatch.setattr(el, "UNREADABLE_WAIT_S", 0.3)
+    path = _no_lock(exp, age=el.LOCK_STALE_AFTER_S - 20)
+    asked = _probes(monkeypatch)
+    for take_over in (False, True):
+        with pytest.raises(el.ExperimentInUseError, match="being opened"):
+            el.hold(exp, take_over=take_over)
+    assert path.read_bytes() == b""
+    assert (
+        len(asked) == 1
+    ), "the file server's clock is asked again only when it can matter"
+
+
+def test_a_file_that_holds_no_lock_is_as_young_as_the_newest_holder_file(
+    exp, monkeypatch
+):
+    monkeypatch.setattr(el, "UNREADABLE_WAIT_S", 0.3)
+    _no_lock(exp, age=_OLD_TO_A_READER, other_holder=True)
+    _age(el._holder_path(exp, OTHER, OTHER_PID), 10)
+    assert el.read_holder(exp).state == "unreadable"
+    with pytest.raises(el.ExperimentInUseError, match="being opened"):
+        el.hold(exp, take_over=True)
+
+
+def test_a_damaged_lock_somebody_did_hold_is_left_open(exp):
+    _no_lock(exp, age=_OLD_TO_A_READER, other_holder=True)
+    with pytest.raises(el.ExperimentLeftOpenError, match="left open on another"):
+        el.hold(exp)
+    with pytest.raises(el.ExperimentLeftOpenError):
+        el.refuse_if_held_elsewhere(exp)
+    assert el.read_holder(exp).state == "left_open"
+    el.hold(exp, take_over=True)
+    assert _lock(exp)["computer_id"] == HERE
+    assert not el._holder_path(exp, OTHER, OTHER_PID).exists()
+
+
+def test_a_reader_says_an_old_file_that_holds_no_lock_is_nobodys(exp):
+    path = _no_lock(exp, age=_OLD)
+    assert el.read_holder(exp).state == "unreadable"  # inside the clock margin
+    with pytest.raises(el.ExperimentInUseError, match="being opened"):
+        el.refuse_if_held_elsewhere(exp)
+    _age(path, _OLD_TO_A_READER)
+    assert el.read_holder(exp) is None
+    el.refuse_if_held_elsewhere(exp)
+    assert path.read_bytes() == b"", "a reader writes nothing"
+
+
+@pytest.mark.parametrize("why", ["refused", "io-error", "newer"])
+def test_a_lock_this_process_cannot_read_is_never_abandoned(exp, monkeypatch, why):
+    """It may be a good lock. Only what the file holds can say that it is not one."""
+    monkeypatch.setattr(el, "UNREADABLE_WAIT_S", 0.3)
+    text = b"schema_version: 1\ncomputer_id: x\ntoken: t\n"
+    if why == "newer":
+        text = text.replace(b"1", b"2", 1)
+    path = _no_lock(exp, age=_OLD_TO_A_READER * 100, text=text)
+    if why != "newer":
+        error = PermissionError if why == "refused" else OSError
+        number = errno.EACCES if why == "refused" else errno.EIO
+
+        def cannot(*_args, **_kwargs):
+            raise error(number, os.strerror(number))
+
+        monkeypatch.setattr(el.records, "read_record", cannot)
+    asked = _probes(monkeypatch)
+    for take_over in (False, True):
+        with pytest.raises(el.ExperimentInUseError, match="being opened"):
+            el.hold(exp, take_over=take_over)
+    with pytest.raises(el.ExperimentInUseError, match="being opened"):
+        el.refuse_if_held_elsewhere(exp)
+    assert el.read_holder(exp).state == "unreadable"
+    assert path.read_bytes() == text and asked == []
+
+
+def test_without_the_file_servers_clock_nothing_is_taken(exp, monkeypatch):
+    monkeypatch.setattr(el, "UNREADABLE_WAIT_S", 0.3)
+    path = _no_lock(exp, age=_OLD_TO_A_READER)
+
+    def no_probe(*_args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(el, "_probe_now", no_probe)
+    with pytest.raises(el.ExperimentInUseError, match="being opened"):
+        el.hold(exp)
+    assert path.read_bytes() == b""
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["hard-links", "no-hard-links"])
+@pytest.mark.parametrize("written", ["whole", "empty"])
+def test_a_file_that_changed_since_it_was_judged_is_put_back(
+    exp, monkeypatch, written, links
+):
+    """Between the judgement and the rename the file became another: the slow writer's
+    text arrived, or another taker made a fresh one that is not written yet."""
+    path = _no_lock(exp, age=_OLD)
+    judged = el._Judged(look=el._look_of(path))
+    text = (
+        b"schema_version: 1\ncomputer_id: x\ntoken: t\n" if written == "whole" else b""
+    )
+    path.unlink()
+    real_rename = os.rename
+
+    def rename(source, target):
+        path.write_bytes(text)  # after the last read, just before the rename
+        real_rename(source, target)
+
+    path.write_bytes(b"")
+    os.utime(path, ns=(judged.look[0], judged.look[0]))
+    with monkeypatch.context() as patch:
+        if not links:
+            _no_hard_links(patch)
+        patch.setattr(el.os, "rename", rename)
+        assert el._take_over(exp, judged, HERE) is None
+    assert path.read_bytes() == text
+    assert _no_leftovers(exp)
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["hard-links", "no-hard-links"])
+def test_putting_a_lock_back_never_overwrites_a_newer_one(exp, monkeypatch, links):
+    el.lock_dir(exp).mkdir()
+    old = el.lock_dir(exp) / "lock.yaml.old-1a2b3c4d"
+    old.write_bytes(b"the old one")
+    path = el._lock_path(exp)
+    path.write_bytes(b"the newer one")
+    if not links:
+        _no_hard_links(monkeypatch)
+    el._put_back(old, path)
+    assert path.read_bytes() == b"the newer one" and not old.exists()
+    el._put_back(old, path)  # cleared by another process meanwhile: nothing to do
+    assert path.read_bytes() == b"the newer one"
+
+
+def test_a_slow_writer_whose_file_was_taken_does_not_hold(exp, monkeypatch):
+    """Where there are no hard links the lock is made and then written. The writer that
+    stalls in between finds, once its file is closed, another computer's lock or none.
+    """
+    _no_hard_links(monkeypatch)
+    real_fsync = os.fsync
+    path = el._lock_path(exp)
+
+    for taker in ("another", None):
+        path.unlink(missing_ok=True)
+
+        def stalled(fd, taker=taker):
+            real_fsync(fd)
+            if path.exists():  # the lock itself, not the sibling file made first
+                monkeypatch.setattr(core_records.os, "fsync", real_fsync)
+                path.unlink()
+                if taker:
+                    path.write_bytes(b"schema_version: 1\ncomputer_id: x\ntoken: t\n")
+
+        monkeypatch.setattr(core_records.os, "fsync", stalled)
+        with pytest.raises(FileExistsError):
+            el._create_lock(exp, HERE, "here-pc")
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["taken-meanwhile", "still-free"])
+def test_a_holder_whose_lock_was_cleared_while_renamed_takes_it_again_or_stops(
+    exp, monkeypatch, taken
+):
+    """A renamed lock is cleared by others after ``UNREADABLE_WAIT_S``, so one put back
+    later than that is lost. Its holder finds none: it takes the experiment again when
+    nobody else has, and has lost it when somebody has."""
+    monkeypatch.setattr(el, "UNREADABLE_WAIT_S", 0.2)
+    el.hold(exp)
+    first = _lock(exp)["token"]
+    old = el.lock_dir(exp) / "lock.yaml.old-1a2b3c4d"
+    os.rename(el._lock_path(exp), old)
+    old.unlink()  # another process met it for too long
+    el._put_back(old, el._lock_path(exp))
+    if taken:
+        _other_holds(exp)
+    el.LockKeeper.refresh_all()
+    assert el.held_here(exp) is not taken
+    assert (_lock(exp)["computer_id"] == HERE) is not taken
+    assert _lock(exp)["token"] != first
+
+
+def test_what_a_killed_process_left_beside_the_lock_is_cleared(exp):
+    el.lock_dir(exp).mkdir()
+    left = [
+        core_records.temporary_path(el._lock_path(exp)),
+        core_records.temporary_path(el._holder_path(exp, OTHER, OTHER_PID)),
+        el.lock_dir(exp) / f"probe_{OTHER}_{OTHER_PID}_1a2b3c",
+    ]
+    for path in left:
+        path.write_bytes(b"schema_version: 1\ncomputer_id: x\ntoken: t\n")
+    assert el._moved_locks(exp) == [] and el.read_holder(exp) is None
+    el.hold(exp)
+    assert all(path.exists() for path in left), "a writer may still be at work on them"
+    el.release(exp)
+    for path in left:
+        _age(path, el.LOCK_LEFTOVER_AFTER_S + 60)
+    el.hold(exp)
+    assert not any(path.exists() for path in left)
 
 
 # --- the two ways of judging age -------------------------------------------- #

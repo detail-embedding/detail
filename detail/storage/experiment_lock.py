@@ -22,6 +22,7 @@ Both files are open at every level: a reader ignores a key it does not know, and
 
 import atexit
 import contextlib
+import errno
 import hashlib
 import hmac
 import logging
@@ -41,6 +42,7 @@ from pathlib import Path
 from detail.core import atomic
 from detail.core import processes
 from detail.core.errors import StoredFormatError
+from detail.core.errors import UnreadableFileError
 from detail.storage import records
 
 LOCK_DIRNAME = ".detail_lock"
@@ -66,6 +68,9 @@ LOCK_FORCE_WAIT_S = 40
 #: before it is believed: the instant between an exclusive create and its first bytes, or
 #: between the steps of a take-over.
 UNREADABLE_WAIT_S = 5.0
+#: A file a stopped process left beside the lock (a sibling file it was writing, a probe) is
+#: deleted once it is this old.
+LOCK_LEFTOVER_AFTER_S = 3600
 #: A holder whose pid is alive but started this much after the holder file says is another
 #: process that was given the same pid.
 _PID_REUSE_SLACK_S = 5.0
@@ -311,8 +316,25 @@ class _NothingToWrite(Exception):
     """``lock.yaml`` is another hold's, or already says what ``_set_released`` would write."""
 
 
+@dataclass(frozen=True)
+class _Judged:
+    """The file a take-over decided about: what the one it renames must still be. A lock
+    is known by its ``token``, a file that holds no lock by its ``look`` (:func:`_look_of`).
+    """
+
+    token: str | None = None
+    look: tuple[int, int] | None = None
+
+
 class _Unreadable(Exception):
     """``lock.yaml`` exists but is empty or cannot be parsed."""
+
+
+class _NotALock(_Unreadable):
+    """``lock.yaml`` was read, and what it holds is no lock: it is empty, damaged or without
+    an owner. Every other :class:`_Unreadable` may be a good lock this process cannot read
+    (a permission, a network error, a newer format), and is never taken for abandoned.
+    """
 
 
 def lock_dir(experiment_dir: Path | str) -> Path:
@@ -344,24 +366,32 @@ def _read_lock_file(path: Path) -> dict | None:
     """The lock record at ``path``; ``None`` when there is none.
 
     Raises:
-        _Unreadable: The file is empty, is not a mapping, or lacks ``computer_id`` / ``token``.
+        _NotALock: The file is empty, damaged, or lacks ``computer_id`` / ``token``.
+        _Unreadable: The file cannot be read, or a newer Detail made it.
     """
     try:
         record = records.read_record(path, _LOCK_FORMAT)
     except FileNotFoundError:
         return None
+    except UnreadableFileError as exc:
+        raise _NotALock(str(exc)) from exc
     except (OSError, StoredFormatError) as exc:
         raise _Unreadable(str(exc)) from exc
     if not record.get("computer_id") or not record.get("token"):
-        raise _Unreadable("not a lock record")
+        raise _NotALock("not a lock record")
     return record
 
 
 def _create_lock(experiment_dir: Path, cid: str, name: str) -> str:
     """Create ``lock.yaml`` for computer ``cid`` with an exclusive create; returns its token.
 
+    The file gets its name with its text already in it, so a process that stops on the way
+    leaves no lock. Where the file system has no hard links it is made and then written:
+    another computer may then have judged the empty file abandoned and taken it away. So
+    the lock is this process's only when a fresh read finds its token there.
+
     Raises:
-        FileExistsError: Another process created it first.
+        FileExistsError: Another process created it first, or took it since.
     """
     lock_dir(experiment_dir).mkdir(exist_ok=True)
     token = secrets.token_hex(16)
@@ -372,7 +402,14 @@ def _create_lock(experiment_dir: Path, cid: str, name: str) -> str:
         "since": _now_iso(),
         "released": False,
     }
-    records.create_record_exclusive(_lock_path(experiment_dir), _LOCK_FORMAT, record)
+    path = _lock_path(experiment_dir)
+    records.create_record_whole(path, _LOCK_FORMAT, record)
+    try:
+        there = _read_lock_file(path)
+    except _Unreadable:
+        there = None
+    if there is None or there.get("token") != token:
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path))
     return token
 
 
@@ -484,6 +521,45 @@ def _reference_mtime(experiment_dir: Path, record: dict) -> float:
     return max(times)
 
 
+def _look_of(path: Path) -> tuple[int, int] | None:
+    """What tells one ``lock.yaml`` without a token from another: its modification time and
+    its size. ``None`` when there is no file."""
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return (found.st_mtime_ns, found.st_size)
+
+
+def _last_touched(experiment_dir: Path) -> float:
+    """For a ``lock.yaml`` that names nobody: the newest modification time among it and
+    every holder file, whoever's."""
+    times = []
+    for path in (_lock_path(experiment_dir), *_holder_files(experiment_dir)):
+        with contextlib.suppress(OSError):
+            times.append(path.stat().st_mtime)
+    return max(times, default=time.time())
+
+
+def _was_held(experiment_dir: Path, cid: str) -> bool:
+    """Whether another computer's holder file is there. It is written right after the lock,
+    so without one nobody got past making the file."""
+    return any(
+        not path.name.startswith(f"holder_{cid}_")
+        for path in _holder_files(experiment_dir)
+    )
+
+
+def _no_lock_state(experiment_dir: Path, cid: str) -> tuple[str, float]:
+    """The state of a ``lock.yaml`` that holds no lock, and its age, by this computer's
+    clock with the margin: ``unreadable`` while somebody may still be making it, then
+    ``left_open`` when another computer did hold it, else ``free``."""
+    age_s = time.time() - _last_touched(experiment_dir)
+    if age_s <= LOCK_STALE_AFTER_S + LOCK_CLOCK_MARGIN_S:
+        return "unreadable", age_s
+    return ("left_open" if _was_held(experiment_dir, cid) else "free"), age_s
+
+
 def _probe_now(experiment_dir: Path, cid: str) -> float:
     """The file system's own "now": the modification time of a file made this instant."""
     probe = lock_dir(experiment_dir) / (
@@ -529,12 +605,19 @@ def _holder_of(experiment_dir: Path, record: dict, state: str, age_s: float):
 def read_holder(experiment_dir: Path | str) -> LockHolder | None:
     """Who holds the experiment, judged by this computer's clock with the margin.
 
-    One read; creates and writes nothing. ``None`` when there is no ``lock.yaml``.
+    One read; creates and writes nothing. ``None`` when nobody does: there is no
+    ``lock.yaml``, or an abandoned one that nobody got past making.
     """
     experiment_dir = Path(experiment_dir)
     try:
         record = _read_lock_file(_lock_path(experiment_dir))
-    except _Unreadable:
+    except _Unreadable as exc:
+        if isinstance(exc, _NotALock):
+            state, age_s = _no_lock_state(experiment_dir, computer_id())
+            if state == "free":
+                return None
+            if state == "left_open":
+                return _holder_of(experiment_dir, {}, state, age_s)
         return LockHolder(
             computer="another computer",
             since=datetime.now(timezone.utc),
@@ -645,6 +728,7 @@ def _check_hold(experiment_dir: Path, hold_: _Hold, cid: str) -> str:
 
 def _register(experiment_dir: Path, token: str) -> None:
     global _keeper, _atexit_registered
+    _clear_leftovers(experiment_dir, computer_id())
     with _state_lock:
         _holds[experiment_dir] = _Hold(token)
         if _keeper is None or not _keeper.is_alive():
@@ -664,36 +748,66 @@ def _refuse(experiment_dir: Path, record: dict, state: str, age_s: float) -> Non
     raise ExperimentInUseError(in_use_text(holder), holder)
 
 
-def _take_over(experiment_dir: Path, judged: dict, cid: str) -> str | None:
-    """Steps 2 to 7 of §6's take-over. Returns the new token, or ``None`` to decide again."""
-    path = _lock_path(experiment_dir)
+def _still(path: Path, judged: _Judged) -> bool:
+    """Whether the file at ``path`` is the one that was judged."""
     try:
-        current = _read_lock_file(path)
+        record = _read_lock_file(path)
+    except _NotALock:
+        return judged.look is not None and _look_of(path) == judged.look
     except _Unreadable:
-        return None
-    if current is None or current.get("token") != judged.get("token"):
-        return None
-    old = path.with_name(f"{LOCK_FILENAME}.old-{secrets.token_hex(4)}")
+        return False
+    return (
+        record is not None
+        and judged.token is not None
+        and str(record.get("token")) == judged.token
+    )
+
+
+def _put_back(old: Path, path: Path) -> None:
+    """Give the renamed lock ``old`` its name again, unless another lock has it by now:
+    nothing is ever overwritten. ``old`` may be gone (others clear a renamed file after
+    ``UNREADABLE_WAIT_S``): there is then nothing to put back."""
     try:
-        os.rename(path, old)
-    except OSError:
-        return None
-    try:
-        moved = _read_lock_file(old)
-    except _Unreadable:
-        moved = None
-    if moved is None or moved.get("token") != judged.get("token"):
-        # A fresh lock was moved by mistake: put it back unless one is there already.
+        os.link(old, path)
+    except FileExistsError:
+        pass
+    except FileNotFoundError:
+        return
+    except (OSError, NotImplementedError):  # no hard links on this file system
         try:
-            os.link(old, path)
+            found = old.stat()
+            atomic.create_exclusive(path, old.read_bytes())
+            os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns))
         except FileExistsError:
             pass
         except OSError:
             if not path.exists():
-                with contextlib.suppress(OSError):
-                    os.rename(old, path)
-        with contextlib.suppress(OSError):
-            atomic.unlink(old)
+                return  # ``old`` is the only copy there is: it stays
+    with contextlib.suppress(OSError):
+        atomic.unlink(old)
+
+
+def _take_over(experiment_dir: Path, judged: _Judged, cid: str) -> str | None:
+    """Steps 2 to 7 of §6's take-over. Returns the new token, or ``None`` to decide again.
+
+    Raises:
+        OSError: The new lock could not be written. The old one is back in its place.
+    """
+    path = _lock_path(experiment_dir)
+    if not _still(path, judged):
+        return None
+    old = path.with_name(f"{LOCK_FILENAME}.old-{secrets.token_hex(4)}")
+    try:
+        if judged.look is not None:
+            # Another program may be reading it this instant, which Windows refuses.
+            atomic.retry_on_lock(lambda: os.rename(path, old), path=path)
+        else:
+            os.rename(path, old)
+    except OSError:
+        return None
+    if not _still(old, judged):
+        # A fresh lock was moved by mistake: put it back unless one is there already.
+        _put_back(old, path)
         return None
     try:
         token = _create_lock(experiment_dir, cid, computer_name())
@@ -701,6 +815,9 @@ def _take_over(experiment_dir: Path, judged: dict, cid: str) -> str | None:
         with contextlib.suppress(OSError):
             atomic.unlink(old)
         return None
+    except OSError:
+        _put_back(old, path)
+        raise
     # Only once the lock is this computer's: a loser of the race above must not delete the
     # winner's holder file.
     for holder in _holder_files(experiment_dir):
@@ -711,6 +828,68 @@ def _take_over(experiment_dir: Path, judged: dict, cid: str) -> str | None:
     with contextlib.suppress(OSError):
         atomic.unlink(old)
     return token
+
+
+#: For each ``lock.yaml`` that holds no lock: what it looked like, and when (monotonic) the
+#: file system's clock is worth asking again. A caller that comes back twice a second does
+#: not write a probe file each time.
+_no_lock_seen: dict[Path, tuple[tuple[int, int], float]] = {}
+
+
+def _take_abandoned(experiment_dir: Path, cid: str, take_over: bool) -> str | None:
+    """Take an experiment whose ``lock.yaml`` holds no lock, when it was abandoned (§6).
+
+    Returns the new token, or ``None`` when somebody may still be making the file: read it
+    again. Its age is measured only on the file system's clock, and without that clock
+    nothing is taken.
+
+    Raises:
+        ExperimentLeftOpenError: Another computer did hold it, and ``take_over`` is false.
+    """
+    look = _look_of(_lock_path(experiment_dir))
+    if look is None:
+        return None
+    if _was_held(experiment_dir, cid) and not take_over:
+        state, age_s = _no_lock_state(experiment_dir, cid)
+        if state == "left_open":
+            _refuse(experiment_dir, {}, state, age_s)
+        return None
+    seen = _no_lock_seen.get(experiment_dir)
+    if seen is not None and seen[0] == look and time.monotonic() < seen[1]:
+        return None
+    again_in = float(LOCK_REFRESH_S)
+    try:
+        age_s = _probe_now(experiment_dir, cid) - _last_touched(experiment_dir)
+    except OSError:
+        age_s = None
+    if age_s is not None and age_s <= LOCK_STALE_AFTER_S:
+        again_in = min(again_in, LOCK_STALE_AFTER_S - age_s)
+    elif age_s is not None:
+        token = _take_over(experiment_dir, _Judged(look=look), cid)
+        if token is not None:
+            _no_lock_seen.pop(experiment_dir, None)
+            return token
+    _no_lock_seen[experiment_dir] = (look, time.monotonic() + again_in)
+    return None
+
+
+def _clear_leftovers(experiment_dir: Path, cid: str) -> None:
+    """Delete what stopped processes left beside the lock: the sibling file of a write that
+    never got its name, and a probe. Their age is measured from this process's own holder
+    file, which was written this instant by the same file system."""
+    try:
+        now = _holder_path(experiment_dir, cid, os.getpid()).stat().st_mtime
+        entries = list(lock_dir(experiment_dir).iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if records.temporary_writer(entry.name) is None and not (
+            entry.name.startswith("probe_")
+        ):
+            continue
+        with contextlib.suppress(OSError):
+            if now - entry.stat().st_mtime > LOCK_LEFTOVER_AFTER_S:
+                atomic.unlink(entry)
 
 
 def _wait_forced(computer: str, progress: Callable[[float, str], None] | None) -> None:
@@ -784,7 +963,12 @@ def _hold(
     for _attempt in range(_MAX_ATTEMPTS):
         try:
             record = _read_lock_file(path)
-        except _Unreadable:
+        except _Unreadable as exc:
+            if isinstance(exc, _NotALock):
+                taken = _take_abandoned(experiment_dir, cid, take_over)
+                if taken is not None:
+                    _register(experiment_dir, taken)
+                    return
             if time.monotonic() >= unreadable_until:
                 raise ExperimentInUseError(
                     being_opened_text(), read_holder(experiment_dir)
@@ -838,7 +1022,8 @@ def _hold(
             if not force:
                 _refuse(experiment_dir, record, state, age_s)
             forced = True
-        token = _take_over(experiment_dir, record, cid)
+        judged = _Judged(token=str(record["token"]))
+        token = _take_over(experiment_dir, judged, cid)
         if token is None:
             continue
         _register(experiment_dir, token)
@@ -966,7 +1151,13 @@ def refuse_if_held_elsewhere(experiment_dir: Path | str) -> None:
     experiment_dir = _key(experiment_dir)
     try:
         record = _read_lock_file(_lock_path(experiment_dir))
-    except _Unreadable:
+    except _Unreadable as exc:
+        if isinstance(exc, _NotALock):
+            state, age_s = _no_lock_state(experiment_dir, computer_id())
+            if state == "free":
+                return
+            if state == "left_open":
+                _refuse(experiment_dir, {}, state, age_s)
         raise ExperimentInUseError(
             being_opened_text(), read_holder(experiment_dir)
         ) from None

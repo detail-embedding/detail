@@ -29,6 +29,8 @@ An experiment is open on one computer at a time, so that two computers never wri
 - If that computer crashed or was turned off, the message says the experiment was *left open* there. Take it over: answer **Open here** in the app, or run `detail experiment take-over --experiment <experiment folder>`.
 - If Detail is still running there and nobody can close it (a laptop left open somewhere, say), **Take over anyway** in the app, or `detail experiment take-over --force --experiment <experiment folder>`, takes it from that computer. Its runs stop, and Detail waits about 40 seconds before it writes anything.
 
+**It says the experiment is *being opened* on another computer, and keeps saying so.** Detail stopped there just as it began to open the experiment (a full disk, or it was closed by force). Wait two minutes and open it again: Detail then sees that nobody is opening it. If it still says so after ten minutes, this computer cannot read the file `.detail_lock/lock.yaml` in the experiment folder: check that you may read that folder, and that everyone runs the same version of Detail.
+
 **Everyone who shares a drive updates together.** A copy of Detail installed before this protection does not know about it: it neither refuses nor is refused, so two computers could write to the same experiment at once. Update Detail on every computer that opens experiments on the drive.
 
 ## Detail cannot tell which computer this is {#which-computer}

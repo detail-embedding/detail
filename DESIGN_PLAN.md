@@ -3298,10 +3298,10 @@ started: "2026-12-18T14:02:09Z" # str: when the process started (psutil's create
 
 How they are created and rewritten:
 
-- `lock.yaml` is **first created with an exclusive create** (`os.open(path, O_CREAT | O_EXCL | O_WRONLY)`), which the file system grants to exactly one process.
+- `lock.yaml` is **first created with an exclusive create that leaves nothing half made**: the text is written to a sibling file (`lock.yaml.{pid}.{8 hex}.tmp`), flushed, and given its name with a hard link, which the file system grants to exactly one process and only when the name is free. A process that stops on the way (a full disk, a kill) leaves no `lock.yaml`. On a file system without hard links the file is made (`os.open(path, O_CREAT | O_EXCL | O_WRONLY)`) and then written; a write that fails takes the file away again, unless 60 s have passed since it was made. Either way the lock is this process's only when a fresh read, after the file is closed, finds its own `token` there: a missing file, or another token, means it got no lock.
 - `released` is changed with a **rewrite that keeps unknown keys**: read, change the one key, write a unique temporary name, `core.atomic.replace`.
 - A **holder file is rewritten whole, only by its own process** (unique temporary name, `core.atomic.replace`). Its modification time is the sign of life: nothing inside it changes between refreshes.
-- All four go through the record doorway (`storage/records.py`): `create_record_exclusive` for the first `lock.yaml`, `update_record` for `released`, `write_record` for a holder file, `read_record` for both. The two files are lines of the table of formats, `experiment_lock` and `experiment_lock_holder` (yaml, number 1, every part open, rewritten). Their number never goes up: every part is open, so a newer copy only adds keys. A file the doorway refuses reads as an unreadable lock (a `lock.yaml` being written) or no holder. The `v1.2.0` sample set is the first that holds them. A set is zipped while the build still holds its experiment, so the build runs as the test suite's stand-in computer (`SAMPLE_COMPUTER_ENV` in `scripts/build_stored_samples.py`): a placed set is then an experiment this computer left open with an older Detail, which the suite opens as its own. Named as any other computer, it would be in use there, and every test that opens a placed set would be refused.
+- All four go through the record doorway (`storage/records.py`): `create_record_whole` for the first `lock.yaml`, `update_record` for `released`, `write_record` for a holder file, `read_record` for both. The two files are lines of the table of formats, `experiment_lock` and `experiment_lock_holder` (yaml, number 1, every part open, rewritten). Their number never goes up: every part is open, so a newer copy only adds keys. A file the doorway refuses reads as an unreadable lock (a `lock.yaml` being written) or no holder. The `v1.2.0` sample set is the first that holds them. A set is zipped while the build still holds its experiment, so the build runs as the test suite's stand-in computer (`SAMPLE_COMPUTER_ENV` in `scripts/build_stored_samples.py`): a placed set is then an experiment this computer left open with an older Detail, which the suite opens as its own. Named as any other computer, it would be in use there, and every test that opens a placed set would be refused.
 
 #### The computer id
 
@@ -3330,6 +3330,7 @@ The sources are a module-level tuple, so a test can point it at a missing file w
 | `LOCK_RELEASE_GRACE_S` | 120 | a released lock stays the releasing computer's for this long, so a detached process just starting there is not locked out |
 | `LOCK_CLOCK_MARGIN_S` | 300 | added to both limits when the judge is a reader's own clock |
 | `LOCK_FORCE_WAIT_S` | 40 | how long a forced take-over waits before it writes: one refresh of the other computer (30), plus 10 for it to stop its work |
+| `LOCK_LEFTOVER_AFTER_S` | 3600 | how old a sibling file or probe left by a stopped process is before it is deleted |
 
 #### How old a lock is
 
@@ -3350,7 +3351,19 @@ So a computer with a wrong clock can change which message a reader shows, but ne
 | in use | another computer's, not released, refreshed within `LOCK_STALE_AFTER_S` | refuse: *In use* | refuse: *In use* | take over, then wait `LOCK_FORCE_WAIT_S` |
 | closing | another computer's, `released: true`, within `LOCK_RELEASE_GRACE_S` | refuse: *Closing* | refuse: *Closing* | take over, then wait `LOCK_FORCE_WAIT_S` (a detached process may be starting there) |
 | left open | another computer's, not released, not refreshed for longer than `LOCK_STALE_AFTER_S` | refuse: *Left open* | take over (measured with the probe) | the same, no wait |
-| unreadable | `lock.yaml` is empty or cannot be parsed | read again for up to 5 s, then refuse: *Being opened* | the same | the same |
+| unreadable | `lock.yaml` cannot be read (a permission, an I/O or network error) or a newer Detail made it, however old it is | read again for up to 5 s, then refuse: *Being opened* | the same | the same |
+| being made | `lock.yaml` holds no lock, last touched within `LOCK_STALE_AFTER_S` | read again for up to 5 s, then refuse: *Being opened* | the same | the same |
+| abandoned, never held | `lock.yaml` holds no lock, last touched longer ago than that, and no other computer's holder file is there | take over (measured with the probe) | the same | the same |
+| abandoned, was held | the same, with another computer's holder file there | refuse: *Left open*, on "another computer" (before `LOCK_CLOCK_MARGIN_S` more by this computer's clock: *Being opened*) | take over (measured with the probe) | the same, no wait |
+
+**A `lock.yaml` that holds no lock** is one whose own content says so: empty, not text, not parseable, not a mapping, or without `computer_id` or `token`. A process that stopped between making the file and writing it leaves one, on a file system without hard links or from a Detail that made it that way everywhere. It used to block the experiment until somebody deleted it by hand. A file that cannot be *read* is never one: it may be a good lock.
+
+- It was last touched at the newest modification time among `lock.yaml` and **every** holder file.
+- It is taken only on the file system's clock (the probe). When the probe file cannot be written, it is refused as being opened.
+- The holder file is written right after the lock, so without another computer's holder file nobody got past making it, and nobody is asked.
+- `hold` writes a probe only once the file could be old enough by the last one's answer, and at most one in `LOCK_REFRESH_S` for the same file.
+- A reader (`read_holder`, `refuse_if_held_elsewhere`) uses its own clock with the margin, and says *nobody* (`None`), *left open* or *being opened*.
+- A `lock.yaml` dated in the future (the server's clock went back) stays *being opened* until the clock has caught up.
 
 `require_experiment_lock` never passes `take_over` or `force`. `force=True` without `take_over=True` is a `ValueError`. `read_holder` reports the state after one read and never waits.
 
@@ -3365,11 +3378,17 @@ So a computer with a wrong clock can change which message a reader shows, but ne
 1. Measure the age with the probe. Not past the plain limit: refuse with the state that age gives, unless `force=True`.
 2. Read `lock.yaml` once more. A `token` other than the one judged in step 1 means someone else acted: decide again.
 3. Rename `lock.yaml` to `lock.yaml.old-{8 hex}`. A rename is granted to one process; the loser gets `FileNotFoundError` and decides again.
-4. Read the renamed file. If its `token` is not the one judged, a fresh lock was moved by mistake: put it back with a hard link to `lock.yaml` (which fails if one exists), delete the renamed copy, and decide again.
-5. Create `lock.yaml` with an exclusive create, with this computer and a new `token`. `FileExistsError` means another computer got there first: delete the renamed file and decide again.
+4. Read the renamed file. If it is not the one judged, a fresh lock was moved by mistake: put it back, and decide again. A lock is the one judged by its `token`. A file that holds no lock is the one judged when it still holds none and has the same modification time and size: a slow writer's text may have arrived, or it may be another taker's fresh file. **Putting back never overwrites**: a hard link to `lock.yaml`, or where there are none an exclusive create with the same bytes and time. When the name is taken by then, the newer lock stays; the renamed copy is deleted.
+5. Create `lock.yaml` as above, with this computer and a new `token`. `FileExistsError` means another computer got there first: delete the renamed file and decide again. When the lock cannot be written (a full disk), the old one is put back and the error raised.
 6. Delete the other computers' holder files. Only now, when the lock is this computer's: a loser of step 5 must not delete the winner's holder file.
 7. Write the own holder file, and delete the renamed file.
 8. **Forced only** (the lock was in use or closing): wait `LOCK_FORCE_WAIT_S` before returning, reporting the wait through `progress`. The lock is already this computer's and its keeper is refreshing it, so the other computer's next refresh finds the changed `token`, stops writing and cancels its runs (*A hold that is lost*). `hold` returns, and this process writes in the experiment, only after the wait. A process killed during the wait leaves an ordinary lock of this computer.
+
+**Why two computers never both hold after an abandoned file.** A slow writer that finishes before the rename has its text in the renamed file, and step 4 puts it back. One that finishes after it reads `lock.yaml` afresh, does not find its token, and holds nothing. An earlier Detail does not read afresh: it finds the changed token at its next launch or refresh (`LOCK_REFRESH_S`), as a stalled holder that was taken over does.
+
+**A renamed lock put back later than 5 s may be gone**: others clear a renamed file that old. Its holder then finds no `lock.yaml`. It takes the experiment again when nobody else has, and has lost its hold when somebody has.
+
+**What a stopped process leaves beside the lock** (`*.{pid}.{8 hex}.tmp`, `probe_*`) is no lock and no renamed lock to any reader. Taking an experiment deletes those older than `LOCK_LEFTOVER_AFTER_S`, measured from the holder file just written.
 
 A holder that reads `lock.yaml` and finds it missing or unreadable reads again for up to 5 s, which covers steps 3 to 5. A file still unreadable after that means the hold is lost. A file still **missing** means the lock folder was removed (an import that replaced the experiment), not a take-over: nothing holds the experiment, and the holder takes it again.
 
@@ -3408,7 +3427,7 @@ class ComputerIdError(RuntimeError)
 - **`release`** is the clean stop for one experiment (below). Releasing what is not held does nothing.
 - **`require_experiment_lock`** is the call every launch makes first (§15). It returns at once when this process holds the experiment and the hold is not lost. Otherwise it takes it as `hold` does when the experiment is free or this computer's (a lock another computer released more than `LOCK_RELEASE_GRACE_S` ago is free, and is taken over as the table says). It never passes `take_over`, so it refuses an experiment in use, closing or left open. Every call reads `lock.yaml` once (`computer_id` and `token`), so a take-over is seen before the keeper's next refresh. It raises `ExperimentInUseError` with the text of the state found, or the *Taken over* text after a lost hold.
 - **`held_here`** answers from the process's own hold and at most one read of `lock.yaml`. It takes nothing and writes nothing.
-- **`read_holder`** reads who holds an experiment. `None` when there is no `lock.yaml`.
+- **`read_holder`** reads who holds an experiment. `None` when nobody does: there is no `lock.yaml`, or an abandoned one that was never held.
 - **`refuse_if_held_elsewhere`** raises as `hold` would when another computer holds the experiment (in use, closing, being opened or left open), and otherwise returns, taking and writing nothing. It is for a step that deletes the experiment rather than writing in it: an import that replaces it, and `Experiment.delete` (§15).
 - **`lost_hold_text`** is the *Taken over* text for this process's lost hold, naming the computer the hold saw take it. It is what a run stopped by a lost hold says in its record.
 - **`on_hold_lost(handler)`** registers what this process does when a hold is lost. One handler per process; a later call replaces it. The keeper calls `handler(experiment_dir)` once per lost hold, on the keeper's thread, after it has marked the hold lost. With none registered, the hold is only marked lost, and the next `require_experiment_lock` refuses. Each kind of process registers one:
