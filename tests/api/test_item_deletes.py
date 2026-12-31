@@ -4,7 +4,9 @@ The class is in ``tests/storage/test_removal.py`` (#295): with a file open elsew
 the item stays and the message says so. The scan there refuses a delete that goes another way.
 """
 
+import errno
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -292,6 +294,85 @@ def test_a_record_that_cannot_be_written_puts_everything_back(
     assert _bytes(proj.dir) == before and _aside(proj.dir) == []
     delete(proj)
     assert _aside(proj.dir) == []
+
+
+def _entry(recording, entry_id: str) -> None:
+    def add(data):
+        data.setdefault("embedding_runs", []).append(
+            {"id": entry_id, "status": "complete"}
+        )
+
+    recording_store.update_recording(recording.dir, add)
+
+
+def _entries(recording) -> list[str]:
+    data = recording_store.read_recording(recording.dir)
+    return [e["id"] for e in data.get("embedding_runs", [])]
+
+
+def test_a_run_recorded_between_the_edit_and_the_failure_is_kept(tmp_path, monkeypatch):
+    """A worker finishes and adds its run to the first recording, whose entry of the deleted
+    run is already gone; then the second recording cannot be written."""
+    proj = Experiment.create("p", tmp_path)
+    _run(proj)
+    first, second = proj.recordings[:2]
+    real = recording_store.remove_run_entry
+
+    def remove(recording_dir, *args):
+        if Path(recording_dir) == second.dir:
+            _entry(first, "emb_09")
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(recording_dir, *args)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(recording_store, "remove_run_entry", remove)
+        with pytest.raises(ItemInUseError, match="no longer named in"):
+            _delete_run(proj)
+    assert _entries(first) == ["emb_09"]
+    _delete_run(proj)
+    assert _entries(first) == ["emb_09"] and proj.processing_runs == []
+
+
+@pytest.mark.parametrize("moment", ["edit", "put-back"])
+def test_a_writer_waits_while_an_entry_is_taken_out_or_put_back(
+    tmp_path, monkeypatch, moment
+):
+    """Its entry would be lost without a word: written after the text was read and before
+    the text is written over it."""
+    proj = Experiment.create("p", tmp_path)
+    _run(proj)
+    first, second = proj.recordings[:2]
+    record = first.dir / recording_store.RECORDING_FILENAME
+    writer = threading.Thread(target=_entry, args=(first, "emb_09"))
+    reads, waited = [], []
+    read, remove = removal._text_of, recording_store.remove_run_entry
+
+    def text_of(path):
+        text = read(path)
+        if path == record:
+            reads.append(path)
+            # The readings before and after the edit, then the one before the put-back.
+            if len(reads) == (1 if moment == "edit" else 3):
+                writer.start()
+                writer.join(0.5)
+                waited.append(writer.is_alive())
+        return text
+
+    def fails_at_the_second(recording_dir, *args):
+        if Path(recording_dir) == second.dir:
+            if moment == "edit":
+                writer.join(30)  # it gets its turn between the edit and the failure
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return remove(recording_dir, *args)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(removal, "_text_of", text_of)
+        patched.setattr(recording_store, "remove_run_entry", fails_at_the_second)
+        with pytest.raises(ItemInUseError):
+            _delete_run(proj)
+    writer.join(30)
+    assert waited == [True]
+    assert _entries(first) == ["emb_09"]
 
 
 def test_a_record_that_cannot_be_put_back_is_named_and_the_delete_can_finish(
