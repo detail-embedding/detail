@@ -950,6 +950,10 @@ class Queue:
         work leaves a ``pending`` record with no entry, which the next reconcile of
         its experiment fails as ``not in the queue``.
 
+        **It can take longer than** ``queue_store.ANSWER_WAIT_S``: a scheduler that
+        stands still while it writes is waited for, so that what this says of the
+        entry is true. Not for the app's own thread.
+
         Args:
             entry_id: The entry's id.
 
