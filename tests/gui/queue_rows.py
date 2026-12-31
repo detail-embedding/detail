@@ -169,7 +169,11 @@ def full_queue(root: Path) -> FullQueue:
         ),
         waiting=entry(open_field, "run_022", "tracking"),
         busy_gpu=entry(
-            home_cage, "run_004", waiting_for=BUSY_GPU, status_text=BUSY_GPU["text"]
+            home_cage,
+            "run_004",
+            waiting_for=BUSY_GPU,
+            status_text=BUSY_GPU["text"],
+            start_anyway_gpu=1,
         ),
         paused=entry(
             home_cage,

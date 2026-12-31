@@ -33,6 +33,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any, Callable
 
 from detail.core.dataclasses import ACTIVE_STATUSES, FAILED_STATUSES
@@ -243,45 +244,40 @@ def _safe(fn, default):
         return default
 
 
+def _ids(experiment, specs: Iterable[RunKind], statuses) -> dict[str, list[str]]:
+    """``{kind: [run id, ...]}`` for one experiment's runs whose status is one of
+    ``statuses``."""
+    out: dict[str, list[str]] = {}
+    for spec in specs:
+        ids = [
+            str(_field(record, "id"))
+            for record in _safe(lambda s=spec: getattr(experiment, s.records), [])
+            if _field(record, "status") in statuses
+        ]
+        if ids:
+            out[spec.kind] = ids
+    return out
+
+
 def active_ids(experiment) -> dict[str, list[str]]:
     """``{kind: [run id, ...]}`` for one experiment's runs that are still going.
 
     The quit guard's question, asked of the same table the listing uses — it had its own
     four-family copy, and `clusterer` and `distill` were not in it.
     """
-    out: dict[str, list[str]] = {}
-    for spec in RUN_KINDS:
-        ids = [
-            str(_field(record, "id"))
-            for record in _safe(lambda s=spec: getattr(experiment, s.records), [])
-            if _field(record, "status") in ACTIVE_STATUSES
-        ]
-        if ids:
-            out[spec.kind] = ids
-    return out
+    return _ids(experiment, RUN_KINDS, ACTIVE_STATUSES)
 
 
 def waiting_ids(experiment) -> dict[str, list[str]]:
     """``{kind: [run id, ...]}`` for one experiment's runs that wait in the job queue: the
     records whose status is ``pending``.
 
-    Beside `active_ids` and over the same table, less the families that do not survive a quit
-    (`RunKind.survives_quit`): the quit prompt tells waiting work from running work with it. So
-    **an import is never counted**. A video import that waits in the app's own import queue
-    also reads ``pending``, and it is not in the job queue.
+    Less the families that do not survive a quit (`RunKind.survives_quit`): the quit prompt
+    tells waiting work from running work with it. So **an import is never counted**. A video
+    import that waits in the app's own import queue also reads ``pending``, and it is not in
+    the job queue.
     """
-    out: dict[str, list[str]] = {}
-    for spec in RUN_KINDS:
-        if not spec.survives_quit:
-            continue
-        ids = [
-            str(_field(record, "id"))
-            for record in _safe(lambda s=spec: getattr(experiment, s.records), [])
-            if _field(record, "status") == "pending"
-        ]
-        if ids:
-            out[spec.kind] = ids
-    return out
+    return _ids(experiment, (s for s in RUN_KINDS if s.survives_quit), ("pending",))
 
 
 def _queue_columns(experiment, runs: list[ActiveRun], listed: dict) -> list[ActiveRun]:
