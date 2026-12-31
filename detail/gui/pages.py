@@ -74,6 +74,7 @@ from PyQt6.QtWidgets import (
 from detail import docs_access
 from detail import surfaces
 from detail.gui import sizing
+from detail.gui.deleting import run_delete
 from detail.gui.dialog import Dialog
 from detail.gui.refusals import show_refusal
 from detail.gui.full_frame import EnlargeableThumb
@@ -6641,13 +6642,12 @@ class RunDetailPage(QWidget):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self._experiment.delete_run(self._run_id)
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Delete run", str(exc))
-            return
-        if self._on_deleted is not None:
-            self._on_deleted()
+        run_delete(
+            self,
+            "Delete run",
+            lambda: self._experiment.delete_run(self._run_id),
+            self._on_deleted,
+        )
 
     #: The bar and the status line live on the panel now. Kept as properties because the pages
     #: and their tests reach for them by these names, and because a run page asking its panel for
@@ -7312,13 +7312,12 @@ class DatasetDetailPage(_FitDetailPage):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self._experiment.delete_dataset(self._dataset_id)
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Delete dataset", str(exc))
-            return
-        if self._on_deleted is not None:
-            self._on_deleted()
+        run_delete(
+            self,
+            "Delete dataset",
+            lambda: self._experiment.delete_dataset(self._dataset_id),
+            self._on_deleted,
+        )
 
 
 def _training_curve_widget(history: list[dict], hyperparams: dict) -> QWidget | None:
@@ -7453,13 +7452,12 @@ class ExportRunDetailPage(_FitDetailPage):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self._experiment.delete_export(self._run_id)
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Delete export record", str(exc))
-            return
-        if self._on_deleted is not None:
-            self._on_deleted()
+        run_delete(
+            self,
+            "Delete export record",
+            lambda: self._experiment.delete_export(self._run_id),
+            self._on_deleted,
+        )
 
 
 class ModelDetailPage(_FitDetailPage):
@@ -7628,13 +7626,12 @@ class ModelDetailPage(_FitDetailPage):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self._experiment.delete_model(self._model_id)
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Delete model", str(exc))
-            return
-        if self._on_deleted is not None:
-            self._on_deleted()
+        run_delete(
+            self,
+            "Delete model",
+            lambda: self._experiment.delete_model(self._model_id),
+            self._on_deleted,
+        )
 
 
 class DistillRunDetail(_FitDetailPage):
@@ -7880,13 +7877,12 @@ class DistillRunDetail(_FitDetailPage):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self._experiment.delete_distill(self._run_id)
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Delete distill run", str(exc))
-            return
-        if self._on_deleted is not None:
-            self._on_deleted()
+        run_delete(
+            self,
+            "Delete distill run",
+            lambda: self._experiment.delete_distill(self._run_id),
+            self._on_deleted,
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -8833,13 +8829,12 @@ class AnalysisRunDetailPage(_FitDetailPage):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        try:
-            self._experiment.delete_analysis(self._run_id)
-        except (ValueError, FileNotFoundError) as exc:
-            QMessageBox.critical(self, "Delete analysis", str(exc))
-            return
-        if self._on_deleted is not None:
-            self._on_deleted()
+        run_delete(
+            self,
+            "Delete analysis",
+            lambda: self._experiment.delete_analysis(self._run_id),
+            self._on_deleted,
+        )
 
 
 # --------------------------------------------------------------------------- #

@@ -105,6 +105,7 @@ from detail.storage import notes as notes_store
 from detail.storage import owner_file
 from detail.storage import experiment as experiment_store
 from detail.storage import experiment_lock
+from detail.storage import removal
 from detail.storage import runs as runs_store
 from detail.storage import read_cache
 from detail.storage import recording as recording_store
@@ -4650,6 +4651,7 @@ class Experiment:
             FileNotFoundError: If no such run record exists.
             ValueError: If the run is still active, or a downstream run depends on it.
                 A per-recording run this Detail cannot read does not stop the delete.
+            ItemInUseError: A file of the run is open somewhere; nothing was deleted.
         """
         record = runs_store.read_run(self._dir, run_id)
         if record.get("status") in ACTIVE_STATUSES:
@@ -4683,11 +4685,20 @@ class Experiment:
                 + "\n".join(active)
             )
 
-        for recording_id, info in per_recording.items():
-            stage_run_id = info.get("run_id")
-            if stage_run_id is not None:
-                self.get_recording(recording_id).delete_run(module_id, stage_run_id)
-        runs_store.delete_run(self._dir, run_id)
+        made = [
+            (self.get_recording(recording_id), info["run_id"])
+            for recording_id, info in per_recording.items()
+            if info.get("run_id") is not None
+        ]
+        # Everything moves aside before anything is forgotten, and the run's own folder,
+        # which is what lists it, goes last (`storage/removal.py`).
+        with removal.removing(f"run {run_id}") as deleting:
+            deleting.own_folder(runs_store.run_dir(self._dir, run_id))
+            deleting.outputs(
+                *(rec.run_output_dir(module_id, stage) for rec, stage in made)
+            )
+            for rec, stage in made:
+                rec.forget_run(module_id, stage)
 
     def _active_analysis_blockers(
         self, module_id: str, per_recording: dict
