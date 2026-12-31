@@ -258,3 +258,171 @@ def test_the_wait_is_one_wait_however_many_folders(tmp_path, monkeypatch):
         with removal.removing("run") as deleting:
             deleting.outputs(*folders)
     assert all(each.is_dir() for each in folders)
+
+
+# --- not an open file ----------------------------------------------------------- #
+def _own_and_outputs(root: Path) -> tuple[Path, list[Path]]:
+    own, outputs = root / "runs" / "run_001", [root / "a" / "o", root / "b" / "o"]
+    for each in (own, *outputs):
+        each.mkdir(parents=True)
+        (each / "kept.txt").write_text("x", encoding="utf-8")
+    return own, outputs
+
+
+def _refused(own: Path, outputs: list[Path]) -> str:
+    """Delete them, expecting a refusal that leaves every file; the message."""
+    updated = []
+    with pytest.raises(ItemInUseError) as refused:
+        with removal.removing("run run_001") as r:
+            r.own_folder(own)
+            r.outputs(*outputs)
+            updated.append(True)
+    assert not updated
+    assert all((each / "kept.txt").is_file() for each in (own, *outputs))
+    text = str(refused.value)
+    assert "Nothing was deleted" in text
+    return text
+
+
+@pytest.mark.parametrize("which", ["own", "its parent", "the last output"])
+def test_a_folder_of_someone_else_stops_the_delete_before_anything_moves(
+    tmp_path, monkeypatch, which
+):
+    own, outputs = _own_and_outputs(tmp_path)
+    blocked = {
+        "own": own,
+        "its parent": own.parent,
+        "the last output": outputs[-1],
+    }[which]
+    monkeypatch.setattr(
+        removal,
+        "_may_not_change",
+        lambda f: blocked if blocked in (f, f.parent) else None,
+    )
+    monkeypatch.setattr(removal, "_owner", lambda f: "ana")
+    moved = []
+    real = os.rename
+    monkeypatch.setattr(
+        removal.os, "rename", lambda a, b: (a == b or moved.append(a), real(a, b))
+    )
+    text = _refused(own, outputs)
+    assert str(blocked) in text and "belongs to ana" in text and "open" not in text
+    assert moved == []
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0,
+    reason="needs permissions that bind this account: not on Windows, not as root",
+)
+@pytest.mark.parametrize("which", ["own", "its parent", "the last output"])
+def test_a_folder_without_write_permission_is_said_as_that(tmp_path, which):
+    own, outputs = _own_and_outputs(tmp_path)
+    blocked = {
+        "own": own,
+        "its parent": own.parent,
+        "the last output": outputs[-1],
+    }[which]
+    blocked.chmod(0o555)
+    try:
+        text = _refused(own, outputs)
+    finally:
+        blocked.chmod(0o755)
+    assert str(blocked) in text and "belongs to" in text
+
+
+def test_a_refusal_with_no_open_file_found_names_both_causes(tmp_path, monkeypatch):
+    own, outputs = _own_and_outputs(tmp_path)
+
+    def rename(src, dst):
+        if Path(src).is_dir():
+            raise PermissionError(13, "refused", str(src))
+
+    monkeypatch.setattr(removal.os, "rename", rename)
+    text = _refused(own, outputs)
+    assert "is open" in text and "permissions" in text
+
+
+def test_a_drive_that_gives_no_locks_is_refused_and_not_waited_for(
+    tmp_path, monkeypatch
+):
+    own, outputs = _own_and_outputs(tmp_path)
+    tries = []
+
+    def never(fd):
+        tries.append(fd)
+        assert len(tries) < 1000, "waits for good"
+        return False
+
+    monkeypatch.setattr(removal.atomic, "try_lock", never)
+    assert "lock" in _refused(own, outputs)
+    assert _aside(tmp_path) == []
+
+
+def test_files_that_could_not_be_cleared_are_a_warning_that_names_them(
+    tmp_path, monkeypatch, caplog
+):
+    folder = tmp_path / "x_01"
+    folder.mkdir()
+    monkeypatch.setattr(removal.shutil, "rmtree", lambda *a, **k: None)
+    removal.remove_folder(folder, "model x_01")
+    [name] = [n for n in os.listdir(tmp_path) if n.startswith(removal.REMOVED)]
+    assert [r.levelname for r in caplog.records if name in r.getMessage()] == [
+        "WARNING"
+    ]
+
+
+# --- the guard ------------------------------------------------------------------ #
+#: Deletes that still remove a folder in place, each with why. This table only gets shorter.
+_IN_PLACE = {
+    "detail/api/experiment.py::Experiment.delete": "the next change (#295)",
+    "detail/api/experiment.py::Experiment.delete_recording": "the next change (#295)",
+    "detail/models/imported.py::remove": "the next change (#295)",
+    "detail/storage/comparisons.py::delete_comparison": "the next change (#295)",
+    "detail/storage/example_sets.py::delete_set": "the next change (#295)",
+    "detail/storage/skeleton_library.py::remove": "the next change (#295)",
+    "detail/storage/spatial.py::delete_def": "the next change (#295)",
+    "detail/storage/streams.py::delete_stream": "the next change (#295)",
+    "detail/storage/tool_runs.py::delete_tool_run": "the next change (#295)",
+}
+
+
+def _deletes_in_place(source: str) -> set[str]:
+    """The functions of ``source`` named as a delete or a remove that call ``rmtree`` themselves."""
+    found = set()
+
+    def walk(node, prefix):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                walk(child, f"{prefix}{child.name}.")
+            elif isinstance(child, ast.FunctionDef):
+                calls = {
+                    getattr(call.func, "attr", getattr(call.func, "id", None))
+                    for call in ast.walk(child)
+                    if isinstance(call, ast.Call)
+                }
+                if (
+                    re.match(r"_*(delete|remove)(_|$)", child.name)
+                    and "rmtree" in calls
+                ):
+                    found.add(prefix + child.name)
+
+    walk(ast.parse(source), "")
+    return found
+
+
+def test_every_delete_of_an_item_moves_it_aside_first():
+    root = Path(removal.__file__).resolve().parents[2]
+    found = {
+        f"{path.relative_to(root).as_posix()}::{name}"
+        for path in (root / "detail").rglob("*.py")
+        for name in _deletes_in_place(path.read_text(encoding="utf-8-sig"))
+    }
+    assert found == set(_IN_PLACE), "delete through storage/removal.py"
+
+
+def test_the_scan_finds_a_delete_in_place():
+    source = "class A:\n    def delete_x(self):\n        shutil.rmtree(p)\n"
+    assert _deletes_in_place(source) == {"A.delete_x"}
+    assert (
+        _deletes_in_place("def delete_x():\n    removal.remove_folder(p, w)\n") == set()
+    )
