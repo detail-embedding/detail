@@ -1186,7 +1186,7 @@ def test_start_anyway_asks_first_with_the_queues_own_figures(
             "memory. Start anyway?",
         )
     ]
-    assert spied.calls == [("start_anyway", (queue.busy_gpu["id"],), {})]
+    assert spied.calls == [("start_anyway", (queue.busy_gpu["id"], 1), {})]
     assert spied.on_ui_thread == [False]
 
 
@@ -1200,22 +1200,59 @@ def test_start_anyway_declined_sends_nothing(qapp, queue, monkeypatch):
     assert page._start_anyway.isEnabled()
 
 
-def test_the_start_anyway_figures_are_read_off_the_ui_thread(
+def test_the_start_anyway_question_is_read_off_the_ui_thread(
     qapp, queue, monkeypatch, boxes
 ):
     threads = []
-    figures = api_queue.start_anyway_figures
+    offer = api_queue.start_anyway_offer
 
     def read(entry_id):
         threads.append(threading.current_thread() is threading.main_thread())
-        return figures(entry_id)
+        return offer(entry_id)
 
-    monkeypatch.setattr(api_queue, "start_anyway_figures", read)
+    monkeypatch.setattr(api_queue, "start_anyway_offer", read)
     _Spied(monkeypatch, "start_anyway")
     page = _shown(qapp)
     _select(qapp, page, "run_004")
     _click(qapp, page, page._start_anyway)
     assert threads == [False]
+
+
+def test_start_anyway_of_a_run_that_no_longer_waits_shows_the_queues_refusal(
+    qapp, queue, monkeypatch, boxes
+):
+    """The queue changed between the page's reading and the click."""
+    spied = _Spied(monkeypatch, "start_anyway")
+    page = _shown(qapp)
+    _select(qapp, page, "run_004")
+    entries = [
+        {**raw, "start_anyway_gpu": None} for raw in queue_store.read_queue()["entries"]
+    ]
+    queue_files.write_queue(entries)
+    _click(qapp, page, page._start_anyway)
+    assert boxes["critical"] == [("Queue", _NOT_BUSY.format(label="detection"))]
+    assert boxes["question"] == []
+    assert spied.calls == []
+
+
+def test_a_run_that_is_being_removed_offers_nothing_but_says_why(qapp, queue):
+    """Nothing of it will start, and only its Remove, on its own page, is left to do."""
+    entries = queue_store.read_queue()["entries"]
+    for raw in entries:
+        if raw["id"] == queue.waiting["id"]:
+            raw.update(removing=True, status_text="being removed")
+    queue_files.write_queue(entries)
+    page = _shown(qapp)
+    _select(qapp, page, "run_022")
+    assert {
+        (button.isEnabled(), button.toolTip()) for button in _buttons(page).values()
+    } == {(False, queue_store.BEING_REMOVED_TEXT)}
+    row = _run_ids(page).index("run_022")
+    texts = {
+        page._runs.view.model().index(row, column).data()
+        for column in range(page._runs.view.model().columnCount())
+    }
+    assert "being removed" in texts
 
 
 def test_cancel_run_asks_the_run_pages_question_then_tells_the_queue(

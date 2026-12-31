@@ -9,7 +9,6 @@ reads. Models are discovered by **scanning** ``models/`` — no central mutable
 list (the same pattern as recordings, runs, datasets, and analysis §16).
 """
 
-import shutil
 from pathlib import Path
 
 
@@ -17,6 +16,7 @@ from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
 from detail.storage import records
+from detail.storage import removal
 
 MODEL_FILENAME = "model.yaml"
 
@@ -76,4 +76,4 @@ def set_model_status(
 def delete_model(experiment_dir: Path | str, model_id: str) -> None:
     """Remove a model's directory (model.yaml + trainer run scratch + weights).
     Idempotent — a missing directory is a no-op (the store owns its dir ops)."""
-    shutil.rmtree(model_dir(experiment_dir, model_id), ignore_errors=True)
+    removal.remove_folder(model_dir(experiment_dir, model_id), f"model {model_id}")

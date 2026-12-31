@@ -22,7 +22,6 @@ The filename is ``export_run.yaml``, not ``export.yaml``: that name is already t
 export folder — and three documents behind one name is how a reader stops trusting any of them.
 """
 
-import shutil
 from pathlib import Path
 
 
@@ -30,6 +29,7 @@ from detail.storage import dirscan
 from detail.storage import experiment as experiment_store
 from detail.storage import id_allocator
 from detail.storage import records
+from detail.storage import removal
 
 EXPORT_FILENAME = "export_run.yaml"
 
@@ -100,4 +100,6 @@ def delete_export(experiment_dir: Path | str, run_id: str) -> None:
     Deletes the *record*, never the exported files: those are in the user's own folder, outside
     the experiment, and deleting a run is not a request to delete what it produced.
     """
-    shutil.rmtree(export_dir(experiment_dir, run_id), ignore_errors=True)
+    removal.remove_folder(
+        export_dir(experiment_dir, run_id), f"the record of export {run_id}"
+    )

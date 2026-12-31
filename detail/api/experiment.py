@@ -6,6 +6,7 @@ in callers (Tenet 2).
 """
 
 import contextlib
+import copy
 import functools
 import logging
 import os
@@ -74,6 +75,8 @@ from detail.core.dataclasses import (
     processing_progress_to_dict,
     reconciled_status,
 )
+from detail.core.errors import ItemInUseError
+from detail.core.errors import QueueError
 from detail.core.errors import QueueNotAnsweringError
 from detail.core.errors import QueueRefusedError
 from detail.core.errors import StillRunningError
@@ -601,6 +604,43 @@ def _put_libraries_back(run_dir: Path, before: Mapping | None) -> None:
         run_facts.copy_libraries(path, before, entry=before.get("entry"))
 
 
+def _as_it_was(record: Mapping, before: Mapping) -> dict:
+    """``record`` with what it said before it was queued again: its status and, for each
+    of the others that ``before`` keeps, that value, or none when it had none."""
+    restored = {**record, "status": before.get("status")}
+    for name in ("error", "resume", "stages"):
+        if name not in before:
+            continue
+        if before[name] is None:
+            restored.pop(name, None)
+        else:
+            restored[name] = before[name]
+    return restored
+
+
+def _put_back(
+    record: Mapping,
+    restored: Mapping,
+    write: Callable[[], None],
+    run_dir: Path,
+    before: Mapping,
+) -> None:
+    """Undo what queued an existing run again: write its record as it was, then put its
+    libraries reference back.
+
+    **The reference is the last**, because it names the queue entry: for as long as it
+    does, the undo is not complete, and asking again finishes it (``local.launched_as``).
+    A record that says neither ``pending`` nor what it said before is that of a run that
+    ran since, and is left alone with its reference. Its content is compared, not its
+    status: a run that failed, ran again and failed again says ``failed`` both times.
+    """
+    if record.get("status") == JobStatus.PENDING.value:
+        write()
+    elif record != restored:
+        return
+    _put_libraries_back(run_dir, before.get("libraries"))
+
+
 @contextlib.contextmanager
 def _undone_unless_added(undo: Callable[[], None]) -> Iterator[None]:
     """Around the steps that add a launch's run to the queue, once its record is
@@ -626,7 +666,10 @@ def _undone_unless_added(undo: Callable[[], None]) -> Iterator[None]:
     except QueueNotAnsweringError:
         raise
     except Exception:
-        undo()
+        # A program that has a file of the new run open keeps its record, which reconcile
+        # then fails. Why the run was not added is the error to raise.
+        with contextlib.suppress(ItemInUseError):
+            undo()
         raise
 
 
@@ -4128,6 +4171,18 @@ class Experiment:
         target = f"{words.get(kind, f'{kind} run')} {run_id}"
         refuse_if_read(target, own_readers(self.dir, kind, run_id))
 
+    def _refuse_while_being_removed(self, step_kind: str, run_id: str) -> None:
+        """Refuse to queue a run again while its earlier entry is being removed from the
+        queue: that removal may still be undoing what the earlier launch wrote.
+
+        Raises:
+            QueueError: it is.
+            StoredFormatError: ``queue.json`` cannot be read.
+        """
+        entry = queue_store.find_entry(self._dir, step_kind, run_id)
+        if entry is not None and queue_store.is_removing(entry):
+            raise QueueError(queue_store.BEING_REMOVED_TEXT)
+
     def _refuse_while_a_distill_will_use(self, kind: str, run_id: str) -> None:
         """Refuse to delete a dataset or a model, or to resume a model's training by
         hand, while a distill run that has not ended names it as its own (§6 *What
@@ -4798,6 +4853,7 @@ class Experiment:
         experiment_lock.require_experiment_lock(self.dir)
         codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
+        self._refuse_while_being_removed("processing", run_id)
         record = runs_store.read_run(self._dir, run_id)
         # A SIGKILLed coordinator leaves the record "running" forever and no CLI path
         # calls reconcile, so gating on a terminal status would reject a run that is
@@ -4837,6 +4893,7 @@ class Experiment:
         # the entry from the queue, can put it back.
         before = {
             "status": record.get("status"),
+            "error": record.get("error"),
             "per_recording": {
                 sid: dict(per_recording[sid]) for sid in pending if sid in per_recording
             },
@@ -4908,9 +4965,14 @@ class Experiment:
     def _put_run_back(self, run_id: str, before: Mapping) -> None:
         """Put a processing run's record back as it was before a retry queued the run
         again, from what the retry kept of it (an entry's ``record_before``): the
-        run's status, each reset recording's entry, and the run's libraries reference.
-        For a retry whose ``add`` the queue refused, and for one whose entry is removed
-        from the queue before anything of it started (``Queue.remove``)."""
+        run's status and error, each reset recording's entry, and, last, the run's
+        libraries reference. For a retry whose ``add`` the queue refused, and for one
+        whose entry is removed from the queue before anything of it started
+        (``Queue.remove``).
+
+        Asked again after it stopped between two writes, it finishes the rest. A record
+        that is neither ``pending`` nor as it was is a newer one, and nothing is
+        touched (:func:`_put_back`)."""
         record = runs_store.read_run(self._dir, run_id)
         per_recording = dict(record.get("per_recording") or {})
         earlier = before.get("per_recording") or {}
@@ -4921,11 +4983,14 @@ class Experiment:
                 entry.get("status") == JobStatus.PENDING.value
             ):
                 del per_recording[sid]  # the retry gave it an entry; it had none
-        record["per_recording"] = per_recording
-        record["status"] = before.get("status")
-        runs_store.write_run(self._dir, run_id, record)
-        _put_libraries_back(
-            runs_store.run_dir(self._dir, run_id), before.get("libraries")
+        restored = _as_it_was(record, before)
+        restored["per_recording"] = per_recording
+        _put_back(
+            record,
+            restored,
+            lambda: runs_store.write_run(self._dir, run_id, restored),
+            runs_store.run_dir(self._dir, run_id),
+            before,
         )
 
     def _validate_retry_recordings(
@@ -5258,6 +5323,7 @@ class Experiment:
         experiment_lock.require_experiment_lock(self.dir)
         codefiles.require_unchanged()  # before any check: cheap, and nothing is written
         import_runner_modules(_PIPELINE_RUNNERS)
+        self._refuse_while_being_removed("distill", run_id)
         record = distill_store.read_run(self._dir, run_id)
         # A SIGKILLed coordinator reads "running" forever; reconcile mutates + persists.
         self._reconcile_distill_run(record)
@@ -5273,7 +5339,14 @@ class Experiment:
             )
         # What this resume replaces in the record, so that a refused `add`, or removing
         # the entry from the queue, can put it back.
-        before = {"status": record.get("status")}
+        before = {
+            "status": record.get("status"),
+            "error": record.get("error"),
+            "resume": record.get("resume"),
+            # Not changed by the resume: what tells this record from that of a run that
+            # went on since.
+            "stages": copy.deepcopy(stages),
+        }
         record["status"] = JobStatus.PENDING.value
         record["resume"] = True
         record.pop("error", None)
@@ -5328,15 +5401,16 @@ class Experiment:
 
     def _put_distill_back(self, run_id: str, before: Mapping) -> None:
         """Put a distill run's record back as it was before a resume queued the run
-        again, from what the resume kept of it (an entry's ``record_before``): the
-        run's status and its libraries reference. For a resume whose ``add`` the queue
-        refused, and for one whose entry is removed from the queue before anything of
-        it started (``Queue.remove``)."""
+        again, from what the resume kept of it (an entry's ``record_before``): as
+        :meth:`_put_run_back` does for a retry."""
         record = distill_store.read_run(self._dir, run_id)
-        record["status"] = before.get("status")
-        distill_store.write_run(self._dir, run_id, record)
-        _put_libraries_back(
-            distill_store.run_dir(self._dir, run_id), before.get("libraries")
+        restored = _as_it_was(record, before)
+        _put_back(
+            record,
+            restored,
+            lambda: distill_store.write_run(self._dir, run_id, restored),
+            distill_store.run_dir(self._dir, run_id),
+            before,
         )
 
     def cancel_distill(self, run_id: str) -> None:
@@ -6480,6 +6554,7 @@ class Experiment:
         # Here and not in `_check_resume_training`: a distill's own training starts
         # through that check (`_start_resume_training`), and must not refuse itself.
         self._refuse_while_a_distill_will_use("model", model_id)
+        self._refuse_while_being_removed("model", model_id)
         mdir, status, job = self._check_resume_training(model_id)
         allowed = gpus.allowed_gpus(job.compute)
         # The copy is taken once the launch has passed its checks, and before its first
@@ -6529,12 +6604,19 @@ class Experiment:
     def _put_model_back(self, model_id: str, before: Mapping) -> None:
         """Put a model's record back as it was before a resume queued its training
         again, from what the resume kept of it (an entry's ``record_before``): the
-        record's status, the status ``job.json`` had, and the libraries reference. For
-        a resume whose ``add`` the queue refused, and for one whose entry is removed
-        from the queue before anything of it started (``Queue.remove``)."""
+        status in ``job.json``, then the record's, then the libraries reference. As
+        :meth:`_put_run_back` does for a retry; a resume changes neither error."""
         mdir = models_store.model_dir(self._dir, model_id)
-        models_store.set_model_status(mdir, before.get("status"))
-        rundir.set_status(mdir, JobStatus(before.get("job_status")))
+        waits = JobStatus.PENDING.value
+        now = (
+            rundir.read_status(mdir).value,
+            models_store.read_model_yaml(mdir).get("status"),
+        )
+        earlier = (before.get("job_status"), before.get("status"))
+        if any(each not in (waits, was) for each, was in zip(now, earlier)):
+            return  # it ran since
+        rundir.set_status(mdir, JobStatus(earlier[0]))
+        models_store.set_model_status(mdir, earlier[1])
         _put_libraries_back(mdir, before.get("libraries"))
 
     def _start_resume_training(

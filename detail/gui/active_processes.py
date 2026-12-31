@@ -104,6 +104,7 @@ from detail.gui.tables import row_id
 from detail.gui.workers import BackgroundCall
 from detail.storage import dirscan
 from detail.storage import experiment_lock
+from detail.storage import queue_store
 
 #: How often the page reads the queue's state while it is shown, in seconds
 #: (``DESIGN_PLAN.md`` §6 *The listing*): the one number, also a waiting run's page's
@@ -569,28 +570,14 @@ class RowButtons:
     resumes: bool = False
 
 
-def _has_started(entry: QueueEntry) -> bool:
-    """Whether anything of ``entry`` ever left ``waiting``, as the queue's listing shows
-    it: a piece that is starting, running, done, cut off by a restart or cancelled, or
-    one that waits again after a resume and still carries why.
-
-    The other side of the queue's rule for Remove from queue, which takes out only an
-    entry none of whose pieces ever left ``waiting`` (``DESIGN_PLAN.md`` §6 *Managing the
-    queue*): what Remove is refused for, Cancel run is the way out of.
-    """
-    return any(
-        piece.state != "waiting" or piece.reason is not None
-        for step in entry.steps
-        for piece in step.pieces
-    )
-
-
 def _cancel_reason(run: active.ActiveRun, entry: QueueEntry | None) -> str:
     cancels = {spec.kind for spec in active.RUN_KINDS}
     if run.kind not in CANCEL_QUESTIONS or run.kind not in cancels:
         return NO_CANCEL
     if entry is not None:
-        return "" if _has_started(entry) else NOTHING_STARTED
+        # The other side of the queue's rule for Remove from queue: what Remove is refused
+        # for, Cancel run is the way out of.
+        return NOTHING_STARTED if entry.why_not_removed is None else ""
     return "" if run.is_active else HAS_ENDED
 
 
@@ -611,6 +598,8 @@ def row_buttons(
     """
     if run is None:
         return RowButtons(*([SELECT_A_RUN] * 5))
+    if entry is not None and entry.state == "removing":
+        return RowButtons(*([queue_store.BEING_REMOVED_TEXT] * 5))
     label = run.label if entry is None else entry.label
     busy_gpu = entry is not None and (entry.waiting_for or ("", ""))[0] == "gpu_other"
     start_anyway = "" if busy_gpu else not_waiting_for_a_busy_gpu(label)
@@ -790,7 +779,7 @@ class ActiveProcessesPage(QWidget):
         self._move_up.clicked.connect(lambda: self._move(-1))
         self._move_down.clicked.connect(lambda: self._move(1))
         self._pause.clicked.connect(lambda: self._pause_or_resume_run())
-        self._start_anyway.clicked.connect(lambda: self._read_start_anyway_figures())
+        self._start_anyway.clicked.connect(lambda: self._read_start_anyway_offer())
         self._cancel.clicked.connect(lambda: self._cancel_run())
         for button in self._row_buttons():
             line.addWidget(button)
@@ -1044,40 +1033,30 @@ class ActiveProcessesPage(QWidget):
         else:
             self._ask(lambda: Queue.local().pause_entry(entry.id))
 
-    def _read_start_anyway_figures(self) -> None:
-        """Start anyway asks first, and its question's three figures are the queue's:
-        they are read off the UI thread before the question is shown."""
+    def _read_start_anyway_offer(self) -> None:
+        """Start anyway asks first, and the queue has the question: it is read off the UI
+        thread before it is shown. When the run no longer waits for a GPU that another
+        program is using, the queue's refusal is shown in its place."""
         _run, entry = self._selected()
         if entry is None:
             return
         self._set_busy(True)
         run_busy(
             self._runs,
-            lambda: api_queue.start_anyway_figures(entry.id),
-            lambda figures: self._confirm_start_anyway(entry, figures),
+            lambda: api_queue.start_anyway_offer(entry.id),
+            self._confirm_start_anyway,
             label=WAITING_FOR_QUEUE,
             on_error=self._refused,
         )
 
-    def _confirm_start_anyway(
-        self, entry: QueueEntry, figures: tuple[int, float, float] | None
-    ) -> None:
+    def _confirm_start_anyway(self, offer: api_queue.StartAnywayOffer) -> None:
         self._set_busy(False)
-        if figures is None:
-            # It no longer waits for a GPU that another program is using: what the queue
-            # itself would answer, said without asking it.
-            QMessageBox.critical(
-                self, QUEUE_TITLE, not_waiting_for_a_busy_gpu(entry.label)
-            )
-            self._read_queue()
-            return
-        answer = QMessageBox.question(
-            self,
-            "Start anyway",
-            api_queue.start_anyway_question(entry.label, *figures),
-        )
+        answer = QMessageBox.question(self, "Start anyway", offer.question)
         if answer == QMessageBox.StandardButton.Yes:
-            self._ask(lambda: Queue.local().start_anyway(entry.id))
+            # On the GPU the question named, whatever the queue would pick by now.
+            self._ask(
+                lambda: Queue.local().start_anyway(offer.entry_id, offer.gpu_index)
+            )
 
     def _cancel_run(self) -> None:
         """Cancel the selected run, after the question its own page asks: through the
