@@ -115,21 +115,34 @@ def _embedding_meta(recording_dir: Path, embed_run_id: str) -> dict:
     return records.read_record(path, "embedding_record")
 
 
+KINEMATICS_COLUMNS = (
+    "frame_idx",
+    "t_ns",
+    "cx_norm",
+    "cy_norm",
+    "mask_area_norm",
+    "bbox_norm",
+)
+
+
 def iter_track_kinematics(
-    recording_dir: Path | str, embed_run_id: str, track_id: int
+    recording_dir: Path | str,
+    embed_run_id: str,
+    track_id: int,
+    *,
+    columns: tuple[str, ...] = KINEMATICS_COLUMNS,
 ) -> list[tuple[str, dict[str, np.ndarray]]]:
     """A track's §14 ``kinematics/`` sidecar as one ``(part stem, columns)`` per part that has
     one, in part order; ``[]`` when the run never wrote any.
 
-    ``columns`` is ``{frame_idx, t_ns, cx_norm, cy_norm, mask_area_norm, bbox_norm}`` with
-    ``frame_idx`` **part-local**, as the sidecar stores it. Kept per part rather than flattened
-    so a caller can place each part on the recording's timeline
+    The dict is ``{frame_idx, t_ns, cx_norm, cy_norm, mask_area_norm, bbox_norm}``, or the
+    ``columns`` asked for, with ``frame_idx`` **part-local**, as the sidecar stores it. Kept per
+    part rather than flattened so a caller can place each part on the recording's timeline
     (:func:`detail.api.frame_slices.from_kinematics`) or keep a row with its own part: `det_row`
     restarts at zero in every part, so anything flattened first and indexed after resolves the
     wrong detection.
     """
     run_dir = Path(recording_dir) / "embeddings" / embed_run_id / f"track_{track_id}"
-    columns = ("frame_idx", "t_ns", "cx_norm", "cy_norm", "mask_area_norm", "bbox_norm")
     parts: list[tuple[str, dict[str, np.ndarray]]] = []
     for part in sorted(run_dir.glob("part_*.zarr")):
         sidecar = kinematics_part_path(part)
@@ -145,12 +158,16 @@ def iter_track_kinematics(
 
 
 def load_track_kinematics(
-    recording_dir: Path | str, embed_run_id: str, track_id: int
+    recording_dir: Path | str,
+    embed_run_id: str,
+    track_id: int,
+    *,
+    columns: tuple[str, ...] = KINEMATICS_COLUMNS,
 ) -> dict | None:
     """A track's per-frame geometry (§14 ``kinematics/``), or ``None`` if it was never written.
 
-    ``{frame_idx, t_ns, cx_norm, cy_norm, mask_area_norm, bbox_norm}``, concatenated over parts
-    in frame order — the same rows and the same order as
+    ``{frame_idx, t_ns, cx_norm, cy_norm, mask_area_norm, bbox_norm}`` or the ``columns`` asked
+    for, concatenated over parts in frame order — the same rows and the same order as
     :func:`load_track_trajectory`, without loading the embedding column beside it.
     ``frame_idx`` stays part-local; :func:`iter_track_kinematics` is the per-part form.
 
@@ -158,7 +175,9 @@ def load_track_kinematics(
     or a run stopped before it wrote one) has none, which is a state a caller renders rather
     than an error.
     """
-    parts = iter_track_kinematics(recording_dir, embed_run_id, track_id)
+    parts = iter_track_kinematics(
+        recording_dir, embed_run_id, track_id, columns=columns
+    )
     if not parts:
         return None
     return {

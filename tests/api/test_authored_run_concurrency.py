@@ -33,6 +33,7 @@ import threading
 import pytest
 
 from detail.api import authored_run
+from detail.storage import analysis_runs as analysis_store
 from detail.core import atomic
 from detail.core.progress import OperationCancelled
 from tests.concurrency import WAIT_TIMEOUT_S
@@ -104,6 +105,8 @@ class _Run:
 
     # -- borrowed wholesale, which is what is under test ------------------------------------- #
     _edit = authored_run.AuthoredRun._edit
+    _projection_block = authored_run.AuthoredRun._projection_block
+    one_projection = authored_run.AuthoredRun.one_projection
     _refuse_if_finalized = authored_run.AuthoredRun._refuse_if_finalized
     _refuse_if_read_only = authored_run.AuthoredRun._refuse_if_read_only
     editable = True
@@ -270,3 +273,85 @@ def test_an_edit_that_raises_releases_the_lock(tmp_path):
 
     run._edit("name", _append("after"))
     assert run._read_state() == ["after"]
+
+
+def test_edits_in_one_block_share_one_projection(tmp_path):
+    """Each edit is on disk as it is made; the artifact is rebuilt once, after the last."""
+    run = _Run(tmp_path)
+    with run.one_projection():
+        for name in ("a", "b", "c"):
+            run._edit("append", _append(name))
+        with run.one_projection():  # an inner block adds no rebuild of its own
+            run._edit("append", _append("d"))
+        assert run._read_state() == ["a", "b", "c", "d"]
+        assert run.projections == 0 and run.artifact_stale
+    assert run.projections == 1 and not run.artifact_stale
+    with run.one_projection():
+        pass
+    assert run.projections == 1, "a block with no edit has nothing to rebuild"
+    run._edit("append", _append("e"))
+    assert run.projections == 2, "outside a block an edit rebuilds at once"
+
+
+def test_an_edit_refused_in_a_block_still_projects_the_ones_before_it(tmp_path):
+    run = _Run(tmp_path)
+
+    def refuse(state):
+        raise ValueError("no such label")
+
+    with pytest.raises(ValueError, match="no such label"):
+        with run.one_projection():
+            run._edit("append", _append("a"))
+            run._edit("bad", refuse)
+    assert run._read_state() == ["a"]
+    assert run.projections == 1 and not run.artifact_stale
+
+
+def test_a_refused_edit_is_the_error_even_when_the_rebuild_fails_too(tmp_path):
+    """``RebuildFailedError`` says the change was saved, which of the refused edit is untrue."""
+    run = _Run(tmp_path)
+
+    def refuse(state):
+        raise ValueError("no such label")
+
+    def explode(*, progress=None, reuse=False):
+        raise OSError("disk full")
+
+    run._project = explode
+    with pytest.raises(ValueError, match="no such label"):
+        with run.one_projection():
+            run._edit("append", _append("a"))
+            run._edit("bad", refuse)
+    assert run._read_state() == ["a"] and run.artifact_stale
+
+    # The negative case: with every edit saved, a failed rebuild says so.
+    with pytest.raises(analysis_store.RebuildFailedError, match="disk full"):
+        with run.one_projection():
+            run._edit("append", _append("b"))
+    assert run._read_state() == ["a", "b"] and run.artifact_stale
+
+
+def test_a_block_defers_only_its_own_threads_edits(tmp_path):
+    """Another thread's caller reads the artifact as soon as its edit returns."""
+    run = _Run(tmp_path)
+    with run.one_projection():
+        run._edit("append", _append("a"))
+        other = threading.Thread(target=lambda: run._edit("append", _append("b")))
+        other.start()
+        other.join()
+        assert run.projections == 1
+    assert run._read_state() == ["a", "b"]
+    assert run.projections == 2 and not run.artifact_stale
+
+
+@pytest.mark.parametrize("stale_before", [False, True])
+def test_a_block_reuses_only_what_was_current_when_it_began(tmp_path, stale_before):
+    """The mark its own first edit puts down is not a failed edit's; one already there is."""
+    run = _Run(tmp_path)
+    run.stale_marks.append(stale_before)
+    asked = []
+    run._project = lambda *, progress=None, reuse=False: asked.append(reuse)
+    with run.one_projection():
+        run._edit("append", _append("a"))
+        run._edit("append", _append("b"))
+    assert asked == [not stale_before]

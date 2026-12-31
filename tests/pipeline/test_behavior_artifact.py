@@ -350,6 +350,16 @@ def test_a_kept_unit_fills_in_positions_it_did_not_have(cohort):
     _assert_same_as_a_full_write(cohort, run_dir, _bouts())
 
 
+def test_an_instance_an_edit_drops_leaves_no_position_behind(cohort):
+    """Dropping instances and adding none leaves nothing to compute, which is not the same as
+    nothing to write: only the very same instances leave the file as it is."""
+    run_dir = cohort / "analysis" / "an_01"
+    _write(cohort, run_dir, _bouts(), reuse=False)
+    fewer = _bouts()[1:]
+    _write(cohort, run_dir, fewer, reuse=True)
+    assert set(bo.read_instance_features(run_dir)) == {r.instance_id for r in fewer}
+
+
 def _kinematics(experiment_dir, recording_id) -> Path:
     return (
         experiment_dir

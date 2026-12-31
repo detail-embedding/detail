@@ -2186,7 +2186,7 @@ class NodeInterpretTab(QWidget):
             Change(
                 f"Put the clip back in {display(edit_label(edit, 'from'))}", show, put
             ),
-            (lambda: put(True), None),
+            lambda: put(True),
         )
 
     def _on_order(self, key: str) -> None:
@@ -2624,22 +2624,20 @@ class NodeInterpretTab(QWidget):
             if labels or nodes or origins_side or edits:
                 run.restore_labels(labels, nodes, stamps, origins_side, edits)
 
-        def work():
+        def work() -> None:
             before = run.label_maps()
             write()
-            return label_change(before, run.label_maps())
+            # Before the next queued write, which may be the undo that reads it.
+            written[0] = label_change(before, run.label_maps())
 
-        def landed(result) -> None:
-            written[0] = result
-
-        self._record(Change(text, show, put), (work, landed))
+        self._record(Change(text, show, put), work)
 
     def _record(self, change, first_write) -> None:
-        """Record ``change`` for ⌘Z, show it, and queue ``first_write`` (``(work, landed)``)."""
+        """Record ``change`` for ⌘Z, show it, and queue ``first_write``."""
         self._history.record(change)
         self._label_bar.confirm(change.text)
         change.show(True)
-        self._submit(*first_write)
+        self._submit(first_write)
         self._sync_undo()
 
     def undo(self) -> None:
@@ -2655,7 +2653,7 @@ class NodeInterpretTab(QWidget):
     def _step(self, change, *, after: bool) -> None:
         self._label_bar.confirm(f"{'Redid' if after else 'Undid'}: {change.text}")
         change.show(after)
-        self._submit(lambda: change.write(after), None)
+        self._submit(lambda: change.write(after))
         self._sync_undo()
 
     def _sync_undo(self) -> None:
@@ -2673,16 +2671,14 @@ class NodeInterpretTab(QWidget):
         yet on disk."""
         return self._writes.busy()
 
-    def _submit(self, write, landed) -> None:
+    def _submit(self, write) -> None:
         """Queue ``write`` on the run's write queue (``run_writes``), which runs writes one at a
         time, in order, and **outlives this page**: a queue held here lost every write after the
-        one in flight when the page was left (#24). ``landed(result)`` runs if the page is still
-        here when it does."""
+        one in flight when the page was left (#24). Writes that wait together share one rebuild of
+        the output: one each made the last of twelve labels wait for twelve."""
         self._label_bar.set_saving("Updating the output…")
 
-        def done(result) -> None:
-            if landed is not None:
-                landed(result)
+        def done(_result) -> None:
             if not self._writes.busy():
                 # Leave "Output up to date." standing until the next write starts.
                 self._label_bar.set_saving("Output up to date.")
@@ -2700,7 +2696,12 @@ class NodeInterpretTab(QWidget):
             self.reload()
 
         self._writes.submit(
-            write, owner=self, done=done, failed=failed, title="Label not saved"
+            write,
+            owner=self,
+            done=done,
+            failed=failed,
+            title="Label not saved",
+            together=self._run.one_projection,
         )
         self._sync_finish()
 

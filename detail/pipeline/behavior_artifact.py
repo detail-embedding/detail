@@ -20,11 +20,16 @@ its own rows, so the frame view must be built from the same ones or the denomina
 the coverage it is supposed to refine.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 
 from detail.storage import experiment as experiment_store
+
+#: Units read at once. Each is a few small files, so the wait is the file system's; with more
+#: than this the readers mostly wait for the interpreter.
+UNIT_READERS = 8
 
 
 def require_embedded_track(
@@ -92,16 +97,20 @@ class UnitFrames:
 
     def __init__(self, t_ns, frame_idx) -> None:
         self.t_ns = np.asarray(t_ns, dtype=np.int64)
-        self.frame_idx = np.asarray(frame_idx, dtype=np.int64)
+        self.frame_idx = np.asarray(frame_idx)
 
     def frame_at(self, t_ns: int) -> int:
         """The video frame of the embedded row nearest ``t_ns``."""
-        at = int(np.searchsorted(self.t_ns, int(t_ns)))
-        if at >= len(self.t_ns) or (
-            at > 0 and int(t_ns) - self.t_ns[at - 1] < self.t_ns[at] - int(t_ns)
-        ):
-            at -= 1
-        return int(self.frame_idx[max(at, 0)])
+        return int(self.frames_at([int(t_ns)])[0])
+
+    def frames_at(self, t_ns) -> np.ndarray:
+        """:meth:`frame_at` of each time: one look-up for all of a unit's instances, which a
+        large study has thousands of."""
+        wanted = np.asarray(t_ns, dtype=np.int64)
+        after = np.minimum(np.searchsorted(self.t_ns, wanted), len(self.t_ns) - 1)
+        before = np.maximum(after - 1, 0)
+        nearer = wanted - self.t_ns[before] < self.t_ns[after] - wanted
+        return self.frame_idx[np.where(nearer, before, after)]
 
 
 def write_artifact(
@@ -306,18 +315,33 @@ def write_instance_features(
             carried[row.instance_id] = position
         else:
             pending.append(row)
+    if (
+        previous is not None
+        and not pending
+        and len(carried) == len(previous)
+        and example_ids is None
+    ):
+        return  # a rename moves no instance: the file already says exactly this
     wanted = None if previous is None else {row.unit for row in pending}
 
-    kinematics: dict[tuple, dict] = {}
-    for (recording_id, subject), embed_run_id in embed_runs.items():
-        if embed_run_id is None:
-            continue
-        if wanted is not None and (recording_id, subject) not in wanted:
-            continue
+    def load(item):
+        (recording_id, subject), embed_run_id = item
         recording_dir = experiment_store.recording_path(experiment_root, recording_id)
-        found = load_track_kinematics(recording_dir, embed_run_id, int(subject))
-        if found is not None:
-            kinematics[(recording_id, subject)] = found
+        return load_track_kinematics(
+            recording_dir, embed_run_id, int(subject), columns=positions_lib.COLUMNS
+        )
+
+    units = [
+        (unit, embed_run_id)
+        for unit, embed_run_id in embed_runs.items()
+        if embed_run_id is not None and (wanted is None or unit in wanted)
+    ]
+    with ThreadPoolExecutor(max_workers=UNIT_READERS) as pool:
+        kinematics = {
+            unit: found
+            for (unit, _run), found in zip(units, pool.map(load, units))
+            if found is not None
+        }
     if previous is None and not kinematics:
         return
     behavior_output.write_instance_features(

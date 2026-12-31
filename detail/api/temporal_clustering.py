@@ -54,6 +54,9 @@ class TemporalClusteringRun(
         # cache would outlive the run it describes. It matters more here than for pose — the fit
         # is a dense K×K matrix, so re-reading it per interaction is both slow and large.
         self._fit = None
+        # Each recording's timeline, which every edit's reprojection needs and none changes
+        # (``temporal_pipeline.project_artifact``). On the handle for the fit's reason.
+        self._timelines: dict = {}
 
     kind = "temporal-clustering run"
     nested_labels = True
@@ -96,6 +99,7 @@ class TemporalClusteringRun(
             progress=progress,
             fit=self._fit,
             reuse=reuse,
+            timelines=self._timelines,
         )
 
     # --- reads ---------------------------------------------------------------------------

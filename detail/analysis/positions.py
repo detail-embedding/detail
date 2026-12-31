@@ -19,6 +19,10 @@ import numpy as np
 NO_POSITION = (float("nan"), float("nan"))
 
 
+#: The kinematics columns a position is made of.
+COLUMNS = ("t_ns", "cx_norm", "cy_norm")
+
+
 def instance_positions(instances, kinematics_by_unit: dict) -> dict:
     """``{instance_id: (cx_norm, cy_norm)}`` — each instance's mean position.
 
@@ -34,20 +38,33 @@ def instance_positions(instances, kinematics_by_unit: dict) -> dict:
     trajectory costs O(instances x rows), which on a real run is thousands of bouts against
     hundreds of thousands of rows — seconds of work for an answer that is a binary search.
     """
-    out: dict[str, tuple[float, float]] = {}
-    prepared = {
-        unit: _sorted_columns(cols) for unit, cols in kinematics_by_unit.items()
-    }
-    for row in instances:
-        unit = (row.recording_id, row.subject)
-        columns = prepared.get(unit)
-        if columns is None:
-            out[row.instance_id] = NO_POSITION
+    rows = list(instances)
+    out: dict[str, tuple[float, float]] = {row.instance_id: NO_POSITION for row in rows}
+    by_unit: dict[tuple, list] = {}
+    for row in rows:
+        by_unit.setdefault((row.recording_id, row.subject), []).append(row)
+    for unit, members in by_unit.items():
+        if unit not in kinematics_by_unit:
             continue
-        t_ns, cx, cy = columns
-        lo = int(np.searchsorted(t_ns, int(row.t_ns), side="left"))
-        hi = int(np.searchsorted(t_ns, int(row.end_t_ns), side="right"))
-        out[row.instance_id] = _mean_position(cx[lo:hi], cy[lo:hi])
+        t_ns, cx, cy = _sorted_columns(kinematics_by_unit[unit])
+        spans = np.array([(row.t_ns, row.end_t_ns) for row in members], dtype=np.int64)
+        starts = np.searchsorted(t_ns, spans[:, 0], side="left")
+        stops = np.searchsorted(t_ns, spans[:, 1], side="right")
+        finite = np.isfinite(cx) & np.isfinite(cy)
+        # Usable rows before each row, so a bout with nothing to leave out is known without
+        # looking at its rows: almost every bout, and a study has millions.
+        usable = np.concatenate([[0], np.cumsum(finite)])
+        whole = (stops > starts) & (usable[stops] - usable[starts] == stops - starts)
+        for row, lo, hi, clean in zip(
+            members, starts.tolist(), stops.tolist(), whole.tolist()
+        ):
+            if clean:
+                out[row.instance_id] = (
+                    float(np.add.reduce(cx[lo:hi])) / (hi - lo),
+                    float(np.add.reduce(cy[lo:hi])) / (hi - lo),
+                )
+            else:
+                out[row.instance_id] = _mean_position(cx[lo:hi], cy[lo:hi])
     return out
 
 
