@@ -1245,6 +1245,46 @@ def test_a_gpu_is_in_use_when_others_hold_more_than_the_fraction(
     assert gpu_state.in_use_by_others(gpu, own_pids) is in_use
 
 
+_MIB = 1024**2
+
+
+@pytest.mark.parametrize(
+    "total_mib, used_mib, figure, in_use",
+    [
+        pytest.param(8192, 1004, None, False, id="idle Windows desktop, 8 GB: free"),
+        pytest.param(6144, 1004, None, False, id="idle Windows desktop, 6 GB: free"),
+        pytest.param(8192, 2048, None, False, id="Windows, exactly 2 GiB of 8: free"),
+        pytest.param(8192, 2049, None, True, id="Windows, over 2 GiB of 8: in use"),
+        pytest.param(8192, 3072, None, True, id="Windows, 3 GiB of 8: in use"),
+        # A tenth is the larger from 20 GB up, and stays the limit there.
+        pytest.param(49152, 4096, None, False, id="Windows, 4 GiB of 48: free"),
+        pytest.param(49152, 5120, None, True, id="Windows, 5 GiB of 48: in use"),
+        pytest.param(8192, 1004, 1004, True, id="a figure for the program: in use"),
+    ],
+)
+def test_a_desktop_with_no_figures_does_not_keep_a_small_gpu_in_use(
+    tmp_path, monkeypatch, total_mib, used_mib, figure, in_use
+):
+    """As read on a Windows computer: every desktop program is in the compute list, none
+    with a figure, and the display's own share reads 0. The idle desktop used 1004 MiB,
+    more than a tenth of a GPU of 8 GB, and no queued run would ever have started there.
+    """
+    gpu = _read_one(
+        tmp_path,
+        monkeypatch,
+        memory_total_bytes=total_mib * _MIB,
+        memory_used_bytes=used_mib * _MIB,
+        display_memory_bytes=0,
+        compute_processes=_listed(
+            *(
+                (_FOREIGN + n, figure and figure * _MIB)
+                for n in range(1 if figure else 29)
+            )
+        ),
+    )
+    assert gpu_state.in_use_by_others(gpu, frozenset()) is in_use
+
+
 def test_exactly_the_busy_fraction_is_free_and_one_byte_more_is_in_use(
     tmp_path, monkeypatch
 ):

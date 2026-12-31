@@ -119,7 +119,7 @@ In **Active processes** a run's status reads `waiting for GPU 0, in use by anoth
 - **Start the run anyway.** Select the run in **Active processes** and click **Start anyway**. Detail says how much of the GPU's memory is in use and asks first ([App screens](gui.md#start-anyway)). The answer holds for that run only.
 - **Leave the choice of GPU to Detail.** A run left on **Any free GPU** takes whichever GPU is free. A run for which you ticked one GPU waits for that one.
 
-**On Windows the status can end `… or by Detail's own tools`.** There the driver does not say how much memory each program uses, so Detail cannot tell its own tools (a prompt test, a preview, Quick segment) or your screen from another program. While Detail is open, a model one of its tools has loaded counts as in use. **Start anyway** is the way past it.
+**On Windows the status can end `… or by Detail's own tools`.** There the driver does not say how much memory each program uses, so Detail cannot tell its own tools (a prompt test, a preview, Quick segment) or your screen from another program. While Detail is open, a model one of its tools has loaded counts as in use. **Start anyway** is the way past it. So that your screen alone does not keep a small GPU in use, less than 2 GB in use never counts there; another program that uses less than that is not noticed.
 
 ## A GPU with MIG turned on {#mig}
 
