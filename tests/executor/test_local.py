@@ -19,6 +19,7 @@ from detail.core.dataclasses import (
 )
 from detail.executor import rundir
 from detail.executor.local import LocalExecutor
+from detail.executor.local import cancel_run_dir
 from detail.executor.runners import JOB_RUNNERS, register_runner
 from detail.executor.worker import run_job
 from detail.storage import experiment_lock as el
@@ -559,6 +560,45 @@ def test_a_detached_job_is_told_its_experiment_and_holds_it_until_it_ends(
                 lambda: el._read_lock_file(el._lock_path(experiment.dir))["released"],
                 "the job's own clean stop to release the experiment",
             )
+    finally:
+        other.forget_holds()
+
+
+def test_a_cancelled_job_lets_go_of_the_experiment(tmp_path, monkeypatch):
+    """A cancelled worker writes its status, describes its computer and leaves, and leaving
+    is what releases the experiment. A cancel that stopped it at the status left the
+    experiment held by a process that was gone: in use, then "left open", for another
+    computer. Here describing takes longer than a cancel gives a worker it has stopped.
+    """
+    from detail.api.experiment import Experiment
+
+    experiment = Experiment.create("study", tmp_path)
+    seen = tmp_path / "seen.txt"
+    body = (
+        "import time\n"
+        "from detail.storage import run_facts\n"
+        "real = run_facts.record\n"
+        "def slow(*args, **kwargs):\n"
+        "    time.sleep(3)\n"
+        "    return real(*args, **kwargs)\n"
+        "run_facts.record = slow\n"
+        f"Path({str(seen)!r}).touch()\n"
+        "while not stop_event.is_set():\n"
+        "    time.sleep(0.02)\n"
+    )
+    try:
+        with _runner_module(tmp_path, monkeypatch, "lock_cancel", body):
+            ex = LocalExecutor(
+                experiment.dir, runner_modules=("lock_cancel",), poll_interval=0.02
+            )
+            job_id = ex.submit(_detection_job(), code=code_stand_in.session_copy())
+            _until(seen.exists, "the job to start")
+            experiment.close()
+            run_dir = _run_dir_for(experiment.dir, _detection_job(job_id))
+            cancel_run_dir(run_dir, grace_s=60.0)
+            assert rundir.read_status(run_dir) in _TERMINAL
+            assert el._read_lock_file(el._lock_path(experiment.dir))["released"] is True
+            assert (run_dir / "machine.yaml").is_file()
     finally:
         other.forget_holds()
 
